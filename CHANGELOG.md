@@ -6,6 +6,11 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 ## [Unreleased]
 
+### 采样与波形 / Sampling and waveforms
+
+- 新增可选的 probe-rs 原生只读采样。选择 USB 探针、MCU 型号和与固件一致的 ELF 后，可通过原生后端采集固定地址变量。
+- Add optional native probe-rs sampling for fixed-address variables with a selected USB probe, MCU model and matching ELF.
+
 ## [0.9.5] - 2026-11-29
 
 ### 烧录、探针与采样时钟 / Flashing, probes, and sampling clocks

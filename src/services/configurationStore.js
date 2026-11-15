@@ -13,6 +13,7 @@ const { resolvePrettyPrinting } = require("./prettyPrinting");
 const { normalizeExternalTarget } = require("./externalDebugService");
 
 const STATE_KEYS = { elf: "elfPath", svd: "svdPath", mcu: "mcuCore", debugger: "debugger", iocPath: "iocPath" };
+const AGENT_FORBIDDEN_KEYS = new Set(["probeRsNativePath", "probeRsTargetDescription"]);
 let validateSettings;
 
 function normalizeSetting(key, value) {
@@ -196,6 +197,11 @@ class ConfigurationStore {
         };
         const settings = {};
         for (const [key, value] of Object.entries(values)) {
+            if (AGENT_FORBIDDEN_KEYS.has(key))
+                throw Object.assign(new Error(`Configuration key cannot be modified through the Agent Bridge: ${key}`), {
+                    code: "CONFIG_KEY_FORBIDDEN",
+                    retryable: false
+                });
             if (Object.hasOwn(SETTINGS, key)) settings[key] = normalizeSetting(key, value);
             else if (!Object.hasOwn(STATE_KEYS, key))
                 throw Object.assign(new Error("Unsupported configuration key: " + key), { code: "UNSUPPORTED_CONFIG" });

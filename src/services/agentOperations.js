@@ -659,6 +659,11 @@ class AgentOperations {
                 assertActive();
                 const port = await this.host._resolveTclPort(cfg);
                 assertActive();
+                const native =
+                    cfg.get("samplingBackend", "openocd") === "probe-rs"
+                        ? await this.host._nativeSamplingService.prepare({ ...connection, probe: debuggerCfg, cwd })
+                        : {};
+                assertActive();
                 session = new this._ManagedOpenOcdSession(
                     {
                         executable,
@@ -668,6 +673,7 @@ class AgentOperations {
                         target: mcuCore,
                         ...connection,
                         adaptiveAdapterSpeed: total > 1 ? "agent" : false,
+                        ...native,
                         cwd,
                         port,
                         intervalMs: 10000

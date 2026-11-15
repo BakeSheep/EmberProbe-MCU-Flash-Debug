@@ -107,6 +107,7 @@ class LiveWatchController {
         this._sidebarFrames = [];
         this._sidebarTimer = null;
         this.lastDisconnect = null;
+        this.lastStartError = null;
     }
     // A new ELF has other RAM sections.
     invalidateRuntimeRam() {
@@ -1005,6 +1006,8 @@ class LiveWatchController {
                 snapshotReady: false,
                 key: "live.samplingReconnecting"
             });
+        if (session?.capabilities?.write === false) Object.assign(status, { canWrite: false, haltWrite: false });
+        if (session?.options?.samplingBackend === "probe-rs") status.source = "probe-rs";
         status.intervalMs = this.intervalMs;
         status.frequencyHz = this.frequencyHz;
         status.effectiveIntervalMs = stats?.effectiveIntervalMs ?? this.intervalMs;
@@ -1013,6 +1016,7 @@ class LiveWatchController {
         status.consumers = stats?.consumers;
         status.sidebarTargetHz = 20;
         status.p95DurationMs = stats?.p95DurationMs ?? 0;
+        if (Number.isFinite(stats?.linkSpeedKhz)) status.linkSpeedKhz = stats.linkSpeedKhz;
         status.missedDeadlines = stats?.missedDeadlines ?? 0;
         status.unlimited = stats?.unlimited ?? this.unlimitedEnabled();
         status.unlimitedActive = stats?.unlimitedActive === true;
@@ -1037,6 +1041,7 @@ class LiveWatchController {
         status.pauseReason =
             stats?.pauseReason ?? (this.host._samplingCoordinator.backpressured ? "archive_backpressure" : null);
         if (this.lastDisconnect) status.lastDisconnect = this.lastDisconnect;
+        if (this.lastStartError) status.lastStartError = this.lastStartError;
         return withWriteAccessStatus(status);
     }
     // Stops the event-loop monitor; status() starts it again while sampling runs.
@@ -1075,6 +1080,7 @@ class LiveWatchController {
         if (this.stopPromise || this._startPromise)
             return Promise.reject(Object.assign(new Error(this.host._t("live.starting")), { code: "PROBE_BUSY" }));
         this.host._historyFeed.resetWarnings();
+        this.lastStartError = null;
         const generation = (this._startGeneration = (this._startGeneration || 0) + 1);
         const agentChart = consumer === "agent" && !this.agentChart && !this.host._livePanels.size;
         if (agentChart) {
@@ -1090,6 +1096,10 @@ class LiveWatchController {
                 if (agentChart) {
                     this.agentChart = null;
                     this.invalidateConsumerTypes();
+                }
+                if (generation === this._startGeneration) {
+                    this.lastStartError = serializeError(error);
+                    this.host._postConsumerStatuses(toUiError(error), true);
                 }
                 throw error;
             })
@@ -1245,6 +1255,11 @@ class LiveWatchController {
             const port = await this.host._resolveTclPort(cfg);
             if (startingLease.released || generation !== this._startGeneration) return;
             this.exitUnconfirmed = false;
+            const native =
+                cfg.get("samplingBackend", "openocd") === "probe-rs"
+                    ? await this.host._nativeSamplingService.prepare({ ...connection, probe: debuggerCfg, cwd })
+                    : {};
+            if (startingLease.released || generation !== this._startGeneration) return;
             session = new this._ManagedOpenOcdSession(
                 {
                     executable,
@@ -1254,6 +1269,7 @@ class LiveWatchController {
                     target: mcuCore,
                     ...connection,
                     adaptiveAdapterSpeed: "sampling",
+                    ...native,
                     cwd,
                     port,
                     intervalMs: clampSamplingIntervalMs(intervalMs ?? this.intervalMs, this.intervalMs)
@@ -1333,18 +1349,9 @@ class LiveWatchController {
                 if (closed !== false) {
                     this.session = null;
                     if (this.running) this._lease?.release();
-                }
+                } else this.exitUnconfirmed = true;
             }
             this.consumers.clear();
-            this.host._postConsumerStatuses(
-                {
-                    key: error.i18nKey,
-                    params: error.i18nParams,
-                    message: error.message,
-                    diagnostic: serializeError(error)
-                },
-                true
-            );
             throw error;
         } finally {
             if (!session || this.session !== session) startingLease.release();

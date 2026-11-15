@@ -23,7 +23,7 @@ scenario("Expose grouped bilingual settings without removed configuration keys",
     );
     assert.deepStrictEqual(
         groups.map((group) => Object.keys(group.properties).length),
-        [7, 7, 4, 15, 3]
+        [7, 7, 8, 15, 3]
     );
     for (const key of ["openocdPath", "gdbPath", "objdumpPath", "cubemxPath", "cubemx2Path"])
         assert.ok(groups[0].properties[`emberprobe.${key}`], `${key} belongs with tools and paths`);
@@ -36,7 +36,7 @@ scenario("Expose grouped bilingual settings without removed configuration keys",
     );
     const entries = groups.flatMap((group) => Object.entries(group.properties));
     const keys = entries.map(([key]) => key);
-    assert.strictEqual(keys.length, 36);
+    assert.strictEqual(keys.length, 40);
     assert.strictEqual(new Set(keys).size, keys.length);
     for (const key of [
         "probeSerial",
@@ -56,11 +56,21 @@ scenario("Expose grouped bilingual settings without removed configuration keys",
     }
 });
 
+scenario("Native sampling remains opt-in", () => {
+    const sampling = require("../package.json").contributes.configuration.find(
+        (group) => group.id === "emberprobe.sampling"
+    ).properties;
+    assert.strictEqual(sampling["emberprobe.samplingBackend"].default, "openocd");
+    assert.deepStrictEqual(sampling["emberprobe.samplingBackend"].enum, ["openocd", "probe-rs"]);
+});
+
 (async () => {
     const fixture = createFixture();
     const outside = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-outside-"));
     const { temp, elf, state, settings, store } = fixture;
     try {
+        for (const key of ["probeRsNativePath", "probeRsTargetDescription"])
+            await assert.rejects(store.update({ [key]: "untrusted" }), { code: "CONFIG_KEY_FORBIDDEN" });
         const snapshot = await store.update({
             elf: "firmware.elf",
             debugger: "cmsis-dap.cfg",
