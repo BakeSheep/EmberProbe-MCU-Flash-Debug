@@ -29,6 +29,9 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 - probe-rs 在烧录前核对自定义镜像与主 ELF，启动结果未确认时清除旧固件记录。暂停态变量写入绑定调试会话与停止代次，Agent 确认后才连接目标执行烧录或校验。
 - probe-rs checks custom images against the main ELF before programming and clears stale firmware records if launch cannot confirm the result. Paused variable writes bind to the debug session and stop, and Agent Flash attaches only after authorization.
 
+- probe-rs 支持带描述符和原值复核的运行态标量写入，提供原生探针枚举、芯片标识、RTT 短写回执及逐镜像烧录结果。
+- probe-rs adds guarded scalar writes while running, native probe enumeration and chip identification, RTT short-write receipts, and per-image flash results.
+
 ## [0.9.5] - 2026-11-29
 
 ### 烧录、探针与采样时钟 / Flashing, probes, and sampling clocks

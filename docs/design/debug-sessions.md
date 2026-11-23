@@ -4,7 +4,7 @@
 
 ## probe-rs 单核调试
 
-内置 DAP 与本地 GDB/MI 保持原有符号、源码、变量和停止代次处理。原生 helper 复用 probe-rs 0.32.0 所用的 [gdbstub 0.7.8](https://docs.rs/crate/gdbstub/0.7.8)，按依赖许可生成随包声明。helper 在打开同一个单核 Cortex-M Session 后绑定临时回环端口，为 GDB 提供通用寄存器、内存、硬件源码断点和运行控制。GDB 的源码断点和内部临时断点共用硬件比较器。数据断点、RTOS 任务级线程和多核需选择 OpenOCD。
+内置 DAP 与本地 GDB/MI 保持原有符号、源码、变量和停止代次处理。原生 helper 复用 probe-rs 0.32.0 所用的 [gdbstub 0.7.8](https://docs.rs/crate/gdbstub/0.7.8)，按依赖许可生成随包声明。helper 在打开同一个单核 Cortex-M Session 后绑定临时回环端口，为 GDB 提供通用寄存器、内存、硬件源码断点和运行控制。GDB 的源码断点和内部临时断点共用硬件比较器。helper 使用项目内的单核 Cortex-M 适配将 gdbstub 与采样主循环接在同一会话。DAP 在初始化时即按会话声明能力。数据断点、RTOS 任务级线程和多核需选择 OpenOCD。
 
 attach 先比对 ELF 的 Flash 段，GDB 接入时暂停当前核。launch 的所有加载文件在连接目标前完成摘要、地址、重叠、算法覆盖和主 ELF 重叠区段检查。连接后核对本次镜像未覆盖的主 ELF 区段，再一次烧录、读回并复位到暂停状态。空 `loadFiles` 只复位到暂停。重启复用当前会话，复位后重新进入入口点。Agent 的原生调试入口仅支持 attach，自动化烧录通过既有 Flash 确认流程。
 

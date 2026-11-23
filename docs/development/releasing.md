@@ -12,7 +12,7 @@ probe-rs 原生采样程序独立构建，不需要 Node 原生插件。安装 R
 CI 在 Windows x64、Linux x64 和 macOS runner 原生架构上构建及测试；Release 汇集这些产物，
 用 `node scripts/verify-probe-rs.js --release` 检查平台矩阵和哈希，恢复下载后的 Unix 执行权限，
 打包后再用 `node scripts/verify-probe-rs.js dist/emberprobe.vsix --release` 核对包内实际字节及权限。其他平台需自行构建，
-软件检查不代表该平台的探针驱动或实板已经验证。
+CI 也在各平台用隔离的 VS Code 配置实际安装 VSIX，验证扩展启动、helper 协议版本、完整性拒绝和缺包诊断。单平台开发包可用 `node test/e2e/runPackaged.js dist/emberprobe.vsix` 复跑，Linux 无桌面环境使用 `xvfb-run -a`。实板结果单独记录。
 
 Windows J-Link 驱动功能在本版随未签名的 helper 与 libwdi DLL 发布。Release 工作流在一次性 Windows runner 上构建它们，生成 SHA-256 清单，并验证构建产物与 VSIX 内字节一致；helper 在提权后还会核对配套 DLL 的 SHA-256。哈希校验不能提供发布者身份认证，Windows 可能显示“未知发布者”或根据本机策略阻止运行。发布 job 拆分最小权限：GitHub Release 仅申请 `contents: write`，使用短期 `GITHUB_TOKEN`；VS Code Marketplace 与 Open VSX 发布 job 绑定受保护的 `release` GitHub Environment（仅允许 `v*.*.*` 标签与 `master` 分支部署），仅申请 `contents: read` 和 `id-token: write`，通过 OIDC Trusted Publishing 签发短期凭证，不保存长期 PAT。建议保护 `v*` 标签，防止未审查的提交触发发布。
 

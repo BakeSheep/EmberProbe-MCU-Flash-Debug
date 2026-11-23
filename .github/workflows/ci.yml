@@ -45,6 +45,14 @@ jobs:
       - run: cargo test --locked --manifest-path native/probe-rs/Cargo.toml
       - run: npm run build:probe-rs
       - run: node scripts/verify-probe-rs.js
+      - run: npm ci
+      - run: npm run package
+      - name: Validate installed VSIX (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a node test/e2e/runPackaged.js
+      - name: Validate installed VSIX (Windows and macOS)
+        if: runner.os != 'Linux'
+        run: node test/e2e/runPackaged.js
       - name: Upload native sampler failure diagnostics
         if: failure()
         uses: actions/upload-artifact@v4
