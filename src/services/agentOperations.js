@@ -581,7 +581,10 @@ class AgentOperations {
                               return samples;
                           }
                       };
-                source = "debug-running-openocd";
+                source =
+                    managed.options?.samplingBackend === "probe-rs"
+                        ? "debug-running-probe-rs"
+                        : "debug-running-openocd";
             }
         }
         if (!session && options.peripheralAccess)
@@ -625,21 +628,26 @@ class AgentOperations {
                     });
             };
             try {
-                const debuggerCfg =
-                    this.host._context.workspaceState.get(CACHE_KEYS.debugger) ||
-                    (await this.host._probeConnectionService.resolveProbe());
+                this.host._samplingConfiguration?.assertAvailable("sampling");
+                const nativeBackend = this.host._samplingConfiguration?.status().backend === "probe-rs";
+                const debuggerCfg = nativeBackend
+                    ? ""
+                    : this.host._context.workspaceState.get(CACHE_KEYS.debugger) ||
+                      (await this.host._probeConnectionService.resolveProbe());
                 const mcuCore = this.host._context.workspaceState.get(CACHE_KEYS.mcuCore);
                 assertActive();
-                if (!debuggerCfg || !mcuCore) {
+                if (!nativeBackend && (!debuggerCfg || !mcuCore)) {
                     throw Object.assign(new Error(this.host._t("live.needConfig")), {
                         code: "CONFIG_INCOMPLETE",
                         i18nKey: "live.needConfig"
                     });
                 }
                 const cfg = this._vscode.workspace.getConfiguration("emberprobe");
-                const executable = await this.host._resolveOpenOcdPath(cfg.get("openocdPath", "openocd"));
+                const executable = nativeBackend
+                    ? undefined
+                    : await this.host._resolveOpenOcdPath(cfg.get("openocdPath", "openocd"));
                 assertActive();
-                if (!executable) {
+                if (!nativeBackend && !executable) {
                     throw Object.assign(new Error(this.host._t("live.notReady")), {
                         code: "OPENOCD_NOT_READY",
                         i18nKey: "live.notReady"
@@ -650,19 +658,16 @@ class AgentOperations {
                         code: "AGENT_READ_CANCELLED"
                     });
                 const { cwd } = this.host._commandContext();
-                const connection = await this.host._probeConnectionService.prepare({
-                    executable,
-                    probe: debuggerCfg,
-                    target: mcuCore,
-                    sampling: true
-                });
+                const connection = nativeBackend
+                    ? await this.host._nativeSamplingService.prepareStandalone(cwd)
+                    : await this.host._probeConnectionService.prepare({
+                          executable,
+                          probe: debuggerCfg,
+                          target: mcuCore,
+                          sampling: true
+                      });
                 assertActive();
-                const port = await this.host._resolveTclPort(cfg);
-                assertActive();
-                const native =
-                    cfg.get("samplingBackend", "openocd") === "probe-rs"
-                        ? await this.host._nativeSamplingService.prepare({ ...connection, probe: debuggerCfg, cwd })
-                        : {};
+                const port = nativeBackend ? undefined : await this.host._resolveTclPort(cfg);
                 assertActive();
                 session = new this._ManagedOpenOcdSession(
                     {
@@ -673,13 +678,13 @@ class AgentOperations {
                         target: mcuCore,
                         ...connection,
                         adaptiveAdapterSpeed: total > 1 ? "agent" : false,
-                        ...native,
                         cwd,
                         port,
                         intervalMs: 10000
                     },
                     {
                         onConnectionConfirmed: () => {
+                            if (nativeBackend) return;
                             if (!operationLease.released && this.readSession === session)
                                 void this.host._probeConnectionService.recordSuccess(session.options);
                         }

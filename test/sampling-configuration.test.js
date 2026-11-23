@@ -15,6 +15,7 @@ async function main() {
     let pick;
     fixture.vscode.window = { showQuickPick: (...args) => pick(...args) };
     const host = {
+        _probeCoordinator: { anyActive: () => busy },
         _assertConnectionEditable() {
             if (busy) throw new Error("busy");
         },
@@ -36,7 +37,7 @@ async function main() {
                 return options[1];
             };
             assert.equal(await controller.selectBackend(), true);
-            assert.equal(fixture.settings.get("samplingBackend"), "probe-rs");
+            assert.equal(fixture.settings.get("backend"), "probe-rs");
             assert.equal(changed, 1);
             pick = async () => undefined;
             assert.equal(await controller.selectBackend(), null);
@@ -55,10 +56,38 @@ async function main() {
             };
             assert.equal(await controller.selectChip(), true);
             assert.equal(fixture.settings.get("probeRsChip"), chips[0].name);
-            assert.equal(fixture.settings.get("samplingBackend"), "probe-rs");
+            assert.equal(fixture.settings.get("backend"), "probe-rs");
             assert.equal(fixture.state.get(fixture.cacheKeys.mcuCore), "stm32f4x.cfg");
             pick = async () => undefined;
             assert.equal(await controller.selectChip(), null);
+        });
+        await scenario("settings changes wait for probe release and unsupported actions report a recovery", () => {
+            assert.equal(controller.status().backend, "probe-rs");
+            assert.throws(() => controller.assertAvailable("flash"), {
+                code: "BACKEND_UNSUPPORTED",
+                i18nKey: "backend.flash"
+            });
+            busy = true;
+            fixture.settings.set("backend", "openocd");
+            assert.equal(controller.status().pending, true);
+            assert.throws(() => controller.assertAvailable("sampling"), { code: "PROBE_CONFIGURATION_BUSY" });
+            busy = false;
+            assert.equal(controller.status().backend, "openocd");
+            controller.assertAvailable("flash");
+            fixture.settings.set("backend", "probe-rs");
+        });
+        await scenario("Native Flash availability follows the built-in MCU, description and transport", () => {
+            fixture.settings.set("probeRsChip", "");
+            assert.throws(() => controller.assertAvailable("flash"), { i18nKey: "native.chipRequired" });
+            fixture.settings.set("probeRsChip", "STM32H750VBTx");
+            controller.assertAvailable("flash");
+            fixture.settings.set("transport", "jtag");
+            assert.throws(() => controller.assertAvailable("flash"), { i18nKey: "backend.flashSwd" });
+            fixture.settings.set("transport", "swd");
+            fixture.settings.set("probeRsTargetDescription", "custom.yaml");
+            assert.throws(() => controller.assertAvailable("flash"), { i18nKey: "backend.flash" });
+            fixture.settings.delete("probeRsTargetDescription");
+            controller.assertAvailable("flash");
         });
         await scenario("busy sessions and settings changed during a picker cannot save stale selections", async () => {
             busy = true;
@@ -91,7 +120,7 @@ async function main() {
             };
             assert.equal(await controller.selectChip(), null);
             pick = async (options) => {
-                fixture.settings.set("samplingBackend", "openocd");
+                fixture.settings.set("backend", "openocd");
                 return options[1];
             };
             assert.equal(await controller.selectBackend(), null);

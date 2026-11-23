@@ -130,31 +130,57 @@ scenario("List all installed CubeMX2 pack versions and warn only for incompatibl
 
 scenario("MCU configuration exposes both target formats and a native backend choice", () => {
     const view = render(
-        getModernWebviewContent({ ...configured, samplingBackend: "probe-rs", probeRsChip: "STM32C593RGT6" }, "zh")
+        getModernWebviewContent({ ...configured, backend: "probe-rs", probeRsChip: "STM32C593RGT6" }, "zh")
     );
     try {
         view.assertHealthy();
         const row = (command) =>
             view.document.querySelector(`#mcuConfigSection [data-command="mcu-vscode.${command}"]`);
-        assert.equal(row("selectSamplingBackend").querySelector("small").textContent, "probe-rs");
+        assert.equal(row("selectBackend").querySelector("small").textContent, "probe-rs");
         assert.equal(row("selectProbeRsChip").querySelector("small").textContent, "STM32C593RGT6");
         assert.equal(row("selectMcuCore").querySelector("small").textContent, "stm32f4x.cfg");
         assert.equal(view.document.getElementById("mcuConfigSummary").textContent, "STM32C593RGT6 · ST-Link");
         row("selectProbeRsChip").click();
         assert.ok(view.messages.some((message) => message.cmd === "mcu-vscode.selectProbeRsChip"));
-        row("selectSamplingBackend").click();
-        assert.ok(view.messages.some((message) => message.cmd === "mcu-vscode.selectSamplingBackend"));
+        row("selectBackend").click();
+        assert.ok(view.messages.some((message) => message.cmd === "mcu-vscode.selectBackend"));
         view.send({ type: "setLang", lang: "en" });
         assert.ok(row("selectProbeRsChip").textContent.includes("probe-rs MCU model"));
     } finally {
         view.close();
     }
-    const missing = render(getModernWebviewContent({ ...configured, samplingBackend: "probe-rs" }, "en"));
+    const missing = render(getModernWebviewContent({ ...configured, backend: "probe-rs" }, "en"));
     try {
         missing.assertHealthy();
         assert.equal(missing.document.getElementById("mcuConfigSummary").textContent, "");
     } finally {
         missing.close();
+    }
+});
+
+scenario("Explain unavailable hardware actions and offer a switch when the probe is idle", () => {
+    const page = render(getModernWebviewContent(configured, "zh"));
+    try {
+        const status = { type: "backendStatus", backend: "probe-rs", unavailable: { flash: "backend.flash" } };
+        page.send(status);
+        const download = page.document.querySelector('[data-command="mcu-vscode.download"]');
+        const hint = page.document.getElementById(download.getAttribute("aria-describedby"));
+        assert.match(hint.textContent, /暂不支持烧录/);
+        const messageCount = page.messages.length;
+        download.click();
+        assert.equal(page.messages.length, messageCount);
+        hint.querySelector("button").click();
+        assert.equal(page.messages.at(-1).cmd, "mcu-vscode.switchToOpenOcd");
+        page.send({ type: "probeOperationStatus", operations: { liveWatch: true }, backend: status });
+        assert.equal(hint.querySelector("button").disabled, true);
+        page.send({ type: "setLang", lang: "en" });
+        assert.match(hint.textContent, /Flashing is unavailable/);
+        page.send({ type: "backendStatus", backend: "openocd", unavailable: {} });
+        assert.equal(hint.hidden, true);
+        assert.equal(download.hasAttribute("aria-disabled"), false);
+        page.assertHealthy();
+    } finally {
+        page.close();
     }
 });
 

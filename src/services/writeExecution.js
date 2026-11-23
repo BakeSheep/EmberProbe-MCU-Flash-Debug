@@ -17,6 +17,21 @@ const { CACHE_KEYS } = require("../cacheKeys");
 const { SYSTEM_CLOCK } = require("../samplingClock");
 const { runtimeWriteRequests, resolveRuntimeWriteTargets, validateRuntimeWritePlan } = require("./runtimeWritePlan");
 
+function nativeWriteUnavailable(key, message, code = "BACKEND_UNSUPPORTED") {
+    return Object.assign(new Error(message), { code, i18nKey: key, retryable: false });
+}
+
+function assertNativeWritePlan(connection, plan) {
+    if (
+        connection.kind === "probe-rs" &&
+        (plan.runtimeChecks?.length || plan.items.some((item) => item.runtimeWrite || !isNonHaltingWordWrite(item)))
+    )
+        throw nativeWriteUnavailable(
+            "backend.nativeWordWrites",
+            "probe-rs variable writes require aligned 32-bit values at fixed addresses"
+        );
+}
+
 const TARGET_CHANGED_WRITE_MESSAGES = {
     notWritten: "The target or session changed before the write. Nothing was written.",
     unverified:
@@ -134,20 +149,18 @@ class WriteExecution {
     sessionConnection(session) {
         this.assertSessionCurrent(session);
         if (session === this.host._debugBridge) {
-            if (
-                this.host.debugLaunch.managedServer?.options &&
-                !this.host.debugLaunch.managedGroup &&
-                !this.host._externalDebug?.active
-            )
-                return writeConnectionIdentity(this.host.debugLaunch.managedServer.options);
+            const options = this.host.debugLaunch.managedServer?.options;
+            const native = options?.samplingBackend === "probe-rs";
+            if (options && !native && !this.host.debugLaunch.managedGroup && !this.host._externalDebug?.active)
+                return writeConnectionIdentity(options);
             const active = this.host._debugBridge.activeSession;
             if (!active) this.host._debugBridge.assertUniqueSession();
             return writeConnectionIdentity({
                 kind: "dap",
-                selectionIdentity: this.host.debugLaunch.managedServer?.options?.selectionIdentity,
+                selectionIdentity: options?.selectionIdentity,
                 sessionId: active.id,
                 workspace: active.workspaceFolder?.uri?.fsPath || "",
-                ...(active.configuration?.servertype === "external"
+                ...(native || active.configuration?.servertype === "external"
                     ? { stopEpoch: this.host._debugBridge.stopEpoch }
                     : {})
             });
@@ -156,10 +169,25 @@ class WriteExecution {
     }
     async prepareConnection() {
         this.assertGroupedReadElf();
-        if (this.host._sampling.running && this.host._sampling.session)
-            return this.sessionConnection(this.host._sampling.session);
         if (this.host._debugBridge.activeSession && this.host._debugBridge.agentStatus().state === "paused")
             return this.sessionConnection(this.host._debugBridge);
+        if (this.host._samplingConfiguration?.status().backend === "probe-rs") {
+            const session = this.host._sampling.session;
+            if (!this.host._sampling.running || session?.options?.samplingBackend !== "probe-rs")
+                throw nativeWriteUnavailable(
+                    "backend.nativeWriteNeedsSampling",
+                    "Start probe-rs sampling before writing variables",
+                    "PROBE_SESSION_MISSING"
+                );
+            if (!session.capabilities?.write)
+                throw nativeWriteUnavailable(
+                    "backend.nativeWriteUnavailable",
+                    "The current probe-rs helper does not support variable writes"
+                );
+            return this.sessionConnection(session);
+        }
+        if (this.host._sampling.running && this.host._sampling.session)
+            return this.sessionConnection(this.host._sampling.session);
         // A managed debug server remains the connection that will execute an
         // Agent write even while the DAP bridge is between stop events and reports
         // canWrite=false. Bind the confirmation to that server instead of preparing
@@ -318,6 +346,7 @@ class WriteExecution {
         if (this.host._debugBridge.agentStatus().state === "paused")
             return resolve(this.host._debugBridge, "debug-dap");
         if (this.host.debugLaunch.managedServer && this.host._debugBridge.agentStatus().state === "running") {
+            if (this.host.debugLaunch.managedServer.capabilities?.write === false) throw runtimeWriteDisabledError();
             if (this.host.debugLaunch.managedServer.capabilities?.runtimeRead === false)
                 throw Object.assign(new Error("Pause the selected core before reading multicore memory"), {
                     code: "DEBUG_RUNTIME_READ_UNSUPPORTED"
@@ -328,6 +357,15 @@ class WriteExecution {
             return resolve(this.host._sampling.session, "active-sampling");
         return this.host._agentOps.withProbe(({ session, source }) => resolve(session, source));
     }
+    assertNativeDebugElf(session, plan) {
+        if (session !== this.host._debugBridge) return;
+        const options = this.host.debugLaunch.managedServer?.options;
+        if (options?.samplingBackend === "probe-rs" && plan.elfResult?.elf?.sha256 !== options.native?.elfSha256)
+            throw Object.assign(new Error("Select the ELF verified by the active probe-rs debug session"), {
+                code: "DEBUG_ELF_SESSION_MISMATCH"
+            });
+    }
+
     // Parses a write request: only scalar symbols and single scalar leaf paths of composites are allowed, and the
     // target address must lie in a writable ELF section (SHF_ALLOC|SHF_WRITE, i.e. .data/.bss), so flash and peripheral
     // registers are never written by mistake.
@@ -341,6 +379,8 @@ class WriteExecution {
                 details: { expected: plan.connection, actual: connection }
             });
         const { elfResult, items } = plan;
+        assertNativeWritePlan(connection, plan);
+        this.assertNativeDebugElf(session, plan);
         if (plan.runtimeChecks) {
             validateRuntimeWritePlan(plan);
             if (
@@ -381,7 +421,9 @@ class WriteExecution {
                 })),
                 5000,
                 plan.runtimeChecks || [],
-                session === this.host._debugBridge ? plan.runtimeContext?.stopEpoch : plan.runtimeContext?.targetEpoch,
+                session === this.host._debugBridge
+                    ? (plan.runtimeContext?.stopEpoch ?? plan.connection.stopEpoch)
+                    : plan.runtimeContext?.targetEpoch,
                 plan.sidebarGuard
             );
         } catch (error) {
@@ -500,8 +542,15 @@ class WriteExecution {
         // "false" or 0 must never be read as a request to remember write permission.
         if (params.remember !== undefined && typeof params.remember !== "boolean")
             throw Object.assign(new Error("remember must be a boolean"), { code: "INVALID_PARAMS" });
-        return this.preparePlan(params.values, null, async (plan, active) => {
-            plan.connection ||= await this.prepareConnection();
+        const bridge = this.host._debugBridge;
+        const paused = bridge?.activeSession && bridge.agentStatus().state === "paused";
+        const nativeSampling = !paused && this.host._samplingConfiguration?.status().backend === "probe-rs";
+        const nativeConnection = nativeSampling ? await this.prepareConnection() : null;
+        const nativeSession = nativeSampling ? this.host._sampling.session : null;
+        return this.preparePlan(params.values, nativeSession, async (plan, active) => {
+            plan.connection ||= nativeConnection || (await this.prepareConnection());
+            assertNativeWritePlan(plan.connection, plan);
+            if (paused) this.assertNativeDebugElf(bridge, plan);
             const consistency = this.firmwareConsistency(plan.elfResult);
             // A remembered write permission never applies while the ELF differs from the last
             // EmberProbe-programmed image: the addresses may target different data on the device.
@@ -511,6 +560,10 @@ class WriteExecution {
                 allowTrusted: consistency.firmwareConsistency.status !== "mismatch"
             });
             if (!authorization.authorized) return { ...authorization.response, ...consistency };
+            if (nativeSession) {
+                const result = await this.execute(nativeSession, "probe-rs", plan);
+                return { ...result, ...consistency, permission: await this.permissionGrant(authorization, plan) };
+            }
             // Use the real DAP bridge for a paused managed debug session. The generic Agent probe
             // helper deliberately wraps paused reads in a read-only session; passing that wrapper to
             // the write path loses the DAP connection identity between confirmation and execution.
@@ -523,6 +576,8 @@ class WriteExecution {
                 return { ...result, ...consistency, permission: await this.permissionGrant(authorization, plan) };
             }
             if (this.host.debugLaunch.managedServer && this.host._debugBridge.agentStatus().state === "running") {
+                if (this.host.debugLaunch.managedServer.capabilities?.write === false)
+                    throw runtimeWriteDisabledError();
                 const result = await this.execute(this.host.debugLaunch.managedServer, "debug-running-openocd", plan);
                 return { ...result, ...consistency, permission: await this.permissionGrant(authorization, plan) };
             }
@@ -688,7 +743,8 @@ class WriteExecution {
                 code: "ELF_TARGET_MISMATCH",
                 i18nKey: "sb.writeFirmwareMismatchDeclined"
             });
-        if (!currentStatus.haltWrite && !plan.items.every(isNonHaltingWordWrite)) throw runtimeWriteDisabledError();
+        if (!currentStatus.haltWrite && currentStatus.source !== "probe-rs" && !plan.items.every(isNonHaltingWordWrite))
+            throw runtimeWriteDisabledError();
         plan.connection = this.sessionConnection(session);
         // UI writes are already serialized and the bridge rejects concurrent DAP operations itself;
         // posting a "writing" status here would disable the write controls mid-drag.

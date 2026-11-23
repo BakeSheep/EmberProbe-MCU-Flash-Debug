@@ -122,6 +122,7 @@ function makeController(host, options = {}) {
     const statuses = [];
     const controller = new RttController(host, {
         vscode: options.vscode || fakeVscode,
+        ManagedOpenOcdSession: options.ManagedOpenOcdSession,
         clock: options.clock || new FakeClock(),
         findFreePort: options.findFreePort || (async () => 19021),
         rttSettings: "rttSettings" in options ? options.rttSettings : () => ({ controlBlockAddress: "0x24000000" }),
@@ -137,6 +138,146 @@ function makeController(host, options = {}) {
 }
 
 (async () => {
+    await scenario("native RTT borrows sampling, uses no TCP, and confirms the configured down channel", async () => {
+        const clock = new FakeClock();
+        const host = fakeHost();
+        const calls = [];
+        const down = { index: 4, name: "Input", size: 16, flags: 0, mode: "skip" };
+        const channels = { up: oneChannel.up, down: [down] };
+        let poll = 0;
+        host._sampling = {
+            running: true,
+            session: {
+                capabilities: { rtt: true },
+                rttControl: async (request) => {
+                    calls.push(request);
+                    if (request.operation === "start") return { channels };
+                    if (request.operation === "poll") return { bytes: poll++ === 0 ? [72, 105, 10] : [] };
+                    if (request.operation === "send") return { written: request.bytes.length };
+                    return {};
+                }
+            }
+        };
+        const { controller } = makeController(host, {
+            clock,
+            findFreePort: () => assert.fail("Native RTT must not allocate a TCP port"),
+            rttSettings: () => ({ controlBlockAddress: "0x24000000", channels: [{ index: 0, down: 4 }] })
+        });
+        await controller.start();
+        await clock.advance(1);
+        assert.equal(controller.status().source, "live-watch");
+        assert.equal(controller.status().buffers[0].connected, true);
+        assert.deepEqual(controller.read(0).data, Buffer.from("Hi\n"));
+        assert.equal(await controller.write(0, Buffer.from("ok")), 2);
+        assert.deepEqual(calls.at(-1), { operation: "send", channel: 4, bytes: [111, 107] });
+        const oldInput = controller.write(0, Buffer.from("stale"));
+        const rejected = assert.rejects(oldInput, { code: "RTT_CANCELLED" });
+        await controller.stop();
+        await rejected;
+        const before = calls.length;
+        await clock.advance(100);
+        assert.equal(calls.length, before);
+        assert.equal(calls.at(-1).operation, "stop");
+        assert.equal(host._probeCoordinator.anyActive(), false);
+    });
+    await scenario("native RTT waits through debug reset, then attaches with a fresh generation", async () => {
+        const clock = new FakeClock();
+        const calls = [];
+        let automatic = 0;
+        let firmwareReady = true;
+        const session = {
+            ready: true,
+            capabilities: { rtt: true, runtimeRead: true },
+            async rttControl({ operation }) {
+                calls.push(operation);
+                if (operation === "start") {
+                    if (!firmwareReady)
+                        throw Object.assign(new Error("RTT control block is not yet initialized"), {
+                            code: "RTT_CONTROL_BLOCK_NOT_FOUND",
+                            retryable: true
+                        });
+                    return { channels: oneChannel };
+                }
+                if (operation === "poll") return { bytes: [72, 105, 10] };
+                return {};
+            }
+        };
+        const host = fakeHost({ debugLaunch: { managedServer: session } });
+        const lease = host._probeCoordinator.acquire("debugServer");
+        const { controller } = makeController(host, {
+            clock,
+            autoStart: () => true,
+            onAutoStart: () => automatic++
+        });
+        try {
+            await controller.start();
+            await clock.advance(1);
+            const generation = controller.status().buffers[0].generation;
+            assert.equal(controller.status().source, "debug-server");
+            controller.suspendForDebugTransition(session);
+            await flushQueue(controller);
+            assert.equal(controller.status().state, "pending-host");
+            const suspended = calls.length;
+            controller.onSessionsChanged();
+            await flushQueue(controller);
+            await clock.advance(100);
+            assert.equal(calls.length, suspended, "Do not poll or reattach while GDB resets the core");
+            firmwareReady = false;
+            controller.resumeAfterDebugTransition(session);
+            await flushQueue(controller);
+            assert.equal(controller.status().state, "starting");
+            firmwareReady = true;
+            await clock.advance(300);
+            await flushQueue(controller);
+            assert.equal(controller.status().state, "running");
+            assert(controller.status().buffers[0].generation > generation);
+            assert.equal(host._probeCoordinator.firstActive(), "debugServer");
+            controller.suspendForDebugTransition(session);
+            await flushQueue(controller);
+            await controller.stop();
+            controller.resumeAfterDebugTransition(session);
+            assert.equal(automatic, 0);
+            assert.equal(controller.status().state, "stopped");
+        } finally {
+            await controller.stop();
+            lease.release();
+        }
+    });
+    await scenario("native standalone RTT prepares only the native helper and releases its lease", async () => {
+        const order = [];
+        const prepared = { samplingBackend: "probe-rs", nativeExecutable: "helper", native: {} };
+        const host = fakeHost({
+            _samplingConfiguration: { status: () => ({ backend: "probe-rs" }), assertAvailable() {} },
+            _nativeSamplingService: {
+                prepareStandalone: async (cwd) => {
+                    assert.equal(cwd, "C:/work");
+                    return prepared;
+                }
+            },
+            _resolveOpenOcdPath: () => assert.fail("Native RTT must not resolve OpenOCD")
+        });
+        const Own = ownSessionClass(order);
+        class NativeSession extends Own {
+            constructor(options, handlers) {
+                super(options, handlers);
+                this.capabilities = { rtt: true };
+                assert.equal(options.nativeExecutable, prepared.nativeExecutable);
+            }
+        }
+        const { controller } = makeController(host, {
+            ManagedOpenOcdSession: NativeSession,
+            findFreePort: () => assert.fail("Native RTT must not allocate a TCP port")
+        });
+        await controller.start();
+        assert.equal(controller.status().source, "own-session");
+        assert.ok(host._probeCoordinator.anyActive());
+        await controller.stop();
+        assert.deepEqual(
+            order.map((entry) => entry.type),
+            ["ownStart", "ownStop"]
+        );
+        assert.equal(host._probeCoordinator.anyActive(), false);
+    });
     await scenario("native sampling blocks RTT before creating a competing connection", async () => {
         const host = fakeHost();
         host._sampling = { running: true, session: { capabilities: { rtt: false } } };
@@ -1124,6 +1265,27 @@ function makeController(host, options = {}) {
         await flushQueue(controller);
         assert.strictEqual(controller.status().state, "running");
         await controller.stop();
+    });
+
+    await scenario("RTT does not restart its OpenOCD process after a switch to probe-rs", async () => {
+        const host = fakeHost();
+        const clock = new FakeClock();
+        const { controller } = makeController(host, { clock });
+        controller._ManagedOpenOcdSession = ownSessionClass([]);
+        await controller.start();
+        await controller.yieldForRestart("liveWatch");
+        host._samplingConfiguration = {
+            assertAvailable(feature) {
+                assert.equal(feature, "rtt");
+                throw Object.assign(new Error("RTT is unavailable with probe-rs"), { code: "BACKEND_UNSUPPORTED" });
+            }
+        };
+        host._resolveOpenOcdPath = async () => assert.fail("RTT restarted OpenOCD");
+        await clock.advance(1000);
+        await flushQueue(controller);
+        assert.equal(controller.status().state, "stopped");
+        assert.equal(controller.status().reason, "resume-failed");
+        assert.equal(host._probeCoordinator.anyActive(), false);
     });
 
     await scenario("an operation that never hosted a session does not strand a pending controller", async () => {

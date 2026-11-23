@@ -11,6 +11,16 @@ const { normalizeTargetSelection } = require("../skills/_emberprobe/openocd-laun
 function writeConnectionIdentity(connection) {
     if (!connection) return null;
     assertWriteIdentity(connection);
+    if (connection.samplingBackend === "probe-rs" || connection.kind === "probe-rs") {
+        return {
+            kind: "probe-rs",
+            probe: connection.native
+                ? `${connection.native.vendorId}:${connection.native.productId}:${connection.native.serial}`
+                : connection.probe,
+            target: connection.native?.chip || connection.target,
+            sessionId: connection.nativeConnectionId || connection.sessionId
+        };
+    }
     if (connection.kind === "dap") {
         return {
             kind: "dap",
@@ -31,7 +41,7 @@ function connectionFingerprint(plan) {
     const identity = writeConnectionIdentity(plan?.connection);
     if (
         !identity ||
-        (identity.kind === "dap"
+        (identity.kind === "dap" || identity.kind === "probe-rs"
             ? !("sessionId" in identity) || !identity.sessionId
             : !("probe" in identity) || !identity.probe || !identity.target)
     )

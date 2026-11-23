@@ -6,6 +6,12 @@
 // Register every new compatibility path here, with its removal release, instead of leaving it to be found later.
 const COMPAT_LAYERS = Object.freeze([
     {
+        id: "probe-rs-sampling-backend-setting",
+        purpose: "Explains that the previously experimental sampling-only setting requires an explicit backend choice",
+        removeIn: "1.0.0",
+        sites: [{ file: "src/services/samplingConfiguration.js", marker: "samplingBackend" }]
+    },
+    {
         id: "agent-bridge-legacy-pointer",
         purpose: "Writes the workspace Bridge pointer and legacy descriptor read by skill scripts installed by v0.8",
         removeIn: "1.0.0",

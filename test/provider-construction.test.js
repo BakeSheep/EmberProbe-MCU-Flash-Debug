@@ -8,24 +8,22 @@ const { createServices } = require("../src/composition");
 const { CACHE_KEYS } = require("../src/cacheKeys");
 
 (async () => {
-    await scenario("native standalone sampling uses common preflight and preserves its lease", async () => {
+    await scenario("native standalone sampling avoids OpenOCD and preserves its lease", async () => {
         const { provider, vscode, context, dispose } = createProvider();
         const sampling = provider._sampling;
         let nativeFailure = false;
         let exitConfirmed = true;
         try {
             vscode.workspace.getConfiguration = () => ({
-                get: (key, fallback) => (key === "samplingBackend" ? "probe-rs" : fallback)
+                get: (key, fallback) => (key === "backend" ? "probe-rs" : fallback)
             });
             await context.workspaceState.update(CACHE_KEYS.debugger, "cmsis-dap.cfg");
-            await context.workspaceState.update(CACHE_KEYS.mcuCore, "stm32c5x.cfg");
-            provider._resolveOpenOcdPath = async () => "preflight-openocd";
-            provider._resolveTclPort = async () => 6666;
-            const connection = { deviceId: "selected-usb" };
-            provider._probeConnectionService.prepare = async () => connection;
+            provider._resolveOpenOcdPath = async () => assert.fail("native sampling resolved OpenOCD");
+            provider._resolveTclPort = async () => assert.fail("native sampling requested a Tcl port");
+            provider._probeConnectionService.prepare = async () =>
+                assert.fail("native sampling used OpenOCD preflight");
             let prepared = 0;
-            provider._nativeSamplingService.prepare = async (input) => {
-                assert.equal(input.deviceId, connection.deviceId);
+            provider._nativeSamplingService.prepareStandalone = async () => {
                 assert.equal(provider._probeCoordinator.anyActive(), true);
                 prepared++;
                 return { samplingBackend: "probe-rs", nativeExecutable: "native-fixture" };
@@ -59,6 +57,9 @@ const { CACHE_KEYS } = require("../src/cacheKeys");
             assert.equal(sampling.status().canWrite, false);
             assert.equal(sampling.status().haltWrite, false);
             assert.equal(sampling.status().linkSpeedKhz, 1000);
+            assert.equal(sampling.samplingSpeedState().fixedClock, true);
+            assert.equal(sampling.samplingSpeedState().adaptive, false);
+            await assert.rejects(sampling.setSamplingSpeed({ adaptive: true }), { code: "BACKEND_UNSUPPORTED" });
             const applyPlan = sampling.applySamplingPlan;
             sampling.applySamplingPlan = () => {
                 throw new Error("invalid updated plan");
@@ -73,7 +74,7 @@ const { CACHE_KEYS } = require("../src/cacheKeys");
             sampling.applySamplingPlan = applyPlan;
             await sampling.stop();
             assert.equal(provider._probeCoordinator.anyActive(), false);
-            provider._nativeSamplingService.prepare = async () => {
+            provider._nativeSamplingService.prepareStandalone = async () => {
                 throw new Error("native preflight failed");
             };
             await assert.rejects(sampling.start(), /native preflight failed/);
@@ -82,7 +83,7 @@ const { CACHE_KEYS } = require("../src/cacheKeys");
             assert.equal(sampling.status().running, false, "a failed start must turn the shared sampling switch off");
             assert.equal(sampling.status().intentEnabled, false);
             assert.match(sampling.status().lastStartError.message, /native preflight failed/);
-            provider._nativeSamplingService.prepare = async () => ({ samplingBackend: "probe-rs" });
+            provider._nativeSamplingService.prepareStandalone = async () => ({ samplingBackend: "probe-rs" });
             nativeFailure = true;
             exitConfirmed = false;
             await assert.rejects(sampling.start(), /native startup failed/);

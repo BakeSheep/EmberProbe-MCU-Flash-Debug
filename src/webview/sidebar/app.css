@@ -1125,3 +1125,7 @@ body.easter-egg-active > :not(#easterEggStage) {
         font-size: 16px;
     }
 }
+
+.backend-hint { padding: 5px 8px; color: var(--vscode-descriptionForeground); }
+.backend-hint > .mini { margin-inline-start: 6px; }
+[aria-disabled="true"][aria-describedby^="backendHint-"] { opacity: .55; cursor: not-allowed; }

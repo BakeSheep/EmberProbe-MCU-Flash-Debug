@@ -22,7 +22,7 @@ class SamplingSession {
         this.pending = new Map();
         this.capabilities =
             options.samplingBackend === "probe-rs"
-                ? { read: true, write: false, peripherals: false, rtt: false }
+                ? { read: true, runtimeRead: false, write: false, peripherals: false, rtt: false }
                 : undefined;
         this.worker = new Worker(workerPath, {
             workerData: { ...options, isolated: false }
@@ -176,8 +176,8 @@ class SamplingSession {
     get targetEpoch() {
         return this._workerTargetEpoch + this._targetInvalidations - this._workerTargetInvalidations;
     }
-    invalidateTarget() {
-        this.notify("invalidateTarget", []);
+    invalidateTarget(preserveRtt = false) {
+        this.notify("invalidateTarget", [preserveRtt]);
     }
     // Holding delivery keeps the sampling clock and generation: queued samples arrive after release.
     setDeliveryHold(held) {

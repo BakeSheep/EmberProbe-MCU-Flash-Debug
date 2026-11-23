@@ -5,6 +5,24 @@ const { AgentDebugInspection } = require("./agentDebugInspection");
 const { RttAgentService } = require("./rttAgentService");
 const { AgentDataBreakpoints } = require("./agentDataBreakpoints");
 
+const FEATURES = {
+    "flash.authorize": "flash",
+    "flash.execute": "flash",
+    "flash.verify": "flash",
+    "flash.permission": "flash",
+    "rtt.start": "rtt",
+    "rtt.write": "rtt",
+    "rtt.input.permission": "rtt",
+    "variables.write": "variables",
+    "variables.write.permission": "variables",
+    "target.control": "chip",
+    "fault.read": "chip",
+    "peripherals.read": "peripherals",
+    "peripherals.write": "peripherals",
+    "rtos.snapshot": "rtos",
+    "debug.start": "debug"
+};
+
 function createAgentRoutes(host, probes = listProbes) {
     const listProbes = probes;
     let inspection;
@@ -18,14 +36,24 @@ function createAgentRoutes(host, probes = listProbes) {
             bridge: host._debugBridge,
             group: host._sidebarDataBreakpoints
         }));
-    return {
+    const routes = {
         "config.get": async (params) => {
             const snapshot = await host._configurationSnapshot();
-            if (params?.resolveOpenOcd === true)
+            if (params?.resolveOpenOcd === true) {
+                if (snapshot.backend === "probe-rs") {
+                    try {
+                        host._samplingConfiguration?.assertAvailable("flash");
+                        return snapshot;
+                    } catch (error) {
+                        return { ...snapshot, flashUnavailable: { code: error.code, message: error.message } };
+                    }
+                }
+                host._samplingConfiguration?.assertAvailable("flash");
                 return {
                     ...snapshot,
                     resolvedOpenOcdPath: await host._agentFlashService.resolveOpenOcd(snapshot.openocdPath)
                 };
+            }
             return snapshot;
         },
         "probe.list": async (params = {}) => {
@@ -127,17 +155,33 @@ function createAgentRoutes(host, probes = listProbes) {
             return host._rtosViewService.refresh(params?.includeStackUsage !== false);
         },
         "debug.select": (params) => host._selectDebugSession(params || {}),
-        "debug.start": (params) => host._debugControlService.start(params || {}),
+        "debug.start": (params) => {
+            if (host._samplingConfiguration?.status?.()?.backend === "probe-rs" && params?.attach !== true)
+                throw Object.assign(new Error("Use the Flash confirmation flow before attaching with probe-rs"), {
+                    code: "FLASH_CONFIRMATION_REQUIRED",
+                    retryable: false
+                });
+            return host._debugControlService.start(params || {});
+        },
         "debug.control": (params) => host._debugControlService.control(params || {}),
         "debug.breakpoints.list": async () => ({
             ...(await host._debugControlService.listBreakpoints()),
             dataBreakpoints: await dataBreakpoints().list()
         }),
         // Data breakpoints are the sidebar's watchpoint group in the built-in debugger, not VS Code breakpoints.
-        "debug.breakpoints.update": (params) =>
-            params?.type === "data"
-                ? dataBreakpoints().update(params)
-                : host._debugControlService.updateBreakpoints(params || {})
+        "debug.breakpoints.update": (params) => {
+            if (params?.type !== "data") return host._debugControlService.updateBreakpoints(params || {});
+            host._samplingConfiguration?.assertAvailable("dataBreakpoints");
+            return dataBreakpoints().update(params);
+        }
     };
+    for (const [method, feature] of Object.entries(FEATURES)) {
+        const handle = routes[method];
+        routes[method] = (...args) => {
+            host._samplingConfiguration?.assertAvailable(feature);
+            return handle(...args);
+        };
+    }
+    return routes;
 }
 module.exports = { createAgentRoutes };

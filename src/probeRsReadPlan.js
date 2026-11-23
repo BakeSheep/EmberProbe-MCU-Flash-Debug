@@ -1,6 +1,6 @@
 "use strict";
 const { compileReadBatches, validateManagedReadPlan } = require("./liveWatchReadPlan");
-const { MultiRatePlan } = require("./services/multiRatePlan");
+const { MultiRatePlan, SIDEBAR_INTERVAL_MS } = require("./services/multiRatePlan");
 
 function nativeRecipe(items, ranges) {
     validateManagedReadPlan(items);
@@ -8,7 +8,7 @@ function nativeRecipe(items, ranges) {
         if (typeof item.name !== "string" || !item.name || item.name.length > 1024)
             throw Object.assign(new Error("Invalid native watch name"), { code: "INVALID_VARIABLE" });
         if (item.runtimeLayout)
-            throw Object.assign(new Error("Use OpenOCD for variables that require runtime pointer or STL traversal"), {
+            throw Object.assign(new Error("Static native plans cannot read runtime layouts"), {
                 code: "PROBE_RS_LAYOUT_UNSUPPORTED"
             });
         if (!ranges.some((range) => item.address >= range.start && item.address + item.size <= range.end))
@@ -42,7 +42,26 @@ function nativeRecipe(items, ranges) {
 }
 
 function nativePlan(plan) {
-    const rate = new MultiRatePlan(plan);
+    const { graphItems = [], sidebarItems = [], graphIntervalMs = 1000 / 30 } = plan;
+    const runtimeNames = new Set(
+        [...graphItems, ...sidebarItems].filter((item) => item.runtimeLayout).map((item) => item.name)
+    );
+    const fixed = (item) => !runtimeNames.has(item.name);
+    const runtime = (item) => runtimeNames.has(item.name);
+    const runtimeByName = new Map(
+        [...sidebarItems, ...graphItems].filter((item) => item.runtimeLayout).map((item) => [item.name, item])
+    );
+    const runtimeItems = (items) => items.filter(runtime).map((item) => runtimeByName.get(item.name));
+    const rate = new MultiRatePlan({
+        ...plan,
+        graphItems: graphItems.filter(fixed),
+        sidebarItems: sidebarItems.filter(fixed)
+    });
+    const runtimeRate = new MultiRatePlan({
+        graphItems: runtimeItems(graphItems),
+        sidebarItems: runtimeItems(sidebarItems),
+        graphIntervalMs: Math.max(graphIntervalMs, SIDEBAR_INTERVAL_MS)
+    });
     const ranges = plan.ramSectionRanges || [];
     const byName = new Map(rate.items.map((item) => [item.name, item]));
     const select = (items) => [...new Set(items.map((item) => item.name))].map((name) => byName.get(name));
@@ -52,7 +71,7 @@ function nativePlan(plan) {
         nativeRecipe(select(rate.sidebarItems), ranges),
         nativeRecipe(rate.items, ranges)
     ];
-    return { rate, recipes, ranges };
+    return { rate, runtimeRate, recipes, ranges };
 }
 
 function unpackRecipe(recipe, bytes, t) {

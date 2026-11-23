@@ -8,8 +8,8 @@ Use `scripts/program.js` from the Skill directory. Do not construct an OpenOCD s
     node <skill-dir>/scripts/program.js --workspace <workspace>
     ```
 
-2. Report the detected ELF and SHA-256, target, probe, OpenOCD executable, and compatibility result. Stop if detection is incomplete or OpenOCD is older than 0.12.0.
-3. If `flashAuthorization.authorized` is `true` with `mode: "full"`, the explicit sidebar grant covers this plan: report it and run `--execute` without `--confirmation-id`. With `mode: "workspace"`, report the remembered permission and `trustedExpiresAt` and likewise execute without an ID. Otherwise show the returned `flashAuthorization` plan and ask the user to approve. When `choices` includes `workspace`, offer it: it allows programming this ELF path through the same probe, target, transport, adapter speed and OpenOCD for 24 hours, including rebuilt images at that path. The initial request is not approval, and a confirmation ID must not be reused for a changed plan.
+2. Report the selected ELF and SHA-256, target, probe and backend. For OpenOCD also report the executable and compatibility result. For probe-rs include the selected USB probe, MCU model and algorithm from the authorization plan. Tell the user that attaching can clear hardware breakpoints and change MCU debug settings. Stop if preflight is incomplete.
+3. If `flashAuthorization.authorized` is `true` with `mode: "full"`, the explicit sidebar grant covers this plan: report it and run `--execute` without `--confirmation-id`. With `mode: "workspace"`, report the remembered permission and `trustedExpiresAt` and likewise execute without an ID. Otherwise show the returned `flashAuthorization` plan and ask the user to approve. When `choices` includes `workspace`, offer it: it covers rebuilt images at the same ELF path for 24 hours with the same hardware and backend settings. For probe-rs the remembered grant also binds the MCU UID and actual link speed checked after attachment. The initial request is not approval, and a confirmation ID must not be reused for a changed plan.
 4. When confirmation is required, only after explicit approval repeat the same command with:
 
     ```bash
@@ -23,9 +23,9 @@ Use `--permission` to inspect the remembered programming permission and `--reset
 When confirmation is required, the Agent conversation is the operation confirmation surface. Show the actual image digest
 and connection plan there and wait for the user's answer; EmberProbe does not display a
 second operation approval dialog. A returned ID alone is not a human answer. Denial ends the
-operation and must not be bypassed through direct OpenOCD execution. Flash verification has
-its own confirmation plan because it may halt and resume the target; its ID cannot program Flash.
+operation and must not be bypassed through a direct tool invocation. Flash verification has
+its own confirmation plan. Its ID cannot program Flash.
 
-The script resolves executable and configuration paths canonically, prevents workspace Tcl/config shadowing, backs up target work areas, and executes OpenOCD `program ... verify reset exit`. Report the ELF fingerprint, exit code, and concise result. On failure, include the actionable output tail.
+OpenOCD uses `program ... verify reset exit`. probe-rs checks all ELF load ranges, programs internal Flash, verifies read-back and resets the MCU. Report the ELF fingerprint, exit code, and concise result. On failure, include the actionable diagnostic.
 
-Explicit `--elf`, `--target`, `--probe`, and `--openocd` values take precedence over EmberProbe configuration and workspace/USB detection. Never guess values that detection cannot establish. On Windows, an incompatible OpenOCD can be replaced with EmberProbe's bundled xPack OpenOCD 0.12.0-7.
+For OpenOCD, explicit `--elf`, `--target`, `--probe`, and `--openocd` values take precedence over workspace/USB detection. For probe-rs, pass `--elf` to override the image and keep the workspace's MCU and USB probe selection. Never guess values that detection cannot establish.

@@ -177,12 +177,12 @@ function renderUnlimited(syncInput) {
     });
     paintFrequencyPosition(index, false);
     $("frequencyToggle").setAttribute("aria-label", t("lw.frequencyPresets"));
-    if (unlimited && unlimitedState.suppressed) field.title = t("lw.unlimitedSuppressed");
+    if (unlimited && unlimitedState.suppressed)
+        field.title = t(unlimitedState.suppressed === "runtime" ? "lw.runtimeSamplingLimit" : "lw.unlimitedSuppressed");
     else if (unlimitedState.active && unlimitedState.limitedBy)
-        field.title =
-            t("lw.unlimitedTitle") +
-            " — " +
-            t(unlimitedState.limitedBy === "host" ? "lw.unlimitedByHost" : "lw.unlimitedByProbe");
+        field.title = `${t("lw.unlimitedTitle")} — ${t(
+            unlimitedState.limitedBy === "host" ? "lw.unlimitedByHost" : "lw.unlimitedByProbe"
+        )}`;
     else field.title = unlimited ? t("lw.unlimitedTitle") : "";
 }
 function paintFrequencyPosition(position, preview) {

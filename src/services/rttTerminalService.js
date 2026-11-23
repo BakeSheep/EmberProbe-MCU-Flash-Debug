@@ -65,6 +65,7 @@ const RTT_ERROR_KEYS = Object.freeze({
     RTT_MODE_REQUIRES_UI_START: "rtt.err.modeRequiresUiStart",
     RTT_MODE_TARGET_CHANGED: "rtt.err.modeTargetChanged",
     RTT_ACCESS_UNSUPPORTED: "rtt.err.accessUnsupported",
+    RTT_NATIVE_RAM_REQUIRED: "rtt.err.nativeRamRequired",
     RTT_CHANNEL_UNINITIALIZED: "rtt.err.unknownChannel",
     RTT_INVALID_LAYOUT: "rtt.err.targetInvalid",
     RTT_READ_FAILED: "rtt.err.targetInvalid",
@@ -88,6 +89,10 @@ const downSize = (status, channel) => {
     const index = channel.downChannel ?? channel.index;
     return (status?.channels?.down || []).find((entry) => entry.index === index)?.size || 0;
 };
+
+function afterWrite(result, completed, failed = undefined) {
+    return result instanceof Promise ? result.then(completed, failed) : completed(result);
+}
 
 const MAX_HISTORY = 100;
 // Text kept per channel for rebuilding the panel; older rows are dropped at a line boundary.
@@ -578,8 +583,13 @@ class RttTerminalService {
     }
 
     _errorText(error) {
-        const key = RTT_ERROR_KEYS[error?.code];
+        const key = error?.i18nKey || RTT_ERROR_KEYS[error?.code];
         return key ? this._t(key, error.details) : String(error?.message || error);
+    }
+
+    _inputFailed(error) {
+        const reason = error?.details?.resultUnknown ? this._t("rtt.err.inputUnknown") : this._errorText(error);
+        return { ok: false, message: `${this._t("rtt.writeFailed")}: ${reason}` };
     }
 
     // Live setting changes: timestamps apply to the running formatters, log changes reopen the writers and retry a
@@ -821,20 +831,27 @@ class RttTerminalService {
         const bytes = Buffer.byteLength(text + ending, "utf8");
         const max = down - 1; // A ring buffer holds one byte less than its size.
         if (bytes > max) return { ok: false, message: this._t("rtt.inputTooLong", { bytes, max }) };
-        try {
-            this._controller().write(channel, text + ending);
-        } catch (error) {
-            return { ok: false, message: `${this._t("rtt.writeFailed")}: ${this._errorText(error)}` };
-        }
         const entry = this._channels.get(channel);
-        if (entry) {
-            this._appendLog(entry, `${text}\r\n`);
-            if (echo) this._emit(entry, `\x1b[2m> ${text}\x1b[0m\r\n`);
+        let pending;
+        try {
+            pending = this._controller().write(channel, text + ending);
+        } catch (error) {
+            return this._inputFailed(error);
         }
-        this._remember(channel, text);
-        this._flushPanel();
-        this._postStatus();
-        return { ok: true };
+        return afterWrite(
+            pending,
+            () => {
+                if (entry && this._channels.get(channel) === entry) {
+                    this._appendLog(entry, `${text}\r\n`);
+                    if (echo) this._emit(entry, `\x1b[2m> ${text}\x1b[0m\r\n`);
+                }
+                this._remember(channel, text);
+                this._flushPanel();
+                this._postStatus();
+                return { ok: true };
+            },
+            (error) => this._inputFailed(error)
+        );
     }
 
     // Keystrokes, including control characters, go out as typed. The firmware echoes what it wants shown.
@@ -847,11 +864,14 @@ class RttTerminalService {
         if (bytes.length > max)
             return { ok: false, message: this._t("rtt.inputTooLong", { bytes: bytes.length, max }) };
         try {
-            this._controller().write(channel, bytes);
+            return afterWrite(
+                this._controller().write(channel, bytes),
+                () => ({ ok: true }),
+                (error) => this._inputFailed(error)
+            );
         } catch (error) {
-            return { ok: false, message: `${this._t("rtt.writeFailed")}: ${this._errorText(error)}` };
+            return this._inputFailed(error);
         }
-        return { ok: true };
     }
 
     // The line ending the input box appends (emberprobe.rtt.input.lineEnding), for Agent text input.
@@ -877,15 +897,16 @@ class RttTerminalService {
                 bytes: bytes.length,
                 maxBytes: max
             });
-        const written = this._controller().write(channel, bytes);
         const entry = this._channels.get(channel);
-        if (entry && typeof echo === "string") {
-            this._appendLog(entry, `${echo}\r\n`);
-            this._emit(entry, `\x1b[2m${this._t("rtt.agentInputEcho", { text: echo })}\x1b[0m\r\n`);
-            this._flushPanel();
-        }
-        this._postStatus();
-        return { bytes: written, maxBytes: max };
+        return afterWrite(this._controller().write(channel, bytes), (written) => {
+            if (entry && this._channels.get(channel) === entry && typeof echo === "string") {
+                this._appendLog(entry, `${echo}\r\n`);
+                this._emit(entry, `\x1b[2m${this._t("rtt.agentInputEcho", { text: echo })}\x1b[0m\r\n`);
+                this._flushPanel();
+            }
+            this._postStatus();
+            return { bytes: written, maxBytes: max };
+        });
     }
 
     _notePaused() {

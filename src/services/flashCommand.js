@@ -52,15 +52,18 @@ async function runDownload(host, vscode, resource) {
     // OpenOCD progress lines, kept for the failure's diagnostic panel.
     const progressLog = [];
     try {
-        const configuredExecutable = vscode.workspace.getConfiguration("emberprobe").get("openocdPath", "openocd");
-        const executable = await host._resolveOpenOcdPath(configuredExecutable);
-        if (!executable) return warn("notice.openocdRequired");
-        let elfPath = host._context.workspaceState.get(CACHE_KEYS.elfPath);
+        host._samplingConfiguration?.assertAvailable("flash");
+        const backend = host._samplingConfiguration?.status().backend;
+        const native = backend === "probe-rs";
+        const config = vscode.workspace.getConfiguration("emberprobe");
+        const executable = native ? undefined : await host._resolveOpenOcdPath(config.get("openocdPath", "openocd"));
+        if (!native && !executable) return warn("notice.openocdRequired");
+        const elfPath = host._context.workspaceState.get(CACHE_KEYS.elfPath);
         const debuggerCfg =
             host._context.workspaceState.get(CACHE_KEYS.debugger) ||
-            (await host._probeConnectionService.resolveProbe());
+            (!native && (await host._probeConnectionService.resolveProbe()));
         const mcuCore = host._context.workspaceState.get(CACHE_KEYS.mcuCore);
-        if (!elfPath || !debuggerCfg || !mcuCore) return warn("msg.configIncomplete");
+        if (!elfPath || (!native && (!debuggerCfg || !mcuCore))) return warn("msg.configIncomplete");
         const cleanElfPath = cleanWindowsPath(elfPath);
         const { cwd } = host._commandContext(resource);
         let connection;
@@ -68,8 +71,9 @@ async function runDownload(host, vscode, resource) {
             vscode,
             {
                 executable,
+                backend,
                 elf: cleanElfPath,
-                transport: vscode.workspace.getConfiguration("emberprobe").get("transport", "auto"),
+                transport: config.get("transport", "auto"),
                 probe: debuggerCfg,
                 target: mcuCore,
                 prepare: async () => {
@@ -82,8 +86,17 @@ async function runDownload(host, vscode, resource) {
                 onDownloaded: (image) =>
                     host._firmwareRecord.record({
                         ...image,
-                        connection: { ...connection, probe: debuggerCfg, target: mcuCore }
+                        connection: image.connection || { ...connection, probe: debuggerCfg, target: mcuCore }
                     }),
+                assertActive: () => {
+                    host._samplingConfiguration?.assertAvailable("flash");
+                    if (downloadLease.released || host._debugBridge.hasAnySession)
+                        throw Object.assign(new Error("The debug probe is busy"), { code: "PROBE_BUSY" });
+                    if (host._context.workspaceState.get(CACHE_KEYS.elfPath) !== elfPath)
+                        throw Object.assign(new Error("The selected ELF changed"), {
+                            code: "PROBE_CONFIGURATION_CHANGED"
+                        });
+                },
                 cwd
             },
             (event) => {

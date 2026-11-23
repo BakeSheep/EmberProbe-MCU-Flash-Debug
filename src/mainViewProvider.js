@@ -31,6 +31,7 @@ const {
 } = require("./services/liveWatchController");
 const { ElfViewController } = require("./services/elfViewController");
 const { DebugLaunch } = require("./services/debugLaunch");
+const { COMMAND_FEATURES } = require("./services/hardwareBackend");
 const { WriteExecution } = require("./services/writeExecution");
 const { AgentOperations } = require("./services/agentOperations");
 const { ConnectedProbes } = require("./services/connectedProbes");
@@ -402,7 +403,8 @@ class MainViewProvider {
             return true;
         };
         // Select MCU target
-        this.commandHandlers["mcu-vscode.selectSamplingBackend"] = () => this._samplingConfiguration.selectBackend();
+        this.commandHandlers["mcu-vscode.selectBackend"] = () => this._samplingConfiguration.selectBackend();
+        this.commandHandlers["mcu-vscode.switchToOpenOcd"] = () => this._samplingConfiguration.selectBackend("openocd");
         this.commandHandlers["mcu-vscode.selectProbeRsChip"] = () => this._samplingConfiguration.selectChip();
         this.commandHandlers["mcu-vscode.selectMcuCore"] = async () => {
             this._assertConnectionEditable({ mcu: true });
@@ -440,6 +442,13 @@ class MainViewProvider {
         this.commandHandlers["mcu-vscode.rttSaveLog"] = () => this._rttTerminals.saveLog();
         this.commandHandlers["mcu-vscode.rttToggleTimestamps"] = () => this._rttTerminals.toggleTimestamps();
         this.commandHandlers["mcu-vscode.rttSelectChannels"] = () => this._rttTerminals.selectChannels();
+        for (const [command, feature] of Object.entries(COMMAND_FEATURES)) {
+            const handle = this.commandHandlers[command];
+            this.commandHandlers[command] = (...args) => {
+                this._samplingConfiguration?.assertAvailable(feature);
+                return handle(...args);
+            };
+        }
     }
     async _configurationSnapshot() {
         const snapshot = this._configurationStore.snapshot();
@@ -1138,7 +1147,8 @@ class MainViewProvider {
             type: "probeOperationStatus",
             operations: this._probeCoordinator?.snapshot(),
             debugSessionActive: !!this._debugBridge?.hasAnySession,
-            debugPending: !!this.debugLaunch.commandPending
+            debugPending: !!this.debugLaunch.commandPending,
+            backend: this._samplingConfiguration?.status()
         });
     }
     disposeDebugBridge() {
@@ -1220,6 +1230,7 @@ class MainViewProvider {
     // Reads basic chip information with a one-shot OpenOCD run; exclusive with programming, live watch and debugging
     // (one process owns the probe at a time)
     async readChipInfoAction(forAgent = false) {
+        this._samplingConfiguration?.assertAvailable("chip");
         return this._chipInfoService.read(forAgent);
     }
     // Writes the raw OpenOCD commands and output of a chip read to the output panel for diagnosis (ID/UID/flash read
@@ -1308,7 +1319,7 @@ class MainViewProvider {
                     busy: !!this._skillStatusService.busy
                 });
             if (this._lastAgentAccess) sidebarWebview.postMessage({ type: "agentAccess", ...this._lastAgentAccess });
-            this.refreshOpenOcdStatus(false);
+            if (this._samplingConfiguration?.status().backend !== "probe-rs") this.refreshOpenOcdStatus(false);
             this.refreshSkillStatus().catch((error) =>
                 console.error("Agent Skills status check failed:", error.message)
             );
@@ -1345,6 +1356,7 @@ class MainViewProvider {
             );
     }
     async runAutoDetect(force) {
+        if (!force && this._samplingConfiguration?.status().backend === "probe-rs") return false;
         if (force) this._assertConnectionEditable({ debugger: true, mcu: true });
         const detectedIoc = await this._cubemxConfiguration.detectIoc({ interactive: !!force });
         const currentElf = this._context.workspaceState.get(CACHE_KEYS.elfPath);
@@ -1448,7 +1460,7 @@ class MainViewProvider {
                 cubemxFirmwareError: this._cubemxFirmware?.error,
                 debugger: this._context.workspaceState.get(CACHE_KEYS.debugger) || "",
                 mcu: this._context.workspaceState.get(CACHE_KEYS.mcuCore) || "",
-                samplingBackend: vscode.workspace.getConfiguration("emberprobe").get("samplingBackend", "openocd"),
+                backend: this._samplingConfiguration?.status().backend,
                 probeRsChip: vscode.workspace.getConfiguration("emberprobe").get("probeRsChip", "")
             },
             this._lang

@@ -1,12 +1,99 @@
 "use strict";
 window.EmberProbeSidebarConfiguration = (() => {
-    function create({ document, t }) {
+    const FEATURE_CONTROLS = [
+        ["flash", ".primary-actions", '[data-command="mcu-vscode.download"]'],
+        ["debug", ".primary-actions", '[data-command="mcu-vscode.debug"], [data-command="mcu-vscode.attachDebug"]'],
+        ["autoDetect", ".auto-row", '[data-command="mcu-vscode.autoDetect"]'],
+        ["chip", "#noticeChip", "#chipRead"],
+        ["rtt", "#noticeRtt", "#rttToggle"],
+        ["peripherals", "#peripheralStatus", "#peripheralRefresh"],
+        ["rtos", "#rtosSection .peripheral-controls", "#rtosRefresh"],
+        ["dataBreakpoints", "#liveValues", ""]
+    ];
+    function create({ document, t, api }) {
         const mcuConfigSection = document.getElementById("mcuConfigSection");
+        const backendRow = '[data-command="mcu-vscode.selectBackend"]';
+        const state = { backend: null, busy: false };
+        function renderHint(id, anchor, key, switchable, selector = "") {
+            let hint = document.getElementById(id);
+            if (!hint && key && anchor) {
+                hint = document.createElement("div");
+                hint.id = id;
+                hint.className = "backend-hint";
+                hint.setAttribute("role", "status");
+                anchor.after(hint);
+            }
+            if (!hint) return;
+            hint.hidden = !key;
+            hint.textContent = key ? t(key) : "";
+            if (key && switchable) {
+                const button = document.createElement("button");
+                button.type = "button";
+                button.className = "mini";
+                button.textContent = t("backend.switchToOpenOcd");
+                button.disabled = state.busy;
+                button.addEventListener("click", () =>
+                    api?.postMessage({ type: "executeCommand", cmd: "mcu-vscode.switchToOpenOcd" })
+                );
+                hint.append(button);
+            }
+            if (!selector) return;
+            for (const control of document.querySelectorAll(selector)) {
+                if (key) {
+                    control.setAttribute("aria-disabled", "true");
+                    control.setAttribute("aria-describedby", id);
+                } else if (control.getAttribute("aria-describedby") === id) {
+                    control.removeAttribute("aria-disabled");
+                    control.removeAttribute("aria-describedby");
+                }
+            }
+        }
+        function renderBackend(message = state.backend, busy = state.busy) {
+            if (!message) return;
+            state.backend = message;
+            state.busy = busy;
+            const backendValue = mcuConfigSection?.querySelector(`${backendRow} small`);
+            if (backendValue) backendValue.textContent = message.backend === "probe-rs" ? "probe-rs" : "OpenOCD";
+            for (const [feature, anchor, selector] of FEATURE_CONTROLS) {
+                const key = message.unavailable?.[feature];
+                renderHint(
+                    `backendHint-${feature}`,
+                    document.querySelector(anchor),
+                    key,
+                    feature !== "autoDetect",
+                    selector
+                );
+            }
+            renderHint(
+                "backendHint-variables",
+                document.getElementById("noticeWrite"),
+                message.backend === "probe-rs" ? "backend.nativeWordWrites" : "",
+                false
+            );
+            renderHint(
+                "backendHint-config",
+                mcuConfigSection?.querySelector(backendRow),
+                message.pending ? "backend.switchPending" : message.legacy ? "backend.legacy" : "",
+                false
+            );
+            renderConfigSummary();
+        }
+        document.addEventListener(
+            "click",
+            (event) => {
+                if (!event.target.closest?.('[aria-disabled="true"][aria-describedby^="backendHint-"]')) return;
+                event.preventDefault();
+                event.stopImmediatePropagation();
+            },
+            true
+        );
         function configurationIncomplete() {
             if (!mcuConfigSection) return false;
-            const commands = ["mcu-vscode.selectElf", "mcu-vscode.selectDebugger", "mcu-vscode.selectMcuCore"];
-            if (configName('[data-command="mcu-vscode.selectSamplingBackend"]') === "probe-rs")
-                commands.push("mcu-vscode.selectProbeRsChip");
+            const commands = [
+                "mcu-vscode.selectElf",
+                "mcu-vscode.selectDebugger",
+                configName(backendRow) === "probe-rs" ? "mcu-vscode.selectProbeRsChip" : "mcu-vscode.selectMcuCore"
+            ];
             return commands.some((command) => {
                 const row = mcuConfigSection.querySelector(`[data-command="${command}"]`);
                 const value = row?.querySelector("small");
@@ -34,7 +121,7 @@ window.EmberProbeSidebarConfiguration = (() => {
             let shown = "";
             if (!configurationIncomplete()) {
                 // OpenOCD names targets in lower case ("stm32f4x"); the family reads as STM32F4x.
-                const native = configName('[data-command="mcu-vscode.selectSamplingBackend"]') === "probe-rs";
+                const native = configName(backendRow) === "probe-rs";
                 const chip = configName(
                     `[data-command="${native ? "mcu-vscode.selectProbeRsChip" : "mcu-vscode.selectMcuCore"}"]`
                 );
@@ -67,6 +154,7 @@ window.EmberProbeSidebarConfiguration = (() => {
         return {
             incomplete: configurationIncomplete,
             revealIncomplete,
+            renderBackend,
             renderSummary: renderConfigSummary,
             showDebugger: showDebuggerConfig
         };

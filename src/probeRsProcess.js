@@ -14,7 +14,7 @@ class ProbeRsProcess {
         this.stderr = "";
         this.decoder = new ProbeRsDecoder((message) => this.receive(message));
     }
-    async start(params) {
+    async start(params, method = "start", timeoutMs = 30000) {
         if (this.child) throw new Error("Native sampling process already started");
         this.exitPromise = new Promise((resolve) => {
             this.resolveExit = resolve;
@@ -49,7 +49,7 @@ class ProbeRsProcess {
                 this.fail(error);
             }
         });
-        return this.request("start", params, 30000);
+        return this.request(method, params, timeoutMs);
     }
     request(method, params, timeoutMs = 5000) {
         if (this.failed) return Promise.reject(this.failed);
@@ -96,10 +96,21 @@ class ProbeRsProcess {
         }
     }
     error(error) {
+        const code = String(error?.code || "PROBE_RS_REQUEST_FAILED");
+        const key =
+            code === "PROBE_RS_PROBE_NOT_FOUND"
+                ? "backend.nativeProbeMissing"
+                : code === "PROBE_RS_PROBE_AMBIGUOUS"
+                  ? "backend.nativeProbeAmbiguous"
+                  : undefined;
         return Object.assign(new Error(String(error?.message || "Native sampling failed")), {
-            code: String(error?.code || "PROBE_RS_REQUEST_FAILED"),
+            code,
+            ...(key ? { i18nKey: key } : {}),
             retryable: false,
-            details: { nativeTail: this.stderr }
+            details: {
+                nativeTail: this.stderr,
+                ...(error?.details?.flashPhase === "preflight" ? { flashPhase: "preflight" } : {})
+            }
         });
     }
     rejectPending(error) {

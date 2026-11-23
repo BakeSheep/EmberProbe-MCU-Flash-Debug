@@ -1,6 +1,6 @@
 # Verifying existing Flash
 
-Use `scripts/verify.js` from the Skill directory. This operation does not program Flash, but it temporarily halts the core while comparing and restores the original running state.
+Use `scripts/verify.js` from the Skill directory. OpenOCD briefly halts the core while comparing and restores the original running state. probe-rs reads Flash while preserving the current core state.
 
 The sidebar full-access workspace grant is an alternative to per-operation confirmation. If the Bridge
 reports `authorized: true` and `mode: "full"`, keep the detected plan and execute with `--execute`
@@ -13,17 +13,17 @@ First run detection only:
 node <skill-dir>/scripts/verify.js --workspace <workspace>
 ```
 
-Report the selected ELF and SHA-256, target, probe, OpenOCD executable, compatibility result,
-and returned `verificationAuthorization` plan. Stop if detection is incomplete or OpenOCD is
-older than 0.12.0 (no plan is returned then). If the plan could not be issued, the preflight
+Report the selected ELF and SHA-256, target, probe, backend,
+and returned `verificationAuthorization` plan. Include the executable and compatibility result for OpenOCD
+or the selected USB probe, MCU model and algorithm from the probe-rs plan. For probe-rs, tell the user that attaching can clear hardware breakpoints and change MCU debug settings. Stop if preflight is incomplete. If the plan could not be issued, the preflight
 carries `verificationAuthorizationError` and the script exits 1; report it and stop. When `confirmationRequired` is true, ask the user in the Agent conversation to approve this one verification,
-explaining that it temporarily halts and restores the target. Only after approval run:
+explaining any effects on the current target. Only after approval run:
 
 ```bash
 node <skill-dir>/scripts/verify.js --workspace <workspace> --execute --confirmation-id <id>
 ```
 
-Explicit `--elf`, `--target`, `--probe`, and `--openocd` values take precedence over automatic detection. The script disables the target work area so verification cannot overwrite RAM, resolves all launch paths canonically, and restores the prior target state.
+For OpenOCD, explicit `--elf`, `--target`, `--probe`, and `--openocd` values take precedence over automatic detection. OpenOCD verification disables the target work area. For probe-rs, use `--elf` to override the image and keep the workspace's MCU and USB probe selection.
 
 No second VS Code operation approval dialog appears. Confirmation IDs are one-time and
 bound to verification, the image digest and connection; changed or expired plans require

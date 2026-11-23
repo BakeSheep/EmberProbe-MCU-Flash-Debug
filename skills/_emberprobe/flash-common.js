@@ -69,8 +69,9 @@ function probeSerialOverride(result) {
     return ["explicit", "config"].includes(result.sources?.probeSerial) ? result.probeSerial : undefined;
 }
 
-async function authorizeFlash(result, confirmationId, operation = "flash.execute") {
-    return call(result.workspace, "flash.authorize", {
+function flashRequest(result) {
+    return {
+        ...(result.backend ? { backend: result.backend } : {}),
         elf: result.elf,
         elfSha256: result.elfSha256,
         target: result.target,
@@ -78,10 +79,64 @@ async function authorizeFlash(result, confirmationId, operation = "flash.execute
         openocd: result.openocd,
         transport: result.transport,
         probeSerial: probeSerialOverride(result),
-        adapterSpeedKhz: result.adapterSpeedKhz,
-        confirmationId,
-        operation
-    });
+        adapterSpeedKhz: result.adapterSpeedKhz
+    };
+}
+
+function safeFlashPlan(result) {
+    return result.backend === "probe-rs" || (isSafeCfgPath(result.target) && isSafeCfgPath(result.probe));
+}
+
+async function authorizeFlash(result, confirmationId, operation = "flash.execute") {
+    return call(result.workspace, "flash.authorize", { ...flashRequest(result), confirmationId, operation });
+}
+
+async function nativePreflight(root, config, options) {
+    const notes = [];
+    const diagnostics = [];
+    const target = config.probeRsChip;
+    const probe = config.debugger;
+    const selection = config.selectedProbe;
+    if (config.flashUnavailable) {
+        notes.push(config.flashUnavailable.message);
+        diagnostics.push(
+            diagnosticForError(Object.assign(new Error(config.flashUnavailable.message), config.flashUnavailable), {
+                operation: "flash.authorize"
+            })
+        );
+    }
+    if (options.openocd || (options.target && options.target !== target) || (options.probe && options.probe !== probe))
+        notes.push("Use the workspace's selected MCU and USB probe for probe-rs Flash operations.");
+    if (!selection?.probeSerial || selection.source !== "user")
+        notes.push("Select a USB probe with a verified serial in EmberProbe.");
+    let inspected;
+    const file = options.elf || config.elf;
+    try {
+        if (!file) throw new Error("Select an ELF in EmberProbe or pass --elf.");
+        inspected = await inspectElf(path.resolve(root, file));
+    } catch (error) {
+        diagnostics.push(diagnosticForError(error, { operation: "elf.read" }));
+        notes.push(error.message);
+    }
+    return {
+        workspace: root,
+        backend: "probe-rs",
+        target,
+        probe,
+        elf: inspected?.path,
+        elfSha256: inspected?.sha256,
+        elfMtimeUtc: inspected ? new Date(inspected.mtimeMs).toISOString() : "",
+        transport: options.transport ?? config.transport,
+        probeSerial: options["probe-serial"] ?? selection?.probeSerial,
+        adapterSpeedKhz:
+            options["adapter-speed-khz"] === undefined
+                ? config.adapterSpeedKhz
+                : normalizeAdapterSpeed(options["adapter-speed-khz"]),
+        ready: !!(target && probe && inspected && !notes.length),
+        sources: { probeSerial: options["probe-serial"] === undefined ? "config" : "explicit" },
+        notes,
+        diagnostics
+    };
 }
 
 // Depth-first walk of workspace files, skipping ignored and unreadable directories. Extensions are compared in lower
@@ -333,6 +388,7 @@ async function preflight(options, deps = {}) {
     const bridgeCall = deps.call || call;
     const root = fs.realpathSync(path.resolve(options.workspace));
     const { config, diagnostic } = await getEmberProbeConfig(root, bridgeCall);
+    if (config?.backend === "probe-rs") return nativePreflight(root, config, options);
     // diagnostics keeps the original config.get failure (code and details) even when degrading; sources records where
     // each field came from, so agents can tell explicit arguments, EmberProbe configuration and detection apart.
     const diagnostics = diagnostic ? [diagnostic] : [];
@@ -547,6 +603,8 @@ module.exports = {
     probeSerialOverride,
     authorizeFlash,
     flashBridgeTimeoutMs,
+    flashRequest,
+    safeFlashPlan,
     findNewestElf,
     inferTarget,
     inferTargetDetails,

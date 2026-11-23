@@ -25,6 +25,7 @@ const { CubeMxConfiguration } = require("./services/cubemxConfiguration");
 const { CubeMxFirmware } = require("./services/cubemxFirmware");
 const { ConfigurationStore } = require("./services/configurationStore");
 const { FlashService } = require("./services/flashService");
+const { NativeFlashService } = require("./services/nativeFlashService");
 const { FirmwareRecord } = require("./services/firmwareRecord");
 const { AgentFlashService } = require("./services/agentFlashService");
 const { FaultService } = require("./services/faultService");
@@ -407,12 +408,15 @@ function createWorkspaceServices(host, context, vscode, fullAccess) {
 }
 
 // Agent flashing, the Bridge with its instance registry, and the MCP server definition.
-function createAgentServices(host, context, vscode, { probeCoordinator, flashAuthorization }) {
+function createAgentServices(host, context, vscode, { probeCoordinator, flashAuthorization, nativeFlash }) {
     const agentFlashService = new AgentFlashService({
         getConfig: () => host._configurationStore.snapshot(),
         resolveExecutable: (executable) => host._resolveOpenOcdPath(executable),
         coordinator: probeCoordinator,
         authorization: flashAuthorization,
+        nativeFlash,
+        cwd: () => host._commandContext().cwd,
+        assertFlashAvailable: () => host._samplingConfiguration.assertAvailable("flash"),
         prepare: (options, settings) => host._probeConnectionService.prepare(options, settings),
         recordSuccess: (connection) => host._probeConnectionService.recordSuccess(connection),
         recordFlashed: (entry) => host._firmwareRecord.record(entry),
@@ -537,6 +541,11 @@ function createServices(host, context, { vscode }) {
         authorization: peripheralWriteAuthorization
     });
     const firmwareRecord = new FirmwareRecord(context.workspaceState);
+    const nativeFlash = new NativeFlashService({
+        prepareConnection: (cwd) => host._nativeSamplingService.prepareStandalone(cwd, true),
+        getConfig: () => host._configurationStore.snapshot(),
+        forgetFirmware: () => firmwareRecord.forget()
+    });
     return {
         ...probe,
         ...sampling,
@@ -544,10 +553,15 @@ function createServices(host, context, { vscode }) {
         nativeSamplingService: new NativeSamplingService({
             extensionPath: context.extensionPath,
             snapshot: () => host._configurationStore.snapshot(),
-            selection: () => host._probeConnectionService.getSuccessfulConnection()
+            selection: () => host._probeConnectionService.getSuccessfulConnection(),
+            inventory: async () => (await host._connectedProbes.inventory().scan()).inventory
         }),
         ...createWorkspaceServices(host, context, vscode, fullAccess),
-        ...createAgentServices(host, context, vscode, { probeCoordinator: probe.probeCoordinator, flashAuthorization }),
+        ...createAgentServices(host, context, vscode, {
+            probeCoordinator: probe.probeCoordinator,
+            flashAuthorization,
+            nativeFlash
+        }),
         runtimeSampleHold: new RuntimeSampleHold(),
         samplingCoordinator: new SamplingCoordinator(),
         rtosViewService: new RtosViewService(debugBridge),
@@ -557,7 +571,7 @@ function createServices(host, context, { vscode }) {
         peripheralWriteAuthorization,
         flashAuthorization,
         firmwareRecord,
-        flashService: new FlashService(openocdRunner),
+        flashService: new FlashService(openocdRunner, nativeFlash),
         faultService: new FaultService(faultInfo, elfSymbols),
         peripheralAccessService,
         svdPeripheralService,

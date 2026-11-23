@@ -261,6 +261,26 @@ const panelChannels = (panel) =>
         await service.stopCommand();
     });
 
+    await scenario("native input appears only after acknowledgment and reports an uncertain result", async () => {
+        const { service, controller, panel } = makeService();
+        await service.startCommand();
+        let acknowledge;
+        controller.write = () => new Promise((resolve) => (acknowledge = resolve));
+        const pending = service.sendInput(0, "status");
+        const output = outputOf(panel, 0);
+        assert.equal(output(), "");
+        acknowledge(7);
+        assert.deepStrictEqual(await pending, { ok: true });
+        assert.match(output(), /status/);
+        controller.write = async () => {
+            throw Object.assign(new Error("link lost"), { details: { resultUnknown: true } });
+        };
+        const failed = await service.sendRaw(0, "x");
+        assert.equal(failed.message, "rtt.writeFailed: rtt.err.inputUnknown");
+        assert.deepStrictEqual(service._history.get(0), ["status"]);
+        await service.stopCommand();
+    });
+
     await scenario("the panel route validates a typed line and reports how it ended", async () => {
         const { createRttPanelHandler } = require("../src/controllers/rttPanelRoutes");
         const { service, panel } = makeService();

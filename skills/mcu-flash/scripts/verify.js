@@ -1,15 +1,13 @@
 "use strict";
-// Compares on-chip flash with the local ELF (OpenOCD verify_image): halts the target, verifies and restores its run
-// state. Prints the preflight JSON first; --execute prints {verified, elf, elfSha256, detail} and reports the result in
-// the exit code.
+// Compares on-chip Flash with the local ELF using the workspace backend.
 const fs = require("fs");
 const { call } = require("../../_emberprobe/agent-client");
 const {
     parseArgs,
     preflight,
     emit,
-    isSafeCfgPath,
-    probeSerialOverride,
+    safeFlashPlan,
+    flashRequest,
     authorizeFlash,
     flashBridgeTimeoutMs
 } = require("../../_emberprobe/flash-common");
@@ -26,14 +24,14 @@ async function main() {
     const result = await preflight(options);
     if (!result.ready) {
         emit(result);
-        if (options.execute) fail("OpenOCD preflight failed: " + result.notes.join(" "));
+        if (options.execute) fail("Flash preflight failed: " + result.notes.join(" "));
         return;
     }
     if (!fs.existsSync(result.elf)) fail(`ELF not found: ${result.elf}`);
-    if (!isSafeCfgPath(result.target) || !isSafeCfgPath(result.probe)) fail("Unsafe OpenOCD configuration path.");
+    if (!safeFlashPlan(result)) fail("Unsafe OpenOCD configuration path.");
     if (!options.execute) {
         // An incompatible OpenOCD cannot verify, so no confirmation plan is requested for it.
-        if (!result.openocdCompatible) return emit(result);
+        if (result.backend !== "probe-rs" && !result.openocdCompatible) return emit(result);
         // The preflight is reported even when the Bridge cannot issue a plan (for example, a busy probe).
         let verificationAuthorization;
         try {
@@ -56,7 +54,7 @@ async function main() {
                 "Verification confirmation is required. Show the preflight plan in the Agent conversation, then rerun with --execute --confirmation-id <id> only after explicit approval."
             );
     }
-    if (!result.openocdCompatible) {
+    if (result.backend !== "probe-rs" && !result.openocdCompatible) {
         fail(
             `Incompatible OpenOCD ${result.openocdVersion || "(unknown version)"}; EmberProbe requires ${result.minimumOpenocdVersion} or newer. Upgrade OpenOCD${process.platform === "win32" ? " or select EmberProbe's bundled xPack build" : ""}.`
         );
@@ -65,14 +63,7 @@ async function main() {
         result.workspace,
         "flash.verify",
         {
-            elf: result.elf,
-            elfSha256: result.elfSha256,
-            target: result.target,
-            probe: result.probe,
-            openocd: result.openocd,
-            transport: result.transport,
-            probeSerial: probeSerialOverride(result),
-            adapterSpeedKhz: result.adapterSpeedKhz,
+            ...flashRequest(result),
             confirmationId: options["confirmation-id"]
         },
         flashBridgeTimeoutMs(result)

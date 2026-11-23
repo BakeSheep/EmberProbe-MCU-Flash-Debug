@@ -214,7 +214,7 @@ const memoryView = window.EmberProbeMemoryView?.create({ api, t, uiState });
 const agentControls = EmberProbeAgentControls.create({ document, api, state, uiState, setNotice, clearNotice, t });
 const easterEgg = window.EmberProbeSidebarEasterEgg?.create({ document, version: window.__APP_VERSION__, t });
 const mcuConfigSection = document.getElementById("mcuConfigSection");
-const configuration = window.EmberProbeSidebarConfiguration.create({ document, t });
+const configuration = window.EmberProbeSidebarConfiguration.create({ document, t, api });
 for (const id of [
     "mcuConfigSection",
     "agentConfigSection",
@@ -585,6 +585,7 @@ function setLang(l, notify) {
     if (api && api.setState) api.setState(uiState);
     applyI18n();
     rerenderDynamic();
+    configuration.renderBackend();
     updateLangToggle();
     if (notify && api) api.postMessage({ type: "setLang", lang: LANG });
 }
@@ -1089,6 +1090,7 @@ function liveStatus(m) {
     writes.setAccess({
         canWrite: liveCanWrite,
         haltWrite: next.haltWrite,
+        native: m.source === "probe-rs",
         writeContext: m.writeContext,
         halted: m.source === "dap" && String(m.mode || "").startsWith("debug-paused"),
         unavailableKey: EmberProbeRuntime.writeUnavailableKey({ ...m, running: liveRunning, canWrite: liveCanWrite })
@@ -1562,7 +1564,9 @@ window.EmberProbeMessages.connect(window, {
         probeTargetScan = !!m.operations?.targetScan;
         state.probeOperationActive = !!m.debugSessionActive || Object.values(m.operations || {}).some(Boolean);
         setProbeDriverBusy(probeDriverBusy);
+        configuration.renderBackend(m.backend, state.probeOperationActive);
     },
+    backendStatus: (m) => configuration.renderBackend(m, state.probeOperationActive),
     rtosSnapshot: function (m) {
         rtosView?.onSnapshot(m);
     },

@@ -83,7 +83,11 @@ const { AgentService } = require("../src/services/agentService");
         if (method === "flash.execute") assert.strictEqual(calls.at(-1).args.length, 1);
         if (method === "config.set") assert.deepStrictEqual(calls.at(-1).args[0], { elf: "test.elf" });
         if (target === "_agentOps.controlSampling") assert.strictEqual(calls.at(-1).args[0], method.split(".")[1]);
-        if (method === "peripherals.write") assert.strictEqual(calls[0].method, "_svdPeripheralService.write");
+        if (method === "peripherals.write")
+            assert.deepStrictEqual(
+                calls.map(({ method }) => method),
+                ["_samplingConfiguration.assertAvailable", "_svdPeripheralService.write"]
+            );
         // The Agent route always uses the agent mode: errors are thrown and no probe picker opens.
         if (method === "target.control") assert.strictEqual(calls.at(-1).args[1], true);
         await bridge.call(method);
@@ -93,7 +97,7 @@ const { AgentService } = require("../src/services/agentService");
     const resolvedConfig = await bridge.call("config.get", { resolveOpenOcd: true });
     assert.deepStrictEqual(
         calls.map(({ method }) => method),
-        ["_configurationSnapshot", "_agentFlashService.resolveOpenOcd"]
+        ["_configurationSnapshot", "_samplingConfiguration.assertAvailable", "_agentFlashService.resolveOpenOcd"]
     );
     assert.deepStrictEqual(resolvedConfig.resolvedOpenOcdPath, { method: "_agentFlashService.resolveOpenOcd" });
     assert.deepStrictEqual(await bridge.call("probe.list"), { devices: ["probe"] });

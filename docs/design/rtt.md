@@ -2,7 +2,23 @@
 
 用户行为见 [RTT 日志](../guide/flash-debug.md#rtt-日志)。
 
-EmberProbe 用 OpenOCD 内建的 `rtt` 命令读取 SEGGER RTT，J-Link 和 CMSIS-DAP 走同一条路径。不支持 SWO/ITM、半主机和 defmt 解码。
+EmberProbe 支持通过 OpenOCD 和 probe-rs 读取 SEGGER RTT。两种后端共用终端、日志和 Agent 输入授权。不支持 SWO/ITM、半主机和 defmt 解码。下文的 Tcl 和 TCP 路径描述 OpenOCD。
+
+## probe-rs
+
+调试暂停、继续和单步只刷新采样代次，RTT 保持原连接。GDB 重启或执行控制台命令时，终端暂停轮询并保留读取意图。操作完成后在原探针会话重新定位控制块。新通道使用新的缓冲区代次，旧输入授权随之失效。
+
+独立 RTT 使用原生采样预检，核对芯片、探针身份和板上 ELF。正在实时采样时复用相同的 helper 和探针租约。
+宿主 `NativeRttStream` 逐通道轮询，每轮总读取上限为 4096 B，同一时间最多一个轮询请求。数据经私有 IPC，
+进入共用的 `RttBuffer`。无需分配 TCP 端口。停止 RTT 只解除借用会话的 RTT 附着，自有会话确认退出后释放租约。
+
+helper `rtt.rs` 绑定小端 ARM32 控制块。搜索在每个分片内与已校验的 ELF RAM 相交，可返回命中的地址供占用遥测使用。
+控制块、描述符和环形缓冲必须落在已校验的可写 ELF RAM 内。通道名称最多读取 64 B，允许读取已比对的 Flash。
+读取时按环边界分段，并在更新主机所有的读偏移前复核描述符身份。下行输入有足够空间时先写入整段，再提交写偏移。
+空间不足时返回忙。Agent 输入确认绑定原生会话的 ELF、型号、USB VID/PID 和精确序列号。可能已提交的下行输入和模式写入都不自动重发。模式覆盖仍要求精确地址、用户启动和连接身份绑定。
+
+同一会话通过 Rust 主循环串行执行采样、RTT 和其他操作。宿主检查 attach 和 targetEpoch，停止时取消后续轮询，
+故障后复用现有的一次重新附着流程。目标仍可在读写 RTT 时继续运行，扩展不暂停或复位目标。
 
 ## 分层
 
@@ -17,7 +33,7 @@ EmberProbe 用 OpenOCD 内建的 `rtt` 命令读取 SEGGER RTT，J-Link 和 CMSI
 
 ## 不变量
 
-1. **一个探针只有一个 OpenOCD。** RTT 挂在当前持有探针的会话上：调试托管 server 优先，其次实时观察，都没有时以 `rtt` 操作取得租约，起一个自有会话。调试尚在启动或下载收敛前（`debugLaunch.starting` 或 `debugLaunch.lifecycle.pending` 为真），即使托管 server 已报告就绪，RTT 也先保持 `debug-starting` 等待，直到 `initialized` 与 `launch`/`attach` 响应共同收敛后再附着，避免与调试下载阶段并发触发 32 KiB 扫描或与 Flash work-area 竞争。
+1. **一个探针只有一个会话。** RTT 挂在当前持有探针的会话上：调试托管 server 优先，其次实时观察，都没有时以 `rtt` 操作取得租约，起一个自有会话。调试尚在启动或下载收敛前（`debugLaunch.starting` 或 `debugLaunch.lifecycle.pending` 为真），即使托管 server 已报告就绪，RTT 也先保持 `debug-starting` 等待，直到 `initialized` 与 `launch`/`attach` 响应共同收敛后再附着，避免与调试下载阶段并发触发 32 KiB 扫描或与 Flash work-area 竞争。
 2. **自有会话不对外共享。** Agent 读取、Agent 烧录预检和芯片信息会让它先退出，结束后恢复。后台目标扫描不抢占，遇到 `rtt` 租约时按探针繁忙处理。烧录前 RTT 断开，烧录后重新解析 ELF 地址。
 3. **Tcl 连接只承载控制命令。** `tclTransport` 是单套接字 FIFO，超时会中止整条连接。托管调试的 `sendChecked` 在无回显自测通过后直接返回响应，否则使用私有结果文件，避免向 GDB 广播控制响应。RTT 数据走 `rtt server` 的 TCP 端口，由扩展主机直连 `127.0.0.1`，不经过采样 Worker。自测与回退见[采样链路设计](sampling-pipeline.md#tcl-响应与合并读取)。
 4. **`rttControl` 需要四处配合。** 会话方法、`SamplingSession` 代理、Worker 白名单和 `OpenOcdDebugController` 透传，与 `peripheralTransaction` 相同。

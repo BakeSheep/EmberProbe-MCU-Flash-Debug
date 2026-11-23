@@ -8,8 +8,26 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 ### 采样与波形 / Sampling and waveforms
 
-- 新增可选的 probe-rs 原生只读采样。选择 USB 探针、MCU 型号和与固件一致的 ELF 后，可通过原生后端采集固定地址变量。
-- Add optional native probe-rs sampling for fixed-address variables with a selected USB probe, MCU model and matching ELF.
+- 新增工作区硬件后端设置。probe-rs 可独立采样固定地址变量，侧栏会说明尚未支持的操作，并提供切换到 OpenOCD 的入口。
+- Add a workspace hardware backend setting. probe-rs samples fixed-address variables independently. The sidebar explains unavailable operations and offers a switch to OpenOCD.
+
+- probe-rs 采样连接支持写入并读回地址对齐的 32 位固定地址变量。探针不可见与探针身份重复使用不同诊断。
+- Active probe-rs sampling supports writes and readback for aligned 32-bit variables at fixed addresses. Missing and ambiguous USB probe identities report distinct diagnostics.
+
+- probe-rs 支持采样可解析的运行时指针和 STL 容器，并通过同一个采样连接访问小端 Cortex-M 外设寄存器。
+- probe-rs samples supported runtime pointers and STL containers and uses the same sampling connection to access little-endian Cortex-M peripheral registers.
+
+- probe-rs 支持独立 RTT 和采样并行 RTT，共用终端、日志、通道设置和 Agent 输入授权。
+- probe-rs supports standalone RTT and RTT alongside live sampling, with the existing terminal, logs, channel settings and Agent input authorization.
+
+- probe-rs 支持 STM32H750VB 和 STM32F407VG 的内部 Flash 烧录与 ELF 校验。已验证 H750 + CMSIS-DAP 的烧录、读回和复位。
+- probe-rs supports internal Flash programming and ELF verification for STM32H750VB and STM32F407VG. Programming, readback and reset were verified on H750 with CMSIS-DAP.
+
+- probe-rs 支持单核 Cortex-M 源码调试，可复用同一探针连接进行运行中采样、RTT 和外设访问。
+- probe-rs supports single-core Cortex-M source debugging and shares the probe connection with live sampling, RTT and peripheral access.
+
+- probe-rs 在烧录前核对自定义镜像与主 ELF，启动结果未确认时清除旧固件记录。暂停态变量写入绑定调试会话与停止代次，Agent 确认后才连接目标执行烧录或校验。
+- probe-rs checks custom images against the main ELF before programming and clears stale firmware records if launch cannot confirm the result. Paused variable writes bind to the debug session and stop, and Agent Flash attaches only after authorization.
 
 ## [0.9.5] - 2026-11-29
 

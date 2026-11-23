@@ -1,9 +1,13 @@
 mod catalog;
 mod clock;
 mod engine;
+mod flash;
+mod flash_images;
+mod gdb;
 mod identity;
 mod memory;
 mod protocol;
+mod rtt;
 use serde_json::json;
 use std::{io, sync::mpsc, thread};
 

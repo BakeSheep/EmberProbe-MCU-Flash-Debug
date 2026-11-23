@@ -11,6 +11,7 @@ function peripheralConfigurationKey(config, workspace, selected) {
             ...connectionIdentity({ ...config, probeSerial: "" }),
             // Status stays inspectable for invalid settings; connection preflight validates the serial.
             probeSerial: String(config.probeSerial || ""),
+            backend: config.backend || "openocd",
             svd: config.svd || "",
             samplingAdapterSpeedKhz: normalizeAdapterSpeed(config.samplingAdapterSpeedKhz),
             tclPort: config.tclPort
@@ -63,10 +64,9 @@ class PeripheralAccessService {
             this.generation++;
         }
         const paused = debug.state === "paused";
+        const missingHelperCapability = sampling?.capabilities?.peripherals === false;
         const supported =
-            paused ||
-            (standalone && !!sampling && sampling.capabilities?.peripherals !== false) ||
-            (debug.state === "running" && this.supportsRunning());
+            paused || (sampling && !missingHelperCapability) || (debug.state === "running" && this.supportsRunning());
         const busy =
             this.debugBridge.replBusy ||
             this.debugBridge.transitionKind ||
@@ -79,6 +79,7 @@ class PeripheralAccessService {
             generation: this.generation,
             canRead: !!(supported && !busy && (!paused || debug.capabilities?.read)),
             canWrite: !!(supported && !busy && (!paused || debug.capabilities?.write)),
+            ...(missingHelperCapability && !busy ? { nativeHelperRequired: true } : {}),
             reason: busy
                 ? "DEBUG_CONTROL_BUSY"
                 : standalone && !sampling

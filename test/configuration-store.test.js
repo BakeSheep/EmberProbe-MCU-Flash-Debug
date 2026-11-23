@@ -60,8 +60,8 @@ scenario("Native sampling remains opt-in", () => {
     const sampling = require("../package.json").contributes.configuration.find(
         (group) => group.id === "emberprobe.sampling"
     ).properties;
-    assert.strictEqual(sampling["emberprobe.samplingBackend"].default, "openocd");
-    assert.deepStrictEqual(sampling["emberprobe.samplingBackend"].enum, ["openocd", "probe-rs"]);
+    assert.strictEqual(sampling["emberprobe.backend"].default, "openocd");
+    assert.deepStrictEqual(sampling["emberprobe.backend"].enum, ["openocd", "probe-rs"]);
 });
 
 (async () => {
@@ -69,7 +69,7 @@ scenario("Native sampling remains opt-in", () => {
     const outside = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-outside-"));
     const { temp, elf, state, settings, store } = fixture;
     try {
-        for (const key of ["probeRsNativePath", "probeRsTargetDescription"])
+        for (const key of ["backend", "samplingBackend", "probeRsChip", "probeRsNativePath", "probeRsTargetDescription"])
             await assert.rejects(store.update({ [key]: "untrusted" }), { code: "CONFIG_KEY_FORBIDDEN" });
         const snapshot = await store.update({
             elf: "firmware.elf",

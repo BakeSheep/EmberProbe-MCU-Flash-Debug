@@ -10,6 +10,132 @@ const item = { name: "counter", address: 0x20000000, size: 4 };
 const input = { graphItems: [item], sidebarItems: [item], graphIntervalMs: 10, unlimited: true, ramSectionRanges: ram };
 
 async function main() {
+    await scenario("native managed debug starts its shared helper with sampling disabled", async () => {
+        const fixture = nativeSamplerFixture({
+            onRequest(request, respond) {
+                if (request.method !== "debug.start") return;
+                respond(request.id, {
+                    protocol: 1,
+                    elfSha256: "digest",
+                    gdbTarget: "127.0.0.1:12345",
+                    ramRanges: ram,
+                    runtimeRanges: ram,
+                    capabilities: { runtimeRead: true, rtt: true }
+                });
+                return false;
+            }
+        });
+        const session = new ProbeRsSamplingSession(
+            {
+                mode: "debug",
+                native: { elfSha256: "digest", debug: { launch: false, images: [] } }
+            },
+            {},
+            { spawn: fixture.spawn }
+        );
+        try {
+            await session.setSamplingPlan(input);
+            assert.equal((await session.start()).gdbTarget, "127.0.0.1:12345");
+            assert.equal(session.capabilities.runtimeRead, true);
+            assert.equal(session.capabilities.write, false);
+            assert.equal(session.samplingEnabled, false);
+            assert.equal(session.stats().unlimitedSuppressedReason, "debug");
+            assert.equal(fixture.requests.find((request) => request.method === "plan").params.enabled, false);
+        } finally {
+            assert.equal(await session.stop(), true);
+        }
+    });
+    await scenario(
+        "programmed native debug uses a guarded launch request and preserves the preflight phase",
+        async () => {
+            const fixture = nativeSamplerFixture({
+                onRequest(request, respond) {
+                    if (request.method !== "debug.launch") return;
+                    respond(request.id, null, {
+                        code: "PROBE_RS_DEBUG_ELF_MISMATCH",
+                        message: "Mismatch before the first erase",
+                        details: { flashPhase: "preflight" }
+                    });
+                    return false;
+                }
+            });
+            const debug = { launch: true, images: [{ file: "snapshot.elf", format: "elf" }] };
+            const session = new ProbeRsSamplingSession(
+                { mode: "debug", native: { elfSha256: "digest", debug } },
+                {},
+                { spawn: fixture.spawn }
+            );
+            try {
+                await assert.rejects(session.start(), {
+                    code: "PROBE_RS_DEBUG_ELF_MISMATCH",
+                    details: { flashPhase: "preflight", nativeTail: "" }
+                });
+                assert.equal(fixture.requests[0].method, "debug.launch");
+                assert.deepEqual(fixture.requests[0].params.debug, debug);
+            } finally {
+                assert.equal(await session.stop(), true);
+            }
+        }
+    );
+    await scenario("native RTT keeps discovery and commands within the current target epoch", async () => {
+        let found = false;
+        const fixture = nativeSamplerFixture({
+            onRequest(request, respond) {
+                if (request.method === "start")
+                    respond(request.id, {
+                        protocol: 1,
+                        elfSha256: "digest",
+                        ramRanges: ram,
+                        capabilities: { rtt: true }
+                    });
+                else if (request.method === "rtt") {
+                    if (!found) respond(request.id, null, { code: "RTT_CONTROL_BLOCK_NOT_FOUND", message: "missing" });
+                    else if (request.params.operation === "poll") respond(request.id, { bytes: [7] });
+                    else
+                        respond(
+                            request.id,
+                            request.params.operation === "snapshot"
+                                ? { snapshot: { channels: [] } }
+                                : { address: item.address }
+                        );
+                } else return;
+                return false;
+            }
+        });
+        const session = new ProbeRsSamplingSession({ native: { elfSha256: "digest" } }, {}, { spawn: fixture.spawn });
+        try {
+            await session.start();
+            const block = { address: item.address, size: 72, exact: true };
+            await assert.rejects(session.rttControl({ operation: "start", block }), {
+                code: "RTT_CONTROL_BLOCK_NOT_FOUND",
+                retryable: true
+            });
+            found = true;
+            await session.rttControl({ operation: "start", block });
+            const { snapshot } = await session.rttControl({ operation: "snapshot", block, channels: [0] });
+            assert.equal(snapshot.targetEpoch, session.targetEpoch);
+            await session.invalidateTarget(true);
+            assert.deepEqual(await session.rttControl({ operation: "poll", channel: 0, count: 1 }), { bytes: [7] });
+            const afterPause = await session.rttControl({ operation: "snapshot", block, channels: [0] });
+            assert(afterPause.snapshot.targetEpoch > snapshot.targetEpoch);
+            await assert.rejects(
+                session.rttControl({
+                    operation: "setMode",
+                    block: { ...block, address: block.address + 4 },
+                    channel: 0,
+                    mode: "skip"
+                }),
+                { code: "RTT_IDENTITY_CHANGED" }
+            );
+            await session.invalidateTarget();
+            await assert.rejects(session.rttControl({ operation: "send", channel: 0, bytes: [1] }), {
+                code: "LIVE_READ_CANCELLED"
+            });
+            assert.ok(!fixture.requests.some((request) => request.params?.operation === "send"));
+        } finally {
+            await session.stop();
+        }
+    });
     await scenario("native session publishes plans and cancels stale results", async () => {
         const clock = new FakeClock();
         const fixture = nativeSamplerFixture({ clock });
@@ -57,8 +183,9 @@ async function main() {
         assert.equal(delivered.length, 2);
         session.setSamplingEnabled(true);
         await session.setWatch([item], ram);
-        for (const method of ["writeAndVerify", "peripheralTransaction", "rttControl"])
+        for (const method of ["writeAndVerify", "rttControl"])
             await assert.rejects(session[method](), { code: "BACKEND_UNSUPPORTED" });
+        await assert.rejects(session.peripheralTransaction(), { code: "PERIPHERAL_ACCESS_UNSUPPORTED" });
         assert.equal(await session.stop(), true);
         assert.equal(await session.waitForExit(), true);
         await assert.rejects(session.readOnce([item]));
@@ -92,7 +219,220 @@ async function main() {
         fixture.close();
         assert.equal(await process.stop(), true);
     });
-    await scenario("invalid layouts and malformed child output stop the session", async () => {
+    await scenario("native word writes verify in RAM and never resend a rejected acknowledgment", async () => {
+        let bytes = [7, 7, 7, 7];
+        let acknowledge = true;
+        const fixture = nativeSamplerFixture({
+            onRequest(request, respond) {
+                if (request.method === "start")
+                    respond(request.id, {
+                        protocol: 1,
+                        elfSha256: "digest",
+                        ramRanges: ram,
+                        capabilities: { write: true }
+                    });
+                else if (request.method === "read") respond(request.id, { bytes, t: 1000 });
+                else if (request.method === "writeWord") {
+                    bytes = request.params.bytes;
+                    respond(request.id, acknowledge);
+                } else return;
+                return false;
+            }
+        });
+        const session = new ProbeRsSamplingSession({ native: { elfSha256: "digest" } }, {}, { spawn: fixture.spawn });
+        try {
+            await session.start();
+            const write = { name: item.name, address: item.address, bytes: [1, 2, 3, 4] };
+            const writes = () => fixture.requests.filter((request) => request.method === "writeWord");
+            const result = await session.writeAndVerify([write]);
+            assert.deepEqual(result.before[0].bytes, [7, 7, 7, 7]);
+            assert.deepEqual(result.after[0].bytes, write.bytes);
+            assert.equal(result.halted, false);
+            await assert.rejects(session.writeAndVerify([write, { ...write, address: ram[0].end }]), {
+                code: "LIVE_ADDRESS_NOT_RAM"
+            });
+            await assert.rejects(session.writeAndVerify([{ ...write, runtimeWrite: true }]), {
+                code: "BACKEND_UNSUPPORTED"
+            });
+            const guard = new Int32Array(new SharedArrayBuffer(4));
+            Atomics.store(guard, 0, 1);
+            await assert.rejects(session.writeAndVerify([write], 5000, [], undefined, guard), {
+                code: "SIDEBAR_WRITE_CANCELLED"
+            });
+            assert.equal(writes().length, 1);
+            acknowledge = false;
+            await assert.rejects(session.writeAndVerify([write]), (error) => {
+                assert.equal(error.details.resultUnknown, true);
+                assert.equal(error.details.written, null);
+                return true;
+            });
+            assert.equal(writes().length, 2);
+        } finally {
+            assert.equal(await session.stop(), true);
+        }
+    });
+    await scenario("native runtime reads follow verified pointers alongside the static sampling recipe", async () => {
+        const clock = new FakeClock();
+        const flash = { start: 0x08000000, end: 0x08001000 };
+        const runtimeRanges = [...ram, flash];
+        const pointer = {
+            ...item,
+            name: "pointer",
+            address: item.address + 4,
+            runtimeRanges,
+            runtimeLayout: {
+                root: 0,
+                types: [
+                    { kind: "pointer", typeName: "int *", byteSize: 4, pointerTarget: "data", target: 1 },
+                    { kind: "scalar", typeName: "int", byteSize: 4, watchType: "i32" }
+                ]
+            }
+        };
+        const descriptor = Buffer.alloc(4);
+        descriptor.writeUInt32LE(flash.start);
+        const vectorAddress = item.address + 0x100;
+        const vectorStorage = item.address + 0x200;
+        const vector = {
+            ...item,
+            name: "vector[1]",
+            address: vectorAddress,
+            size: 12,
+            runtimeRanges,
+            runtimeSegments: [{ kind: "index", index: 1 }],
+            runtimeLayout: {
+                root: 2,
+                types: [
+                    pointer.runtimeLayout.types[1],
+                    { kind: "pointer", target: 0, byteSize: 4 },
+                    {
+                        kind: "class",
+                        byteSize: 12,
+                        typeName: "std::vector<int>",
+                        stl: "vector",
+                        args: [0],
+                        fields: ["_M_start", "_M_finish", "_M_end_of_storage"].map((name, index) => ({
+                            name,
+                            offset: index * 4,
+                            type: 1
+                        }))
+                    }
+                ]
+            }
+        };
+        const memory = Buffer.alloc(ram[0].end - ram[0].start);
+        descriptor.copy(memory, pointer.address - ram[0].start);
+        memory.writeUInt32LE(vectorStorage, vectorAddress - ram[0].start);
+        memory.writeUInt32LE(vectorStorage + 8, vectorAddress - ram[0].start + 4);
+        memory.writeUInt32LE(vectorStorage + 8, vectorAddress - ram[0].start + 8);
+        memory.writeInt32LE(17, vectorStorage - ram[0].start + 4);
+        const fixture = nativeSamplerFixture({
+            clock,
+            onRequest(request, respond) {
+                if (request.method === "start")
+                    respond(request.id, {
+                        protocol: 1,
+                        elfSha256: "digest",
+                        ramRanges: ram,
+                        runtimeRanges,
+                        capabilities: { runtimeRead: true }
+                    });
+                else if (request.method === "readRuntime") {
+                    const bytes = request.params.flatMap(({ address, count }) =>
+                        address === flash.start
+                            ? [42, 0, 0, 0]
+                            : Array.from(memory.subarray(address - ram[0].start, address - ram[0].start + count))
+                    );
+                    respond(request.id, { bytes, t: clock.now() });
+                } else return;
+                return false;
+            }
+        });
+        const delivered = [];
+        const session = new ProbeRsSamplingSession(
+            { clock: { ...clock, monotonicMs: clock.now, sampleNow: clock.now }, native: { elfSha256: "digest" } },
+            { onSample: (samples) => delivered.push(...samples) },
+            { spawn: fixture.spawn }
+        );
+        const sampleRuntime = session.sampleRuntime.bind(session);
+        let sampling;
+        session.sampleRuntime = () => (sampling = sampleRuntime());
+        try {
+            await session.setSamplingPlan({ ...input, graphItems: [item, pointer] });
+            await session.start();
+            assert.deepStrictEqual(fixture.requests.find(({ method }) => method === "plan").params.recipes[1], [
+                { address: item.address, count: 4 }
+            ]);
+            const [fixed, runtime, container] = await session.readOnce([item, pointer, vector]);
+            assert.deepStrictEqual(fixed.bytes, [7, 7, 7, 7]);
+            assert.equal(runtime.runtimeTree.pointerValue, flash.start);
+            assert.equal(runtime.runtimeTree.members[0].value, 42);
+            assert.equal(container.runtimeTree.value, 17);
+            await clock.advance(1);
+            await sampling;
+            assert.equal(delivered.filter(({ name }) => name === pointer.name).length, 1);
+            await clock.advance(48);
+            assert.equal(delivered.length, 1);
+            session.setHostHold(true);
+            await clock.advance(100);
+            assert.equal(delivered.length, 1);
+            session.setHostHold(false);
+            await clock.advance(1);
+            await sampling;
+            assert.equal(delivered.length, 2);
+            await assert.rejects(session.readRuntimeRanges([{ address: 0x40000000, size: 4 }], clock.now() + 100), {
+                code: "LIVE_ADDRESS_NOT_RAM"
+            });
+            await session.setSamplingPlan({ ...input, graphItems: [pointer], sidebarItems: [] });
+            assert.equal(session.stats().unlimitedSuppressedReason, "runtime");
+            await session.setSamplingPlan(input);
+            await clock.advance(100);
+            assert.equal(delivered.length, 2);
+        } finally {
+            await session.stop();
+        }
+    });
+    await scenario("native peripheral requests use exact widths and do not retry an uncertain write", async () => {
+        const base = 0x40000000;
+        let writeResult = { changed: true };
+        const requests = [];
+        const session = new ProbeRsSamplingSession({ native: { elfSha256: "digest" } });
+        session.capabilities = { ...session.capabilities, peripherals: true };
+        session.client.request = async (method, params) => {
+            requests.push({ method, params });
+            if (method === "peripheralRead") return [1, 2, 3, 4, 5, 6, 7];
+            return writeResult;
+        };
+        const reads = [
+            { address: base, size: 1 },
+            { address: base + 2, size: 2 },
+            { address: base + 4, size: 4 }
+        ];
+        assert.deepStrictEqual((await session.peripheralTransaction({ reads })).reads, [[1], [2, 3], [4, 5, 6, 7]]);
+        assert.deepStrictEqual(requests[0], {
+            method: "peripheralRead",
+            params: reads.map(({ address, size }) => ({ address, count: size }))
+        });
+        for (const range of [
+            { address: 0x20000000, size: 4 },
+            { address: base + 1, size: 2 },
+            { address: base, size: 8 }
+        ])
+            await assert.rejects(session.peripheralTransaction({ reads: [range] }), {
+                code: "PERIPHERAL_ACCESS_UNSUPPORTED"
+            });
+        const write = { address: base, size: 1, bytes: [2], expected: [1] };
+        await assert.rejects(session.peripheralTransaction({ writes: [write] }), { code: "PERIPHERAL_VALUE_CHANGED" });
+        assert.deepStrictEqual(requests[1].params, { range: { address: base, count: 1 }, bytes: [2], expected: [1] });
+        writeResult = null;
+        await assert.rejects(
+            session.peripheralTransaction({ writes: [write] }),
+            (error) => error.details?.resultUnknown === true
+        );
+        writeResult = { bytesWritten: 1, readBack: [2] };
+        assert.deepStrictEqual((await session.peripheralTransaction({ writes: [write] })).writes, [writeResult]);
+        assert.equal(requests.length, 4);
+    });
+    await scenario("invalid static ranges and malformed child output stop the session", async () => {
         const clock = new FakeClock();
         const fixture = nativeSamplerFixture({ clock });
         const failures = [];
@@ -103,8 +443,8 @@ async function main() {
         );
         await session.start();
         assert.throws(
-            () => session.setSamplingPlan({ ...input, graphItems: [{ ...item, runtimeLayout: {} }] }),
-            /runtime/
+            () => session.setSamplingPlan({ ...input, graphItems: [{ ...item, address: 0x40000000 }] }),
+            /RAM/
         );
         assert.equal(failures.length, 1);
         assert.equal(session.connectionFailed, true);

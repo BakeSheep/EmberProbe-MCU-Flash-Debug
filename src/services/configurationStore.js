@@ -11,9 +11,10 @@ const { SETTINGS, SETTING_SCHEMAS, HOST_CONFIRMATION_KEYS } = require("../worksp
 const { normalizeRttSettings, resolveControlBlock } = require("../rttControlBlock");
 const { resolvePrettyPrinting } = require("./prettyPrinting");
 const { normalizeExternalTarget } = require("./externalDebugService");
+const { configuredBackend } = require("./hardwareBackend");
 
 const STATE_KEYS = { elf: "elfPath", svd: "svdPath", mcu: "mcuCore", debugger: "debugger", iocPath: "iocPath" };
-const AGENT_FORBIDDEN_KEYS = new Set(["probeRsNativePath", "probeRsTargetDescription"]);
+const AGENT_FORBIDDEN_KEYS = new Set(["backend", "samplingBackend", "probeRsChip", "probeRsNativePath", "probeRsTargetDescription"]);
 let validateSettings;
 
 function normalizeSetting(key, value) {
@@ -80,6 +81,7 @@ class ConfigurationStore {
             mcu: this.context.workspaceState.get(this.cacheKeys.mcuCore) || "",
             svd: this.context.workspaceState.get(this.cacheKeys.svdPath) || "",
             probeSerial: "",
+            backend: configuredBackend(cfg),
             iocPath: this.context.workspaceState.get("mcu.iocPath") || "",
             sampleFrequencyHz: configuredFrequencyHz(cfg)
         };

@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 anyhow = "1.0"
+gdbstub = "=0.7.8"
 probe-rs = { version = "=0.32.0", default-features = false, features = ["builtin-targets", "cmsisdap_v1"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

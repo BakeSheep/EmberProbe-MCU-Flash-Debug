@@ -15,7 +15,7 @@ async function main() {
     fs.writeFileSync(description, "name: test");
     let config = {
         elf: "firmware.elf",
-        samplingBackend: "probe-rs",
+        backend: "probe-rs",
         probeRsChip: "STM32F407ZG",
         probeRsNativePath: helper,
         probeRsTargetDescription: description,
@@ -54,6 +54,20 @@ async function main() {
             assert.equal((await service.prepare(options)).native.speedKhz, 1000);
             assert.equal((await service.prepare({ ...options, transport: "hla_jtag" })).native.protocol, "jtag");
             config = original;
+        });
+        await scenario("standalone admission uses the fresh USB inventory and the selected device", async () => {
+            const originalSelection = selection;
+            const originalConfig = config;
+            config = { ...config, debugger: "cmsis-dap.cfg", transport: "swd" };
+            selection = { ...selection, family: "cmsis-dap", deviceId: "device" };
+            service.inventory = async () => options.inventory;
+            assert.equal((await service.prepareStandalone(root)).native.serial, "test-probe");
+            service.inventory = async () => {
+                selection = originalSelection;
+                return options.inventory;
+            };
+            await assert.rejects(service.prepareStandalone(root), { code: "PROBE_CONFIGURATION_CHANGED" });
+            config = originalConfig;
         });
         await scenario("missing identity, tools and target are rejected without hardware", async () => {
             const originalSelection = selection;

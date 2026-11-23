@@ -74,7 +74,7 @@ async function run() {
         Object.entries(group.properties)
     );
     assert.strictEqual(settings.length, 40);
-    assert.strictEqual(config.get("samplingBackend"), "openocd");
+    assert.strictEqual(config.get("backend"), "openocd");
     assert.strictEqual(config.get("probeRsChip"), "");
     assert.strictEqual(config.get("probeRsNativePath"), "");
     for (const [key, setting] of settings)
@@ -210,6 +210,39 @@ async function run() {
         assert.equal(status.lastStartError.i18nKey, "live.needConfig");
         assert.equal(provider._probeCoordinator.anyActive(), false);
     });
+    await scenario(
+        "A native startup without a selected probe preserves its diagnostic and avoids OpenOCD",
+        async () => {
+            const previous = config.inspect("backend")?.workspaceValue;
+            const previousChip = config.inspect("probeRsChip")?.workspaceValue;
+            const activeReadPlan = provider._sampling.activeReadPlan;
+            const selection = provider._nativeSamplingService.selection;
+            const resolveOpenOcdPath = provider._resolveOpenOcdPath;
+            try {
+                await config.update("backend", "probe-rs", vscode.ConfigurationTarget.Workspace);
+                provider._sampling.activeReadPlan = () => [{ name: "counter", address: 0x20000000, size: 4 }];
+                provider._nativeSamplingService.selection = () => null;
+                provider._resolveOpenOcdPath = async () => assert.fail("native sampling resolved OpenOCD");
+                await assert.rejects(provider._sampling.start(), { i18nKey: "backend.selectUsb" });
+                const status = provider._sampling.status();
+                assert.equal(status.intentEnabled, false);
+                assert.equal(status.running, false);
+                assert.equal(status.canRead, false);
+                assert.equal(status.lastStartError.i18nKey, "backend.selectUsb");
+                assert.equal(provider._probeCoordinator.anyActive(), false);
+                assert.throws(() => provider.commandHandlers["mcu-vscode.download"](), { code: "BACKEND_UNSUPPORTED" });
+                await config.update("probeRsChip", "STM32H750VB", vscode.ConfigurationTarget.Workspace);
+                provider._samplingConfiguration.assertAvailable("flash");
+                provider._samplingConfiguration.assertAvailable("debug");
+            } finally {
+                provider._sampling.activeReadPlan = activeReadPlan;
+                provider._nativeSamplingService.selection = selection;
+                provider._resolveOpenOcdPath = resolveOpenOcdPath;
+                await config.update("probeRsChip", previousChip, vscode.ConfigurationTarget.Workspace);
+                await config.update("backend", previous, vscode.ConfigurationTarget.Workspace);
+            }
+        }
+    );
     await scenario("Discover and persist a CubeMX2 project through the real workspace search", async () => {
         const project = path.join(workspace, "emberprobe-e2e.ioc2");
         const previous = provider._context.workspaceState.get("mcu.iocPath");
@@ -281,8 +314,8 @@ async function run() {
     // The connected-probe row lists whatever the read-only USB inventory finds, including nothing.
     const sidebarHtml = provider.getModernWebviewContent();
     assert.ok(sidebarHtml.includes('id="connectedProbeList"'));
-    for (const command of ["mcu-vscode.selectSamplingBackend", "mcu-vscode.selectProbeRsChip"]) {
-        assert.ok(sidebarHtml.includes(`data-command="${command}"`));
+    for (const command of ["mcu-vscode.selectBackend", "mcu-vscode.selectProbeRsChip"]) {
+        assert.ok(sidebarHtml.includes(`data-command="${command}"`), command);
         assert.equal(typeof provider.commandHandlers[command], "function");
     }
     // The bundled extension serves src/webview as is: every prelude module is evaluated once.

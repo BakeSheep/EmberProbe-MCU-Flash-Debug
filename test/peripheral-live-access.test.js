@@ -115,6 +115,7 @@ async function fixture(state) {
             assert.equal(f.access.status().canRead, false);
             assert.equal(f.access.status().canWrite, false);
             assert.equal(f.access.status().reason, "PERIPHERAL_ACCESS_UNSUPPORTED");
+            assert.equal(f.access.status().nativeHelperRequired, true);
             assert.equal(f.probes(), 0);
         } finally {
             await f.close();

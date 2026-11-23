@@ -2,11 +2,19 @@
 const { SYSTEM_CLOCK } = require("./samplingClock");
 const { ProbeRsProcess } = require("./probeRsProcess");
 const { nativeRecipe, nativePlan, unpackRecipe } = require("./probeRsReadPlan");
-const CAPABILITIES = Object.freeze({ read: true, write: false, peripherals: false, rtt: false });
+const { readRuntimeObjects } = require("./probeRsRuntimeRead");
+const { peripheralTransaction } = require("./probeRsPeripheral");
+const { rttControl } = require("./probeRsRtt");
+const { validateManagedWritePlan, variableWriteTransaction } = require("./memoryWrite");
+const CAPABILITIES = Object.freeze({ read: true, runtimeRead: false, write: false, peripherals: false, rtt: false });
 const unsupported = () =>
     Object.assign(new Error("This operation requires the OpenOCD sampling backend"), {
         code: "BACKEND_UNSUPPORTED",
         retryable: false
+    });
+const cancelledRead = () =>
+    Object.assign(new Error("Native read belongs to an old target generation"), {
+        code: "LIVE_READ_CANCELLED"
     });
 
 class ProbeRsSamplingSession {
@@ -14,13 +22,16 @@ class ProbeRsSamplingSession {
         this.options = options;
         this.handlers = handlers;
         this.clock = { ...SYSTEM_CLOCK, ...options.clock };
+        /** @type {{read: boolean, runtimeRead: boolean, write: boolean, peripherals: boolean, rtt: boolean}} */
         this.capabilities = CAPABILITIES;
-        this.mode = "standalone";
+        this.mode = options.mode === "debug" ? "debug" : "standalone";
         this.stopped = false;
         this._pollFailureLocked = false;
-        this.samplingEnabled = true;
+        this.samplingEnabled = this.mode !== "debug";
         this.targetEpoch = 0;
+        this.rttTargetEpoch = 0;
         this.generation = 0;
+        this.holdGeneration = 0;
         this.points = [];
         this.hostHoldMs = 0;
         this.planInput = {
@@ -45,7 +56,10 @@ class ProbeRsSamplingSession {
     }
     async start() {
         if (this.stopped) throw new Error("Native session already stopped");
-        const pending = this.client.start(this.options.native);
+        const debug = this.mode === "debug";
+        const programming = debug && this.options.native.debug?.images?.length > 0;
+        const method = programming ? "debug.launch" : debug ? "debug.start" : "start";
+        const pending = this.client.start(this.options.native, method, programming ? 120000 : 30000);
         this.server.child = this.client.child;
         try {
             const ready = await pending;
@@ -53,14 +67,40 @@ class ProbeRsSamplingSession {
                 throw Object.assign(new Error("Native sampler identity or protocol mismatch"), {
                     code: "PROBE_RS_PROTOCOL_ERROR"
                 });
+            if (debug && !/^127\.0\.0\.1:[1-9]\d{0,4}$/.test(ready.gdbTarget || "")) {
+                if (programming)
+                    throw Object.assign(new Error("Native debug returned an invalid GDB address"), {
+                        code: "PROBE_RS_PROTOCOL_ERROR"
+                    });
+                throw Object.assign(new Error("Update the probe-rs helper to enable managed debugging"), {
+                    code: "PROBE_RS_DEBUG_HELPER_OLD",
+                    i18nKey: "backend.debugHelperOld"
+                });
+            }
             if (this.stopped) throw new Error("Native startup cancelled");
             this.ramRanges = ready.ramRanges;
+            this.runtimeRanges = ready.runtimeRanges;
+            this.capabilities = {
+                ...CAPABILITIES,
+                runtimeRead: ready.capabilities?.runtimeRead === true && Array.isArray(this.runtimeRanges),
+                write: ready.capabilities?.write === true,
+                peripherals: ready.capabilities?.peripherals === true,
+                rtt: ready.capabilities?.rtt === true
+            };
             this.linkSpeedKhz = ready.speedKhz;
             this.ready = true;
             await this.publishPlan();
             this.handlers.onConnectionConfirmed?.();
             return ready;
         } catch (error) {
+            if (
+                debug &&
+                error?.code === "PROBE_RS_CONNECTION_FAILED" &&
+                /First request must initialize/.test(error.message)
+            ) {
+                error.code = "PROBE_RS_DEBUG_HELPER_OLD";
+                error.i18nKey = "backend.debugHelperOld";
+            }
             this.fail(error);
             throw error;
         }
@@ -68,6 +108,7 @@ class ProbeRsSamplingSession {
     fail(error) {
         if (this.connectionFailed || this.stopped) return;
         this.connectionFailed = true;
+        this.cancelRuntimeTimer();
         this._pollFailureLocked = true;
         this.connectionError = error;
         this.samplingEnabled = false;
@@ -88,7 +129,7 @@ class ProbeRsSamplingSession {
     setSamplingPlan(plan) {
         this.generation++;
         try {
-            const next = nativePlan(plan);
+            const next = nativePlan(this.mode === "debug" ? { ...plan, unlimited: false } : plan);
             this.planInput = plan;
             this.plan = next;
             this.points = [];
@@ -100,9 +141,10 @@ class ProbeRsSamplingSession {
     }
     publishPlan(invalidate = true) {
         if (invalidate) this.generation++;
+        this.cancelRuntimeTimer();
         if (!this.ready || this.stopped || this.connectionFailed) return Promise.resolve();
         const { rate, recipes } = this.plan;
-        return this.client.request("plan", {
+        const pending = this.client.request("plan", {
             generation: this.generation,
             recipes: recipes.map((recipe) => recipe.groups.map(({ address, count }) => ({ address, count }))),
             graph: rate.graphItems.length > 0,
@@ -111,6 +153,8 @@ class ProbeRsSamplingSession {
             unlimited: rate.unlimitedActive,
             enabled: this.samplingEnabled
         });
+        this.scheduleRuntime();
+        return pending;
     }
     setIntervalMs(intervalMs) {
         const interval = Math.max(5, Math.min(10000, Number(intervalMs) || 33));
@@ -127,15 +171,82 @@ class ProbeRsSamplingSession {
         const now = this.clock.monotonicMs();
         if (this.heldSince !== undefined) this.hostHoldMs += now - this.heldSince;
         this.held = !!held;
+        this.holdGeneration++;
         this.heldSince = held ? now : undefined;
+        if (held) this.cancelRuntimeTimer();
+        else this.scheduleRuntime();
         if (this.ready && !this.stopped) this.client.request("hold", this.held).catch((error) => this.fail(error));
     }
     setPauseReason(reason) {
         this.pauseReason = reason || null;
     }
-    invalidateTarget() {
+    invalidateTarget(preserveRtt = false) {
         this.targetEpoch++;
+        if (!preserveRtt) this.rttTargetEpoch++;
         return this.publishPlan();
+    }
+    cancelRuntimeTimer() {
+        if (this.runtimeTimer === undefined) return;
+        this.clock.cancel(this.runtimeTimer);
+        this.runtimeTimer = undefined;
+    }
+    scheduleRuntime() {
+        const rate = this.plan.runtimeRate;
+        if (
+            !this.ready ||
+            !this.samplingEnabled ||
+            this.held ||
+            this.stopped ||
+            this.connectionFailed ||
+            this.runtimeBusy ||
+            this.runtimeTimer !== undefined ||
+            !rate.items.length
+        )
+            return;
+        this.runtimeTimer = this.clock.schedule(() => {
+            this.runtimeTimer = undefined;
+            void this.sampleRuntime().catch((error) => this.fail(error));
+        }, rate.delay(this.clock.monotonicMs()));
+    }
+    async sampleRuntime() {
+        const generation = this.generation;
+        const holdGeneration = this.holdGeneration;
+        const epoch = this.targetEpoch;
+        const rate = this.plan.runtimeRate;
+        const due = rate.due(this.clock.monotonicMs(), 0);
+        const guard = () => {
+            this.assertReadCurrent(epoch);
+            if (
+                generation !== this.generation ||
+                holdGeneration !== this.holdGeneration ||
+                this.held ||
+                !this.samplingEnabled
+            )
+                throw cancelledRead();
+        };
+        this.runtimeBusy = true;
+        try {
+            const t = this.clock.sampleNow();
+            const samples = await readRuntimeObjects(
+                due.items,
+                t,
+                guard,
+                {
+                    bytes: 0,
+                    commands: 0,
+                    deadline: this.clock.now() + 1000
+                },
+                this
+            );
+            guard();
+            const delivered = rate.deliver(samples, t, due);
+            if (delivered.length) this.handlers.onSample?.(delivered, t, due);
+        } catch (error) {
+            if (error.code !== "LIVE_READ_CANCELLED") throw error;
+        } finally {
+            this.runtimeBusy = false;
+            this.scheduleRuntime();
+        }
     }
     onSamples(message) {
         if (this.stopped || this.connectionFailed || !this.samplingEnabled || message.generation !== this.generation)
@@ -171,53 +282,172 @@ class ProbeRsSamplingSession {
             .map((point) => point.duration)
             .sort((a, b) => a - b);
         const holding = this.heldSince === undefined ? 0 : this.clock.monotonicMs() - this.heldSince;
+        const runtime = this.plan.runtimeRate.stats(this.clock.monotonicMs());
+        const fixed = this.plan.rate.stats(this.lastTimestamp);
+        const targetInterval = Math.min(this.plan.rate.requestedIntervalMs, this.plan.runtimeRate.requestedIntervalMs);
+        const interval = Number.isFinite(targetInterval) ? targetInterval : this.planInput.graphIntervalMs;
         return {
             backend: "probe-rs",
             linkSpeedKhz: this.linkSpeedKhz,
             unlimited: this.planInput.unlimited === true,
             unlimitedActive: this.unlimitedActive,
-            unlimitedSuppressedReason: null,
+            unlimitedSuppressedReason:
+                this.planInput.unlimited && this.mode === "debug"
+                    ? "debug"
+                    : this.planInput.unlimited && !this.unlimitedActive && this.plan.runtimeRate.graphItems.length
+                      ? "runtime"
+                      : null,
             limitedBy: this.held ? "host" : "probe",
             hostHoldMs: this.hostHoldMs + holding,
-            targetIntervalMs: this.plan.rate.requestedIntervalMs,
-            effectiveIntervalMs: this.unlimitedActive ? 0 : this.plan.rate.requestedIntervalMs,
-            actualHz: span > 0 ? ((points.length - 1) * 1000) / span : 0,
+            targetIntervalMs: interval,
+            effectiveIntervalMs: this.unlimitedActive ? 0 : interval,
+            actualHz: span > 0 ? ((points.length - 1) * 1000) / span : Math.max(runtime.graphHz, runtime.sidebarHz),
             bytesPerSecond: span > 0 ? ((points.at(-1).totalBytes - points[0].totalBytes) * 1000) / span : 0,
             p95DurationMs: durations.length ? durations[Math.ceil(durations.length * 0.95) - 1] : 0,
             missedDeadlines: 0,
             pauseReason: this.pauseReason || (this.stopped ? "stopped" : null),
-            consumers: this.plan.rate.stats()
+            consumers: {
+                ...fixed,
+                graphHz: this.plan.rate.graphItems.length ? fixed.graphHz : runtime.graphHz,
+                graphTargetHz: this.plan.rate.graphItems.length ? fixed.graphTargetHz : runtime.graphTargetHz,
+                sidebarHz: this.plan.rate.sidebarItems.length ? fixed.sidebarHz : runtime.sidebarHz
+            }
         };
     }
-    async readOnce(items) {
-        const epoch = this.targetEpoch;
-        if (!this.ready || this.stopped || this.connectionFailed)
-            throw new Error("Native sampling session is not ready");
-        const recipe = nativeRecipe(items, this.ramRanges || this.plan.ranges);
-        const result = await this.client.request(
-            "read",
-            recipe.groups.map(({ address, count }) => ({ address, count }))
-        );
-        if (epoch !== this.targetEpoch || this.stopped || this.connectionFailed)
-            throw Object.assign(new Error("Native read belongs to an old target generation"), {
-                code: "LIVE_READ_CANCELLED"
+    assertReadCurrent(epoch) {
+        if (epoch !== this.targetEpoch || this.stopped || this.connectionFailed) throw cancelledRead();
+    }
+    assertRttCurrent(epoch) {
+        if (epoch !== this.rttTargetEpoch || this.stopped || this.connectionFailed) throw cancelledRead();
+    }
+    async transferRead(method, ranges, deadline) {
+        const remaining = deadline - this.clock.now();
+        if (remaining <= 0)
+            throw Object.assign(new Error("Runtime object time budget exceeded"), {
+                code: "LIVE_READ_BUDGET_EXCEEDED",
+                details: { reason: "deadline" }
             });
+        const result = await this.client.request(method, ranges, remaining);
         if (
             !Number.isFinite(result.t) ||
             !Array.isArray(result.bytes) ||
+            result.bytes.length !== ranges.reduce((sum, range) => sum + range.count, 0) ||
             result.bytes.some((byte) => !Number.isInteger(byte) || byte < 0 || byte > 255)
         )
             throw new Error("Native read returned invalid bytes");
-        return unpackRecipe(recipe, Buffer.from(result.bytes), result.t);
+        return { t: result.t, bytes: Buffer.from(result.bytes) };
     }
-    writeAndVerify() {
-        return Promise.reject(unsupported());
+    async readRuntimeRanges(ranges, deadline) {
+        const schema = ranges.map(({ address, size }) => ({ address, count: size }));
+        if (
+            schema.some(
+                ({ address, count }) =>
+                    !this.runtimeRanges.some(({ start, end }) => address >= start && address + count <= end)
+            )
+        )
+            throw Object.assign(new Error("Runtime object is outside verified ELF memory"), {
+                code: "LIVE_ADDRESS_NOT_RAM"
+            });
+        let result;
+        try {
+            result = await this.transferRead("readRuntime", schema, deadline);
+        } catch (error) {
+            if (error.code === "PROBE_RS_REQUEST_FAILED") error.code = "LIVE_MEMORY_UNAVAILABLE";
+            throw error;
+        }
+        let offset = 0;
+        return schema.map(({ count }) => {
+            const block = result.bytes.subarray(offset, offset + count);
+            offset += count;
+            return block;
+        });
     }
-    peripheralTransaction() {
-        return Promise.reject(unsupported());
+    async readOnce(items, timeoutMs = 2500) {
+        if (!this.ready) throw new Error("Native sampling session is not ready");
+        const epoch = this.targetEpoch;
+        const guard = () => this.assertReadCurrent(epoch);
+        guard();
+        const deadline = this.clock.now() + timeoutMs;
+        const fixed = items.filter((item) => !item.runtimeLayout);
+        const runtime = items.filter((item) => item.runtimeLayout);
+        const recipe = nativeRecipe(fixed, this.ramRanges || this.plan.ranges);
+        const ranges = recipe.groups.map(({ address, count }) => ({ address, count }));
+        const data = fixed.length ? await this.transferRead("read", ranges, deadline) : null;
+        guard();
+        const samples = data ? unpackRecipe(recipe, data.bytes, data.t) : [];
+        const trees = await readRuntimeObjects(
+            runtime,
+            this.clock.sampleNow(),
+            guard,
+            {
+                bytes: recipe.byteCount,
+                commands: ranges.length,
+                deadline: Math.min(deadline, this.clock.now() + 1000)
+            },
+            this
+        );
+        guard();
+        return samples.concat(trees);
     }
-    rttControl() {
-        return Promise.reject(unsupported());
+    async writeAndVerify(items, timeoutMs = 5000, preconditions = [], requestEpoch = this.targetEpoch, sidebarGuard) {
+        if (!this.capabilities.write || preconditions.length || items.some((item) => item.runtimeWrite))
+            throw unsupported();
+        if (this.writing)
+            throw Object.assign(new Error("A native variable write is in progress"), { code: "PROBE_BUSY" });
+        validateManagedWritePlan(items);
+        for (const item of items) {
+            if (!this.ramRanges?.some(({ start, end }) => item.address >= start && item.address + 4 <= end))
+                throw Object.assign(new Error("Native writes require verified ELF RAM"), {
+                    code: "LIVE_ADDRESS_NOT_RAM"
+                });
+        }
+        const deadline = this.clock.now() + Math.min(5000, Math.max(1, Number(timeoutMs) || 5000));
+        const assertCurrent = () => {
+            if (requestEpoch !== this.targetEpoch || !this.ready || this.stopped || this.connectionFailed)
+                throw Object.assign(new Error("Native write belongs to an old target generation"), {
+                    code: "WRITE_TARGET_CHANGED"
+                });
+        };
+        const transaction = {
+            clock: this.clock,
+            get targetEpoch() {
+                return requestEpoch;
+            },
+            _assertReadGuard: assertCurrent,
+            _readMemoryBytes: async (address, size) =>
+                (await this.readOnce([{ name: "verification", address, size }]))[0]?.bytes,
+            _readItems: async (readItems) => ({ samples: await this.readOnce(readItems) }),
+            writer: {
+                writeBytes: async (address, bytes) => {
+                    const accepted = await this.client.request(
+                        "writeWord",
+                        { address, bytes: Array.from(bytes) },
+                        Math.max(1, deadline - this.clock.now())
+                    );
+                    if (accepted !== true) throw new Error("Native write acknowledgment was invalid");
+                }
+            }
+        };
+        this.writing = true;
+        try {
+            return await variableWriteTransaction(transaction, items, {
+                preconditions,
+                requestEpoch,
+                deadline,
+                guard: null,
+                nonHalting: true,
+                sidebarGuard,
+                trackOutcomes: true
+            });
+        } finally {
+            this.writing = false;
+        }
+    }
+    peripheralTransaction(request, timeoutMs = 5000) {
+        return peripheralTransaction(this, request, timeoutMs);
+    }
+    rttControl(request) {
+        return this.capabilities.rtt ? rttControl(this, request) : Promise.reject(unsupported());
     }
     waitForIdle() {
         return this.ready ? this.client.request("read", []).then(() => true) : Promise.resolve(true);
@@ -226,6 +456,7 @@ class ProbeRsSamplingSession {
         return this.client.waitForExit(timeoutMs);
     }
     stop(timeoutMs) {
+        this.cancelRuntimeTimer();
         this.stopped = true;
         this.samplingEnabled = false;
         this.targetEpoch++;

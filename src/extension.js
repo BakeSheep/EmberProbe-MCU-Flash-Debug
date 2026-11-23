@@ -60,9 +60,15 @@ function activate(context) {
             )) provider.debugLaunch.scheduleGdbWarmup();
             if (event.affectsConfiguration("emberprobe.experimental.externalGdb")) provider.debugLaunch.externalSettingsChanged().catch(console.error);
             const connectionChanged = ["openocdPath", "transport", "adapterSpeedKhz", "cmsisDapQuirk"].some(key => event.affectsConfiguration("emberprobe." + key));
-            const samplingSpeedChanged = ["samplingAdapterSpeedKhz", "samplingBackend", "probeRsChip", "probeRsTargetDescription", "probeRsNativePath"]
+            const samplingSpeedChanged = ["samplingAdapterSpeedKhz", "probeRsChip", "probeRsTargetDescription", "probeRsNativePath"]
                 .some(key => event.affectsConfiguration("emberprobe." + key));
             if (connectionChanged || samplingSpeedChanged) provider.connectionConfigurationChanged(samplingSpeedChanged, !connectionChanged);
+            if (connectionChanged || samplingSpeedChanged || event.affectsConfiguration("emberprobe.backend")) {
+                provider._postProbeOperationStatus();
+            }
+            if (event.affectsConfiguration("emberprobe.backend")) {
+                provider._sampling.broadcastSamplingSpeedState();
+            }
             if (event.affectsConfiguration("emberprobe.sampleFrequencyHz")) provider.samplingFrequencyConfigurationChanged();
             if (event.affectsConfiguration("emberprobe.samplingArchiveMaxMiB")) provider.samplingArchiveConfigurationChanged();
             if (event.affectsConfiguration("emberprobe.rtt")) provider.rttConfigurationChanged();

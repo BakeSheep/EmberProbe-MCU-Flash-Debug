@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, ensure};
-use probe_rs::{Core, MemoryInterface};
+use probe_rs::{Core, CoreStatus, MemoryInterface};
 use serde::{Deserialize, Serialize};
 pub const MAX_BYTES: usize = 4096;
 pub const MAX_RANGES: usize = 64;
@@ -25,14 +25,7 @@ fn half(data: &[u8], at: usize) -> Result<u16> {
     ))
 }
 pub fn parse_elf(bytes: Vec<u8>) -> Result<Elf> {
-    ensure!(
-        (52..=64 * 1024 * 1024).contains(&bytes.len()),
-        "ELF byte budget"
-    );
-    ensure!(
-        &bytes[..6] == b"\x7fELF\x01\x01" && half(&bytes, 18)? == 40,
-        "Expected ARM ELF32 LE"
-    );
+    let flash = elf_load_segments(&bytes)?;
     let sections = word(&bytes, 32)? as usize;
     let stride = half(&bytes, 46)? as usize;
     let count = half(&bytes, 48)? as usize;
@@ -53,9 +46,20 @@ pub fn parse_elf(bytes: Vec<u8>) -> Result<Elf> {
         }
     }
     ensure!(!ram.is_empty(), "No writable allocated SRAM sections");
-    let header = word(&bytes, 28)? as usize;
-    let stride = half(&bytes, 42)? as usize;
-    let count = half(&bytes, 44)? as usize;
+    Ok(Elf { bytes, ram, flash })
+}
+pub(crate) fn elf_load_segments(bytes: &[u8]) -> Result<Vec<(u64, usize, usize)>> {
+    ensure!(
+        (52..=64 * 1024 * 1024).contains(&bytes.len()),
+        "ELF byte budget"
+    );
+    ensure!(
+        &bytes[..6] == b"\x7fELF\x01\x01" && half(bytes, 18)? == 40,
+        "Expected ARM ELF32 LE"
+    );
+    let header = word(bytes, 28)? as usize;
+    let stride = half(bytes, 42)? as usize;
+    let count = half(bytes, 44)? as usize;
     ensure!(
         stride >= 32 && count <= 1024 && header + stride * count <= bytes.len(),
         "ELF segment budget"
@@ -63,12 +67,12 @@ pub fn parse_elf(bytes: Vec<u8>) -> Result<Elf> {
     let mut flash = Vec::new();
     for index in 0..count {
         let at = header + index * stride;
-        if word(&bytes, at)? != 1 {
+        if word(bytes, at)? != 1 {
             continue;
         }
-        let offset = word(&bytes, at + 4)? as usize;
-        let address = word(&bytes, at + 12)? as u64;
-        let size = word(&bytes, at + 16)? as usize;
+        let offset = word(bytes, at + 4)? as usize;
+        let address = word(bytes, at + 12)? as u64;
+        let size = word(bytes, at + 16)? as usize;
         ensure!(
             offset
                 .checked_add(size)
@@ -79,7 +83,7 @@ pub fn parse_elf(bytes: Vec<u8>) -> Result<Elf> {
             flash.push((address, offset, size));
         }
     }
-    Ok(Elf { bytes, ram, flash })
+    Ok(flash)
 }
 // The ELF alone cannot authorize reads: require the selected target's physical memory map too.
 pub fn bind_regions(elf: &mut Elf, ram: &[(u64, u64)], flash: &[(u64, u64)]) -> Result<()> {
@@ -143,9 +147,124 @@ pub fn read(core: &mut Core<'_>, range: &Range, output: &mut [u8]) -> Result<()>
     }
     Ok(())
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WriteWord {
+    address: u64,
+    bytes: [u8; 4],
+}
+
+fn validate_word(address: u64, ram: &[(u64, u64)]) -> Result<()> {
+    ensure!(
+        address % 4 == 0,
+        "Write address must be aligned to four bytes"
+    );
+    validate_ranges(&[Range { address, count: 4 }], ram)?;
+    Ok(())
+}
+
+pub fn write_word(core: &mut Core<'_>, ram: &[(u64, u64)], word: WriteWord) -> Result<()> {
+    validate_word(word.address, ram)?;
+    ensure!(
+        matches!(core.status()?, CoreStatus::Running | CoreStatus::Sleeping),
+        "Target is not running"
+    );
+    core.write_word_32(word.address, u32::from_le_bytes(word.bytes))?;
+    core.flush()?;
+    Ok(())
+}
+
+pub fn validate_peripherals(ranges: &[Range]) -> Result<()> {
+    validate_ranges(ranges, &[(0x40000000, 0x60000000)])?;
+    for range in ranges {
+        ensure!(
+            matches!(range.count, 1 | 2 | 4) && range.address % range.count as u64 == 0,
+            "Peripheral access requires aligned 8/16/32-bit registers"
+        );
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PeripheralWrite {
+    range: Range,
+    expected: Vec<u8>,
+    bytes: Vec<u8>,
+}
+
+pub fn write_peripheral(core: &mut Core<'_>, write: PeripheralWrite) -> Result<serde_json::Value> {
+    let PeripheralWrite {
+        range,
+        expected,
+        bytes,
+    } = write;
+    validate_peripherals(std::slice::from_ref(&range))?;
+    ensure!(
+        expected.len() == range.count && bytes.len() == range.count,
+        "Invalid peripheral write shape"
+    );
+    ensure!(
+        matches!(core.status()?, CoreStatus::Running | CoreStatus::Sleeping),
+        "Target is not running"
+    );
+    let mut before = [0; 4];
+    read(core, &range, &mut before[..range.count])?;
+    if before[..range.count] != expected {
+        return Ok(serde_json::json!({"changed": true}));
+    }
+    match bytes.as_slice() {
+        [byte] => core.write_word_8(range.address, *byte)?,
+        [low, high] => core.write_word_16(range.address, u16::from_le_bytes([*low, *high]))?,
+        [a, b, c, d] => core.write_word_32(range.address, u32::from_le_bytes([*a, *b, *c, *d]))?,
+        _ => unreachable!("Peripheral access widths already validated"),
+    }
+    core.flush()?;
+    match read(core, &range, &mut before[..range.count]) {
+        Ok(()) => {
+            Ok(serde_json::json!({"bytesWritten": range.count, "readBack": &before[..range.count]}))
+        }
+        Err(error) => {
+            Ok(serde_json::json!({"bytesWritten": range.count, "readBackError": error.to_string()}))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn peripheral_access_requires_the_peripheral_window_and_a_natural_width() {
+        for count in [1, 2, 4] {
+            assert!(
+                validate_peripherals(&[Range {
+                    address: 0x40000000,
+                    count
+                }])
+                .is_ok()
+            );
+        }
+        for (address, count) in [
+            (0x20000000, 4),
+            (0x40000001, 2),
+            (0x40000000, 8),
+            (0x60000000, 1),
+        ] {
+            assert!(validate_peripherals(&[Range { address, count }]).is_err());
+        }
+    }
+    #[test]
+    fn word_writes_require_alignment_and_verified_ram() {
+        let ram = [(0x20000000, 0x20000008)];
+        assert!(validate_word(0x20000004, &ram).is_ok());
+        assert!(validate_word(0x20000001, &ram).is_err());
+        assert!(validate_word(0x20000008, &ram).is_err());
+        assert!(validate_word(0x40000000, &ram).is_err());
+        assert!(
+            serde_json::from_str::<WriteWord>(r#"{"address":536870912,"bytes":[1,2,3]}"#).is_err()
+        );
+    }
     #[test]
     fn target_map_binds_ram_and_flash_including_zero_based_flash() {
         let mut elf = Elf {

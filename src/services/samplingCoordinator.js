@@ -54,10 +54,11 @@ class SamplingCoordinator {
                     !bridge.replBusy;
                 result = {
                     ...result,
-                    source: "openocd",
+                    source: managedServer.options?.samplingBackend === "probe-rs" ? "probe-rs" : "openocd",
                     canRead,
                     canWrite:
                         canRead &&
+                        managedServer.capabilities?.write !== false &&
                         typeof managedServer.writeAndVerify === "function" &&
                         managedServer.ready !== false &&
                         !managedServer.stopped &&

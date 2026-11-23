@@ -5,6 +5,10 @@ const { loadProvider } = require("./helpers/load-provider");
 const { ProbeCoordinator } = require("../src/probeCoordinator");
 const { STARTUP_PHASES } = require("../src/services/debugConfiguration");
 const { scenario } = require("./helpers/scenario");
+const { createFixture } = require("./helpers/service-fixture");
+const { minimalElf } = require("./helpers/elf-fixture");
+const { inspectElf } = require("../skills/_emberprobe/elf-file");
+const fs = require("fs");
 
 // The "debug without reset" entry must reuse the managed OpenOCD path but issue a DAP attach,
 // so the adapter only halts the core (no reset, no download) and the current state survives.
@@ -148,6 +152,116 @@ const { scenario } = require("./helpers/scenario");
     assert.strictEqual(failedWarmup.request, "attach", "a failed optimization does not prevent normal startup");
     assert.strictEqual(failedWarmup.__emberprobeStartupTrace.gdbWarmup.state, "failed");
     await host.debugLaunch.stopManagedServer();
+    await scenario("native commands prepare a single session without resolving OpenOCD", async () => {
+        const fixture = createFixture();
+        try {
+            fs.writeFileSync(fixture.elf, minimalElf());
+            const { sha256 } = await inspectElf(fixture.elf);
+            const operations = [];
+            const records = [];
+            let startupFailure;
+            let forgotten = 0;
+            host._resolveOpenOcdPath = () => assert.fail("Native debug resolved OpenOCD");
+            host._samplingConfiguration = { status: () => ({ backend: "probe-rs" }), assertAvailable() {} };
+            host._configurationStore = { snapshot: () => ({ debugger: "cmsis-dap.cfg" }) };
+            host._nativeSamplingService = {
+                async prepareStandalone(_cwd, forFlash, elf) {
+                    assert.strictEqual(forFlash, false);
+                    assert.strictEqual(elf, fixture.elf);
+                    return { native: { chip: "STM32H750VB", elfSha256: sha256, serial: "ABC" } };
+                },
+                isCurrent: () => true
+            };
+            host._samplingController = { intervalMs: 33, resetRuntimeNotices() {} };
+            host._firmwareRecord = {
+                record: async (image) => records.push(image),
+                forget: async () => forgotten++
+            };
+            host.debugLaunch.stopManagedServer = Object.getPrototypeOf(host.debugLaunch).stopManagedServer;
+            host.debugLaunch._modules.NativeDebugSession = class {
+                constructor(options) {
+                    this.options = options;
+                }
+                async start() {
+                    const debug = this.options.native.debug;
+                    operations.push(debug);
+                    if (startupFailure) throw startupFailure;
+                    for (const image of debug.images) {
+                        assert.notEqual(image.file, fixture.elf);
+                        assert.equal((await inspectElf(image.file)).sha256, sha256);
+                    }
+                    return {
+                        gdbTarget: "127.0.0.1:4444",
+                        elfSha256: sha256,
+                        programmed: debug.images.length ? { reset: true } : null
+                    };
+                }
+                async stop() {}
+            };
+            for (const options of [
+                { request: "attach" },
+                { request: "launch", loadFiles: [] },
+                { request: "launch" }
+            ]) {
+                const resolved = await host.commandHandlers["mcu-vscode.debug"](undefined, {
+                    executable: fixture.elf,
+                    ...options
+                });
+                assert.strictEqual(resolved.__emberprobeNativeDebug, true);
+                assert.strictEqual(resolved.__emberprobeNativeElfSha256, sha256);
+                assert.strictEqual(host._probeCoordinator.isActive("debugServer"), true);
+                await host.debugLaunch.stopManagedServer();
+                assert.strictEqual(host._probeCoordinator.anyActive(), false);
+            }
+            assert.deepEqual(
+                operations.map((operation) => [operation.launch, operation.images.length]),
+                [
+                    [false, 0],
+                    [true, 0],
+                    [true, 1]
+                ]
+            );
+            assert.equal(records.length, 1);
+            assert.equal(records[0].sha256, sha256);
+            assert.equal(fs.existsSync(operations[2].images[0].file), false);
+            const startWithoutDap = () =>
+                host.debugLaunch.startNativeServer({
+                    cwd: fixture.temp,
+                    executable: fixture.elf,
+                    request: "launch"
+                });
+            host.debugLaunch.startLease = host._probeCoordinator.acquire("debugStart");
+            try {
+                startupFailure = Object.assign(new Error("Mismatch before the first erase"), {
+                    code: "PROBE_RS_DEBUG_ELF_MISMATCH",
+                    details: { flashPhase: "preflight" }
+                });
+                await assert.rejects(startWithoutDap(), { code: "PROBE_RS_DEBUG_ELF_MISMATCH" });
+                assert.equal(forgotten, 0);
+                for (const code of [
+                    "PROBE_RS_CONNECTION_FAILED",
+                    "PROBE_RS_EXITED",
+                    "PROBE_RS_PROTOCOL_ERROR",
+                    "PROBE_RS_DEBUG_ELF_MISMATCH"
+                ]) {
+                    startupFailure = Object.assign(new Error("Could not confirm startup"), { code });
+                    await assert.rejects(startWithoutDap(), {
+                        code: "PROBE_RS_FLASH_RESULT_UNKNOWN",
+                        details: { nativeCode: code, resultUnknown: true }
+                    });
+                }
+                assert.equal(forgotten, 4);
+                startupFailure = Object.assign(new Error("Old helper"), { code: "PROBE_RS_DEBUG_HELPER_OLD" });
+                await assert.rejects(startWithoutDap(), { code: "PROBE_RS_DEBUG_HELPER_OLD" });
+                assert.equal(forgotten, 4);
+            } finally {
+                await host.debugLaunch.stopManagedServer();
+                host.debugLaunch.startLease?.release();
+            }
+        } finally {
+            fixture.dispose();
+        }
+    });
     console.log("attach-debug-command tests passed");
 })().catch((error) => {
     console.error(error);

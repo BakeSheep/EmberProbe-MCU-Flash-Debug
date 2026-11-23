@@ -10,6 +10,18 @@
 
 新增 GD32、APM32、CH32 和 AT32 目标写入前检查整份镜像。侧栏与 Agent 从授权或下载快照读取 ELF 的文件段和加载地址。托管 GDB 在首个下载命令之前检查全部镜像，并从已检查的快照下载。ELF 使用文件内容的加载地址，HEX 和 BIN 同时考虑配置中的偏移或基址。检查只采用当前 OpenOCD 目标探测到的 Flash Bank。区间落入空洞、超出 Flash 边界或 Bank 无法探测时停止该批下载，首个擦除或写入尚未开始。
 
+## probe-rs 烧录与校验
+
+侧栏下载及 Agent 烧录和校验通过 `NativeFlashService` 使用独立事务。支持内置 STM32H750VB（128 KiB）和 STM32F407VG（1 MiB）定义及其封装别名，要求显式选择带可验证序列号的 USB 探针并使用 SWD。自定义 YAML、C593 和其他型号仍由能力提示引导切换后端。单核调试 launch 复用原生事务，并在烧录后继续使用原探针会话。
+
+helper 检查私有 ELF 快照的 SHA-256，读取所有非空 PT_LOAD 的物理地址段。每段必须完整落入内部 Flash Bank，区间不得重叠。锁定版本的内置算法必须覆盖整个 Bank，且擦除边界不能越过 Bank。完成镜像检查后才打开探针，复核设备 ID、出厂 Flash 容量及 UID。H750 依据 [RM0433](https://www.st.com/resource/en/reference_manual/dm00314099.pdf)，F407 依据 [RM0090](https://www.st.com/resource/en/reference_manual/dm00031020.pdf)。
+
+Agent 生成计划时只检查镜像、helper、算法和已选 USB 探针的系统枚举信息。一次性确认绑定后端、探针、MCU 型号、请求时钟、helper 和算法摘要及 ELF 指纹。确认后取得探针租约，重建同一计划，再连接目标并读取设备身份和实际时钟。连接会清除硬件断点，并可能改变 MCU 的调试设置。记住的授权还绑定首次成功烧录时的 MCU UID 和实际时钟，后续执行在擦写前复核两者，变化后重新确认。烧录和校验从已经检查的 Session 消费一次计划，执行前再次核对 MCU UID。校验逐字节比对 Flash，保持核的运行状态。烧录擦除镜像涉及的扇区，保留扇区中镜像范围外的字节，读回通过后复位并记录固件指纹。
+
+写入开始后，如果通信中断或读回失败，清除旧固件记录并报告未知结果。读回成功但复位失败时单独报告。进程退出确认前保留探针租约，失败不会自动重写或切换后端。
+
+调试 launch 接受默认 ELF 或显式 `loadFiles`，最多 32 个 ELF、Intel HEX、BIN 文件，总输入上限 64 MiB。非空区间必须落入内部 Bank。复制每段数据前检查重叠和累计加载字节数，累计上限为内部 Bank 容量。ELF 和 HEX 应用有符号偏移，BIN 需要基址。连接目标前对比新镜像与主 ELF 的重叠区段，擦写前对比板上未被覆盖的主 ELF 区段。烧录后读回整批镜像，随后复位到暂停，再核对主 ELF 才开放 GDB。启动请求一旦可能擦写，缺少有效回执时清除旧固件记录并报告结果未知。helper 明确报告的擦写前失败保留旧记录。F5 的 `preLaunchTask` 结束后才进入上述过程，GDB 执行的 `preLaunchCommands` 不能用于原生烧录预处理。
+
 ## 烧录时钟
 
 target 脚本的速度偏保守（例如 STM32F1 为 1 MHz，STM32H7 在 reset-init 后为 4 MHz）。`reset init` 完成目标时钟配置后，EmberProbe 为写入提高 SWD 时钟：

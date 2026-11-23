@@ -1,15 +1,14 @@
 "use strict";
-// Programs the workspace ELF into the MCU (OpenOCD program ... verify reset exit). Prints the preflight JSON (detected
-// ELF/target/probe/OpenOCD) first; only --execute programs.
+// Prints the workspace Flash plan first. Only --execute programs the ELF.
 const fs = require("fs");
 const { call } = require("../../_emberprobe/agent-client");
 const {
     parseArgs,
     preflight,
     emit,
-    isSafeCfgPath,
+    safeFlashPlan,
     authorizeFlash,
-    probeSerialOverride,
+    flashRequest,
     flashBridgeTimeoutMs
 } = require("../../_emberprobe/flash-common");
 
@@ -35,11 +34,11 @@ async function main() {
     const result = await preflight(options);
     if (!result.ready) {
         emit(result);
-        if (options.execute) fail("OpenOCD preflight failed: " + result.notes.join(" "));
+        if (options.execute) fail("Flash preflight failed: " + result.notes.join(" "));
         return;
     }
     if (!fs.existsSync(result.elf)) fail(`ELF not found: ${result.elf}`);
-    if (!isSafeCfgPath(result.target) || !isSafeCfgPath(result.probe)) fail("Unsafe OpenOCD configuration path.");
+    if (!safeFlashPlan(result)) fail("Unsafe OpenOCD configuration path.");
     let authorization;
     try {
         // Without an ID, execution proceeds only under a remembered workspace permission for this plan.
@@ -68,7 +67,7 @@ async function main() {
             "Flash confirmation is required. Show the preflight details to the user, then rerun with --execute --confirmation-id <id> (add --remember only if the user chose the workspace option) after explicit approval."
         );
     }
-    if (!result.openocdCompatible) {
+    if (result.backend !== "probe-rs" && !result.openocdCompatible) {
         fail(
             `Incompatible OpenOCD ${result.openocdVersion || "(unknown version)"}; EmberProbe requires ${result.minimumOpenocdVersion} or newer. Upgrade OpenOCD${process.platform === "win32" ? " or select EmberProbe's bundled xPack build" : ""}.`
         );
@@ -77,14 +76,7 @@ async function main() {
         result.workspace,
         "flash.execute",
         {
-            elf: result.elf,
-            elfSha256: result.elfSha256,
-            target: result.target,
-            probe: result.probe,
-            openocd: result.openocd,
-            transport: result.transport,
-            probeSerial: probeSerialOverride(result),
-            adapterSpeedKhz: result.adapterSpeedKhz,
+            ...flashRequest(result),
             confirmationId: options["confirmation-id"],
             remember: !!options.remember
         },

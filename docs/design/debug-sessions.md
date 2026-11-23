@@ -2,6 +2,14 @@
 
 用户行为见 [GDB 控制台](../guide/flash-debug.md#gdb-控制台)、[RTOS 调试](../guide/flash-debug.md#rtos-调试)、[多核调试](../guide/flash-debug.md#多核调试)和[外部 GDB Server](../guide/flash-debug.md#外部-gdb-server)。
 
+## probe-rs 单核调试
+
+内置 DAP 与本地 GDB/MI 保持原有符号、源码、变量和停止代次处理。原生 helper 复用 probe-rs 0.32.0 所用的 [gdbstub 0.7.8](https://docs.rs/crate/gdbstub/0.7.8)，按依赖许可生成随包声明。helper 在打开同一个单核 Cortex-M Session 后绑定临时回环端口，为 GDB 提供通用寄存器、内存、硬件源码断点和运行控制。GDB 的源码断点和内部临时断点共用硬件比较器。数据断点、RTOS 任务级线程和多核需选择 OpenOCD。
+
+attach 先比对 ELF 的 Flash 段，GDB 接入时暂停当前核。launch 的所有加载文件在连接目标前完成摘要、地址、重叠、算法覆盖和主 ELF 重叠区段检查。连接后核对本次镜像未覆盖的主 ELF 区段，再一次烧录、读回并复位到暂停状态。空 `loadFiles` 只复位到暂停。重启复用当前会话，复位后重新进入入口点。Agent 的原生调试入口仅支持 attach，自动化烧录通过既有 Flash 确认流程。
+
+GDB 请求与采样、外设和 RTT 在同一 helper 循环内处理。执行、停止及重新开始采样会更新宿主代次。暂停后通过 DAP 写变量，写入计划绑定 GDB 会话、停止代次和已经过校验的 ELF。原生调试采样使用固定速率，退出时只在确认进程关闭后释放租约。
+
 ## GDB 控制台
 
 输入经现有 GDB/MI 通道串行执行，输出直接显示在控制台。支持单行命令，长度最多 16,384 个字符；拒绝空白输入、换行和 NUL。引号、反斜杠与中文保留。没有原始 MI 输入模式，也没有多轮交互输入；初始化关闭分页和确认提示。需要定义多行命令时，可在外部文件中准备脚本，再使用单行 `source` 命令。

@@ -294,7 +294,7 @@ function run(
             } else if (method === "invalidateTarget") {
                 // The runtime increments synchronously. Publish its epoch and this acknowledgment together,
                 // before awaiting, so concurrent responses cannot count the host invalidation twice.
-                result = session.invalidateTarget();
+                result = session.invalidateTarget(args[0] === true);
                 targetInvalidations++;
                 result = await result;
             } else if (method === "stats") result = stats();

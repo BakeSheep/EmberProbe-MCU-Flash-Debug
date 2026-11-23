@@ -1,6 +1,6 @@
 ---
 name: mcu-flash
-description: Program MCU firmware or verify on-chip Flash against the workspace ELF through OpenOCD. Use when the user asks to flash, download, program, burn, verify, compare, or confirm firmware on an attached target.
+description: Program MCU firmware or verify on-chip Flash against the workspace ELF using the workspace hardware backend. Use when the user asks to flash, download, program, burn, verify, compare, or confirm firmware on an attached target.
 ---
 
 # MCU Flash
@@ -9,10 +9,10 @@ description: Program MCU firmware or verify on-chip Flash against the workspace 
 
 - **MCP first**: if this session provides EmberProbe MCP tools (such as `flash_program`), use them; the scripts here are the fallback. The authorization and hardware rules on this page apply to both.
 - **Applies to**: programming/downloading/burning firmware, or verifying on-chip Flash against the workspace ELF.
-- **Requires**: the EmberProbe Agent Bridge, OpenOCD, a connected probe, a powered target, and a resolvable ELF.
+- **Requires**: the EmberProbe Agent Bridge, the configured hardware backend, a connected probe, a powered target, and a resolvable ELF.
 - **Preconditions**: the probe is free (not sampling, downloading, or debugging); ELF, target, and probe are resolved — never guess a missing one; programming and verification need separate user authorization in the Agent conversation; programming may use a 24-hour workspace permission the user explicitly chose, verification is one-time unless the Bridge explicitly authorizes the sidebar full-access grant.
-- **Side effects**: programming rewrites target Flash and resets the target; verification briefly halts then resumes it, restoring the prior run state.
-- **Success evidence**: preflight reports the selected ELF, ELF SHA-256, target, probe, OpenOCD, and each value's `sources`; the run reports OpenOCD's own result. A verify success does not prove a program success.
+- **Side effects**: programming rewrites target Flash and resets the target. OpenOCD verification briefly halts a running target and restores its prior run state. probe-rs verification keeps the target in its prior state.
+- **Success evidence**: preflight reports the selected ELF, ELF SHA-256, target, probe, and hardware backend. A verify success does not establish that programming ran.
 
 For failure handling, retry limits, cross-skill routing, and result scoping, read [../_emberprobe/agent-workflow.md](../_emberprobe/agent-workflow.md).
 
@@ -21,9 +21,13 @@ Choose exactly one operation from the user's request:
 - To program, download, burn, or flash firmware, read [references/programming.md](references/programming.md) and use `scripts/program.js`.
 - To compare existing on-chip Flash with the local ELF without programming it, read [references/verification.md](references/verification.md) and use `scripts/verify.js`.
 
-Programming already performs OpenOCD's program-and-verify sequence. If the user asks to flash and confirm success in one request, run only the programming workflow and report its verification result; do not start a second verification session.
+Programming includes read-back verification. If the user asks to flash and confirm success in one request, run the programming workflow and report its verification result.
 
-Both operations must complete detection first and report the selected ELF, ELF SHA-256, target, probe, and OpenOCD executable. Never guess a missing target or probe. Do not run either operation while EmberProbe is sampling, downloading, or debugging because the probe has a single owner.
+Both operations must complete preflight first and report the selected ELF, ELF SHA-256, target, probe, and hardware backend. Never guess a missing target or probe. Do not run either operation while EmberProbe is sampling, downloading, or debugging because the probe has a single owner.
+
+## probe-rs compatibility
+
+Use the workspace's selected USB probe, MCU and SWD settings. The supported built-in targets are STM32H750VB and STM32F407VG. Report the selected USB probe, MCU model and Flash algorithm from the authorization plan. Attaching can clear hardware breakpoints and change MCU debug settings. EmberProbe attaches only after approval and checks the actual MCU UID and link speed before using a remembered grant. If programming is interrupted and the result is unknown, stop and report it before any further write.
 
 ## OpenOCD compatibility
 
@@ -36,4 +40,4 @@ Both operations must complete detection first and report the selected ELF, ELF S
 
 ## Execution safety
 
-Preflight, authorization, programming and verification use the OpenOCD executable resolved by EmberProbe. The default uses the bundled runtime on Windows and Linux x64. An explicit `--openocd` must match the resolved executable or the configured default name; a mismatch returns `OPENOCD_EXECUTABLE_MISMATCH`. Change the extension setting through the user interface before selecting another installation. ELF inputs must be regular ELF32 little-endian files no larger than 64 MiB. The extension hashes bounded reads and programs only a private snapshot matching the authorized digest.
+The OpenOCD backend uses the executable resolved by EmberProbe. The default uses the bundled runtime on Windows and Linux x64. An explicit `--openocd` must match the resolved executable or the configured default name; a mismatch returns `OPENOCD_EXECUTABLE_MISMATCH`. The probe-rs backend uses its configured helper. ELF inputs must be regular ELF32 little-endian files no larger than 64 MiB. The extension hashes bounded reads and programs only a private snapshot matching the authorized digest.

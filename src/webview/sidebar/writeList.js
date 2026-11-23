@@ -147,7 +147,13 @@
             // Last value known to be on the target per write card; a failed write rolls back to it.
             confirmed = Object.create(null),
             seq = 0,
-            access = { canWrite: false, haltWrite: false, halted: false, unavailableKey: "sb.writeNeedSampling" };
+            access = {
+                canWrite: false,
+                haltWrite: false,
+                halted: false,
+                native: false,
+                unavailableKey: "sb.writeNeedSampling"
+            };
         const watchWrites = watchWriteModule.create({
             state,
             canRead: () => access.canWrite,
@@ -186,7 +192,8 @@
                 if (JSON.stringify(binding) !== JSON.stringify(candidate.entry.writeBinding))
                     return "sb.writeBindingChanged";
             }
-            return !access.haltWrite && writeRisk(item) ? "sb.writeNeedHalt" : "";
+            if (access.haltWrite || !writeRisk(item)) return "";
+            return access.native ? "backend.nativeWordWrites" : "sb.writeNeedHalt";
         }
         // The risk note is a custom overlay: a native title cannot limit its width and would stack with the name's
         // title
@@ -686,6 +693,7 @@
             const changed =
                 next.canWrite !== access.canWrite ||
                 next.haltWrite !== access.haltWrite ||
+                next.native !== access.native ||
                 next.unavailableKey !== access.unavailableKey;
             if (!next.canWrite) watchWrites.invalidate();
             access = next;

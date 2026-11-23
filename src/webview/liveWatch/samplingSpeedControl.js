@@ -67,8 +67,10 @@
         const autoSwitch = document.getElementById("samplingClockAuto");
         const slider = document.getElementById("samplingClockSlider");
         const valueLabel = document.getElementById("samplingClockValue");
+        const hint = document.getElementById("samplingClockHint");
         const state = {
             adaptive: true,
+            fixedClock: false,
             samplingAdapterSpeedKhz: 0,
             adapterSpeedKhz: 0,
             adaptiveEffectiveKhz: null,
@@ -87,6 +89,7 @@
 
         function resolveManualDisplayKhz() {
             if (state.previewKhz !== null) return state.previewKhz;
+            if (state.fixedClock && state.locked && state.effectiveKhz > 0) return state.effectiveKhz;
             if (state.samplingAdapterSpeedKhz > 0) return state.samplingAdapterSpeedKhz;
             return state.manualSpeedKhz || DEFAULT_MANUAL_KHZ;
         }
@@ -94,7 +97,8 @@
         function render() {
             if (!option || !autoSwitch || !slider || !valueLabel) return;
             autoSwitch.checked = state.adaptive;
-            autoSwitch.disabled = state.locked;
+            autoSwitch.disabled = state.locked || state.fixedClock;
+            if (hint) hint.textContent = t(state.fixedClock ? "backend.fixedClock" : "lw.samplingClockHint");
             slider.disabled = state.locked || state.adaptive;
             option.classList.toggle("is-locked", state.locked);
             option.classList.toggle("is-auto", state.adaptive);
@@ -108,7 +112,7 @@
 
         if (autoSwitch && slider) {
             autoSwitch.onchange = function () {
-                if (state.locked) {
+                if (state.locked || state.fixedClock) {
                     render();
                     return;
                 }
@@ -160,6 +164,7 @@
             receiveConfig(m) {
                 if (!m || typeof m !== "object") return;
                 if (typeof m.adaptive === "boolean") state.adaptive = m.adaptive;
+                if (typeof m.fixedClock === "boolean") state.fixedClock = m.fixedClock;
                 if (Number.isFinite(m.samplingAdapterSpeedKhz) && m.samplingAdapterSpeedKhz >= 0)
                     state.samplingAdapterSpeedKhz = m.samplingAdapterSpeedKhz;
                 if (Number.isFinite(m.adapterSpeedKhz) && m.adapterSpeedKhz >= 0)
@@ -195,8 +200,9 @@
                         state.adaptiveEffectiveKhz = null;
                     }
                 }
-                if (Number.isFinite(m.adapterSpeedKhz) && m.adapterSpeedKhz > 0) {
-                    state.effectiveKhz = m.adapterSpeedKhz;
+                const linkKhz = state.fixedClock ? m.linkSpeedKhz : m.adapterSpeedKhz;
+                if (Number.isFinite(linkKhz) && linkKhz > 0) {
+                    state.effectiveKhz = linkKhz;
                 } else if (m.running === false) {
                     state.effectiveKhz = null;
                 }

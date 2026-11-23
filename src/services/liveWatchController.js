@@ -591,12 +591,14 @@ class LiveWatchController {
         } catch {
             adapterSpeedKhz = 0;
         }
-        const adaptive = samplingAdapterSpeedKhz === 0;
         const session = this.session && !this.host?._debugBridge?.hasSession ? this.session : null;
+        const fixedClock = this.host._samplingConfiguration?.status().backend === "probe-rs";
+        const adaptive = !fixedClock && samplingAdapterSpeedKhz === 0;
         const stats = typeof session?.stats === "function" ? session.stats() : null;
         const adaptiveStats = stats?.adaptiveSpeed || null;
         if (adaptive) this.captureAdaptiveSpeed(stats);
-        const effectiveKhz = stats?.adapterSpeedKhz > 0 ? stats.adapterSpeedKhz : null;
+        const reportedKhz = fixedClock ? stats?.linkSpeedKhz : stats?.adapterSpeedKhz;
+        const effectiveKhz = reportedKhz > 0 ? reportedKhz : null;
         const adaptiveEffectiveKhz = adaptive
             ? adapterSpeedKhz > 0
                 ? adapterSpeedKhz
@@ -609,7 +611,10 @@ class LiveWatchController {
         return {
             type: "samplingSpeedConfig",
             adaptive,
-            samplingAdapterSpeedKhz,
+            fixedClock,
+            ...(fixedClock
+                ? { samplingAdapterSpeedKhz: samplingAdapterSpeedKhz || adapterSpeedKhz || 1000 }
+                : { samplingAdapterSpeedKhz }),
             adapterSpeedKhz,
             effectiveKhz,
             adaptiveEffectiveKhz,
@@ -630,6 +635,11 @@ class LiveWatchController {
         if (!params || typeof params.adaptive !== "boolean")
             throw Object.assign(new Error("Sampling clock mode must include boolean adaptive"), {
                 code: "INVALID_PARAMS"
+            });
+        if (params.adaptive && this.host._samplingConfiguration?.status().backend === "probe-rs")
+            throw Object.assign(new Error(this.host._t("backend.fixedClock")), {
+                code: "BACKEND_UNSUPPORTED",
+                i18nKey: "backend.fixedClock"
             });
         if (this._isSamplingSpeedLocked())
             throw Object.assign(new Error(this.host._t("lw.samplingClockLocked")), {
@@ -982,7 +992,7 @@ class LiveWatchController {
             });
         }
         const session = this.host.debugLaunch.managedServer || this.session;
-        if (session?.options?.settingsIdentity) {
+        if (session?.options?.settingsIdentity || session?.options?.nativeIdentity) {
             try {
                 this.host._probeConnectionService.assertCurrent(session);
                 status.connection = this.host.debugLaunch.managedGroup
@@ -1089,9 +1099,11 @@ class LiveWatchController {
         }
         this._startPromise = this._start(intervalMs, interactive, generation)
             .catch((error) => {
-                if (generation === this._startGeneration && this.intent && !this.session) {
+                const native = this.session?.options?.samplingBackend === "probe-rs";
+                if (generation === this._startGeneration && this.intent && (!this.session || native)) {
                     this.intent = false;
                     this.host._samplingCoordinator.setDebugIntent(this.host._debugBridge, false);
+                    if (native && !this.session.stopped) this.session.setSamplingEnabled(false);
                 }
                 if (agentChart) {
                     this.agentChart = null;
@@ -1111,6 +1123,7 @@ class LiveWatchController {
         return this._startPromise;
     }
     async _start(intervalMs, interactive, generation) {
+        this.host._samplingConfiguration?.assertAvailable("sampling");
         if (this.host._externalDebug?.active && this.host._debugBridge.hasSession) {
             this.lastDisconnect = null;
             this.intent = true;
@@ -1151,11 +1164,13 @@ class LiveWatchController {
         if (this.host._agentOps.readRunning)
             throw Object.assign(new Error(this.host._t("live.agentReading")), { i18nKey: "live.agentReading" });
         if (this.starting) throw Object.assign(new Error(this.host._t("live.starting")), { i18nKey: "live.starting" });
-        const debuggerCfg =
-            this.host._context.workspaceState.get(CACHE_KEYS.debugger) ||
-            (await this.host._probeConnectionService.resolveProbe());
+        const nativeBackend = this.host._samplingConfiguration?.status().backend === "probe-rs";
+        const debuggerCfg = nativeBackend
+            ? ""
+            : this.host._context.workspaceState.get(CACHE_KEYS.debugger) ||
+              (await this.host._probeConnectionService.resolveProbe());
         const mcuCore = this.host._context.workspaceState.get(CACHE_KEYS.mcuCore);
-        if (!debuggerCfg || !mcuCore)
+        if (!nativeBackend && (!debuggerCfg || !mcuCore))
             throw Object.assign(new Error(this.host._t("live.needConfig")), { i18nKey: "live.needConfig" });
         if (this.host._elfService?.workerPath && this.host._context.workspaceState.get(CACHE_KEYS.elfPath)) {
             await this.host._elfService.ready();
@@ -1242,24 +1257,21 @@ class LiveWatchController {
         this._startLease = startingLease;
         let session = null;
         try {
-            const executable = await this.host._resolveOpenOcdPath(configuredExecutable);
+            const executable = nativeBackend ? undefined : await this.host._resolveOpenOcdPath(configuredExecutable);
             if (startingLease.released || generation !== this._startGeneration) return;
-            if (!executable)
+            if (!nativeBackend && !executable)
                 throw Object.assign(new Error(this.host._t("live.notReady")), { i18nKey: "live.notReady" });
             const { cwd } = this.host._commandContext();
-            const connection = await this.host._probeConnectionService.prepare(
-                { executable, probe: debuggerCfg, target: mcuCore, sampling: true },
-                interactive
-            );
+            const connection = nativeBackend
+                ? await this.host._nativeSamplingService.prepareStandalone(cwd)
+                : await this.host._probeConnectionService.prepare(
+                      { executable, probe: debuggerCfg, target: mcuCore, sampling: true },
+                      interactive
+                  );
             if (startingLease.released || generation !== this._startGeneration) return;
-            const port = await this.host._resolveTclPort(cfg);
+            const port = nativeBackend ? undefined : await this.host._resolveTclPort(cfg);
             if (startingLease.released || generation !== this._startGeneration) return;
             this.exitUnconfirmed = false;
-            const native =
-                cfg.get("samplingBackend", "openocd") === "probe-rs"
-                    ? await this.host._nativeSamplingService.prepare({ ...connection, probe: debuggerCfg, cwd })
-                    : {};
-            if (startingLease.released || generation !== this._startGeneration) return;
             session = new this._ManagedOpenOcdSession(
                 {
                     executable,
@@ -1269,13 +1281,13 @@ class LiveWatchController {
                     target: mcuCore,
                     ...connection,
                     adaptiveAdapterSpeed: "sampling",
-                    ...native,
                     cwd,
                     port,
                     intervalMs: clampSamplingIntervalMs(intervalMs ?? this.intervalMs, this.intervalMs)
                 },
                 {
                     onConnectionConfirmed: () => {
+                        if (nativeBackend) return;
                         if (!startingLease.released && this.session === session)
                             void this.host._probeConnectionService.recordSuccess(session.options);
                         else if (this.running && this.session === session)
@@ -1329,7 +1341,6 @@ class LiveWatchController {
             this.broadcastSamplingSpeedState();
             if (generation !== this._startGeneration) return;
             this.applySamplingPlan(session, this.activeReadPlan());
-            this.session = session;
             await session.start();
             if (this.session !== session || startingLease.released || generation !== this._startGeneration) return;
             this.captureAdaptiveSpeed(session);

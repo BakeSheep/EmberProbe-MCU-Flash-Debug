@@ -1,7 +1,11 @@
 use crate::clock::{Clock, SystemClock};
 use crate::{
+    flash,
+    flash_images::Image,
+    gdb::{DebugCore, Server},
     memory::{self, Elf, Range},
     protocol::{self, Batch, Request},
+    rtt,
 };
 use anyhow::{Context, Result, bail, ensure};
 use probe_rs::{
@@ -19,7 +23,7 @@ use std::{
     time::Duration,
 };
 
-fn bounded_file(path: &str, limit: usize) -> Result<Vec<u8>> {
+pub(crate) fn bounded_file(path: &str, limit: usize) -> Result<Vec<u8>> {
     let file = fs::File::open(path)?;
     ensure!(file.metadata()?.is_file(), "Expected a regular file");
     let mut bytes = Vec::new();
@@ -40,7 +44,81 @@ struct Init {
     serial: String,
     speed_khz: u32,
     protocol: String,
+    debug: Option<DebugInit>,
 }
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DebugInit {
+    launch: bool,
+    images: Vec<Image>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Probe {
+    pub(crate) vendor_id: u16,
+    pub(crate) product_id: u16,
+    pub(crate) serial: String,
+    pub(crate) speed_khz: u32,
+    pub(crate) protocol: String,
+}
+
+impl Probe {
+    pub(crate) fn open(&self) -> Result<(probe_rs::probe::Probe, String, u32)> {
+        ensure!(
+            !self.serial.is_empty() && self.serial.len() <= 256,
+            "Exact probe serial required"
+        );
+        ensure!(
+            (1..=50000).contains(&self.speed_khz),
+            "Invalid SWD/JTAG speed"
+        );
+        let infos = Lister::new().list_all();
+        let matched: Vec<_> = infos
+            .iter()
+            .filter(|info| {
+                crate::identity::matches(
+                    self.vendor_id,
+                    self.product_id,
+                    &self.serial,
+                    info.vendor_id,
+                    info.product_id,
+                    info.serial_number.as_deref(),
+                )
+            })
+            .collect();
+        let [selected] = matched.as_slice() else {
+            return Err(ProbeSelectionError {
+                ambiguous: !matched.is_empty(),
+            }
+            .into());
+        };
+        let mut probe = selected.open()?;
+        probe.select_protocol(match self.protocol.as_str() {
+            "swd" => WireProtocol::Swd,
+            "jtag" => WireProtocol::Jtag,
+            _ => bail!("Invalid transport"),
+        })?;
+        let speed = probe.set_speed(self.speed_khz)?;
+        Ok((probe, selected.to_string(), speed))
+    }
+}
+
+#[derive(Debug)]
+struct ProbeSelectionError {
+    ambiguous: bool,
+}
+impl std::fmt::Display for ProbeSelectionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.ambiguous {
+            "More than one USB probe matches the selected identity"
+        } else {
+            "The selected USB probe was not found by probe-rs"
+        })
+    }
+}
+impl std::error::Error for ProbeSelectionError {}
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Plan {
@@ -104,39 +182,65 @@ impl Schedule {
         Duration::from_secs_f64(((next - now).max(0.0) / 1000.0).min(0.01))
     }
 }
-fn reply(tx: &SyncSender<Vec<u8>>, id: u32, result: Result<Value>) -> Result<()> {
+pub(crate) fn reply(tx: &SyncSender<Vec<u8>>, id: u32, result: Result<Value>) -> Result<()> {
+    reply_with_details(tx, id, result, Value::Null)
+}
+
+fn reply_with_details(
+    tx: &SyncSender<Vec<u8>>,
+    id: u32,
+    result: Result<Value>,
+    details: Value,
+) -> Result<()> {
     let body = match result {
         Ok(result) => json!({"id": id, "ok": true, "result": result}),
         Err(error) => {
-            json!({"id": id, "ok": false, "error": {"code": "PROBE_RS_REQUEST_FAILED", "message": format!("{error:#}")}})
+            let code = match error.downcast_ref::<ProbeSelectionError>() {
+                Some(selection) if selection.ambiguous => "PROBE_RS_PROBE_AMBIGUOUS",
+                Some(_) => "PROBE_RS_PROBE_NOT_FOUND",
+                None => error
+                    .downcast_ref::<crate::flash::FlashError>()
+                    .map(|error| error.0)
+                    .or_else(|| error.downcast_ref::<rtt::RttError>().map(|error| error.0))
+                    .unwrap_or("PROBE_RS_REQUEST_FAILED"),
+            };
+            json!({"id": id, "ok": false, "error": {"code": code, "message": format!("{error:#}"), "details": details}})
         }
     };
     tx.send(protocol::control(&body)).context("Output closed")
 }
 fn verify_flash(core: &mut Core<'_>, elf: &Elf) -> Result<usize> {
-    let mut compared = 0usize;
+    let mut compared = 0;
     for &(address, offset, count) in &elf.flash {
-        for (index, expected) in elf.bytes[offset..offset + count].chunks(4096).enumerate() {
-            let mut actual = [0u8; 4096];
-            memory::read(
-                core,
-                &Range {
-                    address: address + (index * 4096) as u64,
-                    count: expected.len(),
-                },
-                &mut actual[..expected.len()],
-            )?;
-            compare_flash_chunk(
-                address + (index * 4096) as u64,
-                expected,
-                &actual[..expected.len()],
-            )?;
-            compared += expected.len();
-        }
+        verify_flash_range(core, address, &elf.bytes[offset..offset + count])?;
+        compared += count;
     }
     Ok(compared)
 }
-fn compare_flash_chunk(address: u64, expected: &[u8], actual: &[u8]) -> Result<()> {
+
+pub(crate) fn verify_flash_range(core: &mut Core<'_>, address: u64, expected: &[u8]) -> Result<()> {
+    let mut actual = [0; memory::MAX_BYTES];
+    for (index, expected) in expected.chunks(actual.len()).enumerate() {
+        let address = address + (index * actual.len()) as u64;
+        let actual = &mut actual[..expected.len()];
+        memory::read(
+            core,
+            &Range {
+                address,
+                count: actual.len(),
+            },
+            actual,
+        )?;
+        compare_flash_chunk(address, expected, actual)?;
+    }
+    Ok(())
+}
+
+fn debug_elf_error(error: anyhow::Error) -> anyhow::Error {
+    flash::FlashError("PROBE_RS_DEBUG_ELF_MISMATCH", format!("{error:#}")).into()
+}
+
+pub(crate) fn compare_flash_chunk(address: u64, expected: &[u8], actual: &[u8]) -> Result<()> {
     ensure!(
         expected.len() == actual.len(),
         "Invalid Flash comparison shape"
@@ -171,20 +275,30 @@ fn run_with_clock(
     clock: impl Clock,
 ) -> Result<()> {
     let first = rx.recv().context("Input closed before initialization")??;
+    if first.method == "flash.plan" {
+        return crate::flash::run(first, rx, tx);
+    }
+    let programming = first.method == "debug.launch";
+    let debugging = programming || first.method == "debug.start";
     ensure!(
-        first.method == "start",
+        debugging || first.method == "start",
         "First request must initialize the session"
     );
+    let mut may_have_programmed = false;
     let initialized = (|| -> Result<_> {
         let init: Init = serde_json::from_value(first.params.clone())?;
         ensure!(
-            !init.serial.is_empty() && init.serial.len() <= 256 && !init.chip.is_empty(),
-            "Exact chip and probe serial required"
+            init.debug.is_some() == debugging,
+            "Invalid native debug initialization"
         );
         ensure!(
-            init.speed_khz > 0 && init.speed_khz <= 50000,
-            "Invalid SWD/JTAG speed"
+            init.debug
+                .as_ref()
+                .is_some_and(|debug| !debug.images.is_empty())
+                == programming,
+            "Native debug programming requires the debug.launch request"
         );
+        ensure!(!init.chip.is_empty(), "Exact chip required");
         let mut elf = memory::parse_elf(bounded_file(&init.elf, 64 * 1024 * 1024)?)?;
         let digest = format!("{:x}", Sha256::digest(&elf.bytes));
         ensure!(digest == init.elf_sha256, "ELF changed during startup");
@@ -214,60 +328,86 @@ fn run_with_clock(
             .collect();
         memory::bind_regions(&mut elf, &ram, &flash)?;
         ensure!(
-            target.cores.len() == 1,
-            "Native sampling requires one target core"
+            target.cores.len() == 1 && (!debugging || target.cores[0].core_type.is_cortex_m()),
+            "Native debug requires a single Cortex-M core"
         );
-        let infos = Lister::new().list_all();
-        let matched: Vec<_> = infos
-            .iter()
-            .filter(|info| {
-                crate::identity::matches(
-                    init.vendor_id,
-                    init.product_id,
-                    &init.serial,
-                    info.vendor_id,
-                    info.product_id,
-                    info.serial_number.as_deref(),
-                )
-            })
-            .collect();
-        ensure!(
-            matched.len() == 1,
-            "Selected USB probe missing or ambiguous"
-        );
-        let description = matched[0].to_string();
-        let mut probe = matched[0].open()?;
-        probe.select_protocol(match init.protocol.as_str() {
-            "swd" => WireProtocol::Swd,
-            "jtag" => WireProtocol::Jtag,
-            _ => bail!("Invalid transport"),
-        })?;
-        let speed = probe.set_speed(init.speed_khz)?;
-        let mut session = probe.attach_with_registry(target, Permissions::default(), &registry)?;
+        let usb = Probe {
+            vendor_id: init.vendor_id,
+            product_id: init.product_id,
+            serial: init.serial,
+            speed_khz: init.speed_khz,
+            protocol: init.protocol,
+        };
+        let (mut session, description, speed);
+        let mut programmed = None;
+        let mut reset = false;
+        if let Some(debug) = &init.debug
+            && !debug.images.is_empty()
         {
+            ensure!(
+                debug.launch && init.target_description.is_none(),
+                "Native debug programming requires a built-in target"
+            );
+            let plan = flash::plan_images(&init.chip, &debug.images)?;
+            plan.check_elf(&elf, |_, _| Ok(()))
+                .map_err(debug_elf_error)?;
+            let mut prepared = plan.attach(&usb)?;
+            prepared.verify_debug_elf(&elf).map_err(debug_elf_error)?;
+            may_have_programmed = true;
+            programmed = Some(prepared.perform(true, true)?);
+            speed = prepared.speed_khz;
+            session = prepared.session;
+            description = usb.serial.clone();
+        } else {
+            let (probe, label, link_speed) = usb.open()?;
+            session = probe.attach_with_registry(target, Permissions::default(), &registry)?;
+            description = label;
+            speed = link_speed;
+            reset = init.debug.as_ref().is_some_and(|debug| debug.launch);
+        }
+        if !debugging {
             let mut core = session.core(0)?;
             ensure!(
                 matches!(core.status()?, CoreStatus::Running | CoreStatus::Sleeping),
                 "Target is halted; sampling does not resume it"
             );
         }
-        Ok((session, elf, description, speed))
+        Ok((session, elf, description, speed, ram, reset, programmed))
     })();
-    let (mut session, elf, description, speed) = match initialized {
+    let (mut session, elf, description, speed, ram, reset, programmed) = match initialized {
         Ok(value) => value,
         Err(error) => {
-            reply(&tx, first.id, Err(error))?;
-            return Ok(());
+            let details = if programming && !may_have_programmed {
+                json!({"flashPhase": "preflight"})
+            } else {
+                Value::Null
+            };
+            return reply_with_details(&tx, first.id, Err(error), details);
         }
     };
-    let mut core = session.core(0)?;
-    let compared = match verify_flash(&mut core, &elf) {
+    let mut target = DebugCore::new(session.core(0)?, ram);
+    let compared = match verify_flash(&mut target.core, &elf) {
         Ok(count) => count,
-        Err(error) => {
-            reply(&tx, first.id, Err(error))?;
-            return Ok(());
-        }
+        Err(error) if debugging => return reply(&tx, first.id, Err(debug_elf_error(error))),
+        Err(error) => return reply(&tx, first.id, Err(error)),
     };
+    if reset {
+        if let Err(error) = target.core.reset_and_halt(Duration::from_secs(1)) {
+            return reply(&tx, first.id, Err(error.into()));
+        }
+    }
+    let (mut debug, gdb_target) = if debugging {
+        let (server, address) = Server::bind()?;
+        (Some(server), Some(address.to_string()))
+    } else {
+        (None, None)
+    };
+    let mut runtime_ranges = elf.ram.clone();
+    runtime_ranges.extend(
+        elf.flash
+            .iter()
+            .map(|(start, _, size)| (*start, *start + *size as u64)),
+    );
     reply(
         &tx,
         first.id,
@@ -275,10 +415,13 @@ fn run_with_clock(
             json!({"protocol": 1, "library": "probe-rs 0.32.0", "probe": description,
         "speedKhz": speed, "elfSha256": format!("{:x}", Sha256::digest(&elf.bytes)), "verifiedBytes": compared,
         "ramRanges": elf.ram.iter().map(|(start, end)| json!({"start": start, "end": end})).collect::<Vec<_>>(),
-        "capabilities": {"read": true, "write": false, "peripherals": false, "rtt": false}}),
+        "runtimeRanges": runtime_ranges.iter().map(|(start, end)| json!({"start": start, "end": end})).collect::<Vec<_>>(),
+        "gdbTarget": gdb_target, "programmed": programmed,
+        "capabilities": {"read": true, "runtimeRead": true, "write": !debugging, "peripherals": true, "rtt": true}}),
         ),
     )?;
     let epoch = clock.wall_ms() - clock.now_ms();
+    let mut rtt_session = rtt::Rtt::default();
     let mut plan: Option<Plan> = None;
     let mut schedule = Schedule::default();
     let mut held = false;
@@ -286,6 +429,10 @@ fn run_with_clock(
     let mut batch_started = clock.now_ms();
     let mut pending: Option<Vec<u8>> = None;
     loop {
+        if let Some(server) = &mut debug {
+            server.process(&mut target, clock.now_ms())?;
+        }
+        let mut core = &mut target.core;
         match rx.try_recv() {
             Ok(request) => {
                 let request = request?;
@@ -303,12 +450,37 @@ fn run_with_clock(
                         held = request.params.as_bool().context("Invalid host hold")?;
                         Ok(json!(true))
                     }
-                    "read" => (|| -> Result<Value> {
+                    "read" | "readRuntime" => (|| -> Result<Value> {
                         let ranges: Vec<Range> = serde_json::from_value(request.params)?;
-                        memory::validate_ranges(&ranges, &elf.ram)?;
+                        let allowed = if request.method == "readRuntime" {
+                            &runtime_ranges
+                        } else {
+                            &elf.ram
+                        };
+                        memory::validate_ranges(&ranges, allowed)?;
                         let start = clock.now_ms();
                         let bytes = read_ranges(&mut core, &ranges)?;
                         Ok(json!({"bytes": bytes, "t": epoch + (start + clock.now_ms()) / 2.0}))
+                    })(),
+                    "writeWord" => (|| -> Result<Value> {
+                        ensure!(!debugging, "Native debug writes use the paused GDB session");
+                        let word: memory::WriteWord = serde_json::from_value(request.params)?;
+                        memory::write_word(&mut core, &elf.ram, word)?;
+                        Ok(json!(true))
+                    })(),
+                    "peripheralRead" => (|| -> Result<Value> {
+                        let ranges: Vec<Range> = serde_json::from_value(request.params)?;
+                        memory::validate_peripherals(&ranges)?;
+                        Ok(json!(read_ranges(&mut core, &ranges)?))
+                    })(),
+                    "peripheralWrite" => (|| -> Result<Value> {
+                        let write: memory::PeripheralWrite =
+                            serde_json::from_value(request.params)?;
+                        memory::write_peripheral(&mut core, write)
+                    })(),
+                    "rtt" => (|| -> Result<Value> {
+                        let command: rtt::Request = serde_json::from_value(request.params)?;
+                        rtt_session.run(&mut core, &elf.ram, &runtime_ranges, command)
                     })(),
                     "stop" => {
                         reply(&tx, request.id, Ok(json!(true)))?;
@@ -341,14 +513,22 @@ fn run_with_clock(
             clock.sleep(Duration::from_millis(1));
             continue;
         };
-        if held || !current.enabled || (!current.graph && !current.sidebar) {
+        if held
+            || !current.enabled
+            || debug.as_ref().is_some_and(|server| !server.running())
+            || (!current.graph && !current.sidebar)
+        {
             clock.sleep(Duration::from_millis(1));
             continue;
         }
         let start = clock.now_ms();
         let recipe = schedule.due(current, start);
         if recipe == 0 {
-            clock.sleep(schedule.delay(current, start));
+            clock.sleep(schedule.delay(current, start).min(if debugging {
+                Duration::from_millis(1)
+            } else {
+                Duration::from_millis(10)
+            }));
             continue;
         }
         if batch.as_ref().is_some_and(|entry| entry.recipe != recipe) {

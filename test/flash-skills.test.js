@@ -589,6 +589,39 @@ function lastJsonLine(stdout) {
             fs.rmSync(cfgFailRoot, { recursive: true, force: true });
         }
 
+        const nativeConfig = {
+            backend: "probe-rs",
+            probeRsChip: "STM32H750VB",
+            debugger: "cmsis-dap.cfg",
+            transport: "swd",
+            openocdPath: "missing-openocd",
+            adapterSpeedKhz: 4000,
+            selectedProbe: { source: "user", probeSerial: "ABC" }
+        };
+        const options = { workspace: root, elf };
+        const nativePreflight = (overrides = {}) =>
+            flashCommon.preflight(options, {
+                call: async (_workspace, method) => {
+                    assert.equal(method, "config.get", "Native preflight must avoid OpenOCD and probe detection");
+                    return { ...nativeConfig, ...overrides };
+                }
+            });
+        const nativePlan = await nativePreflight();
+        assert.equal(nativePlan.ready, true);
+        assert.equal(flashCommon.safeFlashPlan(nativePlan), true);
+        const nativeRequest = flashCommon.flashRequest(nativePlan);
+        assert.equal(nativeRequest.backend, "probe-rs");
+        assert.equal(nativeRequest.openocd, undefined);
+        assert.equal(nativeRequest.target, "STM32H750VB");
+        assert.equal(nativeRequest.probeSerial, "ABC");
+        assert.equal(nativeRequest.adapterSpeedKhz, 4000);
+        const unsupported = await nativePreflight({
+            probeRsChip: "STM32C593RGT6",
+            flashUnavailable: { code: "BACKEND_UNSUPPORTED", message: "Flash unavailable" }
+        });
+        assert.equal(unsupported.ready, false);
+        assert.equal(unsupported.diagnostics[0].error.code, "BACKEND_UNSUPPORTED");
+
         console.log("Flash skill tests passed");
     } finally {
         await bridge.stop();

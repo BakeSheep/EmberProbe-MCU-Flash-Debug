@@ -1514,6 +1514,7 @@ function stlinkV3Table(requestedKhz) {
             assert.deepStrictEqual(initial, {
                 type: "samplingSpeedConfig",
                 adaptive: true,
+                fixedClock: false,
                 samplingAdapterSpeedKhz: 0,
                 adapterSpeedKhz: 0,
                 effectiveKhz: null,
