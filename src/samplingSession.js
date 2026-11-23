@@ -28,6 +28,12 @@ class SamplingSession {
             workerData: { ...options, isolated: false }
         });
         this.worker.on("message", (message) => {
+            if (
+                options.samplingBackend === "probe-rs" &&
+                message.state?.generation !== this.generation &&
+                message.event === "onDegraded"
+            )
+                return;
             if (message.state) {
                 if (Number.isSafeInteger(message.state.targetEpoch))
                     this._workerTargetEpoch = Math.max(this._workerTargetEpoch, message.state.targetEpoch);
@@ -40,7 +46,8 @@ class SamplingSession {
                 if (childPid === null || Number.isSafeInteger(childPid)) this.childPid = childPid;
                 if (message.state.capabilities) this.capabilities = message.state.capabilities;
                 this.stopped = message.state.stopped;
-                this.pollingFailed = message.state.pollingFailed === true;
+                if (options.samplingBackend !== "probe-rs" || message.state.generation === this.generation)
+                    this.pollingFailed = message.state.pollingFailed === true;
                 if (message.state.stats) this._latestStats = message.state.stats;
                 if (message.state.generation === this.generation) this.samplingEnabled = message.state.samplingEnabled;
             }
@@ -128,6 +135,7 @@ class SamplingSession {
             validateManagedReadPlan(new MultiRatePlan(plan).items);
         }
         this._samplingPlan = plan;
+        if (this.options.samplingBackend === "probe-rs") this.pollingFailed = false;
         this.generation++;
         this.notify("setSamplingPlan", [plan]);
     }

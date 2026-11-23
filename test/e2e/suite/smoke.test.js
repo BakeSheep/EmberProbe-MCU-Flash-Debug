@@ -202,13 +202,20 @@ async function run() {
         }
     });
     await scenario("Failed sampling startup switches off intent and retains its diagnostic", async () => {
-        await assert.rejects(provider._sampling.start(), { i18nKey: "live.needConfig" });
-        const status = provider._sampling.status();
-        assert.equal(status.intentEnabled, false);
-        assert.equal(status.running, false);
-        assert.equal(status.canRead, false);
-        assert.equal(status.lastStartError.i18nKey, "live.needConfig");
-        assert.equal(provider._probeCoordinator.anyActive(), false);
+        const connection = provider._probeConnectionService;
+        const resolveProbe = connection.resolveProbe;
+        try {
+            connection.resolveProbe = async () => "";
+            await assert.rejects(provider._sampling.start(), { i18nKey: "live.needConfig" });
+            const status = provider._sampling.status();
+            assert.equal(status.intentEnabled, false);
+            assert.equal(status.running, false);
+            assert.equal(status.canRead, false);
+            assert.equal(status.lastStartError.i18nKey, "live.needConfig");
+            assert.equal(provider._probeCoordinator.anyActive(), false);
+        } finally {
+            connection.resolveProbe = resolveProbe;
+        }
     });
     await scenario(
         "A native startup without a selected probe preserves its diagnostic and avoids OpenOCD",
@@ -219,8 +226,15 @@ async function run() {
             const selection = provider._nativeSamplingService.selection;
             const helperIssue = provider._nativeSamplingService.helperIssue;
             const resolveOpenOcdPath = provider._resolveOpenOcdPath;
+            const postPeripheral = provider._postPeripheralDebugStatus;
+            const observedBackends = [];
+            provider._postPeripheralDebugStatus = function (...args) {
+                observedBackends.push(provider._samplingConfiguration.status().backend);
+                return postPeripheral.apply(this, args);
+            };
             try {
                 await config.update("backend", "probe-rs", vscode.ConfigurationTarget.Workspace);
+                await waitFor(() => observedBackends.includes("probe-rs"), "backend-dependent sidebar status refresh");
                 await config.update("probeRsChip", "STM32C593RGT6", vscode.ConfigurationTarget.Workspace);
                 provider._nativeSamplingService.helperIssue = () => undefined;
                 provider._sampling.activeReadPlan = () => [{ name: "counter", address: 0x20000000, size: 4 }];
@@ -242,6 +256,7 @@ async function run() {
                 provider._nativeSamplingService.selection = selection;
                 provider._nativeSamplingService.helperIssue = helperIssue;
                 provider._resolveOpenOcdPath = resolveOpenOcdPath;
+                provider._postPeripheralDebugStatus = postPeripheral;
                 await config.update("probeRsChip", previousChip, vscode.ConfigurationTarget.Workspace);
                 await config.update("backend", previous, vscode.ConfigurationTarget.Workspace);
             }

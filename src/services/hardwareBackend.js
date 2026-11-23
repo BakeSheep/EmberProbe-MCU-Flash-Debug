@@ -1,5 +1,7 @@
 "use strict";
 
+const { FLASH_CHIPS } = require("../../skills/_emberprobe/native-flash-options");
+
 function configuredBackend(config) {
     return config.get("backend", "openocd") === "probe-rs" ? "probe-rs" : "openocd";
 }
@@ -25,13 +27,6 @@ const HARDWARE_FEATURES = Object.freeze([
     "targetControl",
     "fault",
     "autoDetect"
-]);
-
-const FLASH_CHIPS = new Map([
-    ["STM32H750VB", "STM32H750VB"],
-    ["STM32H750VBTx", "STM32H750VB"],
-    ["STM32F407VG", "STM32F407VG"],
-    ["STM32F407VGTx", "STM32F407VG"]
 ]);
 
 function nativeFlashLimit(chip, description, transport = "auto") {

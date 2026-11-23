@@ -564,8 +564,8 @@ module.exports = Object.freeze({
     "native.chooseBackend": "Choose the workspace hardware backend",
     "native.chooseChip": "Search probe-rs chip models or families (single-core Cortex-M)",
     "native.chipRequired": "Select the exact probe-rs MCU model under MCU Configuration before starting sampling.",
-    "native.openocdFeatures": "Variable sampling, writes, peripherals and RTT",
-    "native.ramFeatures": "Variable sampling and peripheral register access",
+    "native.openocdFeatures": "Sampling, writes, peripherals, RTT, Flash and debugging",
+    "native.ramFeatures": "Sampling, writes, peripherals, RTT, Flash and single-core debugging on compatible targets",
     "sb.otherConfig": "Other Configuration",
     "sb.debug": "Debug With Reset",
     "sb.attachDebug": "Debug Without Reset",
@@ -1015,6 +1015,8 @@ module.exports = Object.freeze({
     "live.debugStartTimeout": "Debug startup timed out; OpenOCD was released",
     "live.debugSharedConnecting": "Connecting to the shared OpenOCD service…",
     "live.debugRuntimeSampling": "Sampling",
+    "live.nativeSamplingDegraded":
+        "Runtime sampling stopped. Debugging remains connected. Update the watch list to retry.",
     "live.debugTclDegraded":
         "Sampling is temporarily unavailable while the target is running under the debugger. Pause it to read current values.",
     "live.runtimeAddressRejected": "Runtime watch storage must be in a verified ELF memory range",

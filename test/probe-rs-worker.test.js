@@ -4,6 +4,7 @@ const path = require("path");
 const { scenario } = require("./helpers/scenario");
 const { waitFor } = require("./helpers/wait");
 const { SamplingSession } = require("../src/samplingSession");
+const { NativeDebugSession } = require("../src/services/nativeDebug");
 async function main() {
     await scenario("real child frames cross the sampling Worker and stop with confirmed exit", async () => {
         const received = [];
@@ -43,6 +44,49 @@ async function main() {
             assert.equal(errors.length, 0);
         } finally {
             assert.equal(await session.stop(), true);
+        }
+    });
+    await scenario("a native debug sampling failure crosses the Worker without disconnecting GDB", async () => {
+        const degraded = [];
+        const disconnects = [];
+        const samples = [];
+        const session = new NativeDebugSession(
+            {
+                samplingBackend: "probe-rs",
+                nativeExecutable: process.execPath,
+                nativeArgs: [path.join(__dirname, "fixtures", "fake-native-sampler.js")],
+                native: { elfSha256: "sampling-fault" }
+            },
+            {
+                onSample: (batch) => samples.push(batch),
+                onDegraded: (error) => degraded.push(error),
+                onDisconnect: (error) => disconnects.push(error)
+            }
+        );
+        const item = { name: "counter", address: 0x20000000, size: 4 };
+        const plan = {
+            graphItems: [item],
+            graphIntervalMs: 10,
+            ramSectionRanges: [{ start: 0x20000000, end: 0x20001000 }]
+        };
+        try {
+            assert.equal(session.ready, false);
+            await session.start();
+            assert.equal(session.ready, true);
+            session.setSamplingPlan(plan);
+            assert.equal(session.setSamplingEnabled(true), true);
+            await waitFor(() => degraded.length === 1);
+            assert.equal(degraded[0].code, "PROBE_RS_SAMPLING_FAILED");
+            assert.equal(session.samplingEnabled, false);
+            assert.equal(session.setSamplingEnabled(true), false);
+            assert.deepEqual((await session.readOnce([item]))[0].bytes, [7, 7, 7, 7]);
+            session.setSamplingPlan(plan);
+            assert.equal(session.setSamplingEnabled(true), true);
+            await waitFor(() => samples.length > 0);
+            assert.equal(disconnects.length, 0);
+        } finally {
+            assert.equal(await session.stop(), true);
+            assert.equal(session.ready, false);
         }
     });
 }

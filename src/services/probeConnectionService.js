@@ -1,6 +1,6 @@
 "use strict";
 const { randomUUID } = require("crypto");
-const { nativeSamplingIdentity } = require("./nativeSamplingService");
+const { nativeSamplingIdentity, nativeProbeSelection } = require("./nativeSamplingService");
 const { prepareProbeConnection } = require("../../skills/_emberprobe/probe-preflight");
 const { detectProbe } = require("../../skills/_emberprobe/probe-detection");
 const { listProbes } = require("../../skills/_emberprobe/probe-inventory");
@@ -282,7 +282,11 @@ class ProbeConnectionService {
 
     markConfigurationChanged(sessions) {
         for (const session of sessions.filter(Boolean)) {
-            if (!session.options?.settingsIdentity || this.settingsChanged(session)) this.staleSessions.add(session);
+            if (
+                (!session.options?.settingsIdentity && !session.options?.nativeIdentity) ||
+                this.settingsChanged(session)
+            )
+                this.staleSessions.add(session);
         }
     }
 
@@ -301,6 +305,9 @@ class ProbeConnectionService {
             (session.options?.nativeIdentity &&
                 JSON.stringify(session.options.nativeIdentity) !==
                     JSON.stringify(nativeSamplingIdentity(configured))) ||
+            (session.options?.nativeSelection !== undefined &&
+                JSON.stringify(session.options.nativeSelection) !==
+                    JSON.stringify(nativeProbeSelection(this.getSuccessfulConnection()))) ||
             (!!previous && JSON.stringify(previous) !== JSON.stringify(this._effectiveSettingsIdentity(configured))) ||
             (session.options?.samplingAdapterSpeedKhz !== undefined &&
                 session.options.samplingAdapterSpeedKhz !==

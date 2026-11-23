@@ -180,6 +180,35 @@ function makeController(host, options = {}) {
         assert.equal(calls.at(-1).operation, "stop");
         assert.equal(host._probeCoordinator.anyActive(), false);
     });
+    await scenario("native RTT scans across a 32 KiB boundary within the helper limit", async () => {
+        const host = fakeHost();
+        const starts = [];
+        const address = 0x20007ff8;
+        host.debugLaunch.managedServer = {
+            ready: true,
+            capabilities: { rtt: true },
+            async rttControl(request) {
+                if (request.operation !== "start") return {};
+                const slice = request.block;
+                starts.push([slice.address, slice.size]);
+                assert.ok(slice.size <= 32768);
+                if (address >= slice.address && address + 16 <= slice.address + slice.size)
+                    return { address, channels: oneChannel };
+                throw Object.assign(new Error("control block not found"), { retryable: true });
+            }
+        };
+        const { controller } = makeController(host, {
+            rttSettings: () => ({ searchRange: { address: "0x20000000", size: "0x20000" } })
+        });
+        await controller.start();
+        assert.deepStrictEqual(starts, [
+            [0x20000000, 32768],
+            [0x20007ff0, 32768]
+        ]);
+        assert.equal(controller.status().block.address, address);
+        assert.equal(controller.status().state, "running");
+        await controller.stop();
+    });
     await scenario("native RTT waits through debug reset, then attaches with a fresh generation", async () => {
         const clock = new FakeClock();
         const calls = [];

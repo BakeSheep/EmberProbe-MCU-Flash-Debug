@@ -130,13 +130,13 @@ pub fn validate_ranges(ranges: &[Range], ram: &[(u64, u64)]) -> Result<usize> {
 // Never widen ranges. Naturally aligned words use the library's widest read interface.
 pub fn read(core: &mut Core<'_>, range: &Range, output: &mut [u8]) -> Result<()> {
     ensure!(output.len() == range.count, "Read output shape mismatch");
-    if range.address % 4 == 0 && range.count % 4 == 0 {
+    if access_width(range.address, range.count) == 4 {
         let mut words = [0u32; MAX_BYTES / 4];
         core.read_32(range.address, &mut words[..range.count / 4])?;
         for (word, bytes) in words.iter().zip(output.chunks_exact_mut(4)) {
             bytes.copy_from_slice(&word.to_le_bytes());
         }
-    } else if range.address % 2 == 0 && range.count % 2 == 0 {
+    } else if access_width(range.address, range.count) == 2 {
         let mut words = [0u16; MAX_BYTES / 2];
         core.read_16(range.address, &mut words[..range.count / 2])?;
         for (word, bytes) in words.iter().zip(output.chunks_exact_mut(2)) {
@@ -144,6 +144,34 @@ pub fn read(core: &mut Core<'_>, range: &Range, output: &mut [u8]) -> Result<()>
         }
     } else {
         core.read_8(range.address, output)?;
+    }
+    Ok(())
+}
+
+fn access_width(address: u64, count: usize) -> usize {
+    [4, 2]
+        .into_iter()
+        .find(|width| address % *width as u64 == 0 && count % width == 0)
+        .unwrap_or(1)
+}
+
+pub(crate) fn write_bytes(core: &mut Core<'_>, address: u64, data: &[u8]) -> Result<()> {
+    match access_width(address, data.len()) {
+        4 => {
+            let words: Vec<_> = data
+                .chunks_exact(4)
+                .map(|bytes| u32::from_le_bytes(bytes.try_into().unwrap()))
+                .collect();
+            core.write_32(address, &words)?;
+        }
+        2 => {
+            let words: Vec<_> = data
+                .chunks_exact(2)
+                .map(|bytes| u16::from_le_bytes(bytes.try_into().unwrap()))
+                .collect();
+            core.write_16(address, &words)?;
+        }
+        _ => core.write_8(address, data)?,
     }
     Ok(())
 }
@@ -280,23 +308,35 @@ pub struct PeripheralWrite {
     bytes: Vec<u8>,
 }
 
+#[derive(Debug)]
+pub(crate) struct PeripheralWritePreflight;
+
+impl std::fmt::Display for PeripheralWritePreflight {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Peripheral write was refused before the write started")
+    }
+}
+
 pub fn write_peripheral(core: &mut Core<'_>, write: PeripheralWrite) -> Result<serde_json::Value> {
     let PeripheralWrite {
         range,
         expected,
         bytes,
     } = write;
-    validate_peripherals(std::slice::from_ref(&range))?;
-    ensure!(
-        expected.len() == range.count && bytes.len() == range.count,
-        "Invalid peripheral write shape"
-    );
-    ensure!(
-        matches!(core.status()?, CoreStatus::Running | CoreStatus::Sleeping),
-        "Target is not running"
-    );
     let mut before = [0; 4];
-    read(core, &range, &mut before[..range.count])?;
+    let mut check = || -> Result<()> {
+        validate_peripherals(std::slice::from_ref(&range))?;
+        ensure!(
+            expected.len() == range.count && bytes.len() == range.count,
+            "Invalid peripheral write shape"
+        );
+        ensure!(
+            matches!(core.status()?, CoreStatus::Running | CoreStatus::Sleeping),
+            "Target is not running"
+        );
+        read(core, &range, &mut before[..range.count])
+    };
+    check().context(PeripheralWritePreflight)?;
     if before[..range.count] != expected {
         return Ok(serde_json::json!({"changed": true}));
     }
@@ -320,6 +360,17 @@ pub fn write_peripheral(core: &mut Core<'_>, write: PeripheralWrite) -> Result<s
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn aligned_debug_access_uses_the_register_width_without_widening() {
+        let register = 0x580244e0;
+        assert_eq!(access_width(register, 4), 4);
+        assert_eq!(access_width(register, 2), 2);
+        assert_eq!(access_width(register + 2, 2), 2);
+        assert_eq!(access_width(register + 1, 1), 1);
+        assert_eq!(access_width(register + 1, 4), 1);
+        assert_eq!(access_width(register, 8), 4);
+    }
+
     #[test]
     fn peripheral_access_requires_the_peripheral_window_and_a_natural_width() {
         for count in [1, 2, 4] {

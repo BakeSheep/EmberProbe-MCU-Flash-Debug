@@ -85,6 +85,8 @@ class ProbeRsProcess {
         if (message.type === "samples") return this.handlers.onSamples?.(message);
         const value = message.value;
         if (value.event === "failure") return this.fail(this.error(value.error));
+        if (value.event === "samplingError")
+            return this.handlers.onSamplingError?.(this.error(value.error), value.generation);
         const request = this.pending.get(value.id);
         if (!request) return;
         this.pending.delete(value.id);
@@ -109,6 +111,7 @@ class ProbeRsProcess {
             retryable: false,
             details: {
                 nativeTail: this.stderr,
+                ...(error?.details?.resultUnknown === false ? { resultUnknown: false } : {}),
                 ...(error?.details?.flashPhase === "preflight" ? { flashPhase: "preflight" } : {})
             }
         });

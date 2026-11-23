@@ -22,6 +22,15 @@ function nativeSamplingIdentity(config) {
         executable: config.probeRsNativePath || ""
     };
 }
+function nativeProbeSelection(selection) {
+    if (selection?.source !== "user") return null;
+    return {
+        deviceId: selection.deviceId || "",
+        probe: selection.probe || "",
+        family: selection.family || "",
+        serial: selection.probeSerial || ""
+    };
+}
 const failure = (code, message) => Object.assign(new Error(message), { code, retryable: false });
 function catalogSerial(value, family) {
     try {
@@ -239,7 +248,7 @@ class NativeSamplingService {
             return {
                 nativeExecutable: executable,
                 nativeIdentity: identity,
-                nativeSelection: selected,
+                nativeSelection: nativeProbeSelection(selected),
                 generation: options.generation,
                 native: {
                     chip,
@@ -269,7 +278,7 @@ class NativeSamplingService {
             nativeExecutable: executable,
             nativeIdentity: identity,
             generation: options.generation,
-            ...(options.debugElf ? { nativeSelection: selected } : {}),
+            nativeSelection: nativeProbeSelection(selected),
             nativeConnectionId: crypto.randomUUID(),
             native: {
                 chip,
@@ -303,7 +312,7 @@ class NativeSamplingService {
         return (
             (connection.generation === undefined || connection.generation === this.getBackendGeneration()) &&
             JSON.stringify(connection.nativeIdentity) === JSON.stringify(nativeSamplingIdentity(this.snapshot())) &&
-            JSON.stringify(connection.nativeSelection) === JSON.stringify(this.selection())
+            JSON.stringify(connection.nativeSelection) === JSON.stringify(nativeProbeSelection(this.selection()))
         );
     }
 
@@ -336,4 +345,4 @@ class NativeSamplingService {
         };
     }
 }
-module.exports = { NativeSamplingService, nativeSamplingIdentity };
+module.exports = { NativeSamplingService, nativeSamplingIdentity, nativeProbeSelection };

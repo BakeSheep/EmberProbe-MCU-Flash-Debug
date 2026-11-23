@@ -380,7 +380,7 @@
               "probe-rs"
             ],
             "default": "openocd",
-            "description": "工作区硬件后端。probe-rs 支持变量采样和外设寄存器读写。探针空闲后应用新设置。 / Workspace hardware backend. probe-rs supports variable sampling and peripheral register access. Changes take effect when the probe is idle.",
+            "description": "工作区硬件后端。probe-rs 支持变量采样和读写、外设访问、RTT，以及兼容目标的烧录和单核调试。探针空闲后应用新设置。 / Workspace hardware backend. probe-rs supports variable sampling and access, peripherals, RTT, and Flash and single-core debugging on compatible targets. Changes take effect when the probe is idle.",
             "order": 0
           },
           "emberprobe.probeRsChip": {

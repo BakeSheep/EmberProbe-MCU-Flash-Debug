@@ -13,7 +13,9 @@ const modules = [
     "svdModelService.js",
     "svdPeripheralService.js",
     "elfService.js",
-    "peripheralViewService.js"
+    "peripheralViewService.js",
+    "nativeDebug.js",
+    "nativeFlashService.js"
 ];
 const thresholds = { lines: 80, statements: 80, functions: 75, branches: 65 };
 for (const name of modules) {
@@ -24,7 +26,13 @@ for (const name of modules) {
             throw new Error(`${name}: ${metric} ${entry[1][metric].pct}% < ${minimum}%`);
     }
 }
-for (const suffix of ["/skills/_emberprobe/elf-file.js", "/src/svdWorker.js"]) {
+for (const suffix of [
+    "/skills/_emberprobe/elf-file.js",
+    "/src/svdWorker.js",
+    "/src/probeRsSession.js",
+    "/src/probeRsPeripheral.js",
+    "/src/probeRsRtt.js"
+]) {
     const entry = Object.entries(summary).find(([file]) => file.replace(/\\/g, "/").endsWith(suffix));
     if (!entry) throw new Error("Missing safety coverage: " + suffix);
     for (const [metric, minimum] of Object.entries(thresholds))

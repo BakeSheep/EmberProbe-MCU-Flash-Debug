@@ -13,6 +13,7 @@
     "openocd-launch.js",
     "openocd-policy.js",
     "jlink-driver.js",
+    "native-flash-options.js",
     "probe-detection.js",
     "target-detection.js",
     "probe-connection.js",

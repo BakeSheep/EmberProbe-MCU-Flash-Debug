@@ -379,6 +379,50 @@ function lastJsonLine(stdout) {
         execFileAsync(process.execPath, [path.resolve(__dirname, "../skills", script), "--workspace", root, ...extra]);
 
     try {
+        await scenario(
+            "native Flash preflight accepts chip aliases and binds selected USB settings before authorization",
+            async () => {
+                const config = {
+                    backend: "probe-rs",
+                    probeRsChip: "STM32F407VGTx",
+                    debugger: "cmsis-dap.cfg",
+                    transport: "swd",
+                    adapterSpeedKhz: 4000,
+                    elf,
+                    selectedProbe: {
+                        source: "user",
+                        probe: "cmsis-dap.cfg",
+                        family: "cmsis-dap",
+                        probeSerial: "TESTSERIAL"
+                    }
+                };
+                const preflight = (overrides = {}, workspaceSettings = config) =>
+                    flashCommon.preflight({ workspace: root, ...overrides }, { call: async () => workspaceSettings });
+                const plan = await preflight({
+                    target: "STM32F407VG",
+                    transport: "auto",
+                    "adapter-speed-khz": "4000",
+                    "probe-serial": "TESTSERIAL"
+                });
+                assert.equal(plan.ready, true);
+                assert.equal(plan.target, "STM32F407VG");
+                assert.equal(plan.transport, "swd");
+                assert.equal(plan.adapterSpeedKhz, 4000);
+                for (const options of [
+                    { target: "STM32H750VB" },
+                    { transport: "jtag" },
+                    { "adapter-speed-khz": "1000" },
+                    { "probe-serial": "OTHER" },
+                    { openocd: "unused.exe" }
+                ])
+                    assert.equal((await preflight(options)).ready, false);
+                assert.equal(
+                    (await preflight({}, { ...config, selectedProbe: { ...config.selectedProbe, probe: "jlink.cfg" } }))
+                        .ready,
+                    false
+                );
+            }
+        );
         await testProbeBinding(root, elf);
         await bridge.start();
 
@@ -596,7 +640,7 @@ function lastJsonLine(stdout) {
             transport: "swd",
             openocdPath: "missing-openocd",
             adapterSpeedKhz: 4000,
-            selectedProbe: { source: "user", probeSerial: "ABC" }
+            selectedProbe: { source: "user", probe: "cmsis-dap.cfg", family: "cmsis-dap", probeSerial: "ABC" }
         };
         const options = { workspace: root, elf };
         const nativePreflight = (overrides = {}) =>

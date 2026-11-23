@@ -13,7 +13,7 @@
 
 const net = require("net");
 const { SYSTEM_CLOCK } = require("../samplingClock");
-const { rttStartSettings, resolveControlBlock, scanSlices } = require("../rttControlBlock");
+const { rttStartSettings, resolveControlBlock, scanSlices, SCAN_SLICE_BYTES } = require("../rttControlBlock");
 const { RttBuffer } = require("../rttBuffer");
 const { MAX_SERVER_COMMANDS } = require("../rttControl");
 const { findFreePort } = require("../liveWatch");
@@ -599,13 +599,14 @@ class RttController {
             this._assertModeIdentity();
         }
         let failure = null;
-        for (const block of scanSlices(this._block)) {
+        const session = this._session();
+        const native = session.capabilities?.rtt === true;
+        for (const block of scanSlices(this._block, native ? SCAN_SLICE_BYTES : undefined)) {
             if (this._interrupts !== interrupts) return null;
             const request = { operation: "start", block, pollingIntervalMs: settings.pollingIntervalMs };
             try {
-                const session = this._session();
                 const result = await session.rttControl(request);
-                if (!block.exact && session.capabilities?.rtt === true && Number.isSafeInteger(result.address))
+                if (!block.exact && native && Number.isSafeInteger(result.address))
                     this._block = { source: this._block.source, address: result.address, size: 72, exact: true };
                 return result;
             } catch (error) {

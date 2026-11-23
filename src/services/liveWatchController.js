@@ -388,6 +388,9 @@ class LiveWatchController {
                 this.host.debugLaunch.managedSessionId &&
                 !this.host._debugBridge.paused
             ) {
+                const server = this.host.debugLaunch.managedServer;
+                const native = server.options?.samplingBackend === "probe-rs";
+                const source = native ? "probe-rs" : "openocd";
                 try {
                     const allowed = this.configureManagedRuntimeWatch();
                     const enabled = this.host._samplingCoordinator.setRuntimeEnabled(
@@ -404,11 +407,13 @@ class LiveWatchController {
                         key: enabled
                             ? "live.debugRuntimeSampling"
                             : allowed.length
-                              ? "live.debugTclDegraded"
+                              ? native
+                                  ? "live.nativeSamplingDegraded"
+                                  : "live.debugTclDegraded"
                               : "live.needVar",
-                        source: "openocd",
+                        source,
                         canRead: enabled,
-                        canWrite: enabled,
+                        canWrite: enabled && server.capabilities?.write !== false,
                         snapshotReady: enabled,
                         intentEnabled: this.intent,
                         running: this.intent
@@ -422,7 +427,7 @@ class LiveWatchController {
                                 error.code === "LIVE_READ_BUDGET_EXCEEDED"
                                     ? "live.runtimeBudgetExceeded"
                                     : "live.runtimeAddressRejected",
-                            source: "openocd",
+                            source,
                             canRead: false,
                             canWrite: false,
                             snapshotReady: false,
@@ -1016,7 +1021,8 @@ class LiveWatchController {
                 snapshotReady: false,
                 key: "live.samplingReconnecting"
             });
-        if (session?.capabilities?.write === false) Object.assign(status, { canWrite: false, haltWrite: false });
+        if (status.source !== "dap" && session?.capabilities?.write === false)
+            Object.assign(status, { canWrite: false, haltWrite: false });
         if (session?.options?.samplingBackend === "probe-rs" && status.source !== "dap") {
             status.source = "probe-rs";
             status.guardedWrite = session.capabilities?.guardedWrite === true;

@@ -4,6 +4,7 @@ mod engine;
 mod flash;
 mod flash_images;
 mod gdb;
+mod gdb_registers;
 mod identity;
 mod memory;
 mod protocol;

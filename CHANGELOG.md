@@ -32,6 +32,12 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 - probe-rs 支持带描述符和原值复核的运行态标量写入，提供原生探针枚举、芯片标识、RTT 短写回执及逐镜像烧录结果。
 - probe-rs adds guarded scalar writes while running, native probe enumeration and chip identification, RTT short-write receipts, and per-image flash results.
 
+- 修复 probe-rs 调试期间采样错误中断 GDB、RTT 自动启动缺失及大范围 RTT 搜索失败。暂停态外设读写使用匹配的访问宽度，结束调试时恢复原本运行的目标。GDB 支持 Cortex-M 系统寄存器及目标具备的浮点寄存器。
+- Fix probe-rs debug disconnections on sampling errors, RTT auto-start, and large RTT scans. Paused peripheral access uses the matching width. Ending debug restores targets that were running. GDB exposes Cortex-M system registers and available floating-point registers.
+
+- 修复 probe-rs 的 HEX 记录数量限制、无关设置误判探针会话已过期，以及写前拒绝被标记为写入结果不明的问题。
+- Fix the probe-rs HEX record limit, stale probe sessions caused by unrelated settings, and write outcomes reported as unknown after a confirmed pre-write rejection.
+
 ## [0.9.5] - 2026-11-29
 
 ### 烧录、探针与采样时钟 / Flashing, probes, and sampling clocks

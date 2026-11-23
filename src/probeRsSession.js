@@ -53,6 +53,7 @@ class ProbeRsSamplingSession {
             options,
             {
                 onSamples: (message) => this.onSamples(message),
+                onSamplingError: (error, generation) => this.samplingFailed(error, generation),
                 onFailure: (error) => this.fail(error)
             },
             dependencies
@@ -126,6 +127,15 @@ class ProbeRsSamplingSession {
         void this.client.stop().catch(() => {});
         this.handlers.onDisconnect?.(error);
     }
+    samplingFailed(error, generation = this.generation) {
+        if (this.stopped || this.connectionFailed || generation !== this.generation) return;
+        if (this.mode !== "debug") return this.fail(error);
+        this.samplingEnabled = false;
+        this._pollFailureLocked = true;
+        this.points = [];
+        this.cancelRuntimeTimer();
+        this.handlers.onDegraded?.(error);
+    }
     setWatch(items, ramSectionRanges = []) {
         return this.setSamplingPlan({
             graphItems: items,
@@ -142,9 +152,11 @@ class ProbeRsSamplingSession {
             this.planInput = plan;
             this.plan = next;
             this.points = [];
+            if (this.mode === "debug") this._pollFailureLocked = false;
             return this.publishPlan(false);
         } catch (error) {
-            this.fail(error);
+            this.samplingFailed(error);
+            if (this.mode === "debug") return this.publishPlan(false);
             throw error;
         }
     }
@@ -153,6 +165,7 @@ class ProbeRsSamplingSession {
         this.cancelRuntimeTimer();
         if (!this.ready || this.stopped || this.connectionFailed) return Promise.resolve();
         const { rate, recipes } = this.plan;
+        const generation = this.generation;
         const pending = this.client.request("plan", {
             generation: this.generation,
             recipes: recipes.map((recipe) => recipe.groups.map(({ address, count }) => ({ address, count }))),
@@ -163,7 +176,10 @@ class ProbeRsSamplingSession {
             enabled: this.samplingEnabled
         });
         this.scheduleRuntime();
-        return pending;
+        return pending.catch((error) => {
+            if (this.mode !== "debug") throw error;
+            this.samplingFailed(error, generation);
+        });
     }
     setIntervalMs(intervalMs) {
         const interval = Math.max(5, Math.min(10000, Number(intervalMs) || 33));
@@ -171,7 +187,7 @@ class ProbeRsSamplingSession {
         return this.setSamplingPlan({ ...this.planInput, graphIntervalMs: interval });
     }
     setSamplingEnabled(enabled) {
-        this.samplingEnabled = !!enabled && !this.stopped && !this.connectionFailed;
+        this.samplingEnabled = !!enabled && !this.stopped && !this.connectionFailed && !this._pollFailureLocked;
         this.publishPlan().catch((error) => this.fail(error));
         return this.samplingEnabled;
     }
@@ -214,7 +230,11 @@ class ProbeRsSamplingSession {
             return;
         this.runtimeTimer = this.clock.schedule(() => {
             this.runtimeTimer = undefined;
-            void this.sampleRuntime().catch((error) => this.fail(error));
+            const generation = this.generation;
+            void this.sampleRuntime().catch((error) => {
+                this.samplingFailed(error, generation);
+                if (this.mode === "debug" && this._pollFailureLocked) void this.publishPlan();
+            });
         }, rate.delay(this.clock.monotonicMs()));
     }
     async sampleRuntime() {

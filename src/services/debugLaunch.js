@@ -327,6 +327,7 @@ class DebugLaunch {
                         {
                             onSample: (...args) => this.host._sampling.handleRawSamples(...args),
                             onSampleGap: () => this.host._sampling.handleSampleGap(),
+                            onDegraded: (error) => this.reportRuntimeDegraded(server, error),
                             onDisconnect: (error) => {
                                 if (this.managedServer !== server || server.state === "stopping") return;
                                 if (this.lifecycle.pending) this.reportStartupFailure(error.message);
@@ -367,6 +368,7 @@ class DebugLaunch {
                     ).catch(console.error);
             }
             await assertDebugElf(elf, connection.native.elfSha256);
+            this.host._rtt?.onSessionsChanged();
             phase?.("server");
             return result;
         } catch (error) {
@@ -463,21 +465,7 @@ class DebugLaunch {
                             type: "liveError",
                             ...toUiError(message)
                         }),
-                    onDegraded: (error) =>
-                        this.host._postConsumerStatuses(
-                            {
-                                mode: "debug-running-degraded",
-                                key: error?.i18nKey || "live.debugTclDegraded",
-                                params: error?.i18nParams,
-                                source: "openocd",
-                                canRead: false,
-                                canWrite: false,
-                                snapshotReady: false,
-                                message: error?.message,
-                                diagnostic: serializeError(error)
-                            },
-                            true
-                        ),
+                    onDegraded: (error) => this.reportRuntimeDegraded(server, error),
                     onDisconnect: (error) => {
                         if (this.managedGroup && this.managedServer === server)
                             void this.handleSharedServerExit(error).catch((failure) =>
@@ -804,6 +792,24 @@ class DebugLaunch {
         const timeoutMessage = this.host._t("msg.debugStartTimeout", { seconds: timeoutMs / 1000 });
         await this.handleStartupFailure(session, timeoutMessage);
     }
+    reportRuntimeDegraded(server, error) {
+        if (this.managedServer !== server) return;
+        const native = server.options?.samplingBackend === "probe-rs";
+        this.host._postConsumerStatuses(
+            {
+                mode: "debug-running-degraded",
+                key: error?.i18nKey || (native ? "live.nativeSamplingDegraded" : "live.debugTclDegraded"),
+                params: error?.i18nParams,
+                source: native ? "probe-rs" : "openocd",
+                canRead: false,
+                canWrite: false,
+                snapshotReady: false,
+                message: error?.message,
+                diagnostic: serializeError(error)
+            },
+            true
+        );
+    }
     handleTargetState(event) {
         if (!event?.session || !this.managedSessionId || event.session.id !== this.managedSessionId) return;
         if (this.runtimeResumeTimer) clearTimeout(this.runtimeResumeTimer);
@@ -818,6 +824,7 @@ class DebugLaunch {
         } else server.invalidateTarget?.();
         server.setSamplingEnabled(false);
         if (event.state !== "continued") return;
+        const source = server.options?.samplingBackend === "probe-rs" ? "probe-rs" : "openocd";
         if (event.transition && !["continue", "repl"].includes(event.transition)) return;
         const epoch = event.epoch;
         this.runtimeResumeTimer = setTimeout(() => {
@@ -837,7 +844,7 @@ class DebugLaunch {
                     this.host._postConsumerStatuses({
                         mode: "debug-running-waiting",
                         key: "live.needVar",
-                        source: "openocd",
+                        source,
                         canRead: false,
                         canWrite: false,
                         snapshotReady: false
@@ -851,8 +858,12 @@ class DebugLaunch {
                 );
                 this.host._postConsumerStatuses({
                     mode: enabled ? "debug-running-sampling" : "debug-running-degraded",
-                    key: enabled ? "live.debugRuntimeSampling" : "live.debugTclDegraded",
-                    source: server.options?.samplingBackend === "probe-rs" ? "probe-rs" : "openocd",
+                    key: enabled
+                        ? "live.debugRuntimeSampling"
+                        : source === "probe-rs"
+                          ? "live.nativeSamplingDegraded"
+                          : "live.debugTclDegraded",
+                    source,
                     canRead: enabled,
                     canWrite: enabled && server.capabilities?.write !== false,
                     guardedWrite: server.capabilities?.guardedWrite === true,
@@ -869,7 +880,7 @@ class DebugLaunch {
                             error.code === "LIVE_READ_BUDGET_EXCEEDED"
                                 ? "live.runtimeBudgetExceeded"
                                 : "live.runtimeAddressRejected",
-                        source: "openocd",
+                        source,
                         canRead: false,
                         canWrite: false,
                         snapshotReady: false,
@@ -1150,7 +1161,7 @@ class DebugLaunch {
         this.host._postConsumerStatuses({
             mode: "restoring",
             key: "live.restoring",
-            source: "openocd",
+            source: this.host._samplingConfiguration?.status().backend === "probe-rs" ? "probe-rs" : "openocd",
             canRead: false,
             canWrite: false
         });

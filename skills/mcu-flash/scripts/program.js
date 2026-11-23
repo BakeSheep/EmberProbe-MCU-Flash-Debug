@@ -67,7 +67,7 @@ async function main() {
             "Flash confirmation is required. Show the preflight details to the user, then rerun with --execute --confirmation-id <id> (add --remember only if the user chose the workspace option) after explicit approval."
         );
     }
-    if (result.backend !== "probe-rs" && !result.openocdCompatible) {
+    if ("openocdCompatible" in result && !result.openocdCompatible) {
         fail(
             `Incompatible OpenOCD ${result.openocdVersion || "(unknown version)"}; EmberProbe requires ${result.minimumOpenocdVersion} or newer. Upgrade OpenOCD${process.platform === "win32" ? " or select EmberProbe's bundled xPack build" : ""}.`
         );

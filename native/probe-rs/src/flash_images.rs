@@ -2,7 +2,7 @@ use crate::{engine::bounded_file, memory::elf_load_segments};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, ops::Range};
+use std::ops::Range;
 
 const MAX_FILES: usize = 32;
 const MAX_BYTES: usize = 64 * 1024 * 1024;
@@ -19,35 +19,55 @@ pub(crate) struct Image {
     pub(crate) address: Option<u64>,
 }
 
-#[derive(Default)]
+// With a checked internal bank the scratch space is bounded by its size. The owner map
+// detects overlap across files and lets us coalesce records regardless of their input order.
 struct Blocks {
-    data: BTreeMap<u64, Vec<u8>>,
-    bytes: usize,
+    data: Vec<u8>,
+    owners: Vec<u8>,
 }
 
 impl Blocks {
-    fn insert(&mut self, start: u64, end: u64, bytes: &[u8], capacity: u64) -> Result<()> {
-        let overlaps_previous = self
-            .data
-            .range(..start)
-            .next_back()
-            .is_some_and(|(&base, data)| base + data.len() as u64 > start);
-        let next = self.data.range(start..end).next();
-        if overlaps_previous || next.is_some() {
-            let overlap = next.map_or(start, |(&base, _)| base);
+    fn new(capacity: usize) -> Self {
+        Self {
+            data: vec![0; capacity],
+            owners: vec![0; capacity],
+        }
+    }
+
+    fn insert(&mut self, base: u64, offset: usize, bytes: &[u8], image: u8) -> Result<()> {
+        let range = offset..offset + bytes.len();
+        let owners = &mut self.owners[range.clone()];
+        if let Some(index) = owners.iter().position(|owner| *owner != 0) {
+            let overlap = base + (offset + index) as u64;
             return Err(crate::flash::FlashError(
                 "PROBE_RS_FLASH_RANGE",
                 format!("Flash image load ranges overlap at {overlap:#010x}"),
             )
             .into());
         }
-        ensure!(
-            self.data.len() < MAX_BLOCKS && (self.bytes + bytes.len()) as u64 <= capacity,
-            "Native Flash load data exceeds the byte or record budget"
-        );
-        self.data.insert(start, bytes.to_vec());
-        self.bytes += bytes.len();
+        self.data[range].copy_from_slice(bytes);
+        owners.fill(image);
         Ok(())
+    }
+
+    fn into_images(self, base: u64, image_count: usize) -> Result<Vec<ImageData>> {
+        let mut images = vec![Vec::new(); image_count];
+        let mut offset = 0;
+        let mut blocks = 0;
+        for run in self.owners.chunk_by(|a, b| a == b) {
+            let end = offset + run.len();
+            if run[0] != 0 {
+                ensure!(
+                    blocks < MAX_BLOCKS,
+                    "Native Flash load data exceeds the block budget"
+                );
+                images[usize::from(run[0] - 1)]
+                    .push((base + offset as u64, self.data[offset..end].to_vec()));
+                blocks += 1;
+            }
+            offset = end;
+        }
+        Ok(images)
     }
 }
 
@@ -59,10 +79,17 @@ pub(crate) fn read(images: &[Image], bank: Range<u64>) -> Result<Vec<ImageData>>
         "Native Flash image count exceeded"
     );
     let mut limit = MAX_BYTES;
-    let mut blocks = Blocks::default();
-    let mut image_addresses = Vec::with_capacity(images.len());
+    let capacity = bank
+        .end
+        .checked_sub(bank.start)
+        .context("Invalid Flash bank")?;
+    ensure!(
+        capacity > 0 && capacity <= MAX_BYTES as u64,
+        "Flash bank exceeds the byte budget"
+    );
+    let mut blocks = Blocks::new(capacity as usize);
     for (index, image) in images.iter().enumerate() {
-        let mut addresses = Vec::new();
+        let mut has_data = false;
         let bytes = bounded_file(&image.file, limit)?;
         limit -= bytes.len();
         ensure!(
@@ -87,8 +114,13 @@ pub(crate) fn read(images: &[Image], bank: Range<u64>) -> Result<Vec<ImageData>>
                 )
                 .into());
             }
-            blocks.insert(start, end, bytes, bank.end - bank.start)?;
-            addresses.push(start);
+            blocks.insert(
+                bank.start,
+                (start - bank.start) as usize,
+                bytes,
+                (index + 1) as u8,
+            )?;
+            has_data |= !bytes.is_empty();
             Ok(())
         };
         match (image.format.as_str(), image.address) {
@@ -103,28 +135,9 @@ pub(crate) fn read(images: &[Image], bank: Range<u64>) -> Result<Vec<ImageData>>
             }
             _ => bail!("Invalid native Flash image {}", index + 1),
         }
-        ensure!(
-            !addresses.is_empty(),
-            "Flash image {} contains no load data",
-            index + 1
-        );
-        image_addresses.push(addresses);
+        ensure!(has_data, "Flash image {} contains no load data", index + 1);
     }
-    image_addresses
-        .into_iter()
-        .map(|addresses| {
-            addresses
-                .into_iter()
-                .map(|address| {
-                    blocks
-                        .data
-                        .remove(&address)
-                        .map(|bytes| (address, bytes))
-                        .context("Missing planned Flash image data")
-                })
-                .collect()
-        })
-        .collect()
+    blocks.into_images(bank.start, images.len())
 }
 
 fn hex(bytes: &[u8], mut append: impl FnMut(u64, &[u8]) -> Result<()>) -> Result<()> {
@@ -193,15 +206,68 @@ mod tests {
     }
 
     #[test]
-    fn checks_overlaps_and_byte_budget_before_retaining_another_block() {
-        let mut blocks = Blocks::default();
-        blocks.insert(8, 12, &[0; 4], 12).unwrap();
-        assert!(blocks.insert(6, 9, &[0; 3], 12).is_err());
-        assert!(blocks.insert(9, 11, &[0; 2], 12).is_err());
-        assert!(blocks.insert(8, 12, &[0; 4], 12).is_err());
-        blocks.insert(0, 8, &[0; 8], 12).unwrap();
-        assert!(blocks.insert(13, 15, &[0; 2], 12).is_err());
-        assert_eq!(blocks.bytes, 12);
-        assert_eq!(blocks.data.into_keys().collect::<Vec<_>>(), [0, 8]);
+    fn checks_overlaps_and_preserves_image_ownership() {
+        let base = 0x0800_0000;
+        let mut blocks = Blocks::new(16);
+        blocks.insert(base, 8, &[2; 4], 2).unwrap();
+        assert!(blocks.insert(base, 6, &[0; 3], 1).is_err());
+        assert!(blocks.insert(base, 9, &[0; 2], 2).is_err());
+        assert!(blocks.insert(base, 8, &[0; 4], 2).is_err());
+        blocks.insert(base, 4, &[1; 4], 1).unwrap();
+        blocks.insert(base, 0, &[1; 4], 1).unwrap();
+        blocks.insert(base, 14, &[3; 2], 1).unwrap();
+        assert_eq!(
+            blocks.into_images(base, 2).unwrap(),
+            [
+                vec![(base, vec![1; 8]), (base + 14, vec![3; 2])],
+                vec![(base + 8, vec![2; 4])]
+            ]
+        );
+    }
+
+    #[test]
+    fn full_f407_hex_coalesces_sixteen_byte_records() {
+        use std::fmt::Write;
+        fn record(hex: &mut String, kind: u8, offset: u16, bytes: &[u8]) {
+            let mut data = vec![bytes.len() as u8, (offset >> 8) as u8, offset as u8, kind];
+            data.extend_from_slice(bytes);
+            data.push(0u8.wrapping_sub(data.iter().fold(0u8, |a, b| a.wrapping_add(*b))));
+            hex.push(':');
+            for byte in data {
+                write!(hex, "{byte:02X}").unwrap();
+            }
+            hex.push('\n');
+        }
+        let base = 0x0800_0000;
+        let capacity = 1024 * 1024;
+        let mut image = String::new();
+        for bank in (0..16).rev() {
+            record(&mut image, 4, 0, &[8, bank]);
+            for offset in (0..=0xfff0).step_by(16) {
+                record(&mut image, 0, offset, &[bank; 16]);
+            }
+        }
+        record(&mut image, 1, 0, &[]);
+        let mut blocks = Blocks::new(capacity);
+        hex(image.as_bytes(), |address, bytes| {
+            blocks.insert(base, (address - base) as usize, bytes, 1)
+        })
+        .unwrap();
+        let images = blocks.into_images(base, 1).unwrap();
+        assert_eq!(images[0].len(), 1);
+        let (address, bytes) = &images[0][0];
+        assert_eq!((*address, bytes.len()), (base, capacity));
+        for (bank, page) in bytes.chunks_exact(65536).enumerate() {
+            assert!(page.iter().all(|byte| *byte == bank as u8));
+        }
+    }
+
+    #[test]
+    fn still_bounds_the_number_of_disjoint_load_ranges() {
+        let mut blocks = Blocks::new(2 * (MAX_BLOCKS + 1));
+        for offset in (0..blocks.data.len()).step_by(2) {
+            blocks.insert(0, offset, &[1], 1).unwrap();
+        }
+        assert!(blocks.into_images(0, 1).is_err());
     }
 }

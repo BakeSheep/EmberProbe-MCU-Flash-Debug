@@ -77,6 +77,71 @@ async function main() {
             }
         }
     );
+    await scenario("native sampling failures degrade debug without stopping its helper", async () => {
+        const degraded = [];
+        let rejectPlan = false;
+        const fixture = nativeSamplerFixture({
+            onRequest(request, respond) {
+                if (request.method === "debug.start") {
+                    respond(request.id, {
+                        protocol: 1,
+                        elfSha256: "digest",
+                        gdbTarget: "127.0.0.1:12345",
+                        ramRanges: ram,
+                        capabilities: { runtimeRead: true, rtt: true }
+                    });
+                    return false;
+                }
+                if (request.method === "plan" && rejectPlan) {
+                    rejectPlan = false;
+                    respond(request.id, null, { code: "PROBE_RS_REQUEST_FAILED", message: "Address plan rejected" });
+                    return false;
+                }
+            }
+        });
+        const session = new ProbeRsSamplingSession(
+            { mode: "debug", native: { elfSha256: "digest" } },
+            { onDegraded: (error) => degraded.push(error), onDisconnect: () => assert.fail("debug disconnected") },
+            { spawn: fixture.spawn }
+        );
+        try {
+            await session.start();
+            await session.setSamplingPlan(input);
+            assert.equal(session.setSamplingEnabled(true), true);
+            await session.setSamplingPlan({ ...input, ramSectionRanges: [] });
+            assert.equal(degraded.at(-1).code, "LIVE_ADDRESS_NOT_RAM");
+            assert.equal(session.samplingEnabled, false);
+            assert.equal(session.setSamplingEnabled(true), false);
+            await session.setSamplingPlan(input);
+            assert.equal(session.setSamplingEnabled(true), true);
+
+            rejectPlan = true;
+            await session.setSamplingPlan(input);
+            assert.equal(degraded.at(-1).message, "Address plan rejected");
+            assert.equal(session.samplingEnabled, false);
+            await session.setSamplingPlan(input);
+            assert.equal(session.setSamplingEnabled(true), true);
+            const old = session.generation - 1;
+            const sampleError = {
+                event: "samplingError",
+                generation: old,
+                error: { code: "PROBE_RS_SAMPLING_FAILED" }
+            };
+            session.client.receive({ value: sampleError });
+            assert.equal(session.samplingEnabled, true);
+            session.client.receive({ value: { ...sampleError, generation: session.generation } });
+            assert.equal(degraded.at(-1).code, "PROBE_RS_SAMPLING_FAILED");
+            assert.equal(session.samplingEnabled, false);
+            assert.equal(degraded.length, 3);
+            assert.equal(
+                fixture.requests.some(({ method }) => method === "stop"),
+                false
+            );
+            assert.deepEqual((await session.readOnce([item]))[0].bytes, [7, 7, 7, 7]);
+        } finally {
+            assert.equal(await session.stop(), true);
+        }
+    });
     await scenario("native RTT keeps discovery and commands within the current target epoch", async () => {
         let found = false;
         const fixture = nativeSamplerFixture({
@@ -485,6 +550,41 @@ async function main() {
         writeResult = { bytesWritten: 1, readBack: [2] };
         assert.deepStrictEqual((await session.peripheralTransaction({ writes: [write] })).writes, [writeResult]);
         assert.equal(requests.length, 4);
+    });
+    await scenario("native peripheral preflight rejection confirms a write did not start", async () => {
+        const fixture = nativeSamplerFixture({
+            onRequest(request, respond) {
+                if (request.method === "start") {
+                    respond(request.id, {
+                        protocol: 1,
+                        elfSha256: "digest",
+                        ramRanges: ram,
+                        capabilities: { peripherals: true }
+                    });
+                    return false;
+                }
+                if (request.method === "peripheralWrite") {
+                    respond(request.id, null, {
+                        code: "PROBE_RS_REQUEST_FAILED",
+                        message: "Target is not running",
+                        details: { resultUnknown: false }
+                    });
+                    return false;
+                }
+            }
+        });
+        const session = new ProbeRsSamplingSession({ native: { elfSha256: "digest" } }, {}, { spawn: fixture.spawn });
+        try {
+            await session.start();
+            const write = { address: 0x40000000, size: 2, bytes: [2, 0], expected: [1, 0] };
+            await assert.rejects(session.peripheralTransaction({ endian: "little", writes: [write] }), {
+                message: "Target is not running",
+                details: { resultUnknown: false, nativeTail: "" }
+            });
+            assert.equal(fixture.requests.filter(({ method }) => method === "peripheralWrite").length, 1);
+        } finally {
+            await session.stop();
+        }
     });
     await scenario("invalid static ranges and malformed child output stop the session", async () => {
         const clock = new FakeClock();

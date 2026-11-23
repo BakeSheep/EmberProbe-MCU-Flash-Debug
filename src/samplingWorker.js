@@ -136,7 +136,10 @@ function run(
             onConnectionConfirmed: () => event("onConnectionConfirmed", []),
             onTargetIdentity: (...args) => event("onTargetIdentity", args),
             onError: (...args) => event("onError", args),
-            onDegraded: (...args) => event("onDegraded", args),
+            onDegraded: (...args) => {
+                if (options.samplingBackend === "probe-rs") clearBacklog();
+                event("onDegraded", args);
+            },
             onDisconnect: (...args) => event("onDisconnect", args)
         }
     );

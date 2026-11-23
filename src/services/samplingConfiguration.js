@@ -51,6 +51,7 @@ class SamplingConfiguration {
             type: "backendStatus",
             backend,
             pending,
+            chip: config.get("probeRsChip", ""),
             capabilities,
             legacy:
                 requested === "openocd" &&

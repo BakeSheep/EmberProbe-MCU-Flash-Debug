@@ -18,7 +18,11 @@ const {
     flashTimeoutMs
 } = require("../../skills/_emberprobe/openocd-flash");
 const { imageRanges } = require("./flashImageBounds");
-const { FLASH_CHIPS } = require("./hardwareBackend");
+const {
+    FLASH_CHIPS,
+    nativeFlashOptionsMatch,
+    nativeFlashSpeed
+} = require("../../skills/_emberprobe/native-flash-options");
 const { normalizeProbeSerial } = require("../../skills/_emberprobe/probe-connection");
 
 class AgentFlashService {
@@ -59,18 +63,7 @@ class AgentFlashService {
         if (backend === "probe-rs") {
             this.assertFlashAvailable?.();
             const target = FLASH_CHIPS.get(configured.probeRsChip);
-            if (
-                !target ||
-                params.openocd ||
-                params.executable ||
-                (params.target && FLASH_CHIPS.get(params.target) !== target) ||
-                (params.probe && params.probe !== configured.debugger) ||
-                (params.transport &&
-                    params.transport !== "auto" &&
-                    params.transport !== "swd" &&
-                    params.transport !== configured.transport) ||
-                (params.adapterSpeedKhz && params.adapterSpeedKhz !== (configured.adapterSpeedKhz || 1000))
-            )
+            if (!nativeFlashOptionsMatch(configured, params))
                 throw Object.assign(new Error("Native Flash must use the workspace MCU, USB probe and SWD settings"), {
                     code: "PROBE_CONFIGURATION_CHANGED",
                     retryable: false
@@ -81,7 +74,7 @@ class AgentFlashService {
                 probe: configured.debugger,
                 probeSerial: params.probeSerial,
                 transport: "swd",
-                adapterSpeedKhz: configured.adapterSpeedKhz || 1000
+                adapterSpeedKhz: nativeFlashSpeed(configured)
             };
         }
         const executable = await this.resolveOpenOcd(configured.openocdPath);

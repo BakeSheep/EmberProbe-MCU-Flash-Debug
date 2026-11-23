@@ -64,12 +64,12 @@ function activate(context) {
                 .some(key => event.affectsConfiguration("emberprobe." + key));
             if (connectionChanged || samplingSpeedChanged) provider.connectionConfigurationChanged(samplingSpeedChanged, !connectionChanged);
             const backendChanged = event.affectsConfiguration("emberprobe.backend");
-            if (backendChanged) provider._samplingConfiguration.currentGeneration();
-            if (connectionChanged || samplingSpeedChanged || backendChanged) {
-                provider._postProbeOperationStatus();
-            }
             if (backendChanged) {
+                provider._samplingConfiguration.currentGeneration();
+                provider._postPeripheralDebugStatus();
                 provider._sampling.broadcastSamplingSpeedState();
+            } else if (connectionChanged || samplingSpeedChanged) {
+                provider._postProbeOperationStatus();
             }
             if (event.affectsConfiguration("emberprobe.sampleFrequencyHz")) provider.samplingFrequencyConfigurationChanged();
             if (event.affectsConfiguration("emberprobe.samplingArchiveMaxMiB")) provider.samplingArchiveConfigurationChanged();

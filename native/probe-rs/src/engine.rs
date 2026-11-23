@@ -442,7 +442,7 @@ fn run_with_clock(
             programmed = Some(prepared.perform(true, true)?);
             speed = prepared.speed_khz;
             session = prepared.session;
-            description = usb.serial.clone();
+            description = prepared.probe_label;
         } else {
             let (probe, label, link_speed) = usb.open()?;
             session = probe.attach_with_registry(target, Permissions::default(), &registry)?;
@@ -480,7 +480,7 @@ fn run_with_clock(
                 return reply_with_details(&tx, first.id, Err(error), details);
             }
         };
-    let mut target = DebugCore::new(session.core(0)?, ram);
+    let mut target = DebugCore::new(session.core(0)?, ram, debugging)?;
     let compared = match verify_flash(&mut target.core, &elf) {
         Ok(count) => count,
         Err(error) if debugging => {
@@ -498,7 +498,7 @@ fn run_with_clock(
         }
     }
     let (mut debug, gdb_target) = if debugging {
-        let (server, address) = Server::bind()?;
+        let (server, address) = Server::bind(reset || programmed.is_some())?;
         (Some(server), Some(address.to_string()))
     } else {
         (None, None)
@@ -540,6 +540,11 @@ fn run_with_clock(
                 let request = request?;
                 let result = match request.method.as_str() {
                     "plan" => (|| -> Result<Value> {
+                        if debugging {
+                            plan = None;
+                            batch = None;
+                            pending = None;
+                        }
                         let next: Plan = serde_json::from_value(request.params)?;
                         next.validate(&elf)?;
                         plan = Some(next);
@@ -591,8 +596,8 @@ fn run_with_clock(
                         Ok(json!(read_ranges(&mut core, &ranges)?))
                     })(),
                     "peripheralWrite" => (|| -> Result<Value> {
-                        let write: memory::PeripheralWrite =
-                            serde_json::from_value(request.params)?;
+                        let write: memory::PeripheralWrite = serde_json::from_value(request.params)
+                            .context(memory::PeripheralWritePreflight)?;
                         memory::write_peripheral(&mut core, write)
                     })(),
                     "rtt" => (|| -> Result<Value> {
@@ -600,12 +605,23 @@ fn run_with_clock(
                         rtt_session.run(&mut core, &elf.ram, &runtime_ranges, command)
                     })(),
                     "stop" => {
-                        reply(&tx, request.id, Ok(json!(true)))?;
+                        let released = debug
+                            .as_mut()
+                            .map_or(Ok(()), |server| server.release(&mut target));
+                        reply(&tx, request.id, released.map(|()| json!(true)))?;
                         break;
                     }
                     _ => Err(anyhow::anyhow!("Unsupported native sampling operation")),
                 };
-                reply(&tx, request.id, result)?;
+                let details = if result
+                    .as_ref()
+                    .is_err_and(|error| error.is::<memory::PeripheralWritePreflight>())
+                {
+                    json!({"resultUnknown": false})
+                } else {
+                    Value::Null
+                };
+                reply_with_details(&tx, request.id, result, details)?;
                 continue;
             }
             Err(TryRecvError::Disconnected) => break,
@@ -656,7 +672,21 @@ fn run_with_clock(
             clock.sleep(Duration::from_millis(1));
             continue;
         }
-        let data = read_ranges(&mut core, ranges)?;
+        let data = match read_ranges(&mut core, ranges) {
+            Ok(data) => data,
+            Err(error) if debugging => {
+                tx.send(protocol::control(&json!({
+                    "event": "samplingError", "generation": current.generation,
+                    "error": {"code": "PROBE_RS_SAMPLING_FAILED", "message": format!("{error:#}")}
+                })))
+                .context("Output closed")?;
+                plan = None;
+                batch = None;
+                pending = None;
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
         let end = clock.now_ms();
         if batch.is_none() {
             batch = Some(Batch::new(current.generation, recipe, data.len()));

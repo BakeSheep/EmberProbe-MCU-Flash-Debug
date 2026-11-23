@@ -31,7 +31,7 @@ async function main() {
     if (!safeFlashPlan(result)) fail("Unsafe OpenOCD configuration path.");
     if (!options.execute) {
         // An incompatible OpenOCD cannot verify, so no confirmation plan is requested for it.
-        if (result.backend !== "probe-rs" && !result.openocdCompatible) return emit(result);
+        if ("openocdCompatible" in result && !result.openocdCompatible) return emit(result);
         // The preflight is reported even when the Bridge cannot issue a plan (for example, a busy probe).
         let verificationAuthorization;
         try {
@@ -54,7 +54,7 @@ async function main() {
                 "Verification confirmation is required. Show the preflight plan in the Agent conversation, then rerun with --execute --confirmation-id <id> only after explicit approval."
             );
     }
-    if (result.backend !== "probe-rs" && !result.openocdCompatible) {
+    if ("openocdCompatible" in result && !result.openocdCompatible) {
         fail(
             `Incompatible OpenOCD ${result.openocdVersion || "(unknown version)"}; EmberProbe requires ${result.minimumOpenocdVersion} or newer. Upgrade OpenOCD${process.platform === "win32" ? " or select EmberProbe's bundled xPack build" : ""}.`
         );

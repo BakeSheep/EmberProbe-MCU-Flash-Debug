@@ -1,6 +1,7 @@
 "use strict";
 
 const { scenario } = require("./helpers/scenario");
+const { waitFor } = require("./helpers/wait");
 
 const assert = require("assert");
 const { FlashService } = require("../src/services/flashService");
@@ -262,6 +263,106 @@ const { createFixture } = require("./helpers/service-fixture");
                 assert.equal(yielded, 8);
                 assert.equal(forgotten, 1);
                 assert.equal(stops, plans);
+                assert.equal(coordinator.anyActive(), false);
+            } finally {
+                fixture.dispose();
+            }
+        }
+    );
+    await scenario(
+        "native Flash holds the lease through invalid responses and refuses to replay an attachment",
+        async () => {
+            const fixture = createFixture();
+            try {
+                fs.writeFileSync(fixture.elf, minimalElf());
+                const { sha256 } = await inspectElf(fixture.elf);
+                const config = { backend: "probe-rs", probeRsChip: "STM32F407VG", transport: "swd" };
+                const connection = {
+                    chip: config.probeRsChip,
+                    nativeExecutable: fixture.elf,
+                    probe: "cmsis-dap.cfg",
+                    probeSerial: "ABC",
+                    selectionIdentity: { vendorId: 1, productId: 2, serial: "ABC" },
+                    transport: "swd",
+                    adapterSpeedKhz: 1000,
+                    assertCurrent() {}
+                };
+                const plan = {
+                    chip: config.probeRsChip,
+                    algorithm: "stm32f4",
+                    algorithmSha256: "a".repeat(64),
+                    imageBytes: 16
+                };
+                let response = plan;
+                let link = { uid: "1".repeat(24), speedKhz: 1000 };
+                let exit;
+                let confirmed = true;
+                let stops = 0;
+                let attachments = 0;
+                const native = new NativeFlashService({
+                    getConfig: () => config,
+                    prepareConnection: async () => connection,
+                    createProcess: () => ({
+                        start: async () => {
+                            if (response instanceof Error) throw response;
+                            return response;
+                        },
+                        request: async (method) => {
+                            if (method === "flash.attach") {
+                                attachments++;
+                                return link;
+                            }
+                            throw Object.assign(new Error("Reset failed"), { code: "PROBE_RS_FLASH_RESET_FAILED" });
+                        },
+                        stop: async () => {
+                            stops++;
+                            return confirmed;
+                        },
+                        exitPromise: new Promise((resolve) => {
+                            exit = resolve;
+                        })
+                    })
+                });
+                const request = { cwd: fixture.temp, elf: fixture.elf, elfSha256: sha256 };
+                for (const data of [
+                    { chip: "" },
+                    { algorithm: "invalid algorithm" },
+                    { algorithmSha256: "" },
+                    { imageBytes: 0 },
+                    { imageBytes: 1048577 }
+                ]) {
+                    response = { ...plan, ...data };
+                    await assert.rejects(native.withPlan(request, assert.fail), { code: "PROBE_RS_PROTOCOL_ERROR" });
+                }
+                response = Object.assign(new Error("First request must initialize"), {
+                    code: "PROBE_RS_CONNECTION_FAILED"
+                });
+                await assert.rejects(native.withPlan(request, assert.fail), { code: "PROBE_RS_FLASH_HELPER_OLD" });
+                response = plan;
+                link = { ...link, speedKhz: 50001 };
+                await native.withPlan(request, async (_identity, attach) => {
+                    await assert.rejects(attach(), { code: "PROBE_RS_PROTOCOL_ERROR" });
+                    await assert.rejects(attach(), { code: "PROBE_RS_FLASH_REPLAY" });
+                });
+                link.speedKhz = 1000;
+                const coordinator = new ProbeCoordinator();
+                const lease = coordinator.acquire("download");
+                confirmed = false;
+                const pending = native
+                    .withPlan(request, async (_identity, attach) => {
+                        const attached = await attach();
+                        await assert.rejects(attached.perform(false), {
+                            code: "PROBE_RS_FLASH_RESET_FAILED",
+                            details: { verifiedBytes: 16 }
+                        });
+                        assert.throws(() => attached.perform(false), { code: "PROBE_RS_FLASH_REPLAY" });
+                    })
+                    .finally(() => lease.release());
+                await waitFor(() => stops === 8);
+                assert.equal(coordinator.isActive("download"), true);
+                exit();
+                await pending;
+                assert.equal(attachments, 2);
                 assert.equal(coordinator.anyActive(), false);
             } finally {
                 fixture.dispose();

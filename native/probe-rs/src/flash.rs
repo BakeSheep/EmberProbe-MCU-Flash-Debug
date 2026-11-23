@@ -115,6 +115,7 @@ pub(crate) struct Prepared {
     uid: String,
     pub(crate) session: Session,
     pub(crate) speed_khz: u32,
+    pub(crate) probe_label: String,
 }
 
 pub(crate) fn observe_chip(core: &mut Core<'_>, name: &str) -> Result<Option<(u32, u16)>> {
@@ -228,7 +229,7 @@ impl FlashPlan {
 
     pub(crate) fn attach(self, probe: &Probe) -> Result<Prepared> {
         ensure!(probe.protocol == "swd", "Native Flash requires SWD");
-        let (probe, _, speed_khz) = probe.open()?;
+        let (probe, probe_label, speed_khz) = probe.open()?;
         let mut session = probe.attach_with_registry(
             self.target.clone(),
             Permissions::default(),
@@ -240,6 +241,7 @@ impl FlashPlan {
             uid,
             session,
             speed_khz,
+            probe_label,
         })
     }
 

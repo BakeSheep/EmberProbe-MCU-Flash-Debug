@@ -158,6 +158,27 @@ scenario("MCU configuration exposes both target formats and a native backend cho
     }
 });
 
+scenario("A backend settings notification updates the chip row and summary in place", () => {
+    const page = render(getModernWebviewContent(configured, "en"));
+    try {
+        const chip = page.document.querySelector('[data-command="mcu-vscode.selectProbeRsChip"] .row-copy > small');
+        const summary = page.document.getElementById("mcuConfigSummary");
+        page.send({
+            type: "probeOperationStatus",
+            backend: { backend: "probe-rs", chip: "STM32F407VGTx", pending: false },
+            operations: {}
+        });
+        assert.equal(chip.textContent, "STM32F407VGTx");
+        assert.match(summary.textContent, /STM32F407VGTx/);
+        page.send({ type: "backendStatus", backend: "probe-rs", chip: "", pending: false });
+        assert.equal(chip.dataset.i18n, "common.notSelected");
+        assert.equal(summary.textContent, "");
+        page.assertHealthy();
+    } finally {
+        page.close();
+    }
+});
+
 scenario("Explain unavailable hardware actions and offer a switch when the probe is idle", () => {
     const page = render(getModernWebviewContent(configured, "zh"));
     try {

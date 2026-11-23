@@ -20,6 +20,7 @@ const crypto = require("crypto");
 const { spawn } = require("child_process");
 const { call, diagnosticForError } = require("./agent-client");
 const { MIN_OPENOCD_VERSION, parseVersion: parseOpenOcdVersion, checkCompatibility } = require("./openocd-policy");
+const { FLASH_CHIPS, nativeFlashOptionsMatch, nativeFlashSpeed } = require("./native-flash-options");
 const { normalizeProbeSerial, normalizeAdapterSpeed } = require("./probe-connection");
 const { prepareProbeConnection } = require("./probe-preflight");
 const { isTcpBackend } = require("./probe-speed-policy");
@@ -94,7 +95,7 @@ async function authorizeFlash(result, confirmationId, operation = "flash.execute
 async function nativePreflight(root, config, options) {
     const notes = [];
     const diagnostics = [];
-    const target = config.probeRsChip;
+    const target = FLASH_CHIPS.get(config.probeRsChip);
     const probe = config.debugger;
     const selection = config.selectedProbe;
     if (config.flashUnavailable) {
@@ -105,10 +106,27 @@ async function nativePreflight(root, config, options) {
             })
         );
     }
-    if (options.openocd || (options.target && options.target !== target) || (options.probe && options.probe !== probe))
-        notes.push("Use the workspace's selected MCU and USB probe for probe-rs Flash operations.");
-    if (!selection?.probeSerial || selection.source !== "user")
-        notes.push("Select a USB probe with a verified serial in EmberProbe.");
+    const overrideSerial = options["probe-serial"];
+    const speed = options["adapter-speed-khz"];
+    try {
+        if (
+            !nativeFlashOptionsMatch(config, {
+                ...options,
+                adapterSpeedKhz: speed === undefined ? undefined : normalizeAdapterSpeed(speed)
+            })
+        )
+            notes.push("Use the workspace's selected MCU, USB probe, SWD transport and speed for probe-rs Flash.");
+        if (!selection?.probeSerial || selection.source !== "user" || selection.probe !== probe)
+            notes.push("Select the configured USB probe with a verified serial in EmberProbe.");
+        else if (
+            overrideSerial !== undefined &&
+            normalizeProbeSerial(overrideSerial, selection.family) !==
+                normalizeProbeSerial(selection.probeSerial, selection.family)
+        )
+            notes.push("Use the USB serial selected in EmberProbe for probe-rs Flash.");
+    } catch (error) {
+        notes.push(error.message);
+    }
     let inspected;
     const file = options.elf || config.elf;
     try {
@@ -126,12 +144,9 @@ async function nativePreflight(root, config, options) {
         elf: inspected?.path,
         elfSha256: inspected?.sha256,
         elfMtimeUtc: inspected ? new Date(inspected.mtimeMs).toISOString() : "",
-        transport: options.transport ?? config.transport,
-        probeSerial: options["probe-serial"] ?? selection?.probeSerial,
-        adapterSpeedKhz:
-            options["adapter-speed-khz"] === undefined
-                ? config.adapterSpeedKhz
-                : normalizeAdapterSpeed(options["adapter-speed-khz"]),
+        transport: "swd",
+        probeSerial: overrideSerial ?? selection?.probeSerial,
+        adapterSpeedKhz: nativeFlashSpeed(config),
         ready: !!(target && probe && inspected && !notes.length),
         sources: { probeSerial: options["probe-serial"] === undefined ? "config" : "explicit" },
         notes,

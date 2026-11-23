@@ -69,7 +69,13 @@ scenario("Native sampling remains opt-in", () => {
     const outside = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-outside-"));
     const { temp, elf, state, settings, store } = fixture;
     try {
-        for (const key of ["backend", "samplingBackend", "probeRsChip", "probeRsNativePath", "probeRsTargetDescription"])
+        for (const key of [
+            "backend",
+            "samplingBackend",
+            "probeRsChip",
+            "probeRsNativePath",
+            "probeRsTargetDescription"
+        ])
             await assert.rejects(store.update({ [key]: "untrusted" }), { code: "CONFIG_KEY_FORBIDDEN" });
         const snapshot = await store.update({
             elf: "firmware.elf",

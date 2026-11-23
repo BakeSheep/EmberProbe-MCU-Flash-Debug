@@ -71,7 +71,7 @@ async function peripheralTransaction(session, request, timeoutMs) {
         return output;
     } catch (error) {
         error.retryable = false;
-        if (error.code !== "PERIPHERAL_VALUE_CHANGED")
+        if (error.code !== "PERIPHERAL_VALUE_CHANGED" && error.details?.resultUnknown !== false)
             error.details = { ...error.details, attempted: address, resultUnknown: true };
         throw error;
     }

@@ -1,68 +1,49 @@
+use crate::gdb_registers::{Layout, Register, RegisterFile};
+use crate::memory::{self, Range};
 use anyhow::{Context, Result};
 use gdbstub::{
-    arch::{Arch, Registers},
+    arch::Arch,
     common::Signal,
-    stub::{GdbStub, SingleThreadStopReason, state_machine::GdbStubStateMachine},
+    conn::Connection,
+    stub::{
+        DisconnectReason, GdbStub, GdbStubError, SingleThreadStopReason,
+        state_machine::GdbStubStateMachine,
+    },
     target::{
         Target, TargetError, TargetResult,
         ext::{
-            base::{BaseOps, singlethread::*},
+            base::{
+                BaseOps,
+                single_register_access::{SingleRegisterAccess, SingleRegisterAccessOps},
+                singlethread::*,
+            },
             breakpoints::*,
             monitor_cmd::{ConsoleOutput, MonitorCmd, MonitorCmdOps},
+            target_description_xml_override::{
+                TargetDescriptionXmlOverride, TargetDescriptionXmlOverrideOps,
+            },
         },
     },
 };
-use probe_rs::{Core, CoreStatus, HaltReason, MemoryInterface, RegisterId};
+use probe_rs::{Core, CoreStatus, HaltReason, MemoryInterface};
 use std::{
     collections::BTreeSet,
-    io::{ErrorKind, Read},
+    io::{self, BufRead, BufReader, ErrorKind},
     net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
     time::Duration,
 };
 
 const HALT_TIMEOUT: Duration = Duration::from_secs(1);
 const PACKET_BYTES: usize = 8192;
+const INPUT_BYTES_PER_TURN: usize = 256;
 
 pub(crate) enum CortexM {}
-
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct RegisterFile([u32; 17]);
-
-impl Registers for RegisterFile {
-    type ProgramCounter = u32;
-
-    fn pc(&self) -> u32 {
-        self.0[15]
-    }
-
-    fn gdb_serialize(&self, mut write: impl FnMut(Option<u8>)) {
-        for value in self.0 {
-            for byte in value.to_le_bytes() {
-                write(Some(byte));
-            }
-        }
-    }
-
-    fn gdb_deserialize(&mut self, bytes: &[u8]) -> Result<(), ()> {
-        if bytes.len() != self.0.len() * 4 {
-            return Err(());
-        }
-        for (value, chunk) in self.0.iter_mut().zip(bytes.chunks_exact(4)) {
-            *value = u32::from_le_bytes(chunk.try_into().map_err(|_| ())?);
-        }
-        Ok(())
-    }
-}
 
 impl Arch for CortexM {
     type Usize = u32;
     type Registers = RegisterFile;
     type BreakpointKind = usize;
-    type RegId = ();
-
-    fn target_description_xml() -> Option<&'static str> {
-        Some(include_str!("gdb-cortex-m.xml"))
-    }
+    type RegId = Register;
 }
 
 pub(crate) struct DebugCore<'a> {
@@ -71,17 +52,24 @@ pub(crate) struct DebugCore<'a> {
     ram: Vec<(u64, u64)>,
     breakpoints: BTreeSet<u64>,
     stepped: bool,
+    registers: Layout,
+    xml: String,
 }
 
 impl<'a> DebugCore<'a> {
-    pub(crate) fn new(core: Core<'a>, ram: Vec<(u64, u64)>) -> Self {
-        Self {
+    pub(crate) fn new(mut core: Core<'a>, ram: Vec<(u64, u64)>, debugging: bool) -> Result<Self> {
+        let has_fpu = debugging && core.fpu_support()?;
+        let registers = Layout::new(core.core_type(), has_fpu);
+        let xml = registers.xml();
+        Ok(Self {
             core,
             write_epoch: 0,
             ram,
             breakpoints: BTreeSet::new(),
             stepped: false,
-        }
+            registers,
+            xml,
+        })
     }
 
     fn stopped(&mut self) -> Result<Option<SingleThreadStopReason<u32>>> {
@@ -93,9 +81,27 @@ impl<'a> DebugCore<'a> {
                 Some(SingleThreadStopReason::Signal(Signal::SIGSEGV))
             }
             CoreStatus::Halted(_) => Some(SingleThreadStopReason::Signal(Signal::SIGTRAP)),
-            CoreStatus::LockedUp => Some(SingleThreadStopReason::Signal(Signal::SIGSEGV)),
+            CoreStatus::LockedUp => {
+                if let Err(error) = self.core.halt(HALT_TIMEOUT) {
+                    eprintln!("Unable to halt the locked-up core: {error}");
+                }
+                Some(SingleThreadStopReason::Signal(Signal::SIGSEGV))
+            }
             _ => None,
         })
+    }
+
+    fn release(&mut self, resume: bool) -> Result<()> {
+        while let Some(address) = self.breakpoints.first().copied() {
+            self.core.clear_hw_breakpoint(address)?;
+            self.breakpoints.remove(&address);
+        }
+        if resume && self.core.core_halted()? {
+            self.core
+                .run()
+                .context("Unable to resume the core at the end of debugging")?;
+        }
+        Ok(())
     }
 
     fn set_breakpoint(&mut self, address: u32) -> TargetResult<bool, Self> {
@@ -123,7 +129,7 @@ impl Drop for DebugCore<'_> {
     }
 }
 
-fn nonfatal<E>(_: impl std::error::Error) -> TargetError<E> {
+fn nonfatal<E, T>(_: T) -> TargetError<E> {
     TargetError::NonFatal
 }
 
@@ -133,6 +139,12 @@ impl Target for DebugCore<'_> {
 
     fn base_ops(&mut self) -> BaseOps<'_, Self::Arch, Self::Error> {
         BaseOps::SingleThread(self)
+    }
+
+    fn support_target_description_xml_override(
+        &mut self,
+    ) -> Option<TargetDescriptionXmlOverrideOps<'_, Self>> {
+        Some(self)
     }
 
     fn support_breakpoints(&mut self) -> Option<BreakpointsOps<'_, Self>> {
@@ -146,26 +158,33 @@ impl Target for DebugCore<'_> {
 
 impl SingleThreadBase for DebugCore<'_> {
     fn read_registers(&mut self, regs: &mut RegisterFile) -> TargetResult<(), Self> {
-        for (index, value) in regs.0.iter_mut().enumerate() {
-            *value = self
-                .core
-                .read_core_reg(RegisterId(index as u16))
-                .map_err(nonfatal)?;
-        }
-        Ok(())
+        regs.read(&mut self.core, &self.registers).map_err(nonfatal)
     }
 
     fn write_registers(&mut self, regs: &RegisterFile) -> TargetResult<(), Self> {
-        for (index, &value) in regs.0.iter().enumerate() {
-            self.core
-                .write_core_reg(RegisterId(index as u16), value)
-                .map_err(nonfatal)?;
-        }
-        Ok(())
+        regs.write(&mut self.core, &self.registers)
+            .map_err(nonfatal)
+    }
+
+    fn support_single_register_access(&mut self) -> Option<SingleRegisterAccessOps<'_, (), Self>> {
+        Some(self)
     }
 
     fn read_addrs(&mut self, address: u32, data: &mut [u8]) -> TargetResult<usize, Self> {
-        self.core.read(u64::from(address), data).map_err(nonfatal)?;
+        let address = u64::from(address);
+        if peripheral_range(address, data.len()) && data.len() <= memory::MAX_BYTES {
+            memory::read(
+                &mut self.core,
+                &Range {
+                    address,
+                    count: data.len(),
+                },
+                data,
+            )
+            .map_err(nonfatal)?;
+        } else {
+            self.core.read(address, data).map_err(nonfatal)?;
+        }
         Ok(data.len())
     }
 
@@ -173,7 +192,7 @@ impl SingleThreadBase for DebugCore<'_> {
         let address = u64::from(address);
         let end = address + data.len() as u64;
         // Flash programming is handled by the checked launch transaction, never via GDB's load command.
-        if !((address >= 0x4000_0000 && end <= 0x6000_0000)
+        if !(peripheral_range(address, data.len())
             || self
                 .ram
                 .iter()
@@ -181,12 +200,50 @@ impl SingleThreadBase for DebugCore<'_> {
         {
             return Err(TargetError::NonFatal);
         }
-        self.core.write_8(address, data).map_err(nonfatal)?;
+        memory::write_bytes(&mut self.core, address, data).map_err(nonfatal)?;
         self.core.flush().map_err(nonfatal)
     }
 
     fn support_resume(&mut self) -> Option<SingleThreadResumeOps<'_, Self>> {
         Some(self)
+    }
+}
+
+impl TargetDescriptionXmlOverride for DebugCore<'_> {
+    fn target_description_xml(
+        &self,
+        annex: &[u8],
+        offset: u64,
+        length: usize,
+        buffer: &mut [u8],
+    ) -> TargetResult<usize, Self> {
+        if annex != b"target.xml" || offset >= self.xml.len() as u64 {
+            return Ok(0);
+        }
+        let bytes = &self.xml.as_bytes()[offset as usize..];
+        let count = bytes.len().min(buffer.len()).min(length);
+        buffer[..count].copy_from_slice(&bytes[..count]);
+        Ok(count)
+    }
+}
+
+impl SingleRegisterAccess<()> for DebugCore<'_> {
+    fn read_register(&mut self, _: (), reg: Register, buf: &mut [u8]) -> TargetResult<usize, Self> {
+        if !self.registers.allows(reg) {
+            return Ok(0);
+        }
+        let bytes = buf.get_mut(..reg.len()).ok_or(TargetError::NonFatal)?;
+        if reg.read(&mut self.core, bytes).is_err() {
+            return Ok(0);
+        }
+        Ok(bytes.len())
+    }
+
+    fn write_register(&mut self, _: (), reg: Register, bytes: &[u8]) -> TargetResult<(), Self> {
+        if !self.registers.allows(reg) || bytes.len() != reg.len() {
+            return Err(TargetError::NonFatal);
+        }
+        reg.write(&mut self.core, bytes).map_err(nonfatal)
     }
 }
 
@@ -264,15 +321,21 @@ impl MonitorCmd for DebugCore<'_> {
     }
 }
 
+fn peripheral_range(address: u64, count: usize) -> bool {
+    address >= 0x4000_0000 && address + count as u64 <= 0x6000_0000
+}
+
 pub(crate) struct Server<'a> {
     listener: Option<TcpListener>,
-    state: Option<GdbStubStateMachine<'static, DebugCore<'a>, TcpStream>>,
+    state: Option<GdbStubStateMachine<'static, DebugCore<'a>, GdbConnection>>,
     poll_at: f64,
     closed: bool,
+    launched: bool,
+    resume_on_stop: bool,
 }
 
 impl Server<'_> {
-    pub(crate) fn bind() -> Result<(Self, SocketAddr)> {
+    pub(crate) fn bind(launched: bool) -> Result<(Self, SocketAddr)> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         listener.set_nonblocking(true)?;
         let address = listener.local_addr()?;
@@ -282,24 +345,81 @@ impl Server<'_> {
                 state: None,
                 poll_at: 0.0,
                 closed: false,
+                launched,
+                resume_on_stop: false,
             },
             address,
         ))
     }
 }
 
-// Read at most one peer byte per step while the engine bounds how many steps get each turn.
-fn next_byte(stream: &mut TcpStream) -> std::io::Result<Option<u8>> {
-    stream.set_nonblocking(true)?;
-    let mut bytes = [0];
-    let result = stream.read(&mut bytes);
-    stream.set_nonblocking(false)?;
-    match result {
-        Ok(1) => Ok(Some(bytes[0])),
-        Ok(_) => Err(std::io::ErrorKind::UnexpectedEof.into()),
-        Err(error) if error.kind() == ErrorKind::WouldBlock => Ok(None),
-        Err(error) => Err(error),
+struct GdbConnection(BufReader<TcpStream>);
+
+impl GdbConnection {
+    fn next_byte(&mut self) -> io::Result<Option<u8>> {
+        if self.0.buffer().is_empty() {
+            self.0.get_ref().set_nonblocking(true)?;
+            let result = self.0.fill_buf().map(|bytes| bytes.len());
+            self.0.get_ref().set_nonblocking(false)?;
+            match result {
+                Ok(0) => return Err(ErrorKind::UnexpectedEof.into()),
+                Err(error)
+                    if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) =>
+                {
+                    return Ok(None);
+                }
+                Err(error) => return Err(error),
+                Ok(_) => {}
+            }
+        }
+        let byte = self.0.buffer()[0];
+        self.0.consume(1);
+        Ok(Some(byte))
     }
+}
+
+impl Connection for GdbConnection {
+    type Error = io::Error;
+
+    fn write(&mut self, byte: u8) -> io::Result<()> {
+        Connection::write(self.0.get_mut(), byte)
+    }
+
+    fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+        Connection::write_all(self.0.get_mut(), bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Connection::flush(self.0.get_mut())
+    }
+
+    fn on_session_start(&mut self) -> io::Result<()> {
+        self.0.get_ref().set_nodelay(true)
+    }
+}
+
+fn stub_error(error: GdbStubError<probe_rs::Error, io::Error>) -> anyhow::Error {
+    let message = error.to_string();
+    match error.into_connection_error() {
+        Some((error, _)) => error.into(),
+        None => anyhow::anyhow!(message),
+    }
+}
+
+fn should_resume(launched: bool, initial_status: CoreStatus) -> bool {
+    launched || matches!(initial_status, CoreStatus::Running | CoreStatus::Sleeping)
+}
+
+fn peer_closed(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<io::Error>().is_some_and(|error| {
+        matches!(
+            error.kind(),
+            ErrorKind::UnexpectedEof
+                | ErrorKind::ConnectionReset
+                | ErrorKind::ConnectionAborted
+                | ErrorKind::BrokenPipe
+        )
+    })
 }
 
 impl<'a> Server<'a> {
@@ -312,23 +432,17 @@ impl<'a> Server<'a> {
             return Ok(());
         }
         let result = self.process_connected(target, now);
-        if result
-            .as_ref()
-            .err()
-            .and_then(|error| error.downcast_ref::<std::io::Error>())
-            .is_some_and(|error| {
-                matches!(
-                    error.kind(),
-                    ErrorKind::UnexpectedEof
-                        | ErrorKind::ConnectionReset
-                        | ErrorKind::ConnectionAborted
-                )
-            })
-        {
+        if result.as_ref().is_err_and(peer_closed) {
             self.closed = true;
             return Ok(());
         }
         result
+    }
+
+    pub(crate) fn release(&mut self, target: &mut DebugCore<'a>) -> Result<()> {
+        self.closed = true;
+        self.state = None;
+        target.release(std::mem::take(&mut self.resume_on_stop))
     }
 
     fn process_connected(&mut self, target: &mut DebugCore<'a>, now: f64) -> Result<()> {
@@ -340,21 +454,26 @@ impl<'a> Server<'a> {
             };
             self.listener = None;
             stream.set_write_timeout(Some(HALT_TIMEOUT))?;
-            if !target.core.core_halted()? {
+            let status = target.core.status()?;
+            if !status.is_halted() {
                 target.core.halt(HALT_TIMEOUT)?;
             }
+            self.resume_on_stop = should_resume(self.launched, status);
             self.state = Some(
-                GdbStub::builder(stream)
-                    .packet_buffer_size(PACKET_BYTES)
-                    .build()?
-                    .run_state_machine(target)
-                    .map_err(|error| anyhow::anyhow!("{error}"))?,
+                GdbStub::builder(GdbConnection(BufReader::with_capacity(
+                    INPUT_BYTES_PER_TURN,
+                    stream,
+                )))
+                .packet_buffer_size(PACKET_BYTES)
+                .build()?
+                .run_state_machine(target)
+                .map_err(stub_error)?,
             );
         }
-        for _ in 0..256 {
+        for _ in 0..INPUT_BYTES_PER_TURN {
             let state = self.state.take().context("GDB connection is unavailable")?;
             let next = match state {
-                GdbStubStateMachine::Idle(mut idle) => match next_byte(idle.borrow_conn())? {
+                GdbStubStateMachine::Idle(mut idle) => match idle.borrow_conn().next_byte()? {
                     Some(byte) => idle.incoming_data(target, byte),
                     None => {
                         self.state = Some(idle.into());
@@ -362,16 +481,14 @@ impl<'a> Server<'a> {
                     }
                 },
                 GdbStubStateMachine::Running(mut running) => {
-                    match next_byte(running.borrow_conn())? {
+                    match running.borrow_conn().next_byte()? {
                         Some(byte) => running.incoming_data(target, byte),
                         None => {
                             if now >= self.poll_at || target.stepped {
                                 self.poll_at = now + 8.0;
                                 if let Some(reason) = target.stopped()? {
                                     self.state = Some(
-                                        running
-                                            .report_stop(target, reason)
-                                            .map_err(|error| anyhow::anyhow!("{error}"))?,
+                                        running.report_stop(target, reason).map_err(stub_error)?,
                                     );
                                     continue;
                                 }
@@ -390,13 +507,66 @@ impl<'a> Server<'a> {
                         Some(SingleThreadStopReason::Signal(Signal::SIGINT)),
                     )
                 }
-                GdbStubStateMachine::Disconnected(_) => {
+                GdbStubStateMachine::Disconnected(disconnected) => {
                     self.closed = true;
+                    if disconnected.get_reason() == DisconnectReason::Disconnect
+                        && let Err(error) = self.release(target)
+                    {
+                        eprintln!("{error:#}");
+                    }
                     break;
                 }
             };
-            self.state = Some(next.map_err(|error| anyhow::anyhow!("{error}"))?);
+            self.state = Some(next.map_err(stub_error)?);
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{io::Write, net::Shutdown};
+
+    #[test]
+    fn stop_restores_a_running_attach_or_launched_target() {
+        assert!(should_resume(false, CoreStatus::Running));
+        assert!(should_resume(false, CoreStatus::Sleeping));
+        assert!(!should_resume(
+            false,
+            CoreStatus::Halted(HaltReason::Request)
+        ));
+        assert!(!should_resume(false, CoreStatus::LockedUp));
+        assert!(should_resume(true, CoreStatus::Halted(HaltReason::Request)));
+    }
+
+    #[test]
+    fn gdb_input_is_buffered_and_eof_is_recognized() -> Result<()> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let mut client = TcpStream::connect(listener.local_addr()?)?;
+        let (stream, _) = listener.accept()?;
+        stream.set_read_timeout(Some(HALT_TIMEOUT))?;
+        Write::write_all(&mut client, b"$qSupported#37")?;
+        client.shutdown(Shutdown::Write)?;
+        let mut ready = [0];
+        assert_eq!(stream.peek(&mut ready)?, 1);
+        let mut transport = GdbConnection(BufReader::with_capacity(INPUT_BYTES_PER_TURN, stream));
+        assert_eq!(transport.next_byte()?, Some(b'$'));
+        assert!(!transport.0.buffer().is_empty());
+        let mut bytes = vec![b'$'];
+        loop {
+            match transport.next_byte() {
+                Ok(Some(byte)) => bytes.push(byte),
+                Ok(None) => anyhow::bail!("all test bytes and EOF should already be queued"),
+                Err(error) => {
+                    assert!(peer_closed(&error.into()));
+                    break;
+                }
+            }
+        }
+        assert_eq!(bytes, b"$qSupported#37");
+        assert!(peer_closed(&io::Error::from(ErrorKind::BrokenPipe).into()));
+        assert!(!peer_closed(&io::Error::from(ErrorKind::TimedOut).into()));
         Ok(())
     }
 }

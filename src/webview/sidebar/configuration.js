@@ -59,6 +59,8 @@ window.EmberProbeSidebarConfiguration = (() => {
             state.busy = busy;
             const backendValue = mcuConfigSection?.querySelector(`${backendRow} small`);
             if (backendValue) backendValue.textContent = message.backend === "probe-rs" ? "probe-rs" : "OpenOCD";
+            if (message.chip !== undefined)
+                showConfigValue('[data-command="mcu-vscode.selectProbeRsChip"]', message.chip);
             for (const [feature, anchor, selector] of FEATURE_CONTROLS) {
                 const capability = message.capabilities?.[feature];
                 // RTT must be stoppable while waiting for a backend change.
@@ -134,14 +136,16 @@ window.EmberProbeSidebarConfiguration = (() => {
             summary.textContent = shown;
             summary.title = shown;
         }
-        // The configuration row's interface script, changed in place by choosing a probe of another family.
-        function showDebuggerConfig(name) {
-            const value = document.querySelector(".debugger-config-row .row-copy > small");
+        function showConfigValue(row, name) {
+            const value = document.querySelector(`${row} .row-copy > small`);
             if (!value) return;
             value.textContent = name || t("common.notSelected");
             value.title = name;
             if (name) value.removeAttribute("data-i18n");
             else value.setAttribute("data-i18n", "common.notSelected");
+        }
+        function showDebuggerConfig(name) {
+            showConfigValue(".debugger-config-row", name);
             renderConfigSummary();
         }
         function revealIncomplete(e, uiState, api) {
