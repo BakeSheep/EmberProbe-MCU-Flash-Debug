@@ -2,6 +2,7 @@
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
+const { ProbeRsProcess } = require("../probeRsProcess");
 const { inspectElf } = require("../../skills/_emberprobe/elf-file");
 const {
     trustedSerial,
@@ -22,6 +23,13 @@ function nativeSamplingIdentity(config) {
     };
 }
 const failure = (code, message) => Object.assign(new Error(message), { code, retryable: false });
+function catalogSerial(value, family) {
+    try {
+        return normalizeProbeSerial(value, family);
+    } catch {
+        return "";
+    }
+}
 class NativeSamplingService {
     constructor(options) {
         this.root = options.extensionPath;
@@ -29,10 +37,67 @@ class NativeSamplingService {
         this.selection = options.selection;
         this.inventory = options.inventory;
         this.inspect = options.inspectElf || inspectElf;
+        this.getBackendGeneration = options.getBackendGeneration || (() => 0);
         this.runCatalog = options.runCatalog || require("util").promisify(require("child_process").execFile);
     }
-    async prepareStandalone(cwd, forFlash = false, debugElf = undefined) {
+    async listProbes(cwd, system = {}) {
+        const executable = this.resolveExecutable(this.snapshot(), cwd);
+        const { stdout } = await this.runCatalog(executable, ["--list-probes"], {
+            cwd,
+            windowsHide: true,
+            timeout: 5000,
+            maxBuffer: 512 * 1024,
+            encoding: "utf8"
+        });
+        const catalog = JSON.parse(stdout);
+        const valid = (device) =>
+            device &&
+            ["cmsis-dap", "stlink", "jlink"].includes(device.family) &&
+            /^[\da-f]{4}$/.test(device.vid) &&
+            /^[\da-f]{4}$/.test(device.pid) &&
+            typeof device.serial === "string" &&
+            device.serial.length <= 256 &&
+            device.serial.length > 0 &&
+            !/[\0\r\n]/.test(device.serial) &&
+            typeof device.name === "string" &&
+            device.name.length <= 512;
+        if (
+            catalog.protocol !== 1 ||
+            !Array.isArray(catalog.devices) ||
+            catalog.devices.length > 256 ||
+            !catalog.devices.every(valid)
+        )
+            throw failure("PROBE_RS_CATALOG_INVALID", "Invalid native probe catalog");
+        const devices = new Map();
+        for (const native of catalog.devices) {
+            const serial = catalogSerial(native.serial, native.family);
+            if (!serial) continue;
+            const id = [native.vid, native.pid, serial].join(":");
+            if (devices.has(id)) {
+                devices.get(id).nativeAmbiguous = true;
+                continue;
+            }
+            const metadata = system.devices?.find(
+                (device) =>
+                    device.family === native.family &&
+                    device.vid?.toLowerCase() === native.vid &&
+                    device.pid?.toLowerCase() === native.pid &&
+                    catalogSerial(device.descriptorSerial || trustedSerial(device, device.family), device.family) ===
+                        serial
+            );
+            devices.set(id, {
+                ...native,
+                ...metadata,
+                id: metadata?.id || "probe-rs:" + id,
+                descriptorSerial: native.serial,
+                serial: native.serial
+            });
+        }
+        return { ...system, available: true, devices: [...devices.values()] };
+    }
+    async prepareStandalone(cwd, forFlash = false, debugElf = undefined, identify = false) {
         const config = this.snapshot();
+        const generation = this.getBackendGeneration();
         const selected = this.selection();
         if (!selected?.deviceId || !selected.probeSerial || selected.source !== "user")
             throw Object.assign(failure("PROBE_SELECTION_REQUIRED", "Select a USB probe in the sidebar"), {
@@ -44,6 +109,7 @@ class NativeSamplingService {
             });
         const inventory = await this.inventory();
         if (
+            generation !== this.getBackendGeneration() ||
             JSON.stringify(selected) !== JSON.stringify(this.selection()) ||
             JSON.stringify(nativeSamplingIdentity(config)) !== JSON.stringify(nativeSamplingIdentity(this.snapshot()))
         )
@@ -57,15 +123,31 @@ class NativeSamplingService {
             transport: config.transport,
             adapterSpeedKhz: config.adapterSpeedKhz,
             forFlash,
-            debugElf
+            debugElf,
+            identify,
+            generation
         });
+    }
+    executablePath(config, cwd) {
+        const binary = "emberprobe-probe-rs" + (process.platform === "win32" ? ".exe" : "");
+        const configured = String(config.probeRsNativePath || "").trim();
+        return configured
+            ? path.resolve(cwd, configured)
+            : path.join(this.root, "resources", "probe-rs", `${process.platform}-${process.arch}`, binary);
+    }
+    helperIssue(config, cwd) {
+        const executable = this.executablePath({ probeRsNativePath: config.get("probeRsNativePath", "") }, cwd);
+        if (!fs.existsSync(executable)) return "backend.helperUnavailable";
+        if (
+            !config.get("probeRsNativePath", "").trim() &&
+            !fs.existsSync(path.join(path.dirname(executable), "manifest.json"))
+        )
+            return "backend.helperPackageInvalid";
     }
     resolveExecutable(config, cwd) {
         const configuredPath = String(config.probeRsNativePath || "").trim();
         const binary = "emberprobe-probe-rs" + (process.platform === "win32" ? ".exe" : "");
-        const executable = configuredPath
-            ? path.resolve(cwd, configuredPath)
-            : path.join(this.root, "resources", "probe-rs", `${process.platform}-${process.arch}`, binary);
+        const executable = this.executablePath(config, cwd);
         if (!fs.existsSync(executable) || !fs.statSync(executable).isFile())
             throw Object.assign(failure("PROBE_RS_NOT_INSTALLED", "The probe-rs helper is unavailable"), {
                 i18nKey: "backend.helperUnavailable"
@@ -119,6 +201,11 @@ class NativeSamplingService {
             throw failure("PROBE_SELECTION_REQUIRED", "Pick a USB probe in the sidebar before using native sampling");
         const device = options.inventory?.devices?.find((entry) => entry.id === options.deviceId);
         const serial = device?.descriptorSerial || trustedSerial(device, device?.family);
+        if (device?.nativeAmbiguous)
+            throw Object.assign(
+                failure("PROBE_RS_PROBE_AMBIGUOUS", "More than one native probe matches this identity"),
+                { i18nKey: "backend.nativeProbeAmbiguous" }
+            );
         if (!device || !serial || options.profile?.kind !== "usb")
             throw failure("PROBE_IDENTITY_UNVERIFIED", "Native sampling requires a verified USB probe serial");
         const sameSerial =
@@ -148,10 +235,30 @@ class NativeSamplingService {
             if (!stat.isFile() || stat.size > 4 * 1024 * 1024)
                 throw failure("PROBE_RS_TARGET_INVALID", "Native target YAML exceeds its file budget");
         }
+        if (options.identify) {
+            return {
+                nativeExecutable: executable,
+                nativeIdentity: identity,
+                nativeSelection: selected,
+                generation: options.generation,
+                native: {
+                    chip,
+                    targetDescription: description || null,
+                    probe: {
+                        vendorId: parseInt(device.vid, 16),
+                        productId: parseInt(device.pid, 16),
+                        serial,
+                        speedKhz: normalizeAdapterSpeed(options.adapterSpeedKhz) || 1000,
+                        protocol: String(options.transport || "").replace(/^hla_/, "") === "jtag" ? "jtag" : "swd"
+                    }
+                }
+            };
+        }
         const elf = options.debugElf || config.elf;
         if (!elf) throw failure("ELF_REQUIRED", "Select the ELF currently running on the target");
         const inspected = await this.inspect(elf);
         if (
+            (options.generation !== undefined && options.generation !== this.getBackendGeneration()) ||
             JSON.stringify(identity) !== JSON.stringify(nativeSamplingIdentity(this.snapshot())) ||
             config.elf !== this.snapshot().elf ||
             JSON.stringify(selected) !== JSON.stringify(this.selection())
@@ -161,6 +268,7 @@ class NativeSamplingService {
             samplingBackend: "probe-rs",
             nativeExecutable: executable,
             nativeIdentity: identity,
+            generation: options.generation,
             ...(options.debugElf ? { nativeSelection: selected } : {}),
             nativeConnectionId: crypto.randomUUID(),
             native: {
@@ -180,8 +288,20 @@ class NativeSamplingService {
         };
     }
 
+    async readChip(cwd) {
+        const request = await this.prepareStandalone(cwd, false, undefined, true);
+        if (!("native" in request) || !this.isCurrent(request))
+            throw failure("PROBE_CONFIGURATION_CHANGED", "Probe settings changed");
+        const helper = new ProbeRsProcess({ cwd, nativeExecutable: request.nativeExecutable });
+        try {
+            return { ...(await helper.start(request.native, "chip.read")), targetName: request.native.chip };
+        } finally {
+            if (!(await helper.stop())) await helper.exitPromise;
+        }
+    }
     isCurrent(connection) {
         return (
+            (connection.generation === undefined || connection.generation === this.getBackendGeneration()) &&
             JSON.stringify(connection.nativeIdentity) === JSON.stringify(nativeSamplingIdentity(this.snapshot())) &&
             JSON.stringify(connection.nativeSelection) === JSON.stringify(this.selection())
         );
@@ -207,6 +327,7 @@ class NativeSamplingService {
             },
             assertCurrent: () => {
                 if (
+                    (options.generation !== undefined && options.generation !== this.getBackendGeneration()) ||
                     JSON.stringify(identity) !== JSON.stringify(nativeSamplingIdentity(this.snapshot())) ||
                     JSON.stringify(selected) !== JSON.stringify(this.selection())
                 )

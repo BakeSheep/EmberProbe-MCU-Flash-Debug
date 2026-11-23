@@ -59,6 +59,20 @@ class DebugLaunch {
     }
     // Start debugging. startOptions.attach keeps a managed OpenOCD but sends an attach request that only halts,
     // without reset or download, to preserve the current state.
+    adapterDescriptor(session, executable) {
+        const mode =
+            session.configuration.servertype === "external"
+                ? "external"
+                : session.configuration.__emberprobeNativeDebug === true
+                  ? "probe-rs"
+                  : "openocd";
+        return new this._vscode.DebugAdapterExecutable(
+            executable.command,
+            [...(executable.args || []), "--emberprobe-mode=" + mode],
+            executable.options
+        );
+    }
+
     async start(resource, configuration, interactive = true, startOptions) {
         let probePrepared = false;
         let startAccepted = false;
@@ -362,7 +376,7 @@ class DebugLaunch {
                 error.code !== "PROBE_RS_DEBUG_HELPER_OLD"
             ) {
                 await this.host._firmwareRecord?.forget().catch(console.error);
-                if (error.code !== "PROBE_RS_FLASH_RESET_FAILED") {
+                if (error.code !== "PROBE_RS_FLASH_RESET_FAILED" && error.details?.resultUnknown !== false) {
                     error.details = { ...error.details, nativeCode: error.code, resultUnknown: true };
                     error.code = "PROBE_RS_FLASH_RESULT_UNKNOWN";
                     error.i18nKey = "backend.flashUnknown";
@@ -841,6 +855,7 @@ class DebugLaunch {
                     source: server.options?.samplingBackend === "probe-rs" ? "probe-rs" : "openocd",
                     canRead: enabled,
                     canWrite: enabled && server.capabilities?.write !== false,
+                    guardedWrite: server.capabilities?.guardedWrite === true,
                     snapshotReady: enabled,
                     intentEnabled: true,
                     running: true

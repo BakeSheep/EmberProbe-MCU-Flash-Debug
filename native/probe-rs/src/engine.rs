@@ -9,9 +9,12 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use probe_rs::{
-    Core, CoreStatus, Permissions,
+    Core, CoreStatus, MemoryInterface, Permissions,
     config::Registry,
-    probe::{WireProtocol, list::Lister},
+    probe::{
+        DebugProbeInfo, WireProtocol, cmsisdap::CmsisDapFactory, jlink::JLinkFactory, list::Lister,
+        stlink::StLinkFactory,
+    },
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -30,6 +33,74 @@ pub(crate) fn bounded_file(path: &str, limit: usize) -> Result<Vec<u8>> {
     file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
     ensure!(bytes.len() <= limit, "Input file exceeds its byte budget");
     Ok(bytes)
+}
+
+fn usb_family(info: &DebugProbeInfo) -> Option<&'static str> {
+    if info.is_probe_type::<CmsisDapFactory>() {
+        Some("cmsis-dap")
+    } else if info.is_probe_type::<StLinkFactory>() {
+        Some("stlink")
+    } else if info.is_probe_type::<JLinkFactory>() {
+        Some("jlink")
+    } else {
+        None
+    }
+}
+
+pub(crate) fn probe_catalog() -> Value {
+    let devices: Vec<_> = Lister::new().list_all().iter().filter_map(|info| {
+        let family = usb_family(info)?;
+        let serial = info.serial_number.as_deref().filter(|value| !value.is_empty() && value.len() <= 256)?;
+        Some(json!({"family": family, "serial": serial, "vid": format!("{:04x}", info.vendor_id),
+            "pid": format!("{:04x}", info.product_id), "name": info.identifier.chars().take(256).collect::<String>()}))
+    }).take(257).collect();
+    json!({"protocol": 1, "devices": devices})
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ChipRead {
+    chip: String,
+    target_description: Option<String>,
+    probe: Probe,
+}
+
+fn registry(description: Option<&str>) -> Result<Registry> {
+    let mut registry = Registry::from_builtin_families();
+    if let Some(description) = description {
+        let yaml = bounded_file(description, 4 * 1024 * 1024)?;
+        registry.add_target_family_from_yaml(std::str::from_utf8(&yaml)?)?;
+    }
+    Ok(registry)
+}
+
+fn chip_info(core: &mut Core<'_>, chip: &str) -> Result<Value> {
+    let cpuid = core.read_word_32(0xE000_ED00)?;
+    let target_state = match core.status()? {
+        CoreStatus::Running => "running",
+        CoreStatus::Sleeping => "sleeping",
+        CoreStatus::Halted(_) => "halted",
+        CoreStatus::LockedUp => "locked",
+        _ => "unknown",
+    };
+    let mut info = json!({"cpuid": cpuid, "targetState": target_state});
+    if let Some((device_id, flash_kib)) = flash::observe_chip(core, chip)? {
+        info["deviceId"] = json!(format!("0x{device_id:03X}"));
+        info["flashSize"] = json!(format!("{flash_kib} KiB"));
+    }
+    Ok(info)
+}
+
+fn read_chip(request: ChipRead) -> Result<Value> {
+    let registry = registry(request.target_description.as_deref())?;
+    let target = registry.get_target_by_name(&request.chip)?;
+    ensure!(
+        target.cores.len() == 1 && target.cores[0].core_type.is_cortex_m(),
+        "Chip info requires one Cortex-M core"
+    );
+    let (probe, _, _) = request.probe.open()?;
+    let mut session = probe.attach_with_registry(target, Permissions::default(), &registry)?;
+    chip_info(&mut session.core(0)?, &request.chip)
 }
 
 #[derive(Deserialize)]
@@ -78,14 +149,15 @@ impl Probe {
         let matched: Vec<_> = infos
             .iter()
             .filter(|info| {
-                crate::identity::matches(
-                    self.vendor_id,
-                    self.product_id,
-                    &self.serial,
-                    info.vendor_id,
-                    info.product_id,
-                    info.serial_number.as_deref(),
-                )
+                usb_family(info).is_some()
+                    && crate::identity::matches(
+                        self.vendor_id,
+                        self.product_id,
+                        &self.serial,
+                        info.vendor_id,
+                        info.product_id,
+                        info.serial_number.as_deref(),
+                    )
             })
             .collect();
         let [selected] = matched.as_slice() else {
@@ -201,9 +273,17 @@ fn reply_with_details(
                 None => error
                     .downcast_ref::<crate::flash::FlashError>()
                     .map(|error| error.0)
+                    .or_else(|| {
+                        error
+                            .downcast_ref::<flash::FlashFailure>()
+                            .map(|failure| failure.error.0)
+                    })
                     .or_else(|| error.downcast_ref::<rtt::RttError>().map(|error| error.0))
                     .unwrap_or("PROBE_RS_REQUEST_FAILED"),
             };
+            let details = error
+                .downcast_ref::<flash::FlashFailure>()
+                .map_or(details, |failure| failure.details.clone());
             json!({"id": id, "ok": false, "error": {"code": code, "message": format!("{error:#}"), "details": details}})
         }
     };
@@ -278,6 +358,15 @@ fn run_with_clock(
     if first.method == "flash.plan" {
         return crate::flash::run(first, rx, tx);
     }
+    if first.method == "chip.read" {
+        return reply(
+            &tx,
+            first.id,
+            serde_json::from_value(first.params)
+                .map_err(anyhow::Error::from)
+                .and_then(read_chip),
+        );
+    }
     let programming = first.method == "debug.launch";
     let debugging = programming || first.method == "debug.start";
     ensure!(
@@ -302,11 +391,7 @@ fn run_with_clock(
         let mut elf = memory::parse_elf(bounded_file(&init.elf, 64 * 1024 * 1024)?)?;
         let digest = format!("{:x}", Sha256::digest(&elf.bytes));
         ensure!(digest == init.elf_sha256, "ELF changed during startup");
-        let mut registry = Registry::from_builtin_families();
-        if let Some(description) = &init.target_description {
-            let yaml = bounded_file(description, 4 * 1024 * 1024)?;
-            registry.add_target_family_from_yaml(std::str::from_utf8(&yaml)?)?;
-        }
+        let registry = registry(init.target_description.as_deref())?;
         let target = registry.get_target_by_name(&init.chip)?;
         let ram: Vec<_> = target
             .memory_map
@@ -372,23 +457,39 @@ fn run_with_clock(
                 "Target is halted; sampling does not resume it"
             );
         }
-        Ok((session, elf, description, speed, ram, reset, programmed))
+        Ok((
+            session,
+            elf,
+            description,
+            speed,
+            ram,
+            reset,
+            programmed,
+            init.chip,
+        ))
     })();
-    let (mut session, elf, description, speed, ram, reset, programmed) = match initialized {
-        Ok(value) => value,
-        Err(error) => {
-            let details = if programming && !may_have_programmed {
-                json!({"flashPhase": "preflight"})
-            } else {
-                Value::Null
-            };
-            return reply_with_details(&tx, first.id, Err(error), details);
-        }
-    };
+    let (mut session, elf, description, speed, ram, reset, programmed, session_chip) =
+        match initialized {
+            Ok(value) => value,
+            Err(error) => {
+                let details = if programming && !may_have_programmed {
+                    json!({"flashPhase": "preflight"})
+                } else {
+                    Value::Null
+                };
+                return reply_with_details(&tx, first.id, Err(error), details);
+            }
+        };
     let mut target = DebugCore::new(session.core(0)?, ram);
     let compared = match verify_flash(&mut target.core, &elf) {
         Ok(count) => count,
-        Err(error) if debugging => return reply(&tx, first.id, Err(debug_elf_error(error))),
+        Err(error) if debugging => {
+            let details = programmed.clone().map_or(Value::Null, |outcome| json!({
+                "flashPhase": "debugElf", "verifiedBytes": outcome["verifiedBytes"], "reset": outcome["reset"],
+                "imageResults": outcome["imageResults"], "resultUnknown": false
+            }));
+            return reply_with_details(&tx, first.id, Err(debug_elf_error(error)), details);
+        }
         Err(error) => return reply(&tx, first.id, Err(error)),
     };
     if reset {
@@ -417,7 +518,7 @@ fn run_with_clock(
         "ramRanges": elf.ram.iter().map(|(start, end)| json!({"start": start, "end": end})).collect::<Vec<_>>(),
         "runtimeRanges": runtime_ranges.iter().map(|(start, end)| json!({"start": start, "end": end})).collect::<Vec<_>>(),
         "gdbTarget": gdb_target, "programmed": programmed,
-        "capabilities": {"read": true, "runtimeRead": true, "write": !debugging, "peripherals": true, "rtt": true}}),
+        "capabilities": {"read": true, "runtimeRead": true, "write": true, "guardedWrite": true, "peripherals": true, "rtt": true}}),
         ),
     )?;
     let epoch = clock.wall_ms() - clock.now_ms();
@@ -432,6 +533,7 @@ fn run_with_clock(
         if let Some(server) = &mut debug {
             server.process(&mut target, clock.now_ms())?;
         }
+        let write_epoch = target.write_epoch;
         let mut core = &mut target.core;
         match rx.try_recv() {
             Ok(request) => {
@@ -446,6 +548,10 @@ fn run_with_clock(
                         pending = None;
                         Ok(json!(true))
                     })(),
+                    "chip.read" => {
+                        let chip: String = session_chip.clone();
+                        chip_info(&mut core, &chip)
+                    }
                     "hold" => {
                         held = request.params.as_bool().context("Invalid host hold")?;
                         Ok(json!(true))
@@ -461,6 +567,17 @@ fn run_with_clock(
                         let start = clock.now_ms();
                         let bytes = read_ranges(&mut core, &ranges)?;
                         Ok(json!({"bytes": bytes, "t": epoch + (start + clock.now_ms()) / 2.0}))
+                    })(),
+                    "writeEpoch" => Ok(json!(write_epoch)),
+                    "writeGuarded" => (|| -> Result<Value> {
+                        let write: memory::GuardedWrite = serde_json::from_value(request.params)?;
+                        memory::write_guarded(
+                            &mut core,
+                            &elf.ram,
+                            &runtime_ranges,
+                            write,
+                            write_epoch,
+                        )
                     })(),
                     "writeWord" => (|| -> Result<Value> {
                         ensure!(!debugging, "Native debug writes use the paused GDB session");

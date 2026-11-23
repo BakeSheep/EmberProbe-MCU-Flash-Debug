@@ -217,9 +217,12 @@ async function run() {
             const previousChip = config.inspect("probeRsChip")?.workspaceValue;
             const activeReadPlan = provider._sampling.activeReadPlan;
             const selection = provider._nativeSamplingService.selection;
+            const helperIssue = provider._nativeSamplingService.helperIssue;
             const resolveOpenOcdPath = provider._resolveOpenOcdPath;
             try {
                 await config.update("backend", "probe-rs", vscode.ConfigurationTarget.Workspace);
+                await config.update("probeRsChip", "STM32C593RGT6", vscode.ConfigurationTarget.Workspace);
+                provider._nativeSamplingService.helperIssue = () => undefined;
                 provider._sampling.activeReadPlan = () => [{ name: "counter", address: 0x20000000, size: 4 }];
                 provider._nativeSamplingService.selection = () => null;
                 provider._resolveOpenOcdPath = async () => assert.fail("native sampling resolved OpenOCD");
@@ -237,6 +240,7 @@ async function run() {
             } finally {
                 provider._sampling.activeReadPlan = activeReadPlan;
                 provider._nativeSamplingService.selection = selection;
+                provider._nativeSamplingService.helperIssue = helperIssue;
                 provider._resolveOpenOcdPath = resolveOpenOcdPath;
                 await config.update("probeRsChip", previousChip, vscode.ConfigurationTarget.Workspace);
                 await config.update("backend", previous, vscode.ConfigurationTarget.Workspace);

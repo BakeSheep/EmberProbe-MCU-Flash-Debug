@@ -271,6 +271,60 @@ async function main() {
             assert.equal(await session.stop(), true);
         }
     });
+    await scenario("Guarded native member writes send the original value and descriptor in one request", async () => {
+        let value = [4, 5];
+        let moved = false;
+        const checks = [{ address: item.address + 8, bytes: [1, 2, 3, 4] }];
+        const fixture = nativeSamplerFixture({
+            onRequest(request, respond) {
+                if (request.method === "start")
+                    respond(request.id, {
+                        protocol: 1,
+                        elfSha256: "digest",
+                        ramRanges: ram,
+                        runtimeRanges: ram,
+                        capabilities: { write: true, guardedWrite: true }
+                    });
+                else if (request.method === "read")
+                    respond(request.id, {
+                        bytes: Array.from({ length: request.params[0].count }, (_, i) => value[i] ?? 0),
+                        t: 1000
+                    });
+                else if (request.method === "readRuntime") respond(request.id, { bytes: checks[0].bytes, t: 1000 });
+                else if (request.method === "writeEpoch") respond(request.id, 2);
+                else if (request.method === "writeGuarded") {
+                    assert.deepEqual(request.params, {
+                        address: item.address,
+                        bytes: [1, 2],
+                        expected: value,
+                        checks,
+                        epoch: 2
+                    });
+                    if (!moved) value = request.params.bytes;
+                    respond(request.id, { written: !moved, readback: !moved ? value : null });
+                } else return;
+                return false;
+            }
+        });
+        const session = new ProbeRsSamplingSession({ native: { elfSha256: "digest" } }, {}, { spawn: fixture.spawn });
+        try {
+            await session.start();
+            const write = { name: item.name, address: item.address, bytes: [1, 2], runtimeWrite: true };
+            const result = await session.writeAndVerify([write], 5000, checks);
+            assert.deepEqual(result.after[0].bytes, [1, 2]);
+            moved = true;
+            await assert.rejects(
+                session.writeAndVerify([write], 5000, checks),
+                (error) =>
+                    error.code === "WRITE_TARGET_CHANGED" &&
+                    error.details.written === false &&
+                    error.details.resultUnknown === false
+            );
+            assert.equal(fixture.requests.filter(({ method }) => method === "writeGuarded").length, 2);
+        } finally {
+            assert.equal(await session.stop(), true);
+        }
+    });
     await scenario("native runtime reads follow verified pointers alongside the static sampling recipe", async () => {
         const clock = new FakeClock();
         const flash = { start: 0x08000000, end: 0x08001000 };

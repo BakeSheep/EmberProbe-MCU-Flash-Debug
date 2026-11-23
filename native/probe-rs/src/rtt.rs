@@ -394,13 +394,12 @@ impl Rtt {
             Request::Send { channel, bytes } => {
                 ensure!((1..=MAX_INPUT).contains(&bytes.len()), INVALID());
                 let down = attached.current(core, ram, true, channel)?;
+                let count = bytes.len().min(down.size - down.used() - 1);
                 ensure!(
-                    bytes.len() <= down.size - down.used() - 1,
-                    RttError(
-                        "RTT_INPUT_BUSY",
-                        "RTT down buffer does not have enough room"
-                    )
+                    count > 0,
+                    RttError("RTT_INPUT_BUSY", "RTT down buffer is full")
                 );
+                let bytes = &bytes[..count];
                 let (first, second) = split(down.write, bytes.len(), down.size);
                 core.write_8(down.buffer + down.write as u64, &bytes[..first])?;
                 if second > 0 {

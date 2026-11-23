@@ -65,7 +65,7 @@ async function main() {
             assert.equal(controller.status().backend, "probe-rs");
             assert.throws(() => controller.assertAvailable("flash"), {
                 code: "BACKEND_UNSUPPORTED",
-                i18nKey: "backend.flash"
+                i18nKey: "backend.c593Flash"
             });
             busy = true;
             fixture.settings.set("backend", "openocd");
@@ -75,6 +75,31 @@ async function main() {
             assert.equal(controller.status().backend, "openocd");
             controller.assertAvailable("flash");
             fixture.settings.set("backend", "probe-rs");
+        });
+        await scenario("Returning to the original backend does not restore issued confirmations", () => {
+            const issued = new Map([["write", 1]]);
+            assert.equal(controller.status().backend, "probe-rs");
+            const original = host._writeAuthorization;
+            host._writeAuthorization = { confirmations: issued };
+            const generation = controller.currentGeneration();
+            try {
+                busy = true;
+                fixture.settings.set("backend", "openocd");
+                assert.deepStrictEqual(controller.status().capabilities.variables, {
+                    state: "blocked",
+                    backend: "probe-rs",
+                    reason: "backend.switchPending",
+                    action: "stopProbeSession"
+                });
+                assert.equal(issued.size, 0);
+                fixture.settings.set("backend", "probe-rs");
+                assert.throws(() => controller.assertGeneration(generation, "variables"), {
+                    code: "PROBE_CONFIGURATION_CHANGED"
+                });
+            } finally {
+                busy = false;
+                host._writeAuthorization = original;
+            }
         });
         await scenario("Native Flash availability follows the built-in MCU, description and transport", () => {
             fixture.settings.set("probeRsChip", "");

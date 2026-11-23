@@ -161,7 +161,11 @@ scenario("MCU configuration exposes both target formats and a native backend cho
 scenario("Explain unavailable hardware actions and offer a switch when the probe is idle", () => {
     const page = render(getModernWebviewContent(configured, "zh"));
     try {
-        const status = { type: "backendStatus", backend: "probe-rs", unavailable: { flash: "backend.flash" } };
+        const status = {
+            type: "backendStatus",
+            backend: "probe-rs",
+            capabilities: { flash: { state: "unsupported", reason: "backend.flash", action: "switchToOpenOcd" } }
+        };
         page.send(status);
         const download = page.document.querySelector('[data-command="mcu-vscode.download"]');
         const hint = page.document.getElementById(download.getAttribute("aria-describedby"));

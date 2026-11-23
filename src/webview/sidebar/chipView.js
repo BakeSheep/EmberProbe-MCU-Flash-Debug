@@ -54,7 +54,7 @@
                   ? t("chip.authGenuine")
                   : "";
         const sub =
-            (info.chip || info.series || info.targetName || "—") +
+            (info.chip || info.series || (info.backend === "probe-rs" ? info.deviceId : info.targetName) || "—") +
             (info.authenticity === "compatible" ? " · " + t("chip.compatTag") : "");
         const stt = CHIP_STATE_TEXT[info.targetState] || info.targetState || "—";
         const icons = {
@@ -65,7 +65,9 @@
         function controlButton(action, label) {
             const name = chipEsc(label);
             return (
-                '<button type="button" class="chip-control" data-chip-action="' +
+                '<button type="button" class="chip-control" ' +
+                (info.backend === "probe-rs" ? 'disabled aria-describedby="native-chip-controls" ' : "") +
+                'data-chip-action="' +
                 action +
                 '" aria-label="' +
                 name +
@@ -97,6 +99,9 @@
             chipStat(t("chip.adapterClock"), info.clock),
             chipStat(t("chip.designer"), info.designer),
             stateCard,
+            info.backend === "probe-rs"
+                ? '<div id="native-chip-controls" class="backend-hint">' + chipEsc(t("backend.chip")) + "</div>"
+                : "",
             chipStat(t("chip.debugProbe"), chipProbe(info))
         ].join("");
         const en = info.endian
@@ -112,6 +117,7 @@
         const g1 =
             [
                 chipRow(t("chip.coreRev"), info.coreRevision),
+                chipRow("CPUID", info.cpuid),
                 chipRow(t("chip.coreMismatch"), info.coreMismatch),
                 chipRow(t("chip.deviceId"), info.deviceId),
                 chipRow(t("chip.revId"), info.revId),
@@ -132,7 +138,7 @@
                 always: true,
                 muted: !info.voltage
             }),
-            chipRow(t("chip.target"), info.targetName)
+            chipRow(t(info.backend === "probe-rs" ? "chip.configuredModel" : "chip.target"), info.targetName)
         ].join("");
         let g3;
         if (info.targetState === "halted") {

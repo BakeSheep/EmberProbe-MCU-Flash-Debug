@@ -16,6 +16,10 @@ fn main() {
         println!("emberprobe-probe-rs 0.1.0 protocol=1 probe-rs=0.32.0");
         return;
     }
+    if std::env::args().nth(1).as_deref() == Some("--list-probes") {
+        println!("{}", engine::probe_catalog());
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("--list-chips") {
         match catalog::list(&std::env::args().skip(2).collect::<Vec<_>>()) {
             Ok(chips) => println!("{chips}"),

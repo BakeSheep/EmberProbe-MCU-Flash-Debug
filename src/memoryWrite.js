@@ -198,26 +198,37 @@ async function variableWriteTransaction(
         };
         await verify();
         const before = (await session._readItems(readItems, session.clock.now(), guard)).samples;
+        const beforeByName = new Map(before.map((sample) => [sample.name, sample.bytes]));
+        const individualReadbacks = [];
         for (const item of items) {
             await verify();
             current();
             assertSidebarWriteCurrent(sidebarGuard);
             resultUnknown = true;
-            await session.writer.writeBytes(
-                item.address,
-                item.bytes,
-                preconditions.length || item.runtimeWrite ? verify : null
-            );
+            if (session.writer.writeItem)
+                individualReadbacks.push({
+                    name: item.name,
+                    bytes: await session.writer.writeItem(item, beforeByName.get(item.name))
+                });
+            else
+                await session.writer.writeBytes(
+                    item.address,
+                    item.bytes,
+                    preconditions.length || item.runtimeWrite ? verify : null
+                );
             resultUnknown = false;
             writtenItems++;
         }
         current();
-        const after = (await session._readItems(readItems, session.clock.now(), guard)).samples;
+        const after = session.writer.writeItem
+            ? individualReadbacks
+            : (await session._readItems(readItems, session.clock.now(), guard)).samples;
         await verify();
         current();
         return { before, after, halted: !nonHalting };
     } catch (error) {
         if (guardedWrite) {
+            if (error.details?.resultUnknown === false) resultUnknown = false;
             error.retryable = false;
             error.details = {
                 ...error.details,

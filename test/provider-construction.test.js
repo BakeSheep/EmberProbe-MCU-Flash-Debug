@@ -15,13 +15,14 @@ const { CACHE_KEYS } = require("../src/cacheKeys");
         let exitConfirmed = true;
         try {
             vscode.workspace.getConfiguration = () => ({
-                get: (key, fallback) => (key === "backend" ? "probe-rs" : fallback)
+                get: (key, fallback) => ({ backend: "probe-rs", probeRsChip: "STM32H750VB" })[key] ?? fallback
             });
             await context.workspaceState.update(CACHE_KEYS.debugger, "cmsis-dap.cfg");
             provider._resolveOpenOcdPath = async () => assert.fail("native sampling resolved OpenOCD");
             provider._resolveTclPort = async () => assert.fail("native sampling requested a Tcl port");
             provider._probeConnectionService.prepare = async () =>
                 assert.fail("native sampling used OpenOCD preflight");
+            provider._nativeSamplingService.helperIssue = () => undefined;
             let prepared = 0;
             provider._nativeSamplingService.prepareStandalone = async () => {
                 assert.equal(provider._probeCoordinator.anyActive(), true);

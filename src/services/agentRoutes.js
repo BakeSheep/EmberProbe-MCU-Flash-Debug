@@ -1,6 +1,6 @@
 "use strict";
 const { listProbes } = require("../../skills/_emberprobe/probe-inventory");
-const { normalizeInventoryQuery } = require("../../skills/_emberprobe/probe-profile");
+const { matchesUsbIds, normalizeInventoryQuery } = require("../../skills/_emberprobe/probe-profile");
 const { AgentDebugInspection } = require("./agentDebugInspection");
 const { RttAgentService } = require("./rttAgentService");
 const { AgentDataBreakpoints } = require("./agentDataBreakpoints");
@@ -14,13 +14,18 @@ const FEATURES = {
     "rtt.write": "rtt",
     "rtt.input.permission": "rtt",
     "variables.write": "variables",
+    "variables.read": "variables",
+    "variables.sample": "sampling",
     "variables.write.permission": "variables",
-    "target.control": "chip",
-    "fault.read": "chip",
+    "target.control": "targetControl",
+    "fault.read": "fault",
     "peripherals.read": "peripherals",
     "peripherals.write": "peripherals",
     "rtos.snapshot": "rtos",
-    "debug.start": "debug"
+    "debug.start": "debug",
+    "debug.inspect": "debug",
+    "debug.evaluate": "debug",
+    "memory.read": "debug"
 };
 
 function createAgentRoutes(host, probes = listProbes) {
@@ -59,7 +64,16 @@ function createAgentRoutes(host, probes = listProbes) {
         "probe.list": async (params = {}) => {
             const query = normalizeInventoryQuery(params);
             const [inventory, selectedId] = await Promise.all([
-                listProbes(query.vidPid.length ? query : { family: query.family }),
+                host._samplingConfiguration?.status().backend === "probe-rs"
+                    ? host._connectedProbes.scan().then((native) => ({
+                          ...native,
+                          devices: native.devices.filter(
+                              (device) =>
+                                  matchesUsbIds(device, query.vidPid) &&
+                                  (query.family === "all" || device.family === query.family)
+                          )
+                      }))
+                    : listProbes(query.vidPid.length ? query : { family: query.family }),
                 // Resolved against every connected probe, so a filtered list cannot make a device look unique.
                 // The marker is informational; failing to resolve it never fails the listing.
                 Promise.resolve()

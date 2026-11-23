@@ -165,6 +165,13 @@ function createProbeServices(host, context, vscode) {
         context,
         cacheKeys: CACHE_KEYS,
         chipInfo,
+        nativeBackend: () => host._samplingConfiguration?.status().backend === "probe-rs",
+        nativeGeneration: () => host._samplingConfiguration.currentGeneration(),
+        nativeSession: () =>
+            [host.debugLaunch.managedServer, host._sampling.session, host._rtt?.currentNativeSession()].find(
+                (session) => session?.options?.samplingBackend === "probe-rs" && !session.stopped
+            ),
+        nativeRead: (cwd) => host._nativeSamplingService.readChip(cwd),
         coordinator: probeCoordinator,
         t: (key, params) => host._t(key, params),
         resolveExecutable: (executable) => host._resolveOpenOcdPath(executable),
@@ -554,7 +561,8 @@ function createServices(host, context, { vscode }) {
             extensionPath: context.extensionPath,
             snapshot: () => host._configurationStore.snapshot(),
             selection: () => host._probeConnectionService.getSuccessfulConnection(),
-            inventory: async () => (await host._connectedProbes.inventory().scan()).inventory
+            inventory: () => host._connectedProbes.scan(),
+            getBackendGeneration: () => host._samplingConfiguration.currentGeneration()
         }),
         ...createWorkspaceServices(host, context, vscode, fullAccess),
         ...createAgentServices(host, context, vscode, {

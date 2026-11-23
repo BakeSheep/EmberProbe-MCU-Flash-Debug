@@ -656,7 +656,10 @@ class RttTerminalService {
                 entry.formatter = this._newFormatter(entry);
             } else if (formatChanged) entry.formatter = this._newFormatter(entry);
             // A known generation starts at zero, even if its first poll follows an eviction.
-            if (entry.generation !== generation) entry.cursor = 0;
+            if (entry.generation !== generation) {
+                entry.cursor = 0;
+                entry.inputRemainder = undefined;
+            }
             entry.generation = generation;
         }
     }
@@ -820,7 +823,7 @@ class RttTerminalService {
     // Sends one line from the panel's input box to a channel's down buffer. OpenOCD drops what does not fit the down
     // buffer, so a line that cannot fit is refused rather than truncated. A sent line is echoed, dimmed, so the
     // transcript tells what went out. Returns { ok: true } or { ok: false, message } with the translated reason.
-    sendInput(channel, line, { echo = true } = {}) {
+    sendInput(channel, line, { echo = true, resume = false } = {}) {
         if (this.state !== "running") return { ok: false, message: this._t("rtt.err.notRunning") };
         const up = (this._status?.channels?.up || []).find((candidate) => candidate.index === channel);
         const down = up ? downSize(this._status, up) : 0;
@@ -828,20 +831,35 @@ class RttTerminalService {
         const text = String(line ?? "");
         const ending = LINE_ENDINGS[this._settings().inputLineEnding] ?? LINE_ENDINGS.lf;
         if (!text && !ending) return { ok: true };
-        const bytes = Buffer.byteLength(text + ending, "utf8");
+        const entry = this._channels.get(channel);
+        const saved = resume && entry?.inputRemainder;
+        if (resume && (!saved || saved.generation !== entry.generation || saved.text !== text))
+            return { ok: false, message: this._t("rtt.input.invalid") };
+        if (!resume && entry) entry.inputRemainder = undefined;
+        const payload = saved ? saved.bytes : Buffer.from(text + ending, "utf8");
+        const bytes = payload.length;
         const max = down - 1; // A ring buffer holds one byte less than its size.
         if (bytes > max) return { ok: false, message: this._t("rtt.inputTooLong", { bytes, max }) };
-        const entry = this._channels.get(channel);
+        const generation = entry?.generation;
         let pending;
         try {
-            pending = this._controller().write(channel, text + ending);
+            pending = this._controller().write(channel, payload);
         } catch (error) {
             return this._inputFailed(error);
         }
         return afterWrite(
             pending,
-            () => {
+            (written) => {
                 if (entry && this._channels.get(channel) === entry) {
+                    if (Number.isSafeInteger(written) && written < bytes && entry.generation === generation) {
+                        entry.inputRemainder = { text, bytes: payload.subarray(written), generation };
+                        return {
+                            ok: false,
+                            resume: true,
+                            message: this._t("rtt.err.inputPartial", { written, remaining: bytes - written })
+                        };
+                    }
+                    entry.inputRemainder = undefined;
                     this._appendLog(entry, `${text}\r\n`);
                     if (echo) this._emit(entry, `\x1b[2m> ${text}\x1b[0m\r\n`);
                 }
@@ -850,7 +868,10 @@ class RttTerminalService {
                 this._postStatus();
                 return { ok: true };
             },
-            (error) => this._inputFailed(error)
+            (error) => {
+                if (entry && error?.details?.resultUnknown) entry.inputRemainder = undefined;
+                return { ...this._inputFailed(error), resume: !!entry?.inputRemainder };
+            }
         );
     }
 
@@ -866,7 +887,16 @@ class RttTerminalService {
         try {
             return afterWrite(
                 this._controller().write(channel, bytes),
-                () => ({ ok: true }),
+                (written) =>
+                    Number.isSafeInteger(written) && written < bytes.length
+                        ? {
+                              ok: false,
+                              message: this._t("rtt.err.inputPartialRaw", {
+                                  written,
+                                  remaining: bytes.length - written
+                              })
+                          }
+                        : { ok: true },
                 (error) => this._inputFailed(error)
             );
         } catch (error) {
@@ -899,6 +929,13 @@ class RttTerminalService {
             });
         const entry = this._channels.get(channel);
         return afterWrite(this._controller().write(channel, bytes), (written) => {
+            if (written !== bytes.length)
+                throw fail("RTT_INPUT_PARTIAL", "RTT input was only partially submitted", {
+                    channel,
+                    writtenBytes: written,
+                    remainingBytes: bytes.length - written,
+                    resultUnknown: false
+                });
             if (entry && this._channels.get(channel) === entry && typeof echo === "string") {
                 this._appendLog(entry, `${echo}\r\n`);
                 this._emit(entry, `\x1b[2m${this._t("rtt.agentInputEcho", { text: echo })}\x1b[0m\r\n`);

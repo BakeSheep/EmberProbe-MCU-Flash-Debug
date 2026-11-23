@@ -205,11 +205,23 @@ class SamplingSession {
     async peripheralTransaction(...args) {
         return (await this.request("peripheralTransaction", args)).result;
     }
+    async readDescriptor(address, size) {
+        return (await this.request("readDescriptor", [address, size])).result;
+    }
+    async readChip() {
+        return (await this.request("readChip")).result;
+    }
     async rttControl(...args) {
         return (await this.request("rttControl", args)).result;
     }
     async writeAndVerify(...args) {
-        if (this.mode === "debug" && Array.isArray(args[0]) && args[0].length) validateManagedWritePlan(args[0]);
+        if (
+            this.mode === "debug" &&
+            this.options.samplingBackend !== "probe-rs" &&
+            Array.isArray(args[0]) &&
+            args[0].length
+        )
+            validateManagedWritePlan(args[0]);
         return (await this.request("writeAndVerify", args)).result;
     }
     async waitForIdle(...args) {

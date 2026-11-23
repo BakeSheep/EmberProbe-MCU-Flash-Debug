@@ -48,6 +48,7 @@ async function fileStamp(file) {
 class EmberDebugSession extends DebugSession {
     constructor(options = {}) {
         super();
+        this.mode = options.mode;
         this.mi = options.mi || new MiClient();
         this.running = false;
         this.executionEpoch = 0;
@@ -718,7 +719,8 @@ class EmberDebugSession extends DebugSession {
         this.symbolDirectory.reset();
         if (this.config.serverGroup || external)
             this.sendEvent(new Event("capabilities", { capabilities: { supportsRestartRequest: false } }));
-        if (native) this.sendEvent(new Event("capabilities", { capabilities: { supportsDataBreakpoints: false } }));
+        if (native && this.mode !== "probe-rs")
+            this.sendEvent(new Event("capabilities", { capabilities: { supportsDataBreakpoints: false } }));
         const rtos = typeof args.rtos === "string" ? args.rtos.trim() : "";
         this.config.rtos = rtos;
         this.rtosAware = rtos !== "" && rtos !== "none";
@@ -1202,14 +1204,14 @@ class EmberDebugSession extends DebugSession {
                     supportsConfigurationDoneRequest: true,
                     supportsFunctionBreakpoints: true,
                     supportsConditionalBreakpoints: true,
-                    supportsDataBreakpoints: true,
+                    supportsDataBreakpoints: this.mode !== "probe-rs",
                     supportsSetVariable: true,
                     supportsSetExpression: true,
                     supportsEvaluateForHovers: true,
                     supportsDelayedStackTraceLoading: true,
                     supportsReadMemoryRequest: true,
                     supportsWriteMemoryRequest: true,
-                    supportsRestartRequest: true,
+                    supportsRestartRequest: this.mode !== "external",
                     supportsTerminateRequest: true
                 };
             case "launch":

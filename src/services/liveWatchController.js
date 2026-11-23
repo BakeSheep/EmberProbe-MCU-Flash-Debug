@@ -1017,7 +1017,10 @@ class LiveWatchController {
                 key: "live.samplingReconnecting"
             });
         if (session?.capabilities?.write === false) Object.assign(status, { canWrite: false, haltWrite: false });
-        if (session?.options?.samplingBackend === "probe-rs") status.source = "probe-rs";
+        if (session?.options?.samplingBackend === "probe-rs" && status.source !== "dap") {
+            status.source = "probe-rs";
+            status.guardedWrite = session.capabilities?.guardedWrite === true;
+        }
         status.intervalMs = this.intervalMs;
         status.frequencyHz = this.frequencyHz;
         status.effectiveIntervalMs = stats?.effectiveIntervalMs ?? this.intervalMs;

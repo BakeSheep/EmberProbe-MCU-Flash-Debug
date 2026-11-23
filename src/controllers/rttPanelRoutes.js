@@ -22,9 +22,9 @@ const RTT_PANEL_ROUTES = {
             !/[\x00-\x1f\x7f]/.test(text) &&
             Buffer.byteLength(text, "utf8") <= MAX_INPUT_BYTES;
         const result = valid
-            ? await host._rttTerminals.sendInput(channel, text)
+            ? await host._rttTerminals.sendInput(channel, text, { resume: message.resume === true })
             : { ok: false, message: host._t("rtt.input.invalid") };
-        post({ type: "rttSendResult", id, ok: result.ok, message: result.message });
+        post({ type: "rttSendResult", id, message: result.message, ...result });
     },
     // A keystroke in raw mode; only a refusal is reported back.
     rttSendRaw: async ({ host, post }, message) => {

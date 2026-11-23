@@ -1091,6 +1091,7 @@ function liveStatus(m) {
         canWrite: liveCanWrite,
         haltWrite: next.haltWrite,
         native: m.source === "probe-rs",
+        guardedWrite: m.guardedWrite === true,
         writeContext: m.writeContext,
         halted: m.source === "dap" && String(m.mode || "").startsWith("debug-paused"),
         unavailableKey: EmberProbeRuntime.writeUnavailableKey({ ...m, running: liveRunning, canWrite: liveCanWrite })
@@ -1206,7 +1207,7 @@ function renderChip(info) {
             })
     );
     chipBody.querySelectorAll(".chip-control").forEach((button) => {
-        button.disabled = probeDriverBusy || lastChip.state === "reading";
+        button.disabled = info.backend === "probe-rs" || probeDriverBusy || lastChip.state === "reading";
         button.onclick = () => {
             if (!api) return setStat("error", "sb.extNotConnected");
             chipStatus({ state: "reading", key: "chip.controlling" });

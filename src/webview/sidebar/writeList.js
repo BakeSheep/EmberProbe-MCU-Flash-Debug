@@ -152,6 +152,7 @@
                 haltWrite: false,
                 halted: false,
                 native: false,
+                guardedWrite: false,
                 unavailableKey: "sb.writeNeedSampling"
             };
         const watchWrites = watchWriteModule.create({
@@ -193,6 +194,13 @@
                     return "sb.writeBindingChanged";
             }
             if (access.haltWrite || !writeRisk(item)) return "";
+            if (access.guardedWrite) {
+                const size = typeWidth(item);
+                const address = item.fromWatch ? item.writeBinding?.address : item.address;
+                return [1, 2, 4].includes(size) && Number.isSafeInteger(address) && address % size === 0
+                    ? ""
+                    : "sb.writeNeedHalt";
+            }
             return access.native ? "backend.nativeWordWrites" : "sb.writeNeedHalt";
         }
         // The risk note is a custom overlay: a native title cannot limit its width and would stack with the name's
@@ -694,6 +702,7 @@
                 next.canWrite !== access.canWrite ||
                 next.haltWrite !== access.haltWrite ||
                 next.native !== access.native ||
+                next.guardedWrite !== access.guardedWrite ||
                 next.unavailableKey !== access.unavailableKey;
             if (!next.canWrite) watchWrites.invalidate();
             access = next;

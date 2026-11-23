@@ -244,7 +244,14 @@ class AgentFlashService {
                         return {
                             plan: concretePlan,
                             authorization,
-                            result: { diagnostic: { code: error.code, message: error.message, retryable: false } }
+                            result: {
+                                diagnostic: {
+                                    code: error.code,
+                                    message: error.message,
+                                    retryable: false,
+                                    details: error.details
+                                }
+                            }
                         };
                     }
                 },
@@ -278,7 +285,7 @@ class AgentFlashService {
                 elfSha256: inspected.sha256,
                 ...(result.diagnostic
                     ? { diagnostic: result.diagnostic, detail: result.diagnostic.message }
-                    : { verifiedBytes: result.verifiedBytes }),
+                    : { verifiedBytes: result.verifiedBytes, imageResults: result.imageResults }),
                 permission: { mode: authorization.mode, ...this.authorization.status?.(plan) },
                 ...(permissionWarning ? { permissionWarning } : {}),
                 ...(verify

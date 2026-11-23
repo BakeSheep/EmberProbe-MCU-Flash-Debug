@@ -51,15 +51,18 @@ impl Blocks {
     }
 }
 
-pub(crate) fn read(images: &[Image], bank: Range<u64>) -> Result<BTreeMap<u64, Vec<u8>>> {
+pub(crate) type ImageData = Vec<(u64, Vec<u8>)>;
+
+pub(crate) fn read(images: &[Image], bank: Range<u64>) -> Result<Vec<ImageData>> {
     ensure!(
         (1..=MAX_FILES).contains(&images.len()),
         "Native Flash image count exceeded"
     );
     let mut limit = MAX_BYTES;
     let mut blocks = Blocks::default();
+    let mut image_addresses = Vec::with_capacity(images.len());
     for (index, image) in images.iter().enumerate() {
-        let before = blocks.data.len();
+        let mut addresses = Vec::new();
         let bytes = bounded_file(&image.file, limit)?;
         limit -= bytes.len();
         ensure!(
@@ -84,7 +87,9 @@ pub(crate) fn read(images: &[Image], bank: Range<u64>) -> Result<BTreeMap<u64, V
                 )
                 .into());
             }
-            blocks.insert(start, end, bytes, bank.end - bank.start)
+            blocks.insert(start, end, bytes, bank.end - bank.start)?;
+            addresses.push(start);
+            Ok(())
         };
         match (image.format.as_str(), image.address) {
             ("elf", None) => {
@@ -99,12 +104,27 @@ pub(crate) fn read(images: &[Image], bank: Range<u64>) -> Result<BTreeMap<u64, V
             _ => bail!("Invalid native Flash image {}", index + 1),
         }
         ensure!(
-            blocks.data.len() > before,
+            !addresses.is_empty(),
             "Flash image {} contains no load data",
             index + 1
         );
+        image_addresses.push(addresses);
     }
-    Ok(blocks.data)
+    image_addresses
+        .into_iter()
+        .map(|addresses| {
+            addresses
+                .into_iter()
+                .map(|address| {
+                    blocks
+                        .data
+                        .remove(&address)
+                        .map(|bytes| (address, bytes))
+                        .context("Missing planned Flash image data")
+                })
+                .collect()
+        })
+        .collect()
 }
 
 fn hex(bytes: &[u8], mut append: impl FnMut(u64, &[u8]) -> Result<()>) -> Result<()> {

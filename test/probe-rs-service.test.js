@@ -69,6 +69,24 @@ async function main() {
             await assert.rejects(service.prepareStandalone(root), { code: "PROBE_CONFIGURATION_CHANGED" });
             config = originalConfig;
         });
+        await scenario("Native inventory retains real USB identity and marks duplicates", async () => {
+            const original = service.runCatalog;
+            const probe = { family: "jlink", vid: "1366", pid: "0101", serial: "000020781318", name: "J-Link" };
+            const metadata = { ...probe, descriptorSerial: "20781318", id: "os-jlink", serial: "20781318" };
+            service.runCatalog = async (_exe, args) => {
+                assert.deepStrictEqual(args, ["--list-probes"]);
+                return { stdout: JSON.stringify({ protocol: 1, devices: [probe, { ...probe, serial: "20781318" }] }) };
+            };
+            try {
+                const { devices } = await service.listProbes(root, { devices: [metadata] });
+                assert.equal(devices.length, 1);
+                assert.equal(devices[0].id, "os-jlink");
+                assert.equal(devices[0].descriptorSerial, probe.serial);
+                assert.equal(devices[0].nativeAmbiguous, true);
+            } finally {
+                service.runCatalog = original;
+            }
+        });
         await scenario("missing identity, tools and target are rejected without hardware", async () => {
             const originalSelection = selection;
             selection = { ...selection, source: "auto" };

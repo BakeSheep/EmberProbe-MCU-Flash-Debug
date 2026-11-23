@@ -67,6 +67,7 @@ impl Arch for CortexM {
 
 pub(crate) struct DebugCore<'a> {
     pub(crate) core: Core<'a>,
+    pub(crate) write_epoch: u32,
     ram: Vec<(u64, u64)>,
     breakpoints: BTreeSet<u64>,
     stepped: bool,
@@ -76,6 +77,7 @@ impl<'a> DebugCore<'a> {
     pub(crate) fn new(core: Core<'a>, ram: Vec<(u64, u64)>) -> Self {
         Self {
             core,
+            write_epoch: 0,
             ram,
             breakpoints: BTreeSet::new(),
             stepped: false,
@@ -190,6 +192,7 @@ impl SingleThreadBase for DebugCore<'_> {
 
 impl SingleThreadResume for DebugCore<'_> {
     fn resume(&mut self, _signal: Option<Signal>) -> Result<(), Self::Error> {
+        self.write_epoch = self.write_epoch.wrapping_add(1);
         self.stepped = false;
         self.core.run()
     }
@@ -201,6 +204,7 @@ impl SingleThreadResume for DebugCore<'_> {
 
 impl SingleThreadSingleStep for DebugCore<'_> {
     fn step(&mut self, _signal: Option<Signal>) -> Result<(), Self::Error> {
+        self.write_epoch = self.write_epoch.wrapping_add(1);
         self.core.step()?;
         self.stepped = true;
         Ok(())
@@ -245,6 +249,7 @@ impl MonitorCmd for DebugCore<'_> {
         mut output: ConsoleOutput<'_>,
     ) -> Result<(), Self::Error> {
         if command == b"reset halt" {
+            self.write_epoch = self.write_epoch.wrapping_add(1);
             self.core.reset_and_halt(HALT_TIMEOUT)?;
             for &address in &self.breakpoints {
                 self.core.set_hw_breakpoint(address)?;

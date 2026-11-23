@@ -218,13 +218,15 @@ class RttController {
             throw rttError("RTT_INPUT_BUSY", "RTT input queue is full", { channel });
         const run = this._attachRun;
         const interrupts = this._interrupts;
+        const generation = this.host._samplingConfiguration?.currentGeneration?.();
         return this._enqueue(async () => {
+            if (generation !== undefined) this.host._samplingConfiguration.assertGeneration(generation, "rtt");
             if (run !== this._attachRun || interrupts !== this._interrupts || !this._nativeStream?.active)
                 throw rttError("RTT_CANCELLED", "The RTT attachment changed before sending input");
             const session = this._session();
             this.host._probeConnectionService?.assertCurrent?.(session);
             const result = await session.rttControl({ operation: "send", channel, bytes: Array.from(bytes) });
-            if (result?.written !== bytes.length)
+            if (!Number.isSafeInteger(result?.written) || result.written < 1 || result.written > bytes.length)
                 throw Object.assign(rttError("RTT_INPUT_RESULT_UNKNOWN", "Could not confirm RTT input"), {
                     details: { resultUnknown: true }
                 });
@@ -232,6 +234,9 @@ class RttController {
         });
     }
 
+    currentNativeSession() {
+        return this._hostSession?.options?.samplingBackend === "probe-rs" ? this._hostSession : null;
+    }
     nativeInputIdentity() {
         const options = this._hostSession?.options;
         const native = options?.samplingBackend === "probe-rs" && options.native;

@@ -274,6 +274,7 @@ function run(
                     "writeAndVerify",
                     "peripheralTransaction",
                     "rttControl",
+                    ...(options.samplingBackend === "probe-rs" ? ["readChip", "readDescriptor"] : []),
                     "waitForIdle",
                     "waitForExit",
                     "stats"

@@ -21,9 +21,10 @@ function nativeWriteUnavailable(key, message, code = "BACKEND_UNSUPPORTED") {
     return Object.assign(new Error(message), { code, i18nKey: key, retryable: false });
 }
 
-function assertNativeWritePlan(connection, plan) {
+function assertNativeWritePlan(connection, plan, session) {
     if (
         connection.kind === "probe-rs" &&
+        !session?.capabilities?.guardedWrite &&
         (plan.runtimeChecks?.length || plan.items.some((item) => item.runtimeWrite || !isNonHaltingWordWrite(item)))
     )
         throw nativeWriteUnavailable(
@@ -89,6 +90,7 @@ class WriteExecution {
     // Queues a sidebar write behind the one in flight. A queued value that a newer request for the same variable
     // supersedes is skipped and resolves to null, so releasing a dragged slider does not replay the backlog.
     queueUiWrite(name, value, options = {}) {
+        const generation = this.host._samplingConfiguration?.currentGeneration?.();
         const ticket = ++this._uiTicket;
         const context = options.fromWatch ? this.sidebarWriteContext() : null;
         // The OpenOCD transaction runs in a Worker. The flag is shared until its final pre-write check.
@@ -108,6 +110,7 @@ class WriteExecution {
                     return await this.writeUiVariable(name, value, {
                         ...options,
                         context,
+                        generation,
                         guard
                     });
                 } catch (error) {
@@ -167,13 +170,22 @@ class WriteExecution {
         }
         return writeConnectionIdentity(session.options);
     }
+    nativeWriteSession() {
+        const managed = this.host.debugLaunch.managedServer;
+        if (
+            managed?.options?.samplingBackend === "probe-rs" &&
+            this.host._debugBridge.agentStatus().state === "running"
+        )
+            return managed;
+        return this.host._sampling.running ? this.host._sampling.session : null;
+    }
     async prepareConnection() {
         this.assertGroupedReadElf();
         if (this.host._debugBridge.activeSession && this.host._debugBridge.agentStatus().state === "paused")
             return this.sessionConnection(this.host._debugBridge);
         if (this.host._samplingConfiguration?.status().backend === "probe-rs") {
-            const session = this.host._sampling.session;
-            if (!this.host._sampling.running || session?.options?.samplingBackend !== "probe-rs")
+            const session = this.nativeWriteSession();
+            if (session?.options?.samplingBackend !== "probe-rs")
                 throw nativeWriteUnavailable(
                     "backend.nativeWriteNeedsSampling",
                     "Start probe-rs sampling before writing variables",
@@ -322,6 +334,11 @@ class WriteExecution {
             const read = async (address, size) => {
                 guard();
                 const items = [{ name: "dynamic-write-descriptor", address, size }];
+                if (session.options?.samplingBackend === "probe-rs") {
+                    const bytes = await session.readDescriptor(address, size);
+                    guard();
+                    return Buffer.from(bytes);
+                }
                 const samples =
                     session === this.host._debugBridge
                         ? await session.readPausedItems(items)
@@ -379,7 +396,7 @@ class WriteExecution {
                 details: { expected: plan.connection, actual: connection }
             });
         const { elfResult, items } = plan;
-        assertNativeWritePlan(connection, plan);
+        assertNativeWritePlan(connection, plan, session);
         this.assertNativeDebugElf(session, plan);
         if (plan.runtimeChecks) {
             validateRuntimeWritePlan(plan);
@@ -396,7 +413,8 @@ class WriteExecution {
         const debugSession = runtimeWrite ? this.host._debugBridge.activeSession : null;
         const stopEpoch = runtimeWrite ? this.host._debugBridge.stopEpoch : null;
         if (runtimeWrite) {
-            if (!items.every(isNonHaltingWordWrite)) throw runtimeWriteDisabledError();
+            if (connection.kind !== "probe-rs" && !items.every(isNonHaltingWordWrite))
+                throw runtimeWriteDisabledError();
             const status = this.host._sampling.status();
             if (status.mode !== "debug-running-sampling" || !status.canWrite)
                 throw Object.assign(new Error("Runtime writes require an active managed OpenOCD sampling session"), {
@@ -519,7 +537,7 @@ class WriteExecution {
                 ),
                 {
                     code: "WRITE_VERIFY_FAILED",
-                    retryable: true,
+                    retryable: connection.kind !== "probe-rs",
                     i18nKey: halted ? "sb.writeVerifyFailedHalted" : "sb.writeVerifyFailedRunning",
                     details: {
                         results,
@@ -542,14 +560,16 @@ class WriteExecution {
         // "false" or 0 must never be read as a request to remember write permission.
         if (params.remember !== undefined && typeof params.remember !== "boolean")
             throw Object.assign(new Error("remember must be a boolean"), { code: "INVALID_PARAMS" });
+        const generation = this.host._samplingConfiguration?.currentGeneration?.();
         const bridge = this.host._debugBridge;
         const paused = bridge?.activeSession && bridge.agentStatus().state === "paused";
         const nativeSampling = !paused && this.host._samplingConfiguration?.status().backend === "probe-rs";
         const nativeConnection = nativeSampling ? await this.prepareConnection() : null;
-        const nativeSession = nativeSampling ? this.host._sampling.session : null;
+        const nativeSession = nativeSampling ? this.nativeWriteSession() : null;
         return this.preparePlan(params.values, nativeSession, async (plan, active) => {
             plan.connection ||= nativeConnection || (await this.prepareConnection());
-            assertNativeWritePlan(plan.connection, plan);
+            if (generation !== undefined) this.host._samplingConfiguration.assertGeneration(generation, "variables");
+            assertNativeWritePlan(plan.connection, plan, nativeSession);
             if (paused) this.assertNativeDebugElf(bridge, plan);
             const consistency = this.firmwareConsistency(plan.elfResult);
             // A remembered write permission never applies while the ELF differs from the last
@@ -678,6 +698,8 @@ class WriteExecution {
         const expected = options.fromWatch ? watchWriteBinding(options.binding) : null;
         const context = options.fromWatch ? (options.context ?? this.sidebarWriteContext()) : null;
         const assertContext = () => {
+            if (options.generation !== undefined)
+                this.host._samplingConfiguration.assertGeneration(options.generation, "variables");
             assertSidebarWriteCurrent(options.guard);
             if (
                 options.fromWatch &&

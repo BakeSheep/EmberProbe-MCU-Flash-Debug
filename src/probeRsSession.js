@@ -6,7 +6,15 @@ const { readRuntimeObjects } = require("./probeRsRuntimeRead");
 const { peripheralTransaction } = require("./probeRsPeripheral");
 const { rttControl } = require("./probeRsRtt");
 const { validateManagedWritePlan, variableWriteTransaction } = require("./memoryWrite");
-const CAPABILITIES = Object.freeze({ read: true, runtimeRead: false, write: false, peripherals: false, rtt: false });
+const { validateWritePreconditions } = require("./writePreconditions");
+const CAPABILITIES = Object.freeze({
+    read: true,
+    runtimeRead: false,
+    write: false,
+    guardedWrite: false,
+    peripherals: false,
+    rtt: false
+});
 const unsupported = () =>
     Object.assign(new Error("This operation requires the OpenOCD sampling backend"), {
         code: "BACKEND_UNSUPPORTED",
@@ -22,7 +30,7 @@ class ProbeRsSamplingSession {
         this.options = options;
         this.handlers = handlers;
         this.clock = { ...SYSTEM_CLOCK, ...options.clock };
-        /** @type {{read: boolean, runtimeRead: boolean, write: boolean, peripherals: boolean, rtt: boolean}} */
+        /** @type {{read: boolean, runtimeRead: boolean, write: boolean, guardedWrite: boolean, peripherals: boolean, rtt: boolean}} */
         this.capabilities = CAPABILITIES;
         this.mode = options.mode === "debug" ? "debug" : "standalone";
         this.stopped = false;
@@ -84,6 +92,7 @@ class ProbeRsSamplingSession {
                 ...CAPABILITIES,
                 runtimeRead: ready.capabilities?.runtimeRead === true && Array.isArray(this.runtimeRanges),
                 write: ready.capabilities?.write === true,
+                guardedWrite: ready.capabilities?.guardedWrite === true,
                 peripherals: ready.capabilities?.peripherals === true,
                 rtt: ready.capabilities?.rtt === true
             };
@@ -389,14 +398,34 @@ class ProbeRsSamplingSession {
         guard();
         return samples.concat(trees);
     }
+    async readDescriptor(address, size) {
+        return (await this.readRuntimeRanges([{ address, size }], this.clock.now() + 1000))[0];
+    }
     async writeAndVerify(items, timeoutMs = 5000, preconditions = [], requestEpoch = this.targetEpoch, sidebarGuard) {
-        if (!this.capabilities.write || preconditions.length || items.some((item) => item.runtimeWrite))
+        if (
+            !this.capabilities.write ||
+            (!this.capabilities.guardedWrite && (preconditions.length || items.some((item) => item.runtimeWrite)))
+        )
             throw unsupported();
         if (this.writing)
             throw Object.assign(new Error("A native variable write is in progress"), { code: "PROBE_BUSY" });
-        validateManagedWritePlan(items);
+        if (!this.capabilities.guardedWrite) validateManagedWritePlan(items);
+        if (
+            !Array.isArray(items) ||
+            items.length > 64 ||
+            items.some(
+                ({ address, bytes }) =>
+                    !Number.isSafeInteger(address) || ![1, 2, 4].includes(bytes?.length) || address % bytes.length
+            )
+        )
+            throw Object.assign(new Error("Invalid native variable write width"), { code: "INVALID_WRITE_PLAN" });
+        validateWritePreconditions(preconditions, items);
         for (const item of items) {
-            if (!this.ramRanges?.some(({ start, end }) => item.address >= start && item.address + 4 <= end))
+            if (
+                !this.ramRanges?.some(
+                    ({ start, end }) => item.address >= start && item.address + item.bytes.length <= end
+                )
+            )
                 throw Object.assign(new Error("Native writes require verified ELF RAM"), {
                     code: "LIVE_ADDRESS_NOT_RAM"
                 });
@@ -408,16 +437,57 @@ class ProbeRsSamplingSession {
                     code: "WRITE_TARGET_CHANGED"
                 });
         };
+        let nativeEpoch;
         const transaction = {
             clock: this.clock,
             get targetEpoch() {
                 return requestEpoch;
             },
             _assertReadGuard: assertCurrent,
-            _readMemoryBytes: async (address, size) =>
-                (await this.readOnce([{ name: "verification", address, size }]))[0]?.bytes,
+            _readMemoryBytes: (address, size) => this.readDescriptor(address, size),
             _readItems: async (readItems) => ({ samples: await this.readOnce(readItems) }),
             writer: {
+                ...(this.capabilities.guardedWrite
+                    ? {
+                          writeItem: async (item, expected) => {
+                              if (!expected || expected.length !== item.bytes.length)
+                                  throw Object.assign(new Error("Cannot read the original variable value"), {
+                                      code: "WRITE_TARGET_CHANGED",
+                                      details: { resultUnknown: false }
+                                  });
+                              const result = await this.client.request(
+                                  "writeGuarded",
+                                  {
+                                      address: item.address,
+                                      bytes: Array.from(item.bytes),
+                                      expected: Array.from(expected),
+                                      checks: preconditions,
+                                      epoch: nativeEpoch
+                                  },
+                                  Math.max(1, deadline - this.clock.now())
+                              );
+                              if (result?.written === false)
+                                  throw Object.assign(
+                                      new Error(
+                                          "Variable state or access width changed. Resolve the variable again before writing."
+                                      ),
+                                      {
+                                          code: result.unsupportedWidth
+                                              ? "RUNTIME_WRITE_DISABLED"
+                                              : "WRITE_TARGET_CHANGED",
+                                          details: { resultUnknown: false }
+                                      }
+                                  );
+                              if (result?.written !== true) throw new Error("Native write acknowledgment was invalid");
+                              const bytes = result.readback;
+                              return Array.isArray(bytes) &&
+                                  bytes.length === item.bytes.length &&
+                                  bytes.every((byte) => Number.isInteger(byte) && byte >= 0 && byte <= 255)
+                                  ? bytes
+                                  : null;
+                          }
+                      }
+                    : {}),
                 writeBytes: async (address, bytes) => {
                     const accepted = await this.client.request(
                         "writeWord",
@@ -430,6 +500,10 @@ class ProbeRsSamplingSession {
         };
         this.writing = true;
         try {
+            if (this.capabilities.guardedWrite) {
+                nativeEpoch = await this.client.request("writeEpoch", null, Math.max(1, deadline - this.clock.now()));
+                if (!Number.isSafeInteger(nativeEpoch)) throw new Error("Invalid native write generation");
+            }
             return await variableWriteTransaction(transaction, items, {
                 preconditions,
                 requestEpoch,
@@ -445,6 +519,13 @@ class ProbeRsSamplingSession {
     }
     peripheralTransaction(request, timeoutMs = 5000) {
         return peripheralTransaction(this, request, timeoutMs);
+    }
+    async readChip() {
+        const epoch = this.targetEpoch;
+        this.assertReadCurrent(epoch);
+        const info = await this.client.request("chip.read", null);
+        this.assertReadCurrent(epoch);
+        return { ...info, targetName: this.options.native.chip };
     }
     rttControl(request) {
         return this.capabilities.rtt ? rttControl(this, request) : Promise.reject(unsupported());

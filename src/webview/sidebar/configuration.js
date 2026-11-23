@@ -5,6 +5,7 @@ window.EmberProbeSidebarConfiguration = (() => {
         ["debug", ".primary-actions", '[data-command="mcu-vscode.debug"], [data-command="mcu-vscode.attachDebug"]'],
         ["autoDetect", ".auto-row", '[data-command="mcu-vscode.autoDetect"]'],
         ["chip", "#noticeChip", "#chipRead"],
+        ["sampling", "#liveCard", "#liveToggle"],
         ["rtt", "#noticeRtt", "#rttToggle"],
         ["peripherals", "#peripheralStatus", "#peripheralRefresh"],
         ["rtos", "#rtosSection .peripheral-controls", "#rtosRefresh"],
@@ -14,7 +15,7 @@ window.EmberProbeSidebarConfiguration = (() => {
         const mcuConfigSection = document.getElementById("mcuConfigSection");
         const backendRow = '[data-command="mcu-vscode.selectBackend"]';
         const state = { backend: null, busy: false };
-        function renderHint(id, anchor, key, switchable, selector = "") {
+        function renderHint(id, anchor, key, action, selector = "") {
             let hint = document.getElementById(id);
             if (!hint && key && anchor) {
                 hint = document.createElement("div");
@@ -26,14 +27,18 @@ window.EmberProbeSidebarConfiguration = (() => {
             if (!hint) return;
             hint.hidden = !key;
             hint.textContent = key ? t(key) : "";
-            if (key && switchable) {
+            if (key && (action === "switchToOpenOcd" || action === "selectChip")) {
                 const button = document.createElement("button");
                 button.type = "button";
                 button.className = "mini";
-                button.textContent = t("backend.switchToOpenOcd");
+                const selectChip = action === "selectChip";
+                button.textContent = t(selectChip ? "native.chooseChip" : "backend.switchToOpenOcd");
                 button.disabled = state.busy;
                 button.addEventListener("click", () =>
-                    api?.postMessage({ type: "executeCommand", cmd: "mcu-vscode.switchToOpenOcd" })
+                    api?.postMessage({
+                        type: "executeCommand",
+                        cmd: selectChip ? "mcu-vscode.selectProbeRsChip" : "mcu-vscode.switchToOpenOcd"
+                    })
                 );
                 hint.append(button);
             }
@@ -55,26 +60,23 @@ window.EmberProbeSidebarConfiguration = (() => {
             const backendValue = mcuConfigSection?.querySelector(`${backendRow} small`);
             if (backendValue) backendValue.textContent = message.backend === "probe-rs" ? "probe-rs" : "OpenOCD";
             for (const [feature, anchor, selector] of FEATURE_CONTROLS) {
-                const key = message.unavailable?.[feature];
+                const capability = message.capabilities?.[feature];
+                // RTT must be stoppable while waiting for a backend change.
+                const selectorToDisable =
+                    (feature === "rtt" || feature === "sampling") && message.pending ? "" : selector;
                 renderHint(
                     `backendHint-${feature}`,
                     document.querySelector(anchor),
-                    key,
-                    feature !== "autoDetect",
-                    selector
+                    capability?.reason,
+                    capability?.action,
+                    selectorToDisable
                 );
             }
-            renderHint(
-                "backendHint-variables",
-                document.getElementById("noticeWrite"),
-                message.backend === "probe-rs" ? "backend.nativeWordWrites" : "",
-                false
-            );
             renderHint(
                 "backendHint-config",
                 mcuConfigSection?.querySelector(backendRow),
                 message.pending ? "backend.switchPending" : message.legacy ? "backend.legacy" : "",
-                false
+                null
             );
             renderConfigSummary();
         }

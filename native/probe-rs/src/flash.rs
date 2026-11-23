@@ -70,6 +70,27 @@ impl fmt::Display for FlashError {
 }
 impl std::error::Error for FlashError {}
 
+#[derive(Debug)]
+pub(crate) struct FlashFailure {
+    pub(crate) error: FlashError,
+    pub(crate) details: Value,
+}
+impl fmt::Display for FlashFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.error.fmt(f)
+    }
+}
+impl std::error::Error for FlashFailure {}
+
+fn image_results(count: usize, verified: usize, unknown: bool) -> Vec<Value> {
+    (0..count)
+        .map(|index| {
+            json!({"index": index, "state": if index < verified { "verified" }
+        else if unknown { "unknown" } else { "notStarted" }})
+        })
+        .collect()
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Prepare {
@@ -84,6 +105,7 @@ pub(crate) struct FlashPlan {
     registry: Registry,
     target: Target,
     loader: FlashLoader,
+    images: Vec<flash_images::ImageData>,
     image_bytes: usize,
     algorithm_sha256: String,
 }
@@ -93,6 +115,16 @@ pub(crate) struct Prepared {
     uid: String,
     pub(crate) session: Session,
     pub(crate) speed_khz: u32,
+}
+
+pub(crate) fn observe_chip(core: &mut Core<'_>, name: &str) -> Result<Option<(u32, u16)>> {
+    let Ok(chip) = chip(name) else {
+        return Ok(None);
+    };
+    Ok(Some((
+        core.read_word_32(chip.id_address)? & 0xfff,
+        core.read_word_16(chip.size_address)?,
+    )))
 }
 
 fn identify(core: &mut Core<'_>, chip: &Chip) -> Result<String> {
@@ -135,7 +167,7 @@ fn plan_elf(params: Prepare) -> Result<(FlashPlan, Probe)> {
 pub(crate) fn plan_images(chip_name: &str, images: &[Image]) -> Result<FlashPlan> {
     let chip = chip(chip_name)?;
     let limit = FLASH_START + u64::from(chip.size_kib) * 1024;
-    let blocks = flash_images::read(images, FLASH_START..limit)?;
+    let data = flash_images::read(images, FLASH_START..limit)?;
     let registry = Registry::from_builtin_families();
     let target = registry.get_target_by_name(chip.name)?;
     ensure!(target.cores.len() == 1, "Native Flash requires one core");
@@ -171,15 +203,16 @@ pub(crate) fn plan_images(chip_name: &str, images: &[Image]) -> Result<FlashPlan
     let algorithm_sha256 = format!("{:x}", Sha256::digest(serde_json::to_vec(raw)?));
     let mut loader = target.flash_loader();
     let mut image_bytes = 0;
-    for (address, bytes) in blocks {
+    for (address, bytes) in data.iter().flatten() {
         image_bytes += bytes.len();
-        loader.add_data(address, &bytes)?;
+        loader.add_data(*address, bytes)?;
     }
     Ok(FlashPlan {
         chip,
         registry,
         target,
         loader,
+        images: data,
         image_bytes,
         algorithm_sha256,
     })
@@ -259,10 +292,42 @@ impl Prepared {
     }
 
     pub(crate) fn perform(&mut self, program: bool, halt_after: bool) -> Result<Value> {
-        ensure!(
-            self.uid == identify(&mut self.session.core(0)?, &self.plan.chip)?,
-            "MCU unique ID changed after Flash preparation"
-        );
+        let count = self.plan.images.len();
+        let fail = |code, phase, message, verified, verified_bytes, unknown| FlashFailure {
+            error: FlashError(code, message),
+            details: json!({ "flashPhase": phase, "imageResults": image_results(count, verified, unknown),
+                "verifiedBytes": verified_bytes, "resultUnknown": unknown, "reset": false }),
+        };
+        let confirmed = self
+            .session
+            .core(0)
+            .map_err(anyhow::Error::from)
+            .and_then(|mut core| identify(&mut core, &self.plan.chip));
+        match confirmed {
+            Ok(uid) if uid == self.uid => (),
+            Ok(_) => {
+                return Err(fail(
+                    "PROBE_TARGET_MISMATCH",
+                    "preflight",
+                    "MCU unique ID changed after Flash preparation".into(),
+                    0,
+                    0,
+                    false,
+                )
+                .into());
+            }
+            Err(error) => {
+                return Err(fail(
+                    "PROBE_TARGET_MISMATCH",
+                    "preflight",
+                    error.to_string(),
+                    0,
+                    0,
+                    false,
+                )
+                .into());
+            }
+        }
         if program {
             let mut options = DownloadOptions::new();
             options.keep_unwritten_bytes = true;
@@ -273,38 +338,47 @@ impl Prepared {
                 .loader
                 .commit(&mut self.session, options)
                 .map_err(|error| {
-                    FlashError(
+                    fail(
                         "PROBE_RS_FLASH_RESULT_UNKNOWN",
+                        "program",
                         format!("Flash programming did not complete: {error:#}"),
+                        0,
+                        0,
+                        true,
                     )
                 })?;
         }
+        let verify_code = if program {
+            "PROBE_RS_FLASH_RESULT_UNKNOWN"
+        } else {
+            "PROBE_RS_FLASH_VERIFY_FAILED"
+        };
         let mut core = self.session.core(0).map_err(|error| {
-            if program {
-                FlashError(
-                    "PROBE_RS_FLASH_RESULT_UNKNOWN",
-                    format!("Flash was written but read-back could not start: {error:#}"),
-                )
-            } else {
-                FlashError("PROBE_RS_FLASH_VERIFY_FAILED", error.to_string())
-            }
-        })?;
-        let verified = (|| -> Result<()> {
-            for (base, data) in self.plan.loader.data() {
-                verify_flash_range(&mut core, base, data)?;
-            }
-            Ok(())
-        })();
-        verified.map_err(|error| {
-            FlashError(
-                if program {
-                    "PROBE_RS_FLASH_RESULT_UNKNOWN"
-                } else {
-                    "PROBE_RS_FLASH_VERIFY_FAILED"
-                },
-                format!("Flash read-back failed: {error:#}"),
+            fail(
+                verify_code,
+                "verify",
+                format!("Flash read-back could not start: {error:#}"),
+                0,
+                0,
+                true,
             )
         })?;
+        let mut verified_bytes = 0;
+        for (index, image) in self.plan.images.iter().enumerate() {
+            for (address, data) in image {
+                verify_flash_range(&mut core, *address, data).map_err(|error| {
+                    fail(
+                        verify_code,
+                        "verify",
+                        format!("Flash read-back failed: {error:#}"),
+                        index,
+                        verified_bytes,
+                        true,
+                    )
+                })?;
+                verified_bytes += data.len();
+            }
+        }
         if program {
             let reset = if halt_after {
                 core.reset_and_halt(std::time::Duration::from_secs(1))
@@ -313,13 +387,18 @@ impl Prepared {
                 core.reset()
             };
             reset.map_err(|error| {
-                FlashError(
+                fail(
                     "PROBE_RS_FLASH_RESET_FAILED",
+                    "reset",
                     format!("Flash was written and verified, but reset failed: {error:#}"),
+                    count,
+                    verified_bytes,
+                    false,
                 )
             })?;
         }
-        Ok(json!({ "verifiedBytes": self.plan.image_bytes, "reset": program }))
+        Ok(json!({"verifiedBytes": verified_bytes, "reset": program,
+            "imageResults": image_results(count, count, false)}))
     }
 }
 
@@ -374,6 +453,19 @@ pub(crate) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn batch_results_keep_original_order_and_only_claim_verified_images() {
+        assert_eq!(
+            image_results(3, 2, true),
+            vec![
+                json!({"index": 0, "state": "verified"}),
+                json!({"index": 1, "state": "verified"}),
+                json!({"index": 2, "state": "unknown"})
+            ]
+        );
+        assert_eq!(image_results(1, 0, false)[0]["state"], "notStarted");
+    }
 
     #[test]
     fn flash_is_limited_to_the_builtin_chips() {

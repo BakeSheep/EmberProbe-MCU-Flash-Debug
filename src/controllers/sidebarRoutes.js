@@ -347,7 +347,7 @@ const SIDEBAR_ROUTES = {
     },
     chipControl: async ({ host }, message) => {
         try {
-            host._samplingConfiguration?.assertAvailable("chip");
+            host._samplingConfiguration?.assertAvailable("targetControl");
             await host._chipInfoService.control(message.action);
         } catch (error) {
             host._postChipInfo({ state: "error", ...toUiError(error) });

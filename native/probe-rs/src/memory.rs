@@ -175,6 +175,92 @@ pub fn write_word(core: &mut Core<'_>, ram: &[(u64, u64)], word: WriteWord) -> R
     Ok(())
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Descriptor {
+    address: u64,
+    bytes: Vec<u8>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GuardedWrite {
+    address: u64,
+    bytes: Vec<u8>,
+    expected: Vec<u8>,
+    checks: Vec<Descriptor>,
+    epoch: u32,
+}
+
+pub fn write_guarded(
+    core: &mut Core<'_>,
+    ram: &[(u64, u64)],
+    readable: &[(u64, u64)],
+    write: GuardedWrite,
+    epoch: u32,
+) -> Result<serde_json::Value> {
+    let range = Range {
+        address: write.address,
+        count: write.bytes.len(),
+    };
+    validate_ranges(std::slice::from_ref(&range), ram)?;
+    ensure!(
+        matches!(range.count, 1 | 2 | 4)
+            && range.address % range.count as u64 == 0
+            && write.expected.len() == range.count
+            && write.checks.len() <= 32,
+        "Invalid native variable write"
+    );
+    let checks: Vec<_> = write
+        .checks
+        .iter()
+        .map(|check| Range {
+            address: check.address,
+            count: check.bytes.len(),
+        })
+        .collect();
+    validate_ranges(&checks, readable)?;
+    ensure!(
+        checks
+            .iter()
+            .all(|check| check.address + check.count as u64 <= range.address
+                || range.address + range.count as u64 <= check.address),
+        "Variable write overlaps its descriptors"
+    );
+    if epoch != write.epoch || !matches!(core.status()?, CoreStatus::Running | CoreStatus::Sleeping)
+    {
+        return Ok(serde_json::json!({"written": false}));
+    }
+    if range.count < 4 && !core.supports_8bit_transfers()? {
+        return Ok(serde_json::json!({"written": false, "unsupportedWidth": true}));
+    }
+    for (location, check) in checks.iter().zip(write.checks.iter()) {
+        let mut bytes = vec![0; location.count];
+        read(core, location, &mut bytes)?;
+        if bytes != check.bytes {
+            return Ok(serde_json::json!({"written": false}));
+        }
+    }
+    let mut value = [0; 4];
+    read(core, &range, &mut value[..range.count])?;
+    if value[..range.count] != write.expected
+        || !matches!(core.status()?, CoreStatus::Running | CoreStatus::Sleeping)
+    {
+        return Ok(serde_json::json!({"written": false}));
+    }
+    match write.bytes.as_slice() {
+        [byte] => core.write_word_8(range.address, *byte)?,
+        [a, b] => core.write_word_16(range.address, u16::from_le_bytes([*a, *b]))?,
+        [a, b, c, d] => core.write_word_32(range.address, u32::from_le_bytes([*a, *b, *c, *d]))?,
+        _ => unreachable!("Width checked"),
+    }
+    core.flush()?;
+    let readback = read(core, &range, &mut value[..range.count])
+        .ok()
+        .map(|()| &value[..range.count]);
+    Ok(serde_json::json!({"written": true, "readback": readback}))
+}
+
 pub fn validate_peripherals(ranges: &[Range]) -> Result<()> {
     validate_ranges(ranges, &[(0x40000000, 0x60000000)])?;
     for range in ranges {

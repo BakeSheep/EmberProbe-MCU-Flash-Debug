@@ -7,9 +7,25 @@ function configuredBackend(config) {
 const NATIVE_LIMITS = Object.freeze({
     dataBreakpoints: "backend.dataBreakpoints",
     rtos: "backend.rtos",
-    chip: "backend.chip",
+    targetControl: "backend.chip",
+    fault: "backend.fault",
     autoDetect: "backend.autoDetect"
 });
+
+const HARDWARE_FEATURES = Object.freeze([
+    "sampling",
+    "variables",
+    "peripherals",
+    "rtt",
+    "flash",
+    "debug",
+    "dataBreakpoints",
+    "rtos",
+    "chip",
+    "targetControl",
+    "fault",
+    "autoDetect"
+]);
 
 const FLASH_CHIPS = new Map([
     ["STM32H750VB", "STM32H750VB"],
@@ -32,4 +48,11 @@ const COMMAND_FEATURES = {
     "mcu-vscode.autoDetect": "autoDetect"
 };
 
-module.exports = { configuredBackend, NATIVE_LIMITS, COMMAND_FEATURES, FLASH_CHIPS, nativeFlashLimit };
+module.exports = {
+    configuredBackend,
+    NATIVE_LIMITS,
+    COMMAND_FEATURES,
+    HARDWARE_FEATURES,
+    FLASH_CHIPS,
+    nativeFlashLimit
+};

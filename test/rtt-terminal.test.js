@@ -281,6 +281,27 @@ const panelChannels = (panel) =>
         await service.stopCommand();
     });
 
+    await scenario("A partial native line keeps the exact unsent UTF-8 bytes for explicit submission", async () => {
+        const { service, controller, panel } = makeService();
+        await service.startCommand();
+        const sent = [];
+        controller.write = async (_channel, bytes) => {
+            sent.push([...bytes]);
+            return sent.length === 1 ? 1 : bytes.length;
+        };
+        const output = outputOf(panel, 0);
+        const initial = await service.sendInput(0, "é");
+        assert.equal(initial.resume, true);
+        assert.equal(output(), "");
+        assert.deepStrictEqual(await service.sendInput(0, "é", { resume: true }), { ok: true });
+        assert.deepStrictEqual(sent, [
+            [0xc3, 0xa9, 0x0a],
+            [0xa9, 0x0a]
+        ]);
+        assert.match(output(), /é/);
+        await service.stopCommand();
+    });
+
     await scenario("the panel route validates a typed line and reports how it ended", async () => {
         const { createRttPanelHandler } = require("../src/controllers/rttPanelRoutes");
         const { service, panel } = makeService();

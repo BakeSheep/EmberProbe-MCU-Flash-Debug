@@ -63,10 +63,12 @@ function activate(context) {
             const samplingSpeedChanged = ["samplingAdapterSpeedKhz", "probeRsChip", "probeRsTargetDescription", "probeRsNativePath"]
                 .some(key => event.affectsConfiguration("emberprobe." + key));
             if (connectionChanged || samplingSpeedChanged) provider.connectionConfigurationChanged(samplingSpeedChanged, !connectionChanged);
-            if (connectionChanged || samplingSpeedChanged || event.affectsConfiguration("emberprobe.backend")) {
+            const backendChanged = event.affectsConfiguration("emberprobe.backend");
+            if (backendChanged) provider._samplingConfiguration.currentGeneration();
+            if (connectionChanged || samplingSpeedChanged || backendChanged) {
                 provider._postProbeOperationStatus();
             }
-            if (event.affectsConfiguration("emberprobe.backend")) {
+            if (backendChanged) {
                 provider._sampling.broadcastSamplingSpeedState();
             }
             if (event.affectsConfiguration("emberprobe.sampleFrequencyHz")) provider.samplingFrequencyConfigurationChanged();
@@ -107,6 +109,9 @@ function activate(context) {
                 if (resolved && typeof resolved === "object") resolved.__emberprobeLanguage = provider.language;
                 return resolved || undefined;
             }
+        }),
+        vscode.debug.registerDebugAdapterDescriptorFactory("emberprobe", {
+            createDebugAdapterDescriptor: (session, executable) => provider.debugLaunch.adapterDescriptor(session, executable)
         }),
         vscode.debug.registerDebugAdapterTrackerFactory("emberprobe", {
             createDebugAdapterTracker(session) {
