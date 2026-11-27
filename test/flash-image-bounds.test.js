@@ -6,7 +6,8 @@ const os = require("os");
 const path = require("path");
 const { buildElf32 } = require("./helpers/elf-fixture");
 const { scenario } = require("./helpers/scenario");
-const { imageRanges } = require("../src/services/flashImageBounds");
+const { imageRanges, elfLoadPlan, writeSegmentElf } = require("../src/services/flashImageBounds");
+const { readElf32Header, readSectionEntries, readSectionNames } = require("../src/elfFormat");
 const {
     buildFlashBoundsCommand,
     buildFlashProgramCommand,
@@ -99,6 +100,84 @@ try {
             "shutdown error"
         ]);
         assert.match(guard.message, /device reports 32 KiB/);
+    });
+    scenario("Detect uncovered non-zero PT_LOAD payload (Keil scatter-loading) and materialize segment ELF", () => {
+        const flash = 0x08000000;
+        const keilElf = path.join(directory, "keil-scatter.elf");
+        const payload = Buffer.from([0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80, 0x01, 0xaa, 0xbb, 0xcc]);
+        fs.writeFileSync(
+            keilElf,
+            buildElf32({
+                sections: [{ name: "ER_IROM1", flags: 6, addr: flash, offset: 128, data: payload, size: 8 }],
+                programHeaders: [{ offset: 128, vaddr: flash, paddr: flash, filesz: 12, memsz: 12, flags: 5 }]
+            })
+        );
+        const plan = elfLoadPlan(keilElf);
+        assert.strictEqual(plan.needsSegmentElf, true);
+        assert.deepStrictEqual(imageRanges({ file: keilElf }, true), [[flash, flash + 12]]);
+
+        const materialized = path.join(directory, "keil-load.elf");
+        writeSegmentElf(keilElf, materialized, plan);
+        const synthBuf = fs.readFileSync(materialized);
+        const header = readElf32Header(synthBuf);
+        const sections = readSectionEntries(synthBuf, header);
+        const names = readSectionNames(synthBuf, sections, header.shstrndx);
+        const loadSec = sections[names.indexOf(".ep_load_0")];
+        assert(loadSec, "materialized ELF contains .ep_load_0");
+        assert.strictEqual(loadSec.addr, flash);
+        assert.strictEqual(loadSec.size, 12);
+        assert.deepStrictEqual(synthBuf.subarray(loadSec.offset, loadSec.offset + loadSec.size), payload);
+        assert.strictEqual(elfLoadPlan(materialized).needsSegmentElf, false);
+
+        // Zero-filled inter-section alignment padding inside PT_LOAD stays on direct -target-download.
+        const gnuElf = path.join(directory, "gnu-padded.elf");
+        fs.writeFileSync(
+            gnuElf,
+            buildElf32({
+                sections: [
+                    { name: ".isr_vector", flags: 6, addr: flash, offset: 128, data: Buffer.from([1, 2, 3, 4]) },
+                    { name: ".text", flags: 6, addr: flash + 8, offset: 136, data: Buffer.from([5, 6, 7, 8]) }
+                ],
+                programHeaders: [{ offset: 128, vaddr: flash, paddr: flash, filesz: 12, memsz: 12, flags: 5 }]
+            })
+        );
+        assert.strictEqual(elfLoadPlan(gnuElf).needsSegmentElf, false);
+
+        // Multi-PT_LOAD ELF with separate physical load address and uncovered tail materializes all segments.
+        const multiElf = path.join(directory, "multi-load.elf");
+        const seg0 = Buffer.from([0x11, 0x22, 0x33, 0x44, 0xde, 0xad, 0xbe, 0xef]);
+        const seg1 = Buffer.from([0xfe, 0xed, 0xfa, 0xce]);
+        fs.writeFileSync(
+            multiElf,
+            buildElf32({
+                sections: [
+                    { name: "ER_IROM1", flags: 6, addr: flash, offset: 160, data: seg0, size: 4 },
+                    { name: ".data", flags: 3, addr: 0x20000000, offset: 176, data: seg1, size: 4 }
+                ],
+                programHeaders: [
+                    { offset: 160, vaddr: flash, paddr: flash, filesz: 8, memsz: 8, flags: 5 },
+                    { offset: 176, vaddr: 0x20000000, paddr: flash + 0x1000, filesz: 4, memsz: 4, flags: 6 }
+                ]
+            })
+        );
+        const multiPlan = elfLoadPlan(multiElf);
+        assert.strictEqual(multiPlan.needsSegmentElf, true);
+        assert.deepStrictEqual(imageRanges({ file: multiElf }, true), [
+            [flash, flash + 8],
+            [flash + 0x1000, flash + 0x1004]
+        ]);
+        const multiOut = path.join(directory, "multi-load-out.elf");
+        writeSegmentElf(multiElf, multiOut, multiPlan);
+        const multiBuf = fs.readFileSync(multiOut);
+        const multiHdr = readElf32Header(multiBuf);
+        const multiSecs = readSectionEntries(multiBuf, multiHdr);
+        const multiNames = readSectionNames(multiBuf, multiSecs, multiHdr.shstrndx);
+        const s0 = multiSecs[multiNames.indexOf(".ep_load_0")];
+        const s1 = multiSecs[multiNames.indexOf(".ep_load_1")];
+        assert.strictEqual(s0.addr, flash);
+        assert.deepStrictEqual(multiBuf.subarray(s0.offset, s0.offset + s0.size), seg0);
+        assert.strictEqual(s1.addr, flash + 0x1000);
+        assert.deepStrictEqual(multiBuf.subarray(s1.offset, s1.offset + s1.size), seg1);
     });
 } finally {
     fs.rmSync(directory, { recursive: true, force: true });

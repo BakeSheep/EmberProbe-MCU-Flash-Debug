@@ -666,6 +666,88 @@ const consoleCommand = (command) => `-interpreter-exec console ${quote(command)}
             assert(boostedFallback.sent.some((entry) => entry.cmd.includes("monitor reset halt")));
         }
 
+        await scenario(
+            "Materialize segment-complete ELF for Keil scatter-loading launch, boost, bounds, and loadFiles",
+            async () => {
+                const flash = 0x08000000;
+                const keilFile = path.join(root, "keil-scatter.elf");
+                const payload = Buffer.from([0x11, 0x22, 0x33, 0x44, 0x01, 0x02, 0x03, 0x04]);
+                fs.writeFileSync(
+                    keilFile,
+                    buildElf32({
+                        sections: [{ name: "ER_IROM1", flags: 6, addr: flash, offset: 128, data: payload, size: 4 }],
+                        programHeaders: [{ offset: 128, vaddr: flash, paddr: flash, filesz: 8, memsz: 8, flags: 5 }]
+                    })
+                );
+
+                // Default launch swaps exec file to materialized PT_LOAD ELF, preserves symbols, verifies, and restores.
+                const { adapter, mi } = session({});
+                mi.boostReply = ["EP_FLASH_SPEED=10000", "EP_DOWNLOAD_BASE=4000"];
+                mi.imageVerdicts = ["unchanged"];
+                let seenTempPath = "";
+                let tempExistedDuringDownload = false;
+                const origCmd = mi.command.bind(mi);
+                mi.command = async (text, timeout) => {
+                    const match = text.match(/^-file-exec-file "(.+load-0\.elf)"$/);
+                    if (match) seenTempPath = match[1];
+                    if (text === "-target-download" && seenTempPath) {
+                        tempExistedDuringDownload = fs.existsSync(seenTempPath);
+                    }
+                    return origCmd(text, timeout);
+                };
+                await adapter.handle("launch", {
+                    ...defaults,
+                    executable: keilFile,
+                    __emberprobeDownloadSpeedKhz: 10000
+                });
+                const commands = mi.commands.map((item) => item.command);
+                assert(seenTempPath, "uncovered PT_LOAD ELF must materialize a temporary load ELF");
+                assert.strictEqual(tempExistedDuringDownload, true);
+                assert.strictEqual(fs.existsSync(seenTempPath), false, "temporary load ELF directory is cleaned up");
+                const swapIndex = commands.findIndex((cmd) => cmd.includes("load-0.elf"));
+                const downloadIndex = commands.indexOf("-target-download");
+                const compareIndex = commands.indexOf(consoleCommand("compare-sections"));
+                const restoreExecIndex = commands.findIndex(
+                    (cmd, idx) =>
+                        idx > downloadIndex && cmd.startsWith("-file-exec-file") && cmd.includes("keil-scatter.elf")
+                );
+                assert(swapIndex >= 0 && swapIndex < downloadIndex);
+                assert(downloadIndex < compareIndex && compareIndex < restoreExecIndex);
+                assert.strictEqual(
+                    commands.filter((cmd) => cmd.startsWith("-file-exec-and-symbols")).length,
+                    1,
+                    "symbols remain on the original Keil ELF"
+                );
+
+                // Flash bounds check covers the full 8-byte PT_LOAD range (not just 4-byte ER_IROM1).
+                const checked = session({ executable: keilFile, __emberprobeFlashBounds: true });
+                checked.mi.boundsReply = "EP_FLASH_BOUNDS_OK";
+                assert.deepStrictEqual(await checked.adapter.debugImages.download(), { firmware: "programmed" });
+                const checkedCmds = checked.mi.commands.map((item) => item.command);
+                assert.match(checkedCmds[0], new RegExp(`\\{${flash} ${flash + 8}\\}`));
+                assert.match(checkedCmds[1], /-file-exec-file.*load-0\.elf/);
+                assert.strictEqual(checkedCmds[2], "-target-download");
+                assert.match(checkedCmds[3], /-file-exec-file.*keil-scatter\.elf/);
+
+                // Custom loadFiles ELF also uses the materialized PT_LOAD ELF with offset preserved.
+                const custom = session({
+                    ...defaults,
+                    executable: keilFile,
+                    loadFiles: [{ file: keilFile, format: "elf", offset: "0x1000" }]
+                });
+                let loadedTempPath = "";
+                const customOrig = custom.mi.command.bind(custom.mi);
+                custom.mi.command = async (text, timeout) => {
+                    const match = text.match(/load \\"(.+load-0\.elf)\\" 0x1000/);
+                    if (match) loadedTempPath = match[1];
+                    return customOrig(text, timeout);
+                };
+                assert.deepStrictEqual(await custom.adapter.debugImages.download(), { firmware: "programmed" });
+                assert(loadedTempPath, "loadFiles ELF with uncovered PT_LOAD tail loads materialized ELF with offset");
+                assert.strictEqual(fs.existsSync(loadedTempPath), false, "loadFiles temporary ELF is cleaned up");
+            }
+        );
+
         console.log("Debug image validation, symbol/download lifecycle, attach protection and phased hooks passed");
     } finally {
         fs.rmSync(root, { recursive: true, force: true });

@@ -10,7 +10,7 @@ const {
     buildFlashBoundsCommand,
     DOWNLOAD_CLOCK_RESTORE
 } = require("../../skills/_emberprobe/openocd-flash");
-const { imageRanges, validateLoadImage } = require("./flashImageBounds");
+const { imageRanges, validateLoadImage, elfLoadPlan, writeSegmentElf } = require("./flashImageBounds");
 const { inspectElf, MAX_ELF_BYTES } = require("../../skills/_emberprobe/elf-file");
 
 const HOOKS = [
@@ -131,6 +131,22 @@ function normalizeDebugImages(config, cwd = config.cwd || process.cwd()) {
 
 function symbolImages(config) {
     return config.symbolFiles ?? [{ file: config.executable }];
+}
+
+function safeElfLoadPlan(file) {
+    if (!file) return null;
+    try {
+        return elfLoadPlan(file);
+    } catch {
+        return null;
+    }
+}
+
+function materializeSegmentElf(file, directory, name, plan = safeElfLoadPlan(file)) {
+    if (!plan?.needsSegmentElf) return file;
+    const output = path.join(directory, name);
+    writeSegmentElf(file, output, plan);
+    return output;
 }
 
 class DebugImages {
@@ -286,10 +302,18 @@ class DebugImages {
                         "Unable to verify the Flash ranges"
                 );
             if (failed) throw failed;
-            if (config.loadFiles !== undefined) return await this.downloadPrepared(snapshots);
+            if (config.loadFiles !== undefined) {
+                const prepared = snapshots.map((image, index) =>
+                    image.format === "elf"
+                        ? { ...image, file: materializeSegmentElf(image.file, directory, `load-${index}.elf`) }
+                        : image
+                );
+                return await this.downloadPrepared(prepared);
+            }
 
             // Keep GDB's symbols on the user's file and load the exact bytes used by the bounds check.
-            await mi.command(`-file-exec-file ${quote(gdbPath(snapshots[0].file))}`);
+            const execFile = materializeSegmentElf(snapshots[0].file, directory, "load-0.elf");
+            await mi.command(`-file-exec-file ${quote(gdbPath(execFile))}`);
             try {
                 return await this.downloadPrepared();
             } finally {
@@ -301,11 +325,42 @@ class DebugImages {
     }
     /** @returns {Promise<{firmware: "none" | "programmed", downloadClockKhz?: number, speedFallback?: boolean}>} */
     async download(executableStamp = undefined) {
-        const { config } = this.session;
+        const { config, mi } = this.session;
         if (config.attach) return { firmware: "none" };
-        return config.__emberprobeFlashBounds
-            ? this.checkedDownload(executableStamp)
-            : this.downloadPrepared(config.loadFiles);
+        if (config.__emberprobeFlashBounds) return this.checkedDownload(executableStamp);
+        if (config.loadFiles === undefined) {
+            const executable = config.executable ? path.resolve(config.cwd || "", config.executable) : "";
+            const plan = safeElfLoadPlan(executable);
+            if (!plan?.needsSegmentElf) return this.downloadPrepared(undefined);
+            const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), "emberprobe-debug-load-"));
+            try {
+                const execFile = materializeSegmentElf(executable, directory, "load-0.elf", plan);
+                await mi.command(`-file-exec-file ${quote(gdbPath(execFile))}`);
+                try {
+                    return await this.downloadPrepared();
+                } finally {
+                    if (!mi.closed) await mi.command(`-file-exec-file ${quote(gdbPath(config.executable))}`);
+                }
+            } finally {
+                await fs.promises.rm(directory, { recursive: true, force: true });
+            }
+        }
+        const plans = config.loadFiles.map((image) => (image.format === "elf" ? safeElfLoadPlan(image.file) : null));
+        if (!plans.some((plan) => plan?.needsSegmentElf)) return this.downloadPrepared(config.loadFiles);
+        const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), "emberprobe-debug-load-"));
+        try {
+            const prepared = config.loadFiles.map((image, index) =>
+                plans[index]?.needsSegmentElf
+                    ? {
+                          ...image,
+                          file: materializeSegmentElf(image.file, directory, `load-${index}.elf`, plans[index])
+                      }
+                    : image
+            );
+            return await this.downloadPrepared(prepared);
+        } finally {
+            await fs.promises.rm(directory, { recursive: true, force: true });
+        }
     }
     /** @returns {Promise<{firmware: "none" | "programmed", downloadClockKhz?: number, speedFallback?: boolean}>} */
     async downloadPrepared(images = undefined) {
