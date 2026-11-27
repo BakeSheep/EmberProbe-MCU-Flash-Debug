@@ -19,6 +19,22 @@ function parseTargetVoltage(line) {
     return match ? Number(match[1]) : null;
 }
 
+function isBenignUsbTimeoutDrain(line) {
+    const text = String(line || "");
+    return /\busb timeout @\s*\d+/i.test(text) && !/\b(?:command write usb|usb write) timeout @\s*\d+/i.test(text);
+}
+
+// Matches OpenOCD log lines that report an error (excluding Info/Warn/Debug chatter and version banners
+// such as Sysprogs's "libusb1 <commit>" line).
+function isOpenOcdErrorLine(line) {
+    const text = String(line || "");
+    if (/\bError\s*:/i.test(text)) return true;
+    if (/\b(?:Info|Warn|Debug)\s*:/i.test(text)) return false;
+    return /failed|unable to|no device found|\blibusb_(?:open|error_\w+)\b|\blibusb:\s*error\b|already in use|denied|timed out/i.test(
+        text
+    );
+}
+
 function isProbeCommunicationFailure(text) {
     // A bare "USB timeout @" is also the expected 10 ms startup drain. Require the failed-response
     // marker, a USB transport error or an explicit FIFO mismatch before treating it as broken.
@@ -361,7 +377,11 @@ function diagnoseOpenOcdFailure(lines, details = {}) {
             ]
         );
     }
-    if (/timed? ?out|timeout/.test(text)) {
+    const timeoutText = retained
+        .filter((line) => !isBenignUsbTimeoutDrain(line))
+        .join("\n")
+        .toLowerCase();
+    if (/timed? ?out|timeout/.test(timeoutText)) {
         return make("OPENOCD_CONNECTION_TIMEOUT", "connection_timeout", "OpenOCD 与探针或目标 MCU 通信超时。", [
             "检查 USB、目标供电和调试接线。",
             "降低 adapter speed 后重试。"
@@ -414,5 +434,7 @@ module.exports = {
     hintForErrors,
     parseTargetVoltage,
     connectionDetails,
-    isProbeCommunicationFailure
+    isProbeCommunicationFailure,
+    isBenignUsbTimeoutDrain,
+    isOpenOcdErrorLine
 };

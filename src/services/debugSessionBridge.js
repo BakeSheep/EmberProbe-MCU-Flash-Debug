@@ -918,18 +918,13 @@ class DebugSessionBridge {
     async _control(action, requestedThreadId) {
         const session = this.assertUniqueSession();
         const before = this.agentStatus();
-        const threadId = await this._selectThread(requestedThreadId);
-        if (session !== this.activeSession || before.epoch !== this.stopEpoch)
-            throw Object.assign(new Error("The selected debugger changed during thread discovery"), {
-                code: "DEBUG_STATE_CHANGED"
-            });
         const mapping = {
-            pause: { command: "pause", paused: false, args: { threadId }, expect: "paused" },
-            continue: { command: "continue", paused: true, args: { threadId, singleThread: false }, expect: "running" },
-            stepOver: { command: "next", paused: true, args: { threadId, singleThread: false }, expect: "paused" },
-            stepIn: { command: "stepIn", paused: true, args: { threadId, singleThread: false }, expect: "paused" },
-            stepOut: { command: "stepOut", paused: true, args: { threadId, singleThread: false }, expect: "paused" },
-            restart: { command: "restart", paused: null, args: {}, expect: null }
+            pause: { command: "pause", paused: false, expect: "paused", needsThread: true },
+            continue: { command: "continue", paused: true, expect: "running", needsThread: true },
+            stepOver: { command: "next", paused: true, expect: "paused", needsThread: true },
+            stepIn: { command: "stepIn", paused: true, expect: "paused", needsThread: true },
+            stepOut: { command: "stepOut", paused: true, expect: "paused", needsThread: true },
+            restart: { command: "restart", paused: null, expect: null, needsThread: false }
         };
         const operation = mapping[action];
         if (!operation)
@@ -945,6 +940,17 @@ class DebugSessionBridge {
             throw Object.assign(new Error(`${action} requires a paused target`), { code: "TARGET_NOT_PAUSED" });
         if (operation.paused === false && this.paused)
             throw Object.assign(new Error(`${action} requires a running target`), { code: "DEBUG_STATE_INVALID" });
+        const threadId =
+            operation.needsThread || Number.isInteger(requestedThreadId)
+                ? await this._selectThread(requestedThreadId)
+                : Number.isInteger(this.threadId)
+                  ? this.threadId
+                  : null;
+        if (session !== this.activeSession || before.epoch !== this.stopEpoch)
+            throw Object.assign(new Error("The selected debugger changed during thread discovery"), {
+                code: "DEBUG_STATE_CHANGED"
+            });
+        const args = action === "restart" ? {} : action === "pause" ? { threadId } : { threadId, singleThread: false };
         const startEpoch = this.stopEpoch;
         const stateAbort = new AbortController();
         const stateOutcome = this.waitForState(
@@ -964,7 +970,7 @@ class DebugSessionBridge {
         // customRequest(). Observe both concurrently so a confirmed transition is not
         // misreported as BRIDGE_TIMEOUT. The mapped promise also absorbs a late reject.
         const requestOutcome = Promise.resolve()
-            .then(() => session.customRequest(operation.command, operation.args))
+            .then(() => session.customRequest(operation.command, args))
             .then(
                 () => ({ kind: "response", status: null, error: null }),
                 (error) => ({ kind: "requestError", status: null, error })

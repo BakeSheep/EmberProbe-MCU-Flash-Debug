@@ -410,6 +410,47 @@ function fixture(options = {}, overrides = {}) {
     } finally {
         await new Promise((resolve) => blocker.close(resolve));
     }
+    await scenario("startManagedServer does not retry port allocation on probe-busy errors", async () => {
+        const probeBusyStarts = [];
+        const probeBusyHostClass = loadProvider(
+            {},
+            {
+                "./services/debugServerController": {
+                    allocateDebugPorts: async (count) => Array.from({ length: count }, (_, i) => 41000 + i),
+                    OpenOcdDebugController: class extends OpenOcdDebugController {
+                        constructor(config, handlers) {
+                            super(config, handlers, {
+                                resolveLaunch: () => ({}),
+                                createRuntime: () => ({
+                                    start: async () => {
+                                        probeBusyStarts.push(config);
+                                        throw Object.assign(new Error("USB device already in use"), {
+                                            code: "PROBE_BUSY"
+                                        });
+                                    },
+                                    setSamplingEnabled: () => false,
+                                    stop: async () => true
+                                })
+                            });
+                        }
+                    }
+                }
+            }
+        );
+        const probeBusyHost = Object.create(probeBusyHostClass.prototype);
+        probeBusyHost._probeCoordinator = new ProbeCoordinator();
+        probeBusyHost.debugLaunch.lifecycle = { pending: false };
+        probeBusyHost._probeConnectionService = {
+            prepare: async () => ({ probeSerial: "1234" }),
+            recordSuccess: () => {}
+        };
+        await assert.rejects(
+            probeBusyHost.debugLaunch.startManagedServer("openocd", "cmsis-dap.cfg", "stm32f4x.cfg", configuration),
+            (error) => error.code === "PROBE_BUSY"
+        );
+        assert.strictEqual(probeBusyStarts.length, 1, "probe-busy errors must not retry random port allocation");
+    });
+
     console.log("OpenOCD controller, core selection, ports and lease tests passed");
 })().catch((error) => {
     console.error(error);

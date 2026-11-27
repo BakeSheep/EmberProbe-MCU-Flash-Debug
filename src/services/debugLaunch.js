@@ -387,8 +387,10 @@ class DebugLaunch {
                 lastError = error;
                 await server.stop();
                 if (this.managedServer === server) this.managedServer = null;
-                if (fixedTcl || !/address already in use|couldn't bind|bind failed|in use/i.test(error.message || ""))
-                    break;
+                const portInUse =
+                    ["TCL_PORT_IN_USE", "GDB_PORT_IN_USE", "OPENOCD_PORT_IN_USE"].includes(error?.code) ||
+                    /address already in use|couldn't bind|bind failed|port\s+\d+\s+in use/i.test(error.message || "");
+                if (fixedTcl || !portInUse) break;
             }
         }
         throw lastError || new Error("Unable to start managed OpenOCD");

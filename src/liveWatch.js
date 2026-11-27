@@ -21,7 +21,7 @@ const { sampleTick } = require("./samplingCycle");
 const { SamplingSpeedTuner } = require("./samplingSpeed");
 const { TclTransport } = require("./tclTransport");
 const { windowsTimerResolution } = require("./windowsTimerResolution");
-const { connectionDetails } = require("../skills/_emberprobe/openocd-diagnostics");
+const { connectionDetails, isOpenOcdErrorLine } = require("../skills/_emberprobe/openocd-diagnostics");
 const { RuntimeObjectReader, RUNTIME_CYCLE_BYTES, RUNTIME_CYCLE_READS } = require("./services/runtimeObjectReader");
 const { MultiRatePlan, SIDEBAR_INTERVAL_MS } = require("./services/multiRatePlan");
 const { targetCheckMonitor } = require("./chip/targetIdentity");
@@ -822,13 +822,9 @@ class ManagedOpenOcdSession {
         // A GDB/telnet/Tcl client closing its socket (WSA 10054, connection reset) is not a target fault.
         // OpenOCD prints it via LOG_ERROR, so the line arrives as "Error: Error on socket 'GDB': ...".
         if (/^(?:Error\s*:\s*)?Error on socket '/i.test(clean)) return;
-        // "Info : Unable to ..." may just be a normal hint such as a speed reduction; non-Info lines still
-        // detect common connection failures.
-        const isInfo = /\bInfo\s*:/i.test(clean);
-        if (
-            /\bError\s*:/i.test(clean) ||
-            (!isInfo && /failed|unable to|no device found|libusb|in use|denied|timed out/i.test(clean))
-        ) {
+        // Ignore Info/Warn/Debug chatter and OpenOCD version banners (for example "libusb1 <hash>");
+        // report explicit Error lines and unprefixed transport/access failures.
+        if (isOpenOcdErrorLine(clean)) {
             this._error(clean.replace(/^.*?Error\s*:\s*/i, "") || clean);
         }
     }

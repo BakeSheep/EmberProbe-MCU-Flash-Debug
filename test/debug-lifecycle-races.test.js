@@ -292,6 +292,85 @@ const running = '*running,thread-id="all"';
         }
     });
 
+    await scenario("threads while running returns confirmed cache without calling GDB", async () => {
+        const { session, commands, responses } = setup((command) => {
+            if (command === "-thread-info")
+                return '^done,threads=[{id="1",name="IDLE"},{id="2",name="blink"}],current-thread-id="2"';
+            return "^done";
+        });
+        session.rtosAware = true;
+        try {
+            request(session, 1, "threads");
+            await session.queue;
+            assert.deepStrictEqual(responses[0].body.threads, [
+                { id: 1, name: "IDLE" },
+                { id: 2, name: "blink" }
+            ]);
+            commands.length = 0;
+            session.running = true;
+            request(session, 2, "threads");
+            await session.queue;
+            assert.deepStrictEqual(commands, [], "running target must not receive -thread-info");
+            const second = responses.find((response) => response.request_seq === 2);
+            assert.strictEqual(second.success, true);
+            assert.deepStrictEqual(second.body.threads, [
+                { id: 1, name: "IDLE" },
+                { id: 2, name: "blink" }
+            ]);
+        } finally {
+            await session.close();
+        }
+    });
+
+    await scenario("threads falls back only on GDB running-state error and still surfaces other errors", async () => {
+        const runningError =
+            'Cannot execute this command while the target is running.\\nUse the \\"interrupt\\" command to stop the target\\nand then try again.';
+        let replyError = runningError;
+        const { session, responses } = setup((command) =>
+            command === "-thread-info" ? `^error,msg="${replyError}"` : "^done"
+        );
+        try {
+            request(session, 1, "threads");
+            await session.queue;
+            const first = responses.find((response) => response.request_seq === 1);
+            assert.strictEqual(first.success, true);
+            assert.deepStrictEqual(first.body.threads, [{ id: 1, name: "Thread 1" }]);
+
+            replyError = "Remote communication error";
+            request(session, 2, "threads");
+            await session.queue;
+            const second = responses.find((response) => response.request_seq === 2);
+            assert.strictEqual(second.success, false);
+            assert.strictEqual(second.error.showUser, true);
+            assert.strictEqual(second.error.format, "Remote communication error");
+        } finally {
+            await session.close();
+        }
+    });
+
+    await scenario("watch evaluate cancels quietly when target is running or superseded by continue", async () => {
+        const { session, commands, responses } = setup((command) =>
+            command.startsWith("-exec-") ? "^running" : "^done"
+        );
+        try {
+            request(session, 1, "evaluate", { expression: "counter", context: "watch" });
+            request(session, 2, "continue", { threadId: 1 });
+            await session.queue;
+            const watchRes = responses.find((response) => response.request_seq === 1);
+            assert.strictEqual(watchRes.success, false);
+            assert.strictEqual(watchRes.error.showUser, false);
+            assert(!commands.some((command) => command.startsWith("-var-create")));
+
+            request(session, 3, "evaluate", { expression: "counter", context: "watch" });
+            await session.queue;
+            const whileRunning = responses.find((response) => response.request_seq === 3);
+            assert.strictEqual(whileRunning.success, false);
+            assert.strictEqual(whileRunning.error.showUser, false);
+        } finally {
+            await session.close();
+        }
+    });
+
     console.log("Debug execution epochs, bounded stack paging and shutdown cancellation passed");
 })().catch((error) => {
     console.error(error);

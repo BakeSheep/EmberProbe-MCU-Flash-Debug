@@ -297,4 +297,16 @@ scenario("CMSIS-DAP mismatch diagnostics surface quirk and clock tips plus conne
     assert(!("cmsisDapQuirk" in autoDetails));
 });
 
+scenario("Benign USB startup drain timeout does not shadow Flash verify or write diagnostics", () => {
+    const verify = diagnoseOpenOcdFailure([
+        "Debug: 12 100 cmsis_dap_usb_bulk.c:523 cmsis_dap_usb_read(): USB timeout @ 0",
+        "Error: ** Verify Failed **"
+    ]);
+    assert.strictEqual(verify.code, "FLASH_VERIFY_FAILED");
+    const write = diagnoseOpenOcdFailure(["Debug: USB timeout @ 0", "Error: flash write failed"]);
+    assert.strictEqual(write.code, "FLASH_WRITE_FAILED");
+    const realTimeout = diagnoseOpenOcdFailure(["Error: timed out while waiting for target halted"]);
+    assert.strictEqual(realTimeout.code, "OPENOCD_CONNECTION_TIMEOUT");
+});
+
 console.log("OpenOCD parser tests passed");

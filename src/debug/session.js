@@ -59,6 +59,7 @@ class EmberDebugSession extends DebugSession {
         this.consoleLogs = null;
         this.thread = 1;
         this.threads = new Set();
+        this.threadNames = new Map();
         this.rtosAware = false;
         this.handles = new Map();
         this.nextHandle = 1;
@@ -167,7 +168,7 @@ class EmberDebugSession extends DebugSession {
                 "dataBreakpointInfo",
                 "emberprobe.rtosSnapshot"
             ].includes(request.command) ||
-            (request.command === "evaluate" && request.arguments?.context === "hover");
+            (request.command === "evaluate" && ["hover", "watch"].includes(request.arguments?.context));
         const control = ["continue", "next", "stepIn", "stepOut", "restart"].includes(request.command);
         const terminating = ["disconnect", "terminate"].includes(request.command);
         const task = {
@@ -291,6 +292,7 @@ class EmberDebugSession extends DebugSession {
         this.hoverEvaluations.clear();
         this.variableStore.reset();
         this.handles.clear();
+        this.threadNames.clear();
         this.sendEvent(new TerminatedEvent());
     }
     async close() {
@@ -485,6 +487,7 @@ class EmberDebugSession extends DebugSession {
     }
     forgetThread(id) {
         if (!this.threads.delete(id)) return;
+        this.threadNames.delete(id);
         this.hoverEvaluations.clear();
         this.variableStore.invalidateThread(id);
         if (this.selectedFrame?.thread === id) this.selectedFrame = undefined;
@@ -503,12 +506,30 @@ class EmberDebugSession extends DebugSession {
         for (const id of [...this.threads]) if (!seen.has(id)) this.forgetThread(id);
         return seen;
     }
+    rememberThreads(threads) {
+        for (const thread of threads) {
+            const id = Number(thread.id);
+            if (!Number.isInteger(id) || id < 1) continue;
+            const name = thread.name || thread["target-id"];
+            if (name) this.threadNames.set(id, name);
+        }
+    }
+    cachedThreads() {
+        return [...this.threads]
+            .sort((left, right) => left - right)
+            .map((id) => ({ id, name: this.threadNames.get(id) || `Thread ${id}` }));
+    }
     async syncThreads() {
-        return this.recalibrate(threadList(await this.mi.command("-thread-info")).map((thread) => thread.id));
+        const threads = threadList(await this.mi.command("-thread-info"));
+        const ids = this.recalibrate(threads.map((thread) => thread.id));
+        this.rememberThreads(threads);
+        return ids;
     }
     async seedThreads() {
         const result = await this.mi.command("-thread-info");
-        const ids = this.recalibrate(threadList(result).map((thread) => thread.id));
+        const threads = threadList(result);
+        const ids = this.recalibrate(threads.map((thread) => thread.id));
+        this.rememberThreads(threads);
         const current = Number(result["current-thread-id"]);
         this.thread = ids.has(current) ? current : ([...ids].sort((left, right) => left - right)[0] ?? null);
     }
@@ -1201,12 +1222,22 @@ class EmberDebugSession extends DebugSession {
             case "emberprobe.sidebarDataBreakpoints":
                 return this.dataBreakpoints.request(args);
             case "threads": {
-                const result = await this.mi.command("-thread-info");
+                if (this.running) return { threads: this.cachedThreads() };
+                let result;
+                try {
+                    result = await this.mi.command("-thread-info");
+                } catch (error) {
+                    this.checkRequest();
+                    if (/cannot execute this command while the target is running/i.test(error.message || ""))
+                        return { threads: this.cachedThreads() };
+                    throw error;
+                }
                 this.checkRequest();
                 const threads = threadList(result);
                 // The client re-reads the list after every stop, so this is also the point where a
                 // task that vanished without a =thread-exited record gets pruned.
                 if (this.threadAware) this.recalibrate(threads.map((t) => t.id));
+                this.rememberThreads(threads);
                 return {
                     threads: threads.map((t) => ({
                         id: Number(t.id),

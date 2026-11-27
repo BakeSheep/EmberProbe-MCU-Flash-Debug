@@ -795,6 +795,44 @@ async function testBackgroundStatusBroadcasts(debugType) {
             bridge.dispose();
         }
     });
+    await scenario("Control validates state and skips threads discovery for restart while running", async () => {
+        const { DebugSessionBridge } = require("../src/services/debugSessionBridge");
+        const bridge = new DebugSessionBridge();
+        const requests = [];
+        const session = {
+            id: "running-1",
+            type: "emberprobe",
+            configuration: {},
+            customRequest: async (command, args) => {
+                requests.push({ command, args });
+                if (command === "restart") {
+                    queueMicrotask(() => bridge.handleMessage(session, { type: "event", event: "stopped" }));
+                    return {};
+                }
+                return {};
+            }
+        };
+        try {
+            bridge.attach(session);
+            bridge.handleMessage(session, {
+                type: "response",
+                command: "initialize",
+                success: true,
+                body: { supportsRestartRequest: true }
+            });
+            await assert.rejects(bridge.control("continue"), (error) => error.code === "TARGET_NOT_PAUSED");
+            assert.deepStrictEqual(requests, [], "invalid running-state control must not query threads");
+            const restarted = await bridge.control("restart");
+            assert.strictEqual(restarted.action, "restart");
+            assert.deepStrictEqual(
+                requests.map((entry) => entry.command),
+                ["restart"],
+                "restart does not query threads while running"
+            );
+        } finally {
+            bridge.dispose();
+        }
+    });
 })().catch((error) => {
     console.error(error);
     process.exitCode = 1;

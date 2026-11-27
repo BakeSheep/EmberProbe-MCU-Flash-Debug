@@ -91,9 +91,9 @@ function setup() {
         const { mi, session } = setup();
         const gate = deferred();
         mi.block = { command: "-thread-info", ...gate };
-        session.running = true;
         session.dispatchRequest({ seq: 1, command: "threads" });
         await tick();
+        session.running = true;
         session.dispatchRequest({ seq: 2, command: "pause" });
         assert(mi.commands.includes("-exec-interrupt --all"), "pause bypasses an unresolved read");
         gate.resolve();
@@ -198,6 +198,10 @@ function setup() {
         assert.deepStrictEqual(mi.commands, []);
         session.config.performanceTrace = true;
         session.dispatchRequest({ seq: 1, command: "threads" });
+        await session.queue;
+        assert(session.events.some((e) => e.body?.output?.includes('"miCommands":0')));
+        session.running = false;
+        session.dispatchRequest({ seq: 2, command: "threads" });
         await session.queue;
         assert(session.events.some((e) => e.body?.output?.includes('"miCommands":1')));
         session.end();

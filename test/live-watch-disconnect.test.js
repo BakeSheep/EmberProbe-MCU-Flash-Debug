@@ -172,4 +172,40 @@ scenario("Debug session tolerates recoverable mismatches during tentative downlo
     assert.strictEqual(events[0].code, "PROBE_COMMUNICATION_FAILED");
 });
 
+scenario("OpenOCD version banners and non-error log levels do not surface as live errors", () => {
+    const { SamplingSpeedTuner } = require("../src/samplingSpeed");
+    const errors = [];
+    const session = new ManagedOpenOcdSession({}, { onError: (msg) => errors.push(msg) });
+    const targetCheck = { line: () => false };
+    for (const benign of [
+        "Open On-Chip Debugger 0.12.0 (2026-03-02) [https://github.com/sysprogs/openocd]",
+        "libusb1 d52e355daa09f17ce64819122cb067b8a2ee0d4b",
+        "Info : Unable to match requested speed 5000 kHz, using 1800 kHz",
+        'Warn : keep_alive() was not invoked in the 1000 ms timelimit. GDB alive packet not sent! (1120). Workaround: increase "set remotetimeout" in GDB',
+        "Warn : Flash bank already in use by target",
+        "Debug: USB timeout @ 0"
+    ]) {
+        session._handleServerLog(benign, targetCheck);
+    }
+    assert.deepStrictEqual(errors, [], "benign banners and Warn/Debug lines must not emit onError");
+
+    for (const realError of [
+        "libusb_open() failed with LIBUSB_ERROR_ACCESS",
+        "LIBUSB_ERROR_BUSY",
+        "Error: unable to find a matching CMSIS-DAP device"
+    ]) {
+        const found = [];
+        const errSession = new ManagedOpenOcdSession({}, { onError: (msg) => found.push(msg) });
+        errSession._handleServerLog(realError, targetCheck);
+        assert.strictEqual(found.length, 1, realError);
+    }
+
+    const tuner = new SamplingSpeedTuner({ options: { probe: "cmsis-dap.cfg" }, mode: "standalone" });
+    tuner.probingActive = true;
+    assert.strictEqual(tuner.handleTentativeLog("libusb1 d52e355daa09f17ce64819122cb067b8a2ee0d4b"), false);
+    assert.strictEqual(tuner.handleTentativeLog("Warn : target halted"), false);
+    assert.strictEqual(tuner.handleTentativeLog("Debug: USB timeout @ 0"), false);
+    assert.strictEqual(tuner.handleTentativeLog("Error: Failed to read memory"), true);
+});
+
 console.log("Webview & live session tests passed");
