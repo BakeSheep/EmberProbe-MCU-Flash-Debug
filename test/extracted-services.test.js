@@ -4,6 +4,8 @@ const { WatchListStore, appendMissingWatchItems } = require("../src/services/wat
 const { createChipParser } = require("../src/chip/parser");
 const { parseDwarf } = require("../src/dwarf");
 const { createFixture } = require("./helpers/service-fixture");
+const { scenario } = require("./helpers/scenario");
+const { CACHE_KEYS } = require("../src/cacheKeys");
 (async () => {
     const existing = [
         { name: "shared", type: "f32" },
@@ -39,6 +41,18 @@ const { createFixture } = require("./helpers/service-fixture");
         await store.save("watch", [{ name: "tick", address: 0 }]);
         assert.strictEqual(store.read("watch")[0].address, 1);
         assert.strictEqual(store.read("watch"), store.read("watch"));
+        await scenario("Save write card presentation changes without restarting sampling", async () => {
+            const key = CACHE_KEYS.sidebarWriteList;
+            const item = { name: "tick", type: "u32", min: 0, max: 10, value: 2 };
+            assert.strictEqual(await store.save(key, [item]), true);
+            const before = changed;
+            const next = { ...item, value: 3, max: 12 };
+            assert.strictEqual(await store.save(key, [next]), false);
+            assert.strictEqual(changed, before);
+            assert.strictEqual(store.read(key)[0].value, 3);
+            assert.strictEqual(await store.save(key, [{ ...next, type: "i32" }]), true);
+            assert.strictEqual(changed, before + 1);
+        });
         symbols = [{ name: "tick", address: 2 }];
         store.invalidate("watch");
         assert.strictEqual(store.read("watch")[0].address, 2);

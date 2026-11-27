@@ -314,8 +314,8 @@ class DebugLaunch {
                             void this.host._probeConnectionService.recordSuccess(server.options);
                     },
                     onSample: (samples, t, consumers) => this.host._sampling.handleRawSamples(samples, t, consumers),
-                    onSampleGap: () => {
-                        if (this.managedServer === server) this.host._sampling.handleSampleGap();
+                    onSampleGap: (gap) => {
+                        if (this.managedServer === server) this.host._sampling.handleSampleGap(gap);
                     },
                     onStatus: (status) => {
                         if (this.managedServer !== server) return;

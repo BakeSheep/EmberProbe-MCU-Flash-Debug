@@ -99,6 +99,7 @@ function run(
             args: args.map((value) => (value instanceof Error ? serializeError(value) : value)),
             state: state()
         });
+    let preserveSidebarFrames = false;
     const session = makeSession(
         { ...options, isolated: false },
         {
@@ -107,6 +108,7 @@ function run(
                     samples,
                     t,
                     generation,
+                    preserveSidebarFrames,
                     consumers: consumers && { graphNames: consumers.graphNames, sidebarNames: consumers.sidebarNames },
                     bytes: samples.reduce((n, sample) => n + sampleBytes(sample), 0),
                     queuedAt: now()
@@ -130,10 +132,11 @@ function run(
     // The sidebar shows only the latest value of each variable, so a queued sidebar-only tick is replaced
     // by the next one instead of accumulating. Graph ticks are never merged: each one is a waveform point.
     function coalesceSidebar(entry) {
-        if (!sidebarOnly(entry)) return;
+        if (!sidebarOnly(entry) || entry.preserveSidebarFrames) return;
         for (let index = queued.length - 1; index >= 0; index--) {
             const previous = queued[index];
-            if (!sidebarOnly(previous) || previous.generation !== entry.generation) continue;
+            if (!sidebarOnly(previous) || previous.preserveSidebarFrames || previous.generation !== entry.generation)
+                continue;
             queued.splice(index, 1);
             queuedBytes -= previous.bytes;
             const names = new Set(entry.samples.map((sample) => sample.name));
@@ -158,12 +161,20 @@ function run(
             const oldest = queued.shift();
             queuedBytes -= oldest.bytes;
             dropped++;
-            if (sidebarOnly(oldest)) continue;
+            const chart = !sidebarOnly(oldest);
+            const sidebar = oldest.preserveSidebarFrames && oldest.consumers?.sidebarNames?.length > 0;
+            if (!chart && !sidebar) continue;
             // Consecutive drops of one generation form one interval; a newer plan replaces an older marker.
             if (gap?.generation === oldest.generation) {
                 gap.gap.endT = oldest.t;
                 gap.gap.batches++;
-            } else gap = { generation: oldest.generation, gap: { startT: oldest.t, endT: oldest.t, batches: 1 } };
+                if (chart) delete gap.gap.chart;
+            } else
+                gap = {
+                    generation: oldest.generation,
+                    gap: { startT: oldest.t, endT: oldest.t, batches: 1, ...(!chart && { chart: false }) }
+                };
+            if (sidebar) gap.gap.sidebar = true;
         }
         if (!dropped) return;
         droppedBatches += dropped;
@@ -245,6 +256,8 @@ function run(
             )
                 throw new Error("Unknown sampling operation");
             if (["setSamplingEnabled", "setSamplingPlan"].includes(method)) generation = message.generation;
+            if (method === "setSamplingPlan") preserveSidebarFrames = args[0]?.preserveSidebarFrames === true;
+            if (method === "setWatch") preserveSidebarFrames = false;
             // setSamplingPlan changes the host generation, so its queued old-generation batches are stale.
             // setWatch keeps the generation: retain its queued batches until the host acknowledges them.
             if (session.unlimitedActive && ["stop", "setSamplingPlan"].includes(method)) clearBacklog();

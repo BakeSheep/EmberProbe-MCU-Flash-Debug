@@ -169,17 +169,25 @@ const sample = (item, read) =>
         p._sampling._postSidebarBatch([], [{ name: "h", tree: { value } }], t);
     }
     p._sampling._flushPendingWebviewSamples();
-    for (const [messages, values] of [
-        [posted, ["error"]],
-        [sidebarPosted, ["good", "error"]]
-    ]) {
-        const composites = messages.filter((message) => message.type === "liveCompositeSample");
-        assert.strictEqual(composites.length, 1);
-        assert.deepStrictEqual(
-            composites[0].samples,
-            values.map((value) => ({ name: "h", tree: { value } }))
-        );
-    }
+    assert.deepStrictEqual(posted[0].samples, [{ name: "h", tree: { value: "error" } }]);
+    assert.strictEqual(sidebarPosted.length, 1);
+    assert.strictEqual(sidebarPosted[0].type, "sidebarSampleBatch");
+    assert.deepStrictEqual(
+        sidebarPosted[0].frames.map(({ t, composites }) => [t, composites[0].tree.value]),
+        [
+            [1, "good"],
+            [2, "error"]
+        ]
+    );
+
+    // Without dynamic write cards, high-rate scalar-only batches still coalesce in the host.
+    sidebarPosted.length = 0;
+    p._sampling._postSidebarBatch([{ name: "v", value: 1 }], [], 10);
+    p._sampling._postSidebarBatch([{ name: "v", value: 2 }], [], 11);
+    p._sampling._flushPendingWebviewSamples();
+    assert.strictEqual(sidebarPosted.length, 1);
+    assert.strictEqual(sidebarPosted[0].frames.length, 1);
+    assert.deepStrictEqual(sidebarPosted[0].frames[0].scalars, [{ name: "v", value: 2 }]);
 
     // Sidebar: runtime cards read only what they opened.
     const symbol = { name: "g", address: base, size: 12, isComposite: true, runtimeLayout: { root: 3, types } };

@@ -180,15 +180,15 @@ const { loadProvider } = require("./helpers/load-provider");
         _debugBridge: { activeSession: a },
         _latestSidebarSamples: new Map([["value", 1]]),
         _livePanels: new Map([[1, entry]]),
-        _webviewView: { webview: { postMessage: (message) => notices.push(message) } },
-        _pendingSidebarScalars: [1]
+        _webviewView: { webview: { postMessage: (message) => notices.push(message) } }
     });
+    host._sampling._sidebarFrames.push({ scalars: [1] });
     Object.assign(host.debugLaunch, { managedGroup: { id: "dual" } });
     const scope0 = host._debugSamplingScope("watch");
     host._syncDebugSampleContext();
     assert.strictEqual(host._latestSidebarSamples.size, 0);
     assert.strictEqual(entry.latestSamples.size, 0);
-    assert.deepStrictEqual(host._pendingSidebarScalars, []);
+    assert.deepStrictEqual(host._sampling._sidebarFrames, []);
     assert.deepStrictEqual(entry._pendingScalars, []);
     assert.strictEqual(notices.length, 2);
     host._syncDebugSampleContext();

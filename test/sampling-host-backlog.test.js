@@ -9,6 +9,7 @@ const { SamplingCoordinator } = require("../src/services/samplingCoordinator");
 const { ChartHistoryStore } = require("../src/services/chartHistoryStore");
 const { HostLoopDelay } = require("../src/services/hostLoopDelay");
 const { loadProvider } = require("./helpers/load-provider");
+const { scenario } = require("./helpers/scenario");
 
 const graph = { graphNames: ["g"], sidebarNames: [] };
 const sidebar = { graphNames: [], sidebarNames: ["a", "b"] };
@@ -31,6 +32,7 @@ function harness({ unlimited = false } = {}) {
         setSamplingEnabled(value) {
             this.samplingEnabled = value;
         },
+        setSamplingPlan() {},
         stop() {}
     };
     run(
@@ -158,6 +160,30 @@ function testSidebarCoalescing() {
         ],
         "each sidebar variable keeps its latest value"
     );
+}
+
+async function testDynamicSidebarFrames() {
+    await scenario("Preserve sidebar write observations and report dropped frames in order", async () => {
+        const h = harness();
+        assert.strictEqual((await h.request(1, "setSamplingPlan", [{ preserveSidebarFrames: true }])).error, undefined);
+        h.sample(1, sidebar);
+        h.sample(2, sidebar);
+        h.sample(3, sidebar);
+        h.ack();
+        assert.deepStrictEqual(
+            h.posted()[1].batch.map((batch) => batch.t),
+            [2, 3]
+        );
+        h.sample(4, sidebar);
+        h.advance(30001);
+        h.sample(5, sidebar);
+        h.ack();
+        assert.deepStrictEqual(h.posted()[2].batch[0], {
+            generation: 0,
+            gap: { startT: 4, endT: 4, batches: 1, chart: false, sidebar: true }
+        });
+        assert.strictEqual(h.posted()[2].batch[1].t, 5);
+    });
 }
 
 function testUnlimitedAgeHold() {
@@ -312,6 +338,21 @@ async function testProviderWiring() {
         ["markGap", "scope:a"]
     ]);
 
+    const sidebarGapNotices = [];
+    let holdResetCount = 0;
+    gap._latestSidebarSamples = new Map([["x", { name: "x", value: 1 }]]);
+    gap._runtimeSampleHold = { reset: () => holdResetCount++ };
+    gap._webviewView = { webview: { postMessage: (message) => sidebarGapNotices.push(message) } };
+    gap._sampling._sidebarFrames.push({ t: 10, scalars: [{ name: "x", value: 1 }], composites: [] });
+    gap._sampling.handleSampleGap({ sidebar: true, chart: false });
+    assert.strictEqual(gap._latestSidebarSamples.size, 0);
+    assert.strictEqual(holdResetCount, 1);
+    assert.deepStrictEqual(sidebarGapNotices, [
+        { type: "sidebarSampleBatch", frames: [{ t: 10, scalars: [{ name: "x", value: 1 }], composites: [] }] },
+        { type: "sidebarSampleBatch", frames: [{ gap: true }] }
+    ]);
+    assert.strictEqual(calls.length, 2, "chart=false sidebar gap does not trigger chart history markGap");
+
     const make = (session, hasDebugSession = !session) => {
         const p = Object.create(P.prototype);
         const rows = [];
@@ -369,6 +410,7 @@ async function testProviderWiring() {
     await testDeliveryHold();
     await testBudgetGap();
     testSidebarCoalescing();
+    await testDynamicSidebarFrames();
     testUnlimitedAgeHold();
     await testSessionGapDispatch();
     testHistoryGap();

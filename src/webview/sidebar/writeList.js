@@ -142,6 +142,8 @@
             latestSeq = Object.create(null),
             inFlightSeqs = Object.create(null),
             retiredSeq = Object.create(null),
+            drafts = new Map(),
+            submitted = new Map(),
             // Last value known to be on the target per write card; a failed write rolls back to it.
             confirmed = Object.create(null),
             seq = 0,
@@ -248,6 +250,8 @@
                 delete inFlightSeqs[name];
             }
             delete latestSeq[name];
+            drafts.delete(name);
+            submitted.delete(name);
             const card = cells[name];
             if (card) {
                 card.sliderEdited = false;
@@ -324,7 +328,7 @@
                 state.writeRanges.some(({ start, end: limit }) => entry.address >= start && end <= limit)
             );
         }
-        function post(item) {
+        function post(item, draft) {
             if (!page.post || !has(item.name)) return;
             const candidate = item.fromWatch ? watchWrites.entry(item.name) : null;
             const gate = gateKey(item, candidate);
@@ -334,40 +338,52 @@
             }
             latestSeq[item.name] = ++seq;
             (inFlightSeqs[item.name] ||= new Set()).add(seq);
+            submitted.set(item.name, draft);
             cells[item.name]?.input.classList.add("pending");
             page.post({
                 type: "writeVariable",
                 name: item.name,
-                value: item.value,
+                value: draft.value,
                 seq,
                 ...(item.fromWatch
                     ? { fromWatch: true, binding: item.writeBinding, writeContext: candidate.entry.writeContext }
                     : {})
             });
         }
-        function send(item, immediate) {
+        function send(item, immediate, release = false) {
             const name = item.name;
+            const draft = release ? drafts.get(name) : { value: item.value, sent: false };
+            if (!draft) return;
+            drafts.set(name, draft);
             if (timers[name]) {
                 clearTimeout(timers[name]);
                 delete timers[name];
             }
+            if (draft.sent) {
+                if (submitted.get(name) !== draft && name in confirmed) {
+                    cells[name]?.setVal(confirmed[name]);
+                    drafts.delete(name);
+                }
+                return;
+            }
             const now = Date.now();
+            const submit = () => {
+                draft.sent = true;
+                lastAt[name] = Date.now();
+                post(item, draft);
+            };
             const later = (wait) => {
                 timers[name] = setTimeout(() => {
                     delete timers[name];
-                    lastAt[name] = Date.now();
-                    post(item);
+                    submit();
                 }, wait);
             };
-            if (immediate) {
-                lastAt[name] = now;
-                post(item);
-            } else if (access.halted) later(PAUSED_WRITE_SETTLE_MS);
+            if (immediate) submit();
+            else if (access.halted) later(PAUSED_WRITE_SETTLE_MS);
             else {
                 const wait = WRITE_INTERVAL_MS - (now - (lastAt[name] || 0));
                 if (wait > 0) return later(wait);
-                lastAt[name] = now;
-                post(item);
+                submit();
             }
         }
         function setBound(item, key, v) {
@@ -616,9 +632,10 @@
                 send(item, false);
             });
             slider.addEventListener("change", () => {
-                if (item.fromWatch && !card.sliderEdited) return;
+                if (!card.sliderEdited) return;
                 card.sliderEdited = false;
-                setValue(Number(slider.value), true);
+                save();
+                send(item, true, true);
             });
             if (!item.isBoolean) {
                 bindBound(minL, item, "min", syncSlider);
@@ -743,6 +760,8 @@
             }
             delete latestSeq[m.name];
             delete inFlightSeqs[m.name];
+            const sent = submitted.get(m.name);
+            submitted.delete(m.name);
             const card = cells[m.name];
             if (card) {
                 card.input.classList.remove("pending");
@@ -754,8 +773,11 @@
                     state.latestText[m.name] = m.valueText ?? null;
                     state.latestEnum[m.name] = m.enumText ?? null;
                     const value = isWideInt(card.item.type) ? (m.valueText ?? m.value) : m.value;
-                    card.setVal(value);
                     confirmed[m.name] = value;
+                    if (!card.sliderEdited && drafts.get(m.name) === sent) {
+                        drafts.delete(m.name);
+                        card.setVal(value);
+                    }
                     if (card.item.fromWatch) save();
                 } else {
                     // Show what the target still holds, not the rejected value, so steps start from it.
@@ -789,7 +811,12 @@
             for (const card of Object.values(cells)) if (card.item.fromWatch) applyGate(card);
             page.refreshMenu?.();
         }
-        function sampled(samples) {
+        function sampled(samples, atomic = false) {
+            if (atomic) {
+                watchWrites.sampled(samples, undefined, true);
+                refreshWatchGates();
+                return;
+            }
             const focused = document.activeElement;
             const active = Object.values(cells).filter(
                 ({ item, input, slider, sliderEdited }) =>
@@ -806,6 +833,23 @@
             });
             refreshWatchGates();
         }
+        function invalidate() {
+            watchWrites.invalidate();
+            refreshWatchGates();
+        }
+        function sampleBatch(frames, updateScalars, updateComposites) {
+            for (const frame of frames || []) {
+                if (frame.gap) {
+                    invalidate();
+                    continue;
+                }
+                const scalars = frame.scalars || [];
+                const composites = frame.composites || [];
+                sampled([...scalars, ...composites], true);
+                if (scalars.length) updateScalars(scalars, false);
+                if (composites.length) updateComposites(composites, false);
+            }
+        }
         // Sampled values move idle cards; a card being dragged, typed into or waiting for a result keeps its value.
         function sync() {
             state.writeList.forEach((item) => {
@@ -814,7 +858,7 @@
                 const candidate = item.fromWatch ? watchWrites.entry(item.name) : null;
                 if (item.fromWatch ? applyGate(card, candidate) : gateKey(item)) return;
                 if (Date.now() - (lastAt[item.name] || 0) < 1000) return;
-                if (timers[item.name]) return;
+                if (card.sliderEdited || timers[item.name]) return;
                 if (card.input.classList.contains("pending")) return;
                 const ae = document.activeElement;
                 if (ae === card.input || ae === card.slider) return;
@@ -841,6 +885,8 @@
             for (const item of state.writeList) if (item.fromWatch) cancelPending(item.name, true);
             inFlightSeqs = Object.create(null);
             retiredSeq = Object.create(null);
+            drafts.clear();
+            submitted.clear();
             state.writeList = items.map((item) => {
                 const binding = item.fromWatch && watchWriteBinding(item.writeBinding);
                 return binding ? { ...item, ...binding, writeBinding: binding } : item;
@@ -859,10 +905,8 @@
             sync,
             menu: watchWrites.menu,
             sampled,
-            invalidate() {
-                watchWrites.invalidate();
-                refreshWatchGates();
-            },
+            sampleBatch,
+            invalidate,
             setExpansions(expansions) {
                 watchWrites.setExpansions(expansions);
                 refreshWatchGates();

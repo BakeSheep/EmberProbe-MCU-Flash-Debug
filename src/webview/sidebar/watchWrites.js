@@ -28,14 +28,18 @@
         scalar: "sb.writeScalarOnly",
         type: "sb.writeTypeUnknown"
     };
-    function sampleNodes(tree, path, found, depth = 0, valid = true) {
+    function sampleNodes(tree, path, found, depth = 0, failure = null) {
         if (!tree || depth > runtime.MAX_LAYOUT_PATH_DEPTH || found.size >= 2000) return;
-        valid &&= !tree.unavailable && !tree.unobservable && !tree.stale && !tree.unavailableCode;
-        found.set(path, { node: tree, valid });
+        if (tree.stale || tree.unobservable || tree.unavailable || tree.unavailableCode)
+            failure =
+                !tree.stale && failure !== "invalid" && tree.unavailableCode === "LIVE_READ_BUDGET_EXCEEDED"
+                    ? "budget"
+                    : "invalid";
+        found.set(path, { node: tree, failure });
         for (const member of tree.members || [])
-            sampleNodes(member, runtime.layoutMemberPath(path, member), found, depth + 1, valid);
+            sampleNodes(member, runtime.layoutMemberPath(path, member), found, depth + 1, failure);
         for (const element of tree.elements || [])
-            sampleNodes(element, path + "[" + element.index + "]", found, depth + 1, valid);
+            sampleNodes(element, path + "[" + element.index + "]", found, depth + 1, failure);
     }
     const fixedStorage = (node) =>
         node &&
@@ -154,11 +158,6 @@
             const symbol = state.symbols.get(runtime.variableBaseName(name)) || watch;
             const parent = latest(watch.name);
             const exact = name === watch.name ? null : latest(name);
-            if (parent?.sample.tree && !parent.nodes) {
-                parent.nodes = new Map();
-                sampleNodes(parent.sample.tree, watch.name, parent.nodes);
-            }
-            const parentHasLeaf = name === watch.name ? !!parent : !!parent?.nodes?.has(name);
             // A leaf may be sampled independently while its owner is folded. Only use it if
             // the decoder supplied a real leaf address and type, or reported that it is stale.
             const separate =
@@ -167,22 +166,60 @@
                     exact.sample.stale ||
                     exact.sample.value == null ||
                     (Number.isSafeInteger(exact.sample.address) && exact.sample.type));
-            const sameCycle =
-                separate && parent && Number.isFinite(exact.sample.t) && exact.sample.t === parent.sample.t;
-            const record = separate && (!parentHasLeaf || sameCycle || newer(exact, parent)) ? exact : parent;
-            if (!record) return { key: "sb.writeSampleRequired" };
-            let node = record.sample;
-            let valid = !node.diagnostic && !node.stale;
-            if (parent?.sample.tree) {
-                if (record === parent) {
-                    const leaf = parent.nodes.get(name);
-                    node = leaf?.node;
-                    valid &&= !!leaf?.valid;
+            const fromParent = () => {
+                if (!parent?.sample.tree) return readEntry(name, symbol, parent, name === watch.name);
+                if (!parent.nodes) {
+                    parent.nodes = new Map();
+                    sampleNodes(parent.sample.tree, watch.name, parent.nodes);
                 }
-            } else if (record === parent && name !== watch.name) valid = false;
+                const leaf = parent.nodes.get(name);
+                if (leaf) return readEntry(name, symbol, parent, true, leaf.node, leaf.failure);
+                // A failed ancestor covers an absent descendant. A folded subtree carries no evidence about it.
+                for (let path = name; path.length > watch.name.length;) {
+                    const next = path.replace(/(?:->|\.)[^.[\]]+$|\[\d+\]$/, "");
+                    if (next === path) break;
+                    path = next;
+                    const ancestor = parent.nodes.get(path);
+                    if (ancestor?.failure) return { key: "sb.writeSampleRequired", failure: ancestor.failure };
+                    if (ancestor) break;
+                }
+                return { key: "sb.writeSampleRequired", failure: "uncovered" };
+            };
+            const sameTimestamp =
+                Number.isFinite(exact?.sample.t) &&
+                Number.isFinite(parent?.sample.t) &&
+                exact.sample.t === parent.sample.t;
+            const sameCycle =
+                separate &&
+                parent &&
+                (sameTimestamp ||
+                    (exact.frame === parent.frame &&
+                        (!Number.isFinite(exact.sample.t) || !Number.isFinite(parent.sample.t))));
+            if (!sameCycle) {
+                if (separate && newer(exact, parent)) return readEntry(name, symbol, exact, true);
+                const branch = fromParent();
+                if (separate && !branch.entry && branch.failure === "uncovered")
+                    return readEntry(name, symbol, exact, true);
+                return branch;
+            }
+            const leaf = readEntry(name, symbol, exact, true);
+            const branch = fromParent();
+            if (leaf.entry && branch.entry) {
+                if (JSON.stringify(leaf.entry.writeBinding) !== JSON.stringify(branch.entry.writeBinding))
+                    return { key: "sb.writeBindingChanged" };
+                return leaf;
+            }
+            if (!leaf.entry && leaf.failure !== "budget") return leaf;
+            if (!branch.entry && !["budget", "uncovered"].includes(branch.failure)) return branch;
+            return leaf.entry ? leaf : branch;
+        }
+        function readEntry(name, symbol, record, covered, node = record?.sample, failure = null) {
+            if (record?.sample.diagnostic?.code === "LIVE_READ_BUDGET_EXCEEDED") failure = "budget";
+            const valid = covered && record && !record.sample.diagnostic && !record.sample.stale && !failure;
             if (valid && node && !Object.prototype.hasOwnProperty.call(node, "value"))
                 return { key: "sb.writeScalarOnly" };
-            if (!valid || node?.value === null || node?.value === undefined) return { key: "sb.writeSampleRequired" };
+            if (!valid || node?.value === null || node?.value === undefined)
+                return { key: "sb.writeSampleRequired", failure: failure || "invalid" };
             if (node.isPointer) return { key: "sb.writePointerStorage" };
             let access;
             if (typeof node.writeRestriction === "string") {
@@ -242,14 +279,15 @@
                 }
             };
         }
-        /** @param {any[]} samples @param {(name: string) => void} [received] */
-        function sampled(samples, received = () => {}) {
+        /** @param {any[]} samples @param {(name: string) => void} [received] @param {boolean} [atomic] */
+        function sampled(samples, received = () => {}, atomic = false) {
             const watch = get();
+            const frame = ++watch.order;
             for (const sample of samples || []) {
                 if (!Number.isSafeInteger(sample.writeContext) || sample.writeContext < (watch.context || 1)) continue;
                 if (watch.expansions[sample.sampleOwner || sample.name]?.length === 0) continue;
                 const previous = watch.samples.get(sample.name);
-                const record = { sample, order: ++watch.order, nodes: null };
+                const record = { sample, frame, order: ++watch.order, nodes: null };
                 if (
                     previous &&
                     (previous.sample.writeContext > sample.writeContext ||
@@ -259,8 +297,9 @@
                 watch.samples.set(sample.name, record);
                 if (sample.writeContext !== watch.context) continue;
                 for (const name of watch.blocked) if (below(name, sample.name)) watch.blocked.delete(name);
-                received(sample.name);
+                if (!atomic) received(sample.name);
             }
+            if (atomic) received("");
         }
         function invalidate() {
             get().samples.clear();

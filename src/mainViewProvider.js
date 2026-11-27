@@ -542,10 +542,7 @@ class MainViewProvider {
         this._debugReadPlanKey = "";
         this._runtimeSampleHold?.reset();
         this._latestSidebarSamples?.clear();
-        if (this._sidebarBatchTimer) clearTimeout(this._sidebarBatchTimer);
-        this._sidebarBatchTimer = null;
-        this._pendingSidebarScalars = [];
-        this._pendingSidebarComposites = [];
+        this._sampling.flushSidebarSamples(true);
         this._webviewView?.webview.postMessage({ type: "debugSessionChanged", sessionId });
         for (const entry of this._livePanels?.values() || []) {
             entry.latestSamples?.clear();
@@ -870,18 +867,22 @@ class MainViewProvider {
             : selected;
         const persisted = this._watchIdentities(normalized);
         if (key === CACHE_KEYS.sidebarWatchList) await this._sidebarDataBreakpoints?.pruneWatchList(normalized);
-        await this._watchLists.save(key, persisted);
-        this._sampling.pruneSampleMap(this._latestSidebarSamples, [
-            CACHE_KEYS.sidebarWatchList,
-            CACHE_KEYS.sidebarWriteList
-        ]);
-        for (const entry of this._livePanels.values())
-            this._sampling.pruneSampleMap(entry.latestSamples, entry.watchKey);
-        await this._sampling.refreshSamplingPlan();
+        const planChanged = await this._watchLists.save(key, persisted);
+        if (planChanged !== false) {
+            this._sampling.pruneSampleMap(this._latestSidebarSamples, [
+                CACHE_KEYS.sidebarWatchList,
+                CACHE_KEYS.sidebarWriteList
+            ]);
+            for (const entry of this._livePanels.values())
+                this._sampling.pruneSampleMap(entry.latestSamples, entry.watchKey);
+            await this._sampling.refreshSamplingPlan();
+        }
         // Selection/value changes do not change ELF metadata. Echoing a local sidebar edit
         // also replaces the active write input and interrupts wheel/slider gestures.
         if (syncSidebar) this._syncSidebarTarget((message) => this._webviewView?.webview.postMessage(message), true);
-        for (const entry of this._livePanels.values()) this._syncGraphTarget(entry, true);
+        if (planChanged !== false) {
+            for (const entry of this._livePanels.values()) this._syncGraphTarget(entry, true);
+        }
     }
     readElfSymbols() {
         const result = this._elfService.read();
@@ -1053,16 +1054,7 @@ class MainViewProvider {
             ...this._sampling.status(),
             writeContext: this._writes?.sidebarWriteContext?.()?.id ?? null
         });
-        if (this._latestSidebarSamples.size) {
-            const scalarSamples = [];
-            const compositeSamples = [];
-            for (const s of this._latestSidebarSamples.values()) {
-                if (s.tree) compositeSamples.push(s);
-                else scalarSamples.push(s);
-            }
-            if (scalarSamples.length) post({ type: "liveSample", samples: scalarSamples });
-            if (compositeSamples.length) post({ type: "liveCompositeSample", samples: compositeSamples });
-        }
+        this._sampling.syncSidebarSamples(post);
     }
     samplingFrequencyConfigurationChanged() {
         if (this._sampling.savingFrequency) return;

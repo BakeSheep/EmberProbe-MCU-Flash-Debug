@@ -33,6 +33,7 @@ const {
 const { normalizeAdapterSpeed } = require("../../skills/_emberprobe/probe-connection");
 const { clampManualSamplingSpeedKhz, isValidManualSamplingSpeedKhz } = require("../samplingSpeed");
 const { CACHE_KEYS } = require("../cacheKeys");
+const { SYSTEM_CLOCK } = require("../samplingClock");
 
 // Waveform sampling without a rate cap (the slider's "Max rate" notch), remembered per workspace.
 const UNLIMITED_SAMPLING_STATE_KEY = "liveWatch.unlimitedSampling";
@@ -54,7 +55,7 @@ class LiveWatchController {
     /**
      * @param {any} host
      * @param {{ vscode?: any, ManagedOpenOcdSession?: any, frequencyHz?: number, unlimited?: boolean,
-     *     pointerExpandedOnly?: boolean, manualSamplingSpeedKhz?: number }} [settings]
+     *     pointerExpandedOnly?: boolean, manualSamplingSpeedKhz?: number, clock?: typeof SYSTEM_CLOCK }} [settings]
      */
     constructor(
         host,
@@ -64,7 +65,8 @@ class LiveWatchController {
             frequencyHz = DEFAULT_FREQUENCY_HZ,
             unlimited = false,
             pointerExpandedOnly = true,
-            manualSamplingSpeedKhz = 2000
+            manualSamplingSpeedKhz = 2000,
+            clock = SYSTEM_CLOCK
         } = {}
     ) {
         this.host = host;
@@ -88,6 +90,9 @@ class LiveWatchController {
         this._runtimeRamCache = null;
         this._consumerTypesCache = null;
         this._compositeMapsCache = null;
+        this.clock = clock;
+        this._sidebarFrames = [];
+        this._sidebarTimer = null;
         this.lastDisconnect = null;
     }
     // A new ELF has other RAM sections.
@@ -266,7 +271,8 @@ class LiveWatchController {
                 sidebarItems,
                 ramSectionRanges,
                 graphIntervalMs: this.intervalMs,
-                unlimited: this.unlimitedEnabled()
+                unlimited: this.unlimitedEnabled(),
+                preserveSidebarFrames: this.hasDynamicWriteCards()
             });
         else session.setWatch(active, ramSectionRanges);
     }
@@ -694,11 +700,12 @@ class LiveWatchController {
             }, 50);
     }
     _postSidebarBatch(scalarSamples, compositeSamples, t) {
-        if (!this.host._webviewView?.webview) return;
+        const view = this.host._webviewView?.webview;
+        if (!view) return;
         if (this.host._chartHistory && Date.now() - (this.host._sidebarStatsTime || 0) >= 1000) {
             this.host._sidebarStatsTime = Date.now();
             const status = this.status();
-            this.host._webviewView.webview.postMessage({
+            view.postMessage({
                 type: "liveStatus",
                 ...status,
                 writeContext: this.host._writes?.sidebarWriteContext?.()?.id ?? null,
@@ -706,42 +713,49 @@ class LiveWatchController {
                 actualHz: status.consumers?.sidebarHz ?? status.actualHz
             });
         }
+        const frame = { t, scalars: scalarSamples, composites: compositeSamples };
         const interval = this.intervalMs ?? 100;
         if (interval >= 30 || !this.running) {
-            if (scalarSamples?.length)
-                this.host._webviewView.webview.postMessage({ type: "liveSample", samples: scalarSamples, t });
-            if (compositeSamples?.length)
-                this.host._webviewView.webview.postMessage({
-                    type: "liveCompositeSample",
-                    samples: compositeSamples,
-                    t
-                });
+            this.flushSidebarSamples();
+            view.postMessage({ type: "sidebarSampleBatch", frames: [frame] });
             return;
         }
-        this.host._pendingSidebarScalars = latestByName(this.host._pendingSidebarScalars, scalarSamples);
-        // A short relocation still invalidates a queued value even when the final frame restores the address.
-        this.host._pendingSidebarComposites = (this.host._pendingSidebarComposites || []).concat(compositeSamples);
-        if (!this.host._sidebarBatchTimer) {
-            this.host._sidebarBatchTimer = setTimeout(() => {
-                this.host._sidebarBatchTimer = null;
-                const scalars = this.host._pendingSidebarScalars;
-                const composites = this.host._pendingSidebarComposites;
-                this.host._pendingSidebarScalars = [];
-                this.host._pendingSidebarComposites = [];
-                if (scalars?.length)
-                    this.host._webviewView?.webview.postMessage({
-                        type: "liveSample",
-                        samples: scalars,
-                        t: Date.now()
-                    });
-                if (composites?.length)
-                    this.host._webviewView?.webview.postMessage({
-                        type: "liveCompositeSample",
-                        samples: composites,
-                        t: Date.now()
-                    });
-            }, 25);
+        if (
+            !this.hasDynamicWriteCards() &&
+            !compositeSamples?.length &&
+            this._sidebarFrames.length === 1 &&
+            !this._sidebarFrames[0].composites.length
+        ) {
+            this._sidebarFrames[0] = {
+                t,
+                scalars: latestByName(this._sidebarFrames[0].scalars, scalarSamples),
+                composites: []
+            };
+        } else {
+            this._sidebarFrames.push(frame);
         }
+        if (!this._sidebarTimer) this._sidebarTimer = this.clock.schedule(() => this.flushSidebarSamples(), 25);
+    }
+    flushSidebarSamples(discard = false) {
+        if (this._sidebarTimer) this.clock.cancel(this._sidebarTimer);
+        this._sidebarTimer = null;
+        const frames = this._sidebarFrames;
+        this._sidebarFrames = [];
+        if (!discard && frames.length)
+            this.host._webviewView?.webview.postMessage({ type: "sidebarSampleBatch", frames });
+    }
+    syncSidebarSamples(post) {
+        const scalars = [];
+        const composites = [];
+        for (const sample of this.host._latestSidebarSamples?.values() || []) {
+            (sample.tree ? composites : scalars).push(sample);
+        }
+        if (scalars.length || composites.length)
+            post({ type: "sidebarSampleBatch", frames: [{ scalars, composites }] });
+    }
+    hasDynamicWriteCards() {
+        const items = this.host._context?.workspaceState.get(CACHE_KEYS.sidebarWriteList);
+        return Array.isArray(items) && items.some((item) => item?.fromWatch === true && item.writeBinding);
     }
     _flushPendingWebviewSamples() {
         if (this.host._livePanels) {
@@ -766,24 +780,7 @@ class LiveWatchController {
                 }
             }
         }
-        if (this.host._sidebarBatchTimer) {
-            clearTimeout(this.host._sidebarBatchTimer);
-            this.host._sidebarBatchTimer = null;
-        }
-        if (this.host._pendingSidebarScalars?.length) {
-            const scalars = this.host._pendingSidebarScalars;
-            this.host._pendingSidebarScalars = [];
-            this.host._webviewView?.webview.postMessage({ type: "liveSample", samples: scalars, t: Date.now() });
-        }
-        if (this.host._pendingSidebarComposites?.length) {
-            const composites = this.host._pendingSidebarComposites;
-            this.host._pendingSidebarComposites = [];
-            this.host._webviewView?.webview.postMessage({
-                type: "liveCompositeSample",
-                samples: composites,
-                t: Date.now()
-            });
-        }
+        this.flushSidebarSamples();
     }
     handleRawSamples(samples, t, consumers) {
         // Every source (managed sampling, worker, paused DAP reads) passes the same hold, so a runtime
@@ -875,7 +872,14 @@ class LiveWatchController {
     }
     // The sampling Worker dropped its oldest backlog while the host was busy. Break each waveform there
     // instead of bridging the missing interval; pending points are sent first so the break stays ordered.
-    handleSampleGap() {
+    handleSampleGap(gap) {
+        if (gap?.sidebar) {
+            this.flushSidebarSamples();
+            this.host._latestSidebarSamples?.clear();
+            this.host._runtimeSampleHold?.reset();
+            this.host._webviewView?.webview.postMessage({ type: "sidebarSampleBatch", frames: [{ gap: true }] });
+        }
+        if (gap?.chart === false) return;
         if (!this.host._chartHistory || this.host._chartHistory.failed) return;
         for (const entry of this.host._livePanels.values()) {
             if (!entry.historySignature || entry._historyRestoreTask) continue;
@@ -1221,8 +1225,8 @@ class LiveWatchController {
                         )
                             this.handleRawSamples(samples, t, consumers);
                     },
-                    onSampleGap: () => {
-                        if (this.session === session && !this.closing && !session.stopped) this.handleSampleGap();
+                    onSampleGap: (gap) => {
+                        if (this.session === session && !this.closing && !session.stopped) this.handleSampleGap(gap);
                     },
                     onStatus: (msg) => {
                         if (this.session === session && !this.closing && !this.exitUnconfirmed)
@@ -1303,8 +1307,7 @@ class LiveWatchController {
                 entry._pendingScalars = [];
                 entry._pendingComposites = [];
             }
-            this.host._pendingSidebarScalars = [];
-            this.host._pendingSidebarComposites = [];
+            this.flushSidebarSamples(true);
         }
         const historyFlushed = this.host._historyFeed.flushPending();
         this._flushPendingWebviewSamples();

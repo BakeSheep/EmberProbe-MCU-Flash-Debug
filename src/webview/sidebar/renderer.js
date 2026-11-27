@@ -1082,8 +1082,8 @@ function sbRenderComposite(item, box) {
     box.appendChild(row);
     if (!item.selectedMembers) valueTree.updateComposite(item.name);
 }
-function sbOnComposite(samples) {
-    writes.sampled(samples);
+function sbOnComposite(samples, updateWrites = true) {
+    if (updateWrites) writes.sampled(samples);
     let refreshAvailable = false;
     const searching = !!document.getElementById("varSearch").value.trim();
     (samples || []).forEach((s) => {
@@ -1100,8 +1100,8 @@ function sbOnComposite(samples) {
     if (valueTree.needsWatchRerender()) renderValues();
     valueRefresh.schedule();
 }
-function updateValues(samples) {
-    writes.sampled(samples);
+function updateValues(samples, updateWrites = true) {
+    if (updateWrites) writes.sampled(samples);
     (samples || []).forEach((s) => {
         state.latest[s.name] = s.value;
         state.latestText[s.name] =
@@ -1588,12 +1588,9 @@ window.EmberProbeMessages.connect(window, {
         renderValues();
         writes.render();
     },
-    liveSample: function (m) {
-        updateValues(m.samples);
-    },
-    liveCompositeSample: function (m) {
-        sbOnComposite(m.samples || []);
-    },
+    liveSample: (m) => updateValues(m.samples),
+    sidebarSampleBatch: (m) => writes.sampleBatch(m.frames, updateValues, sbOnComposite),
+    liveCompositeSample: (m) => sbOnComposite(m.samples || []),
     liveStatus: function (m) {
         if (m.error && (m.key || m.message))
             setNotice("live", "live", window.EmberProbeNotice.hostNotice({ error: m }));

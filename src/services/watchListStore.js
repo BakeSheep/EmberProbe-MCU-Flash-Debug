@@ -1,4 +1,7 @@
 "use strict";
+const { isDeepStrictEqual } = require("node:util");
+const { CACHE_KEYS } = require("../cacheKeys");
+
 function appendMissingWatchItems(current, additions) {
     const result = Array.isArray(current) ? current.slice() : [];
     const names = new Set(result.map((item) => item?.name));
@@ -36,8 +39,16 @@ class WatchListStore {
         }
     }
     async save(key, items) {
-        await this.state.update(key, this.serialize(items));
-        this.invalidate(key);
+        const saved = this.serialize(items);
+        const planIdentities = (list) =>
+            (Array.isArray(list) ? list : []).map(({ value, min, max, ...identity }) => identity);
+        const previous = this.state.get(key) || [];
+        const planChanged =
+            key !== CACHE_KEYS.sidebarWriteList || !isDeepStrictEqual(planIdentities(previous), planIdentities(saved));
+        await this.state.update(key, saved);
+        if (planChanged) this.invalidate(key);
+        else this.cache.delete(key);
+        return planChanged;
     }
     async rebind(keys, symbols) {
         this.invalidate();

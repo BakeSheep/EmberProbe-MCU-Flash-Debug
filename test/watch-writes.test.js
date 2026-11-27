@@ -602,6 +602,198 @@ const graph = { root: 4, types };
         }
     );
 
+    await scenario(
+        "Reconcile both map write sources, detect conflicts/stale ancestors, and keep newer slider drafts",
+        async () => {
+            const clock = new FakeClock();
+            const root = {
+                name: "g",
+                address: 0x20000000,
+                size: 16,
+                isComposite: true,
+                runtimeLayout: { root: 3, types }
+            };
+            const view = render(getModernWebviewContent({}, "en"), { sbExpanded: { g: true } }, { clock });
+            try {
+                const names = [0, 1].map((index) => `g.map[${index}].second`);
+                const values = [1.5, 7.5];
+                const bindings = [0x20000400, 0x20000420].map((address) => ({
+                    address,
+                    type: "f32",
+                    size: 4,
+                    typeName: "float",
+                    isBoolean: false
+                }));
+                view.send({ type: "availableVariables", symbols: [root] });
+                view.send({ type: "sidebarWatchList", items: [root] });
+                view.send({
+                    type: "sidebarWriteList",
+                    items: names.map((name, i) => ({
+                        name,
+                        ...bindings[i],
+                        value: values[i],
+                        min: 0,
+                        max: 10,
+                        fromWatch: true,
+                        writeBinding: bindings[i]
+                    }))
+                });
+                view.send({
+                    type: "liveStatus",
+                    running: true,
+                    canRead: true,
+                    canWrite: true,
+                    writeContext: 1,
+                    source: "openocd"
+                });
+                const good = (i) => ({ ...bindings[i], value: values[i], writeRestriction: "" });
+                const budget = { diagnostic: { code: "LIVE_READ_BUDGET_EXCEEDED" }, value: null };
+                const frame = (t, { folded = false, scalar = [good(0), budget], mapOverride = {} } = {}) => ({
+                    scalars: scalar.map((item, i) => ({ name: names[i], writeContext: 1, t, ...item })),
+                    composites: [
+                        {
+                            name: root.name,
+                            writeContext: 1,
+                            t,
+                            tree: {
+                                kind: "class",
+                                members: [
+                                    {
+                                        kind: "array",
+                                        name: "map",
+                                        collapsed: folded,
+                                        elements: folded
+                                            ? []
+                                            : values.map((_, index) => ({
+                                                  kind: "class",
+                                                  index,
+                                                  members: [{ kind: "scalar", name: "second", ...good(index) }]
+                                              })),
+                                        ...mapOverride
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                });
+                const post = (...frames) => view.send({ type: "sidebarSampleBatch", frames });
+                const sliders = [...view.document.querySelectorAll(".write-slider")];
+                const states = () => sliders.map((slider) => slider.disabled);
+                const requests = () => view.messages.filter((message) => message.type === "writeVariable");
+                const cancelled = (seq) =>
+                    view.messages.some((message) => message.type === "cancelSidebarWrite" && message.seq === seq);
+                for (const sample of [frame(1), frame(2, { folded: true, scalar: [good(0), good(1)] }), frame(3)]) {
+                    post(sample);
+                    assert.deepStrictEqual(states(), [false, false]);
+                }
+                const drag = (value) => {
+                    sliders[0].value = String(value);
+                    sliders[0].dispatchEvent(new view.window.Event("input"));
+                };
+                const release = () => sliders[0].dispatchEvent(new view.window.Event("change"));
+                drag(2.5);
+                const earlier = requests()[0];
+                await clock.advance(20);
+                drag(4.5);
+                view.send({ ...earlier, type: "writeResult", ok: true, value: 2.5 });
+                assert.strictEqual(sliders[0].value, "4.5");
+                // Idle sync() while sliderEdited is active must keep the dragged value.
+                await clock.advance(1100);
+                post(frame(4));
+                assert.strictEqual(sliders[0].value, "4.5");
+                release();
+                const latest = requests().at(-1);
+                assert.strictEqual(latest.value, 4.5);
+                assert.strictEqual(requests().length, 2);
+                await clock.advance(100);
+                assert.strictEqual(requests().length, 2, "release consumes the scheduled draft");
+                // Conflicting binding between exact scalar and parent tree disables the write card.
+                post(frame(5, { scalar: [{ ...good(0), address: bindings[0].address + 4 }, good(1)] }), frame(6));
+                assert(
+                    cancelled(latest.seq),
+                    "a real intermediate relocation cancels even when the next frame recovers"
+                );
+                assert.deepStrictEqual(states(), [false, false]);
+                // Conflict without recovery stays gated with binding-changed reason.
+                post(frame(7, { scalar: [{ ...good(0), address: bindings[0].address + 4 }, good(1)] }));
+                assert.deepStrictEqual(states(), [true, false]);
+                post(frame(8));
+                assert.deepStrictEqual(states(), [false, false]);
+                drag(6);
+                const beforeGap = requests().at(-1);
+                post({ gap: true });
+                assert(cancelled(beforeGap.seq));
+                assert.deepStrictEqual(states(), [true, true]);
+                // Stale ancestor blocks even when exact scalars carry valid bindings.
+                post(frame(9, { scalar: [good(0), good(1)], mapOverride: { stale: true, elements: [] } }));
+                assert.deepStrictEqual(states(), [true, true]);
+                post(frame(10));
+                assert.deepStrictEqual(states(), [false, false]);
+                view.assertHealthy();
+            } finally {
+                view.close();
+            }
+        }
+    );
+
+    await scenario(
+        "Allow MultiRatePlan cross-timestamp folded parent fallback while blocking stale ancestors",
+        async () => {
+            const { create } = require("../src/webview/sidebar/watchWrites");
+            const root = {
+                name: "g",
+                isComposite: true,
+                address: 0x20000000,
+                size: 16,
+                runtimeLayout: { root: 3, types }
+            };
+            const state = {
+                watch: [root],
+                writeList: [],
+                symbols: new Map([[root.name, root]]),
+                latest: {},
+                latestText: {}
+            };
+            const menu = create({ state, canRead: () => true, has: () => false, toggle: () => {} });
+            menu.setContext(1);
+            const leafName = "g.map[0].second";
+            menu.sampled([
+                {
+                    name: leafName,
+                    address: 0x20000400,
+                    type: "f32",
+                    typeName: "float",
+                    value: 3.25,
+                    writeRestriction: "",
+                    writeContext: 1,
+                    t: 100
+                },
+                {
+                    name: "g",
+                    writeContext: 1,
+                    t: 105,
+                    tree: {
+                        kind: "class",
+                        members: [{ kind: "array", name: "map", collapsed: true, elements: [] }]
+                    }
+                }
+            ]);
+            assert.strictEqual(menu.entry(leafName).entry?.value, 3.25);
+            menu.sampled([
+                {
+                    name: "g",
+                    writeContext: 1,
+                    t: 110,
+                    tree: {
+                        kind: "class",
+                        members: [{ kind: "array", name: "map", stale: true, elements: [] }]
+                    }
+                }
+            ]);
+            assert.strictEqual(menu.entry(leafName).key, "sb.writeSampleRequired");
+        }
+    );
+
     console.log("Watch-list write menu, dynamic qualifiers, sampling gates and stale results passed");
 })().catch((error) => {
     console.error(error);
