@@ -8,6 +8,8 @@ const {
     flashClockTracker,
     flashPhaseFromLine,
     flashSpeedKhz,
+    flashTimeoutMs,
+    effectiveFlashDiagnosticLines,
     isTentativeFlashPhase
 } = require("../skills/_emberprobe/openocd-flash");
 const { withTargetCheck, targetCheckMonitor } = require("./chip/targetIdentity");
@@ -212,7 +214,9 @@ function runOpenOcd(vscode, options, onProgress) {
     try {
         launch = resolveOpenOcdLaunch(options.executable, options.probe, options.target, options.transport);
         const ranges = requiresFlashBounds(options.target) ? imageRanges({ file: elfPath }) : undefined;
-        programCmd = buildFlashProgramCommand(quoteTclWord(elfPath), flashSpeedKhz(options), ranges);
+        programCmd = buildFlashProgramCommand(quoteTclWord(elfPath), flashSpeedKhz(options), ranges, {
+            explicitSpeed: Number(options.adapterSpeedKhz) > 0
+        });
     } catch (error) {
         return Promise.reject(error);
     }
@@ -275,7 +279,7 @@ function runOpenOcd(vscode, options, onProgress) {
         let timedOut = false;
         let terminalError = null;
         let phase = "openocd_start";
-        const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 120000;
+        const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : flashTimeoutMs(options, 120000);
         const timeout = setTimeout(() => {
             timedOut = true;
             const timeoutError = Object.assign(new Error(`OpenOCD 下载超时（${timeoutMs}ms）`), {
@@ -458,16 +462,20 @@ function runOpenOcd(vscode, options, onProgress) {
             } else {
                 const failureText = code === null ? "下载已取消（终端被关闭）" : `下载失败（退出代码 ${code}）`;
                 print(`\r\n\x1b[1;31m✗ ${failureText}\x1b[0m`);
+                const diagnosticLines = effectiveFlashDiagnosticLines(rawTail);
                 if (errors.length) {
                     print("  失败原因：");
                     for (const message of errors.slice(-5)) print(`  • ${message}`, "\x1b[31m");
-                    const hint = hintForErrors(rawTail, { probe: options.probe });
+                    const hint = hintForErrors(diagnosticLines, { probe: options.probe });
                     if (hint) print(`  建议：${hint}`, "\x1b[33m");
                 } else if (rawTail.length) {
                     print("  未解析到明确错误，OpenOCD 末尾输出：");
                     for (const raw of rawTail.slice(-5)) print(`  ${raw}`, "\x1b[2m");
                 }
-                const diagnostic = diagnoseOpenOcdFailure(rawTail, { ...connectionDetails(options), exitCode: code });
+                const diagnostic = diagnoseOpenOcdFailure(diagnosticLines, {
+                    ...connectionDetails(options),
+                    exitCode: code
+                });
                 reject(Object.assign(new Error(lastError || failureText), diagnostic));
             }
         });

@@ -10,7 +10,8 @@ const {
     emit,
     isSafeCfgPath,
     probeSerialOverride,
-    authorizeFlash
+    authorizeFlash,
+    flashBridgeTimeoutMs
 } = require("../../_emberprobe/flash-common");
 
 function fail(message) {
@@ -74,7 +75,7 @@ async function main() {
             adapterSpeedKhz: result.adapterSpeedKhz,
             confirmationId: options["confirmation-id"]
         },
-        150000
+        flashBridgeTimeoutMs(result)
     );
     for (const line of executed.lines || []) process.stdout.write(line + "\n");
     emit(executed);

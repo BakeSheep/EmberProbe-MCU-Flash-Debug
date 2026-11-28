@@ -46,6 +46,7 @@ class FakeOpenOcdServer {
         this.onSpeedLog = null;
         this.speedReadBehavior = null;
         this.targetNotExamined = false;
+        this.onExamine = null;
         this._reportedSpeedKhz = null;
         this._requestedSpeedKhz = null;
     }
@@ -174,6 +175,8 @@ class FakeOpenOcdServer {
     }
 
     _execute(command, behavior = undefined) {
+        const capture = command.match(/^capture \{(adapter speed \d+)\}$/);
+        if (capture) command = capture[1];
         this.commands.push(command);
         if (this.adapterSpeedKhz !== null) {
             if (command.startsWith("set _ep_t [target current];")) {
@@ -184,16 +187,23 @@ class FakeOpenOcdServer {
             }
             const speedMatch = command.match(/^adapter speed(?:\s+(\d+))?$/i);
             if (speedMatch) {
+                let capturedLog = "";
                 if (speedMatch[1] !== undefined) {
                     const requested = Number(speedMatch[1]);
                     this._requestedSpeedKhz = requested;
                     const mapped = this.speedMap ? this.speedMap(requested) : null;
-                    if (mapped?.logLine) this.onSpeedLog?.(mapped.logLine);
+                    if (mapped?.logLine) {
+                        if (capture) capturedLog = mapped.logLine + "\n";
+                        else this.onSpeedLog?.(mapped.logLine);
+                    }
                     if (mapped?.reject) return { ok: false, response: "unable to set adapter speed" };
                     this.adapterSpeedKhz = mapped?.actualKhz ?? requested;
                     this._reportedSpeedKhz = mapped?.reportedKhz ?? this.adapterSpeedKhz;
                 }
-                return { ok: true, response: `adapter speed: ${this._reportedSpeedKhz ?? this.adapterSpeedKhz} kHz` };
+                return {
+                    ok: true,
+                    response: `${capturedLog}adapter speed: ${this._reportedSpeedKhz ?? this.adapterSpeedKhz} kHz`
+                };
             }
             if (
                 behavior === undefined &&
@@ -281,6 +291,10 @@ class FakeOpenOcdServer {
             return { ok: true, response: "" };
         }
         if (command === "[target current] curstate") return { ok: true, response: this.state };
+        if (/^(?:catch\s*\{\s*)?\[target current\] arp_examine(?:\s*\})?$/.test(command)) {
+            this.onExamine?.(this.adapterSpeedKhz);
+            return { ok: true, response: "0" };
+        }
         if (/^rtt /.test(command)) {
             if (!this.rttSupported) return { ok: false, response: 'invalid command name "rtt"' };
             const setup = command.match(/^rtt setup (0x[0-9a-f]+) (\d+) "SEGGER RTT"$/i);

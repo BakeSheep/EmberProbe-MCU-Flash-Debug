@@ -2,6 +2,7 @@
 const path = require("path");
 const http = require("http");
 const { locate } = require("./bridge-locator");
+const { DEFAULT_IMAGE_START_AND_STATE_TIMEOUT_MS } = require("./debug-timeouts");
 
 // Skill root that issued the call (.agents/skills or a custom copy), so the extension can check that copy's integrity.
 const SKILL_ROOT = path.resolve(__dirname, "..");
@@ -941,10 +942,9 @@ function send(located, channel, method, params, budget) {
 // Timeout errors report the effective (clamped) timeout budget and start time so agents can judge elapsed time and
 // recovery.
 function requestBudget(method, timeoutMs) {
-    return Math.max(
-        1000,
-        Math.min(2147483647, Number(timeoutMs) || (DRIVER_SETUP_METHODS.has(method) ? 360000 : 20000))
-    );
+    let defaultMs = DRIVER_SETUP_METHODS.has(method) ? 360000 : 20000;
+    if (method === "debug.start") defaultMs += DEFAULT_IMAGE_START_AND_STATE_TIMEOUT_MS;
+    return Math.max(1000, Math.min(2147483647, Number(timeoutMs) || defaultMs));
 }
 
 // Makes one Bridge call through the locator; channel describes the caller (skill script or MCP server). If a registry

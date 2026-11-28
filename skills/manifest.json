@@ -4,6 +4,7 @@
     "agent-client.js",
     "bridge-locator.js",
     "debug-inspection-client.js",
+    "debug-timeouts.js",
     "agent-workflow.md",
     "file-identity.js",
     "flash-common.js",
@@ -20,6 +21,7 @@
     "windows-probe-inventory.js",
     "probe-preflight.js",
     "probe-profile.js",
+    "probe-speed-policy.js",
     "elf-file.js",
     "tool-output.js"
   ],

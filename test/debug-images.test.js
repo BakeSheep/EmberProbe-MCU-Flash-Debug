@@ -10,6 +10,7 @@ const { validateDebugConfiguration } = require("../src/services/debugConfigurati
 const { EmberDebugSession } = require("../src/debug/session");
 const { quote } = require("../src/debug/mi");
 const { buildDownloadBoostCommand, DOWNLOAD_CLOCK_RESTORE } = require("../skills/_emberprobe/openocd-flash");
+const { MAX_ELF_BYTES } = require("../skills/_emberprobe/elf-file");
 const { scenario } = require("./helpers/scenario");
 const { buildElf32 } = require("./helpers/elf-fixture");
 
@@ -48,6 +49,12 @@ class ImageMi extends EventEmitter {
     async command(command, timeout) {
         this.commands.push({ command, timeout });
         if (this.fail && command.includes(this.fail)) throw new Error("fixture failure");
+        const execFile = /^-file-exec-(?:file|and-symbols) (.+)$/.exec(command);
+        if (execFile) this.executable = JSON.parse(execFile[1]);
+        const consoleInput = /^-interpreter-exec console (.+)$/.exec(command);
+        const execHook = consoleInput && /^exec-file (.+)$/.exec(JSON.parse(consoleInput[1]));
+        if (execHook) this.executable = JSON.parse(execHook[1]);
+        if (command === "-list-thread-groups") return { groups: [{ id: "i1", executable: this.executable }] };
         // GDB streams each compare-sections result in two console records, as printf_filtered does.
         if (command.includes("compare-sections")) {
             const verdict = this.imageVerdicts?.length ? this.imageVerdicts.shift() : this.imageVerdict;
@@ -56,6 +63,7 @@ class ImageMi extends EventEmitter {
         // OpenOCD forwards echo output of a monitor command to GDB's target stream.
         if (command.includes("_ep_download_base [_ep_flash_boost"))
             for (const line of this.boostReply || []) this.emit("output", line + "\n", "@");
+        if (command.includes(DOWNLOAD_CLOCK_RESTORE)) this.emit("output", "EP_DOWNLOAD_RESTORED\n", "@");
         if (command.includes("proc _ep_flash_check") && this.boundsReply)
             this.emit("output", this.boundsReply + "\n", "@");
         if (command === "-thread-info") return { threads: [{ id: "1" }], "current-thread-id": "1" };
@@ -82,16 +90,10 @@ const consoleCommand = (command) => `-interpreter-exec console ${quote(command)}
         const hex = path.join(root, "flash.hex");
         const bin = path.join(root, "data.bin");
         for (const file of [primary, secondary, hex, bin]) fs.writeFileSync(file, "fixture");
-        const elf = Buffer.alloc(88);
-        elf.set([0x7f, 0x45, 0x4c, 0x46, 1, 1, 1]);
-        elf.writeUInt16LE(0x28, 18);
-        elf.writeUInt32LE(52, 28);
-        elf.writeUInt16LE(32, 42);
-        elf.writeUInt16LE(1, 44);
-        elf.writeUInt32LE(1, 52);
-        elf.writeUInt32LE(84, 56);
-        elf.writeUInt32LE(0x20000000, 64);
-        elf.writeUInt32LE(4, 68);
+        const elf = buildElf32({
+            sections: [{ name: ".text", addr: 0x20000000, flags: 6, offset: 96, size: 4 }],
+            programHeaders: [{ offset: 96, vaddr: 0x20000000, filesz: 4 }]
+        });
         fs.writeFileSync(primary, elf);
         fs.writeFileSync(secondary, elf);
         fs.writeFileSync(hex, ":00000001FF\n");
@@ -100,7 +102,7 @@ const consoleCommand = (command) => `-interpreter-exec console ${quote(command)}
             [18, 62, 2],
             [28, 500, 4],
             [44, 5000, 2],
-            [56, 100, 4]
+            [56, 4000, 4]
         ]) {
             const bytes = Buffer.from(elf);
             if (width === 2) bytes.writeUInt16LE(value, offset);
@@ -227,6 +229,16 @@ const consoleCommand = (command) => `-interpreter-exec console ${quote(command)}
             ),
             "launch.json cannot supply the download clock"
         );
+        for (const internal of [
+            "__emberprobeBackendKind",
+            "__emberprobeExplicitDownloadSpeed",
+            "__emberprobeFlashBounds"
+        ]) {
+            assert(
+                !(internal in validateDebugConfiguration({ request: "launch", [internal]: "tcp" }, folder)),
+                `launch.json cannot supply ${internal}`
+            );
+        }
 
         for (const attach of [false, true]) {
             const { adapter, mi, events } = session({});
@@ -452,6 +464,10 @@ const consoleCommand = (command) => `-interpreter-exec console ${quote(command)}
                 const huge = await fast(["changed"], accepted, { args: { __emberprobeDownloadSpeedKhz: 2 ** 40 } });
                 assert(!huge.commands.some((command) => command.includes("_ep_flash_boost")));
                 assert.strictEqual(huge.trace.firmware, "programmed");
+                // TCP backends get a wider download timeout budget without altering USB behavior.
+                const tcp = session({ ...defaults, __emberprobeBackendKind: "tcp" });
+                assert.strictEqual(tcp.adapter.debugImages.downloadTimeoutMs(), 120000);
+                assert.strictEqual(silent.adapter.debugImages.downloadTimeoutMs(), 60000);
             }
         }
         const multi = session({
@@ -569,6 +585,148 @@ const consoleCommand = (command) => `-interpreter-exec console ${quote(command)}
             assert.match(commands[3], /-file-exec-file.*checked\.elf/);
         });
 
+        await scenario(
+            "Reject ambiguous segment mappings before ordinary default or explicit ELF downloads",
+            async () => {
+                const file = path.join(root, "ambiguous.elf");
+                const start = 0x08000000;
+                fs.writeFileSync(
+                    file,
+                    buildElf32({
+                        sections: [{ name: ".text", flags: 6, offset: 160, addr: start, size: 4 }],
+                        programHeaders: [
+                            { offset: 160, vaddr: start, paddr: start, filesz: 4 },
+                            { offset: 160, vaddr: start, paddr: start + 0x1000, filesz: 4 }
+                        ]
+                    })
+                );
+                for (const loadFiles of [undefined, [{ file, format: "elf" }]]) {
+                    const fixture = session({ executable: file, loadFiles });
+                    await assert.rejects(fixture.adapter.debugImages.download(), /unambiguous load address/);
+                    assert.deepStrictEqual(fixture.mi.commands, []);
+                }
+                const unsupported = path.join(root, "riscv.elf");
+                fs.writeFileSync(unsupported, buildElf32({ machine: 0xf3 }));
+                const passthrough = session({ executable: unsupported });
+                await passthrough.adapter.debugImages.download();
+                assert.deepStrictEqual(
+                    passthrough.mi.commands.map(({ command }) => command),
+                    ["-target-download"]
+                );
+            }
+        );
+
+        await scenario("Abort before GDB download when a rebuild truncates the open executable header", async () => {
+            const file = path.join(root, "rebuilding-header.elf");
+            fs.copyFileSync(primary, file);
+            const stamp = fs.statSync(file);
+            const fixture = session({ executable: file });
+            const read = fs.readSync;
+            try {
+                fs.readSync = (...args) => {
+                    fs.truncateSync(file, 8);
+                    return read(...args);
+                };
+                await assert.rejects(fixture.adapter.debugImages.download(stamp), /Truncated executable header/);
+            } finally {
+                fs.readSync = read;
+            }
+            assert.deepStrictEqual(fixture.mi.commands, []);
+            await assert.rejects(fixture.adapter.debugImages.download(), /Truncated ELF header/);
+            assert.deepStrictEqual(fixture.mi.commands, []);
+        });
+
+        await scenario("Use one ELF snapshot for planning and segment copying", async () => {
+            const file = path.join(root, "rebuilding.elf");
+            const start = 0x08000000;
+            const firmware = (offset, data) =>
+                buildElf32({
+                    sections: [{ name: ".text", flags: 6, offset, addr: start, data, size: 4 }],
+                    programHeaders: [{ offset, vaddr: start, filesz: data.length, flags: 5 }]
+                });
+            const initial = Buffer.from([1, 2, 3, 4, 5, 6, 7, 8]);
+            const rebuilt = Buffer.from([9, 10, 11, 12, 13, 14, 15, 16]);
+            fs.writeFileSync(file, firmware(128, initial));
+            const stamp = fs.statSync(file);
+            const createDirectory = fs.promises.mkdtemp;
+            fs.promises.mkdtemp = async (...args) => {
+                const directory = await createDirectory(...args);
+                fs.writeFileSync(file, firmware(160, rebuilt));
+                return directory;
+            };
+            try {
+                const stale = session({ executable: file });
+                await assert.rejects(stale.adapter.debugImages.download(stamp), /ELF changed after GDB opened it/);
+                assert.deepStrictEqual(stale.mi.commands, []);
+
+                const current = session({ executable: file, loadFiles: [{ file, format: "elf" }] });
+                const command = current.mi.command.bind(current.mi);
+                let payload;
+                current.mi.command = async (text, timeout) => {
+                    const match = text.match(/load \\"(.+load-0\.elf)\\"/);
+                    if (match) {
+                        const loadFile = fs.readFileSync(match[1]);
+                        const segmentOffset = loadFile.readUInt32LE(loadFile.readUInt32LE(28) + 4);
+                        payload = loadFile.subarray(segmentOffset, segmentOffset + rebuilt.length);
+                    }
+                    return command(text, timeout);
+                };
+                await current.adapter.debugImages.download();
+                assert.deepStrictEqual(payload, rebuilt);
+            } finally {
+                fs.promises.mkdtemp = createDirectory;
+            }
+        });
+
+        await scenario("Use the executable selected by a launch hook for the bounds check and restore", async () => {
+            const file = path.join(root, "alternate firmware.elf");
+            const start = 0x08010000;
+            fs.writeFileSync(
+                file,
+                buildElf32({
+                    sections: [{ name: ".text", flags: 6, addr: start, offset: 128, size: 4 }],
+                    programHeaders: [{ offset: 128, vaddr: start, paddr: start, filesz: 4 }]
+                })
+            );
+            const selected = file.replace(/\\/g, "/");
+            const { adapter, mi, events } = session({});
+            mi.boundsReply = "EP_FLASH_BOUNDS_OK";
+            await adapter.handle("launch", {
+                ...defaults,
+                __emberprobeFlashBounds: true,
+                preLaunchCommands: [`exec-file ${quote(selected)}`]
+            });
+            const guard = mi.commands.find(({ command }) => command.includes("proc _ep_flash_check"));
+            assert.match(guard.command, new RegExp(`\\{${start} ${start + 4}\\}`));
+            const download = mi.commands.findIndex(({ command }) => command === "-target-download");
+            assert.strictEqual(mi.commands[download + 1].command, `-file-exec-file ${quote(selected)}`);
+            assert.deepStrictEqual(events.find(({ event }) => event === "emberprobe.firmwareLoaded").body, {
+                image: "custom",
+                firmware: "programmed"
+            });
+        });
+
+        await scenario(
+            "Pass large ordinary ELF images to GDB while preserving the bounds-check snapshot limit",
+            async () => {
+                const file = path.join(root, "large.elf");
+                fs.copyFileSync(primary, file);
+                fs.truncateSync(file, MAX_ELF_BYTES + 1);
+                const direct = session({ executable: file });
+                assert.deepStrictEqual(await direct.adapter.debugImages.download(fs.statSync(file)), {
+                    firmware: "programmed"
+                });
+                assert.deepStrictEqual(
+                    direct.mi.commands.map(({ command }) => command),
+                    ["-target-download"]
+                );
+
+                const guarded = session({ executable: file, __emberprobeFlashBounds: true });
+                await assert.rejects(guarded.adapter.debugImages.download(), { code: "ELF_TOO_LARGE" });
+                assert.deepStrictEqual(guarded.mi.commands, []);
+            }
+        );
+
         const failed = session({});
         failed.mi.fail = "bad-hook";
         const response = new Promise((resolve) => {
@@ -591,80 +749,126 @@ const consoleCommand = (command) => `-interpreter-exec console ${quote(command)}
         await assert.rejects(invalid.adapter.handle("launch", { ...defaults, loadFiles: [bin] }), /explicit address/);
         assert(!invalid.mi.started, "validation precedes starting GDB");
 
-        {
-            const { DebugImages } = require("../src/services/debugImages");
-            const { DOWNLOAD_CLOCK_RESTORE } = require("../skills/_emberprobe/openocd-flash");
-            const makeDownloadSession = (handler) => {
-                const sent = [];
-                let inCapture = false;
-                const mi = {
-                    closed: false,
-                    command: async (cmd) => {
-                        sent.push({ cmd, captured: inCapture });
-                        if (cmd.includes("_ep_flash_boost")) return "EP_DOWNLOAD_BASE=1000\nEP_FLASH_SPEED=4000\n";
-                        if (cmd.includes("compare-sections") && !handler.handlesCompare)
-                            return "Section .text, range 0x08000000 -- 0x08001000: matched.\n";
-                        return (await handler(cmd, mi)) ?? "";
-                    }
-                };
-                const images = new DebugImages({
-                    config: { __emberprobeDownloadSpeedKhz: 15000 },
-                    mi,
-                    captureConsole: async (fn) => {
-                        inCapture = true;
-                        try {
-                            return await fn();
-                        } finally {
-                            inCapture = false;
+        await scenario(
+            "Download requires explicit clock confirmation and stops on failed restore or disconnect",
+            async () => {
+                const makeDownloadSession = (
+                    handler,
+                    {
+                        boostReply = "EP_DOWNLOAD_BASE=1000\nEP_FLASH_SPEED=4000\n",
+                        restoreReply = "EP_DOWNLOAD_RESTORED\n"
+                    } = {}
+                ) => {
+                    const sent = [];
+                    let inCapture = false;
+                    const mi = {
+                        closed: false,
+                        command: async (cmd) => {
+                            sent.push({ cmd, captured: inCapture });
+                            const response = await handler(cmd, mi);
+                            if (response !== undefined) return response;
+                            if (cmd.includes("_ep_flash_boost")) return boostReply;
+                            if (cmd.includes(DOWNLOAD_CLOCK_RESTORE)) return restoreReply;
+                            if (cmd.includes("compare-sections"))
+                                return "Section .text, range 0x08000000 -- 0x08001000: matched.\n";
+                            return "";
                         }
-                    }
+                    };
+                    const images = new DebugImages({
+                        config: { __emberprobeDownloadSpeedKhz: 15000 },
+                        mi,
+                        captureConsole: async (fn) => {
+                            inCapture = true;
+                            try {
+                                return await fn();
+                            } finally {
+                                inCapture = false;
+                            }
+                        }
+                    });
+                    return { images, mi, sent };
+                };
+
+                const disconnected = makeDownloadSession(async (cmd) => {
+                    if (cmd.startsWith("-target-download")) throw new Error("Remote connection closed");
                 });
-                return { images, mi, sent };
-            };
+                await assert.rejects(disconnected.images.downloadPrepared(), /Remote connection closed/);
+                assert(!disconnected.sent.some((entry) => entry.cmd.includes(DOWNLOAD_CLOCK_RESTORE)));
+                assert(!disconnected.sent.some((entry) => entry.cmd.includes("monitor reset halt")));
 
-            const disconnected = makeDownloadSession(async (cmd) => {
-                if (cmd.startsWith("-target-download")) throw new Error("Remote connection closed");
-            });
-            await assert.rejects(disconnected.images.downloadPrepared(), /Remote connection closed/);
-            assert(!disconnected.sent.some((entry) => entry.cmd.includes(DOWNLOAD_CLOCK_RESTORE)));
-            assert(!disconnected.sent.some((entry) => entry.cmd.includes("monitor reset halt")));
+                const unsupportedMonitor = makeDownloadSession(async (cmd) => {
+                    if (cmd.startsWith("-target-download")) throw new Error("download failed");
+                    if (cmd.includes(DOWNLOAD_CLOCK_RESTORE))
+                        throw new Error('"monitor" command not supported by this target.');
+                });
+                await assert.rejects(unsupportedMonitor.images.downloadPrepared(), /download failed/);
+                const restores = unsupportedMonitor.sent.filter((entry) => entry.cmd.includes(DOWNLOAD_CLOCK_RESTORE));
+                assert.strictEqual(restores.length, 1);
+                assert.strictEqual(restores[0].captured, true);
+                assert(!unsupportedMonitor.sent.some((entry) => entry.cmd.includes("monitor reset halt")));
 
-            const unsupportedMonitor = makeDownloadSession(async (cmd) => {
-                if (cmd.startsWith("-target-download")) throw new Error("download failed");
-                if (cmd.includes(DOWNLOAD_CLOCK_RESTORE))
-                    throw new Error('"monitor" command not supported by this target.');
-            });
-            await assert.rejects(unsupportedMonitor.images.downloadPrepared(), /download failed/);
-            const restores = unsupportedMonitor.sent.filter((entry) => entry.cmd.includes(DOWNLOAD_CLOCK_RESTORE));
-            assert.strictEqual(restores.length, 1);
-            assert.strictEqual(restores[0].captured, true);
-            assert(!unsupportedMonitor.sent.some((entry) => entry.cmd.includes("monitor reset halt")));
+                const compareHandler = async (cmd) => {
+                    if (cmd.includes("compare-sections")) throw new Error("Remote connection closed");
+                };
+                const compareDisconnected = makeDownloadSession(compareHandler);
+                await assert.rejects(compareDisconnected.images.downloadPrepared(), /Remote connection closed/);
+                assert.strictEqual(
+                    compareDisconnected.sent.filter((entry) => entry.cmd.startsWith("-target-download")).length,
+                    1
+                );
+                assert(!compareDisconnected.sent.some((entry) => entry.cmd.includes(DOWNLOAD_CLOCK_RESTORE)));
+                assert(!compareDisconnected.sent.some((entry) => entry.cmd.includes("monitor reset halt")));
 
-            const compareHandler = async (cmd) => {
-                if (cmd.includes("compare-sections")) throw new Error("Remote connection closed");
-            };
-            compareHandler.handlesCompare = true;
-            const compareDisconnected = makeDownloadSession(compareHandler);
-            await assert.rejects(compareDisconnected.images.downloadPrepared(), /Remote connection closed/);
-            assert.strictEqual(
-                compareDisconnected.sent.filter((entry) => entry.cmd.startsWith("-target-download")).length,
-                1
-            );
-            assert(!compareDisconnected.sent.some((entry) => entry.cmd.includes(DOWNLOAD_CLOCK_RESTORE)));
-            assert(!compareDisconnected.sent.some((entry) => entry.cmd.includes("monitor reset halt")));
+                for (const [handler, options, expected] of [
+                    [
+                        (cmd) => {
+                            if (cmd.includes("_ep_flash_boost")) throw new Error("clock restore rejected");
+                        },
+                        {},
+                        /clock restore rejected/
+                    ],
+                    [() => {}, { boostReply: "" }, { i18nKey: "dbg.downloadClockUnconfirmed" }]
+                ]) {
+                    const unverified = makeDownloadSession(handler, options);
+                    await assert.rejects(unverified.images.downloadPrepared(), expected);
+                    assert(!unverified.sent.some((entry) => entry.cmd === "-target-download"));
+                }
 
-            let downloadAttempt = 0;
-            const boostedFallback = makeDownloadSession(async (cmd) => {
-                if (cmd.startsWith("-target-download") && ++downloadAttempt === 1) throw new Error("download failed");
-            });
-            const fallbackResult = await boostedFallback.images.downloadPrepared();
-            assert.strictEqual(fallbackResult.speedFallback, true);
-            assert.strictEqual(
-                boostedFallback.sent.filter((entry) => entry.cmd.includes(DOWNLOAD_CLOCK_RESTORE)).length,
-                1
-            );
-            assert(boostedFallback.sent.some((entry) => entry.cmd.includes("monitor reset halt")));
-        }
+                for (const failDownload of [false, true]) {
+                    const unverified = makeDownloadSession(
+                        (cmd) => {
+                            if (failDownload && cmd === "-target-download") throw new Error("download failed");
+                        },
+                        { restoreReply: "" }
+                    );
+                    await assert.rejects(unverified.images.downloadPrepared(), {
+                        i18nKey: "dbg.downloadClockUnconfirmed"
+                    });
+                    assert.strictEqual(unverified.sent.filter((entry) => entry.cmd === "-target-download").length, 1);
+                    assert(!unverified.sent.some((entry) => entry.cmd.includes("monitor reset halt")));
+                }
+                const restoreRejected = makeDownloadSession((cmd) => {
+                    if (cmd === "-target-download") throw new Error("download failed");
+                    if (cmd.includes(DOWNLOAD_CLOCK_RESTORE)) throw new Error("clock restore rejected");
+                });
+                await assert.rejects(restoreRejected.images.downloadPrepared(), /clock restore rejected/);
+                assert.strictEqual(restoreRejected.sent.filter((entry) => entry.cmd === "-target-download").length, 1);
+                assert(!restoreRejected.sent.some((entry) => entry.cmd.includes("monitor reset halt")));
+
+                let downloadAttempt = 0;
+                const boostedFallback = makeDownloadSession(async (cmd) => {
+                    if (cmd.startsWith("-target-download") && ++downloadAttempt === 1)
+                        throw new Error("download failed");
+                });
+                const fallbackResult = await boostedFallback.images.downloadPrepared();
+                assert.strictEqual(fallbackResult.speedFallback, true);
+                assert.strictEqual(
+                    boostedFallback.sent.filter((entry) => entry.cmd.includes(DOWNLOAD_CLOCK_RESTORE)).length,
+                    1
+                );
+                assert(boostedFallback.sent.some((entry) => entry.cmd.includes("monitor reset halt")));
+            }
+        );
 
         await scenario(
             "Materialize segment-complete ELF for Keil scatter-loading launch, boost, bounds, and loadFiles",
@@ -745,6 +949,31 @@ const consoleCommand = (command) => `-interpreter-exec console ${quote(command)}
                 assert.deepStrictEqual(await custom.adapter.debugImages.download(), { firmware: "programmed" });
                 assert(loadedTempPath, "loadFiles ELF with uncovered PT_LOAD tail loads materialized ELF with offset");
                 assert.strictEqual(fs.existsSync(loadedTempPath), false, "loadFiles temporary ELF is cleaned up");
+
+                // A secondary -file-exec-file restore error must not mask the original download error.
+                const masked = session({ ...defaults, executable: keilFile });
+                const maskedOrig = masked.mi.command.bind(masked.mi);
+                let swapped = false;
+                masked.mi.command = async (text, timeout) => {
+                    if (text.includes("load-0.elf")) swapped = true;
+                    if (text === "-target-download") throw new Error("primary download error");
+                    if (swapped && text.startsWith("-file-exec-file") && text.includes("keil-scatter.elf"))
+                        throw new Error("secondary restore error");
+                    return maskedOrig(text, timeout);
+                };
+                await assert.rejects(masked.adapter.debugImages.download(), /primary download error/);
+
+                // Truncating the default ELF to 0 bytes after GDB opened it must stop before -target-download.
+                const truncatedFile = path.join(root, "truncated.elf");
+                fs.copyFileSync(keilFile, truncatedFile);
+                const stamp = fs.statSync(truncatedFile);
+                fs.truncateSync(truncatedFile, 0);
+                const truncated = session({ ...defaults, executable: truncatedFile });
+                await assert.rejects(
+                    truncated.adapter.debugImages.download({ size: stamp.size, mtimeMs: stamp.mtimeMs }),
+                    /The ELF changed after GDB opened it/
+                );
+                assert.strictEqual(truncated.mi.commands.length, 0);
             }
         );
 

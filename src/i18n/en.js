@@ -1300,6 +1300,7 @@ module.exports = Object.freeze({
     "dbg.expressionNotEditable": "GDB does not allow editing this expression.",
     "dbg.expressionReadOnly": "This expression is read-only or unavailable.",
     "dbg.expressionRequired": "Enter an expression of at most 16384 characters.",
+    "dbg.downloadClockUnconfirmed": "Could not confirm the SWD clock for firmware download.",
     "dbg.externalNotStopped": "The external GDB target did not stop.",
     "dbg.externalRestartUnsupported": "Restarting an external GDB session is not supported.",
     "dbg.externalThreadState": "External GDB did not confirm the target's thread state.",

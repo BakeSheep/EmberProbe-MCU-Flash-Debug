@@ -116,6 +116,9 @@ function bind(group, member) {
     assert.throws(() => reserve(state.group, 1, "attach", { probeSerial: "different" }), {
         code: "DEBUG_GROUP_CONFLICT"
     });
+    assert.throws(() => reserve(state.group, 1, "attach", { cmsisDapQuirk: "enable" }), {
+        code: "DEBUG_GROUP_CONFLICT"
+    });
     assert.throws(() => state.group.reserve("file:///other", options, "attach"), { code: "DEBUG_GROUP_CONFLICT" });
     assert.throws(() => reserve(state.group, 1, "attach", { serverGroup: "other" }), { code: "DEBUG_GROUP_CONFLICT" });
     assert.throws(() => reserve(state.group, 1, "attach", { targetName: "chip.cpu0" }), /targetName/);
@@ -176,9 +179,9 @@ function bind(group, member) {
     await failedAttach.group.release(main.token);
 
     const Provider = loadProvider();
-    await scenario("Shared launch enables Flash bounds checks for guarded targets", async () => {
+    await scenario("Shared TCP launch uses the longer watchdog and enables guarded Flash bounds checks", async () => {
         const target = "gigadevice/gd32f30x.cfg";
-        const guarded = makeGroup(undefined, { ...options, target });
+        const guarded = makeGroup(undefined, { ...options, target, backendKind: "tcp" });
         const guardedHost = Object.create(Provider.prototype);
         guardedHost._probeConnectionService = { assertCurrent() {} };
         guardedHost.debugLaunch.managedGroup = guarded.group;
@@ -193,6 +196,11 @@ function bind(group, member) {
             debugConfig: { request: "launch", executable: "core0.elf" }
         });
         assert.strictEqual(config.__emberprobeFlashBounds, true);
+        assert.strictEqual(config.__emberprobeBackendKind, "tcp");
+        const member = guarded.group.members.get(config.__emberprobeManagedToken);
+        assert.strictEqual(member.lifecycle.timeoutMs, 180000);
+        await guarded.clock.advance(120000);
+        assert.strictEqual(member.lifecycle.pending, true);
         await guarded.group.release(config.__emberprobeManagedToken);
     });
     const hostState = makeGroup();

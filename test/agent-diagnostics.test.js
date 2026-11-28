@@ -10,8 +10,11 @@ const os = require("os");
 const net = require("net");
 const http = require("http");
 const path = require("path");
+const { scenario } = require("./helpers/scenario");
+const { debugStartupTimeoutMs, DEBUG_STATE_WAIT_MS } = require("../skills/_emberprobe/debug-timeouts");
 const {
     call,
+    callVia,
     diagnosticForError,
     isReadOnlyMethod,
     DIAGNOSTICS,
@@ -73,6 +76,37 @@ function unpatchDescriptor() {
             isReadOnlyMethod("some.future.method"),
             false,
             "unknown methods are treated as state-changing"
+        );
+
+        await scenario(
+            "Skill and MCP debug starts cover preparation, boosted TCP transfers and state confirmation",
+            async () => {
+                patchDescriptor(1, TOKEN);
+                const request = http.request;
+                const captured = [];
+                const stop = new Error("Captured Bridge request");
+                try {
+                    http.request = (options) => {
+                        captured.push(options.timeout);
+                        throw stop;
+                    };
+                    await assert.rejects(call(workspace, "chip.read", {}), stop);
+                    await assert.rejects(call(workspace, "debug.start", {}), stop);
+                    await assert.rejects(callVia({ name: "mcp" }, workspace, "debug.start", {}), stop);
+                    await assert.rejects(call(workspace, "debug.start", {}, 2345), stop);
+                } finally {
+                    http.request = request;
+                    unpatchDescriptor();
+                }
+                const [setup, skillStart, mcpStart, explicit] = captured;
+                const startup = debugStartupTimeoutMs({
+                    __emberprobeBackendKind: "tcp",
+                    __emberprobeDownloadSpeedKhz: 4000
+                });
+                assert.ok(skillStart >= setup + startup + DEBUG_STATE_WAIT_MS);
+                assert.strictEqual(mcpStart, skillStart);
+                assert.strictEqual(explicit, 2345);
+            }
         );
 
         // Hanging request: the transport timeout carries the method name, effective budget and elapsed time

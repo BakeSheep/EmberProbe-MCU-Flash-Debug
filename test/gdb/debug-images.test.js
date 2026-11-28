@@ -5,10 +5,12 @@ const assert = require("assert");
 const fs = require("fs");
 const path = require("path");
 const { execFileSync } = require("child_process");
+const { MAX_ELF_BYTES } = require("../../skills/_emberprobe/elf-file");
 const { MiClient, quote } = require("../../src/debug/mi");
 const { EmberDebugSession } = require("../../src/debug/session");
 const { normalizeDebugImages } = require("../../src/services/debugImages");
 const { FreeRtosSnapshot } = require("../../src/services/freeRtosSnapshot");
+const { scenario } = require("../helpers/scenario");
 const { RspMemory } = require("./rsp-memory");
 
 (async () => {
@@ -203,6 +205,33 @@ const { RspMemory } = require("./rsp-memory");
         assert(memory.writes.length > repeatedWrites, "a changed image is downloaded");
         assert.strictEqual(memory.read(0x08000000, 1)[0], firstByte, "the download restores the changed byte");
         assert.strictEqual((await adapter.debugImages.download()).firmware, "programmed");
+        await scenario("GDB downloads the executable selected by a pre-launch hook and keeps it selected", async () => {
+            const alternate = path.join(root, "alternate firmware.elf");
+            fs.copyFileSync(secondary, alternate);
+            const gdbAlternate = alternate.replace(/\\/g, "/");
+            adapter.config.preLaunchCommands = [`exec-file ${quote(gdbAlternate)}`];
+            await adapter.debugImages.hooks("preLaunchCommands");
+            assert.strictEqual((await adapter.debugImages.download(fs.statSync(primary))).customExecutable, true);
+            assert.strictEqual(memory.read(0x20000000, 7).toString(), "Second\0");
+            const { groups } = await mi.command("-list-thread-groups");
+            assert.strictEqual(groups[0].executable.replace(/\\/g, "/"), gdbAlternate);
+            delete adapter.config.preLaunchCommands;
+            await adapter.debugImages.symbols();
+        });
+        await scenario("GDB directly downloads an ordinary ELF larger than the snapshot budget", async () => {
+            const large = path.join(root, "large.elf");
+            fs.copyFileSync(primary, large);
+            fs.truncateSync(large, MAX_ELF_BYTES + 1);
+            adapter.config.executable = large;
+            await adapter.debugImages.symbols();
+            const writes = memory.writes.length;
+            assert.strictEqual((await adapter.debugImages.download(fs.statSync(large))).firmware, "programmed");
+            assert.ok(memory.writes.length > writes);
+            const { groups } = await mi.command("-list-thread-groups");
+            assert.strictEqual(groups[0].executable.replace(/\\/g, "/"), large.replace(/\\/g, "/"));
+            adapter.config.executable = primary;
+            await adapter.debugImages.symbols();
+        });
         adapter.config.loadFiles = normalizeDebugImages(
             { loadFiles: [{ file: primary, offset: "0x40000" }] },
             root

@@ -785,7 +785,7 @@ class EmberDebugSession extends DebugSession {
     // The stamp is sent only when the executable kept the same size and mtime across the download.
     async reportFirmware(download, before) {
         if (download.firmware === "none") return;
-        if (this.config.loadFiles !== undefined) {
+        if (this.config.loadFiles !== undefined || download.customExecutable) {
             this.sendEvent(new Event("emberprobe.firmwareLoaded", { image: "custom", firmware: download.firmware }));
             return;
         }

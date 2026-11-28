@@ -205,7 +205,10 @@ scenario("OpenOCD version banners and non-error log levels do not surface as liv
     assert.strictEqual(tuner.handleTentativeLog("libusb1 d52e355daa09f17ce64819122cb067b8a2ee0d4b"), false);
     assert.strictEqual(tuner.handleTentativeLog("Warn : target halted"), false);
     assert.strictEqual(tuner.handleTentativeLog("Debug: USB timeout @ 0"), false);
+    assert.strictEqual(tuner.handleTentativeLog("Info : SWD DPIDR 0x6ba02477"), true);
     assert.strictEqual(tuner.handleTentativeLog("Error: Failed to read memory"), true);
+    tuner.probingActive = false;
+    assert.strictEqual(tuner.handleTentativeLog("Info : SWD DPIDR 0x6ba02477"), false);
 });
 
 console.log("Webview & live session tests passed");

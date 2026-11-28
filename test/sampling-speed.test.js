@@ -26,6 +26,15 @@ const { writeConnectionIdentity } = require("../src/writeAuthorization");
 const { getLiveWatchContent } = require("../src/liveWatchView");
 const { createLivePanelHandler } = require("../src/controllers/livePanelRoutes");
 const {
+    CMSIS_DAP_V2_SAMPLING_LADDER_KHZ,
+    CMSIS_DAP_HID_SAMPLING_LADDER_KHZ,
+    SAFE_RECOVERY_FLOOR_KHZ,
+    isTcpBackend,
+    isCmsisDapHid,
+    detectCmsisDapBackendFromLog,
+    allowMidpointRefinement
+} = require("../skills/_emberprobe/probe-speed-policy");
+const {
     SAMPLING_SPEED_LADDERS_KHZ,
     DEFAULT_SPEED_LADDER_KHZ,
     MIN_MANUAL_SAMPLING_SPEED_KHZ,
@@ -59,6 +68,8 @@ async function createTunedSession({
     unlimited = true,
     speedMap = null,
     speedReadBehavior = null,
+    cpuidAdvanceMs = null,
+    startupLogs = [],
     options = {},
     handlers = {}
 } = {}) {
@@ -86,7 +97,14 @@ async function createTunedSession({
     fake.onSpeedLog = (line) => session._fakeServerLog?.(line);
     fake.speedReadBehavior = (actualKhz, requestedKhz, command) => {
         const res = speedReadBehavior ? speedReadBehavior(actualKhz, requestedKhz, command) : null;
-        if (res?.advanceMs) monoMs += res.advanceMs;
+        const isBareCpuid = /^(?:ocd_)?read_memory 0xe000ed00 32 1$/i.test(command);
+        const isEligibilityCpuid = isBareCpuid && !session?._speedTuner?._baselineInfo;
+        if (isBareCpuid && typeof cpuidAdvanceMs === "function")
+            monoMs += cpuidAdvanceMs(actualKhz, requestedKhz, command);
+        else if (isBareCpuid && typeof cpuidAdvanceMs === "number") monoMs += cpuidAdvanceMs;
+        else if (isBareCpuid && res?.cpuidAdvanceMs != null) monoMs += res.cpuidAdvanceMs;
+        else if (isEligibilityCpuid) monoMs += res?.advanceMs != null ? Math.min(res.advanceMs, 0.5) : 0.5;
+        else if (res?.advanceMs) monoMs += res.advanceMs;
         else monoMs += Math.max(0.2, 2000 / Math.max(100, actualKhz));
         if (res?.timeout) {
             setImmediate(() => {
@@ -124,6 +142,7 @@ async function createTunedSession({
     session.server.start = (_launch, callbacks) => {
         session._fakeServerLog = callbacks.onLine;
         session.server.listening = true;
+        for (const line of startupLogs) callbacks.onLine(line);
     };
     session.server.terminate = async () => true;
     session.server.waitForExit = async () => true;
@@ -166,17 +185,60 @@ function stlinkV3Table(requestedKhz) {
     for (const step of steps) {
         if (requestedKhz >= step) selected = step;
     }
-    return { actualKhz: selected };
+    return selected === requestedKhz
+        ? { actualKhz: selected }
+        : {
+              actualKhz: selected,
+              logLine: `Unable to match requested speed ${requestedKhz} kHz, using ${selected} kHz`
+          };
 }
 
 (async () => {
     await scenario("pure helpers compute ladders, RAM blocks, metrics, plans and midpoints", () => {
         assert.deepStrictEqual(samplingSpeedLadder({ probe: "stlink.cfg" }), SAMPLING_SPEED_LADDERS_KHZ.stlink);
         assert.deepStrictEqual(samplingSpeedLadder({ probe: "jlink.cfg" }), SAMPLING_SPEED_LADDERS_KHZ.jlink);
+        assert.deepStrictEqual(samplingSpeedLadder({ probe: "cmsis-dap.cfg" }), CMSIS_DAP_V2_SAMPLING_LADDER_KHZ);
         assert.deepStrictEqual(
-            samplingSpeedLadder({ probe: "cmsis-dap.cfg" }),
-            SAMPLING_SPEED_LADDERS_KHZ["cmsis-dap"]
+            samplingSpeedLadder({ probe: "cmsis-dap.cfg", adapterBackend: "hid" }),
+            CMSIS_DAP_HID_SAMPLING_LADDER_KHZ
         );
+        assert.deepStrictEqual(
+            samplingSpeedLadder({ probe: "cmsis-dap.cfg" }, "hid"),
+            CMSIS_DAP_HID_SAMPLING_LADDER_KHZ
+        );
+        assert.deepStrictEqual(samplingSpeedLadder({ probe: "cmsis-dap.cfg" }, "v2"), CMSIS_DAP_V2_SAMPLING_LADDER_KHZ);
+        assert.deepStrictEqual(samplingSpeedLadder({ probe: "cmsis-dap.cfg", backendKind: "tcp" }), []);
+        assert.strictEqual(isTcpBackend({ backendKind: "tcp" }), true);
+        assert.strictEqual(isTcpBackend({ profile: { kind: "tcp" } }), true);
+        assert.strictEqual(isTcpBackend({ probe: "cmsis-dap.cfg" }), false);
+        assert.strictEqual(isCmsisDapHid({ probe: "cmsis-dap.cfg", adapterBackend: "hid" }), true);
+        assert.strictEqual(isCmsisDapHid({ probe: "cmsis-dap.cfg" }, "hid"), true);
+        assert.strictEqual(isCmsisDapHid({ probe: "cmsis-dap.cfg" }, "v2"), false);
+        assert.strictEqual(
+            detectCmsisDapBackendFromLog("Info : Using CMSIS-DAPv2 interface with VID:PID=0x0d28:0x0204"),
+            "v2"
+        );
+        assert.strictEqual(
+            detectCmsisDapBackendFromLog("Warn : Using CMSIS-DAPv2 interface 0 with wrong class 255", null),
+            null
+        );
+        assert.strictEqual(
+            detectCmsisDapBackendFromLog("Warn : could not claim interface: LIBUSB_ERROR_ACCESS", "v2"),
+            "v2"
+        );
+        assert.strictEqual(
+            detectCmsisDapBackendFromLog("Error: could not claim interface: LIBUSB_ERROR_ACCESS", "v2"),
+            null
+        );
+        assert.strictEqual(
+            detectCmsisDapBackendFromLog("Error: could not find current configuration: LIBUSB_ERROR_NOT_FOUND", "v2"),
+            null
+        );
+        assert.strictEqual(detectCmsisDapBackendFromLog("Info : CMSIS-DAP: Interface Initialised (SWD)", null), "hid");
+        assert.strictEqual(detectCmsisDapBackendFromLog("Info : CMSIS-DAP: Interface Initialised (SWD)", "v2"), "v2");
+        assert.strictEqual(allowMidpointRefinement({ probe: "cmsis-dap.cfg" }), false);
+        assert.strictEqual(allowMidpointRefinement({ probe: "jlink.cfg" }), true);
+        assert.deepStrictEqual(SAFE_RECOVERY_FLOOR_KHZ, [2000, 1000]);
         assert.deepStrictEqual(
             samplingSpeedLadder({ probe: "ftdi/ft2232.cfg", profile: { family: "ftdi" } }),
             SAMPLING_SPEED_LADDERS_KHZ.ftdi
@@ -447,9 +509,9 @@ function stlinkV3Table(requestedKhz) {
         }
     });
 
-    await scenario("CMSIS-DAP stops on throughput plateau and locks lowest peak speed", async () => {
+    await scenario("J-Link stops on throughput plateau and CMSIS-DAP v2 caps at 12 MHz", async () => {
         const f = await createTunedSession({
-            probe: "cmsis-dap.cfg",
+            probe: "jlink.cfg",
             initialKhz: 1000,
             speedReadBehavior: (actual) => ({
                 advanceMs: actual <= 2000 ? 8 : actual <= 4000 ? 5 : actual <= 8000 ? 3 : 2.95
@@ -465,12 +527,35 @@ function stlinkV3Table(requestedKhz) {
         } finally {
             await f.close();
         }
+
+        const dap = await createTunedSession({
+            probe: "cmsis-dap.cfg",
+            initialKhz: 1000,
+            startupLogs: ["Info : Using CMSIS-DAPv2 interface with VID:PID=0x0d28:0x0204, serial=1234"],
+            speedReadBehavior: (actual) => ({
+                advanceMs: 24000 / Math.max(1000, actual)
+            })
+        });
+        try {
+            await dap.session.start();
+            const st = dap.session.stats();
+            assert.strictEqual(st.adapterSpeedKhz, 12000);
+            assert.strictEqual(st.adaptiveSpeed.cmsisDapBackend, "v2");
+            assert.deepStrictEqual(
+                st.adaptiveSpeed.testedSteps.map((s) => s.requestedKhz),
+                [2000, 4000, 8000, 12000]
+            );
+            assert.ok(!st.adaptiveSpeed.testedSteps.some((s) => s.requestedKhz > 12000));
+        } finally {
+            await dap.close();
+        }
     });
 
     await scenario("successive small improvements keep the lowest effective clock on a plateau", async () => {
         const durations = { 2000: 12, 4000: 8, 7000: 5, 8000: 4.85, 9000: 4.71 };
-        const effectiveClocks = { 8000: 7000, 12000: 8000, 16000: 9000 };
+        const effectiveClocks = { 8000: 7000, 12000: 8000, 15000: 9000 };
         const f = await createTunedSession({
+            probe: "jlink.cfg",
             initialKhz: 2000,
             speedMap: (requested) => ({ actualKhz: effectiveClocks[requested] ?? requested }),
             speedReadBehavior: (actual) => ({ advanceMs: durations[actual] ?? 4 })
@@ -495,6 +580,7 @@ function stlinkV3Table(requestedKhz) {
         "capped sampling keeps the first clock that fits its read budget and retunes when the cap changes",
         async () => {
             const f = await createTunedSession({
+                probe: "jlink.cfg",
                 initialKhz: 2000,
                 unlimited: false,
                 options: { intervalMs: 5 },
@@ -518,7 +604,7 @@ function stlinkV3Table(requestedKhz) {
                 const plan = { graphItems: WATCH_ITEM, ramSectionRanges: RAM_RANGES, graphIntervalMs: 5 };
                 f.session.setSamplingPlan({ ...plan, unlimited: true });
                 await f.session._sampleTick();
-                checkClock(8000, "plateau", [4000, 8000, 12000, 16000]);
+                checkClock(8000, "plateau", [4000, 8000, 12000, 15000]);
 
                 f.session.setSamplingPlan({ ...plan, unlimited: false });
                 await f.session._sampleTick();
@@ -696,10 +782,7 @@ function stlinkV3Table(requestedKhz) {
             assert.strictEqual(adaptiveSpeed.reason, "stability_limit");
             assert.deepStrictEqual(
                 adaptiveSpeed.testedSteps.map(({ requestedKhz, ok }) => [requestedKhz, ok]),
-                [
-                    [4000, false],
-                    [3000, false]
-                ]
+                [[4000, false]]
             );
             assert.strictEqual(f.session.samplingEnabled, true);
         } finally {
@@ -707,58 +790,82 @@ function stlinkV3Table(requestedKhz) {
         }
     });
 
-    await scenario("CMSIS-DAP instability refines midpoint on read error or driver reject", async () => {
-        const f = await createTunedSession({
-            probe: "cmsis-dap.cfg",
-            initialKhz: 2000,
-            speedReadBehavior: (actual) => ({
-                advanceMs: 24000 / actual,
-                corruptCpuid: actual > 10000
-            })
-        });
-        try {
-            await f.session.start();
-            const st = f.session.stats();
-            assert.strictEqual(st.adapterSpeedKhz, 10000);
-            assert.strictEqual(st.adaptiveSpeed.state, "tuned");
-            assert.strictEqual(f.fake.adapterSpeedKhz, 10000);
-        } finally {
-            await f.close();
-        }
+    await scenario(
+        "J-Link refines midpoint on instability while CMSIS-DAP preserves headroom without midpoint",
+        async () => {
+            const f = await createTunedSession({
+                probe: "jlink.cfg",
+                initialKhz: 2000,
+                speedReadBehavior: (actual) => ({
+                    advanceMs: 24000 / actual,
+                    corruptCpuid: actual > 10000
+                })
+            });
+            try {
+                await f.session.start();
+                const st = f.session.stats();
+                assert.strictEqual(st.adapterSpeedKhz, 10000);
+                assert.strictEqual(st.adaptiveSpeed.state, "tuned");
+                assert.strictEqual(f.fake.adapterSpeedKhz, 10000);
+            } finally {
+                await f.close();
+            }
 
-        const rejected = await createTunedSession({
-            probe: "cmsis-dap.cfg",
-            initialKhz: 2000,
-            speedMap: (khz) => (khz >= 12000 ? { reject: true } : { actualKhz: khz }),
-            speedReadBehavior: (actual) => ({ advanceMs: 24000 / actual })
-        });
-        try {
-            await rejected.session.start();
-            const st = rejected.session.stats();
-            assert.strictEqual(st.adapterSpeedKhz, 10000);
-            assert.strictEqual(st.adaptiveSpeed.state, "tuned");
-            assert.strictEqual(rejected.fake.adapterSpeedKhz, 10000);
-        } finally {
-            await rejected.close();
-        }
+            const rejected = await createTunedSession({
+                probe: "jlink.cfg",
+                initialKhz: 2000,
+                speedMap: (khz) => (khz >= 12000 ? { reject: true } : { actualKhz: khz }),
+                speedReadBehavior: (actual) => ({ advanceMs: 24000 / actual })
+            });
+            try {
+                await rejected.session.start();
+                const st = rejected.session.stats();
+                assert.strictEqual(st.adapterSpeedKhz, 10000);
+                assert.strictEqual(st.adaptiveSpeed.state, "tuned");
+                assert.strictEqual(rejected.fake.adapterSpeedKhz, 10000);
+            } finally {
+                await rejected.close();
+            }
 
-        const bothFail = await createTunedSession({
-            probe: "cmsis-dap.cfg",
-            initialKhz: 2000,
-            speedReadBehavior: (actual) => ({
-                advanceMs: 24000 / actual,
-                fail: actual > 8000
-            })
-        });
-        try {
-            await bothFail.session.start();
-            const st = bothFail.session.stats();
-            assert.strictEqual(st.adapterSpeedKhz, 8000);
-            assert.strictEqual(st.adaptiveSpeed.reason, "stability_limit");
-        } finally {
-            await bothFail.close();
+            const dapMargin = await createTunedSession({
+                probe: "cmsis-dap.cfg",
+                initialKhz: 2000,
+                speedReadBehavior: (actual) => ({
+                    advanceMs: 24000 / actual,
+                    corruptCpuid: actual > 10000
+                })
+            });
+            try {
+                await dapMargin.session.start();
+                const st = dapMargin.session.stats();
+                assert.strictEqual(st.adapterSpeedKhz, 8000);
+                assert.strictEqual(st.adaptiveSpeed.reason, "stability_limit");
+                assert.ok(
+                    !st.adaptiveSpeed.testedSteps.some((step) => step.requestedKhz === 10000),
+                    "CMSIS-DAP must not probe midpoint near the failing frequency"
+                );
+            } finally {
+                await dapMargin.close();
+            }
+
+            const bothFail = await createTunedSession({
+                probe: "cmsis-dap.cfg",
+                initialKhz: 2000,
+                speedReadBehavior: (actual) => ({
+                    advanceMs: 24000 / actual,
+                    fail: actual > 8000
+                })
+            });
+            try {
+                await bothFail.session.start();
+                const st = bothFail.session.stats();
+                assert.strictEqual(st.adapterSpeedKhz, 8000);
+                assert.strictEqual(st.adaptiveSpeed.reason, "stability_limit");
+            } finally {
+                await bothFail.close();
+            }
         }
-    });
+    );
 
     await scenario("SWD WAIT slowdown stops immediately and restores faster verified clock", async () => {
         const f = await createTunedSession({
@@ -799,7 +906,7 @@ function stlinkV3Table(requestedKhz) {
                 assert.strictEqual(f.errors.length, 0);
                 assert.strictEqual(f.disconnects.length, 0);
                 assert.strictEqual(f.session.stopped, false);
-                assert.strictEqual(f.session.stats().adapterSpeedKhz, 10000);
+                assert.strictEqual(f.session.stats().adapterSpeedKhz, 8000);
             } finally {
                 await f.close();
             }
@@ -960,7 +1067,7 @@ function stlinkV3Table(requestedKhz) {
         const f = await createTunedSession({
             probe: "cmsis-dap.cfg",
             initialKhz: 1000,
-            speedReadBehavior: (actual) => ({ advanceMs: actual === 1000 ? 125 : actual === 2000 ? 30 : 15 })
+            speedReadBehavior: (actual) => ({ advanceMs: actual === 1000 ? 160 : actual === 2000 ? 35 : 25 })
         });
         try {
             const start = f.getMonoMs();
@@ -976,10 +1083,14 @@ function stlinkV3Table(requestedKhz) {
             assert.strictEqual(st.adapterSpeedKhz, 2000);
             assert.strictEqual(f.fake.adapterSpeedKhz, 2000, "overdue candidate is restored");
             assert.ok(!st.adaptiveSpeed.testedSteps.some((s) => s.requestedKhz === 8000));
-            const attempted = timedProbes.findIndex(({ cmd }) => cmd === "adapter speed 4000");
+            const attempted = timedProbes.findIndex(({ cmd }) => cmd === "capture {adapter speed 4000}");
             assert.ok(attempted > 0);
             assert.ok(timedProbes[attempted + 1].timeoutMs <= 600 - timedProbes[attempted + 1].elapsed);
-            assert.strictEqual(timedProbes[attempted + 2].cmd, "adapter speed 2000", "skip remaining benchmark RPCs");
+            assert.strictEqual(
+                timedProbes[attempted + 2].cmd,
+                "capture {adapter speed 2000}",
+                "skip remaining benchmark RPCs"
+            );
             assert.ok(f.getMonoMs() - start < 700, "only bounded recovery can extend tuning");
         } finally {
             await f.close();
@@ -1026,7 +1137,7 @@ function stlinkV3Table(requestedKhz) {
             assert.strictEqual(f.session.stats().adapterSpeedKhz, 8000);
             let reconnects = 0;
             f.session.tcl.probe = async (cmd) => {
-                assert.strictEqual(cmd, "adapter speed 4000");
+                assert.strictEqual(cmd, "capture {adapter speed 4000}");
                 f.session.tcl.close();
                 throw Object.assign(new Error("Tcl timeout"), { code: "OPENOCD_RPC_TIMEOUT" });
             };
@@ -1044,6 +1155,40 @@ function stlinkV3Table(requestedKhz) {
             assert.strictEqual(f.session.stats().adapterSpeedKhz, null);
             assert.strictEqual(f.disconnects.length, 1);
             assert.strictEqual(f.disconnects[0].code, "SAMPLING_CLOCK_RECONNECT_FAILED");
+        } finally {
+            await f.close();
+        }
+    });
+
+    await scenario("Timeout during a step-down retries the lower clock after Tcl reconnects", async () => {
+        const f = await createTunedSession({
+            initialKhz: 1000,
+            options: { adapterBackend: "hid" },
+            speedReadBehavior: (actual) => ({ advanceMs: actual === 1000 ? 4 : 2 })
+        });
+        try {
+            await f.session.start();
+            assert.strictEqual(f.session.stats().adapterSpeedKhz, 2000);
+            const probe = f.session.tcl.probe.bind(f.session.tcl);
+            const speeds = [];
+            f.session.tcl.probe = async (command, timeoutMs) => {
+                if (command.startsWith("capture {adapter speed ")) {
+                    speeds.push(command);
+                    if (speeds.length === 1) {
+                        f.session.tcl.close();
+                        throw Object.assign(new Error("Tcl timeout"), { code: "OPENOCD_RPC_TIMEOUT" });
+                    }
+                }
+                return probe(command, timeoutMs);
+            };
+            f.session.setSamplingEnabled(true);
+            f.session._handlePollingFailure("Polling failed");
+            f.session._handlePollingFailure("Polling failed");
+            await f.session._sampleTick();
+            assert.deepStrictEqual(speeds, ["capture {adapter speed 1000}", "capture {adapter speed 1000}"]);
+            assert.strictEqual(f.session.stats().adapterSpeedKhz, 1000);
+            assert.strictEqual(f.session.stats().adaptiveSpeed.state, "fallback");
+            assert.strictEqual(f.disconnects.length, 0);
         } finally {
             await f.close();
         }
@@ -1067,14 +1212,8 @@ function stlinkV3Table(requestedKhz) {
             f.session._recordCycle(2, true);
             assert.strictEqual(f.session._recentDurations.length, 1);
 
-            // Failed stepDown must not burn the one-notch fallback.
-            f.fake.speedMap = (khz) => (khz === 4000 ? { reject: true } : { actualKhz: khz });
+            // Normal two-stage fallback: 8000 -> 4000 -> 1000 and never steps back up.
             failReads = true;
-            await f.session._sampleTick();
-            await f.session._sampleTick();
-            assert.strictEqual(f.session.stats().adapterSpeedKhz, 8000);
-
-            f.fake.speedMap = null;
             await f.session._sampleTick();
             await f.session._sampleTick();
             failReads = false;
@@ -1094,6 +1233,32 @@ function stlinkV3Table(requestedKhz) {
             assert.strictEqual(f.session.stats().adapterSpeedKhz, 1000);
         } finally {
             await f.close();
+        }
+
+        // If the intermediate notch is rejected, stepDown drops monotonically to baseKhz instead of returning to failing 8000.
+        let failMono = false;
+        const mono = await createTunedSession({
+            probe: "cmsis-dap.cfg",
+            initialKhz: 1000,
+            speedReadBehavior: (actual, _requested, cmd) => ({
+                advanceMs: actual >= 8000 ? 2 : actual >= 4000 ? 4 : 8,
+                fail: failMono && !/^(?:ocd_)?read_memory 0xe000ed00 32 1$/i.test(cmd),
+                errorMessage: "scatter memory read failed (-4)"
+            })
+        });
+        try {
+            await mono.session.start();
+            assert.strictEqual(mono.session.stats().adapterSpeedKhz, 8000);
+            mono.session.setSamplingEnabled(true);
+            mono.fake.speedMap = (khz) => (khz === 4000 ? { reject: true } : { actualKhz: khz });
+            failMono = true;
+            await mono.session._sampleTick();
+            await mono.session._sampleTick();
+            failMono = false;
+            assert.strictEqual(mono.session.stats().adapterSpeedKhz, 1000);
+            assert.strictEqual(mono.session.stats().adaptiveSpeed.state, "fallback");
+        } finally {
+            await mono.close();
         }
     });
 
@@ -1671,6 +1836,537 @@ function stlinkV3Table(requestedKhz) {
             await ctx.close();
         }
     });
+
+    await scenario("CMSIS-DAP HID, TCP and implicit high-RTT/jitter links enforce conservative ceilings", async () => {
+        // Preflight-detected HID caps at 4 MHz.
+        const hidPreflight = await createTunedSession({
+            probe: "cmsis-dap.cfg",
+            initialKhz: 1000,
+            options: { adapterBackend: "hid" },
+            speedReadBehavior: (actual) => ({ advanceMs: 12000 / actual })
+        });
+        try {
+            await hidPreflight.session.start();
+            assert.strictEqual(hidPreflight.session.stats().adapterSpeedKhz, 4000);
+            assert.ok(!hidPreflight.session.stats().adaptiveSpeed.testedSteps.some((step) => step.requestedKhz > 4000));
+        } finally {
+            await hidPreflight.close();
+        }
+
+        // Log-detected HID (non-Windows auto backend) also caps at 4 MHz.
+        const hidLog = await createTunedSession({
+            probe: "cmsis-dap.cfg",
+            initialKhz: 1000,
+            startupLogs: ["Info : CMSIS-DAP: Interface Initialised (SWD)"],
+            speedReadBehavior: (actual) => ({ advanceMs: 12000 / actual })
+        });
+        try {
+            await hidLog.session.start();
+            assert.strictEqual(hidLog.session.stats().adapterSpeedKhz, 4000);
+            assert.strictEqual(hidLog.session.stats().adaptiveSpeed.cmsisDapBackend, "hid");
+            assert.ok(!hidLog.session.stats().adaptiveSpeed.testedSteps.some((step) => step.requestedKhz > 4000));
+        } finally {
+            await hidLog.close();
+        }
+
+        // Explicit TCP backend stays at baseline without probing upward.
+        const tcp = await createTunedSession({
+            probe: "cmsis-dap.cfg",
+            initialKhz: 2000,
+            options: { backendKind: "tcp" },
+            speedReadBehavior: () => ({ advanceMs: 1 })
+        });
+        try {
+            await tcp.session.start();
+            assert.strictEqual(tcp.session.stats().adapterSpeedKhz, 2000);
+            assert.strictEqual(tcp.session.stats().adaptiveSpeed.reason, "tcp_backend");
+            assert.deepStrictEqual(tcp.session.stats().adaptiveSpeed.testedSteps, []);
+        } finally {
+            await tcp.close();
+        }
+
+        // Implicit wireless USB dongle: high CPUID RTT (>= 3 ms) skips upward probing.
+        const highRtt = await createTunedSession({
+            probe: "cmsis-dap.cfg",
+            initialKhz: 2000,
+            cpuidAdvanceMs: 3.5,
+            speedReadBehavior: (actual) => ({ advanceMs: 12000 / actual })
+        });
+        try {
+            await highRtt.session.start();
+            const st = highRtt.session.stats();
+            assert.strictEqual(st.adapterSpeedKhz, 2000);
+            assert.strictEqual(st.adaptiveSpeed.reason, "high_rtt_link");
+            assert.strictEqual(st.adaptiveSpeed.highRttLink, true);
+            assert.deepStrictEqual(st.adaptiveSpeed.testedSteps, []);
+        } finally {
+            await highRtt.close();
+        }
+
+        // Implicit wireless jitter: CPUID RTT median < 3 ms but spread >= 2 ms skips upward probing.
+        const jitterValues = [0.6, 2.9, 0.8];
+        let jitterIdx = 0;
+        const highJitter = await createTunedSession({
+            probe: "cmsis-dap.cfg",
+            initialKhz: 2000,
+            cpuidAdvanceMs: () => jitterValues[jitterIdx++ % jitterValues.length],
+            speedReadBehavior: (actual) => ({ advanceMs: 12000 / actual })
+        });
+        try {
+            await highJitter.session.start();
+            assert.strictEqual(highJitter.session.stats().adapterSpeedKhz, 2000);
+            assert.strictEqual(highJitter.session.stats().adaptiveSpeed.reason, "high_rtt_link");
+            assert.strictEqual(highJitter.session.stats().adaptiveSpeed.highRttLink, true);
+        } finally {
+            await highJitter.close();
+        }
+
+        // A single OS scheduling spike on a wired USB probe must not misclassify the link as high-RTT.
+        const singleSpike = [0.4, 0.4, 2.6, 0.4, 0.4];
+        let spikeIdx = 0;
+        const wiredSpike = await createTunedSession({
+            probe: "cmsis-dap.cfg",
+            initialKhz: 2000,
+            cpuidAdvanceMs: () => singleSpike[spikeIdx++ % singleSpike.length],
+            speedReadBehavior: (actual) => ({ advanceMs: 12000 / actual })
+        });
+        try {
+            await wiredSpike.session.start();
+            assert.strictEqual(wiredSpike.session.stats().adaptiveSpeed.highRttLink, false);
+            assert.strictEqual(wiredSpike.session.stats().adaptiveSpeed.state, "tuned");
+        } finally {
+            await wiredSpike.close();
+        }
+    });
+
+    await scenario(
+        "SWD DPIDR reconnect invalidates candidate and Examination failed recovers via arp_examine and backoff",
+        async () => {
+            // Post-init SWD DPIDR during probing immediately rejects 12 MHz and keeps 8 MHz without midpoint.
+            const dpidr = await createTunedSession({
+                probe: "cmsis-dap.cfg",
+                initialKhz: 2000,
+                speedReadBehavior: (actual) =>
+                    actual >= 12000
+                        ? { advanceMs: 1.5, logLine: "Info : SWD DPIDR 0x6ba02477" }
+                        : { advanceMs: 24000 / actual }
+            });
+            try {
+                await dpidr.session.start();
+                assert.strictEqual(dpidr.session.stats().adapterSpeedKhz, 8000);
+                assert.strictEqual(dpidr.session.stats().adaptiveSpeed.reason, "stability_limit");
+                assert.ok(!dpidr.session.stats().adaptiveSpeed.testedSteps.some((step) => step.requestedKhz === 10000));
+            } finally {
+                await dpidr.close();
+            }
+
+            // Examination failed + one failed CPUID after arp_examine recovers after 80 ms backoff retry.
+            let examinedAt = [];
+            let restoreAttempts = 0;
+            let failAt8000 = false;
+            const backoffs = [];
+            const recovery = await createTunedSession({
+                probe: "cmsis-dap.cfg",
+                initialKhz: 4000,
+                speedReadBehavior: (actual, _requested, cmd) => {
+                    if (actual === 8000 && !failAt8000) return { advanceMs: 2 };
+                    if (actual === 8000 && failAt8000) {
+                        return {
+                            advanceMs: 2,
+                            fail: true,
+                            logLine: "Error: [stm32h7x.cpu0] Examination failed"
+                        };
+                    }
+                    if (actual === 4000 && failAt8000 && /0xe000ed00/i.test(cmd)) {
+                        restoreAttempts++;
+                        return restoreAttempts === 1
+                            ? { advanceMs: 0.5, fail: true }
+                            : { advanceMs: 0.5, logLine: "Info : SWD DPIDR 0x6ba02477" };
+                    }
+                    return { advanceMs: 6 };
+                }
+            });
+            const origSchedule = recovery.session._speedTuner.clock.schedule;
+            recovery.session._speedTuner.clock.schedule = (fn, ms) => {
+                const id = origSchedule(fn, ms);
+                if (ms === 80) {
+                    backoffs.push(ms);
+                    setImmediate(() => {
+                        recovery.addMonoMs(ms);
+                        void recovery.fakeClock.advance(ms);
+                    });
+                }
+                return id;
+            };
+            recovery.fake.onExamine = (khz) => {
+                examinedAt.push(khz);
+                recovery.session._fakeServerLog("Info : SWD DPIDR 0x6ba02477");
+            };
+            try {
+                await recovery.session.start();
+                assert.strictEqual(recovery.session.stats().adapterSpeedKhz, 8000);
+                recovery.session.setSamplingEnabled(true);
+                failAt8000 = true;
+                await recovery.session._sampleTick();
+                await recovery.session._sampleTick();
+                assert.ok(examinedAt.includes(4000), "restore must invoke arp_examine after Examination failed");
+                assert.deepStrictEqual(backoffs, [80], "restore backs off 80 ms before retrying CPUID");
+                assert.strictEqual(restoreAttempts, 2, "restore retries CPUID once after backoff");
+                assert.strictEqual(recovery.session.stats().adapterSpeedKhz, 4000);
+                assert.strictEqual(recovery.session.stats().adaptiveSpeed.state, "fallback");
+                assert.strictEqual(recovery.disconnects.length, 0);
+            } finally {
+                await recovery.close();
+            }
+        }
+    );
+
+    await scenario(
+        "recovery falls below high script baseline (4000 -> 2000 kHz) and includes adaptiveSpeed on total failure",
+        async () => {
+            // Simulate STM32H7 (4000 kHz baseline) where 8000 fails and 4000 also fails restore, but 2000 recovers.
+            let brokenAbove2000 = false;
+            const floor = await createTunedSession({
+                probe: "cmsis-dap.cfg",
+                initialKhz: 4000,
+                speedReadBehavior: (actual) => {
+                    if (brokenAbove2000 && actual > 2000) return { advanceMs: 1, fail: true };
+                    return { advanceMs: actual >= 8000 ? 2 : 6 };
+                }
+            });
+            const floorSchedule = floor.session._speedTuner.clock.schedule;
+            floor.session._speedTuner.clock.schedule = (fn, ms) => {
+                const id = floorSchedule(fn, ms);
+                if (ms === 80) {
+                    setImmediate(() => {
+                        floor.addMonoMs(ms);
+                        void floor.fakeClock.advance(ms);
+                    });
+                }
+                return id;
+            };
+            try {
+                await floor.session.start();
+                assert.strictEqual(floor.session.stats().adapterSpeedKhz, 8000);
+                floor.session.setSamplingEnabled(true);
+                brokenAbove2000 = true;
+                await floor.session._sampleTick();
+                await floor.session._sampleTick();
+                assert.strictEqual(floor.session.stats().adapterSpeedKhz, 2000);
+                assert.strictEqual(floor.session.stats().adaptiveSpeed.state, "fallback");
+                assert.strictEqual(floor.disconnects.length, 0);
+            } finally {
+                await floor.close();
+            }
+
+            // When even safe floors fail, SAMPLING_CLOCK_RESTORE_FAILED attaches adaptiveSpeed context.
+            const fatal = await createTunedSession({
+                probe: "cmsis-dap.cfg",
+                initialKhz: 4000,
+                speedReadBehavior: (actual) => ({ advanceMs: actual === 4000 ? 6 : 2, fail: actual === 8000 })
+            });
+            fatal.fake.speedMap = (khz) => ({
+                reject: fatal.fake.adapterSpeedKhz === 8000 && khz <= 4000
+            });
+            try {
+                await assert.rejects(fatal.session.start(), (error) => {
+                    assert.strictEqual(error.code, "SAMPLING_CLOCK_RESTORE_FAILED");
+                    assert.strictEqual(error.details.adaptiveSpeed.baseKhz, 4000);
+                    assert.ok(Array.isArray(error.details.adaptiveSpeed.testedSteps));
+                    assert.ok(error.details.adaptiveSpeed.testedSteps.some((step) => step.requestedKhz === 8000));
+                    return true;
+                });
+            } finally {
+                await fatal.close();
+            }
+        }
+    );
+
+    await scenario("TCP and high-RTT sessions drop from baseline only after sustained failures", async () => {
+        for (const backendKind of ["tcp", "usb"]) {
+            let failReads = false;
+            const f = await createTunedSession({
+                initialKhz: 4000,
+                options: { backendKind },
+                cpuidAdvanceMs: 3.5,
+                speedReadBehavior: (actual, _requested, cmd) => ({
+                    advanceMs: 1,
+                    fail: failReads && actual === 4000 && !/^(?:ocd_)?read_memory 0xe000ed00 32 1$/i.test(cmd)
+                })
+            });
+            try {
+                await f.session.start();
+                const reason = backendKind === "tcp" ? "tcp_backend" : "high_rtt_link";
+                assert.strictEqual(f.session.stats().adaptiveSpeed.reason, reason);
+                assert.deepStrictEqual(f.session.stats().adaptiveSpeed.testedSteps, []);
+                f.session.setSamplingEnabled(true);
+                failReads = true;
+                await f.session._sampleTick();
+                f.addMonoMs(50);
+                await f.session._sampleTick();
+                assert.strictEqual(f.session.stats().adapterSpeedKhz, 4000, reason);
+                f.addMonoMs(210);
+                await f.session._sampleTick();
+                assert.strictEqual(f.session.stats().adapterSpeedKhz, 2000, reason);
+                assert.strictEqual(f.session.stats().adaptiveSpeed.state, "fallback");
+
+                f.session._handlePollingFailure("Polling failed");
+                f.addMonoMs(100);
+                f.session._handlePollingFailure("Polling failed");
+                assert.strictEqual(f.session._speedTuner.hasPendingStepDown(), false, reason);
+                f.addMonoMs(3000);
+                await f.fakeClock.advance(3000);
+                f.session._handlePollingFailure("Polling failed");
+                await f.session._sampleTick();
+                assert.strictEqual(f.session.stats().adapterSpeedKhz, 1000, reason);
+                assert.strictEqual(f.session._speedTuner.canStepDown(), false);
+                assert.strictEqual(f.disconnects.length, 0);
+            } finally {
+                await f.close();
+            }
+        }
+    });
+
+    await scenario("Discrete-divider probes accept quantized lower safe-floor clocks on step-down", async () => {
+        let failReads = false;
+        const f = await createTunedSession({
+            probe: "stlink.cfg",
+            initialKhz: 4000,
+            speedMap: (khz) => {
+                const actualKhz = khz >= 4000 ? 4000 : khz >= 1800 ? 1800 : 950;
+                return actualKhz === khz
+                    ? { actualKhz }
+                    : { actualKhz, logLine: `Unable to match requested speed ${khz} kHz, using ${actualKhz} kHz` };
+            },
+            speedReadBehavior: (actual, _requested, cmd) => ({
+                advanceMs: 1,
+                fail: failReads && actual >= 1800 && !/^(?:ocd_)?read_memory 0xe000ed00 32 1$/i.test(cmd)
+            })
+        });
+        try {
+            await f.session.start();
+            assert.strictEqual(f.session.stats().adapterSpeedKhz, 4000);
+            f.session.setSamplingEnabled(true);
+            failReads = true;
+            await f.session._sampleTick();
+            await f.session._sampleTick();
+            assert.strictEqual(f.session.stats().adapterSpeedKhz, 1800);
+            assert.strictEqual(f.session.stats().adaptiveSpeed.state, "fallback");
+
+            await f.session._sampleTick();
+            await f.session._sampleTick();
+            assert.strictEqual(f.session.stats().adapterSpeedKhz, 950);
+            assert.strictEqual(f.session._speedTuner.canStepDown(), false);
+            assert.strictEqual(f.disconnects.length, 0);
+        } finally {
+            await f.close();
+        }
+    });
+
+    await scenario("A captured adapter speed error rejects the reported clock before CPUID verification", async () => {
+        const f = await createTunedSession({
+            probe: "stlink-hla.cfg",
+            initialKhz: 4000,
+            speedReadBehavior: () => ({ advanceMs: 1 }),
+            speedMap: (khz) => {
+                if (khz === 2000) {
+                    return {
+                        actualKhz: 4000,
+                        reportedKhz: 2000,
+                        logLine: "Unable to match requested speed 2000 kHz, using 1800 kHz\nUnable to set adapter speed"
+                    };
+                }
+                if (khz === 1000) {
+                    return {
+                        actualKhz: 950,
+                        logLine: "Unable to match requested speed 1000 kHz, using 950 kHz"
+                    };
+                }
+                return { actualKhz: khz };
+            }
+        });
+        try {
+            await f.session.start();
+            assert.strictEqual(f.session.stats().adapterSpeedKhz, 4000);
+            const start = f.fake.commands.length;
+            f.session.setSamplingEnabled(true);
+            f.session._handlePollingFailure("Polling failed");
+            f.session._handlePollingFailure("Polling failed");
+            await f.session._sampleTick();
+            assert.deepStrictEqual(f.fake.commands.slice(start, start + 2), [
+                "adapter speed 2000",
+                "adapter speed 1000"
+            ]);
+            assert.strictEqual(f.session.stats().adapterSpeedKhz, 950);
+            assert.strictEqual(f.fake.adapterSpeedKhz, 950);
+            assert.strictEqual(f.disconnects.length, 0);
+        } finally {
+            await f.close();
+        }
+    });
+
+    await scenario("Auto fallback from failed CMSIS-DAPv2 bulk open to HID caps sampling at 4 MHz", async () => {
+        // Non-fatal claim warning keeps CMSIS-DAPv2 and its 12 MHz ceiling.
+        const warnOnly = await createTunedSession({
+            probe: "cmsis-dap.cfg",
+            initialKhz: 1000,
+            startupLogs: [
+                "Info : Using CMSIS-DAPv2 interface with VID:PID=0x0d28:0x0204, serial=1234",
+                "Warn : could not claim interface: LIBUSB_ERROR_ACCESS",
+                "Info : CMSIS-DAP: Interface Initialised (SWD)"
+            ],
+            speedReadBehavior: (actual) => ({ advanceMs: 24000 / actual })
+        });
+        try {
+            await warnOnly.session.start();
+            assert.strictEqual(warnOnly.session.stats().adaptiveSpeed.cmsisDapBackend, "v2");
+            assert.strictEqual(warnOnly.session.stats().adapterSpeedKhz, 12000);
+        } finally {
+            await warnOnly.close();
+        }
+
+        for (const failure of [
+            "Error: could not claim interface: LIBUSB_ERROR_ACCESS",
+            "Error: could not find current configuration: LIBUSB_ERROR_NOT_FOUND",
+            "Error: could not set configuration: LIBUSB_ERROR_BUSY",
+            "Error: unable to allocate CMSIS-DAP packet buffer",
+            "Error: unable to allocate CMSIS-DAP pending packet buffer"
+        ]) {
+            const f = await createTunedSession({
+                probe: "cmsis-dap.cfg",
+                initialKhz: 1000,
+                startupLogs: [
+                    "Info : Using CMSIS-DAPv2 interface with VID:PID=0x0d28:0x0204, serial=1234",
+                    failure,
+                    "Info : CMSIS-DAP: Interface Initialised (SWD)"
+                ],
+                speedReadBehavior: (actual) => ({ advanceMs: 24000 / actual })
+            });
+            try {
+                await f.session.start();
+                assert.strictEqual(f.session.stats().adaptiveSpeed.cmsisDapBackend, "hid", failure);
+                assert.strictEqual(f.session.stats().adapterSpeedKhz, 4000, failure);
+                assert.ok(
+                    f.session.stats().adaptiveSpeed.testedSteps.every((step) => step.requestedKhz <= 4000),
+                    failure
+                );
+            } finally {
+                await f.close();
+            }
+        }
+    });
+
+    await scenario("Worst-case read jitter (maxMs) prevents promoting a candidate whose median improved", async () => {
+        const readsAt8000 = [2, 2, 2, 12];
+        let idx8000 = 0;
+        const f = await createTunedSession({
+            probe: "jlink.cfg",
+            initialKhz: 2000,
+            cpuidAdvanceMs: 0.5,
+            speedReadBehavior: (actual) => {
+                if (actual <= 2000) return { advanceMs: 8 };
+                if (actual <= 4000) return { advanceMs: 5 };
+                if (actual <= 8000) return { advanceMs: readsAt8000[idx8000++ % readsAt8000.length] };
+                return { advanceMs: 5 };
+            }
+        });
+        try {
+            await f.session.start();
+            assert.strictEqual(f.session.stats().adapterSpeedKhz, 4000);
+            assert.strictEqual(f.session.stats().adaptiveSpeed.state, "tuned");
+        } finally {
+            await f.close();
+        }
+    });
+
+    await scenario(
+        "Interleaved successful memory reads preserve the polling-failure timer on high-RTT links",
+        async () => {
+            const f = await createTunedSession({
+                initialKhz: 4000,
+                options: { backendKind: "tcp" },
+                speedReadBehavior: () => ({ advanceMs: 1 })
+            });
+            try {
+                await f.session.start();
+                f.session.setSamplingEnabled(true);
+                f.session._handlePollingFailure("Polling failed");
+                f.addMonoMs(400);
+                await f.fakeClock.advance(400);
+                await f.session._sampleTick();
+                f.addMonoMs(400);
+                await f.fakeClock.advance(400);
+                f.session._handlePollingFailure("Polling failed");
+                assert.strictEqual(f.session._speedTuner.hasPendingStepDown(), true);
+                await f.session._sampleTick();
+                assert.strictEqual(f.session.stats().adapterSpeedKhz, 2000);
+                assert.strictEqual(f.disconnects.length, 0);
+            } finally {
+                await f.close();
+            }
+        }
+    );
+
+    await scenario(
+        "Nu-Link bare HID errors in capture response reject speed step-down even when CPUID stays readable",
+        async () => {
+            for (const errLine of ["hid_write", "hid_read_timeout"]) {
+                const direct = await createTunedSession({
+                    probe: "nulink.cfg",
+                    initialKhz: 4000,
+                    speedReadBehavior: () => ({ advanceMs: 1 }),
+                    speedMap: (khz) =>
+                        khz === 2000 ? { actualKhz: 4000, reportedKhz: 2000, logLine: errLine } : { actualKhz: khz }
+                });
+                try {
+                    await direct.session.start();
+                    const restored2000 = await direct.session._speedTuner._restoreSpeed(
+                        direct.session,
+                        2000,
+                        { expectedCpuid: 0x410fc241, readCmd: "read_memory" },
+                        direct.session._speedTuner.clock.monotonicMs() + 5000
+                    );
+                    assert.strictEqual(restored2000, 0, errLine + " must fail _restoreSpeed directly");
+
+                    const start = direct.fake.commands.length;
+                    direct.session.setSamplingEnabled(true);
+                    direct.session._handlePollingFailure("Polling failed");
+                    direct.session._handlePollingFailure("Polling failed");
+                    await direct.session._sampleTick();
+                    assert.deepStrictEqual(direct.fake.commands.slice(start, start + 2), [
+                        "adapter speed 2000",
+                        "adapter speed 1000"
+                    ]);
+                    assert.strictEqual(direct.session.stats().adapterSpeedKhz, 1000, errLine);
+                    assert.strictEqual(direct.fake.adapterSpeedKhz, 1000, errLine);
+                    assert.strictEqual(direct.disconnects.length, 0, errLine);
+                } finally {
+                    await direct.close();
+                }
+
+                const bothFail = await createTunedSession({
+                    probe: "nulink.cfg",
+                    initialKhz: 4000,
+                    speedReadBehavior: () => ({ advanceMs: 1 }),
+                    speedMap: (khz) =>
+                        khz <= 2000 ? { actualKhz: 4000, reportedKhz: khz, logLine: errLine } : { actualKhz: khz }
+                });
+                try {
+                    await bothFail.session.start();
+                    const restored1000 = await bothFail.session._speedTuner._restoreSpeed(
+                        bothFail.session,
+                        1000,
+                        { expectedCpuid: 0x410fc241, readCmd: "read_memory" },
+                        bothFail.session._speedTuner.clock.monotonicMs() + 5000,
+                        { allowLower: true, maxExclusiveKhz: 4000 }
+                    );
+                    assert.strictEqual(restored1000, 0, errLine + " at 1000 kHz must also be rejected");
+                } finally {
+                    await bothFail.close();
+                }
+            }
+        }
+    );
 
     console.log("Adaptive sampling speed tests passed");
 })().catch((error) => {

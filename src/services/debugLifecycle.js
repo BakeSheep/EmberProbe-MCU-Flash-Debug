@@ -1,6 +1,9 @@
 "use strict";
-// Upper bound for a debug start that never reports initialization or termination.
-const DEBUG_STARTUP_TIMEOUT_MS = 60000;
+const {
+    DEBUG_STARTUP_TIMEOUT_MS,
+    debugDownloadTimeoutMs,
+    debugStartupTimeoutMs
+} = require("../../skills/_emberprobe/debug-timeouts");
 
 class DebugLifecycle {
     constructor({ schedule = setTimeout, cancel = clearTimeout } = {}) {
@@ -74,4 +77,4 @@ class DebugLifecycle {
         this.clear({ kind: "ready" });
     }
 }
-module.exports = { DebugLifecycle, DEBUG_STARTUP_TIMEOUT_MS };
+module.exports = { DebugLifecycle, DEBUG_STARTUP_TIMEOUT_MS, debugDownloadTimeoutMs, debugStartupTimeoutMs };

@@ -97,7 +97,12 @@ function findWindowsNodeCandidates(env = process.env, options = {}) {
     const pathKey = Object.keys(env).find((key) => key.toUpperCase() === "PATH") || "PATH";
     const dirs = String(env[pathKey] || "")
         .split(";")
-        .map((dir) => dir.replace(/^"(.*)"$/, "$1").trim())
+        .map((dir) =>
+            dir
+                .trim()
+                .replace(/^"(.*)"$/, "$1")
+                .trim()
+        )
         .filter((dir) => dir && path.win32.isAbsolute(dir));
     const seen = new Set();
     const candidates = [];

@@ -134,6 +134,8 @@ function validateDebugConfiguration(config, folder) {
     delete result.__emberprobeManagedToken;
     delete result.__emberprobeStartupTrace;
     delete result.__emberprobeDownloadSpeedKhz;
+    delete result.__emberprobeExplicitDownloadSpeed;
+    delete result.__emberprobeBackendKind;
     delete result.__emberprobeFlashBounds;
     return result;
 }

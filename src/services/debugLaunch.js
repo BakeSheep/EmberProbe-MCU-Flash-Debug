@@ -13,12 +13,13 @@ const { resolveExternalSettings } = require("./externalDebugService");
 const path = require("path");
 const { assertWriteIdentity } = require("../../skills/_emberprobe/probe-connection");
 const { flashSpeedKhz, requiresFlashBounds } = require("../../skills/_emberprobe/openocd-flash");
+const { isTcpBackend } = require("../../skills/_emberprobe/probe-speed-policy");
 const { serializeError, toUiError } = require("./errorEnvelope");
 const { COMMAND_FAILURE_TITLES } = require("./noticeService");
 const { debugReadPlanKey } = require("./liveWatchService");
 const { addPeripheralViewerSvd } = require("./peripheralViewerIntegration");
 const crypto = require("crypto");
-const { DebugLifecycle, DEBUG_STARTUP_TIMEOUT_MS } = require("./debugLifecycle");
+const { DebugLifecycle, DEBUG_STARTUP_TIMEOUT_MS, debugStartupTimeoutMs } = require("./debugLifecycle");
 const { GdbWarmup } = require("./gdbWarmup");
 const { cleanWindowsPath } = require("../validation");
 const { CACHE_KEYS } = require("../cacheKeys");
@@ -206,11 +207,14 @@ class DebugLaunch {
             // Debug downloads use the sidebar's programming clock (see docs/design/flash-and-debug.md).
             if (debugConfig.request === "launch" && this.managedServer?.options) {
                 debugConfig.__emberprobeDownloadSpeedKhz = flashSpeedKhz(this.managedServer.options);
+                if (Number(this.managedServer.options.adapterSpeedKhz) > 0)
+                    debugConfig.__emberprobeExplicitDownloadSpeed = true;
+                if (isTcpBackend(this.managedServer.options)) debugConfig.__emberprobeBackendKind = "tcp";
                 if (requiresFlashBounds(mcuCore)) debugConfig.__emberprobeFlashBounds = true;
             }
             if (startup)
                 debugConfig.__emberprobeStartupTrace = startup.finish(this.gdbWarmup?.snapshot?.(cortexTools.gdbPath));
-            const startupGate = this.armStartupWatchdog();
+            const startupGate = this.armStartupWatchdog(debugConfig);
             if (configuration) {
                 startAccepted = true;
                 return debugConfig;
@@ -420,8 +424,8 @@ class DebugLaunch {
         if (!group) lease?.release();
         this.host._rtt?.onSessionsChanged();
     }
-    armStartupWatchdog() {
-        return this.lifecycle.arm(DEBUG_STARTUP_TIMEOUT_MS, () => this.recoverStartupTimeout());
+    armStartupWatchdog(config = undefined) {
+        return this.lifecycle.arm(debugStartupTimeoutMs(config), () => this.recoverStartupTimeout());
     }
     matchesManagedSession(session) {
         if (this.host._externalDebug?.matches(session)) return true;
@@ -479,6 +483,12 @@ class DebugLaunch {
         try {
             if (debugConfig.request !== "attach") assertWriteIdentity(group.controller.options);
             this.host._probeConnectionService.assertCurrent(group.controller);
+            const tcp = debugConfig.request !== "attach" && isTcpBackend(group.controller.options);
+            const prepared = {
+                ...debugConfig,
+                ...serverOptions,
+                ...(tcp ? { __emberprobeBackendKind: "tcp" } : {})
+            };
             const member = group.reserve(
                 workspace,
                 {
@@ -491,11 +501,11 @@ class DebugLaunch {
                     rtos,
                     targetName: serverOptions.targetName
                 },
-                debugConfig.request
+                debugConfig.request,
+                debugStartupTimeoutMs(prepared)
             );
             return {
-                ...debugConfig,
-                ...serverOptions,
+                ...prepared,
                 gdbTarget: member.connection,
                 targetName: member.target,
                 __emberprobeManagedToken: member.token,

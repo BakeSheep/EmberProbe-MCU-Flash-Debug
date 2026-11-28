@@ -5,13 +5,24 @@ const os = require("os");
 const path = require("path");
 const { pipeline } = require("stream/promises");
 const { quote } = require("../debug/mi");
+const { debugError } = require("../debug/errors");
 const {
     buildDownloadBoostCommand,
     buildFlashBoundsCommand,
     DOWNLOAD_CLOCK_RESTORE
 } = require("../../skills/_emberprobe/openocd-flash");
-const { imageRanges, validateLoadImage, elfLoadPlan, writeSegmentElf } = require("./flashImageBounds");
+const {
+    imageRanges,
+    validateLoadImage,
+    assertExecutableStamp,
+    inspectExecutableHeader,
+    elfLoadPlan,
+    elfLoadPlanRanges,
+    writeSegmentElf
+} = require("./flashImageBounds");
+const { debugDownloadTimeoutMs } = require("./debugLifecycle");
 const { inspectElf, MAX_ELF_BYTES } = require("../../skills/_emberprobe/elf-file");
+const { normalizeFileIdentity } = require("../../skills/_emberprobe/file-identity");
 
 const HOOKS = [
     "preLaunchCommands",
@@ -133,16 +144,7 @@ function symbolImages(config) {
     return config.symbolFiles ?? [{ file: config.executable }];
 }
 
-function safeElfLoadPlan(file) {
-    if (!file) return null;
-    try {
-        return elfLoadPlan(file);
-    } catch {
-        return null;
-    }
-}
-
-function materializeSegmentElf(file, directory, name, plan = safeElfLoadPlan(file)) {
+function materializeSegmentElf(file, directory, name, plan) {
     if (!plan?.needsSegmentElf) return file;
     const output = path.join(directory, name);
     writeSegmentElf(file, output, plan);
@@ -205,6 +207,9 @@ class DebugImages {
         if (!address || BigInt(address[1]) !== BigInt(matches[0].symbolAddress))
             throw new Error("GDB RTOS symbol lookup does not select the primary image");
     }
+    downloadTimeoutMs() {
+        return debugDownloadTimeoutMs(this.session.config);
+    }
     // Verify a raised-clock download section by section using the server's CRC (qCRC). A segment-wide
     // checksum is not equivalent: GDB leaves alignment gaps at the erased value instead of ELF zero fill.
     // "matched", "mismatched", or "unknown" when the check failed or its output was not recognized.
@@ -213,7 +218,7 @@ class DebugImages {
         let output;
         try {
             output = await this.session.captureConsole(() =>
-                mi.command(`-interpreter-exec console ${quote("compare-sections")}`, 60000)
+                mi.command(`-interpreter-exec console ${quote("compare-sections")}`, this.downloadTimeoutMs())
             );
         } catch (error) {
             if (mi.closed || isRemoteDisconnectedError(error)) throw error;
@@ -230,47 +235,133 @@ class DebugImages {
         const { config, mi } = this.session;
         const khz = Number(config.__emberprobeDownloadSpeedKhz);
         if (!Number.isSafeInteger(khz) || khz <= 0) return 0;
-        let output;
+        let boost;
         try {
-            output = await this.session.captureConsole(() =>
-                mi.command(`-interpreter-exec console ${quote(`monitor ${buildDownloadBoostCommand(khz)}`)}`)
-            );
+            boost = buildDownloadBoostCommand(khz, {
+                explicitSpeed: config.__emberprobeExplicitDownloadSpeed === true
+            });
         } catch (error) {
-            if (mi.closed) throw error;
-            return 0;
+            if (error.code === "ADAPTER_SPEED_INVALID") return 0;
+            throw error;
         }
-        if (!(Number(output.match(/EP_DOWNLOAD_BASE=(\d+)/)?.[1]) > 0)) return 0;
+        const output = await this.session.captureConsole(() =>
+            mi.command(`-interpreter-exec console ${quote(`monitor ${boost}`)}`)
+        );
+        const base = output.match(/^EP_DOWNLOAD_BASE=(\d+)\s*$/m);
+        if (!base) throw debugError("downloadClockUnconfirmed", "Unable to confirm the SWD download clock");
+        if (Number(base[1]) === 0) return 0;
         return Number(output.match(/EP_FLASH_SPEED=(\d+)/)?.[1]) || khz;
     }
     async restoreDownloadClock() {
-        try {
-            await this.session.captureConsole(() =>
-                this.session.mi.command(`-interpreter-exec console ${quote(`monitor ${DOWNLOAD_CLOCK_RESTORE}`)}`)
-            );
-        } catch (error) {
-            if (this.session.mi.closed || isRemoteDisconnectedError(error)) throw error;
-        }
+        const output = await this.session.captureConsole(() =>
+            this.session.mi.command(`-interpreter-exec console ${quote(`monitor ${DOWNLOAD_CLOCK_RESTORE}`)}`)
+        );
+        if (!/^EP_DOWNLOAD_RESTORED\s*$/m.test(output))
+            throw debugError("downloadClockUnconfirmed", "Unable to confirm the SWD download clock");
     }
-    async checkedDownload(executableStamp) {
-        const { config, mi } = this.session;
-        const sources = config.loadFiles ?? [
-            { file: path.resolve(config.cwd || "", config.executable), format: "elf" }
-        ];
-        if (!sources.length) return { firmware: /** @type {const} */ ("none") };
+    async _downloadWithExecFile(execFile, previousExecutable) {
+        const { mi } = this.session;
+        await mi.command(`-file-exec-file ${quote(gdbPath(execFile))}`);
+        let result;
+        let downloadError = null;
+        try {
+            result = await this.downloadPrepared();
+        } catch (error) {
+            downloadError = error;
+        }
+        if (!mi.closed) {
+            try {
+                await mi.command(`-file-exec-file ${quote(gdbPath(previousExecutable))}`);
+            } catch (restoreError) {
+                if (!downloadError) throw restoreError;
+            }
+        }
+        if (downloadError) throw downloadError;
+        return result;
+    }
+    async checkFlashBounds(ranges) {
+        const { mi } = this.session;
+        const check = buildFlashBoundsCommand(ranges);
+        let failed;
+        const output = await this.session.captureConsole(async () => {
+            try {
+                await mi.command(`-interpreter-exec console ${quote(`monitor ${check}`)}`);
+            } catch (error) {
+                failed = error;
+            }
+        });
+        if (!/^EP_FLASH_BOUNDS_OK\s*$/m.test(output))
+            throw new Error(
+                output.match(/^EP_FLASH_BOUNDS_ERROR (.+)$/m)?.[1] ||
+                    failed?.message ||
+                    "Unable to verify the Flash ranges"
+            );
+        if (failed) throw failed;
+    }
+    async selectedExecutable() {
+        const { mi } = this.session;
+        const { groups = [] } = await mi.command("-list-thread-groups");
+        let group = groups[0];
+        if (groups.length > 1) {
+            const { value } = await mi.command('-data-evaluate-expression "$_inferior"');
+            group = groups.find(({ id }) => id === `i${value}`);
+        }
+        return typeof group?.executable === "string" && path.isAbsolute(group.executable)
+            ? path.normalize(group.executable)
+            : undefined;
+    }
+    /** @returns {Promise<{firmware: "none" | "programmed", downloadClockKhz?: number, speedFallback?: boolean, customExecutable?: boolean}>} */
+    async download(executableStamp = undefined) {
+        const { config } = this.session;
+        if (config.attach) return { firmware: "none" };
+        if (config.loadFiles !== undefined) return this.prepareDownload(config.loadFiles);
+        const configured = config.executable && path.resolve(config.cwd || "", config.executable);
+        // Hooks can select a different executable through GDB commands or sourced scripts.
+        const executable = config.preLaunchCommands?.length ? await this.selectedExecutable() : configured;
+        const customExecutable = normalizeFileIdentity(executable) !== normalizeFileIdentity(configured);
+        if (!executable && config.__emberprobeFlashBounds === true)
+            throw debugError("elfRequired", "A valid ELF executable is required");
+        const result = executable
+            ? await this.prepareDownload(
+                  [{ file: executable, format: "elf" }],
+                  executable,
+                  customExecutable ? undefined : executableStamp
+              )
+            : await this.downloadPrepared();
+        return customExecutable ? { ...result, customExecutable } : result;
+    }
+    async prepareDownload(sources, executable = undefined, stamp = undefined) {
+        const { config } = this.session;
+        const guarded = config.__emberprobeFlashBounds === true;
+        const headers = sources.map(({ format, file }) =>
+            format === "elf" ? inspectExecutableHeader(file, stamp) : undefined
+        );
+        const snapshotNeeded = headers.map((header, index) => {
+            if (guarded) return true;
+            if (!header?.armElf32) return false;
+            // Only the load plan needs inspection for a large ordinary ELF. Its non-loadable
+            // sections are GDB's concern and do not count against the segment payload budget.
+            return (
+                header.size <= MAX_ELF_BYTES ||
+                elfLoadPlan(sources[index].file, sources[index].offset, header).needsSegmentElf
+            );
+        });
+        if (!snapshotNeeded.some(Boolean)) return this.downloadPrepared(executable ? undefined : sources);
         const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), "emberprobe-debug-flash-"));
         try {
-            const snapshots = [];
+            const prepared = [];
             const ranges = [];
             for (const [index, image] of sources.entries()) {
+                if (!snapshotNeeded[index]) {
+                    prepared.push(image);
+                    continue;
+                }
                 const file = path.join(directory, `image-${index}.${image.format}`);
+                let plan;
                 if (image.format === "elf") {
                     const snapshot = await inspectElf(image.file, { snapshot: file });
-                    if (
-                        config.loadFiles === undefined &&
-                        executableStamp &&
-                        (snapshot.size !== executableStamp.size || snapshot.mtimeMs !== executableStamp.mtimeMs)
-                    )
-                        throw new Error("The ELF changed after GDB opened it. Restart debugging with the current ELF");
+                    if (executable) assertExecutableStamp(snapshot, headers[index]);
+                    plan = elfLoadPlan(file, image.offset);
                 } else {
                     // The inclusive limit captures at most one extra byte to detect a growing file.
                     await pipeline(
@@ -278,86 +369,20 @@ class DebugImages {
                         fs.createWriteStream(file, { flags: "wx", mode: 0o600 })
                     );
                 }
-                const snapshot = { ...image, file };
-                const imageIntervals = imageRanges(snapshot, true);
-                if (!imageIntervals.length) throw new Error("Image has no loadable data");
-                if (ranges.length + imageIntervals.length > 16384)
-                    throw new Error(`Load interval limit exceeded at ${path.basename(image.file)}`);
-                ranges.push(...imageIntervals);
-                snapshots.push(snapshot);
-            }
-            const check = buildFlashBoundsCommand(ranges);
-            let failed;
-            const output = await this.session.captureConsole(async () => {
-                try {
-                    await mi.command(`-interpreter-exec console ${quote(`monitor ${check}`)}`);
-                } catch (error) {
-                    failed = error;
+                if (guarded) {
+                    const imageIntervals = plan ? elfLoadPlanRanges(plan) : imageRanges({ ...image, file }, true);
+                    if (!imageIntervals.length) throw new Error("Image has no loadable data");
+                    if (ranges.length + imageIntervals.length > 16384)
+                        throw new Error(`Load interval limit exceeded at ${path.basename(image.file)}`);
+                    ranges.push(...imageIntervals);
                 }
-            });
-            if (!/^EP_FLASH_BOUNDS_OK\s*$/m.test(output))
-                throw new Error(
-                    output.match(/^EP_FLASH_BOUNDS_ERROR (.+)$/m)?.[1] ||
-                        failed?.message ||
-                        "Unable to verify the Flash ranges"
-                );
-            if (failed) throw failed;
-            if (config.loadFiles !== undefined) {
-                const prepared = snapshots.map((image, index) =>
-                    image.format === "elf"
-                        ? { ...image, file: materializeSegmentElf(image.file, directory, `load-${index}.elf`) }
-                        : image
-                );
-                return await this.downloadPrepared(prepared);
+                prepared.push({ ...image, file: materializeSegmentElf(file, directory, `load-${index}.elf`, plan) });
             }
-
-            // Keep GDB's symbols on the user's file and load the exact bytes used by the bounds check.
-            const execFile = materializeSegmentElf(snapshots[0].file, directory, "load-0.elf");
-            await mi.command(`-file-exec-file ${quote(gdbPath(execFile))}`);
-            try {
-                return await this.downloadPrepared();
-            } finally {
-                if (!mi.closed) await mi.command(`-file-exec-file ${quote(gdbPath(config.executable))}`);
-            }
-        } finally {
-            await fs.promises.rm(directory, { recursive: true, force: true });
-        }
-    }
-    /** @returns {Promise<{firmware: "none" | "programmed", downloadClockKhz?: number, speedFallback?: boolean}>} */
-    async download(executableStamp = undefined) {
-        const { config, mi } = this.session;
-        if (config.attach) return { firmware: "none" };
-        if (config.__emberprobeFlashBounds) return this.checkedDownload(executableStamp);
-        if (config.loadFiles === undefined) {
-            const executable = config.executable ? path.resolve(config.cwd || "", config.executable) : "";
-            const plan = safeElfLoadPlan(executable);
-            if (!plan?.needsSegmentElf) return this.downloadPrepared(undefined);
-            const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), "emberprobe-debug-load-"));
-            try {
-                const execFile = materializeSegmentElf(executable, directory, "load-0.elf", plan);
-                await mi.command(`-file-exec-file ${quote(gdbPath(execFile))}`);
-                try {
-                    return await this.downloadPrepared();
-                } finally {
-                    if (!mi.closed) await mi.command(`-file-exec-file ${quote(gdbPath(config.executable))}`);
-                }
-            } finally {
-                await fs.promises.rm(directory, { recursive: true, force: true });
-            }
-        }
-        const plans = config.loadFiles.map((image) => (image.format === "elf" ? safeElfLoadPlan(image.file) : null));
-        if (!plans.some((plan) => plan?.needsSegmentElf)) return this.downloadPrepared(config.loadFiles);
-        const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), "emberprobe-debug-load-"));
-        try {
-            const prepared = config.loadFiles.map((image, index) =>
-                plans[index]?.needsSegmentElf
-                    ? {
-                          ...image,
-                          file: materializeSegmentElf(image.file, directory, `load-${index}.elf`, plans[index])
-                      }
-                    : image
-            );
-            return await this.downloadPrepared(prepared);
+            if (guarded) await this.checkFlashBounds(ranges);
+            // Change only GDB's execution image. Symbols still come from the original.
+            return executable
+                ? await this._downloadWithExecFile(prepared[0].file, executable)
+                : await this.downloadPrepared(prepared);
         } finally {
             await fs.promises.rm(directory, { recursive: true, force: true });
         }
@@ -368,46 +393,37 @@ class DebugImages {
         if (images === undefined) {
             const clockKhz = await this.raiseDownloadClock();
             let speedFallback = false;
-            let clockRestored = false;
-            let remoteDisconnected = false;
+            const timeoutMs = this.downloadTimeoutMs();
             try {
-                await mi.command("-target-download", 60000);
+                await mi.command("-target-download", timeoutMs);
                 // A write at the raised clock is checked once by CRC, as the sidebar's verify_image does.
                 if (clockKhz && (await this.compareSections()) !== "matched")
                     throw new Error("Firmware written at the raised clock does not match the image");
             } catch (error) {
-                if (isRemoteDisconnectedError(error)) {
-                    remoteDisconnected = true;
-                    throw error;
-                }
-                if (!clockKhz || mi.closed) throw error;
-                speedFallback = true;
+                if (!clockKhz || mi.closed || isRemoteDisconnectedError(error)) throw error;
                 try {
                     await this.restoreDownloadClock();
-                    clockRestored = true;
                 } catch (restoreError) {
-                    if (isRemoteDisconnectedError(restoreError)) {
-                        remoteDisconnected = true;
-                        throw error;
-                    }
+                    if (isRemoteDisconnectedError(restoreError)) throw error;
                     throw restoreError;
                 }
                 await mi.command(`-interpreter-exec console ${quote("monitor reset halt")}`);
-                await mi.command("-target-download", 60000);
-            } finally {
-                if (clockKhz && !clockRestored && !remoteDisconnected && !mi.closed) await this.restoreDownloadClock();
+                await mi.command("-target-download", timeoutMs);
+                speedFallback = true;
             }
+            if (clockKhz && !speedFallback) await this.restoreDownloadClock();
             return {
                 firmware: "programmed",
                 ...(clockKhz ? { downloadClockKhz: clockKhz, speedFallback } : {})
             };
         }
+        const timeoutMs = this.downloadTimeoutMs();
         for (const image of images) {
             const binary = image.format === "bin";
             if (binary) await mi.command("-gdb-set gnutarget binary");
             try {
                 const command = `load ${quote(gdbPath(image.file))}${binary ? ` ${image.address}` : image.offset ? ` ${image.offset}` : ""}`;
-                await mi.command(`-interpreter-exec console ${quote(command)}`, 60000);
+                await mi.command(`-interpreter-exec console ${quote(command)}`, timeoutMs);
             } finally {
                 if (binary && !mi.closed) await mi.command("-gdb-set gnutarget auto");
             }

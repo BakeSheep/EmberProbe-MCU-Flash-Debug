@@ -102,6 +102,8 @@ async function testProbeBinding(root, elf) {
         return { code: 0, verified: true, probeSerial: connection.probeSerial };
     };
     const launch = { executable: resolvedOpenOcdPath };
+    const preparedCalls = [];
+    let preparedOverrides = {};
     const common = loadFlashModule("skills/_emberprobe/flash-common.js", {
         "./agent-client": { ...require("../skills/_emberprobe/agent-client"), call: bridgeCall },
         "./openocd-launch": {
@@ -110,12 +112,15 @@ async function testProbeBinding(root, elf) {
             resolveOpenOcdLaunch: () => launch
         },
         "./probe-preflight": {
-            prepareProbeConnection: (request, dependencies) =>
-                prepareProbeConnection(request, {
+            prepareProbeConnection: async (request, dependencies) => {
+                preparedCalls.push(request);
+                const resolved = await prepareProbeConnection(request, {
                     ...dependencies,
                     resolveLaunch: () => launch,
-                    checkCapability: async () => ({ adapterFamily: "cmsis-dap" })
-                })
+                    checkCapability: async () => ({ adapterFamily: "cmsis-dap", ...preparedOverrides })
+                });
+                return preparedOverrides.profile ? { ...resolved, profile: preparedOverrides.profile } : resolved;
+            }
         },
         child_process: {
             spawn: (binary) => {
@@ -265,6 +270,22 @@ async function testProbeBinding(root, elf) {
     for (const script of ["verify", "program"]) {
         await assert.rejects(execute(script, detected), { code: "PROBE_SELECTED_NOT_FOUND" });
         assert.strictEqual(Object.hasOwn(requests.at(-1).params, "probeSerial"), false);
+    }
+
+    // preflight forwards cmsisDapQuirk from config.get and exposes backendKind: "tcp" for TCP profiles.
+    records = {};
+    config.cmsisDapQuirk = "enable";
+    preparedOverrides = {
+        profile: { family: "cmsis-dap", kind: "tcp", backend: "tcp", label: "CMSIS-DAP" }
+    };
+    try {
+        const tcpPreflight = await common.preflight({ workspace: root });
+        assert.strictEqual(tcpPreflight.ready, true);
+        assert.strictEqual(tcpPreflight.backendKind, "tcp");
+        assert.strictEqual(preparedCalls.at(-1).cmsisDapQuirk, "enable");
+    } finally {
+        delete config.cmsisDapQuirk;
+        preparedOverrides = {};
     }
 }
 

@@ -6,6 +6,22 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 ## [Unreleased]
 
+### 烧录、探针与采样时钟 / Flashing, probes, and sampling clocks
+
+- 新增 `emberprobe.cmsisDapQuirk` 设置（`auto` / `enable` / `disable`），支持为部分纯 HID CMSIS-DAP 探针关闭多包流水线以缓解命令失配；将 CMSIS-DAP HID 的默认烧录提速降至 4 MHz，提速阶段容忍可恢复的失配错误并在远端断开时干净中止下载，同时在调试启动收敛前延后 RTT 附着。
+- Add `emberprobe.cmsisDapQuirk` (`auto` / `enable` / `disable`) to disable multi-packet pipelining on affected HID CMSIS-DAP probes, lower the default CMSIS-DAP HID flash boost to 4 MHz, tolerate recoverable boost-phase mismatches while aborting cleanly on remote disconnects, and defer RTT attachment until debug launch settles.
+
+- 为显式 TCP 无线/网络探针关闭自动升频并放宽下载和启动超时，为识别为高 RTT 的 USB 链路关闭自动升频；烧录提速需连续 3 次 CPUID 一致且降速恢复须经 OpenOCD 明确确认；自适应采样区分 CMSIS-DAP v2（12 MHz 上限）与 HID（4 MHz 上限），支持 `arp_examine` 恢复与单调保底降档（兼容离散分频探针）。
+- Skip automatic clock boosting and widen download/startup timeouts for explicit TCP probes, and skip automatic clock boosting on USB links detected as high-RTT; require three consecutive CPUID checks and explicit OpenOCD clock-restore confirmation during flash/debug downloads, separate CMSIS-DAP v2 (12 MHz cap) and HID (4 MHz cap) sampling ladders, and support `arp_examine` recovery with monotonic floor step-down (including discrete-divider probes).
+
+### 变量与调试 / Variables and debugging
+
+- 托管 GDB 下载为含未覆盖非零 `PT_LOAD` 数据的固件（如 Keil / Arm Compiler 6 scatter-loading 镜像）自动生成完整段临时 ELF 进行烧录与 `compare-sections` 校验，保持原 ELF 符号表与 Flash 边界检查一致。
+- Materialize a segment-complete temporary ELF for managed GDB downloads when `PT_LOAD` contains non-zero data outside allocated sections (such as Keil / Arm Compiler 6 scatter-loading images), preserving original symbols and Flash bounds checks.
+
+- 存在动态写卡时按采样轮次保留侧栏帧并做双源写门控协调，断档时自动取消待写入，修复滑块拖动与确认回读之间的跳回；运行态线程查询与 `restart` 复用已缓存线程，过滤 OpenOCD 信息/版本日志误报；修复 C++ STL 引用类型的暂停显示。
+- Preserve sidebar sample frames for dual-source dynamic write gating with gap invalidation and stable slider drafts, serve running-state DAP thread queries and `restart` without erroring on running targets, tighten OpenOCD error-log filtering, and strip reference suffixes when inspecting C++ STL types.
+
 ### Agent 与 MCP / Agent and MCP
 
 - Windows 下为 Codex 生成和升级 MCP 配置时，在 `PATH` 中存在已验证的 Node.js ≥ 18 原生 `node.exe` 时优先直接使用该运行时启动（避免清理环境变量后按完整 VS Code GUI 启动弹窗），其余外部客户端保持使用编辑器内置运行时；未检测到合规 `node.exe` 时仍回退到内置运行时。

@@ -9,7 +9,8 @@ const {
     emit,
     isSafeCfgPath,
     authorizeFlash,
-    probeSerialOverride
+    probeSerialOverride,
+    flashBridgeTimeoutMs
 } = require("../../_emberprobe/flash-common");
 
 function fail(message) {
@@ -87,7 +88,7 @@ async function main() {
             confirmationId: options["confirmation-id"],
             remember: !!options.remember
         },
-        150000
+        flashBridgeTimeoutMs(result)
     );
     for (const line of executed.lines || []) process.stdout.write(line + "\n");
     emit(executed);

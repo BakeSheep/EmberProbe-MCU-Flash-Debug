@@ -178,6 +178,69 @@ try {
         assert.deepStrictEqual(multiBuf.subarray(s0.offset, s0.offset + s0.size), seg0);
         assert.strictEqual(s1.addr, flash + 0x1000);
         assert.deepStrictEqual(multiBuf.subarray(s1.offset, s1.offset + s1.size), seg1);
+
+        // Overlapping PT_LOAD segments with conflicting physical addresses still fail closed.
+        const ambiguousElf = path.join(directory, "ambiguous-load.elf");
+        fs.writeFileSync(
+            ambiguousElf,
+            buildElf32({
+                sections: [{ name: ".text", flags: 6, addr: flash, offset: 160, data: Buffer.from([1, 2, 3, 4]) }],
+                programHeaders: [
+                    { offset: 160, vaddr: flash, paddr: flash, filesz: 4, memsz: 4, flags: 5 },
+                    { offset: 160, vaddr: flash, paddr: flash + 0x1000, filesz: 4, memsz: 4, flags: 5 }
+                ]
+            })
+        );
+        assert.throws(() => elfLoadPlan(ambiguousElf), /unambiguous load address/);
+
+        // Unaligned load address uses p_align/sh_addralign = 1 to preserve p_offset % p_align === p_vaddr % p_align.
+        const unalignedElf = path.join(directory, "unaligned-load.elf");
+        fs.writeFileSync(
+            unalignedElf,
+            buildElf32({
+                sections: [],
+                programHeaders: [{ offset: 128, vaddr: flash + 2, paddr: flash + 2, filesz: 4, memsz: 4, flags: 5 }]
+            })
+        );
+        const unalignedPlan = elfLoadPlan(unalignedElf);
+        assert.strictEqual(unalignedPlan.needsSegmentElf, true);
+        const unalignedOut = path.join(directory, "unaligned-out.elf");
+        writeSegmentElf(unalignedElf, unalignedOut, unalignedPlan);
+        const unalignedBuf = fs.readFileSync(unalignedOut);
+        const unalignedHdr = readElf32Header(unalignedBuf);
+        assert.strictEqual(unalignedBuf.readUInt32LE(unalignedHdr.phoff + 28), 1);
+        const unalignedSecs = readSectionEntries(unalignedBuf, unalignedHdr);
+        assert.strictEqual(unalignedBuf.readUInt32LE(unalignedHdr.shoff + unalignedHdr.shentsize + 32), 1);
+        assert.strictEqual(unalignedSecs[1].addr, flash + 2);
+    });
+    scenario("Bound the combined segment payload and temporary ELF before copying", () => {
+        const source = path.join(directory, "overlapping-large-load.elf");
+        const output = path.join(directory, "overlapping-large-output.elf");
+        const fileOffset = 1024;
+        const segmentSize = 8 * 1024 * 1024;
+        const programHeaders = Array.from({ length: 9 }, (_, index) => ({
+            offset: fileOffset,
+            vaddr: 0x08000000 + index * segmentSize,
+            filesz: segmentSize
+        }));
+        fs.writeFileSync(source, buildElf32({ programHeaders }));
+        fs.truncateSync(source, fileOffset + segmentSize);
+        assert.throws(() => elfLoadPlan(source), /segment payload exceeds the 64 MiB limit/);
+        assert.throws(
+            () =>
+                writeSegmentElf(source, output, {
+                    segments: programHeaders.map(({ vaddr }) => ({ fileOffset, loadAddr: vaddr, size: segmentSize }))
+                }),
+            /segment payload exceeds the 64 MiB limit/
+        );
+        assert.throws(
+            () =>
+                writeSegmentElf(source, output, {
+                    segments: [{ fileOffset, loadAddr: 0x08000000, size: 64 * 1024 * 1024 }]
+                }),
+            /Temporary ELF exceeds the 64 MiB limit/
+        );
+        assert.strictEqual(fs.existsSync(output), false);
     });
 } finally {
     fs.rmSync(directory, { recursive: true, force: true });

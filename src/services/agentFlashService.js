@@ -14,7 +14,8 @@ const {
     buildFlashProgramCommand,
     requiresFlashBounds,
     flashClockTracker,
-    flashSpeedKhz
+    flashSpeedKhz,
+    flashTimeoutMs
 } = require("../../skills/_emberprobe/openocd-flash");
 const { imageRanges } = require("./flashImageBounds");
 
@@ -186,7 +187,8 @@ class AgentFlashService {
                       buildFlashProgramCommand(
                           word,
                           flashSpeedKhz(connection),
-                          requiresFlashBounds(request.target) ? imageRanges({ file: snapshot }) : undefined
+                          requiresFlashBounds(request.target) ? imageRanges({ file: snapshot }) : undefined,
+                          { explicitSpeed: Number(connection.adapterSpeedKhz) > 0 }
                       )
                   ];
             let verifyResult;
@@ -208,7 +210,7 @@ class AgentFlashService {
                 inventory: connection.inventory,
                 resolveLaunch: () => launch,
                 buildCommands: () => commands,
-                timeoutMs: 120000,
+                timeoutMs: flashTimeoutMs(connection, 120000),
                 waitForCloseOnTimeout: true,
                 onLine: (line) => {
                     if (/^\s*EP_VERIFY (OK|FAIL)\b/.test(line)) verifyResult = line;

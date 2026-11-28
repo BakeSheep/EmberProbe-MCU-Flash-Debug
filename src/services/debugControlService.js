@@ -2,6 +2,7 @@
 
 const fs = require("fs");
 const path = require("path");
+const { DEBUG_STATE_WAIT_MS } = require("../../skills/_emberprobe/debug-timeouts");
 const { normalizeFileIdentity, leavesDirectory } = require("../../skills/_emberprobe/file-identity");
 
 function sourcePath(breakpoint) {
@@ -78,7 +79,7 @@ class DebugControlService {
         if (!started) throw error("debugger did not start", "DEBUG_START_FAILED");
         const status = await this.debugBridge.waitForState(
             (next) => next.state === "running" || next.state === "paused" || next.state === "conflict",
-            15000
+            DEBUG_STATE_WAIT_MS
         );
         if (status.state === "conflict")
             throw error("Multiple debugger sessions match this workspace", "DEBUG_SESSION_CONFLICT");

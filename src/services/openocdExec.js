@@ -2,6 +2,7 @@
 const { buildOpenOcdConfigArgs, openOcdEnvironment, resolveOpenOcdLaunch } = require("../openocdScripts");
 
 const { diagnoseOpenOcdFailure, connectionDetails } = require("../../skills/_emberprobe/openocd-diagnostics");
+const { effectiveFlashDiagnosticLines } = require("../../skills/_emberprobe/openocd-flash");
 const { spawn } = require("child_process");
 const { createLineDecoder } = require("../../skills/_emberprobe/tool-output");
 const { withTargetCheck, targetCheckMonitor } = require("../chip/targetIdentity");
@@ -84,9 +85,10 @@ function runOpenOcdOnce(options) {
             clearTimeout(timer);
             // A failed target check ends OpenOCD before the operation; report it instead of the exit status.
             if (!error) error = targetCheck.error();
+            const effectiveLines = effectiveFlashDiagnosticLines(diagnosticLines);
             if (error) {
                 if (["OPENOCD_TIMEOUT", "OPENOCD_OUTPUT_LIMIT"].includes(error.code)) {
-                    const diagnostic = diagnoseOpenOcdFailure(diagnosticLines, connectionDetails(options));
+                    const diagnostic = diagnoseOpenOcdFailure(effectiveLines, connectionDetails(options));
                     Object.assign(error, {
                         stage: diagnostic.stage,
                         retryable: false,
@@ -100,7 +102,7 @@ function runOpenOcdOnce(options) {
                     signal: signal || null,
                     openocdTail: openocdTail.slice(),
                     commands: commands.slice(),
-                    diagnostic: diagnoseOpenOcdFailure(diagnosticLines, {
+                    diagnostic: diagnoseOpenOcdFailure(effectiveLines, {
                         ...connectionDetails(options),
                         executable: launch.executable,
                         exitCode,

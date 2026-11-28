@@ -107,16 +107,31 @@ function diagnoseFlashBounds(lines, make) {
     }
 }
 
-function fallbackOpenOcdCause(tail) {
-    const reversed = tail.slice().reverse();
+const GENERIC_FALLBACK_LINE =
+    /^(?:shutdown error|program_error\b|\*\*\s*Programming\s+Failed\s*\*\*$|embedded:startup\.tcl:\d+:\s*Error:\s*$|.+\.cfg:\d+:\s*Error:\s*$)/i;
+
+function fallbackOpenOcdCause(tail, retained = tail) {
+    const findSpecific = (items) =>
+        items
+            .slice()
+            .reverse()
+            .find(
+                (line) =>
+                    !/^(?:Info|Debug)\s*:/i.test(line) &&
+                    !GENERIC_FALLBACK_LINE.test(line) &&
+                    /\berror\b|failed|unable|denied|\bflash bank:/i.test(line)
+            );
     return (
-        reversed.find(
-            (line) =>
-                !/^(?:shutdown error|program_error\b|embedded:startup\.tcl:\d+:\s*Error:\s*$|.+\.cfg:\d+:\s*Error:\s*$)/i.test(
-                    line
-                ) && /\berror\b|failed|unable|denied|\bflash bank:/i.test(line)
-        ) ||
-        reversed.find((line) => /\berror\b|failed|unable|denied/i.test(line)) ||
+        findSpecific(tail) ||
+        findSpecific(retained) ||
+        tail
+            .slice()
+            .reverse()
+            .find((line) => /\berror\b|failed|unable|denied/i.test(line)) ||
+        retained
+            .slice()
+            .reverse()
+            .find((line) => /\berror\b|failed|unable|denied/i.test(line)) ||
         "OpenOCD 未能建立采样连接。"
     );
 }
@@ -418,7 +433,7 @@ function diagnoseOpenOcdFailure(lines, details = {}) {
             false
         );
     }
-    return make("OPENOCD_START_FAILED", "openocd", fallbackOpenOcdCause(tail), [
+    return make("OPENOCD_START_FAILED", "openocd", fallbackOpenOcdCause(tail, retained), [
         "检查诊断中的 openocdTail 原始输出。",
         "确认探针、目标板供电、接线和 EmberProbe 配置。"
     ]);

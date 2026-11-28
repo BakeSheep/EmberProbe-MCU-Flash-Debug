@@ -309,4 +309,26 @@ scenario("Benign USB startup drain timeout does not shadow Flash verify or write
     assert.strictEqual(realTimeout.code, "OPENOCD_CONNECTION_TIMEOUT");
 });
 
+scenario("Fallback cause ignores Tcl exit traceback and benign Info chatter when earlier error exits tail", () => {
+    const diagnosis = diagnoseOpenOcdFailure([
+        "EP_FLASH_STAGE=speed_fallback",
+        "Info : Unable to match requested speed 2000 kHz, using 1800 kHz",
+        "Error: Could not verify CPUID at the base SWD clock",
+        "** Programming Failed **",
+        "shutdown command invoked",
+        "embedded:startup.tcl:1893: Error:",
+        "Traceback (most recent call last):",
+        ", in _ep_flash_program",
+        "program fw.elf verify reset exit",
+        'File "embedded:startup.tcl", line 1961, in program',
+        "program_error {** Programming Failed **} 1",
+        'File "embedded:startup.tcl", line 1893, in program_error',
+        "shutdown error"
+    ]);
+    assert.strictEqual(diagnosis.code, "OPENOCD_START_FAILED");
+    assert.strictEqual(diagnosis.stage, "speed_fallback");
+    assert.match(diagnosis.message, /Could not verify CPUID at the base SWD clock/);
+    assert.doesNotMatch(diagnosis.message, /shutdown error|Unable to match requested speed/);
+});
+
 console.log("OpenOCD parser tests passed");

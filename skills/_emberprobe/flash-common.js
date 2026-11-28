@@ -22,6 +22,8 @@ const { call, diagnosticForError } = require("./agent-client");
 const { MIN_OPENOCD_VERSION, parseVersion: parseOpenOcdVersion, checkCompatibility } = require("./openocd-policy");
 const { normalizeProbeSerial, normalizeAdapterSpeed } = require("./probe-connection");
 const { prepareProbeConnection } = require("./probe-preflight");
+const { isTcpBackend } = require("./probe-speed-policy");
+const { flashBridgeTimeoutMs } = require("./openocd-flash");
 const { listProbes } = require("./probe-inventory");
 const targets = require("./target-detection");
 
@@ -471,6 +473,7 @@ async function preflight(options, deps = {}) {
         }
     }
     let scriptsReady = false;
+    let backendKind;
     if (openocd && target && probe) {
         try {
             resolveOpenOcdLaunch(openocd, probe, target, transport);
@@ -482,6 +485,7 @@ async function preflight(options, deps = {}) {
                     transport,
                     probeSerial,
                     adapterSpeedKhz,
+                    cmsisDapQuirk: config?.cmsisDapQuirk,
                     // Bridge snapshots carry the v3 workspace selection; older ones only the v1/v2 record.
                     successfulConnection: config?.selectedProbe || config?.successfulConnection
                 },
@@ -501,6 +505,7 @@ async function preflight(options, deps = {}) {
             if (!probeSerial && connection.probeSerial) sources.probeSerial = "inventory";
             probeSerial = connection.probeSerial;
             transport = connection.transport;
+            if (isTcpBackend(connection)) backendKind = "tcp";
             if (connection.selection) sources.transport = connection.selection.transport;
             notes.push(...connection.inventory.notes);
             scriptsReady = true;
@@ -513,6 +518,7 @@ async function preflight(options, deps = {}) {
         transport,
         probeSerial,
         adapterSpeedKhz,
+        ...(backendKind ? { backendKind } : {}),
         probeCandidates: candidates,
         workspace: root,
         elf,
@@ -540,6 +546,7 @@ module.exports = {
     getEmberProbeConfig,
     probeSerialOverride,
     authorizeFlash,
+    flashBridgeTimeoutMs,
     findNewestElf,
     inferTarget,
     inferTargetDetails,

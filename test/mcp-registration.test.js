@@ -398,9 +398,9 @@ function cursorApi() {
             const candidates = findWindowsNodeCandidates(
                 {
                     Path: [
-                        '"C:\\shims"',
+                        ' "C:\\shims" ',
                         ".\\rel",
-                        "D:\\old-node",
+                        ' "D:\\old-node" ',
                         "D:\\nodejs",
                         "d:\\nodejs\\",
                         "C:\\Users\\me\\AppData\\Local\\fnm_multishells\\111_0",

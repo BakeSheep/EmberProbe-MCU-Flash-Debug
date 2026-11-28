@@ -22,6 +22,7 @@ const { SamplingSpeedTuner } = require("./samplingSpeed");
 const { TclTransport } = require("./tclTransport");
 const { windowsTimerResolution } = require("./windowsTimerResolution");
 const { connectionDetails, isOpenOcdErrorLine } = require("../skills/_emberprobe/openocd-diagnostics");
+const { isTcpBackend } = require("../skills/_emberprobe/probe-speed-policy");
 const { RuntimeObjectReader, RUNTIME_CYCLE_BYTES, RUNTIME_CYCLE_READS } = require("./services/runtimeObjectReader");
 const { MultiRatePlan, SIDEBAR_INTERVAL_MS } = require("./services/multiRatePlan");
 const { targetCheckMonitor } = require("./chip/targetIdentity");
@@ -116,7 +117,7 @@ class ManagedOpenOcdSession {
         this.tcl = new TclTransport({
             clock: this.clock,
             mode: this.mode,
-            rpcTimeoutMs: this.options.backendKind === "tcp" ? 5000 : 2000,
+            rpcTimeoutMs: isTcpBackend(this.options) ? 5000 : 2000,
             isClosed: () => this.connectionFailed || this.stopped,
             onFailure: (error) => this._abortConnection(error)
         });
@@ -662,8 +663,9 @@ class ManagedOpenOcdSession {
             this._pollFailureCount = 0;
         }
         this._pollFailureCount++;
-        if (this._pollFailureCount === 2 && this._speedTuner.canStepDown()) this._speedTuner.requestStepDown();
+        this._speedTuner.notePollingFailure(this._pollFailureCount);
         this._error(message);
+        if (this.samplingEnabled && this.watch.length && this._speedTuner.hasPendingStepDown()) return;
         if (this._pollFailureCount < 3 || now - this._pollFailureSince < 3000) return;
         this._pollFailureLocked = true;
         this.invalidateTarget();

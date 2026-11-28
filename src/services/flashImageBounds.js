@@ -13,6 +13,7 @@ function imageSize(file) {
     return stat.size;
 }
 
+/** @param {number | string} [offset] */
 function offsetValue(offset = "0") {
     const text = String(offset || "0");
     return Number(text.startsWith("-") ? -BigInt(text.slice(1)) : BigInt(text));
@@ -28,6 +29,35 @@ function relocate(start, length, offset) {
 function readAt(fd, buffer, at, label) {
     if (fs.readSync(fd, buffer, 0, buffer.length, at) !== buffer.length) throw new Error(`Truncated ${label}`);
     return buffer;
+}
+
+function assertExecutableStamp(current, expected) {
+    if (expected && (current.size !== expected.size || current.mtimeMs !== expected.mtimeMs))
+        throw new Error("The ELF changed after GDB opened it. Restart debugging with the current ELF");
+}
+
+function inspectExecutableHeader(file, expected = undefined) {
+    const fd = fs.openSync(file, "r");
+    try {
+        const before = fs.fstatSync(fd);
+        assertExecutableStamp(before, expected);
+        if (!before.isFile()) throw new Error("Expected a regular executable file");
+        const header = readAt(fd, Buffer.alloc(Math.min(20, before.size)), 0, "executable header");
+        assertExecutableStamp(fs.fstatSync(fd), before);
+        const magic = Buffer.from([0x7f, 0x45, 0x4c, 0x46]);
+        const isElf = header.subarray(0, 4).equals(magic.subarray(0, header.length));
+        if (isElf && header.length < 20) throw new Error("Truncated ELF header");
+        const armElf32 = isElf && header[4] === 1 && header[5] === 1 && header.readUInt16LE(18) === 0x28;
+        return { armElf32, size: before.size, mtimeMs: before.mtimeMs };
+    } finally {
+        fs.closeSync(fd);
+    }
+}
+
+function checkSegmentPayloadBudget(segments) {
+    // Overlapping file ranges are read and emitted once for each segment that refers to them.
+    if (segments.reduce((size, segment) => size + segment.size, 0) > MAX_ELF_BYTES)
+        throw new Error("ELF load segment payload exceeds the 64 MiB limit");
 }
 
 function hasNonZeroRange(fd, start, end) {
@@ -100,12 +130,18 @@ function inspectElfLoad(fd, size, offset, mode) {
 // Inspects an ARM ELF32 file and reports its PT_LOAD segments plus whether GDB's section-based
 // loader would omit non-zero PT_LOAD payload (for example Keil AC6 scatter-loading init tables
 // placed after ER_IROM1 inside PT_LOAD).
-function elfLoadPlan(file, offset = 0) {
-    const size = imageSize(file);
+/** @param {number | string} [offset] */
+function elfLoadPlan(file, offset = 0, expected = undefined) {
+    const displacement = offsetValue(offset);
     const fd = fs.openSync(file, "r");
     try {
-        const info = inspectElfLoad(fd, size, offset, "openocd");
+        const before = fs.fstatSync(fd);
+        if (!before.isFile()) throw new Error("Expected a regular ELF load image");
+        assertExecutableStamp(before, expected);
+        const size = before.size;
+        const info = inspectElfLoad(fd, size, displacement, "openocd");
         const { header, loads, loadAddress, segments } = info;
+        checkSegmentPayloadBudget(segments);
         const coveredByLoad = new Map(loads.map((load) => [load, []]));
         const sectionRanges = [];
         let unmappedSection = false;
@@ -132,11 +168,14 @@ function elfLoadPlan(file, offset = 0) {
                         addresses.add(loadAddress(load) + delta);
                     }
                 }
-                if (addresses.size !== 1) {
+                if (addresses.size > 1) {
+                    throw new Error("ELF section has no unambiguous load address");
+                }
+                if (addresses.size === 0) {
                     unmappedSection = true;
                 } else {
                     const lma = [...addresses][0];
-                    sectionRanges.push(relocate(lma, bytes, offset));
+                    sectionRanges.push(relocate(lma, bytes, displacement));
                     for (const load of matches) coveredByLoad.get(load).push([start, start + bytes]);
                 }
             }
@@ -144,7 +183,9 @@ function elfLoadPlan(file, offset = 0) {
         const needsSegmentElf =
             segments.length > 0 &&
             (unmappedSection ||
+                !sectionRanges.length ||
                 loads.some((load) => load.bytes > 0 && hasUncoveredPayload(fd, load, coveredByLoad.get(load))));
+        assertExecutableStamp(fs.fstatSync(fd), before);
         return {
             machine: header.machine,
             entry: info.entry,
@@ -165,6 +206,8 @@ function elfLoadPlan(file, offset = 0) {
 function writeSegmentElf(sourceFile, targetFile, plan) {
     const segments = plan?.segments || [];
     if (!segments.length) throw new Error("ELF has no loadable segments");
+    if (segments.length > MAX_HEADERS) throw new Error("Invalid ELF load segment table");
+    checkSegmentPayloadBudget(segments);
     const phoff = 52;
     const phentsize = 32;
     const shentsize = 40;
@@ -189,6 +232,8 @@ function writeSegmentElf(sourceFile, targetFile, plan) {
     const shstrOffset = cursor;
     cursor += shstrtab.length + pad4(shstrtab.length);
     const shoff = cursor;
+    if (shoff + (placed.length + 2) * shentsize > MAX_ELF_BYTES)
+        throw new Error("Temporary ELF exceeds the 64 MiB limit");
 
     const header = Buffer.alloc(52);
     header.set([0x7f, 0x45, 0x4c, 0x46, 1, 1, 1]);
@@ -212,6 +257,7 @@ function writeSegmentElf(sourceFile, targetFile, plan) {
         const seg = placed[index];
         const phOff = index * phentsize;
         const pFlags = seg.flags || 7;
+        const align = seg.loadAddr % 4 === 0 ? 4 : 1;
         phTable.writeUInt32LE(1, phOff + 0); // PT_LOAD
         phTable.writeUInt32LE(seg.outOffset, phOff + 4);
         phTable.writeUInt32LE(seg.loadAddr >>> 0, phOff + 8);
@@ -219,7 +265,7 @@ function writeSegmentElf(sourceFile, targetFile, plan) {
         phTable.writeUInt32LE(seg.size, phOff + 16);
         phTable.writeUInt32LE(seg.size, phOff + 20);
         phTable.writeUInt32LE(pFlags, phOff + 24);
-        phTable.writeUInt32LE(4, phOff + 28);
+        phTable.writeUInt32LE(align, phOff + 28);
 
         const shOff = (index + 1) * shentsize;
         const shFlags = 2 | (pFlags & 2 ? 1 : 0) | (pFlags & 1 ? 4 : 0);
@@ -229,7 +275,7 @@ function writeSegmentElf(sourceFile, targetFile, plan) {
         shTable.writeUInt32LE(seg.loadAddr >>> 0, shOff + 12);
         shTable.writeUInt32LE(seg.outOffset, shOff + 16);
         shTable.writeUInt32LE(seg.size, shOff + 20);
-        shTable.writeUInt32LE(4, shOff + 32);
+        shTable.writeUInt32LE(align, shOff + 32);
     }
     const shstrShOff = (placed.length + 1) * shentsize;
     shTable.writeUInt32LE(nameOffsets[placed.length + 1], shstrShOff + 0);
@@ -272,14 +318,14 @@ function writeSegmentElf(sourceFile, targetFile, plan) {
     }
 }
 
+function elfLoadPlanRanges(plan) {
+    // Use the ranges of the image GDB will actually load.
+    return plan.needsSegmentElf ? plan.segments.map((seg) => seg.range) : plan.sectionRanges;
+}
+
 function elfRanges(file, size, offset, mode) {
     if (mode === "gdb") {
-        const plan = elfLoadPlan(file, offset);
-        // When GDB will load a segment-complete synthetic ELF (e.g. Keil scatter-loading), bounds
-        // checking must cover the full PT_LOAD segments that will actually be written.
-        if (plan.needsSegmentElf) return plan.segments.map((seg) => seg.range);
-        if (!plan.sectionRanges.length && plan.segments.length) return plan.segments.map((seg) => seg.range);
-        return plan.sectionRanges;
+        return elfLoadPlanRanges(elfLoadPlan(file, offset));
     }
     const fd = fs.openSync(file, "r");
     try {
@@ -342,4 +388,12 @@ function validateLoadImage({ file, format = undefined, offset = undefined }) {
     }
 }
 
-module.exports = { imageRanges, validateLoadImage, elfLoadPlan, writeSegmentElf };
+module.exports = {
+    imageRanges,
+    validateLoadImage,
+    assertExecutableStamp,
+    inspectExecutableHeader,
+    elfLoadPlan,
+    elfLoadPlanRanges,
+    writeSegmentElf
+};

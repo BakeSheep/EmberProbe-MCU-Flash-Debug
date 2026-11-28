@@ -1226,6 +1226,7 @@ module.exports = Object.freeze({
     "dbg.expressionNotEditable": "GDB 不允许修改该表达式。",
     "dbg.expressionReadOnly": "该表达式只读或不可用。",
     "dbg.expressionRequired": "请输入不超过 16384 个字符的表达式。",
+    "dbg.downloadClockUnconfirmed": "无法确认固件下载使用的 SWD 时钟。",
     "dbg.externalNotStopped": "外部 GDB 目标未停止。",
     "dbg.externalRestartUnsupported": "外部 GDB 会话不支持重启。",
     "dbg.externalThreadState": "外部 GDB 未确认目标线程状态。",

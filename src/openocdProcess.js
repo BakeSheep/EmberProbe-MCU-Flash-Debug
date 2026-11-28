@@ -15,6 +15,7 @@ const {
 const { withTargetCheck } = require("./chip/targetIdentity");
 const { SYSTEM_CLOCK } = require("./samplingClock");
 const { isProbeCommunicationFailure } = require("../skills/_emberprobe/openocd-diagnostics");
+const { isTcpBackend } = require("../skills/_emberprobe/probe-speed-policy");
 
 function isTransportProbeFailure(line) {
     return isProbeCommunicationFailure(line) || /WriteFile|ReadFile|LIBUSB_ERROR_NO_DEVICE/i.test(String(line || ""));
@@ -82,7 +83,7 @@ function managedServerLaunch(options, mode, port, gdbPort) {
         // Initialize only, without halt or reset, to stay non-intrusive; automatic mode checks the target chip
         // afterwards
         ...withTargetCheck(["init"], options.targetCheck, options.target).flatMap((command) => ["-c", command]),
-        ...(mode === "standalone" && options.backendKind === "tcp"
+        ...(mode === "standalone" && isTcpBackend(options)
             ? ["-c", "if {[llength [info commands poll_interval]]} { poll_interval 500 }"]
             : [])
     ];

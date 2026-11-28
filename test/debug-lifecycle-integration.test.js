@@ -2,6 +2,7 @@
 const assert = require("assert");
 const { loadProvider, createProvider } = require("./helpers/load-provider");
 const { scenario } = require("./helpers/scenario");
+const { FakeClock } = require("./helpers/fake-clock");
 const { DebugLifecycle, DEBUG_STARTUP_TIMEOUT_MS } = require("../src/services/debugLifecycle");
 const { DebugSessionBridge } = require("../src/services/debugSessionBridge");
 const { SamplingCoordinator } = require("../src/services/samplingCoordinator");
@@ -116,6 +117,34 @@ const { ProbeCoordinator } = require("../src/probeCoordinator");
     };
     assert.deepStrictEqual(access(provider._sampling.status()), [false, false]);
     delete server.options;
+
+    await scenario("Managed TCP startup leaves time for all download commands and startup overhead", async () => {
+        const clock = new FakeClock();
+        const launch = Object.create(StatusProvider.prototype).debugLaunch;
+        launch.lifecycle = new DebugLifecycle({ schedule: clock.schedule, cancel: clock.cancel });
+        let recovered = 0;
+        launch.recoverStartupTimeout = async () => recovered++;
+        const tcpLaunch = { request: "launch", __emberprobeBackendKind: "tcp" };
+        for (const [config, expected] of [
+            [undefined, 60000],
+            [{ ...tcpLaunch, request: "attach" }, 60000],
+            [{ ...tcpLaunch, loadFiles: [] }, 60000],
+            [tcpLaunch, 180000],
+            [{ ...tcpLaunch, loadFiles: [{ file: "first.elf" }, { file: "second.elf" }] }, 300000],
+            [{ ...tcpLaunch, __emberprobeDownloadSpeedKhz: 4000 }, 420000]
+        ]) {
+            const gate = launch.armStartupWatchdog(config);
+            assert.strictEqual(launch.lifecycle.timeoutMs, expected);
+            let settled = false;
+            void gate.then(() => (settled = true));
+            await clock.advance(expected - 1);
+            assert.strictEqual(settled, false);
+            await clock.advance(1);
+            assert.strictEqual((await gate).kind, "timeout");
+            launch.lifecycle.clear();
+        }
+        assert.strictEqual(recovered, 6);
+    });
 
     // Scoped so these debug fixtures do not clash with the sampling fixtures above.
     {

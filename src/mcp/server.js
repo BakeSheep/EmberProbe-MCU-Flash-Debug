@@ -167,7 +167,11 @@ function createServer(options = {}) {
             adapterSpeedKhz: plan.adapterSpeedKhz
         };
         const execute = async (approval) => {
-            const executed = await call(tool.operation, { ...identity, ...approval }, 150000);
+            const executed = await call(
+                tool.operation,
+                { ...identity, ...approval },
+                flashCommon.flashBridgeTimeoutMs(plan)
+            );
             const value = { preflight: plan, ...confirm.withoutConfirmationId(executed) };
             return Number.isInteger(executed?.code) && executed.code !== 0
                 ? results.rejected(value)

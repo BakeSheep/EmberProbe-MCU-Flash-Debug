@@ -1,7 +1,12 @@
 "use strict";
 
 const assert = require("assert");
+const crypto = require("crypto");
+const fs = require("fs/promises");
+const os = require("os");
+const path = require("path");
 const { loadModule } = require("./helpers/load-module");
+const { minimalElf } = require("./helpers/elf-fixture");
 const { scenario } = require("./helpers/scenario");
 const { EventEmitter } = require("events");
 const { PassThrough } = require("stream");
@@ -9,6 +14,9 @@ const {
     FLASH_SPEED_KHZ,
     CMSIS_DAP_HID_FLASH_SPEED_KHZ,
     flashSpeedKhz,
+    flashTimeoutMs,
+    flashBridgeTimeoutMs,
+    effectiveFlashDiagnosticLines,
     buildFlashProgramCommand,
     buildDownloadBoostCommand,
     DOWNLOAD_CLOCK_RESTORE,
@@ -16,6 +24,11 @@ const {
     flashPhaseFromLine,
     isTentativeFlashPhase
 } = require("../skills/_emberprobe/openocd-flash");
+const { diagnoseOpenOcdFailure } = require("../skills/_emberprobe/openocd-diagnostics");
+const { ProbeCoordinator } = require("../src/probeCoordinator");
+const { FlashAuthorization } = require("../src/flashAuthorization");
+const { AgentFlashService } = require("../src/services/agentFlashService");
+const { runOpenOcdOnce } = require("../src/services/openocdExec");
 const { parseLine } = require("../src/openocdRunner");
 
 function speedPolicy() {
@@ -29,8 +42,40 @@ function speedPolicy() {
         CMSIS_DAP_HID_FLASH_SPEED_KHZ
     );
     assert.strictEqual(flashSpeedKhz({ probe: "cmsis-dap.cfg", adapterBackend: "hid", adapterSpeedKhz: 1800 }), 1800);
-    assert(buildDownloadBoostCommand(4000).includes("EP_FLASH_STAGE=program_boost"));
+    assert.strictEqual(flashSpeedKhz({ probe: "cmsis-dap.cfg", backendKind: "tcp" }), 0);
+    assert.strictEqual(flashSpeedKhz({ probe: "cmsis-dap.cfg", profile: { family: "cmsis-dap", kind: "tcp" } }), 0);
+    assert.strictEqual(
+        flashSpeedKhz({ probe: "stlink.cfg", profile: { family: "stlink", backend: "tcp", kind: "tcp" } }),
+        0
+    );
+    assert.strictEqual(flashSpeedKhz({ probe: "cmsis-dap.cfg", backendKind: "tcp", adapterSpeedKhz: 2000 }), 2000);
+    assert.strictEqual(flashTimeoutMs({ probe: "cmsis-dap.cfg" }), 120000);
+    assert.strictEqual(flashTimeoutMs({ probe: "cmsis-dap.cfg", backendKind: "tcp" }), 240000);
+    assert.strictEqual(flashBridgeTimeoutMs({ probe: "cmsis-dap.cfg" }), 150000);
+    assert.strictEqual(flashBridgeTimeoutMs({ probe: "cmsis-dap.cfg", backendKind: "tcp" }), 270000);
+    const boostCmd = buildDownloadBoostCommand(4000);
+    assert(boostCmd.includes("EP_FLASH_STAGE=program_boost"));
+    assert(
+        boostCmd.indexOf("echo EP_FLASH_STAGE=program_boost") < boostCmd.indexOf("_ep_flash_set_speed $khz"),
+        "program_boost stage marker must precede the raised-clock switch and CPUID checks"
+    );
+    assert(
+        boostCmd.includes("return [_ep_flash_abort_boost $base $expected]") &&
+            boostCmd.includes("EP_FLASH_STAGE=speed_fallback") &&
+            boostCmd.includes('echo "Error: $_ep_err"') &&
+            boostCmd.includes("echo EP_FLASH_STAGE=program; return 0"),
+        "restoring to base clock inside boost must transition cleanly out of program_boost"
+    );
+    assert(
+        buildDownloadBoostCommand(2000, { explicitSpeed: true }).includes("_ep_flash_boost 2000 ::_ep_download_cpuid 1")
+    );
+    assert(
+        buildFlashProgramCommand('"fw.elf"', 2000, undefined, { explicitSpeed: true }).includes(
+            "_ep_flash_boost $::_ep_flash_khz ::_ep_flash_cpuid 1"
+        )
+    );
     assert(DOWNLOAD_CLOCK_RESTORE.includes("EP_FLASH_STAGE=program"));
+    assert(DOWNLOAD_CLOCK_RESTORE.includes("EP_DOWNLOAD_RESTORED"));
     assert.strictEqual(flashSpeedKhz({ probe: "custom.cfg", profile: { family: "stlink" } }), 24000);
     // An explicit setting is the programming clock; unknown adapters keep the script clock.
     assert.strictEqual(flashSpeedKhz({ probe: "stlink.cfg", adapterSpeedKhz: 1800 }), 1800);
@@ -50,12 +95,20 @@ function command() {
     assert(!boosted.includes("verify_image_checksum"), "flashing must not pre-check to skip an identical image");
     assert(!boosted.includes("EP_FLASH_STAGE=unchanged"));
     assert(boosted.includes("set ::_ep_flash_khz 24000;"));
-    assert(boosted.includes("set ::_ep_flash_base [_ep_flash_boost $::_ep_flash_khz]"));
+    assert(boosted.includes("set ::_ep_flash_base [_ep_flash_boost $::_ep_flash_khz ::_ep_flash_cpuid]"));
     // A fast write is checked once, by OpenOCD's verify_image; its failure triggers the slow retry.
     assert(boosted.includes("local proc verify_image") && boosted.includes("upcall flash write_image erase {*}$args"));
     assert(boosted.includes("{cortex_m hla_target}") && boosted.includes("{swd hla_swd dapdirect_swd}"));
     assert(boosted.includes("read_memory 0xE000ED00 32 1"));
-    assert(boosted.includes("echo EP_FLASH_STAGE=speed_fallback; adapter speed $::_ep_flash_base;"));
+    assert(boosted.includes("$_ep_i < 3"), "boost must verify three consecutive CPUID reads");
+    assert(boosted.includes("lsort -real $_ep_times"), "boost must take median of 3 baseline RTT samples");
+    assert(boosted.includes("$_ep_us >= 3000"), "boost must skip high-RTT links");
+    assert(boosted.includes("arp_examine"), "boost failure and slow fallback must re-examine target");
+    assert(boosted.includes("capture [list adapter speed $khz]"));
+    assert(boosted.includes("Unable to set adapter speed"));
+    assert(boosted.includes("hid_(write|read_timeout)"));
+    assert(boosted.includes("echo EP_FLASH_STAGE=speed_fallback; if {[catch {_ep_flash_restore $::_ep_flash_base"));
+    assert(boosted.includes("$restored != $base") && boosted.includes("Could not verify CPUID at the base SWD clock"));
     assert(boosted.endsWith(`_ep_flash_program ${word}`));
     assert(buildFlashProgramCommand(word).includes("set ::_ep_flash_khz 0;"));
     for (const value of [-1, 1.5, "8000; shutdown", "[exit]"])
@@ -211,9 +264,157 @@ async function fallbackRun() {
 }
 
 async function failedFallbackRun() {
+    assert.deepStrictEqual(
+        effectiveFlashDiagnosticLines([
+            "EP_FLASH_STAGE=program_boost",
+            "Error: CMSIS-DAP command mismatch",
+            "EP_FLASH_STAGE=speed_fallback",
+            "EP_FLASH_STAGE=program",
+            "Error: flash write failed"
+        ]),
+        ["EP_FLASH_STAGE=speed_fallback", "EP_FLASH_STAGE=program", "Error: flash write failed"]
+    );
+    const programExitTrailer = [
+        "** Programming Failed **",
+        "shutdown command invoked",
+        "embedded:startup.tcl:1893: Error:",
+        "Traceback (most recent call last):",
+        ", in _ep_flash_program",
+        "program fw.elf verify reset exit",
+        'File "embedded:startup.tcl", line 1961, in program',
+        "program_error {** Programming Failed **} 1",
+        'File "embedded:startup.tcl", line 1893, in program_error',
+        "shutdown error"
+    ];
+    assert.deepStrictEqual(
+        effectiveFlashDiagnosticLines([
+            "EP_FLASH_STAGE=program_boost",
+            "EP_FLASH_STAGE=speed_fallback",
+            "Error: Could not verify CPUID at the base SWD clock",
+            ...programExitTrailer
+        ]),
+        ["EP_FLASH_STAGE=speed_fallback", "Error: Could not verify CPUID at the base SWD clock"]
+    );
+    const verifySummaryExitLines = effectiveFlashDiagnosticLines([
+        "EP_FLASH_STAGE=verify_boost",
+        "EP_FLASH_STAGE=speed_fallback",
+        "Error: Could not verify CPUID at the base SWD clock",
+        "** Verify Failed **",
+        ...programExitTrailer.slice(1)
+    ]);
+    assert.deepStrictEqual(verifySummaryExitLines, [
+        "EP_FLASH_STAGE=speed_fallback",
+        "Error: Could not verify CPUID at the base SWD clock"
+    ]);
+    const verifySummaryDiagnosis = diagnoseOpenOcdFailure(verifySummaryExitLines, {
+        probe: "cmsis-dap.cfg",
+        exitCode: 1
+    });
+    assert.strictEqual(verifySummaryDiagnosis.stage, "speed_fallback");
+    assert.notStrictEqual(verifySummaryDiagnosis.code, "FLASH_VERIFY_FAILED");
+    assert.match(verifySummaryDiagnosis.message, /Could not verify CPUID at the base SWD clock/);
+
+    const realVerifyFailureLines = effectiveFlashDiagnosticLines([
+        "EP_FLASH_STAGE=verify_boost",
+        "EP_FLASH_STAGE=speed_fallback",
+        "EP_FLASH_STAGE=reset_init",
+        "EP_FLASH_STAGE=program",
+        "EP_FLASH_STAGE=verify",
+        "diff 0 address 0x08000000. Was 0xff instead of 0x00",
+        "** Verify Failed **",
+        ...programExitTrailer.slice(1)
+    ]);
+    assert(realVerifyFailureLines.includes("** Verify Failed **"));
+    const realVerifyDiagnosis = diagnoseOpenOcdFailure(realVerifyFailureLines, {
+        probe: "cmsis-dap.cfg",
+        exitCode: 1
+    });
+    assert.strictEqual(realVerifyDiagnosis.stage, "verify");
+    assert.strictEqual(realVerifyDiagnosis.code, "FLASH_VERIFY_FAILED");
+
+    const infoOnlyBeforeSummary = effectiveFlashDiagnosticLines([
+        "EP_FLASH_STAGE=speed_fallback",
+        "EP_FLASH_STAGE=program",
+        "Info : clock speed 2000 kHz",
+        ...programExitTrailer
+    ]);
+    assert(infoOnlyBeforeSummary.includes("** Programming Failed **"));
+
+    const restoreFailureLines = [
+        "EP_FLASH_STAGE=program_boost",
+        "Error: CMSIS-DAP command mismatch",
+        "EP_FLASH_STAGE=speed_fallback",
+        "Error: Could not verify CPUID at the base SWD clock",
+        ...programExitTrailer
+    ];
+    const restoreFailedRunner = loadRunner(restoreFailureLines, 1);
+    await assert.rejects(
+        restoreFailedRunner.run(restoreFailedRunner.vscode, options, () => {}),
+        (error) => {
+            assert.strictEqual(error.stage, "speed_fallback");
+            assert.strictEqual(error.code, "OPENOCD_START_FAILED");
+            assert.match(error.message, /Could not verify CPUID at the base SWD clock/);
+            assert.doesNotMatch(error.message, /shutdown error/);
+            assert(error.details.openocdTail.includes("Error: Could not verify CPUID at the base SWD clock"));
+            return true;
+        }
+    );
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "emberprobe-flash-agent-fallback-"));
+    try {
+        const elf = path.join(root, "fw.elf");
+        const data = minimalElf();
+        await fs.writeFile(elf, data);
+        const elfSha256 = crypto.createHash("sha256").update(data).digest("hex");
+        const service = new AgentFlashService({
+            getConfig: () => ({ openocdPath: process.execPath }),
+            coordinator: new ProbeCoordinator(),
+            authorization: new FlashAuthorization(),
+            isDebugActive: () => false,
+            resolveLaunch: (executable) => ({ executable, scriptsRoot: root, cwd: root }),
+            check: async () => ({ compatible: true, version: "0.12.0" }),
+            prepare: async (request) => ({ ...request, transport: "swd" }),
+            run: (execOptions) =>
+                runOpenOcdOnce({
+                    ...execOptions,
+                    spawnImpl: () => {
+                        const child = new EventEmitter();
+                        child.stdout = new PassThrough();
+                        child.stderr = new PassThrough();
+                        child.kill = () => {};
+                        setImmediate(() => {
+                            child.stderr.end(restoreFailureLines.join("\n") + "\n");
+                            child.stdout.end();
+                            setTimeout(() => child.emit("close", 1), 5);
+                        });
+                        return child;
+                    }
+                })
+        });
+        const confirmed = await service.authorize({
+            elf,
+            elfSha256,
+            probe: "cmsis-dap.cfg",
+            target: "stm32h7x.cfg"
+        });
+        const agentResult = await service.execute({
+            elf,
+            elfSha256,
+            probe: "cmsis-dap.cfg",
+            target: "stm32h7x.cfg",
+            confirmationId: confirmed.confirmationId
+        });
+        assert.strictEqual(agentResult.verified, false);
+        assert.strictEqual(agentResult.diagnostic.stage, "speed_fallback");
+        assert.strictEqual(agentResult.diagnostic.code, "OPENOCD_START_FAILED");
+        assert.match(agentResult.diagnostic.message, /Could not verify CPUID at the base SWD clock/);
+        assert.match(agentResult.detail, /Could not verify CPUID at the base SWD clock/);
+    } finally {
+        await fs.rm(root, { recursive: true, force: true });
+    }
     const runner = loadRunner(
         [
             "EP_FLASH_STAGE=program_boost",
+            "Error: CMSIS-DAP command mismatch",
             "Error: Failed to write memory at 0x08000000",
             "EP_FLASH_STAGE=speed_fallback",
             "EP_FLASH_STAGE=program",
@@ -226,6 +427,11 @@ async function failedFallbackRun() {
         runner.run(runner.vscode, options, (event) => events.push(event)),
         (error) => {
             assert.strictEqual(error.stage, "program");
+            assert.strictEqual(
+                error.code,
+                "FLASH_WRITE_FAILED",
+                "post-fallback diagnosis must not be shadowed by boost-phase errors"
+            );
             return true;
         }
     );

@@ -1,7 +1,7 @@
 "use strict";
 
 const crypto = require("crypto");
-const { DebugLifecycle } = require("./debugLifecycle");
+const { DebugLifecycle, DEBUG_STARTUP_TIMEOUT_MS } = require("./debugLifecycle");
 
 function groupError(message, code = "DEBUG_GROUP_CONFLICT") {
     return Object.assign(new Error(message), { code });
@@ -15,6 +15,7 @@ function groupIdentity(config) {
         config.probeSerial || "",
         config.selectionIdentity || null,
         config.adapterSpeedKhz || 0,
+        config.cmsisDapQuirk || "auto",
         config.rtos || "",
         config.numberOfProcessors
     ]);
@@ -68,7 +69,7 @@ class SharedDebugGroup {
         if ([...this.members.values()].some((member) => member.core === core))
             throw groupError("This core already has a pending or active GDB session", "DEBUG_GROUP_CORE_BUSY");
     }
-    reserve(workspace, config, request) {
+    reserve(workspace, config, request, timeoutMs = DEBUG_STARTUP_TIMEOUT_MS) {
         this.validateJoin(workspace, config, request);
         const token = crypto.randomUUID();
         const member = {
@@ -81,7 +82,7 @@ class SharedDebugGroup {
             gate: null
         };
         this.members.set(token, member);
-        member.gate = member.lifecycle.arm(60000, () => this.onFailure?.(token, "Shared core startup timed out"));
+        member.gate = member.lifecycle.arm(timeoutMs, () => this.onFailure?.(token, "Shared core startup timed out"));
         return member;
     }
     match(session) {

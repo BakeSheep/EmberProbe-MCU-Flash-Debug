@@ -1,22 +1,34 @@
 "use strict";
 
-const { normalizeAdapterSpeed, probeFamily } = require("../skills/_emberprobe/probe-connection");
+const { normalizeAdapterSpeed } = require("../skills/_emberprobe/probe-connection");
+const {
+    SAMPLING_SPEED_LADDERS_KHZ,
+    DEFAULT_SPEED_LADDER_KHZ,
+    SAFE_RECOVERY_FLOOR_KHZ,
+    ADAPTER_SPEED_ERROR,
+    HIGH_RTT_CPUID_MEDIAN_MS,
+    HIGH_RTT_CPUID_JITTER_MS,
+    isTcpBackend,
+    detectCmsisDapBackendFromLog,
+    resolveSamplingSpeedLadder,
+    allowMidpointRefinement
+} = require("../skills/_emberprobe/probe-speed-policy");
 const { isOpenOcdErrorLine } = require("../skills/_emberprobe/openocd-diagnostics");
 const { SYSTEM_CLOCK, STANDALONE_READ_BUDGET_RATIO } = require("./samplingClock");
 const { parseMemoryElements } = require("./liveWatchReadPlan");
 
-const SAMPLING_SPEED_LADDERS_KHZ = Object.freeze({
-    stlink: Object.freeze([2000, 4000, 8000, 12000, 24000]),
-    jlink: Object.freeze([2000, 4000, 8000, 12000, 15000, 20000, 24000]),
-    "cmsis-dap": Object.freeze([2000, 4000, 8000, 12000, 16000, 20000]),
-    ftdi: Object.freeze([2000, 4000, 8000, 12000, 15000]),
-    xds110: Object.freeze([2000, 4000, 8000, 12000, 14000]),
-    nulink: Object.freeze([2000, 4000, 8000, 12000])
-});
-const DEFAULT_SPEED_LADDER_KHZ = Object.freeze([2000, 4000, 8000, 12000]);
 const ALLOWED_TARGETS = new Set(["cortex_m", "hla_target"]);
 const ALLOWED_TRANSPORTS = new Set(["swd", "hla_swd", "dapdirect_swd"]);
 const CPUID_ADDRESS = 0xe000ed00;
+const CPUID_RTT_SAMPLES = 5;
+const RESTORE_RETRY_DELAY_MS = 80;
+const HIGH_RTT_STEP_DOWN_WINDOW_MS = 250;
+const ARP_EXAMINE_CMD = "catch { [target current] arp_examine }";
+const BENIGN_CAPTURED_SPEED_INFO = /^(?:Info\s*:\s*)?Unable to match requested speed\b/i;
+const CAPTURED_SPEED_ERROR = new RegExp(
+    `${ADAPTER_SPEED_ERROR}|target communication error|\\bPolling failed\\b|\\bError\\s*:|jaylink_\\w+\\(\\)\\s+failed|CMD_DAP_SWJ_CLOCK\\s+failed|couldn't set FTDI TCK speed|\\bhid_(?:write|read(?:_timeout)?)\\b`,
+    "i"
+);
 const BENCH_RAM_WORDS = 128;
 const BENCH_MIN_RAM_WORDS = 16;
 const BENCH_CPUID_SCATTER_SEGMENTS = 32;
@@ -38,6 +50,7 @@ const TUNING_BUDGET_EXHAUSTED = "SAMPLING_SPEED_BUDGET_EXHAUSTED";
 
 const ELIGIBILITY_QUERY_CMD =
     "set _ep_t [target current]; " +
+    "if {![llength [info commands capture]]} { error {OpenOCD does not support capture} }; " +
     'set _ep_rd [expr {[llength [info commands read_memory]] ? "read_memory" : "ocd_read_memory"}]; ' +
     'join [list [$_ep_t cget -type] [transport select] $_ep_rd] "\\n"';
 
@@ -48,9 +61,12 @@ function configuredSamplingSpeedKhz(options = {}) {
     );
 }
 
-/** @param {Record<string, any>} [options] */
-function samplingSpeedLadder(options = {}) {
-    return SAMPLING_SPEED_LADDERS_KHZ[probeFamily(options)] || DEFAULT_SPEED_LADDER_KHZ;
+/**
+ * @param {Record<string, any>} [options]
+ * @param {"v2" | "hid" | null} [observedCmsisDapBackend]
+ */
+function samplingSpeedLadder(options = {}, observedCmsisDapBackend = null) {
+    return resolveSamplingSpeedLadder(options, observedCmsisDapBackend);
 }
 
 function clampManualSamplingSpeedKhz(value, fallback = DEFAULT_MANUAL_SAMPLING_SPEED_KHZ) {
@@ -71,7 +87,7 @@ function isValidManualSamplingSpeedKhz(value) {
 }
 
 function parseAdapterSpeedKhz(text) {
-    const match = String(text || "").match(/(\d+)\s*kHz/i);
+    const match = String(text || "").match(/adapter speed:\s*(\d+)\s*kHz/i);
     if (!match) return 0;
     const khz = Number(match[1]);
     return Number.isInteger(khz) && khz > 0 ? khz : 0;
@@ -314,8 +330,15 @@ class SamplingSpeedTuner {
         this._tunedFrameBudgetMs = null;
         this._tunedWatch = null;
         this._runtimeFailures = 0;
+        this._runtimeFailureSince = null;
+        this._pollingFailureSince = null;
         this._fallbackCount = 0;
         this._pendingStepDown = false;
+        /** @type {"v2" | "hid" | null} */
+        this._cmsisDapBackend = null;
+        this._highRttLink = false;
+        this._examinationFailed = false;
+        this._restoringClock = false;
     }
 
     hasSamplingIntent() {
@@ -358,7 +381,12 @@ class SamplingSpeedTuner {
     }
 
     observeLog(line) {
-        const match = String(line || "").match(/Reduced speed from (\d+) kHz to (\d+) kHz/i);
+        const text = String(line || "");
+        this._cmsisDapBackend = detectCmsisDapBackendFromLog(text, this._cmsisDapBackend);
+        if (/\bExamination failed\b|\bPolling failed, trying to reexamine\b/i.test(text)) {
+            this._examinationFailed = true;
+        }
+        const match = text.match(/Reduced speed from (\d+) kHz to (\d+) kHz/i);
         if (!match) return;
         const from = Number(match[1]);
         const to = Number(match[2]);
@@ -376,6 +404,9 @@ class SamplingSpeedTuner {
     handleTentativeLog(line) {
         if (!this.probingActive) return false;
         const text = String(line || "");
+        if (/\bInfo\s*:\s*SWD DPIDR\b/i.test(text)) {
+            return this._restoringClock ? true : this.noteTentativeError(text);
+        }
         if (/target communication error|\bPolling failed\b/i.test(text) || isOpenOcdErrorLine(text)) {
             return this.noteTentativeError(text);
         }
@@ -434,11 +465,11 @@ class SamplingSpeedTuner {
     }
 
     _stepTimeoutMs() {
-        return this.options.backendKind === "tcp" ? TCP_STEP_PROBE_TIMEOUT_MS : STEP_PROBE_TIMEOUT_MS;
+        return isTcpBackend(this.options) ? TCP_STEP_PROBE_TIMEOUT_MS : STEP_PROBE_TIMEOUT_MS;
     }
 
     _budgetMs() {
-        return this.options.backendKind === "tcp" ? TCP_BUDGET_MS : DEFAULT_BUDGET_MS;
+        return isTcpBackend(this.options) ? TCP_BUDGET_MS : DEFAULT_BUDGET_MS;
     }
 
     async _probeBefore(session, cmd, deadline) {
@@ -469,14 +500,17 @@ class SamplingSpeedTuner {
     }
 
     async _recoverConnection(session) {
-        if (!(await ensureConnected(session, this._budgetMs())))
+        if (!(await ensureConnected(session, this._budgetMs()))) {
+            const adaptiveSpeed = this.stats().adaptiveSpeed;
             this._abort(
                 session,
                 Object.assign(new Error("Could not reconnect OpenOCD Tcl after sampling clock tuning"), {
                     code: "SAMPLING_CLOCK_RECONNECT_FAILED",
-                    i18nKey: "live.connectionClosed"
+                    i18nKey: "live.connectionClosed",
+                    details: { adaptiveSpeed }
                 })
             );
+        }
     }
 
     async _probeEligibility(session, deadline, allowRecheck) {
@@ -498,13 +532,39 @@ class SamplingSpeedTuner {
                 return null;
             }
             const baseKhz = parseAdapterSpeedKhz(await this._probeBefore(session, "adapter speed", deadline));
-            const cpuid = await this._probeBefore(session, `${readCmd} 0x${CPUID_ADDRESS.toString(16)} 32 1`, deadline);
+            const cpuidCmd = `${readCmd} 0x${CPUID_ADDRESS.toString(16)} 32 1`;
+            const cpuidStart = this.clock.monotonicMs();
+            const cpuid = await this._probeBefore(session, cpuidCmd, deadline);
+            const cpuidDurations = [this.clock.monotonicMs() - cpuidStart];
             const values = parseMemoryElements(cpuid, 32);
             const expectedCpuid = values.length === 1 ? values[0] : 0;
             if (this._tentativeError || !baseKhz || !expectedCpuid || expectedCpuid === 0xffffffff) {
                 this.state = "ineligible";
                 this.reason = "invalid_baseline";
                 return null;
+            }
+            if (!isTcpBackend(this.options)) {
+                for (let sample = 1; sample < CPUID_RTT_SAMPLES; sample++) {
+                    const t0 = this.clock.monotonicMs();
+                    const reply = await this._probeBefore(session, cpuidCmd, deadline);
+                    cpuidDurations.push(this.clock.monotonicMs() - t0);
+                    if (this._tentativeError || !verifyWordElement(reply, expectedCpuid)) {
+                        this.state = "ineligible";
+                        this.reason = "invalid_baseline";
+                        return null;
+                    }
+                }
+                const cpuidMedian = median(cpuidDurations);
+                // Trim the single slowest sample when checking spread so one OS scheduling spike on a
+                // wired USB probe does not misclassify the link as wireless/high-RTT.
+                const sortedDurations = cpuidDurations.slice().sort((a, b) => a - b);
+                const cpuidJitter =
+                    sortedDurations.length >= 3
+                        ? sortedDurations[sortedDurations.length - 2] - sortedDurations[0]
+                        : sortedDurations.at(-1) - sortedDurations[0];
+                this._highRttLink =
+                    (cpuidMedian !== null && cpuidMedian >= HIGH_RTT_CPUID_MEDIAN_MS) ||
+                    cpuidJitter >= HIGH_RTT_CPUID_JITTER_MS;
             }
             return { baseKhz, expectedCpuid, readCmd };
         } catch (error) {
@@ -586,10 +646,11 @@ class SamplingSpeedTuner {
             durations.push(res.durationMs ?? dt);
         }
         const med = median(durations);
+        const maxMs = durations.length ? Math.max(...durations) : null;
         const frameDurationMs = plan.watch ? durations.reduce((sum, duration) => sum + duration, 0) / count : null;
         return med === null
-            ? { ok: false, medianMs: null, batchUnsupported: false }
-            : { ok: true, medianMs: med, frameDurationMs, timedCount: count, batchUnsupported: false };
+            ? { ok: false, medianMs: null, maxMs: null, batchUnsupported: false }
+            : { ok: true, medianMs: med, maxMs, frameDurationMs, timedCount: count, batchUnsupported: false };
     }
 
     async _measureBaseline(session, expectedCpuid, readCmd, deadline, frame) {
@@ -631,24 +692,84 @@ class SamplingSpeedTuner {
         }
     }
 
-    async _restoreSpeed(session, targetKhz, { expectedCpuid, readCmd }, deadline) {
+    async _verifyCpuid(session, expectedCpuid, readCmd, deadline) {
+        this._tentativeError = null;
+        const reply = await this._probeBefore(session, `${readCmd} 0x${CPUID_ADDRESS.toString(16)} 32 1`, deadline);
+        return !this._tentativeError && verifyWordElement(reply, expectedCpuid);
+    }
+
+    async _setAdapterSpeed(session, khz, deadline) {
+        // Capture the setter's logs with its response. Some drivers report errors without failing the Tcl command,
+        // and OpenOCD capture strips log-level prefixes so benign info lines like ST-Link speed quantization must
+        // not be fed into prefix-dependent stderr error matchers.
+        const reply = await this._probeBefore(session, `capture {adapter speed ${khz}}`, deadline);
+        for (const line of reply.split(/\r?\n/)) {
+            this.observeLog(line);
+            if (!BENIGN_CAPTURED_SPEED_INFO.test(line) && CAPTURED_SPEED_ERROR.test(line)) {
+                this.noteTentativeError(line);
+            }
+        }
+        if (this._tentativeError || reply.toLowerCase().includes(ADAPTER_SPEED_ERROR.toLowerCase())) return 0;
+        return parseAdapterSpeedKhz(reply);
+    }
+
+    async _waitBackoff(ms) {
+        if (!(ms > 0)) return;
+        await new Promise((resolve) => this.clock.schedule(resolve, ms));
+    }
+
+    async _restoreSpeed(session, targetKhz, { expectedCpuid, readCmd }, deadline, options = {}) {
         const wasProbing = this.probingActive;
+        const wasRestoring = this._restoringClock;
         this.probingActive = true;
+        this._restoringClock = true;
         try {
             const remainingMs = Math.floor(deadline - this.clock.monotonicMs());
-            if (remainingMs <= 0 || !(await ensureConnected(session, remainingMs))) return false;
+            if (remainingMs <= 0 || !(await ensureConnected(session, remainingMs))) return 0;
             this._lastReduced = null;
             this._tentativeError = null;
-            const speed = parseAdapterSpeedKhz(
-                await this._probeBefore(session, `adapter speed ${targetKhz}`, deadline)
-            );
-            if (!speed || this._resolveEffectiveKhz(targetKhz, speed) !== targetKhz) return false;
-            this._tentativeError = null;
-            const reply = await this._probeBefore(session, `${readCmd} 0x${CPUID_ADDRESS.toString(16)} 32 1`, deadline);
-            return !this._tentativeError && verifyWordElement(reply, expectedCpuid);
+            const speed = await this._setAdapterSpeed(session, targetKhz, deadline);
+            const effectiveKhz = speed ? this._resolveEffectiveKhz(targetKhz, speed) : 0;
+            const allowLower = options.allowLower === true;
+            const maxExclusiveKhz = options.maxExclusiveKhz ?? Infinity;
+            const speedOk = allowLower
+                ? effectiveKhz > 0 && effectiveKhz <= targetKhz && effectiveKhz < maxExclusiveKhz
+                : effectiveKhz === targetKhz;
+            if (!speedOk) return 0;
+            let examined = false;
+            if (this._examinationFailed) {
+                await this._probeBefore(session, ARP_EXAMINE_CMD, deadline).catch(() => {});
+                examined = true;
+            }
+            let ok = false;
+            try {
+                ok = await this._verifyCpuid(session, expectedCpuid, readCmd, deadline);
+            } catch {
+                ok = false;
+            }
+            if (ok) {
+                this._examinationFailed = false;
+                return effectiveKhz;
+            }
+            if (session.stopped || session.connectionFailed || !session.tcl.connected) return 0;
+            if (!examined) {
+                await this._probeBefore(session, ARP_EXAMINE_CMD, deadline).catch(() => {});
+            }
+            const leftMs = Math.floor(deadline - this.clock.monotonicMs());
+            if (leftMs <= 0) return 0;
+            const delayMs = Math.min(RESTORE_RETRY_DELAY_MS, Math.floor(leftMs / 2));
+            if (delayMs > 0) await this._waitBackoff(delayMs);
+            if (session.stopped || session.connectionFailed || !session.tcl.connected) return 0;
+            const retried = await this._verifyCpuid(session, expectedCpuid, readCmd, deadline);
+            if (retried) {
+                this._examinationFailed = false;
+                return effectiveKhz;
+            }
+            return 0;
         } catch {
-            return false;
+            return 0;
         } finally {
+            this._restoringClock = wasRestoring;
             this.probingActive = wasProbing;
         }
     }
@@ -659,15 +780,14 @@ class SamplingSpeedTuner {
         this._tentativeError = null;
         this.probingActive = true;
         try {
-            let speedReply;
+            let reportedKhz;
             try {
-                speedReply = await this._probeBefore(session, `adapter speed ${khz}`, deadline);
+                reportedKhz = await this._setAdapterSpeed(session, khz, deadline);
             } catch (error) {
                 if (error.code === TUNING_BUDGET_EXHAUSTED) throw error;
                 return { status: "rejected" };
             }
-            const reportedKhz = parseAdapterSpeedKhz(speedReply);
-            if (!reportedKhz || this._tentativeError) return { status: "rejected" };
+            if (!reportedKhz) return { status: "rejected" };
             let effectiveKhz = this._resolveEffectiveKhz(khz, reportedKhz);
             if (testedEffective.has(effectiveKhz)) {
                 return { status: "duplicate", reportedKhz, effectiveKhz };
@@ -679,6 +799,7 @@ class SamplingSpeedTuner {
                 reportedKhz,
                 effectiveKhz,
                 medianMs: step.medianMs,
+                maxMs: step.maxMs,
                 frameDurationMs: step.frameDurationMs
             };
         } finally {
@@ -687,13 +808,37 @@ class SamplingSpeedTuner {
     }
 
     _abortUnverifiedSpeed(session) {
+        const adaptiveSpeed = this.stats().adaptiveSpeed;
         this._abort(
             session,
             Object.assign(new Error("Could not restore a verified sampling clock"), {
                 code: "SAMPLING_CLOCK_RESTORE_FAILED",
-                i18nKey: "live.connectionClosed"
+                i18nKey: "live.connectionClosed",
+                details: { adaptiveSpeed }
             })
         );
+    }
+
+    _safeFloorCandidates(maxExclusiveKhz) {
+        return SAFE_RECOVERY_FLOOR_KHZ.filter((khz) => khz < maxExclusiveKhz).map((khz) => ({
+            khz,
+            allowLower: true,
+            maxExclusiveKhz
+        }));
+    }
+
+    async _recoverVerifiedClock(session, candidates, baselineInfo, deadline) {
+        const tried = new Set();
+        for (const entry of candidates) {
+            const khz = typeof entry === "number" ? entry : entry?.khz;
+            const options = typeof entry === "object" && entry ? entry : {};
+            if (!Number.isInteger(khz) || khz <= 0 || tried.has(khz)) continue;
+            tried.add(khz);
+            if (session.stopped || session.connectionFailed) return 0;
+            const restored = await this._restoreSpeed(session, khz, baselineInfo, deadline, options);
+            if (restored) return typeof restored === "number" ? restored : khz;
+        }
+        return 0;
     }
 
     async _returnToBaseline(session, baselineInfo, deadline) {
@@ -701,8 +846,22 @@ class SamplingSpeedTuner {
         if (previousKhz === null || previousKhz === baselineInfo.baseKhz) return true;
         if (await this._restoreSpeed(session, baselineInfo.baseKhz, baselineInfo, deadline)) return true;
         const recoveryDeadline = this.clock.monotonicMs() + this._budgetMs();
-        if (await this._restoreSpeed(session, previousKhz, baselineInfo, recoveryDeadline)) {
+        const recoveredKhz = await this._recoverVerifiedClock(
+            session,
+            [previousKhz, ...this._safeFloorCandidates(baselineInfo.baseKhz)],
+            baselineInfo,
+            recoveryDeadline
+        );
+        if (recoveredKhz > 0) {
             this.reason = "restore_failed";
+            if (recoveredKhz < baselineInfo.baseKhz) {
+                this.effectiveKhz = recoveredKhz;
+                this.requestedKhz = recoveredKhz;
+                this.verifiedChain = [recoveredKhz];
+                this._chainIndex = 0;
+                this._fallbackCount++;
+                this.state = "fallback";
+            }
         } else {
             this._abortUnverifiedSpeed(session);
         }
@@ -732,9 +891,22 @@ class SamplingSpeedTuner {
         this.verifiedChain = [baseKhz];
         this._chainIndex = 0;
         this._runtimeFailures = 0;
+        this._runtimeFailureSince = null;
+        this._pollingFailureSince = null;
         this.testedSteps = [];
 
-        const primary = samplingSpeedLadder(this.options).filter((k) => k > baseKhz);
+        if (isTcpBackend(this.options)) {
+            this.state = "unchanged";
+            this.reason = "tcp_backend";
+            return;
+        }
+        if (this._highRttLink) {
+            this.state = "unchanged";
+            this.reason = "high_rtt_link";
+            return;
+        }
+
+        const primary = samplingSpeedLadder(this.options, this._cmsisDapBackend).filter((k) => k > baseKhz);
         if (!primary.length) {
             this.state = "unchanged";
             this.reason = "at_ceiling";
@@ -774,6 +946,7 @@ class SamplingSpeedTuner {
             requestedKhz: baseKhz,
             effectiveKhz: baseKhz,
             medianMs: baseline.medianMs,
+            maxMs: baseline.maxMs,
             frameDurationMs: baseline.frameDurationMs
         };
         const verifiedSteps = [best];
@@ -854,7 +1027,7 @@ class SamplingSpeedTuner {
                     // A failed benchmark can leave the adapter at an unverified speed even if the setter returned an error.
                     currentEffectiveKhz = null;
                     stopReason = rejected ? "driver_rejected" : "stability_limit";
-                    if (!entry.refined) {
+                    if (!entry.refined && allowMidpointRefinement(this.options)) {
                         const mid = midpointCandidateKhz(lastGoodRequestedKhz, khz);
                         if (mid && !attemptedRequested.has(mid)) {
                             if (await this._restoreSpeed(session, best.effectiveKhz, baselineInfo, deadline)) {
@@ -881,6 +1054,7 @@ class SamplingSpeedTuner {
                     requestedKhz: khz,
                     effectiveKhz: probe.effectiveKhz,
                     medianMs: probe.medianMs,
+                    maxMs: probe.maxMs,
                     frameDurationMs: probe.frameDurationMs
                 };
                 verifiedSteps.push(step);
@@ -891,7 +1065,8 @@ class SamplingSpeedTuner {
                 }
                 if (
                     isMeaningfulImprovement(best.medianMs, step.medianMs) &&
-                    isMeaningfulImprovement(previous.medianMs, step.medianMs)
+                    isMeaningfulImprovement(previous.medianMs, step.medianMs) &&
+                    !isSignificantSlowdown(best.medianMs, step.maxMs)
                 ) {
                     best = step;
                     plateauCount = 0;
@@ -910,26 +1085,44 @@ class SamplingSpeedTuner {
 
             if (session.stopped || session.connectionFailed) return;
             let locked = best;
+            let floorFallback = false;
             if (
                 currentEffectiveKhz !== best.effectiveKhz ||
                 currentReportedKhz !== best.effectiveKhz ||
                 !session.tcl.connected
             ) {
                 const recoveryDeadline = this.clock.monotonicMs() + this._budgetMs();
-                const restored =
-                    stopReason !== "restore_failed" &&
-                    (await this._restoreSpeed(session, best.effectiveKhz, baselineInfo, recoveryDeadline));
+                const candidates = [
+                    ...(stopReason === "restore_failed" ? [] : [best.effectiveKhz]),
+                    baseKhz,
+                    ...this._safeFloorCandidates(baseKhz)
+                ];
+                const recoveredKhz = await this._recoverVerifiedClock(
+                    session,
+                    candidates,
+                    baselineInfo,
+                    recoveryDeadline
+                );
                 if (session.stopped || session.connectionFailed) return;
-                if (!restored) {
-                    if (
-                        best.effectiveKhz === baseKhz ||
-                        !(await this._restoreSpeed(session, baseKhz, baselineInfo, recoveryDeadline))
-                    ) {
-                        this._abortUnverifiedSpeed(session);
-                        return;
-                    }
-                    locked = verifiedSteps[0];
+                if (!recoveredKhz) {
+                    this._abortUnverifiedSpeed(session);
+                    return;
+                }
+                if (recoveredKhz !== best.effectiveKhz) {
                     stopReason = "restore_failed";
+                    if (recoveredKhz === baseKhz) {
+                        locked = verifiedSteps[0];
+                    } else {
+                        locked = {
+                            requestedKhz: recoveredKhz,
+                            effectiveKhz: recoveredKhz,
+                            medianMs: null,
+                            maxMs: null,
+                            frameDurationMs: null
+                        };
+                        floorFallback = true;
+                        this._fallbackCount++;
+                    }
                 }
             }
             const chain = [];
@@ -939,11 +1132,11 @@ class SamplingSpeedTuner {
                 }
             }
             chain.sort((a, b) => a - b);
-            this.verifiedChain = chain.length ? chain : [baseKhz];
+            this.verifiedChain = floorFallback ? [locked.effectiveKhz] : chain.length ? chain : [baseKhz];
             this._chainIndex = this.verifiedChain.length - 1;
             this.effectiveKhz = locked.effectiveKhz;
             this.requestedKhz = locked.requestedKhz;
-            this.state = locked.effectiveKhz > baseKhz ? "tuned" : "unchanged";
+            this.state = floorFallback ? "fallback" : locked.effectiveKhz > baseKhz ? "tuned" : "unchanged";
             this.reason = stopReason || (locked.effectiveKhz > baseKhz ? "fastest_verified" : "baseline_optimal");
             return frame && frame.epoch === session.sampleEpoch ? locked.frameDurationMs : null;
         } finally {
@@ -951,22 +1144,44 @@ class SamplingSpeedTuner {
         }
     }
 
+    isHighRttOrTcp() {
+        return isTcpBackend(this.options) || this._highRttLink;
+    }
+
     canStepDown() {
-        return (
-            this.effectiveKhz !== null &&
-            this.baseKhz !== null &&
-            this.effectiveKhz > this.baseKhz &&
-            this._chainIndex > 0
-        );
+        return this._stepDownTargetKhz() !== undefined;
+    }
+
+    _stepDownTargetKhz() {
+        if (!this._baselineInfo || this.effectiveKhz === null) return;
+        if (this._chainIndex > 0) {
+            const nextIndex = this._fallbackCount === 0 ? this._chainIndex - 1 : 0;
+            return this.verifiedChain[nextIndex];
+        }
+        return SAFE_RECOVERY_FLOOR_KHZ.find((khz) => khz < this.effectiveKhz);
     }
 
     recordCycleOutcome(success) {
         if (success) {
             this._runtimeFailures = 0;
+            this._runtimeFailureSince = null;
             return false;
         }
+        const now = this.clock.monotonicMs();
+        if (this._runtimeFailures === 0 || this._runtimeFailureSince === null) this._runtimeFailureSince = now;
         this._runtimeFailures++;
-        return this.canStepDown() && this._runtimeFailures >= 2;
+        if (!this.canStepDown() || this._runtimeFailures < 2) return false;
+        if (this.isHighRttOrTcp() && now - this._runtimeFailureSince < HIGH_RTT_STEP_DOWN_WINDOW_MS) return false;
+        return true;
+    }
+
+    notePollingFailure(count) {
+        if (!this.canStepDown()) return;
+        const now = this.clock.monotonicMs();
+        if (count <= 1 || this._pollingFailureSince === null) this._pollingFailureSince = now;
+        if (count < 2) return;
+        if (this.isHighRttOrTcp() && now - this._pollingFailureSince < HIGH_RTT_STEP_DOWN_WINDOW_MS) return;
+        this.requestStepDown();
     }
 
     requestStepDown() {
@@ -978,33 +1193,53 @@ class SamplingSpeedTuner {
     }
 
     async stepDown(session) {
-        if (!this.canStepDown()) {
-            this._pendingStepDown = false;
-            return false;
-        }
         this._pendingStepDown = false;
+        const targetKhz = this._stepDownTargetKhz();
+        if (targetKhz === undefined) return false;
         this._runtimeFailures = 0;
-        const nextIndex = this._fallbackCount === 0 ? Math.max(0, this._chainIndex - 1) : 0;
-        const targetKhz = this.verifiedChain[nextIndex];
-        if (!Number.isInteger(targetKhz) || targetKhz <= 0 || !this._baselineInfo) return false;
-        let lockedIndex = nextIndex;
+        this._runtimeFailureSince = null;
+        this._pollingFailureSince = null;
+        const currentKhz = this.effectiveKhz;
+        const fromFloor = this._chainIndex === 0;
+        const restoreOptions = fromFloor ? { allowLower: true, maxExclusiveKhz: currentKhz } : {};
         const deadline = this.clock.monotonicMs() + this._budgetMs();
-        if (!(await this._restoreSpeed(session, targetKhz, this._baselineInfo, deadline))) {
+        const firstAttempt = await this._restoreSpeed(session, targetKhz, this._baselineInfo, deadline, restoreOptions);
+        let recoveredKhz = firstAttempt ? (typeof firstAttempt === "number" ? firstAttempt : targetKhz) : 0;
+        if (!recoveredKhz) {
+            const wasDisconnected = !session.tcl.connected;
             await this._recoverConnection(session);
             if (session.stopped || session.connectionFailed) return false;
             const recoveryDeadline = this.clock.monotonicMs() + this._budgetMs();
-            if (await this._restoreSpeed(session, this.effectiveKhz, this._baselineInfo, recoveryDeadline))
-                return false;
-            if (!(await this._restoreSpeed(session, this.baseKhz, this._baselineInfo, recoveryDeadline))) {
+            const fallbackCandidates = [
+                // A Tcl timeout leaves the requested lower clock unverified even if the setter ran.
+                ...(wasDisconnected
+                    ? [fromFloor ? { khz: targetKhz, allowLower: true, maxExclusiveKhz: currentKhz } : targetKhz]
+                    : []),
+                ...(this.baseKhz < targetKhz ? [this.baseKhz] : []),
+                ...this._safeFloorCandidates(Math.min(this.baseKhz, targetKhz))
+            ];
+            recoveredKhz = await this._recoverVerifiedClock(
+                session,
+                fallbackCandidates,
+                this._baselineInfo,
+                recoveryDeadline
+            );
+            if (session.stopped || session.connectionFailed) return false;
+            if (!recoveredKhz) {
                 this._abortUnverifiedSpeed(session);
                 return false;
             }
-            lockedIndex = 0;
         }
         this._fallbackCount++;
-        this._chainIndex = lockedIndex;
-        this.effectiveKhz = this.verifiedChain[lockedIndex];
-        this.requestedKhz = this.effectiveKhz;
+        const chainIndex = this.verifiedChain.indexOf(recoveredKhz);
+        if (chainIndex >= 0) {
+            this._chainIndex = chainIndex;
+        } else {
+            this.verifiedChain = [recoveredKhz];
+            this._chainIndex = 0;
+        }
+        this.effectiveKhz = recoveredKhz;
+        this.requestedKhz = recoveredKhz;
         this.state = "fallback";
         this.reason = "runtime_fallback";
         return true;
@@ -1020,6 +1255,8 @@ class SamplingSpeedTuner {
                 baseKhz: this.baseKhz,
                 effectiveKhz: this.effectiveKhz,
                 requestedKhz: this.requestedKhz,
+                cmsisDapBackend: this._cmsisDapBackend,
+                highRttLink: this._highRttLink,
                 testedSteps: this.testedSteps.map((step) => ({ ...step }))
             }
         };

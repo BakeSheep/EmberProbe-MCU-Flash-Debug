@@ -1,5 +1,6 @@
 "use strict";
 const { normalizeAdapterSpeed, probeFamily } = require("./probe-connection");
+const { isTcpBackend, isCmsisDapHid, HIGH_RTT_CPUID_US, ADAPTER_SPEED_ERROR } = require("./probe-speed-policy");
 
 // Clock requested while programming when the user leaves adapterSpeedKhz at 0. Drivers clamp it to the
 // probe's own ceiling (ST-Link V2 4 MHz, V3 24 MHz; J-Link reports its model maximum; CMSIS-DAP firmware
@@ -7,38 +8,114 @@ const { normalizeAdapterSpeed, probeFamily } = require("./probe-connection");
 const FLASH_SPEED_KHZ = Object.freeze({ stlink: 24000, jlink: 15000, "cmsis-dap": 10000 });
 const CMSIS_DAP_HID_FLASH_SPEED_KHZ = 4000;
 
-function isCmsisDapHid(connection = {}) {
-    return (
-        probeFamily(connection) === "cmsis-dap" &&
-        (connection.adapterBackend === "hid" || connection.profile?.backend === "hid")
-    );
+function flashSpeedKhz(connection = {}) {
+    const explicit = normalizeAdapterSpeed(connection.adapterSpeedKhz);
+    if (explicit) return explicit;
+    if (isTcpBackend(connection)) return 0;
+    return (isCmsisDapHid(connection) ? CMSIS_DAP_HID_FLASH_SPEED_KHZ : FLASH_SPEED_KHZ[probeFamily(connection)]) || 0;
 }
 
-function flashSpeedKhz(connection = {}) {
-    return (
-        normalizeAdapterSpeed(connection.adapterSpeedKhz) ||
-        (isCmsisDapHid(connection) ? CMSIS_DAP_HID_FLASH_SPEED_KHZ : FLASH_SPEED_KHZ[probeFamily(connection)]) ||
-        0
-    );
+function flashTimeoutMs(connection = {}, defaultMs = 120000) {
+    return isTcpBackend(connection) ? defaultMs * 2 : defaultMs;
+}
+
+function flashBridgeTimeoutMs(connection = {}, defaultOpenOcdMs = 120000, overheadMs = 30000) {
+    return flashTimeoutMs(connection, defaultOpenOcdMs) + overheadMs;
+}
+
+const FLASH_STAGE =
+    /^\s*EP_FLASH_STAGE=(init|reset_init|reset_halt|reset_run|program|program_boost|verify|verify_boost|speed_fallback)\s*$/;
+const FLASH_EXIT_TRAILER =
+    /^\s*(?:shutdown command invoked|embedded:startup\.tcl:\d+:\s*Error:\s*$|Traceback \(most recent call last\):|in procedure ['"][^'"]+['"]|shutdown error)\s*$/i;
+const FLASH_PROGRAM_SUMMARY_FAILURE = /^\s*\*\*\s*(?:Programming|Verify)\s+Failed\s*\*\*\s*$/i;
+const FLASH_ERROR_HINT =
+    /\bError\s*:|\berror\b|failed|unable|could not|cannot|denied|timed? ?out|\blibusb_|\bhid_(?:write|read)|^EP_FLASH_BOUNDS_ERROR\b/i;
+
+// When a boosted flash falls back to the script clock and the slow retry also fails, diagnose from the
+// post-fallback output so tentative boost-phase errors do not shadow the real failure cause.
+function effectiveFlashDiagnosticLines(lines) {
+    const list = Array.isArray(lines) ? lines : [];
+    let fallbackIndex = -1;
+    for (let i = list.length - 1; i >= 0; i--) {
+        if (/^\s*EP_FLASH_STAGE=speed_fallback\s*$/.test(String(list[i] || ""))) {
+            fallbackIndex = i;
+            break;
+        }
+    }
+    if (fallbackIndex >= 0) {
+        const after = list.slice(fallbackIndex + 1).filter((line) => String(line || "").trim());
+        if (after.length) {
+            const hasVerifyStage = after.some((line) => /^\s*EP_FLASH_STAGE=verify\s*$/.test(String(line)));
+            const trailerIndex = after.findIndex((line) => FLASH_EXIT_TRAILER.test(String(line)));
+            let selected = trailerIndex > 0 ? after.slice(0, trailerIndex) : after;
+            if (!selected.some((line) => !FLASH_STAGE.test(String(line)))) selected = after;
+            if (!hasVerifyStage) {
+                const summaryIndex = selected.findIndex((line) => FLASH_PROGRAM_SUMMARY_FAILURE.test(String(line)));
+                if (summaryIndex > 0) {
+                    const beforeSummary = selected.slice(0, summaryIndex);
+                    if (
+                        beforeSummary.some(
+                            (line) =>
+                                !/^\s*(?:Info|Debug)\s*:/i.test(String(line)) && FLASH_ERROR_HINT.test(String(line))
+                        )
+                    ) {
+                        selected = beforeSummary;
+                    }
+                }
+            }
+            return [list[fallbackIndex], ...selected];
+        }
+    }
+    return list;
 }
 
 // Raise the SWD clock after reset-init has set up the target clocks. Only Cortex-M over SWD: its DP is
-// asynchronous to the core clock. A CPUID read-back must match before the faster clock is kept.
-// Returns the previous kHz to fall back to, or 0 when the clock is unchanged.
+// asynchronous to the core clock. Skip automatic boosting on high-RTT links (e.g. wireless USB dongles)
+// unless an explicit adapter speed was configured, verify three consecutive CPUID reads at the raised
+// clock, and re-examine after restoring on failure.
+// The saved clock and CPUID are shared by the retry and GDB restore paths.
 const BOOST_PROC =
-    "proc _ep_flash_boost {khz} { " +
-    "if {$khz <= 0 || [catch { set t [target current]; " +
+    "proc _ep_flash_set_speed {khz} { " +
+    "set result [capture [list adapter speed $khz]]; " +
+    `if {[regexp -nocase {${ADAPTER_SPEED_ERROR}|(^|[^[:alnum:]_])hid_(write|read_timeout)([^[:alnum:]_]|$)} $result]} { error {${ADAPTER_SPEED_ERROR}} } }; ` +
+    "proc _ep_flash_restore {base expected} { " +
+    "_ep_flash_set_speed $base; " +
+    "if {![regexp {(\\d+)\\s*kHz} [adapter speed] -> restored] || $restored != $base} { " +
+    "error {Could not restore the base SWD clock} }; " +
+    "catch { [target current] arp_examine }; " +
+    "if {[read_memory 0xE000ED00 32 1] ne $expected} { error {Could not verify CPUID at the base SWD clock} } }; " +
+    "proc _ep_flash_abort_boost {base expected} { " +
+    "if {[catch {_ep_flash_restore $base $expected} _ep_err]} { " +
+    'echo EP_FLASH_STAGE=speed_fallback; echo "Error: $_ep_err"; error $_ep_err }; ' +
+    "echo EP_FLASH_STAGE=program; return 0 }; " +
+    "proc _ep_flash_boost {khz cpuidVar {allowHighRtt 0}} { " +
+    "if {$khz <= 0 || ![llength [info commands capture]] || [catch { set t [target current]; " +
     "expr {[$t cget -type] in {cortex_m hla_target} && [transport select] in {swd hla_swd dapdirect_swd}} } ok] || !$ok} { return 0 }; " +
-    "if {![regexp {(\\d+)\\s*kHz} [adapter speed] -> base] || $base >= $khz} { return 0 }; " +
-    "if {[catch {read_memory 0xE000ED00 32 1} expected]} { return 0 }; " +
-    "if {[catch {adapter speed $khz}] || [catch {read_memory 0xE000ED00 32 1} actual] || $actual ne $expected} { " +
-    "catch {adapter speed $base}; return 0 }; " +
-    "if {![regexp {(\\d+)\\s*kHz} [adapter speed] -> now] || $now <= $base} { return 0 }; " +
-    "echo EP_FLASH_SPEED=$now; return $base }; ";
+    "if {[catch {adapter speed} speed] || ![regexp {(\\d+)\\s*kHz} $speed -> base] || $base >= $khz} { return 0 }; " +
+    "if {[llength [info commands time]]} { " +
+    "set _ep_times {}; " +
+    "for {set _ep_i 0} {$_ep_i < 3} {incr _ep_i} { " +
+    "if {[catch {set _ep_us [lindex [time {set _ep_cur [read_memory 0xE000ED00 32 1]}] 0]}]} { return 0 }; " +
+    "if {$_ep_i == 0} { set expected $_ep_cur } elseif {$_ep_cur ne $expected} { return 0 }; " +
+    "lappend _ep_times $_ep_us }; " +
+    "set _ep_us [lindex [lsort -real $_ep_times] 1]; " +
+    `if {!$allowHighRtt && $_ep_us >= ${HIGH_RTT_CPUID_US}} { return 0 } ` +
+    "} else { if {[catch {read_memory 0xE000ED00 32 1} expected]} { return 0 } }; " +
+    "echo EP_FLASH_STAGE=program_boost; " +
+    "if {[catch {_ep_flash_set_speed $khz}]} { return [_ep_flash_abort_boost $base $expected] }; " +
+    "for {set _ep_i 0} {$_ep_i < 3} {incr _ep_i} { " +
+    "if {[catch {read_memory 0xE000ED00 32 1} actual] || $actual ne $expected} { " +
+    "return [_ep_flash_abort_boost $base $expected] } }; " +
+    "if {[catch {adapter speed} speed] || ![regexp {(\\d+)\\s*kHz} $speed -> now] || $now < $base} { " +
+    "return [_ep_flash_abort_boost $base $expected] }; " +
+    "if {$now == $base} { echo EP_FLASH_STAGE=program; return 0 }; " +
+    "upvar #0 $cpuidVar savedCpuid; set savedCpuid $expected; echo EP_FLASH_SPEED=$now; return $base }; ";
 
-// Restore the clock that reset-init chose and repeat reset-init before the single slow retry.
+// Restore the clock that reset-init chose, re-examine, and repeat reset-init before the single slow retry.
 const SLOW_PROC =
-    "proc _ep_flash_slow {} { echo EP_FLASH_STAGE=speed_fallback; adapter speed $::_ep_flash_base; " +
+    "proc _ep_flash_slow {} { echo EP_FLASH_STAGE=speed_fallback; " +
+    "if {[catch {_ep_flash_restore $::_ep_flash_base $::_ep_flash_cpuid} _ep_err]} { " +
+    'echo "Error: $_ep_err"; error $_ep_err }; ' +
     "set ::_ep_flash_base 0; set ::_ep_flash_khz 0; reset init }; ";
 
 function requiresFlashBounds(target) {
@@ -84,9 +161,10 @@ function buildFlashBoundsCommand(ranges) {
 
 // The file word is already quoted by quoteTclWord. OpenOCD owns reset, writes, verification and
 // target events. Validate Flash bounds before the first write and optionally raise the clock.
-function buildFlashProgramCommand(fileWord, speedKhz = 0, ranges = undefined) {
+function buildFlashProgramCommand(fileWord, speedKhz = 0, ranges = undefined, { explicitSpeed = false } = {}) {
     const khz = normalizeAdapterSpeed(speedKhz);
     const bounds = ranges ? `${buildFlashBoundsCommand(ranges)}; ` : "";
+    const boostArgs = explicitSpeed ? "$::_ep_flash_khz ::_ep_flash_cpuid 1" : "$::_ep_flash_khz ::_ep_flash_cpuid";
     return (
         BOOST_PROC +
         SLOW_PROC +
@@ -96,7 +174,7 @@ function buildFlashProgramCommand(fileWord, speedKhz = 0, ranges = undefined) {
         'if {[llength $args] != 3 || [lindex $args 0] ne "write_image" || [lindex $args 1] ne "erase"} { ' +
         "return [upcall flash {*}$args] }; " +
         bounds +
-        "set ::_ep_flash_base [_ep_flash_boost $::_ep_flash_khz]; " +
+        `set ::_ep_flash_base [_ep_flash_boost ${boostArgs}]; ` +
         "if {!$::_ep_flash_base} { echo EP_FLASH_STAGE=program; return [upcall flash {*}$args] }; " +
         "echo EP_FLASH_STAGE=program_boost; if {![catch {upcall flash {*}$args}]} { return }; " +
         "_ep_flash_slow; echo EP_FLASH_STAGE=program; upcall flash {*}$args }; " +
@@ -111,23 +189,21 @@ function buildFlashProgramCommand(fileWord, speedKhz = 0, ranges = undefined) {
 
 // The same raise for a GDB download over `monitor`: the previous clock stays in a Tcl global for
 // DOWNLOAD_CLOCK_RESTORE and is printed, with BOOST_PROC's EP_FLASH_SPEED, for the adapter to read.
-function buildDownloadBoostCommand(speedKhz) {
+function buildDownloadBoostCommand(speedKhz, { explicitSpeed = false } = {}) {
     const khz = normalizeAdapterSpeed(speedKhz);
+    const boostArgs = explicitSpeed ? `${khz} ::_ep_download_cpuid 1` : `${khz} ::_ep_download_cpuid`;
     return (
         BOOST_PROC +
-        `set ::_ep_download_base [_ep_flash_boost ${khz}]; ` +
+        `set ::_ep_download_base [_ep_flash_boost ${boostArgs}]; ` +
         "if {$::_ep_download_base} { echo EP_FLASH_STAGE=program_boost }; " +
         "echo EP_DOWNLOAD_BASE=$::_ep_download_base"
     );
 }
 
 const DOWNLOAD_CLOCK_RESTORE =
-    "if {[info exists ::_ep_download_base] && $::_ep_download_base} { " +
-    "adapter speed $::_ep_download_base; echo EP_FLASH_STAGE=program }; " +
-    "set ::_ep_download_base 0";
-
-const FLASH_STAGE =
-    /^\s*EP_FLASH_STAGE=(init|reset_init|reset_halt|reset_run|program|program_boost|verify|verify_boost|speed_fallback)\s*$/;
+    "if {![info exists ::_ep_download_base] || !$::_ep_download_base} { error {No saved download clock} }; " +
+    "_ep_flash_restore $::_ep_download_base $::_ep_download_cpuid; " +
+    "set ::_ep_download_base 0; echo EP_FLASH_STAGE=program; echo EP_DOWNLOAD_RESTORED";
 
 // J-Link logs its clamp before the marker; other drivers already report the effective clock in the marker.
 function flashClockTracker() {
@@ -160,6 +236,9 @@ module.exports = {
     FLASH_SPEED_KHZ,
     CMSIS_DAP_HID_FLASH_SPEED_KHZ,
     flashSpeedKhz,
+    flashTimeoutMs,
+    flashBridgeTimeoutMs,
+    effectiveFlashDiagnosticLines,
     buildFlashProgramCommand,
     requiresFlashBounds,
     buildFlashBoundsCommand,
