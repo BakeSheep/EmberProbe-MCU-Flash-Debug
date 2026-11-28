@@ -39,9 +39,11 @@ async function sampleTick(session, fromScheduler) {
         const guard = session.mode === "debug" ? { epoch, requireSampling: true, deadline } : null;
         const cycleStart = session.clock.sampleNow();
         if (items.length) tick.readStart = session.clock.monotonicMs();
+        session._readingSamplingFrame = fromScheduler && items.length > 0;
         const { samples, ok } = items.length
             ? await session._readItems(items, cycleStart, guard)
             : { samples: [], ok: 0 };
+        session._readingSamplingFrame = false;
         tick.readEnd = session.clock.monotonicMs();
         if (epoch !== session.sampleEpoch || !session.samplingEnabled) return;
         // One sub-millisecond stamp per cycle, centred on its reads, keeps every cycle a single archive/CSV row.
@@ -88,6 +90,7 @@ async function sampleTick(session, fromScheduler) {
         if (epoch === session.sampleEpoch && session.samplingEnabled && !session.connectionFailed)
             session._error(e.message);
     } finally {
+        session._readingSamplingFrame = false;
         if (tick.readStart !== null && epoch === session.sampleEpoch && targetEpoch === session.targetEpoch) {
             const end = tick.readEnd ?? session.clock.monotonicMs();
             const duration = end - tick.readStart;

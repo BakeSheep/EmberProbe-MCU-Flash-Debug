@@ -966,6 +966,7 @@ module.exports = Object.freeze({
     "live.dapFailed": "DAP read failed; the paused snapshot was not updated",
     "live.debugConflict": "Multiple debugger sessions match; the workspace target is ambiguous",
     "live.restoring": "Debugging ended; waiting for the probe and restoring sampling…",
+    "live.samplingReconnecting": "Sampling timed out. Reconnecting to the same probe and target…",
     "live.needConfig": "Select a debugger and MCU target first",
     "live.needVar": "Add a variable to watch first",
     "live.expandToSample": "Sampling starts when a watched variable is expanded",

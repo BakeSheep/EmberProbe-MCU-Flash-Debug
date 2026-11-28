@@ -172,6 +172,9 @@ function testRuntimeAccounting() {
         "accounting preserves the payload shape"
     );
     assert.deepStrictEqual(Object.keys(delivered.batch[1]).sort(), ["consumers", "generation", "samples", "t"]);
+    session.server.child = null;
+    handlers.onStatus({ key: "live.samplingReconnecting" });
+    assert.strictEqual(events.at(-1).state.childPid, null, "a retired child PID is cleared during recovery");
     port.emit("close");
 }
 (async () => {

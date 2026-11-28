@@ -681,6 +681,10 @@ async function testHostTransport() {
     try {
         host.setSamplingPlan(plan());
         await host.start();
+        for (const childPid of [2147483647, null]) {
+            host.worker.emit("message", { event: "onStatus", state: { childPid }, args: [] });
+            assert.strictEqual(host.childPid, childPid);
+        }
         const stats = (await host.request("stats")).result;
         assertStats(stats, true, true);
         await waitFor(() => samples.length >= 3, "host receives unchanged unlimited batches");

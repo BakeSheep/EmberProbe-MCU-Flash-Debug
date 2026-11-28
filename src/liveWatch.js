@@ -19,6 +19,7 @@ const {
 const { SamplingThroughput } = require("./samplingThroughput");
 const { sampleTick } = require("./samplingCycle");
 const { SamplingSpeedTuner } = require("./samplingSpeed");
+const { SamplingRecovery } = require("./samplingRecovery");
 const { TclTransport } = require("./tclTransport");
 const { windowsTimerResolution } = require("./windowsTimerResolution");
 const { connectionDetails, isOpenOcdErrorLine } = require("../skills/_emberprobe/openocd-diagnostics");
@@ -114,6 +115,7 @@ class ManagedOpenOcdSession {
         this._startReject = null;
         this._stopPromise = null;
         this.mode = this.options.mode === "debug" ? "debug" : "standalone";
+        this.samplingRecovery = new SamplingRecovery(this);
         this.tcl = new TclTransport({
             clock: this.clock,
             mode: this.mode,
@@ -169,13 +171,20 @@ class ManagedOpenOcdSession {
     }
 
     _tryAcquireExclusive() {
-        if (this.busy || this._exclusiveWaiters.length || this.stopped || this.connectionFailed) return false;
+        if (
+            this.busy ||
+            this._exclusiveWaiters.length ||
+            this.stopped ||
+            this.connectionFailed ||
+            this.samplingRecovery.pending
+        )
+            return false;
         this.busy = true;
         return true;
     }
 
     _acquireExclusive(deadlineMs) {
-        if (this.stopped || this.connectionFailed)
+        if (this.stopped || this.connectionFailed || this.samplingRecovery.pending)
             return Promise.reject(this.connectionError || new Error("Sampling session stopped"));
         if (this._tryAcquireExclusive()) return Promise.resolve();
         const timeoutError = () =>
@@ -477,7 +486,7 @@ class ManagedOpenOcdSession {
 
     setSamplingEnabled(enabled) {
         if (enabled && this._pollFailureLocked) return false;
-        const nextEnabled = !!enabled && !this.stopped && this.tcl.connected;
+        const nextEnabled = !!enabled && !this.stopped && !this.samplingRecovery.pending && this.tcl.connected;
         if (
             enabled &&
             this._samplingRequested &&
@@ -489,7 +498,7 @@ class ManagedOpenOcdSession {
         this._samplingRequested = !!enabled;
         this._samplingThroughput.reset();
         this.sampleEpoch++;
-        this.samplingEnabled = !!enabled && !this.stopped && this.tcl.connected;
+        this.samplingEnabled = nextEnabled;
         this._clearSamplingTimer();
         if (this.samplingEnabled) {
             this._pauseReason = null;
@@ -555,6 +564,8 @@ class ManagedOpenOcdSession {
             p95DurationMs: Number(p95.toFixed(2)),
             missedDeadlines: this._missedDeadlines,
             pauseReason: this._pauseReason,
+            recoveringSampling: !!this.samplingRecovery.pending,
+            samplingTimeoutRecoveries: this.samplingRecovery.completed,
             ...this._speedTuner.stats()
         };
     }
@@ -697,16 +708,19 @@ class ManagedOpenOcdSession {
                 }
             );
         }
-        const launch = managedServerLaunch(this.options, this.mode, port, gdbPort);
-        const targetCheck = targetCheckMonitor(this.options.targetCheck);
-        this._status({ key: "lw.connecting" });
-        this.server.start(launch, {
+        const launchOptions = this.samplingRecovery.launchOptions();
+        const launch = managedServerLaunch(launchOptions, this.mode, port, gdbPort);
+        const targetCheck = targetCheckMonitor(launchOptions.targetCheck);
+        const server = this.server;
+        const current = () => this.server === server && this.samplingRecovery.retiring !== server;
+        server.start(launch, {
             port,
             executable: this.options.executable,
-            onLine: (line) => this._handleServerLog(line, targetCheck),
-            onError: (error) => this._abortConnection(error),
-            onClose: (code) => this._handleServerClose(code, targetCheck, port)
+            onLine: (line) => current() && this._handleServerLog(line, targetCheck),
+            onError: (error) => current() && this._abortConnection(error),
+            onClose: (code) => current() && this._handleServerClose(code, targetCheck, port)
         });
+        this._status({ key: this.samplingRecovery.pending ? "live.samplingReconnecting" : "lw.connecting" });
 
         // If the child process exits while start() runs, _abortConnection rejects this promise through _startReject and
         // the caller reports it once, so onDisconnect and start() do not both notify.
@@ -734,6 +748,7 @@ class ManagedOpenOcdSession {
                         if (this.stopped) throw this.connectionError || new Error("Stopped");
                         this.tcl.attach(sock);
                         this.tcl.release();
+                        this.samplingRecovery.confirm(targetCheck.observed);
                         await this._detectScatter();
                         await this._ensureTclConnected();
                         const frameDurationMs = this._speedTuner.shouldTuneAtStart(this.watch)
@@ -742,8 +757,8 @@ class ManagedOpenOcdSession {
                         if (this.stopped) throw this.connectionError || new Error("Stopped");
                         this._starting = false;
                         this._startCompleted = true;
-                        this._status({ key: "lw.connected" });
-                        if (this._samplingRequested) {
+                        if (!this.samplingRecovery.pending) this._status({ key: "lw.connected" });
+                        if (this._samplingRequested && !this.samplingRecovery.pending) {
                             this.samplingEnabled = true;
                             this._pauseReason = null;
                             this._warmUp(frameDurationMs);
@@ -787,13 +802,14 @@ class ManagedOpenOcdSession {
         if (clean.startsWith("EP_OK:") || this.tcl.observeLog(clean)) return;
         if (targetCheck.line(clean)) {
             // A Worker forwards the observation to the extension host, which records it after success.
-            if (targetCheck.observed && !targetCheck.mismatched)
+            if (this.options.targetCheck && targetCheck.observed && !targetCheck.mismatched)
                 this.handlers.onTargetIdentity?.(this.options.targetCheck.checkId, targetCheck.observed);
             return;
         }
         // OpenOCD's own error output after a failed check repeats it; the close handler reports it once.
         if (targetCheck.mismatched) return;
         this.server.record(clean);
+        this.samplingRecovery.observeLine(clean);
         if (this.mode === "debug" && /^\s*EP_FLASH_STAGE=/.test(clean)) {
             this._tentativeDownloadBoost = isTentativeFlashPhase(flashPhaseFromLine(clean, ""));
             return;
@@ -985,10 +1001,24 @@ class ManagedOpenOcdSession {
         });
         this.connectionFailed = true;
         this._tentativeDownloadBoost = false;
-        this.targetEpoch++;
+        this.invalidateTarget();
         this.connectionError = err;
         this._rejectExclusiveWaiters(err);
         this._resetHostHold();
+        const recoverSampling = this.samplingRecovery.begin(err);
+        this.sampleEpoch++;
+        this.samplingEnabled = false;
+        this._clearSamplingTimer();
+        this._releaseTimerResolution();
+        this.tcl.rejectAll(err);
+        this.tcl.close();
+        this.connectingSocket?.destroy();
+        this.connectingSocket = null;
+        if (recoverSampling) {
+            this._status({ key: "live.samplingReconnecting" });
+            void this.samplingRecovery.restart();
+            return;
+        }
         if (
             this.mode === "debug" &&
             this.server.child &&
@@ -996,28 +1026,12 @@ class ManagedOpenOcdSession {
             this._startCompleted &&
             err.i18nKey !== "live.probeDisconnected"
         ) {
-            this.sampleEpoch++;
-            this.samplingEnabled = false;
-            this._clearSamplingTimer();
-            this._releaseTimerResolution();
-            this.tcl.rejectAll(err);
-            this.tcl.close();
-            this.connectingSocket?.destroy();
-            this.connectingSocket = null;
             this._status({ key: "live.debugTclDegraded" });
             this._reconnectDebugTcl();
             return;
         }
         this.stopped = true;
-        this.sampleEpoch++;
-        this.samplingEnabled = false;
         this._samplingRequested = false;
-        this._clearSamplingTimer();
-        this._releaseTimerResolution();
-        this.tcl.rejectAll(err);
-        this.tcl.close();
-        this.connectingSocket?.destroy();
-        this.connectingSocket = null;
         this.server.kill();
         // While start() is still running, rejecting its promise is the only notification, so onDisconnect does not
         // report twice
@@ -1578,6 +1592,7 @@ class ManagedOpenOcdSession {
         const socket = this.tcl.socket;
         const childExited = child ? this.waitForExit(timeoutMs) : Promise.resolve(true);
         this.stopped = true;
+        this.samplingRecovery.cancelWait?.();
         this._pauseReason = "stopped";
         this.sampleEpoch++;
         this.targetEpoch++;

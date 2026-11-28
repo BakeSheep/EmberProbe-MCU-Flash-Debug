@@ -235,6 +235,7 @@ const TEST_GROUPS = Object.freeze({
         "sampling-read-efficiency.test.js",
         "sampling-scatter.test.js",
         "sampling-speed.test.js",
+        "sampling-recovery.test.js",
         "sampling-timing-link.test.js",
         "sidebar-data-breakpoints.test.js",
         "sidebar-layout.test.js",

@@ -901,6 +901,7 @@ module.exports = Object.freeze({
     "live.dapFailed": "DAP 读取失败，未更新暂停快照",
     "live.debugConflict": "存在多个调试会话，无法确定目标工作区",
     "live.restoring": "调试已结束，正在等待探针释放并恢复采样…",
+    "live.samplingReconnecting": "采样超时，正在重新连接同一探针和目标板…",
     "live.needConfig": "请先选择调试器与 MCU 目标",
     "live.needVar": "请先添加要观察的变量",
     "live.expandToSample": "展开查看列表中的变量后开始采样",

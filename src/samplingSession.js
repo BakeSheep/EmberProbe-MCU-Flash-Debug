@@ -32,7 +32,8 @@ class SamplingSession {
                         this._workerTargetInvalidations,
                         message.state.targetInvalidations
                     );
-                if (message.state.childPid) this.childPid = message.state.childPid;
+                const { childPid } = message.state;
+                if (childPid === null || Number.isSafeInteger(childPid)) this.childPid = childPid;
                 this.stopped = message.state.stopped;
                 this.pollingFailed = message.state.pollingFailed === true;
                 if (message.state.stats) this._latestStats = message.state.stats;
@@ -42,7 +43,7 @@ class SamplingSession {
                 try {
                     for (const batch of message.batch) {
                         if (batch.generation !== this.generation || !this.deliveryEnabled || this.stopping) continue;
-                        // The Worker dropped its oldest backlog here; the marker precedes the later samples.
+                        // Backlog drops and connection recovery mark gaps before later samples.
                         if (batch.gap) this.handlers.onSampleGap?.(batch.gap);
                         else this.handlers.onSample?.(batch.samples, batch.t, batch.consumers);
                     }

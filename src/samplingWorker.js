@@ -90,7 +90,7 @@ function run(
         samplingEnabled: session.samplingEnabled,
         pollingFailed: !!session._pollFailureLocked,
         stopped: session.stopped,
-        childPid: session.server?.child?.pid,
+        childPid: session.server?.child?.pid ?? null,
         stats: stats()
     });
     const event = (name, args) =>
@@ -120,6 +120,13 @@ function run(
                 flush();
                 updateHostHold();
             },
+            onSampleGap(marker) {
+                queued.push({ gap: marker, t: marker.endT, generation, queuedAt: now(), bytes: 128 });
+                queuedBytes += 128;
+                enforceBudget();
+                flush();
+                updateHostHold();
+            },
             onStatus: (...args) => event("onStatus", args),
             onConnectionConfirmed: () => event("onConnectionConfirmed", []),
             onTargetIdentity: (...args) => event("onTargetIdentity", args),
@@ -135,6 +142,7 @@ function run(
         if (!sidebarOnly(entry) || entry.preserveSidebarFrames) return;
         for (let index = queued.length - 1; index >= 0; index--) {
             const previous = queued[index];
+            if (previous.gap) break;
             if (!sidebarOnly(previous) || previous.preserveSidebarFrames || previous.generation !== entry.generation)
                 continue;
             queued.splice(index, 1);
@@ -160,13 +168,21 @@ function run(
         ) {
             const oldest = queued.shift();
             queuedBytes -= oldest.bytes;
+            if (oldest.gap) {
+                if (gap?.generation === oldest.generation) {
+                    gap.gap.endT = oldest.gap.endT;
+                    gap.gap.sidebar ||= oldest.gap.sidebar;
+                    delete gap.gap.chart;
+                } else gap = { generation: oldest.generation, gap: oldest.gap };
+                continue;
+            }
             dropped++;
             const chart = !sidebarOnly(oldest);
             const sidebar = oldest.preserveSidebarFrames && oldest.consumers?.sidebarNames?.length > 0;
             if (!chart && !sidebar) continue;
             // Consecutive drops of one generation form one interval; a newer plan replaces an older marker.
             if (gap?.generation === oldest.generation) {
-                gap.gap.endT = oldest.t;
+                gap.gap.endT = Math.max(gap.gap.endT, oldest.t);
                 gap.gap.batches++;
                 if (chart) delete gap.gap.chart;
             } else
@@ -208,12 +224,16 @@ function run(
             const entry = queued.shift();
             queuedBytes -= entry.bytes;
             bytes += entry.bytes;
-            batch.push({
-                samples: entry.samples,
-                t: entry.t,
-                generation: entry.generation,
-                consumers: entry.consumers
-            });
+            batch.push(
+                entry.gap
+                    ? { gap: entry.gap, generation: entry.generation }
+                    : {
+                          samples: entry.samples,
+                          t: entry.t,
+                          generation: entry.generation,
+                          consumers: entry.consumers
+                      }
+            );
         }
         waiting = true;
         port.postMessage({ event: "samples", batch, state: state() });

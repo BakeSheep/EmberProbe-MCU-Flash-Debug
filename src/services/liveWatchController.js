@@ -870,8 +870,7 @@ class LiveWatchController {
             this._postSidebarBatch(sidebar.scalarSamples, sidebar.compositeSamples, t);
         }
     }
-    // The sampling Worker dropped its oldest backlog while the host was busy. Break each waveform there
-    // instead of bridging the missing interval; pending points are sent first so the break stays ordered.
+    // Flush points before marking a break caused by a dropped backlog or a restarted sampling connection.
     handleSampleGap(gap) {
         if (gap?.sidebar) {
             this.flushSidebarSamples();
@@ -955,6 +954,15 @@ class LiveWatchController {
             }
         }
         const stats = typeof session?.stats === "function" ? session.stats() : null;
+        status.recoveringSampling = stats?.recoveringSampling === true;
+        status.samplingTimeoutRecoveries = stats?.samplingTimeoutRecoveries ?? 0;
+        if (status.recoveringSampling)
+            Object.assign(status, {
+                canRead: false,
+                canWrite: false,
+                snapshotReady: false,
+                key: "live.samplingReconnecting"
+            });
         status.intervalMs = this.intervalMs;
         status.frequencyHz = this.frequencyHz;
         status.effectiveIntervalMs = stats?.effectiveIntervalMs ?? this.intervalMs;
