@@ -212,6 +212,7 @@ const rttView = window.EmberProbeRttView?.create({ api, t, uiState, setNotice, c
 const openocdCard = window.EmberProbeOpenocdCard?.create({ api, uiState, setNotice, clearNotice });
 const memoryView = window.EmberProbeMemoryView?.create({ api, t, uiState });
 const agentControls = EmberProbeAgentControls.create({ document, api, state, uiState, setNotice, clearNotice, t });
+const easterEgg = window.EmberProbeSidebarEasterEgg?.create({ document, version: window.__APP_VERSION__, t });
 const mcuConfigSection = document.getElementById("mcuConfigSection");
 for (const id of [
     "mcuConfigSection",
@@ -626,6 +627,7 @@ function rerenderDynamic() {
     peripheralView?.render();
     rtosView?.render();
     memoryView?.render();
+    easterEgg?.render();
     if (chipHasData && lastChipInfo) renderChip(lastChipInfo);
     for (const area of Object.values(notices)) area.relocalize();
     if (lastStatus) setStat(lastStatus.cls, lastStatus.key, lastStatus.params, lastStatus.text);
@@ -1412,19 +1414,14 @@ EmberProbePageZoom.create({
     save: (factor) => {
         uiState.pageZoom = factor;
         api?.setState?.(uiState);
-    }
+    },
+    changed: () => easterEgg?.resize()
 });
 window.EmberProbeMessages.connect(window, {
     ...dataBreakpoints.routes,
-    memoryAnalysis: function (m) {
-        memoryView?.receive(m);
-    },
-    initSuccess: function (m) {
-        setStat("ready", "sb.ready");
-    },
-    skillStatus: function (m) {
-        renderSkillStatus(m);
-    },
+    memoryAnalysis: (m) => memoryView?.receive(m),
+    initSuccess: () => setStat("ready", "sb.ready"),
+    skillStatus: (m) => renderSkillStatus(m),
     ...agentControls.routes,
     agentAccess: (m) => renderAgentAccess(m),
     openocdStatus: (m) => openocdCard?.onStatus(m),

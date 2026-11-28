@@ -7,7 +7,7 @@ const MAX_FILE_LINES = 1500;
 const MAX_FUNCTION_LINES = 300;
 const FILE_LINE_CEILINGS = {
     "src/webview/liveWatch/renderer.js": 2570,
-    "src/webview/sidebar/renderer.js": 1614
+    "src/webview/sidebar/renderer.js": 1611
 };
 // Webview modules are excluded: their UMD factory function is the whole file.
 const FUNCTION_LINE_CEILINGS = {

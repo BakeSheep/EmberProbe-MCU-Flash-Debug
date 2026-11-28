@@ -42,7 +42,8 @@ const PAGE_PRELUDE = {
         "watchWrites.js",
         "writeList.js",
         "agentControls.js",
-        "dataBreakpoints.js"
+        "dataBreakpoints.js",
+        "easterEgg.js"
     ],
     rttPanel: ["ansi.js"],
     liveWatch: [

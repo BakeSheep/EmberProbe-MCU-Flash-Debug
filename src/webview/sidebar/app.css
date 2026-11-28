@@ -960,3 +960,127 @@ details{border-bottom:1px solid var(--vscode-sideBarSectionHeader-border,transpa
 .picker-branch .av-name-wrap,.available-row.leaf .av-name-cell{padding-inline-start:var(--picker-indent,0px)}
 .picker-branch .available-name{cursor:pointer}
 .picker-member-notice{padding-inline-start:var(--picker-indent,0px)}
+body.easter-egg-active {
+    overflow: hidden;
+    padding: 0;
+}
+body.easter-egg-active > :not(#easterEggStage) {
+    display: none !important;
+}
+.easter-egg-stage {
+    position: fixed;
+    inset: 0;
+    z-index: 100;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    height: calc(100 * var(--emberprobe-vh, 1vh));
+    padding: 18px 14px;
+    overflow: hidden;
+    background: var(--vscode-sideBar-background);
+}
+.easter-egg-canvas {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+}
+.easter-egg-card {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    width: min(100%, 280px);
+    padding: 20px 16px 18px;
+    border: 1px solid color-mix(in srgb, var(--vscode-widget-border, var(--vscode-foreground)) 26%, transparent);
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--vscode-editor-background, var(--vscode-sideBar-background)) 88%, transparent);
+    box-shadow: 0 10px 28px color-mix(in srgb, #000 18%, transparent);
+    text-align: center;
+    backdrop-filter: blur(4px);
+    animation: easterEggPop 0.36s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.easter-egg-mark {
+    display: grid;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    margin-bottom: 10px;
+    border-radius: 9px;
+    color: #fff;
+    background: linear-gradient(145deg, #0e4d92, #03234b);
+    box-shadow: 0 4px 14px color-mix(in srgb, #ff6b35 35%, transparent);
+    font-size: 13px;
+    font-weight: 800;
+    letter-spacing: -0.06em;
+}
+.easter-egg-badge {
+    display: inline-flex;
+    align-items: center;
+    margin-bottom: 8px;
+    padding: 2px 9px;
+    border: 1px solid color-mix(in srgb, #ff6b35 45%, transparent);
+    border-radius: 999px;
+    color: var(--vscode-foreground);
+    background: color-mix(in srgb, #ff6b35 14%, transparent);
+    font-size: 10px;
+    font-weight: 600;
+}
+.easter-egg-metric {
+    margin-bottom: 4px;
+    color: var(--vscode-textLink-foreground, #ff6b35);
+    font-size: 28px;
+    font-weight: 800;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.1;
+    letter-spacing: -0.02em;
+}
+.easter-egg-title {
+    margin: 0 0 8px;
+    font-size: 15px;
+    font-weight: 700;
+    line-height: 1.3;
+}
+.easter-egg-body {
+    margin: 0 0 14px;
+    color: var(--vscode-descriptionForeground);
+    font-size: 12px;
+    line-height: 1.6;
+    user-select: text;
+}
+.easter-egg-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 8px;
+}
+@keyframes easterEggPop {
+    from {
+        opacity: 0;
+        transform: translateY(8px) scale(0.95);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+    }
+}
+@media (prefers-reduced-motion: reduce) {
+    .easter-egg-card {
+        animation: none;
+    }
+}
+@media (max-width: 240px) {
+    .easter-egg-stage {
+        padding: 12px 8px;
+    }
+    .easter-egg-card {
+        padding: 16px 12px 14px;
+    }
+    .easter-egg-metric {
+        font-size: 24px;
+    }
+}

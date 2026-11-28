@@ -1419,9 +1419,11 @@ class MainViewProvider {
     }
     getModernWebviewContent() {
         const elf = this._context.workspaceState.get(CACHE_KEYS.elfPath);
+        const version = this._context.extension?.packageJSON?.version || "";
         return modernView.getModernWebviewContent(
             {
-                versionLabel: versionLabel(this._context.extension?.packageJSON?.version),
+                version,
+                versionLabel: versionLabel(version),
                 elf: elf ? path.basename(elf) : "",
                 iocPath: this._context.workspaceState.get(CACHE_KEYS.iocPath) || "",
                 cubemxStatus:

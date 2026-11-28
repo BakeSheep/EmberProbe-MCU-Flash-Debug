@@ -25,12 +25,42 @@ try {
         "# Change Log\n\n## [Unreleased]\n\n### Fixed\n\n- pending\n\n## [1.2.3] - 2026-01-01\n"
     );
 
-    const { validateVersion, prepareRelease, parseCli } = require("../scripts/release");
+    const {
+        validateVersion,
+        validateDevVersion,
+        prepareRelease,
+        bumpDevVersion,
+        parseCli
+    } = require("../scripts/release");
     assert.strictEqual(validateVersion("2.0.0"), "2.0.0");
     assert.strictEqual(validateVersion("2.0.0-beta.1"), "2.0.0-beta.1");
+    assert.strictEqual(validateDevVersion("2.0.0"), "2.0.0");
     assert.throws(
         () => validateVersion("v2"),
         (error) => error.code === "INVALID_VERSION"
+    );
+    for (const devVersion of ["1.6.0-beta.1", "1.6.0-beta", "v1.6.0", ""]) {
+        assert.throws(
+            () => validateDevVersion(devVersion),
+            (error) => error.code === "INVALID_DEV_VERSION",
+            devVersion
+        );
+    }
+    assert.deepStrictEqual(parseCli(["--dev", "1.6.0"]), {
+        version: "1.6.0",
+        date: undefined,
+        dryRun: false,
+        dev: true
+    });
+    assert.deepStrictEqual(parseCli(["1.6.0", "--dev", "--dry-run"]), {
+        version: "1.6.0",
+        date: undefined,
+        dryRun: true,
+        dev: true
+    });
+    assert.throws(
+        () => parseCli(["--dev", "1.6.0", "--date", "2026-08-05"]),
+        (error) => error.code === "INVALID_ARGUMENTS"
     );
 
     fs.mkdirSync(path.join(temp, "docs"));
@@ -93,6 +123,29 @@ try {
         () => prepareRelease(temp, "1.6.0", { date: "2026-08-04" }),
         (error) => error.code === "UNRELEASED_EMPTY"
     );
+    assert.throws(
+        () => bumpDevVersion(temp, "1.5.0"),
+        (error) => error.code === "VERSION_EXISTS"
+    );
+    const devDryRun = bumpDevVersion(temp, "1.6.0", { dryRun: true });
+    assert.deepStrictEqual(devDryRun.changed, ["package.json", "package-lock.json"]);
+    assert.strictEqual(JSON.parse(fs.readFileSync(path.join(temp, "package.json"), "utf8")).version, "1.5.0");
+
+    const devBump = bumpDevVersion(temp, "1.6.0");
+    assert.strictEqual(devBump.version, "1.6.0");
+    assert.deepStrictEqual(devBump.changed, ["package.json", "package-lock.json"]);
+    assert.strictEqual(JSON.parse(fs.readFileSync(path.join(temp, "package.json"), "utf8")).version, "1.6.0");
+    const devLock = JSON.parse(fs.readFileSync(path.join(temp, "package-lock.json"), "utf8"));
+    assert.strictEqual(devLock.version, "1.6.0");
+    assert.strictEqual(devLock.packages[""].version, "1.6.0");
+    assert.ok(fs.readFileSync(path.join(temp, "README.md"), "utf8").includes("`1.5.0`"));
+    assert.ok(fs.readFileSync(path.join(temp, "README_EN.md"), "utf8").includes("`1.5.0`"));
+    assert.ok(!readChangelog().includes("## [1.6.0]"));
+
+    addUnreleased("- next feature");
+    prepareRelease(temp, "1.6.0", { date: "2026-08-05" });
+    require("../scripts/validate-release").validateRelease(temp, "v1.6.0");
+
     for (const version of ["2.0.0-preview.1", "2.0.0-beta", "2.0.0+build.1"]) {
         assert.throws(
             () => validateVersion(version),

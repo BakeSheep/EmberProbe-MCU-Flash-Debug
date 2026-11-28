@@ -1336,5 +1336,14 @@ module.exports = Object.freeze({
     "dbg.variableNotEditable": "GDB does not allow editing this variable.",
     "dbg.variableReadOnly": "This variable is read-only.",
     "dbg.variableUnavailable": "This variable is unavailable, ambiguous, or not expanded yet.",
-    "dbg.variableUnavailableNamed": "Variable unavailable: {reason}"
+    "dbg.variableUnavailableNamed": "Variable unavailable: {reason}",
+    "egg.stageLabel": "EmberProbe celebration easter egg",
+    "egg.replay": "Celebrate again",
+    "egg.back": "Back",
+    // Placeholder copy for the v0.9.5 10k-downloads milestone easter egg; replace before release.
+    "egg.v095.badge": "v0.9.5 · Milestone",
+    "egg.v095.metric": "10,000+",
+    "egg.v095.title": "10,000+ Downloads!",
+    "egg.v095.body":
+        "[Placeholder] Thank you to every developer who uses, tests, and supports EmberProbe. Reaching 10,000+ downloads would not be possible without you. Replace with the final message before release."
 });

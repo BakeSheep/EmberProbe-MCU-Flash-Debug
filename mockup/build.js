@@ -52,6 +52,7 @@ const combinedThemeCss =
     modernThemeCss(":root[data-mock-theme=light]", lightColors);
 
 const SIDEBAR_STATE = {
+    version: pkg.version,
     versionLabel: `v${pkg.version}`,
     ...Object.fromEntries(
         Object.entries(configuration.defaults).map(([field, value]) => [field, configuration.filename(value)])

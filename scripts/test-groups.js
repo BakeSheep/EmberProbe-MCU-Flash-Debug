@@ -238,6 +238,7 @@ const TEST_GROUPS = Object.freeze({
         "sampling-recovery.test.js",
         "sampling-timing-link.test.js",
         "sidebar-data-breakpoints.test.js",
+        "sidebar-easter-egg.test.js",
         "sidebar-layout.test.js",
         "sidebar-sections.test.js",
         "sidebar-status-restore.test.js",
