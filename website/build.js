@@ -8,7 +8,13 @@ const { version } = require("../package.json");
 const root = path.resolve(__dirname, "..");
 const output = path.join(__dirname, "dist");
 
+function formatSiteVersion(version, changelog) {
+    const headings = changelog.matchAll(/^## \[([^\]\r\n]+)\] - \d{4}-\d{2}-\d{2}$/gmu);
+    return [...headings].some(([, releasedVersion]) => releasedVersion === version) ? version : `${version} beta`;
+}
+
 function buildSite() {
+    const siteVersion = formatSiteVersion(version, fs.readFileSync(path.join(root, "CHANGELOG.md"), "utf8"));
     execFileSync(process.execPath, [path.join(root, "mockup/build.js")], { cwd: root, stdio: "pipe" });
     // Only the website's fixed generated directory is replaced; never touch the extension's dist.
     if (path.relative(root, output) !== path.join("website", "dist")) throw new Error("Unexpected site output");
@@ -23,7 +29,7 @@ function buildSite() {
     for (const name of ["site.css", "site.js", "motion.js", "tour-data.js", "demo.js", "install.js"])
         fs.copyFileSync(path.join(__dirname, name), path.join(output, "assets", name));
     for (const lang of ["zh", "en"]) {
-        fs.writeFileSync(path.join(output, lang === "en" ? "en/index.html" : "index.html"), home(lang, version));
+        fs.writeFileSync(path.join(output, lang === "en" ? "en/index.html" : "index.html"), home(lang, siteVersion));
         fs.writeFileSync(
             path.join(output, lang === "en" ? "en/install/index.html" : "install/index.html"),
             installPage(lang)
@@ -53,4 +59,4 @@ function buildSite() {
 }
 
 if (require.main === module) console.log(`Website built: ${buildSite()}`);
-module.exports = { buildSite, output };
+module.exports = { buildSite, formatSiteVersion, output };

@@ -111,7 +111,7 @@ MCP 固定暴露 `core`、`debug` 和 `cubemx` 的全部工具和工作流提示
 - `chart_panels_list` 返回活动面板 ID、可见性、就绪状态和最近聚焦的面板。`watch_list`、`watch_add`、`watch_remove` 接受可选 `panelId`。显式 ID 只接受已就绪面板，省略时沿用聚焦面板和默认列表回退行为。`watch_remove` 识别原始名称、显示名和复合变量路径，已记录的历史保留。
 - `chart_history_status` 读取该面板在当前会话的归档摘要。`chart_history_clear` 需要显式 `panelId`，与波形页面共用 `ChartHistoryFeed.clear`。宿主递增历史版本并通知页面，使晚到的视口和导出结果失效。归档按会话和面板的存储键隔离。
 - `sampling_configure` 调用 `LiveWatchController` 的频率、不限速、指针采样和 SWD 时钟设置。时钟沿用采样占用检查，`sampling_status.settings` 同时暴露配置值与有效时钟。
-- `rtt_configure` 与 RTT 终端共用设置和通道重启流程。重启继续使用 Agent 启动来源。`rtt_record` 在 Bridge 所属工作区中新建录制目录，复用终端的逐通道写入、格式化和轮转。写入和轮转校验目录身份与文件类型。`rtt_status` 返回固件报告的通道、当前配置和录制状态。
+- `rtt_configure` 与 RTT 终端共用设置和通道重启流程。重启继续使用 Agent 启动来源。`rtt_record` 在 Bridge 所属工作区中新建录制目录，复用终端的逐通道写入、格式化和轮转。写入和轮转校验目录身份与文件类型。停止操作仅结束 Agent 录制，持久日志设置通过 `config_set` 修改时需要 VS Code 确认。`rtt_status` 返回固件报告的通道、当前配置和录制状态。
 - `probe_select` 接收用户指定的、由 `probe_list` 返回的准确设备 ID。Bridge 复用侧栏选择服务校验设备和占用状态，然后更新工作区探针记录。详见[探针选择设计](probe-selection.md#agent-与命令行)。
 - `project_discover` 复用侧栏工程发现和 CubeMX 工程扫描，返回推荐值、候选和排除原因。需要采用推荐值时调用 `config_set`。`openocd_check` 复用侧栏状态服务检查当前配置的可执行文件。
 - `probe_scan_targets` 复用连接探针卡片的芯片身份读取。它校验目标配置变化和探针占用，取得 `targetScan` 租约后执行短连接。结果按设备给出身份或失败原因，且仅更新连接探针读数缓存。

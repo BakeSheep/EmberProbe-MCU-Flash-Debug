@@ -21,7 +21,7 @@ node test/mockup.test.js
 
 ## 内容
 
-双语文案在 `website/content.js`，HTML 模板在 `website/template.js`，样式和交互在 `site.css`、`site.js`、`motion.js`。版本读取根 `package.json`，不在页面内复制版本号。文案写用户得到什么，不写操作步骤和实现细节（时序、协议、内部回退等留给 `docs/guide/`）；事实仍以 `docs/guide/` 为准。
+双语文案在 `website/content.js`，HTML 模板在 `website/template.js`，样式和交互在 `site.css`、`site.js`、`motion.js`。页脚显示 `package.json` 的版本号。当前版本在 `CHANGELOG.md` 中尚无带日期的版本章节时，页脚加上 `beta` 标记。文案写用户得到什么，不写操作步骤和实现细节（时序、协议、内部回退等留给 `docs/guide/`）；事实仍以 `docs/guide/` 为准。
 
 录屏场景默认按章节 `id` 查找，也可用 `clip` 指定。录屏进度条的分段取自 `timeline.json` 中该场景的 `steps`。配置区的厂家和芯片系列共用 `content.js` 的 `chipVendors`，按内置 OpenOCD 的目标配置维护。
 

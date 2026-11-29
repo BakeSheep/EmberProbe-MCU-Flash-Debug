@@ -8,6 +8,7 @@ const { JSDOM } = require("jsdom");
 const { scenario } = require("./helpers/scenario");
 const { FakeClock } = require("./helpers/fake-clock");
 const { render } = require("./helpers/render-webview");
+const { formatSiteVersion } = require("../website/build");
 const { home, demoPage, installPage, origin } = require("../website/template");
 const { createSiteServer, base } = require("../website/serve");
 const { content, extensionId, chipVendors, agentClients, mcpTools } = require("../website/content");
@@ -834,6 +835,15 @@ async function testServer() {
 
 (async () => {
     scenario("both languages render complete static pages under the project base", testPages);
+    scenario("the website labels the next development version as beta", () => {
+        const changelog = ["## [Unreleased]", "## [1.3.0-rc.1] - 2026-11-29", "## [1.2.1] - 2026-11-22"];
+        for (const newline of ["\n", "\r\n"]) {
+            const text = changelog.join(newline);
+            assert.strictEqual(formatSiteVersion("1.3.0", text), "1.3.0 beta");
+            assert.strictEqual(formatSiteVersion("1.3.0-rc.1", text), "1.3.0-rc.1");
+            assert.strictEqual(formatSiteVersion("1.2.1", text), "1.2.1");
+        }
+    });
     scenario("setup groups targets by vendor, and flashing and writing have distinct demos", testChapterPresentation);
     scenario(
         "hero uses one complete screenshot and the probe list indicates more interfaces",

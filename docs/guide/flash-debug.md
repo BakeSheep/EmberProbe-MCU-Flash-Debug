@@ -403,7 +403,7 @@ ELF 中有多个 `_SEGGER_RTT` 时报 `RTT_CONTROL_BLOCK_AMBIGUOUS`，这时也�
 
 MCP 的 `rtt_configure` 可设置采集的 `channels` 和主机时间戳 `timestamps`。修改采集通道会重启运行中的 RTT，读取日志时请用 `rtt_status` 返回的新缓冲区游标。保留的通道会沿用原有设置。
 
-用 `rtt_record` 的 `start` 操作保存日志，`outputDirectory` 要指定工作区内一个新目录，例如 `logs/run-1`。设置 `raw: true` 保存原始字节，省略时沿用终端设置。录制可先于 RTT 启动，日志文件在收到输出后写入。用 `rtt_status` 查看录制状态和文件，用 `rtt_record` 的 `stop` 停止写盘。RTT 连接由 `rtt_control` 单独控制。
+用 `rtt_record` 的 `start` 操作保存日志，`outputDirectory` 要指定工作区内一个新目录，例如 `logs/run-1`。设置 `raw: true` 保存原始字节，省略时沿用终端设置。录制可先于 RTT 启动，日志文件在收到输出后写入。用 `rtt_status` 查看录制状态和文件。`rtt_record` 的 `stop` 只停止由该工具启动的录制。RTT 连接由 `rtt_control` 单独控制。
 
 日志写入失败时会提示并停止该文件的记录，终端继续输出。修改日志设置或重新启动 RTT 后再次尝试。时间戳和日志设置立即生效。
 

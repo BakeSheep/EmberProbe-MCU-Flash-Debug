@@ -227,12 +227,16 @@ class RttTerminalService {
         return true;
     }
 
-    async stopRecording() {
+    async stopRecording({ agentOnly = false } = {}) {
+        if (agentOnly && !this._agentLog) return;
         this.flush();
-        const config = this._vscode.workspace.getConfiguration("emberprobe");
-        if (!this._agentLog && config.get("rtt.logFile.enabled", false))
-            await config.update("rtt.logFile.enabled", false, this._configurationTarget());
-        this._logChoice = this._agentLog = null;
+        if (!agentOnly) {
+            const config = this._vscode.workspace.getConfiguration("emberprobe");
+            if (!this._agentLog && config.get("rtt.logFile.enabled", false))
+                await config.update("rtt.logFile.enabled", false, this._configurationTarget());
+            this._logChoice = null;
+        }
+        this._agentLog = null;
         this.settingsChanged();
     }
 

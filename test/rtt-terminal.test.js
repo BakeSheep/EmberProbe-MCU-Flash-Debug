@@ -1017,6 +1017,53 @@ const panelChannels = (panel) =>
         }
     });
 
+    await scenario("Agent recording stop leaves user-configured and user-selected logs active", async () => {
+        const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-rtt-recording-"));
+        const configuredFile = path.join(workspace, "configured.log");
+        const selectedFile = path.join(workspace, "selected.log");
+        const settings = { logEnabled: true, logFile: configuredFile };
+        const updates = [];
+        const vscode = {
+            ConfigurationTarget: { Workspace: 2 },
+            workspace: {
+                workspaceFolders: [{ uri: { fsPath: workspace } }],
+                getConfiguration: () => ({
+                    get: (key, fallback) => (key === "rtt.logFile.enabled" ? settings.logEnabled : fallback),
+                    update: async (key, value, target) => {
+                        updates.push({ key, value, target });
+                        settings.logEnabled = value;
+                    }
+                })
+            },
+            window: { showSaveDialog: async () => ({ fsPath: selectedFile }) }
+        };
+        const { service, controller, clock } = makeService({ settings, vscode });
+        const agent = new RttAgentService({ _rtt: controller, _rttTerminals: service });
+        try {
+            await service.startCommand();
+            const configured = await agent.record({ action: "stop" });
+            assert.strictEqual(configured.recording.enabled, true);
+            assert.deepStrictEqual(updates, []);
+            controller.emit(0, "configured\n");
+            await clock.advance(50);
+            assert.strictEqual(fs.readFileSync(configuredFile, "utf8"), "configured\r\n");
+
+            assert.strictEqual(await service.saveLog(), false, "the terminal can stop a configured recording");
+            assert.deepStrictEqual(updates, [{ key: "rtt.logFile.enabled", value: false, target: 2 }]);
+            assert.strictEqual(await service.saveLog(), true);
+            const selected = await agent.record({ action: "stop" });
+            assert.strictEqual(selected.recording.enabled, true);
+            assert.deepStrictEqual(selected.recording.files, [{ channel: 0, path: selectedFile }]);
+            controller.emit(0, "selected\n");
+            await clock.advance(50);
+            assert.strictEqual(fs.readFileSync(selectedFile, "utf8"), "selected\r\n");
+            assert.strictEqual(updates.length, 1);
+        } finally {
+            await service.stopCommand();
+            fs.rmSync(workspace, { recursive: true, force: true });
+        }
+    });
+
     await scenario("Agent channel selection preserves channel options and restarts with Agent origin", async () => {
         const original = { index: 2, format: "hex", downChannel: 3 };
         const config = new Map([["rtt.channels", [0, original]]]);

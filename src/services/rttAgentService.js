@@ -324,7 +324,7 @@ class RttAgentService {
         } else {
             if (action !== "stop" || outputDirectory !== undefined || raw !== undefined)
                 invalid("Recording stop takes no additional arguments");
-            await this.host._rttTerminals.stopRecording();
+            await this.host._rttTerminals.stopRecording({ agentOnly: true });
         }
         return this.status();
     }

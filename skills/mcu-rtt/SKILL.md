@@ -20,7 +20,7 @@ status and reads only inspect host buffers. Start, stop and input share the side
   It returns once attachment launches; retries continue in the background. Poll status until
   `running` or a failure. Do not repeatedly start while waiting.
 - Inspect the configured and discovered channels with `rtt_status`. Use `rtt_configure` for channels and timestamps when the user asks. A channel change restarts a running attachment, so get fresh buffer cursors afterwards.
-- Use `rtt_record` to save to a new workspace-relative directory. `start` arms logging and `stop` stops writing files. RTT attachment remains controlled by `rtt_control`. Never guess a control block address or restart firmware to get logs.
+- Use `rtt_record` to save to a new workspace-relative directory. `start` arms logging and `stop` ends the recording started by this tool. Use `rtt_control` for the RTT attachment. Never guess a control block address or restart firmware to get logs.
 
 For failure handling, retries and cross-skill routing, read
 [../_emberprobe/agent-workflow.md](../_emberprobe/agent-workflow.md).

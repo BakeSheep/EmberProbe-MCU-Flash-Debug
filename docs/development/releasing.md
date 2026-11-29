@@ -11,7 +11,7 @@ Windows J-Link 驱动功能在本版随未签名的 helper 与 libwdi DLL 发布
 先将功能改动合入 `master`，按[发布说明](#发布说明)的内容要求在 `CHANGELOG.md` 的 `## [Unreleased]` 下记录用户可见变化。该节必须非空。以下示例发布 `0.8.1`，执行时替换版本号与日期：
 
 ```powershell
-npm run release:prepare -- 0.8.1 --date 2026-10-04
+node scripts/release.js 0.8.1 --date 2026-10-04
 node scripts/validate-release.js v0.8.1
 npm run check
 npm run quality
@@ -23,7 +23,7 @@ git push origin v0.8.1
 gh run watch
 ```
 
-`release:prepare` 同步五个版本文件；`--dry-run` 不修改文件。发布流程保留 `docs/`。把可复用的审计与验收证据按主题汇总到 Git 忽略的本地 `docs/records/`，记录日期、环境、结果和验证边界。同主题复测追加到现有记录，原始日志留在 `test-results/`。已完成且被设计文档覆盖的执行计划可以清理。
+直接用 Node.js 调用发布脚本可确保 PowerShell 将 `--date`、`--dev` 和 `--dry-run` 传给脚本。正式发布准备同步五个版本文件，`--dry-run` 只预览改动。发布流程保留 `docs/`。把可复用的审计与验收证据按主题汇总到 Git 忽略的本地 `docs/records/`，记录日期、环境、结果和验证边界。同主题复测追加到现有记录，原始日志留在 `test-results/`。已完成且被设计文档覆盖的执行计划可以清理。
 
 确认验证与质量检查通过后，提交五个版本文件；创建标签前检查暂存区。两个 push 都须成功，再用 `gh run watch` 等待对应 Release 工作流完成。
 
@@ -32,11 +32,11 @@ gh run watch
 某个版本发布后，开发过程中应将本地主分支版本号切换到下一计划版本（默认 `X.Y.(Z+1)`）：
 
 ```powershell
-npm run release:prepare -- --dev 0.9.5
+node scripts/release.js --dev 0.9.5
 git add package.json package-lock.json
 ```
 
-`--dev` 仅更新 `package.json` 与 `package-lock.json`，将 `README.md`、`README_EN.md` 与 `CHANGELOG.md` 保留在最近已发布的版本；非正式发布构建会通过 `src/buildInfo.js`（`officialRelease: false`）在侧栏自动显示为 `v<下一版本号> beta`。等到正式准备发布该版本时，再按常规步骤执行 `npm run release:prepare -- <版本号> --date YYYY-MM-DD` 同步全部五个文件并通过 `validate-release` 与 `check:release`。
+`--dev` 仅更新 `package.json` 与 `package-lock.json`，将 `README.md`、`README_EN.md` 与 `CHANGELOG.md` 保留在最近已发布的版本。非正式发布构建会通过 `src/buildInfo.js`（`officialRelease: false`）在侧栏自动显示为 `v<下一版本号> beta`。等到正式准备发布该版本时，再按常规步骤执行 `node scripts/release.js <版本号> --date YYYY-MM-DD` 同步全部五个文件并通过 `validate-release` 与 `check:release`。
 
 标签必须使用 `vX.Y.Z`，或下文的预发布格式 `vX.Y.Z-alpha.N` / `-beta.N` / `-rc.N`（N 从 1 开始），并与五个文件的版本引用一致；其他后缀（如 `-preview.1`、`-beta`、`+build.1`）会被拒绝。发布时不要在本地运行 `npm run package`；CI 构建并上传正式 VSIX，本地打包仅用于开发验证。
 
@@ -67,7 +67,7 @@ Windows/Linux x64 随包使用 EmberProbe scatter 补丁构建。更新补丁、
 以 `0.9.0` 为例，依次发布 `0.9.0-beta.1`、`0.9.0-beta.2`、`0.9.0-rc.1`，最后发布 `0.9.0`。每个预发布版本的步骤与稳定版本相同，只替换版本号：
 
 ```powershell
-npm run release:prepare -- 0.9.0-beta.1 --date 2026-10-22
+node scripts/release.js 0.9.0-beta.1 --date 2026-10-22
 node scripts/validate-release.js v0.9.0-beta.1
 npm run check
 npm run quality

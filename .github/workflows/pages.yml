@@ -9,6 +9,7 @@ on:
         "mockup/**",
         "src/**",
         "media/icon.png",
+        "CHANGELOG.md",
         "package.json",
         "package-lock.json",
         ".github/workflows/pages.yml"
@@ -20,6 +21,7 @@ on:
         "mockup/**",
         "src/**",
         "media/icon.png",
+        "CHANGELOG.md",
         "package.json",
         "package-lock.json",
         ".github/workflows/pages.yml"

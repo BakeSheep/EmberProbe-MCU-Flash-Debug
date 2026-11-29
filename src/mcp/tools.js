@@ -646,9 +646,9 @@ const TOOLS = [
     {
         name: "rtt_record",
         toolset: "core",
-        title: "Start or stop saving RTT output",
+        title: "Start or stop Agent RTT recording",
         description:
-            "Arm recording to a new workspace-relative directory or stop saving. The RTT attachment has its own start and stop controls.",
+            "Arm recording to a new workspace-relative directory or stop the recording started by this tool. Use rtt_control for the RTT attachment.",
         methods: ["rtt.record"],
         inputSchema: {
             ...object(
