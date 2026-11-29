@@ -6,6 +6,8 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 ## [Unreleased]
 
+## [0.9.5] - 2026-11-29
+
 ### 烧录、探针与采样时钟 / Flashing, probes, and sampling clocks
 
 - 新增 `emberprobe.cmsisDapQuirk` 设置（`auto` / `enable` / `disable`），支持为部分纯 HID CMSIS-DAP 探针关闭多包流水线以缓解命令失配；将 CMSIS-DAP HID 的默认烧录提速降至 4 MHz，提速阶段容忍可恢复的失配错误并在远端断开时干净中止下载，同时在调试启动收敛前延后 RTT 附着。
