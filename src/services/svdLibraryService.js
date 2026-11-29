@@ -334,18 +334,25 @@ class SvdLibraryService {
         const hash = this.bindings()[key];
         if (!hash || !/^[a-f0-9]{64}$/i.test(hash)) return null;
         const stamp = this.bindingStamp(folderUri);
-        const file = path.join(this.root, hash, "device.svd");
         try {
-            const { buffer, sha256 } = await this.readHashed(file);
-            if (sha256.toLowerCase() !== hash.toLowerCase()) throw new Error("SVD library file hash mismatch");
-            const svd = await this.validate(buffer, identity, sha256);
-            const metadata = await this.metadata(hash);
+            const entry = await this.resolveEntry(hash, identity);
             if (this.bindingStamp(folderUri) !== stamp) return null;
-            return { hash, path: file, metadata, svd, source: "binding", buffer, sha256 };
+            return { ...entry, source: "binding" };
         } catch {
             if (!options.readOnly) await this.bind(folderUri, "", stamp);
             return null;
         }
+    }
+
+    async resolveEntry(hash, identity = null) {
+        if (typeof hash !== "string" || !/^[a-f0-9]{64}$/i.test(hash))
+            throw Object.assign(new Error("Invalid SVD library ID"), { code: "INVALID_SVD_ID" });
+        const file = path.join(this.root, hash, "device.svd");
+        const { buffer, sha256 } = await this.readHashed(file);
+        if (sha256.toLowerCase() !== hash.toLowerCase())
+            throw Object.assign(new Error("SVD library file hash mismatch"), { code: "INVALID_SVD_ID" });
+        const svd = await this.validate(buffer, identity, sha256);
+        return { hash, path: file, metadata: await this.metadata(hash), svd, buffer, sha256 };
     }
 
     async list() {
@@ -353,10 +360,9 @@ class SvdLibraryService {
         const entries = [];
         for (const name of await fs.promises.readdir(this.root)) {
             if (!/^[a-f0-9]{64}$/i.test(name)) continue;
-            const file = path.join(this.root, name, "device.svd");
             try {
-                const svd = await this.validate(await this.read(file));
-                entries.push({ hash: name, path: file, metadata: await this.metadata(name), svd });
+                const { hash, path, metadata, svd } = await this.resolveEntry(name);
+                entries.push({ hash, path, metadata, svd });
             } catch {
                 /* ignore corrupt entries */
             }

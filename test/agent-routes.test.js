@@ -11,6 +11,7 @@ const { AgentService } = require("../src/services/agentService");
             get: (_target, key) => stub(prefix ? `${prefix}.${String(key)}` : String(key)),
             apply: (_target, _receiver, args) => {
                 calls.push({ method: prefix, args });
+                if (prefix === "_getMemoryAnalysisController") return stub(prefix);
                 return prefix === "_cubemxService.check" ? { operationId: operation } : { method: prefix };
             }
         });
@@ -20,7 +21,10 @@ const { AgentService } = require("../src/services/agentService");
     const expected = {
         "config.get": "_configurationSnapshot",
         "config.set": "_agentOps.setConfiguration",
+        "project.discover": "_agentOps.discoverProject",
+        "openocd.check": "_openOcdStatusService.checkEnvironment",
         "probe.select": "_connectedProbes.selectForAgent",
+        "probe.scan.targets": "_connectedProbes.scanTargets",
         "cubemx.detect": "_cubemxConfiguration.detect",
         "cubemx.inspect": "_cubemxService.inspect",
         "cubemx.query": "_cubemxService.query",
@@ -38,18 +42,27 @@ const { AgentService } = require("../src/services/agentService");
         "watch.add": "_agentOps.addWatch",
         "watch.list": "_agentOps.listWatch",
         "watch.remove": "_agentOps.removeWatch",
+        "chart.panels.list": "_agentOps.listLivePanels",
+        "chart.history.status": "_agentOps.historyStatus",
+        "chart.history.clear": "_agentOps.clearHistory",
         "variables.list": "_agentOps.listVariables",
         "target.control": "_chipInfoService.control",
         "variables.exportCsv": "_agentOps.exportCsv",
         "variables.read": "_agentOps.readVariables",
         "variables.sample": "_agentOps.sampleVariables",
         "sampling.status": "_agentOps.controlSampling",
+        "sampling.configure": "_sampling.configure",
         "sampling.start": "_agentOps.controlSampling",
         "sampling.stop": "_agentOps.controlSampling",
         "variables.write": "_writes.writeAgentVariables",
         "variables.write.permission": "_writes.agentPermission",
         "fault.read": "_agentOps.readFault",
         "elf.analyze": "_analyzeElf",
+        "memory.source.get": "_getMemoryAnalysisController.getSource",
+        "memory.source.set": "_getMemoryAnalysisController.setSource",
+        "svd.list": "_svdManager.listLibrary",
+        "svd.bind": "_svdManager.bindLibrary",
+        "svd.download": "_svdManager.downloadForAgent",
         "peripherals.list": "_svdPeripheralService.list",
         "peripherals.read": "_svdPeripheralService.read",
         "peripherals.write": "_svdPeripheralService.write",
@@ -69,7 +82,7 @@ const { AgentService } = require("../src/services/agentService");
         if (method === "flash.verify") assert.strictEqual(calls.at(-1).args[1], true);
         if (method === "flash.execute") assert.strictEqual(calls.at(-1).args.length, 1);
         if (method === "config.set") assert.deepStrictEqual(calls.at(-1).args[0], { elf: "test.elf" });
-        if (method.startsWith("sampling.")) assert.strictEqual(calls.at(-1).args[0], method.split(".")[1]);
+        if (target === "_agentOps.controlSampling") assert.strictEqual(calls.at(-1).args[0], method.split(".")[1]);
         if (method === "peripherals.write") assert.strictEqual(calls[0].method, "_svdPeripheralService.write");
         // The Agent route always uses the agent mode: errors are thrown and no probe picker opens.
         if (method === "target.control") assert.strictEqual(calls.at(-1).args[1], true);
@@ -124,6 +137,8 @@ const { AgentService } = require("../src/services/agentService");
             "debug.evaluate",
             "memory.read",
             "rtt.status",
+            "rtt.configure",
+            "rtt.record",
             "rtt.read",
             "rtt.start",
             "rtt.stop",

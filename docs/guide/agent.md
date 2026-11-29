@@ -155,6 +155,21 @@ MCP 固定提供全部工具和工作流提示，按功能分为三类：
 
 Agent 可以启动和停止 [RTT](flash-debug.md#rtt-日志)、读取固件日志，并在你确认后向固件发送一行输入或原始字节，例如固件 shell 命令。确认内容是要发送的完整字节；Agent 发送的文本会以 `[Agent]` 标记显示在 RTT 终端中。
 
+MCP 还可以[调整采样设置、管理波形窗口的观察列表和历史](variables.md#实时采样与历史)，以及[选择 RTT 采集通道和录制日志](flash-debug.md#时间戳和日志文件)。
+
+### 工程与探针发现
+
+- `project_discover` 预览推荐 ELF、CubeMX 工程文件和 OpenOCD 目标及接口脚本。遇到多个 `.ioc` 或 `.ioc2` 文件时，查看 `iocCandidates`，确认后用 `config_set` 的 `values.iocPath` 选择，再运行发现。要采用其他推荐值，也通过 `config_set` 写入。
+- `openocd_check` 返回路径、版本、是否使用内置 OpenOCD 及检测状态。只想在配置快照中附带解析后的路径，可以调用 `config_get` 并传入 `resolveOpenOcd: true`。
+- 先用 `probe_list` 查看探针。停止占用探针的调试、采样等操作后，用 `probe_scan_targets` 读取目标身份。可传入某个探针的 `deviceId`，省略时读取所有可用探针。选定探针用 `probe_select`，切换或安装驱动在 VS Code 侧栏操作。
+
+### SVD 与内存分析
+
+- `svd_list` 返回工作区的 SVD 绑定和兼容的库条目。列表还有下一页时，使用 `nextStart` 作为下一次的 `start`。用 `svd_bind` 传入条目的 `hash` 绑定，或传入空字符串清除绑定。用 `svd_download` 查找并绑定适配当前 MCU 的官方 SVD，候选选择和许可证确认在 VS Code 中完成。也可以通过 `config_set` 的 `values.svd` 导入工作区内的 SVD。
+- `memory_source_get` 查看当前 ELF 保存的内存分析来源。用 `memory_source_set` 的 `file` 选择工作区里的 `.map` 或 `.ld`，传入空字符串恢复自动发现。侧栏和 `elf_analyze` 共用此选择。要临时查看另一份布局，可以直接为单次 `elf_analyze` 指定 `mapFile` 或 `linkerScript`。
+
+### 调试与确认
+
 Agent 也可以在内置调试器暂停时设置、启停和删除[数据断点](flash-debug.md#数据断点查出是谁修改了变量)。这些断点与侧边栏的数据断点是同一组，可以在侧边栏中查看和删除；命中时调试状态会给出变量和新旧值。
 
 烧录、写入、RTT 输入和 CubeMX 生成需要确认。客户端支持时以表单询问，默认选项是拒绝；不支持时在对话中确认。见 [Agent 权限](#agent-权限)。
@@ -193,7 +208,7 @@ Agent 也可以在内置调试器暂停时设置、启停和删除[数据断点]
 | `emberprobe.cubemxPath`  | STM32CubeMX，用于 `.ioc` 工程                                         |
 | `emberprobe.cubemx2Path` | STM32CubeMX2 启动器（如 `stm32cubemx2-1.1.2.exe`），用于 `.ioc2` 工程 |
 
-留空时自动查找，找到后保存到用户设置，不会替换已保存的路径。Agent 能读取这两个路径，但不能修改。
+留空时自动查找，找到后保存到用户设置。Agent 可以通过 `config_get` 读取路径，并通过 `config_set` 提议修改。你在 VS Code 确认后，新路径保存到用户设置。
 
 CubeMX2 自动查找支持 Windows 和 Linux，macOS 暂不支持。
 

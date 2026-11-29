@@ -267,8 +267,8 @@ class Baseline {
             },
             { fatal: true }
         );
-        await this.step("config_set keeps the value and refuses user-only keys", async () => {
-            await this.fails("config_set", { values: { openocdPath: "openocd" } }, /INVALID_PARAMS/u);
+        await this.step("config_set keeps the value and rejects changes to Agent access", async () => {
+            await this.fails("config_set", { values: { agentFullAccess: true } }, /INVALID_PARAMS/u);
             await this.ok("config_set", { values: { elf: this.config.elf } });
             assert.strictEqual((await this.ok("config_get")).elf, this.config.elf);
         });

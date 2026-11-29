@@ -3,6 +3,7 @@
 const path = require("path");
 const { MemoryAnalysisService } = require("./memoryAnalysisService");
 const { SYSTEM_CLOCK } = require("../samplingClock");
+const SOURCE_KEY = "memoryAnalysis.sources";
 
 // Own the sidebar lifecycle, while the Agent calls the same analysis service directly.
 class MemoryAnalysisController {
@@ -27,7 +28,7 @@ class MemoryAnalysisController {
                 );
                 return files.map((file) => file.fsPath);
             },
-            selection: (elf) => options.context.workspaceState.get("memoryAnalysis.sources", {})[elf] || {}
+            selection: (elf) => this.selection(elf)
         });
     }
 
@@ -91,15 +92,49 @@ class MemoryAnalysisController {
             filters: { "Memory layout (.map, .ld)": ["map", "ld"] }
         });
         if (!chosen?.[0]) return;
-        const file = chosen[0].fsPath;
-        const extension = path.extname(file).toLowerCase();
-        this.service.filePath(file, snapshot.elf.path, extension === ".map" ? ".map" : ".ld");
-        const selections = this.options.context.workspaceState.get("memoryAnalysis.sources", {});
-        await this.options.context.workspaceState.update("memoryAnalysis.sources", {
-            ...selections,
-            [snapshot.elf.path]: extension === ".map" ? { mapFile: file } : { linkerScript: file }
+        await this.saveSource(snapshot.elf.path, chosen[0].fsPath);
+    }
+
+    selection(elf) {
+        return this.options.context.workspaceState.get(SOURCE_KEY, {})[elf] || {};
+    }
+
+    async getSource() {
+        const { elf } = await this.options.elfService.load();
+        const { mapFile, linkerScript } = this.selection(elf.path);
+        return { elf: elf.path, file: mapFile || linkerScript || "" };
+    }
+
+    async setSource(params) {
+        if (typeof params?.file !== "string" || Object.keys(params).length !== 1)
+            throw Object.assign(new Error("Pass file, or an empty string for automatic selection"), {
+                code: "INVALID_MEMORY_LAYOUT_PATH"
+            });
+        const { elf } = await this.options.elfService.load();
+        return this.saveSource(elf.path, params.file);
+    }
+
+    async saveSource(elf, file) {
+        let selection;
+        let resolved = "";
+        if (file !== "") {
+            const extension = path.extname(file).toLowerCase();
+            resolved = this.service.filePath(file, elf, extension === ".map" ? ".map" : ".ld");
+            if (!this.service.fs.statSync(resolved, { throwIfNoEntry: false })?.isFile())
+                throw Object.assign(new Error("Memory layout file does not exist"), { code: "FILE_NOT_FOUND" });
+            selection = extension === ".map" ? { mapFile: resolved } : { linkerScript: resolved };
+        }
+        const state = this.options.context.workspaceState;
+        const pending = (this.sourceQueue || Promise.resolve()).then(() => {
+            const selections = { ...state.get(SOURCE_KEY, {}) };
+            if (selection) selections[elf] = selection;
+            else delete selections[elf];
+            return state.update(SOURCE_KEY, selections);
         });
-        return this.refresh();
+        this.sourceQueue = pending.catch(() => {});
+        await pending;
+        await this.refresh();
+        return { elf, file: resolved };
     }
 
     dispose() {

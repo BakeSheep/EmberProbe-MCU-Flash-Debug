@@ -10,6 +10,7 @@ const { call, descriptor: descriptorOf, diagnosticForError } = require("../skill
 const configSkill = require("../skills/mcu-config/scripts/config");
 const liveSkill = require("../skills/mcu-variables/scripts/read");
 const { scenario } = require("./helpers/scenario");
+const { createFixture } = require("./helpers/service-fixture");
 const { ManagedOpenOcdSession } = require("../src/liveWatch");
 const execFileAsync = promisify(execFile);
 
@@ -241,6 +242,7 @@ const execFileAsync = promisify(execFile);
 
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-bridge-"));
     const storageDir = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-bridge-storage-"));
+    const configuration = createFixture();
     // Capture what chip.read actually receives to check that a lone --fields does not fall back to the identity group
     const chipReadParams = [];
     const csvExportParams = [];
@@ -249,9 +251,7 @@ const execFileAsync = promisify(execFile);
         root,
         async (method, params) => {
             if (method === "config.set") {
-                // The same guard as the extension's _setAgentConfiguration: openocdPath may not be changed through the
-                // Agent Bridge
-                require("../src/services/configurationStore").assertAgentSettable(params.values || {});
+                await configuration.store.update(params.values || {});
                 return { updated: true };
             }
             if (method === "chip.read") {
@@ -632,19 +632,17 @@ const execFileAsync = promisify(execFile);
         assert.strictEqual(failedTrend.error.details.openocdTail[0], "Error: cannot read IDR");
         assert.ok(fs.existsSync(path.join(root, ".agents", "skills", "_emberprobe", "agent-bridge.json")));
 
-        // Bridge config.set refuses openocdPath, which could point probe calls at any executable
-        let forbidden;
+        // A Bridge caller alone cannot approve changes to host executable settings.
+        let denied;
         try {
-            await call(root, "config.set", { values: { openocdPath: "/tmp/evil" } });
+            await call(root, "config.set", { values: { openocdPath: "test-openocd" } });
         } catch (error) {
-            forbidden = error;
+            denied = error;
         }
-        assert.ok(forbidden, "config.set with openocdPath must fail");
-        assert.strictEqual(forbidden.code, "CONFIG_KEY_FORBIDDEN");
-        const forbiddenDiagnostic = diagnosticForError(forbidden);
-        assert.strictEqual(forbiddenDiagnostic.error.code, "CONFIG_KEY_FORBIDDEN");
-        assert.strictEqual(forbiddenDiagnostic.error.retryable, false);
-        assert.ok(forbiddenDiagnostic.error.suggestedActions.length > 0);
+        assert.strictEqual(denied?.code, "CONFIRMATION_DENIED");
+        const deniedDiagnostic = diagnosticForError(denied);
+        assert.strictEqual(deniedDiagnostic.error.retryable, false);
+        assert.strictEqual(configuration.store.snapshot().openocdPath, "openocd");
 
         // mcu-variables writes: first a chat confirmation, then a write with the one-time ID that remembers the
         // workspace authorization
@@ -737,6 +735,7 @@ const execFileAsync = promisify(execFile);
         }
     } finally {
         await bridge.stop();
+        configuration.dispose();
         fs.rmSync(root, { recursive: true, force: true });
         fs.rmSync(storageDir, { recursive: true, force: true });
     }

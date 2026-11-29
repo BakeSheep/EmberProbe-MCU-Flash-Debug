@@ -149,9 +149,26 @@ class ConnectedProbes {
     // operation runs; a probe another program holds cannot be opened and keeps no reading, so neither shows a chip.
     async readTargets(origin = "") {
         if (origin !== "user") return false;
+        return (await this.scanTargets({}, { interactive: true })).state === "complete";
+    }
+    /** @param {{ context?: { aborted: boolean }, interactive?: boolean }} [options] */
+    async scanTargets(params = {}, options = {}) {
+        const { context, interactive = false } = options;
+        if (
+            Object.keys(params).some((key) => key !== "deviceId") ||
+            (params.deviceId !== undefined && !validation.connectedProbeId(params.deviceId))
+        )
+            throw Object.assign(new Error("Pass a deviceId returned by probe.list"), {
+                code: "PROBE_SELECTION_INVALID"
+            });
+        const unavailable = (reason) => ({ state: "unavailable", reason, devices: [] });
         const service = this.host._probeConnectionService;
-        const target = this.host._context.workspaceState.get(CACHE_KEYS.mcuCore) || "";
-        if (!service?.identifyTarget || !target || this.driverSwitching) return false;
+        const state = this.host._context.workspaceState;
+        const target = state.get(CACHE_KEYS.mcuCore) || "";
+        if (!target) return unavailable("CONFIG_INCOMPLETE");
+        if (!service?.identifyTarget) return unavailable("PROBE_TARGET_SCAN_UNAVAILABLE");
+        if (this.driverSwitching) return unavailable("PROBE_DRIVER_BUSY");
+        if (this.host._probeCoordinator.anyActive()) return unavailable("PROBE_BUSY");
         const { inventory } = await this.inventory().scan();
         const view = this.view(inventory);
         // A custom interface script opens its own device; that script shows only the selected one.
@@ -159,28 +176,55 @@ class ConnectedProbes {
         const listed = scriptChooses ? view.devices.filter((device) => device.selected) : view.devices;
         const devices = new Map((inventory?.devices || []).map((device) => [device.id, device]));
         const probes = listed.flatMap((device) => {
+            if (params.deviceId !== undefined && params.deviceId !== device.id) return [];
             const probe = scriptChooses || device.matchesDebugger ? view.debugger : device.defaultConfig;
             if (!probe || !devices.has(device.id) || !(scriptChooses || device.selectable)) return [];
             const probeSerial = scriptChooses ? "" : device.trustedSerial || "";
             return [{ device: devices.get(device.id), probe, probeSerial }];
         });
-        if (!probes.length || this.host._probeCoordinator.anyActive()) return false;
-        const executable = await this.host._resolveOpenOcdPath(
-            this._vscode.workspace.getConfiguration("emberprobe").get("openocdPath", "openocd")
-        );
-        if (!executable) return false;
+        if (!probes.length) return unavailable("NO_ELIGIBLE_PROBES");
+        if (this.host._probeCoordinator.anyActive()) return unavailable("PROBE_BUSY");
+        const configuredPath = () =>
+            this._vscode.workspace.getConfiguration("emberprobe").get("openocdPath", "openocd");
+        const configured = configuredPath();
+        const executable = await this.host._resolveOpenOcdPath(configured, interactive);
+        if (!executable) return unavailable("OPENOCD_NOT_READY");
+        if (context?.aborted) return unavailable("PROBE_TARGET_SCAN_CANCELLED");
+        if (
+            state.get(CACHE_KEYS.mcuCore) !== target ||
+            (state.get(CACHE_KEYS.debugger) || "") !== view.debugger ||
+            configuredPath() !== configured
+        )
+            return unavailable("PROBE_CONFIGURATION_CHANGED");
         let lease;
         try {
+            this.assertDriverIdle();
             lease = this.host._probeCoordinator.acquire("targetScan");
-        } catch {
-            return false;
+        } catch (error) {
+            return unavailable(error.code || "PROBE_BUSY");
         }
+        let readings;
         try {
-            await service.readListedTargets(probes, { executable, target, cwd: this.host._commandContext().cwd });
+            readings = await service.readListedTargets(probes, {
+                executable,
+                target,
+                cwd: this.host._commandContext().cwd
+            });
         } finally {
             lease.release();
         }
-        return true;
+        if (!interactive) await this.refresh();
+        return {
+            state: "complete",
+            target,
+            devices: readings.map(([deviceId, identity, reason]) => ({
+                deviceId,
+                identity,
+                targetLabel: identity ? describeTargetIdentity(identity, target) : "",
+                targetCore: identity ? describeTargetCore(identity) : "",
+                ...(reason ? { reason } : {})
+            }))
+        };
     }
     // The connected device the workspace's next operation would use, or "" when none is selected.
     async selectedDeviceId() {

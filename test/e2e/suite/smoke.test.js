@@ -319,8 +319,21 @@ async function run() {
     let third;
     try {
         await waitFor(
-            () => vscode.window.tabGroups.all.some((group) => group.tabs.some((tab) => tab.label === pendingTitle)),
+            () =>
+                vscode.window.tabGroups.all.some((group) =>
+                    group.tabs.some((tab) => tab.label === pendingTitle && !tab.isActive)
+                ),
             "hidden waveform tab inventory"
+        );
+        const listed = await provider._agentService.call("chart.panels.list", {}, { channel: "mcp" });
+        assert.deepStrictEqual(
+            listed.panels.find((panel) => panel.panelId === 2),
+            {
+                panelId: 2,
+                title: pendingTitle,
+                visible: false,
+                ready: false
+            }
         );
         await vscode.commands.executeCommand("mcu-vscode.openLiveWatch");
         third = provider._livePanels.get(3);
@@ -330,6 +343,9 @@ async function run() {
         const restored = provider._livePanels.get(2);
         pending.reveal();
         await waitFor(() => restored.ready, "restored waveform ready");
+        const history = await provider._agentService.call("chart.history.status", { panelId: 2 }, { channel: "mcp" });
+        assert.strictEqual(history.panelId, 2);
+        assert.strictEqual(history.rows, 0);
         assert.notStrictEqual(restored.watchKey, graph.watchKey, "duplicate saved identities get independent storage");
         assert.notStrictEqual(restored.watchKey, third.watchKey);
         assert.strictEqual(provider._context.workspaceState.get("liveWatch.panelBindings")[2], restored.watchKey);

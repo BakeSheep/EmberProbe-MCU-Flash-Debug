@@ -5,6 +5,7 @@ const { scenario } = require("./helpers/scenario");
 const assert = require("assert");
 const { OpenOcdStatusService } = require("../src/services/openocdStatusService");
 const { createFixture } = require("./helpers/service-fixture");
+const { createAgentRoutes } = require("../src/services/agentRoutes");
 (async () => {
     const fixture = createFixture();
     const { context } = fixture;
@@ -126,6 +127,14 @@ const { createFixture } = require("./helpers/service-fixture");
             ]);
             assert.strictEqual(preparations, 2, "concurrent default path resolution shares one preparation");
             assert.deepStrictEqual(probes, [], "never probes or starts the system default executable");
+            const check = createAgentRoutes({ _openOcdStatusService: service })["openocd.check"];
+            assert.deepStrictEqual(await check(), {
+                state: "ready",
+                configuredPath: "",
+                resolvedOpenOcdPath: "/storage/bundled/openocd",
+                version: "",
+                bundled: true
+            });
             assert.strictEqual(await service.resolve("/usr/bin/openocd"), "/usr/bin/openocd");
             assert.strictEqual(await service.resolve("/custom/openocd"), "/custom/openocd");
             assert.deepStrictEqual(probes, ["/usr/bin/openocd", "/custom/openocd"]);

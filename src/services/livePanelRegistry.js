@@ -14,6 +14,12 @@ function panelNumber(value) {
 function titleNumber(title) {
     return panelNumber(/^(?:Waveform|波形图)\s*#([1-9]\d*)$/.exec(title || "")?.[1]);
 }
+function livePanelTabId(tab) {
+    const type = tab.input?.viewType;
+    return type === "emberprobe.liveWatch" || type === "mainThreadWebview-emberprobe.liveWatch"
+        ? titleNumber(tab.label)
+        : null;
+}
 function watchKeyFor(id) {
     return id === 1 ? WATCH_KEY : `${WATCH_KEY}.${id}`;
 }
@@ -42,9 +48,7 @@ class LivePanelRegistry {
     _tabIds() {
         const ids = new Set();
         for (const tab of this.tabs()) {
-            const type = tab.input?.viewType;
-            if (type !== "emberprobe.liveWatch" && type !== "mainThreadWebview-emberprobe.liveWatch") continue;
-            const id = titleNumber(tab.label);
+            const id = livePanelTabId(tab);
             if (id !== null) ids.add(id);
         }
         return ids;
@@ -108,4 +112,4 @@ class LivePanelRegistry {
         return this.pending;
     }
 }
-module.exports = { LivePanelRegistry };
+module.exports = { LivePanelRegistry, livePanelTabId };

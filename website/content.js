@@ -55,18 +55,34 @@ const agentClients = [
 ];
 
 const mcpTools = {
-    config: ["config_get", "config_set", "probe_list", "probe_select"],
+    config: [
+        "config_get",
+        "config_set",
+        "project_discover",
+        "openocd_check",
+        "probe_list",
+        "probe_select",
+        "probe_scan_targets"
+    ],
     target: ["chip_read", "target_control", "fault_read"],
     flash: ["flash_program", "flash_verify"],
     variables: ["variables_list", "variables_read", "variables_write"],
-    watch: ["watch_add", "watch_list", "watch_remove"],
-    sampling: ["variables_sample", "sampling_status", "sampling_control", "variables_export_csv"],
+    watch: ["chart_panels_list", "watch_add", "watch_list", "watch_remove"],
+    sampling: [
+        "variables_sample",
+        "sampling_status",
+        "sampling_control",
+        "sampling_configure",
+        "chart_history_status",
+        "chart_history_clear",
+        "variables_export_csv"
+    ],
     debug: ["debug_status", "debug_select", "debug_start", "debug_control"],
     inspect: ["debug_inspect", "debug_evaluate", "memory_read", "debug_breakpoints_list", "debug_breakpoints_update"],
     rtos: ["rtos_status", "rtos_snapshot"],
-    peripherals: ["peripherals_list", "peripherals_read", "peripherals_write"],
-    rtt: ["rtt_status", "rtt_read", "rtt_control", "rtt_write"],
-    elf: ["elf_analyze"],
+    peripherals: ["svd_list", "svd_bind", "svd_download", "peripherals_list", "peripherals_read", "peripherals_write"],
+    rtt: ["rtt_status", "rtt_read", "rtt_control", "rtt_configure", "rtt_record", "rtt_write"],
+    elf: ["elf_analyze", "memory_source_get", "memory_source_set"],
     cubemx: [
         "cubemx_detect",
         "cubemx_inspect",
@@ -343,13 +359,13 @@ const content = {
                 ["target", "芯片与运行状态", "读取芯片信息与故障现场，独立暂停、继续或复位目标。"],
                 ["flash", "固件烧录与校验", "烧录 ELF 固件、校验 Flash 内容，并复位运行。"],
                 ["variables", "变量读写", "搜索全局与静态变量，通过 C++ 引用或指针读取成员，写入可写标量并回读。"],
-                ["watch", "观测列表", "添加、查看或移除侧栏与波形窗口中的观测变量。"],
-                ["sampling", "实时采样与导出", "多次读取变量、控制持续采样，并将波形历史导出为工作区 CSV 文件。"],
+                ["watch", "观测列表", "列出波形窗口，添加、查看或移除侧栏与指定窗口中的观测变量。"],
+                ["sampling", "实时采样与导出", "控制和配置实时采样，查看、清除或导出指定窗口的波形历史。"],
                 ["debug", "调试控制", "查看和选择会话，启动或附加调试，暂停、继续、单步、重启与停止。"],
                 ["inspect", "断点与现场查看", "管理断点与数据断点，暂停时查看线程、调用栈、变量与原始内存。"],
                 ["rtos", "FreeRTOS 任务", "查看 RTOS 支持状态，暂停时读取任务状态、优先级与栈使用。"],
                 ["peripherals", "外设寄存器", "按 SVD 搜索外设、寄存器与位域，读取或写入数值。"],
-                ["rtt", "RTT 日志", "启动或停止 RTT，查看连接状态，读取固件输出，你确认后向固件输入命令。"],
+                ["rtt", "RTT 日志", "启停 RTT，选择采集来源并将固件日志保存到工作区。向固件输入需先确认。"],
                 ["elf", "内存占用", "分析 ELF 的 Flash、RAM、内存区域、段与大符号占用。"],
                 [
                     "cubemx",
@@ -743,11 +759,15 @@ const content = {
                     "Variable access",
                     "Find global and static variables, read members through C++ references or pointers, and write mutable scalars with readback."
                 ],
-                ["watch", "Watch lists", "Add, list, or remove watched variables in the sidebar and live charts."],
+                [
+                    "watch",
+                    "Watch lists",
+                    "List waveform panels and manage watched variables in the sidebar or a selected panel."
+                ],
                 [
                     "sampling",
                     "Sampling and export",
-                    "Capture repeated reads, control persistent sampling, and export chart history to a CSV file in the workspace."
+                    "Control and configure live sampling, then inspect, clear, or export history for a selected panel."
                 ],
                 [
                     "debug",
@@ -772,7 +792,7 @@ const content = {
                 [
                     "rtt",
                     "RTT logs",
-                    "Start or stop RTT, check its connection state, read firmware output, and send commands to the firmware once you approve them."
+                    "Start or stop RTT, choose channels, and record firmware output to the workspace. Firmware input requires your approval."
                 ],
                 ["elf", "Memory usage", "Analyze ELF Flash, RAM, memory regions, sections, and largest symbols."],
                 [

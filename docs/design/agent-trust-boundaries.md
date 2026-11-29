@@ -21,6 +21,8 @@ Agent Bridge 只在受信任且启用了 Agent 访问的工作区启动。`ember
 
 支持 elicitation 的 MCP 客户端通过表单完成确认。表单只提供 Bridge 返回的 `choices` 及 `deny`，默认拒绝，确认 ID 留在服务器内部。客户端可自动应答，Bridge 因此仍校验计划绑定和一次性约束。客户端不支持表单时，返回计划和 ID，在会话中完成同一授权流程。MCP 服务器不会从初始请求推断 `remember`，也不会自行接受确认。
 
+设置可能改变后续执行的本机程序或 GDB 脚本、外部 GDB 连接或 RTT 文件写入。此类设置使用 VS Code 本机确认，显示具体值和作用域，授权只用于当前请求。确认后扩展重新检查调用、工作区、连接占用和待更新项的原值。关闭外部 GDB 设置时，确认框要求先停止对应的外部服务器。完全访问仍适用于既有操作授权，无法代替这次本机确认。
+
 ## 固件一致性
 
 EmberProbe 记录工作区中最近一次由自身烧录的镜像摘要。Agent 读取、采样和写入返回 `firmwareConsistency`（`match`、`mismatch` 或 `unknown`），不匹配时附 `ELF_TARGET_MISMATCH`，且记住的变量写入权限不适用。外部工具烧录不可见，旧记录只反映 EmberProbe 观察到的操作。

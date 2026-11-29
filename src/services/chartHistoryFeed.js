@@ -3,6 +3,7 @@ const elfSymbols = require("../elfSymbols");
 const { serializeError, toUiError } = require("./errorEnvelope");
 const { buildChartHistoryItems } = require("./liveWatchService");
 const { estimateHistoryBytes, MAX_BACKLOG_BYTES } = require("./chartHistoryService");
+const { SYSTEM_CLOCK } = require("../samplingClock");
 // Backoff before each chart-history worker restart attempt (at most three per run/clear).
 const CHART_HISTORY_RECOVERY_DELAYS_MS = Object.freeze([250, 1000, 3000]);
 
@@ -10,8 +11,9 @@ const CHART_HISTORY_RECOVERY_DELAYS_MS = Object.freeze([250, 1000, 3000]);
 // appends within the shared backlog budget, per-panel history items, archive restores, worker restarts after a failure,
 // and the one-time "history limited" notice. host is the MainViewProvider.
 class ChartHistoryFeed {
-    constructor(host) {
+    constructor(host, clock = SYSTEM_CLOCK) {
         this.host = host;
+        this.clock = clock;
         // Chart windows can be closed while the archive and its observation boundaries still exist.
         this.itemsByScope = new Map();
         this.runtimeLeavesByScope = new Map();
@@ -31,6 +33,41 @@ class ChartHistoryFeed {
         this.limitedWarned = false;
         this.recoveryErrorWarned = false;
         this.recoveryAttempts = 0;
+    }
+    archiveStatus(entry) {
+        return this.host._samplingArchive.status(this.host._debugSamplingScope(entry.watchKey));
+    }
+    async clear(entry, requestedRevision = 0) {
+        const { _chartHistory: history, _samplingArchive: archive } = this.host;
+        const scope = this.host._debugSamplingScope(entry.watchKey);
+        const revision = Math.max((entry.historyRevision || 0) + 1, requestedRevision);
+        this.resetWarnings();
+        this.discardAppend(entry);
+        entry.historyClearedAt = this.clock.now();
+        entry.historyRevision = revision;
+        archive.clear(scope);
+        entry.latestSamples.clear();
+        if (entry._batchTimer) clearTimeout(entry._batchTimer);
+        entry._batchTimer = null;
+        entry._pendingScalars = [];
+        entry._pendingComposites = [];
+        try {
+            if (history && !history.failed)
+                await history.request("clear", [scope, archive.generations?.get(scope) || 0]);
+            await archive.reclaimCleared?.();
+        } finally {
+            if (!entry.disposed && entry.historyRevision === revision)
+                entry.post({ type: "samplingHistoryCleared", historyRevision: revision });
+            history?.archiveProgress(
+                {
+                    dataPath: archive.dataPath,
+                    bytes: archive.indexedBytes,
+                    limited: archive.limitReached || !!archive.failed
+                },
+                true
+            );
+        }
+        return revision;
     }
     handleError(error) {
         if (["CHART_HISTORY_FULL", "CHART_HISTORY_BACKPRESSURE"].includes(error.code)) {

@@ -7,6 +7,7 @@ const os = require("os");
 const { SvdManager, findFiles } = require("../src/services/svdManager");
 const { scenario } = require("./helpers/scenario");
 const { waitFor } = require("./helpers/wait");
+const { createAgentRoutes } = require("../src/services/agentRoutes");
 
 const SVD = Buffer.from(
     `<?xml version="1.0"?><device><name>STM32F40x</name><vendor>STMicroelectronics</vendor><peripherals><peripheral><name>GPIOA</name><baseAddress>0x40020000</baseAddress></peripheral></peripherals></device>`
@@ -220,6 +221,49 @@ const SVD = Buffer.from(
     quickPicks.push((items) => items.find((item) => item.action === "select"));
     assert((await manager.switchBinding(folder)).hash);
     assert.strictEqual(manager.cancel(), false, "cancel should report when no download is active");
+    await scenario("MCP uses the SVD library and official license prompt", async () => {
+        const routes = createAgentRoutes({ _svdManager: manager });
+        const alternate = path.join(workspacePath, "alternate.svd");
+        await fs.promises.writeFile(alternate, Buffer.concat([SVD, Buffer.from("\n")]));
+        const entry = await manager.library.importFile(alternate);
+        const page = await routes["svd.list"]({ count: 1 });
+        assert.strictEqual(page.entries.length, 1);
+        assert.strictEqual(page.nextStart, 1);
+        assert.strictEqual(page.binding.hash, auto.hash);
+        const next = await routes["svd.list"]({ start: page.nextStart, count: 1 });
+        assert.notStrictEqual(next.entries[0].hash, page.entries[0].hash);
+        assert.strictEqual(next.nextStart, undefined);
+        await assert.rejects(routes["svd.list"]({ count: 0 }), { code: "INVALID_PARAMS" });
+        assert.strictEqual((await routes["svd.bind"]({ hash: entry.hash })).binding.hash, entry.hash);
+        await assert.rejects(routes["svd.bind"]({ hash: "f".repeat(64) }), { code: "SVD_NOT_FOUND" });
+        await assert.rejects(routes["svd.bind"]({ hash: "../chip.svd" }), { code: "INVALID_SVD_ID" });
+        const incompatible = path.join(workspacePath, "other.svd");
+        await fs.promises.writeFile(incompatible, SVD.toString().replace("STM32F40x", "STM32H750VBT6"));
+        const other = await manager.library.importFile(incompatible);
+        await assert.rejects(routes["svd.bind"]({ hash: other.hash }), { code: "SVD_DEVICE_MISMATCH" });
+        assert.strictEqual((await routes["svd.list"]({})).total, 2);
+        assert.deepStrictEqual(await routes["svd.bind"]({ hash: "" }), { binding: null });
+        assert.strictEqual(wsState.svd, undefined);
+        const notices = messages.length;
+        const result = await routes["svd.download"]();
+        assert.strictEqual(result.state, "configured");
+        assert.strictEqual(result.binding.hash, auto.hash);
+        assert(messages.slice(notices).some((message) => message.includes("svd.acceptLicense")));
+    });
+    await scenario("An official SVD download cannot overwrite a newer binding", async () => {
+        const routes = createAgentRoutes({ _svdManager: manager });
+        const download = official.download;
+        official.download = async (...args) => {
+            await routes["svd.bind"]({ hash: "" });
+            return download(...args);
+        };
+        try {
+            await assert.rejects(routes["svd.download"](), { code: "SVD_BINDING_CHANGED" });
+            assert.strictEqual((await routes["svd.list"]({})).binding, null);
+        } finally {
+            official.download = download;
+        }
+    });
 
     const cancelling = new SvdManager({
         vscode,

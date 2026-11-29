@@ -1,12 +1,13 @@
 "use strict";
 const elfSymbols = require("../elfSymbols");
 const validation = require("../validation");
-const { assertAgentSettable } = require("./configurationStore");
 const agentPlans = require("./agentPlans");
 const { selectPausedDebugReadSession } = require("./liveWatchService");
 const { CACHE_KEYS } = require("../cacheKeys");
 const { SYSTEM_CLOCK } = require("../samplingClock");
 const { listSymbols } = require("./agentSymbolList");
+const { livePanelTabId } = require("./livePanelRegistry");
+const { detectWorkspace } = require("../autoDetect");
 
 // What the Agent Bridge routes do on the probe: reads and multi-sample runs on their own short probe session (or the
 // running sampling/debug session), sampling control, watch list additions, CSV export, fault reads, CubeMX runs and
@@ -52,11 +53,8 @@ class AgentOperations {
             }
         );
     }
-    async setConfiguration(values) {
-        // openocdPath could point probe calls at any executable, so the Agent Bridge may not change it; the user
-        // changes it in settings or the sidebar
-        assertAgentSettable(values);
-        const updated = await this.host._configurationStore.update(values);
+    async setConfiguration(values, context) {
+        const updated = await this.host._configurationStore.update(values, context);
         if (Object.hasOwn(values || {}, "svd")) {
             const folder = this.host._svdManager.workspaceForElf();
             if (folder) {
@@ -75,15 +73,23 @@ class AgentOperations {
         }
         return this.host._configurationSnapshot();
     }
+    async discoverProject() {
+        const [projects, scripts] = await Promise.all([
+            this.host._cubemxConfiguration.projectChoices(),
+            this.host._availableOpenOcdScripts(false)
+        ]);
+        const result = await detectWorkspace(this._vscode, {
+            ioc: projects.iocPath,
+            mcu: this.host._context.workspaceState.get(CACHE_KEYS.mcuCore) || "",
+            targets: scripts.targets,
+            interfaces: scripts.interfaces,
+            detectProbe: () => this.host._probeConnectionService.detectProbe()
+        });
+        return { ...projects, ...result };
+    }
     async exportCsv(params) {
-        const requestedPanelId = params.panelId === undefined ? null : Number(params.panelId);
-        const entry =
-            requestedPanelId === null ? this.host._focusedLivePanel() : this.host._livePanels.get(requestedPanelId);
-        if (!entry || !entry.ready) {
-            throw Object.assign(new Error("Open a Live Watch chart panel before exporting its history"), {
-                code: "LIVE_PANEL_NOT_OPEN"
-            });
-        }
+        const panelId = params.panelId === undefined ? undefined : Number(params.panelId);
+        const entry = this.livePanel(panelId, true);
         const names = Array.isArray(params.variables)
             ? Array.from(new Set(params.variables.map((value) => String(value || "").trim()).filter(Boolean)))
             : [];
@@ -134,8 +140,64 @@ class AgentOperations {
             csv: result.csv
         };
     }
-    // The lists watch.add edits: the sidebar and the focused chart panel, which sampling_control start reads.
-    listWatch() {
+    livePanel(panelId, required = false) {
+        if (panelId !== undefined && (!Number.isSafeInteger(panelId) || panelId < 1))
+            throw Object.assign(new Error("panelId must be a positive integer"), { code: "INVALID_PARAMS" });
+        const entry = panelId === undefined ? this.host._focusedLivePanel() : this.host._livePanels.get(panelId);
+        if (required || panelId !== undefined) this.assertLivePanel(entry, panelId);
+        return entry;
+    }
+    assertLivePanel(entry, panelId = entry?.panelId) {
+        if (!entry?.ready || entry.disposed)
+            throw Object.assign(new Error("The requested Live Watch panel is not open and ready"), {
+                code: "LIVE_PANEL_NOT_OPEN",
+                details: { panelId }
+            });
+    }
+    listLivePanels() {
+        const focused = this.host._focusedLivePanel();
+        const panels = new Map();
+        for (const group of this._vscode.window?.tabGroups?.all || []) {
+            for (const tab of group.tabs) {
+                const panelId = livePanelTabId(tab);
+                if (panelId !== null)
+                    panels.set(panelId, { panelId, title: tab.label, visible: tab.isActive === true, ready: false });
+            }
+        }
+        for (const { panelId, panel, ready } of this.host._livePanels.values())
+            panels.set(panelId, { panelId, title: panel.title, visible: panel.visible === true, ready });
+        return {
+            focusedPanelId: focused?.panelId ?? null,
+            panels: [...panels.values()].sort((a, b) => a.panelId - b.panelId)
+        };
+    }
+    historyStatus(params) {
+        const entry = this.livePanel(params.panelId, true);
+        return {
+            panelId: entry.panelId,
+            historyRevision: entry.historyRevision || 0,
+            ...this.host._historyFeed.archiveStatus(entry)
+        };
+    }
+    async clearHistory(params) {
+        if (params.panelId === undefined || Object.keys(params).some((key) => key !== "panelId"))
+            throw Object.assign(new Error("Clearing chart history takes only an explicit panelId"), {
+                code: "INVALID_PARAMS"
+            });
+        const entry = this.livePanel(params.panelId, true);
+        return { panelId: entry.panelId, historyRevision: await this.host._historyFeed.clear(entry) };
+    }
+    chartWatchPanel(params, destination) {
+        if (destination === "sidebar") {
+            if (params.panelId !== undefined)
+                throw Object.assign(new Error("panelId requires the chart or both destination"), {
+                    code: "INVALID_PARAMS"
+                });
+            return null;
+        }
+        return this.livePanel(params.panelId);
+    }
+    listWatch(params = {}) {
         let symbols = null;
         try {
             symbols = this.host.readElfSymbols().symbols;
@@ -151,7 +213,7 @@ class AgentOperations {
                     type: item.type || ""
                 };
             });
-        const panel = this.host._focusedLivePanel();
+        const panel = this.livePanel(params.panelId);
         return {
             sidebar: describe(CACHE_KEYS.sidebarWatchList),
             chart: { panelId: panel?.panelId ?? null, variables: describe(panel?.watchKey || CACHE_KEYS.watchList) }
@@ -205,10 +267,14 @@ class AgentOperations {
                 );
             results[target] = { removed: [...removed], notFound };
         };
-        const chartKey = this.host._focusedLivePanel()?.watchKey || CACHE_KEYS.watchList;
+        const panel = this.chartWatchPanel(params, destination);
+        const chartKey = panel?.watchKey || CACHE_KEYS.watchList;
         if (destination === "sidebar" || destination === "both")
             await removeFrom(CACHE_KEYS.sidebarWatchList, "sidebar");
-        if (destination === "chart" || destination === "both") await removeFrom(chartKey, "chart");
+        if (destination === "chart" || destination === "both") {
+            if (panel?.disposed) this.assertLivePanel(panel);
+            await removeFrom(chartKey, "chart");
+        }
         return results;
     }
     listVariables(params) {
@@ -222,6 +288,7 @@ class AgentOperations {
             throw Object.assign(new Error("destination must be sidebar, chart, or both"), {
                 code: "INVALID_DESTINATION"
             });
+        const panel = this.chartWatchPanel(params, destination);
         await this.host._elfView.prepareLayouts(names, { broadcast: true });
         const resolveSymbol = elfSymbols.createSymbolResolver(this.host.readElfSymbols().symbols);
         const resolved = [];
@@ -323,10 +390,13 @@ class AgentOperations {
                 alreadyPresent: resolved.filter((item) => existing.has(item.name)).map((item) => item.name)
             };
         };
-        const focusedPanel = this.host._focusedLivePanel();
-        const chartKey = focusedPanel?.watchKey || CACHE_KEYS.watchList;
+        const chartKey = panel?.watchKey || CACHE_KEYS.watchList;
+        if (panel?.disposed) this.assertLivePanel(panel);
         if (destination === "sidebar" || destination === "both") await addTo(CACHE_KEYS.sidebarWatchList, "sidebar");
-        if (destination === "chart" || destination === "both") await addTo(chartKey, "chart");
+        if (destination === "chart" || destination === "both") {
+            if (panel?.disposed) this.assertLivePanel(panel);
+            await addTo(chartKey, "chart");
+        }
         return results;
     }
     // Plans each item separately: a resolution or layout failure of one variable goes to variableErrors without
@@ -789,7 +859,8 @@ class AgentOperations {
         return {
             ...this.host._sampling.status(),
             starting: this.host._sampling.starting,
-            intervalMs: this.host._sampling.intervalMs
+            intervalMs: this.host._sampling.intervalMs,
+            settings: this.host._sampling.settings?.()
         };
     }
     stopReadIfRunning() {

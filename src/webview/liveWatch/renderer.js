@@ -29,6 +29,7 @@ function followingChartHistory() {
 function smoothFollowEnabled(includePinned = false) {
     return (
         running &&
+        !chartState.connectionLost &&
         !state.remoteHistory.operation &&
         followingChartHistory() &&
         (includePinned || !chartState.startPinned) &&
@@ -60,7 +61,7 @@ function commitFollowClock(bounds) {
         key = chartHistoryConfig().configKey;
     // A preset has a fixed duration even when retained history is still shorter at sampling startup.
     chartState.x = { min: chartState.x.max - span, max: chartState.x.max };
-    chartState.followClock = VP.commitFollowClock(chartState.followClock, bounds, chartState.x.max, span, key, now);
+    viewportController.commitFollow(bounds, span, key, now);
     chartState.smoothCommit = (chartState.smoothCommit || 0) + 1;
     advanceFollowClock(now);
 }
@@ -100,12 +101,6 @@ function resetChartHistoryViews() {
 }
 function chartHistoryBoundsValid(bounds) {
     return bounds && Number.isFinite(bounds.min) && Number.isFinite(bounds.max) && bounds.max >= bounds.min;
-}
-function requestChartViewport(range, width) {
-    historyViewport.request(range, width);
-}
-function dispatchChartViewport() {
-    historyViewport.dispatch();
 }
 var I18N = window.__I18N__ || { zh: {}, en: {} };
 var LANG = window.__LANG__ === "en" ? "en" : "zh";
@@ -374,6 +369,8 @@ const historyViewport = EmberProbeChartHistoryViewport.create({
     isComposite,
     lowerBound: Inspection.lowerBound
 });
+var requestChartViewport = historyViewport.request;
+var dispatchChartViewport = historyViewport.dispatch;
 // The value panel shows its cards in two columns from this width on.
 var PANEL_COLUMNS_WIDTH = 480;
 var saved = api && api.getState ? api.getState() : null,
@@ -2222,11 +2219,9 @@ window.EmberProbeMessages.connect(window, {
     liveStatus: function (m) {
         var fresh = window.EmberProbeRuntime.liveState({ running: running }, m).fresh;
         document.body.classList.toggle("debug-stale", !fresh);
+        if (viewportController.acquisitionStatus(running, m, state.frozen || state.remoteHistory.operation))
+            state.dirty = true;
         if (typeof m.running === "boolean") {
-            if (running !== m.running) {
-                viewportController.acquisitionChanged(m.running, state.frozen || state.remoteHistory.operation);
-                state.dirty = true;
-            }
             running = m.running;
             if (!running) {
                 $("rate").textContent = rateText(0, 0);
@@ -2554,7 +2549,11 @@ window.EmberProbeMessages.connect(window, {
         renderVars();
     },
     samplingHistoryCleared: function (m) {
-        if (m.historyRevision === historyRevision) historyClearPending = false;
+        if (m.historyRevision < historyRevision) return;
+        if (m.historyRevision > historyRevision || !historyClearPending) clearHistory(false);
+        historyRevision = m.historyRevision;
+        historyClearPending = false;
+        post({ type: "samplingArchiveInfo", historyRevision: historyRevision });
     },
     exportCsvProgress: function (m) {
         $("export").disabled = true;

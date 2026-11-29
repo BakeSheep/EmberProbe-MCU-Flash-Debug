@@ -27,8 +27,10 @@ const prompts = require("./prompts");
 const INSTRUCTIONS = [
     "EmberProbe drives a real MCU through the EmberProbe VS Code extension. Rules for every tool:",
     "- Never guess the MCU target, probe, ELF or probe serial. Ask the user or report what is missing.",
+    "- Use project_discover to preview project candidates and probe_list to find device IDs. Use probe_scan_targets when the user wants to identify connected targets.",
     "- Sensitive tools (flash_program, flash_verify, variables_write, peripherals_write, rtt_write, cubemx_execute, cubemx_start) need the user's approval of the returned plan. Approval must come from the user, never from you. Use remember only when the user chose the workspace option.",
-    "- After a timeout or an unknown result, query the matching status tool (debug_status, rtt_status, variables_read, config_get, cubemx_status) before deciding; never resend a state-changing call automatically.",
+    "- For sensitive config_set settings, have the user review and approve the change in the VS Code window.",
+    "- After a timeout or an unknown result, query the matching status tool (sampling_status, chart_history_status, debug_status, rtt_status, variables_read, config_get, cubemx_status, svd_list, memory_source_get) before deciding; never resend a state-changing call automatically.",
     "- The probe has a single owner. Stop sampling or debugging before flashing; PROBE_BUSY means wait or ask.",
     "- Do not bypass these tools by running OpenOCD, GDB or CubeMX yourself.",
     "- On failure read error.code, retryable and details; the suggested actions are more specific than guesses."
@@ -198,7 +200,15 @@ function createServer(options = {}) {
     async function run(tool, args, extra) {
         const target = await workspace();
         const via = channel();
-        const call = (method, params, timeoutMs) => bridgeCall(via, target, method, params, timeoutMs);
+        const call = (method, params, timeoutMs) =>
+            bridgeCall(
+                via,
+                target,
+                method,
+                params,
+                timeoutMs,
+                ["config.set", "probe.scan.targets", "svd.download"].includes(method) ? extra.signal : undefined
+            );
         const onAbort = () => {
             const cancel = tool.cancel?.(args);
             if (cancel) call(cancel.method, cancel.params || {}, 20000).catch(() => {});

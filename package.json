@@ -228,7 +228,7 @@
           "emberprobe.openocdPath": {
             "type": "string",
             "default": "openocd",
-            "description": "OpenOCD 可执行文件路径。默认在 Windows/Linux x64 使用内置版本；使用外部版本时填写 OpenOCD ≥ 0.12.0 的绝对路径。 / OpenOCD executable path. Uses the bundled version on Windows/Linux x64 by default; enter an absolute path to use external OpenOCD ≥ 0.12.0.",
+            "description": "OpenOCD 可执行文件路径。在 Windows/Linux x64 上，留空或填写 'openocd' 时使用内置版本。使用外部版本时填写 OpenOCD ≥ 0.12.0 的绝对路径。 / OpenOCD executable path. On Windows/Linux x64, leave blank or enter 'openocd' to use the bundled version. Enter an absolute path to use external OpenOCD ≥ 0.12.0.",
             "order": 1
           },
           "emberprobe.gdbPath": {
@@ -311,7 +311,7 @@
               "disable"
             ],
             "default": "auto",
-            "description": "仅用于 CMSIS-DAP 探针的 OpenOCD 兼容模式（cmsis-dap quirk）。auto 保持脚本默认行为；enable 关闭多包流水线，可缓解部分 HID 探针（如正点原子 ATK-HS-V3）出现 CMSIS-DAP command mismatch，但会略微降低传输吞吐；disable 显式关闭兼容模式。 / OpenOCD compatibility workaround (cmsis-dap quirk) for CMSIS-DAP probes only. auto keeps the script default; enable disables multi-packet pipelining to mitigate CMSIS-DAP command mismatch on some HID probes (e.g. ATK-HS-V3) with lower throughput; disable turns it off explicitly.",
+            "description": "仅用于 CMSIS-DAP 探针的 OpenOCD 兼容模式（cmsis-dap quirk）。auto 保持脚本默认行为，enable 启用兼容模式并关闭多包流水线，disable 关闭兼容模式。 / OpenOCD compatibility mode (cmsis-dap quirk) for CMSIS-DAP probes. auto keeps the script default, enable turns on compatibility mode and disables multi-packet pipelining, and disable turns off compatibility mode.",
             "order": 4
           },
           "emberprobe.rtos": {

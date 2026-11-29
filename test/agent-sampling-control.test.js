@@ -17,6 +17,7 @@ const { decodeViewport } = require("../src/webview/liveWatch/chartTransport");
 const { SamplingCoordinator } = require("../src/services/samplingCoordinator");
 const { args } = require("../skills/mcu-variables/scripts/sampling");
 const { FakeClock } = require("./helpers/fake-clock");
+const { createAgentRoutes } = require("../src/services/agentRoutes");
 
 class Session {
     constructor(_options, handlers) {
@@ -40,16 +41,29 @@ class Session {
 }
 
 function fixture() {
+    const config = new Map();
+    const storage = new Map();
     const vscode = {
         debug: {},
-        workspace: { getConfiguration: () => ({ get: (_key, fallback) => fallback }) }
+        ConfigurationTarget: { Workspace: 2 },
+        workspace: {
+            getConfiguration: () => ({
+                get: (key, fallback) => config.get(key) ?? fallback,
+                update: async (key, value) => config.set(key, value)
+            })
+        }
     };
     const Provider = loadProvider(vscode, { "./liveWatch": { ManagedOpenOcdSession: Session } });
     const provider = Object.create(Provider.prototype);
     const sidebar = [],
         chart = [];
     Object.assign(provider, {
-        _context: { workspaceState: { get: () => "configured" } },
+        _context: {
+            workspaceState: {
+                get: (key, fallback) => storage.get(key) ?? fallback ?? "configured",
+                update: async (key, value) => storage.set(key, value)
+            }
+        },
         _probeCoordinator: new ProbeCoordinator(),
         _samplingCoordinator: new SamplingCoordinator(),
         _debugBridge: {
@@ -79,7 +93,7 @@ function fixture() {
         activeReadPlan: () => [{ name: "tick", address: 0x20000000, size: 4 }],
         treesClosed: () => false
     });
-    return { provider, sidebar, chart };
+    return { provider, sidebar, chart, config };
 }
 
 (async () => {
@@ -142,6 +156,41 @@ function fixture() {
         chart.at(-1).intentEnabled
     );
     await p._agentOps.controlSampling("stop");
+
+    await scenario("Agent sampling settings use the Live Watch services and respect the clock lock", async () => {
+        const { provider, chart, config } = fixture();
+        const routes = createAgentRoutes(provider);
+        const settings = await routes["sampling.configure"]({
+            frequencyHz: 37.3,
+            unlimited: true,
+            pointerExpandedOnly: false,
+            clock: { adaptive: false, speedKhz: 5000 }
+        });
+        assert.strictEqual(settings.frequencyHz, 37.3);
+        assert.strictEqual(settings.unlimited, true);
+        assert.strictEqual(settings.pointerExpandedOnly, false);
+        assert.strictEqual(settings.clock.samplingAdapterSpeedKhz, 5000);
+        assert.strictEqual(config.get("sampleFrequencyHz"), 37.3);
+        assert.strictEqual(config.get("samplingAdapterSpeedKhz"), 5000);
+        assert.ok(chart.some((message) => message.type === "liveUnlimited" && message.enabled));
+        assert.ok(chart.some((message) => message.type === "pointerSampling" && !message.expandedOnly));
+        assert.deepStrictEqual((await routes["sampling.status"]()).settings, settings);
+        for (const invalid of [{}, { unlimited: "true" }, { clock: { adaptive: true, speedKhz: 5000 } }])
+            await assert.rejects(routes["sampling.configure"](invalid), { code: "INVALID_PARAMS" });
+        await assert.rejects(routes["sampling.configure"]({ frequencyHz: 12.34 }), {
+            code: "INVALID_SAMPLE_FREQUENCY"
+        });
+        await routes["sampling.start"]();
+        await assert.rejects(routes["sampling.configure"]({ unlimited: false, clock: { adaptive: true } }), {
+            code: "PROBE_CONFIGURATION_BUSY"
+        });
+        assert.strictEqual(provider._sampling.unlimitedEnabled(), true);
+        await routes["sampling.stop"]();
+        const restored = await routes["sampling.configure"]({ unlimited: false, clock: { adaptive: true } });
+        assert.strictEqual(restored.unlimited, false);
+        assert.strictEqual(restored.clock.adaptive, true);
+        assert.strictEqual(restored.clock.samplingAdapterSpeedKhz, 0);
+    });
 
     await scenario("Disconnected sampling keeps its diagnostic after cleanup", async () => {
         const { provider } = fixture();

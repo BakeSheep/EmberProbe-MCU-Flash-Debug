@@ -262,14 +262,28 @@ const named = (report, status) => report.steps.filter((step) => step.status === 
             assert.strictEqual(fake.state.verified, 2);
             assert.strictEqual(report.server.name, "emberprobe");
             assert.ok(!JSON.stringify(report).includes('"id-'), "the report contains a confirmation ID");
-            // The baseline walks the core workflow; these newer inspection tools have their own unit tests. RTT input
-            // is left out because what it does depends on the firmware under test.
+            // These tools have separate software tests. The board baseline leaves editor panels, settings and RTT
+            // files alone. RTT input depends on the firmware under test.
             const notInBaseline = new Set([
                 "probe_select",
+                "probe_scan_targets",
+                "project_discover",
+                "openocd_check",
+                "memory_source_get",
+                "memory_source_set",
+                "svd_list",
+                "svd_bind",
+                "svd_download",
                 "rtt_write",
+                "rtt_configure",
+                "rtt_record",
                 "target_control",
                 "watch_list",
                 "watch_remove",
+                "chart_panels_list",
+                "chart_history_status",
+                "chart_history_clear",
+                "sampling_configure",
                 "variables_list",
                 "debug_evaluate",
                 "memory_read"

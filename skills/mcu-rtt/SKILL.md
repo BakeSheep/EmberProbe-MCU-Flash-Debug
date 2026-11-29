@@ -5,7 +5,7 @@ description: Start or stop MCU RTT logging, read firmware output through EmberPr
 
 # MCU RTT Logging
 
-**MCP first**: if this session provides EmberProbe MCP tools (`rtt_status`, `rtt_read`, `rtt_control`, `rtt_write`), use them; the script here is the fallback. The authorization and hardware rules on this page apply to both.
+**MCP first**: if this session provides EmberProbe MCP tools (`rtt_status`, `rtt_read`, `rtt_control`, `rtt_write`), use them. The script here is the fallback for attachment, status, reading and input. The authorization and hardware rules on this page apply to both.
 
 Use `scripts/rtt.js` from this skill directory. It uses the authenticated EmberProbe Agent Bridge;
 status and reads only inspect host buffers. Start, stop and input share the sidebar's terminals, card and notices.
@@ -19,8 +19,8 @@ status and reads only inspect host buffers. Start, stop and input share the side
 - Start can prepare the probe/driver and launch an owned session when there is no suitable host.
   It returns once attachment launches; retries continue in the background. Poll status until
   `running` or a failure. Do not repeatedly start while waiting.
-- Read RTT settings with `mcu-config`; change RTT settings via `mcu-config` only when the user asks.
-  Do not guess a control block address, broaden a search, change channels or restart firmware to get logs.
+- Inspect the configured and discovered channels with `rtt_status`. Use `rtt_configure` for channels and timestamps when the user asks. A channel change restarts a running attachment, so get fresh buffer cursors afterwards.
+- Use `rtt_record` to save to a new workspace-relative directory. `start` arms logging and `stop` stops writing files. RTT attachment remains controlled by `rtt_control`. Never guess a control block address or restart firmware to get logs.
 
 For failure handling, retries and cross-skill routing, read
 [../_emberprobe/agent-workflow.md](../_emberprobe/agent-workflow.md).

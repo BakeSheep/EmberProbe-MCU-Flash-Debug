@@ -47,6 +47,19 @@ function latestByName(pending, next) {
     return [...new Map([...(pending || []), ...(next || [])].map((sample) => [sample.name, sample])).values()];
 }
 
+function assertSamplingFrequency(frequencyHz) {
+    if (
+        typeof frequencyHz !== "number" ||
+        !Number.isFinite(frequencyHz) ||
+        frequencyHz < 0.1 ||
+        frequencyHz > 200 ||
+        Math.abs(frequencyHz * 10 - Math.round(frequencyHz * 10)) > 1e-8
+    )
+        throw Object.assign(new Error("Sampling frequency must be 0.1 to 200 Hz in 0.1 Hz steps"), {
+            code: "INVALID_SAMPLE_FREQUENCY"
+        });
+}
+
 // Live sampling for the sidebar and the chart panels: which variables each consumer reads, how the merged plan reaches
 // the sampling session or the debug server, and the decode types of each consumer; the sampling session's lifecycle
 // and how samples reach the views. host is the MainViewProvider; vscode and ManagedOpenOcdSession come from it so tests
@@ -487,6 +500,44 @@ class LiveWatchController {
     unlimitedState() {
         return { type: "liveUnlimited", enabled: this.unlimitedEnabled() };
     }
+    settings() {
+        const { type, ...clock } = this.samplingSpeedState();
+        return {
+            frequencyHz: this.frequencyHz,
+            unlimited: this.unlimitedEnabled(),
+            pointerExpandedOnly: this.pointerState().expandedOnly,
+            clock
+        };
+    }
+    async configure(params) {
+        const invalid = (message) => Object.assign(new Error(message), { code: "INVALID_PARAMS" });
+        if (!params || typeof params !== "object" || Array.isArray(params)) throw invalid("Expected sampling settings");
+        const keys = Object.keys(params);
+        if (
+            !keys.length ||
+            keys.some((key) => !["frequencyHz", "unlimited", "pointerExpandedOnly", "clock"].includes(key))
+        )
+            throw invalid("Provide at least one supported sampling setting");
+        const { frequencyHz, unlimited, pointerExpandedOnly, clock } = params;
+        if (frequencyHz !== undefined) assertSamplingFrequency(frequencyHz);
+        if ([unlimited, pointerExpandedOnly].some((value) => value !== undefined && typeof value !== "boolean"))
+            throw invalid("unlimited and pointerExpandedOnly must be booleans");
+        if (clock !== undefined) {
+            if (
+                !clock ||
+                typeof clock !== "object" ||
+                Array.isArray(clock) ||
+                Object.keys(clock).some((key) => !["adaptive", "speedKhz"].includes(key)) ||
+                (clock.adaptive === true && clock.speedKhz !== undefined)
+            )
+                throw invalid("Clock takes adaptive and an optional manual speedKhz");
+            await this.setSamplingSpeed(clock);
+        }
+        if (frequencyHz !== undefined) await this.saveFrequency(frequencyHz);
+        if (unlimited !== undefined) await this.setUnlimited(unlimited);
+        if (pointerExpandedOnly !== undefined) await this.setPointerExpandedOnly(pointerExpandedOnly);
+        return this.settings();
+    }
     _isSamplingSpeedLocked() {
         return Boolean(
             this.intent || this.inUse || this.closing || this.exitUnconfirmed || this.host?._agentOps?.readRunning
@@ -642,16 +693,7 @@ class LiveWatchController {
         return value;
     }
     async saveFrequency(frequencyHz) {
-        if (
-            typeof frequencyHz !== "number" ||
-            !Number.isFinite(frequencyHz) ||
-            frequencyHz < 0.1 ||
-            frequencyHz > 200 ||
-            Math.abs(frequencyHz * 10 - Math.round(frequencyHz * 10)) > 1e-8
-        )
-            throw Object.assign(new Error("Sampling frequency must be 0.1 to 200 Hz in 0.1 Hz steps"), {
-                code: "INVALID_SAMPLE_FREQUENCY"
-            });
+        assertSamplingFrequency(frequencyHz);
         const value = normalizeFrequencyHz(frequencyHz);
         this.setIntervalMs(intervalMsFromHz(value), value);
         this.savingFrequency = true;

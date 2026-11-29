@@ -230,6 +230,7 @@
             const held = chartState.rangeStats;
             if (
                 !held ||
+                !Number.isFinite(held.vMin) ||
                 held.key !== statsKey ||
                 held.norm !== norm ||
                 held.origin !== prepared.origin ||

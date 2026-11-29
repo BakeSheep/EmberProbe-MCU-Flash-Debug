@@ -3798,6 +3798,183 @@ async function remoteHistory() {
             page.close();
         }
     });
+    await scenario(
+        "Automatic Y fitting recovers after timeout recovery, disconnect/reconnect gaps, and empty frames",
+        async () => {
+            // Direct commitFollowClock outage resync vs. normal startup / fast data jumps.
+            const initialClock = VP.commitFollowClock(null, { min: 1000, max: 11000 }, 10920, 10000, "k", 100);
+            assert.strictEqual(initialClock.time, 10920);
+            assert.strictEqual(
+                VP.commitFollowClock(null, { min: 1000, max: 16000 }, 10920, 10000, "k", 180).time,
+                10920,
+                "new clock without resync preserves initial headroom"
+            );
+            const fastJumpClock = VP.commitFollowClock(initialClock, { min: 1000, max: 16000 }, 10920, 10000, "k", 180);
+            assert.strictEqual(
+                fastJumpClock.time,
+                10920,
+                "a data jump within 80 ms wall time preserves smooth headroom"
+            );
+            const outageClock = VP.commitFollowClock(
+                { ...initialClock, committedAt: 100, time: 10920, dataMax: 11000 },
+                { min: 1000, max: 26000 },
+                10920,
+                10000,
+                "k",
+                1100
+            );
+            assert.strictEqual(outageClock.time, 26000, "outages >= 1 s resync the display clock to the new boundary");
+            assert.strictEqual(outageClock.interval, 45);
+            assert.strictEqual(outageClock.peakInterval, 60);
+            const reconnectClock = VP.commitFollowClock(null, { min: 1000, max: 26000 }, 10920, 10000, "k", 1500, true);
+            assert.strictEqual(reconnectClock.time, 26000, "new clock after a >1 s gap starts at bounds.max");
+
+            // Wireless/USB timeout recovery (running stays true, recoveringSampling toggles) and hard disconnect/reconnect.
+            const clock = new FakeClock();
+            const page = render(
+                getLiveWatchContent({}, "en"),
+                {},
+                {
+                    clock,
+                    beforeParse(window) {
+                        window.performance.now = () => clock.now();
+                    }
+                }
+            );
+            try {
+                const { window: w, document: doc } = page;
+                const host = chartHistoryHost(page);
+                const chart = w.chartState;
+                page.send({ type: "watchList", items: [{ name: "a", type: "u32", address: 0x20000000, size: 4 }] });
+                page.send({ type: "liveStatus", running: true });
+                w.applyWindowPreset("10");
+                for (let t = 1000; t <= 11000; t += 100) {
+                    host.samples([{ name: "a", value: 100, t }]);
+                    await clock.advance(100);
+                    host.draw(clock.now());
+                }
+                page.send({
+                    type: "liveStatus",
+                    running: true,
+                    recoveringSampling: true,
+                    canRead: false,
+                    key: "live.samplingReconnecting"
+                });
+                assert.strictEqual(chart.followClock, null, "recovery pauses smooth following");
+                assert.ok(chart.heldFitX, "recovery holds current axes while disconnected");
+                host.store.markGap("panel");
+                await clock.advance(15000);
+                page.send({
+                    type: "liveStatus",
+                    running: true,
+                    recoveringSampling: false,
+                    canRead: true,
+                    key: "sb.sampling"
+                });
+                for (let t = 26000; t <= 27000; t += 100) {
+                    host.samples([{ name: "a", value: 5000 + (t - 26000) / 20, t }]);
+                    await clock.advance(100);
+                    host.draw(clock.now());
+                }
+                assert.ok(chart.bounds.max - chart.x.max < 500, "viewport snaps to live post-recovery data");
+                assert.ok(doc.getElementById("chartEmpty").classList.contains("hidden"));
+                assert.strictEqual(doc.getElementById("chartFit").disabled, false);
+                assert.ok(
+                    chart.y.min >= 4700 && chart.y.min <= 5000 && chart.y.max >= 5040,
+                    "auto Y adapts to post-recovery signal range"
+                );
+
+                // Hard disconnect followed by quick reconnect within < 1 s wall time across a 15 s data gap.
+                page.send({ type: "liveStatus", running: false, error: true, key: "live.connectionClosed" });
+                await clock.advance(200);
+                host.draw(clock.now());
+                page.send({ type: "liveStatus", running: true, key: "sb.sampling" });
+                host.store.markGap("panel");
+                await clock.advance(500);
+                for (let t = 42000; t <= 43000; t += 100) {
+                    host.samples([{ name: "a", value: 9000 + (t - 42000) / 20, t }]);
+                    await clock.advance(100);
+                    host.draw(clock.now());
+                }
+                assert.ok(chart.bounds.max - chart.x.max < 500, "reconnect snaps past the 15 s sample gap");
+                assert.ok(
+                    chart.y.min >= 8500 && chart.y.min <= 9000 && chart.y.max >= 9040,
+                    "auto Y adapts after hard disconnect/reconnect"
+                );
+                await clock.advance(1000);
+                host.draw(clock.now());
+                assert.ok(chart.y.min >= 8950 && chart.y.max <= 9100, "auto Y finishes contracting after hold window");
+
+                // Empty rangeStats cached during smoothFollowing is invalidated as soon as finite data arrives.
+                chart.smoothFollowing = true;
+                chart.smoothCommit = 99;
+                chart.rangeStats = {
+                    key: 99,
+                    source: [],
+                    norm: false,
+                    origin: null,
+                    total: 0,
+                    vMin: Infinity,
+                    vMax: -Infinity,
+                    ranges: new Map()
+                };
+                const emptyRangeEl = doc.createElement("span");
+                const emptyPointsEl = doc.createElement("span");
+                const emptyNoticeEl = doc.createElement("div");
+                paint({
+                    canvas: { clientWidth: 400, clientHeight: 200, width: 400, height: 200 },
+                    ctx: {
+                        setTransform() {},
+                        clearRect() {},
+                        save() {},
+                        restore() {},
+                        beginPath() {},
+                        rect() {},
+                        clip() {},
+                        moveTo() {},
+                        lineTo() {},
+                        stroke() {},
+                        fill() {},
+                        arc() {},
+                        setLineDash() {},
+                        fillText() {},
+                        measureText: () => ({ width: 20 })
+                    },
+                    chartState: chart,
+                    norm: false,
+                    series: [
+                        {
+                            item: { name: "a" },
+                            idx: 0,
+                            arr: [
+                                { t: chart.x.min + 100, v: 1234 },
+                                { t: chart.x.max - 100, v: 1244 }
+                            ]
+                        }
+                    ],
+                    hasBounds: true,
+                    pixelRatio: 1,
+                    style: { fontFamily: "sans-serif", getPropertyValue: () => "" },
+                    elements: { chartEmpty: emptyNoticeEl, points: emptyPointsEl, range: emptyRangeEl },
+                    VP,
+                    padRange: VP.padRange,
+                    fmtNum: String,
+                    colorFor: () => "#1684c5",
+                    formatChartTime: String,
+                    t: String,
+                    now: clock.now(),
+                    smoothY: true,
+                    width: 400,
+                    height: 200
+                });
+                assert.ok(Number.isFinite(chart.rangeStats.vMin), "non-finite cached rangeStats refreshes immediately");
+                assert.ok(chart.y.min <= 1234 && chart.y.max >= 1244);
+                page.assertHealthy();
+            } finally {
+                page.close();
+            }
+        }
+    );
     console.log("Chart page controls, rendering, viewport and remote history tests passed");
 })().catch((error) => {
     console.error(error);

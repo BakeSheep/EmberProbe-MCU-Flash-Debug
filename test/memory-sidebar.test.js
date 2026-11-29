@@ -10,6 +10,7 @@ const { createAgentRoutes } = require("../src/services/agentRoutes");
 const { getModernWebviewContent } = require("../src/modernView");
 const { render } = require("./helpers/render-webview");
 const { FakeClock } = require("./helpers/fake-clock");
+const { scenario } = require("./helpers/scenario");
 const { buildMemoryElf, snapshot, memoryMap, h750Regions } = require("./helpers/memory-fixture");
 const { args } = require("../skills/mcu-elf-analyze/scripts/analyze-elf");
 
@@ -128,6 +129,29 @@ const { args } = require("../skills/mcu-elf-analyze/scripts/analyze-elf");
         assert.strictEqual(refreshes.length, refreshCount + 1, "one refresh follows a burst of linker writes");
         await refreshes.at(-1);
         assert.strictEqual(posted.at(-1).state, "ready");
+        await scenario("MCP saves and resets the sidebar memory source for the selected ELF", async () => {
+            const routes = createAgentRoutes(provider);
+            const script = path.join(temp, "board.ld");
+            fs.writeFileSync(
+                script,
+                "MEMORY {\n FLASH (rx) : ORIGIN = 0x08000000, LENGTH = 256K\n RAM (rw) : ORIGIN = 0x20000000, LENGTH = 128K\n}"
+            );
+            assert.deepStrictEqual(await routes["memory.source.get"](), { elf, file: map });
+            assert.deepStrictEqual(await routes["memory.source.set"]({ file: "board.ld" }), { elf, file: script });
+            assert.strictEqual((await routes["elf.analyze"]({})).source.kind, "linker-script");
+            assert.strictEqual(posted.at(-1).result.source.kind, "linker-script");
+            assert.strictEqual((await routes["elf.analyze"]({ mapFile: map })).source.kind, "map");
+            await assert.rejects(routes["memory.source.set"]({ file: "missing.ld" }), { code: "FILE_NOT_FOUND" });
+            await assert.rejects(routes["memory.source.set"]({ file: "../outside.ld" }), {
+                code: "PATH_OUTSIDE_WORKSPACE"
+            });
+            await assert.rejects(routes["memory.source.set"]({ file: "firmware.elf" }), {
+                code: "INVALID_MEMORY_LAYOUT_PATH"
+            });
+            assert.strictEqual((await routes["memory.source.get"]()).file, script);
+            assert.deepStrictEqual(await routes["memory.source.set"]({ file: "" }), { elf, file: "" });
+            assert.strictEqual((await routes["elf.analyze"]({})).source.kind, "map");
+        });
         let resolveOld;
         const stale = new MemoryAnalysisController({
             vscode,

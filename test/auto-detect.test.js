@@ -11,6 +11,9 @@ const { extractProjectParts, DeviceIdentityService } = require("../src/services/
 const autoDetect = require("../src/autoDetect");
 const flashCommon = require("../skills/_emberprobe/flash-common");
 const { ConfigurationStore } = require("../src/services/configurationStore");
+const { CubeMxConfiguration } = require("../src/services/cubemxConfiguration");
+const { AgentOperations } = require("../src/services/agentOperations");
+const { createAgentRoutes } = require("../src/services/agentRoutes");
 const { loadProvider } = require("./helpers/load-provider");
 
 function elfHeader(machine) {
@@ -332,6 +335,33 @@ const noProbe = async () => ({ probe: "", candidates: [], notes: [] });
             assert.strictEqual((await identity.resolveAsync({ workspacePath: cubeRoot })).device, "STM32C593RET6");
             const conflict = write(cubeRoot, "boot/boot.ioc", "Mcu.UserName=STM32F407VGTx");
             assert.strictEqual((await autoDetect.detectWorkspace(v, { detectProbe: noProbe })).mcu, "");
+            const state = new Map();
+            v.workspace.workspaceFolders = [{ uri: { fsPath: cubeRoot } }];
+            const host = {
+                _context: { workspaceState: state },
+                _availableOpenOcdScripts: async (reveal) => {
+                    assert.strictEqual(reveal, false);
+                    return { targets: ["stm32c5x.cfg", "stm32f4x.cfg"], interfaces: ["stlink.cfg"] };
+                },
+                _probeConnectionService: {
+                    detectProbe: async () => ({ probe: "", candidates: ["stlink.cfg", "xds110.cfg"], notes: [] })
+                }
+            };
+            host._cubemxConfiguration = new CubeMxConfiguration({ context: host._context, vscode: v });
+            host._agentOps = new AgentOperations(host, { vscode: v, ManagedOpenOcdSession: null });
+            const discover = createAgentRoutes(host)["project.discover"];
+            const ambiguous = await discover();
+            assert.deepStrictEqual(ambiguous.iocCandidates, [conflict, project].sort());
+            assert.strictEqual(ambiguous.iocPath, "");
+            assert.strictEqual(ambiguous.mcu, "");
+            assert.strictEqual(state.size, 0, "a preview never persists discovery results");
+            state.set("mcu.iocPath", project);
+            const selectedProject = await discover();
+            assert.strictEqual(selectedProject.iocPath, project);
+            assert.strictEqual(selectedProject.elf, image);
+            assert.strictEqual(selectedProject.mcu, "stm32c5x.cfg");
+            assert.strictEqual(selectedProject.debugger, "stlink.cfg");
+            assert.deepStrictEqual([...state], [["mcu.iocPath", project]]);
             assert.strictEqual(
                 (await autoDetect.detectWorkspace(v, { ioc: project, detectProbe: noProbe })).mcu,
                 "stm32c5x.cfg"

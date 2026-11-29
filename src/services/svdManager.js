@@ -51,6 +51,28 @@ async function findFilesAsync(root, predicate, limit = 1000, maxEntries = Math.m
     return result;
 }
 
+function librarySummary(entry) {
+    if (!entry) return null;
+    return {
+        hash: entry.hash,
+        path: entry.path,
+        device: entry.svd.device,
+        vendor: entry.svd.vendor,
+        source: entry.metadata?.source || "",
+        packageName: entry.metadata?.packageName || "",
+        packageVersion: entry.metadata?.packageVersion || ""
+    };
+}
+
+function sameIdentity(left, right) {
+    return (
+        left.device === right.device &&
+        left.vendor === right.vendor &&
+        left.family === right.family &&
+        left.exact === right.exact
+    );
+}
+
 class SvdManager {
     constructor(options) {
         this.vscode = options.vscode;
@@ -100,11 +122,26 @@ class SvdManager {
         });
     }
 
-    async importAndBind(file, folder, identity, metadata = {}) {
+    /** @param {{ stamp?: string, check?: () => Promise<void> }} [options] */
+    async importAndBind(file, folder, identity, metadata = {}, options = {}) {
+        const { stamp, check } = options;
         const imported = await this.library.importFile(file, metadata, identity?.exact ? identity : null);
-        await this.library.bind(folder.uri, imported.hash);
-        await this.publishBinding(imported);
+        await check?.();
+        await this.applyBinding(folder, imported, stamp);
         return imported;
+    }
+
+    async applyBinding(folder, entry, stamp) {
+        const bound = await this.library.bind(folder.uri, entry?.hash || "", stamp);
+        if (!bound || this.library.bindingStamp(folder.uri) !== bound)
+            throw Object.assign(new Error("SVD binding changed while selecting a library entry"), {
+                code: "SVD_BINDING_CHANGED"
+            });
+        if (entry) await this.publishBinding(entry);
+        else {
+            await this.context.workspaceState.update(this.cacheKeys.svdPath, undefined);
+            this.onStatus({ state: "idle", key: "svd.notConfigured" });
+        }
     }
 
     async publishBinding(imported) {
@@ -176,8 +213,7 @@ class SvdManager {
         const bind = async (entry, source) => {
             if (!current()) return null;
             const now = await this.identityForAsync(folder);
-            if (now.device !== identity.device || now.vendor !== identity.vendor || now.family !== identity.family)
-                return null;
+            if (!sameIdentity(now, identity)) return null;
             if (!current()) return null;
             const boundStamp = await this.library.bind(folder.uri, entry.hash, stamp);
             if (!boundStamp || this.library.bindingStamp(folder.uri) !== boundStamp) return null;
@@ -239,6 +275,7 @@ class SvdManager {
 
     dispose() {
         this.disposed = true;
+        this.activeDownload?.abort();
         this.library.dispose();
     }
 
@@ -270,6 +307,7 @@ class SvdManager {
 
     async switchBinding(folder = this.workspaceForElf()) {
         if (!folder) throw Object.assign(new Error(this.t("msg.openWorkspaceFirst")), { code: "NO_WORKSPACE" });
+        const stamp = this.library.bindingStamp(folder.uri);
         const identity = await this.identityForAsync(folder);
         const list = await this.library.findCompatible(identity.exact ? identity : null);
         /** @type {any[]} */
@@ -291,20 +329,78 @@ class SvdManager {
         if (!selected) return null;
         if (selected.action === "select") return this.selectExisting(folder);
         if (selected.action === "clear") {
-            await this.library.bind(folder.uri, "");
-            await this.context.workspaceState.update(this.cacheKeys.svdPath, undefined);
-            this.onStatus({ state: "idle", key: "svd.notConfigured" });
+            await this.applyBinding(folder, null, stamp);
             return true;
         }
-        await this.library.bind(folder.uri, selected.entry.hash);
-        await this.context.workspaceState.update(this.cacheKeys.svdPath, selected.entry.path);
-        this.onStatus({
-            state: "configured",
-            key: "svd.configured",
-            path: selected.entry.path,
-            device: selected.entry.svd.device
-        });
-        return selected.entry;
+        const entry = await this.library.resolveEntry(selected.entry.hash, identity.exact ? identity : null);
+        await this.assertCurrentIdentity(folder, identity);
+        await this.applyBinding(folder, entry, stamp);
+        return entry;
+    }
+
+    async assertCurrentIdentity(folder, identity) {
+        const current = identity && (await this.identityForAsync(folder));
+        if (
+            this.disposed ||
+            this.workspaceForElf()?.uri.toString() !== folder.uri.toString() ||
+            (identity && !sameIdentity(identity, current))
+        )
+            throw Object.assign(new Error("The selected SVD workspace or target changed"), {
+                code: "SVD_BINDING_CHANGED"
+            });
+    }
+
+    async listLibrary(params = {}) {
+        const { start = 0, count = 50 } = params;
+        if (
+            Object.keys(params).some((key) => !["start", "count"].includes(key)) ||
+            !Number.isSafeInteger(start) ||
+            start < 0 ||
+            !Number.isInteger(count) ||
+            count < 1 ||
+            count > 100
+        )
+            throw Object.assign(new Error("Invalid SVD library page"), { code: "INVALID_PARAMS" });
+        const folder = this.workspaceForElf();
+        if (!folder) throw Object.assign(new Error(this.t("msg.openWorkspaceFirst")), { code: "NO_WORKSPACE" });
+        const identity = await this.identityForAsync(folder);
+        const [entries, binding] = await Promise.all([
+            this.library.findCompatible(identity.exact ? identity : null),
+            this.peekBound(folder)
+        ]);
+        entries.sort((a, b) => a.hash.localeCompare(b.hash));
+        return {
+            identity,
+            binding: librarySummary(binding),
+            entries: entries.slice(start, start + count).map(librarySummary),
+            total: entries.length,
+            ...(start + count < entries.length ? { nextStart: start + count } : {})
+        };
+    }
+
+    async bindLibrary(params) {
+        const hash = params?.hash;
+        if (typeof hash !== "string" || Object.keys(params).length !== 1 || (hash && !/^[a-f0-9]{64}$/.test(hash)))
+            throw Object.assign(new Error("Pass a library hash or an empty string to clear the binding"), {
+                code: "INVALID_SVD_ID"
+            });
+        const folder = this.workspaceForElf();
+        if (!folder) throw Object.assign(new Error(this.t("msg.openWorkspaceFirst")), { code: "NO_WORKSPACE" });
+        const stamp = this.library.bindingStamp(folder.uri);
+        let entry = null;
+        const identity = hash ? await this.identityForAsync(folder) : null;
+        if (identity) {
+            try {
+                entry = await this.library.resolveEntry(hash, identity.exact ? identity : null);
+            } catch (error) {
+                if (error.code === "ENOENT")
+                    throw Object.assign(new Error("SVD library entry was not found"), { code: "SVD_NOT_FOUND" });
+                throw error;
+            }
+        }
+        await this.assertCurrentIdentity(folder, identity);
+        await this.applyBinding(folder, entry, stamp);
+        return { binding: librarySummary(entry) };
     }
 
     async chooseCandidate(candidates, identity) {
@@ -332,17 +428,30 @@ class SvdManager {
         return selected?.candidate || null;
     }
 
-    async downloadOfficial(folder = this.workspaceForElf()) {
+    async downloadForAgent(context) {
+        const result = await this.downloadOfficial(undefined, context);
+        return {
+            state: result ? "configured" : result === false ? "unavailable" : "cancelled",
+            binding: librarySummary(result)
+        };
+    }
+
+    async downloadOfficial(folder = this.workspaceForElf(), context) {
         if (!folder) throw Object.assign(new Error(this.t("msg.openWorkspaceFirst")), { code: "NO_WORKSPACE" });
         if (this.activeDownload)
             throw Object.assign(new Error(this.t("svd.downloadBusy")), { code: "SVD_DOWNLOAD_BUSY" });
         const abort = new AbortController();
         this.activeDownload = abort;
+        const detach = context?.onAbort?.(() => abort.abort());
+        const stamp = this.library.bindingStamp(folder.uri);
         this.onStatus({ state: "downloading", key: "svd.catalog", percent: null });
         try {
+            const assertActive = () => {
+                if (abort.signal.aborted || context?.aborted || this.disposed)
+                    throw Object.assign(new Error("SVD download cancelled"), { code: "DOWNLOAD_CANCELLED" });
+            };
             const identity = await this.identityForAsync(folder);
-            if (abort.signal.aborted)
-                throw Object.assign(new Error("SVD download cancelled"), { code: "DOWNLOAD_CANCELLED" });
+            assertActive();
             return await this.vscode.window.withProgress(
                 {
                     location: this.vscode.ProgressLocation.Notification,
@@ -384,8 +493,7 @@ class SvdManager {
                             progress.report({ message: `${Math.round(event.received / 1024)} KiB` });
                     };
                     const candidates = await this.official.discover(identity, { signal: abort.signal, onProgress });
-                    if (abort.signal.aborted)
-                        throw Object.assign(new Error("Download cancelled"), { code: "DOWNLOAD_CANCELLED" });
+                    assertActive();
                     const candidate = await this.chooseCandidate(candidates, identity);
                     if (!candidate) {
                         if (!candidates.length)
@@ -397,8 +505,7 @@ class SvdManager {
                         this.onStatus({ state: "idle", key: "svd.notConfigured" });
                         return candidates.length ? null : false;
                     }
-                    if (abort.signal.aborted)
-                        throw Object.assign(new Error("Download cancelled"), { code: "DOWNLOAD_CANCELLED" });
+                    assertActive();
                     const downloaded = await this.official.download(candidate, {
                         signal: abort.signal,
                         onProgress,
@@ -420,17 +527,29 @@ class SvdManager {
                     const file = path.join(tmp, "device.svd");
                     try {
                         await fs.promises.writeFile(file, downloaded.buffer, { flag: "wx" });
-                        const imported = await this.importAndBind(file, folder, identity, {
-                            source: "official-cmsis-pack",
-                            sourceUrl: downloaded.sourceUrl,
-                            vendor: candidate.vendor,
-                            device: candidate.device,
-                            core: candidate.core,
-                            packageVendor: candidate.packageVendor,
-                            packageName: candidate.packageName,
-                            packageVersion: candidate.packageVersion,
-                            license: candidate.license.items.map((item) => item.spdx || item.title).join(", ")
-                        });
+                        const imported = await this.importAndBind(
+                            file,
+                            folder,
+                            identity,
+                            {
+                                source: "official-cmsis-pack",
+                                sourceUrl: downloaded.sourceUrl,
+                                vendor: candidate.vendor,
+                                device: candidate.device,
+                                core: candidate.core,
+                                packageVendor: candidate.packageVendor,
+                                packageName: candidate.packageName,
+                                packageVersion: candidate.packageVersion,
+                                license: candidate.license.items.map((item) => item.spdx || item.title).join(", ")
+                            },
+                            {
+                                stamp,
+                                check: async () => {
+                                    await this.assertCurrentIdentity(folder, identity);
+                                    assertActive();
+                                }
+                            }
+                        );
                         this.notify({
                             level: "success",
                             key: "svd.configuredNextDebug",
@@ -456,6 +575,7 @@ class SvdManager {
             }
             return null;
         } finally {
+            detach?.();
             this.activeDownload = null;
         }
     }

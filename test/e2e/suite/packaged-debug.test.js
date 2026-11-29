@@ -36,7 +36,7 @@ async function run() {
                 clearTimeout(timer);
                 reject(error);
             });
-            child.once("exit", (code) => {
+            child.once("close", (code) => {
                 clearTimeout(timer);
                 if (code !== 0) reject(new Error(stderr));
                 else resolve();

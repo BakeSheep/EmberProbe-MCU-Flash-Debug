@@ -486,6 +486,13 @@ module.exports = Object.freeze({
     "sb.connecting": "Connecting",
     "sb.agentConfig": "Agent Configuration",
     "agent.fullAccess": "Allow all Agent operations",
+    "agent.settingsTitle": "Allow the Agent to change these EmberProbe settings?",
+    "agent.settingsApprove": "Apply Settings",
+    "agent.settingsUser": "User settings",
+    "agent.settingsWorkspace": "Workspace settings",
+    "agent.settingsEffects":
+        "These settings can run local executables or scripts, change the external debugger, or write RTT log files.",
+    "agent.settingsExternalStop": "Apply this change only after stopping the external GDB server.",
     "sb.agentSkills": "Agent Skills",
     "sb.mcpServer": "MCP server",
     "skill.installed": "Installed {installed}/{total}",

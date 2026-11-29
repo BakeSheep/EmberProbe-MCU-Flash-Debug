@@ -6,6 +6,7 @@ const os = require("os");
 const path = require("path");
 const { ArchiveEncoder, decodeRecords, FILE_HEADER } = require("../src/services/samplingArchiveFormat");
 const { ChartHistoryService } = require("../src/services/chartHistoryService");
+const { ChartHistoryFeed } = require("../src/services/chartHistoryFeed");
 const { createLivePanelHandler } = require("../src/controllers/livePanelRoutes");
 const { decodeViewport } = require("../src/webview/liveWatch/chartTransport");
 const elfSymbols = require("../src/elfSymbols");
@@ -376,11 +377,11 @@ async function testReclaim(parentDir) {
     const messages = [];
     const entry = { panelId: 1, watchKey: "a", latestSamples: new Map(), post: (m) => messages.push(m) };
     const host = {
-        _historyFeed: { resetWarnings() {}, discardAppend() {} },
         _samplingArchive: archive,
         _chartHistory: history,
         _debugSamplingScope: (key) => key
     };
+    host._historyFeed = new ChartHistoryFeed(host);
     const receive = createLivePanelHandler(host, entry, {});
     const append = (key, t, value) => archive.append([{ name: "tick [i32]", value }], t, key);
     const index = async () => {

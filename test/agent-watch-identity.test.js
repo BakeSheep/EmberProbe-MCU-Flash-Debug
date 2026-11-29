@@ -12,6 +12,8 @@ const { ElfService } = require("../src/services/elfService");
 const { normalizeWatchList } = require("../src/validation");
 const { loadProvider } = require("./helpers/load-provider");
 const { listSymbols } = require("../src/services/agentSymbolList");
+const { scenario } = require("./helpers/scenario");
+const { createAgentRoutes } = require("../src/services/agentRoutes");
 
 const endpointLayout = {
     kind: "struct",
@@ -62,6 +64,43 @@ function provider(symbols) {
 }
 
 (async () => {
+    await scenario("Explicit panel IDs target hidden charts and never fall back to the focused chart", async () => {
+        const { host, stored } = provider(staticSymbols);
+        const focused = { panelId: 1, watchKey: "first", ready: true, panel: { title: "Waveform #1", visible: true } };
+        const hidden = { panelId: 2, watchKey: "second", ready: true, panel: { title: "Waveform #2", visible: false } };
+        host._livePanels = new Map([
+            [1, focused],
+            [2, hidden]
+        ]);
+        host._focusedLivePanel = () => focused;
+        const routes = createAgentRoutes(host);
+        assert.deepStrictEqual(routes["chart.panels.list"](), {
+            focusedPanelId: 1,
+            panels: [
+                { panelId: 1, title: "Waveform #1", visible: true, ready: true },
+                { panelId: 2, title: "Waveform #2", visible: false, ready: true }
+            ]
+        });
+        await routes["watch.add"]({ variables: ["plain"], destination: "chart", panelId: 2 });
+        assert.deepStrictEqual(routes["watch.list"]({ panelId: 2 }).chart.variables, [{ name: "plain", type: "u16" }]);
+        assert.deepStrictEqual(routes["watch.list"]({}).chart, { panelId: 1, variables: [] });
+        await assert.rejects(routes["watch.add"]({ variables: ["plain"], destination: "both", panelId: 3 }), {
+            code: "LIVE_PANEL_NOT_OPEN"
+        });
+        await assert.rejects(routes["watch.remove"]({ variables: ["plain"], panelId: 2 }), { code: "INVALID_PARAMS" });
+        await routes["watch.remove"]({ variables: ["plain"], destination: "chart", panelId: 2 });
+        assert.deepStrictEqual(stored.get("second"), []);
+        assert.strictEqual(stored.size, 1);
+
+        host._elfView.prepareLayouts = async () => {
+            hidden.disposed = true;
+            host._livePanels.set(2, { ...hidden, disposed: false, watchKey: "replacement" });
+        };
+        await assert.rejects(routes["watch.add"]({ variables: ["plain"], destination: "chart", panelId: 2 }), {
+            code: "LIVE_PANEL_NOT_OPEN"
+        });
+        assert.strictEqual(stored.has("replacement"), false);
+    });
     {
         const { host, stored } = provider(staticSymbols);
         const result = await host._agentOps.addWatch({

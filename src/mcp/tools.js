@@ -7,6 +7,8 @@ const fs = require("fs");
 const path = require("path");
 const { READ_ONLY_METHODS, OBSERVATION_METHODS } = require("../../skills/_emberprobe/agent-client");
 const { workspaceOutputPath } = require("../../skills/_emberprobe/file-identity");
+const { MAX_SERVER_COMMANDS: MAX_RTT_CHANNELS } = require("../rttControl");
+const { SETTING_SCHEMAS } = require("../workspaceSettings");
 
 const TOOLSETS = Object.freeze(["core", "debug", "cubemx"]);
 
@@ -19,6 +21,7 @@ const int = (description, minimum, maximum, extra = {}) => ({
     ...extra
 });
 const bool = (description) => ({ type: "boolean", description });
+const panelId = int("Live Watch panel number from chart_panels_list", 1, Number.MAX_SAFE_INTEGER);
 const strings = (description, extra = {}) => ({
     type: "array",
     items: { type: "string", minLength: 1 },
@@ -154,7 +157,7 @@ function csvResult(value, args = {}, context) {
  *   name: string, toolset: string, title: string, description: string, methods: string[],
  *   inputSchema: Record<string, any>,
  *   request?: (args: Record<string, any>, context?: { workspace?: string }) => BridgeRequest,
- *   kind?: "bridge" | "flash", confirm?: boolean, destructive?: boolean, mutates?: boolean,
+ *   kind?: "bridge" | "flash", confirm?: boolean, destructive?: boolean, mutates?: boolean, openWorld?: boolean,
  *   hardware?: boolean, operation?: string, cancel?: (args: Record<string, any>) => BridgeRequest | null,
  *   plan?: (params: Record<string, any>) => BridgeRequest & { context?: Record<string, any> },
  *   result?: (value: any, args?: Record<string, any>, context?: { workspace?: string }) => any
@@ -166,36 +169,55 @@ const TOOLS = [
         name: "config_get",
         toolset: "core",
         title: "Read EmberProbe configuration",
-        description: "Read the workspace ELF, debugger, MCU target, SVD, transport and sampling settings.",
+        description:
+            "Read all EmberProbe settings plus the workspace ELF, debugger, MCU target, SVD and CubeMX project.",
         methods: ["config.get"],
-        inputSchema: object(),
-        request: () => ({ method: "config.get" })
+        inputSchema: object({ resolveOpenOcd: bool("Include the resolved OpenOCD executable path") }),
+        request: (args) =>
+            args.resolveOpenOcd === undefined
+                ? { method: "config.get" }
+                : { method: "config.get", params: { resolveOpenOcd: args.resolveOpenOcd } }
     },
     {
         name: "config_set",
         toolset: "core",
         title: "Update EmberProbe configuration",
         description:
-            "Set workspace configuration values. openocdPath, cubemxPath and cubemx2Path are user-only and are rejected. Set only values the user confirmed; never guess a target or probe.",
+            "Set EmberProbe configuration by key without the emberprobe. prefix. Tool paths, GDB scripts, external GDB and RTT file logging settings require confirmation in VS Code. Set only the values the user requested.",
         methods: ["config.set"],
         inputSchema: object(
             {
                 values: object({
+                    ...SETTING_SCHEMAS,
                     elf: str("ELF path"),
                     debugger: str("OpenOCD interface script"),
                     mcu: str("OpenOCD target script"),
                     svd: str("SVD path; empty clears it"),
-                    iocPath: str("CubeMX .ioc path"),
-                    transport: str("Transport", { enum: ["auto", "swd", "jtag", "hla_swd", "hla_jtag"] }),
-                    rtos: str("OpenOCD RTOS awareness name, case-sensitive; empty disables"),
-                    adapterSpeedKhz: int("Adapter clock in kHz", 0, 2147483647),
-                    sampleFrequencyHz: { type: "number", minimum: 0.1, maximum: 200 },
-                    tclPort: int("OpenOCD Tcl port", 1, 65535)
+                    iocPath: str("CubeMX .ioc or .ioc2 path")
                 })
             },
             ["values"]
         ),
         request: (args) => ({ method: "config.set", params: { values: args.values } })
+    },
+    {
+        name: "project_discover",
+        toolset: "core",
+        title: "Discover workspace project files and scripts",
+        description:
+            "Preview ELF recommendations, CubeMX .ioc/.ioc2 files, and matching OpenOCD target and interface scripts. Review candidates before applying settings with config_set.",
+        methods: ["project.discover"],
+        inputSchema: object(),
+        request: () => ({ method: "project.discover", timeoutMs: 60000 })
+    },
+    {
+        name: "openocd_check",
+        toolset: "core",
+        title: "Check the OpenOCD environment",
+        description: "Check the configured or bundled executable, resolved path, and reported version.",
+        methods: ["openocd.check"],
+        inputSchema: object(),
+        request: () => ({ method: "openocd.check", timeoutMs: 60000 })
     },
     {
         name: "probe_list",
@@ -226,6 +248,17 @@ const TOOLS = [
             "deviceId"
         ]),
         request: (args) => ({ method: "probe.select", params: { deviceId: args.deviceId } })
+    },
+    {
+        name: "probe_scan_targets",
+        toolset: "core",
+        title: "Read target identities through connected probes",
+        description:
+            "Read target identities with the workspace's OpenOCD target script when the probes are available. Pass an exact deviceId from probe_list for a single probe.",
+        methods: ["probe.scan.targets"],
+        hardware: true,
+        inputSchema: object({ deviceId: str("Exact device id from probe_list", { minLength: 1, maxLength: 512 }) }),
+        request: (args) => ({ method: "probe.scan.targets", params: args, timeoutMs: 60000 })
     },
     {
         name: "chip_read",
@@ -278,6 +311,25 @@ const TOOLS = [
             linkerScript: str("Linker script path")
         }),
         request: (args) => ({ method: "elf.analyze", params: args })
+    },
+    {
+        name: "memory_source_get",
+        toolset: "core",
+        title: "Read the memory analysis source",
+        description: "Read the saved source override for the selected ELF. An empty file means automatic discovery.",
+        methods: ["memory.source.get"],
+        inputSchema: object(),
+        request: () => ({ method: "memory.source.get" })
+    },
+    {
+        name: "memory_source_set",
+        toolset: "core",
+        title: "Set the memory analysis source",
+        description:
+            "Choose an existing workspace linker .map or .ld file for the selected ELF, or pass an empty file to restore automatic discovery.",
+        methods: ["memory.source.set"],
+        inputSchema: object({ file: str("Workspace .map or .ld path, or empty to reset") }, ["file"]),
+        request: (args) => ({ method: "memory.source.set", params: args })
     },
     {
         name: "flash_program",
@@ -406,7 +458,7 @@ const TOOLS = [
             lastSeconds: { type: "number", exclusiveMinimum: 0, description: "Relative range ending now" },
             from: { type: ["string", "number"], description: "ISO 8601 UTC (ending in Z) or epoch ms" },
             to: { type: ["string", "number"], description: "ISO 8601 UTC (ending in Z) or epoch ms; default now" },
-            panelId: int("Chart panel number; default the focused panel", 1, 1000),
+            panelId,
             outputPath: str("Workspace-relative file to write the CSV to, e.g. exports/run.csv; overwritten", {
                 minLength: 1
             })
@@ -444,13 +496,14 @@ const TOOLS = [
                     additionalProperties: { type: "string" },
                     description: "Explicit types by name"
                 },
-                destination: str("Where to add them", { enum: ["sidebar", "chart", "both"], default: "sidebar" })
+                destination: str("Where to add them", { enum: ["sidebar", "chart", "both"], default: "sidebar" }),
+                panelId
             },
             ["variables"]
         ),
         request: (args) => ({
             method: "watch.add",
-            params: { variables: args.variables, types: args.types || {}, destination: args.destination || "sidebar" }
+            params: { ...args, types: args.types || {}, destination: args.destination || "sidebar" }
         })
     },
     {
@@ -458,10 +511,10 @@ const TOOLS = [
         toolset: "core",
         title: "List watched variables",
         description:
-            "List the sidebar watch list and the focused chart panel's variables, which sampling_control start samples.",
+            "List the sidebar watch list and a chart panel's variables. Defaults to the focused chart, or its saved default list when closed.",
         methods: ["watch.list"],
-        inputSchema: object(),
-        request: () => ({ method: "watch.list" })
+        inputSchema: object({ panelId }),
+        request: (args) => ({ method: "watch.list", params: args })
     },
     {
         name: "watch_remove",
@@ -474,14 +527,46 @@ const TOOLS = [
         inputSchema: object(
             {
                 variables: strings("Stored or display names", { minItems: 1, maxItems: 64 }),
-                destination: str("Where to remove them", { enum: ["sidebar", "chart", "both"], default: "sidebar" })
+                destination: str("Where to remove them", { enum: ["sidebar", "chart", "both"], default: "sidebar" }),
+                panelId
             },
             ["variables"]
         ),
         request: (args) => ({
             method: "watch.remove",
-            params: { variables: args.variables, destination: args.destination || "sidebar" }
+            params: { ...args, destination: args.destination || "sidebar" }
         })
+    },
+    {
+        name: "chart_panels_list",
+        toolset: "core",
+        title: "List Live Watch panels",
+        description:
+            "List open waveform panels, including hidden panels, with their numbers, titles, readiness and focus.",
+        methods: ["chart.panels.list"],
+        inputSchema: object(),
+        request: () => ({ method: "chart.panels.list" })
+    },
+    {
+        name: "chart_history_status",
+        toolset: "core",
+        title: "Inspect a Live Watch archive",
+        description:
+            "Return recorded series, row count, time range and archive capacity state for a panel. Default: focused panel.",
+        methods: ["chart.history.status"],
+        inputSchema: object({ panelId }),
+        request: (args) => ({ method: "chart.history.status", params: args })
+    },
+    {
+        name: "chart_history_clear",
+        toolset: "core",
+        title: "Clear one Live Watch panel's history",
+        description:
+            "Discard history for this panel in the selected session. Sampling continues. Call only when the user asks to clear that history.",
+        methods: ["chart.history.clear"],
+        destructive: true,
+        inputSchema: object({ panelId }, ["panelId"]),
+        request: (args) => ({ method: "chart.history.clear", params: args })
     },
     {
         name: "variables_list",
@@ -501,7 +586,8 @@ const TOOLS = [
         name: "rtt_status",
         toolset: "core",
         title: "Read RTT logging status",
-        description: "Report RTT attachment state, channels, buffer cursors and errors without touching hardware.",
+        description:
+            "Report RTT attachment state, configured and discovered channels, recording, buffer cursors and errors without touching hardware.",
         methods: ["rtt.status"],
         inputSchema: object(),
         request: () => ({ method: "rtt.status" })
@@ -534,6 +620,55 @@ const TOOLS = [
         request: (args) => ({ method: `rtt.${args.action}`, params: {} })
     },
     {
+        name: "rtt_configure",
+        toolset: "core",
+        title: "Configure RTT channels and timestamps",
+        description:
+            "Set the collected up channels or host timestamps. Changing channels restarts a live RTT attachment and refreshes its buffer cursors.",
+        methods: ["rtt.configure"],
+        hardware: true,
+        inputSchema: {
+            ...object({
+                channels: {
+                    type: "array",
+                    items: { type: "integer", minimum: 0, maximum: 255 },
+                    minItems: 1,
+                    maxItems: MAX_RTT_CHANNELS,
+                    uniqueItems: true,
+                    description: "Up channels to collect. Retained channels keep their per-channel settings."
+                },
+                timestamps: bool("Prefix formatted output with host timestamps.")
+            }),
+            minProperties: 1
+        },
+        request: (args) => ({ method: "rtt.configure", params: args })
+    },
+    {
+        name: "rtt_record",
+        toolset: "core",
+        title: "Start or stop saving RTT output",
+        description:
+            "Arm recording to a new workspace-relative directory or stop saving. The RTT attachment has its own start and stop controls.",
+        methods: ["rtt.record"],
+        inputSchema: {
+            ...object(
+                {
+                    action: str("Recording action", { enum: ["start", "stop"] }),
+                    outputDirectory: str("New workspace-relative directory, required for start", {
+                        minLength: 1,
+                        maxLength: 512
+                    }),
+                    raw: bool("Save raw bytes. Omitted uses the terminal's configured log format.")
+                },
+                ["action"]
+            ),
+            if: { properties: { action: { const: "start" } } },
+            then: { required: ["outputDirectory"] },
+            else: { maxProperties: 1 }
+        },
+        request: (args) => ({ method: "rtt.record", params: args })
+    },
+    {
         name: "rtt_write",
         toolset: "core",
         title: "Send input to firmware over RTT",
@@ -564,10 +699,42 @@ const TOOLS = [
         name: "sampling_status",
         toolset: "core",
         title: "Read live sampling status",
-        description: "Report whether persistent live sampling is running and at what rate.",
+        description:
+            "Report whether persistent live sampling is running, its measured rate and its saved sampling settings.",
         methods: ["sampling.status"],
         inputSchema: object(),
         request: () => ({ method: "sampling.status" })
+    },
+    {
+        name: "sampling_configure",
+        toolset: "core",
+        title: "Configure Live Watch sampling",
+        description:
+            "Set persistent sampling options shared with Live Watch. Unlimited mode takes effect only in standalone sampling. Stop sampling before changing the SWD clock.",
+        methods: ["sampling.configure"],
+        inputSchema: {
+            ...object({
+                frequencyHz: {
+                    type: "number",
+                    minimum: 0.1,
+                    maximum: 200,
+                    description: "Capped frequency in 0.1 Hz steps."
+                },
+                unlimited: bool("Request unlimited standalone sampling. Set false to return to capped mode."),
+                pointerExpandedOnly: bool("Sample runtime pointer paths only when opened in their waveform panel."),
+                clock: object(
+                    {
+                        adaptive: bool("Use the adaptive sampling SWD clock."),
+                        speedKhz: int("Manual SWD clock in 1000 kHz steps, when adaptive is false.", 1000, 20000, {
+                            multipleOf: 1000
+                        })
+                    },
+                    ["adaptive"]
+                )
+            }),
+            minProperties: 1
+        },
+        request: (args) => ({ method: "sampling.configure", params: args })
     },
     {
         name: "sampling_control",
@@ -588,6 +755,42 @@ const TOOLS = [
             method: `sampling.${args.action}`,
             params: args.action === "start" && args.intervalMs !== undefined ? { intervalMs: args.intervalMs } : {}
         })
+    },
+    {
+        name: "svd_list",
+        toolset: "core",
+        title: "List compatible SVD library entries",
+        description: "List compatible entries and the current workspace binding. Use nextStart to fetch the next page.",
+        methods: ["svd.list"],
+        inputSchema: object({
+            start: int("Zero-based offset", 0, Number.MAX_SAFE_INTEGER),
+            count: int("Page size", 1, 100)
+        }),
+        request: (args) => ({ method: "svd.list", params: args })
+    },
+    {
+        name: "svd_bind",
+        toolset: "core",
+        title: "Bind a library SVD",
+        description:
+            "Bind a compatible SVD from svd_list to the workspace, or pass an empty hash to clear the binding.",
+        methods: ["svd.bind"],
+        inputSchema: object(
+            { hash: str("Library SHA-256 hash, or empty to clear", { pattern: "^(?:[a-f0-9]{64})?$" }) },
+            ["hash"]
+        ),
+        request: (args) => ({ method: "svd.bind", params: args })
+    },
+    {
+        name: "svd_download",
+        toolset: "core",
+        title: "Download an official SVD",
+        description:
+            "Find and bind the official CMSIS-Pack SVD for the workspace MCU. Resolve candidate choices and accept any required license in VS Code.",
+        methods: ["svd.download"],
+        openWorld: true,
+        inputSchema: object(),
+        request: () => ({ method: "svd.download", timeoutMs: 300000 })
     },
     {
         name: "peripherals_list",
@@ -1039,7 +1242,7 @@ function annotations(tool) {
         readOnlyHint: observation,
         destructiveHint: !!tool.destructive,
         idempotentHint: tool.methods.every((method) => READ_ONLY_METHODS.has(method)),
-        openWorldHint: false
+        openWorldHint: !!tool.openWorld
     };
 }
 

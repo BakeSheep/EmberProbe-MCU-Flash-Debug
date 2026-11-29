@@ -21,6 +21,7 @@ const { SYSTEM_CLOCK } = require("../samplingClock");
 const { AnsiStripper, createRttFormatter } = require("../rttLineFormatter");
 const { RttLogWriter } = require("./rttLogWriter");
 const { MAX_SERVER_COMMANDS: MAX_CHANNELS } = require("../rttControl");
+const { leavesDirectory, workspaceOutputPath } = require("../../skills/_emberprobe/file-identity");
 
 // Terminal responsiveness versus host wakeups; every read is a plain buffer access, so this stays cheap.
 const POLL_INTERVAL_MS = 50;
@@ -113,6 +114,7 @@ class RttTerminalService {
         this._t = t || ((key) => key);
         // The file the save button chose applies to this window only and overrides the logFile settings.
         this._logChoice = null;
+        this._agentLog = null;
         this._lastLogDirectory = null;
         const configured = settings || (() => ({}));
         this._settings = () => this._withLogChoice(configured());
@@ -183,7 +185,12 @@ class RttTerminalService {
 
     async toggleTimestamps() {
         const config = this._vscode.workspace.getConfiguration("emberprobe");
-        await config.update("rtt.timestamps", !config.get("rtt.timestamps", false), this._configurationTarget());
+        await this.setTimestamps(!config.get("rtt.timestamps", false));
+    }
+
+    async setTimestamps(enabled) {
+        const config = this._vscode.workspace.getConfiguration("emberprobe");
+        await config.update("rtt.timestamps", enabled, this._configurationTarget());
         this.settingsChanged();
     }
 
@@ -191,11 +198,8 @@ class RttTerminalService {
     // folder used last; the choice is not written to the settings, so the next start asks again.
     async saveLog() {
         const config = this._vscode.workspace.getConfiguration("emberprobe");
-        if (this._logChoice || config.get("rtt.logFile.enabled", false)) {
-            this._logChoice = null;
-            if (config.get("rtt.logFile.enabled", false))
-                await config.update("rtt.logFile.enabled", false, this._configurationTarget());
-            this.settingsChanged();
+        if (this._logChoice || this._agentLog || config.get("rtt.logFile.enabled", false)) {
+            await this.stopRecording();
             return false;
         }
         const settings = this._settings();
@@ -223,13 +227,70 @@ class RttTerminalService {
         return true;
     }
 
+    async stopRecording() {
+        this.flush();
+        const config = this._vscode.workspace.getConfiguration("emberprobe");
+        if (!this._agentLog && config.get("rtt.logFile.enabled", false))
+            await config.update("rtt.logFile.enabled", false, this._configurationTarget());
+        this._logChoice = this._agentLog = null;
+        this.settingsChanged();
+    }
+
+    startAgentRecording(outputDirectory, raw = this._settings().logRaw === true) {
+        const workspace = this._vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+        if (!workspace) throw Object.assign(new Error("Open a workspace to record RTT"), { code: "NO_WORKSPACE" });
+        const requested = workspaceOutputPath(workspace, outputDirectory, "outputDirectory");
+        if (this._agentLog?.requested === requested && this._agentLog.raw === raw) return;
+        if (this._settings().logEnabled)
+            throw Object.assign(new Error("Stop the current RTT recording before choosing a new directory"), {
+                code: "RTT_RECORDING_ACTIVE"
+            });
+        fs.mkdirSync(path.dirname(requested), { recursive: true });
+        const directory = path.join(fs.realpathSync(path.dirname(requested)), path.basename(requested));
+        if (leavesDirectory(path.relative(fs.realpathSync(workspace), directory)))
+            throw Object.assign(new Error("RTT recording directory is outside the workspace"), {
+                code: "PATH_OUTSIDE_WORKSPACE"
+            });
+        try {
+            fs.mkdirSync(directory);
+        } catch (error) {
+            if (error.code !== "EEXIST") throw error;
+            throw Object.assign(new Error("RTT recording needs a new output directory"), {
+                code: "RTT_RECORDING_DIRECTORY_EXISTS"
+            });
+        }
+        const identity = fs.statSync(directory);
+        this.flush();
+        this._agentLog = {
+            requested,
+            directory,
+            raw,
+            file: path.join(directory, raw ? "rtt.bin" : "rtt.log"),
+            validatePath: (file) => {
+                const current = fs.lstatSync(directory);
+                const target = fs.lstatSync(file, { throwIfNoEntry: false });
+                if (
+                    fs.realpathSync(requested) !== directory ||
+                    !current.isDirectory() ||
+                    current.dev !== identity.dev ||
+                    current.ino !== identity.ino ||
+                    (target && (!target.isFile() || target.nlink !== 1))
+                )
+                    throw Object.assign(new Error("RTT recording path changed"), { code: "PATH_OUTSIDE_WORKSPACE" });
+            }
+        };
+        this.settingsChanged();
+    }
+
     _withLogChoice(settings) {
-        if (!this._logChoice) return settings;
+        const logFile = this._agentLog?.file || this._logChoice;
+        if (!logFile) return settings;
         return {
             ...settings,
             logEnabled: true,
-            logFile: this._logChoice,
-            logDirectory: path.dirname(this._logChoice)
+            logFile,
+            logDirectory: path.dirname(logFile),
+            logRaw: this._agentLog?.raw ?? settings.logRaw
         };
     }
 
@@ -284,20 +345,66 @@ class RttTerminalService {
             );
             return false;
         }
-        const order = [...next].sort((a, b) => a - b);
+        return this.setChannels([...next], "user");
+    }
+
+    async setChannels(channels, origin) {
+        if (
+            !Array.isArray(channels) ||
+            !channels.length ||
+            channels.length > MAX_CHANNELS ||
+            channels.some((index) => !Number.isInteger(index) || index < 0 || index > 255) ||
+            new Set(channels).size !== channels.length
+        )
+            throw Object.assign(new Error(`Select 1 to ${MAX_CHANNELS} distinct RTT channels from 0 to 255`), {
+                code: "RTT_INVALID_CHANNELS"
+            });
+        const config = this._vscode.workspace.getConfiguration("emberprobe");
+        const configured = channelEntries(config.get("rtt.channels", [0]));
+        const selected = new Set(configured.map((entry) => entry.index));
+        const order = [...channels].sort((a, b) => a - b);
+        if (this._changingChannels)
+            throw Object.assign(new Error("RTT channels are already being changed"), {
+                code: "RTT_CHANNEL_CHANGE_BUSY"
+            });
         if (order.length === selected.size && order.every((index) => selected.has(index))) return true;
         const kept = new Map(configured.map((entry) => [entry.index, entry.raw]));
-        await config.update(
-            "rtt.channels",
-            order.map((index) => kept.get(index) ?? index),
-            this._configurationTarget()
-        );
-        this._postStatus();
-        if (this.state !== "stopped") {
-            await this.stopCommand();
-            await this.startCommand();
+        this._changingChannels = true;
+        try {
+            await config.update(
+                "rtt.channels",
+                order.map((index) => kept.get(index) ?? index),
+                this._configurationTarget()
+            );
+            this._postStatus();
+            if (this.state !== "stopped") {
+                await this.stopCommand();
+                await this._startCommand(origin);
+            }
+        } finally {
+            this._changingChannels = false;
         }
         return true;
+    }
+
+    agentSettings() {
+        const { channels, timestamps, logEnabled, logRaw, logMaxBytes } = this._settings();
+        return {
+            selectedChannels: channelEntries(channels ?? [0]).map((entry) => entry.index),
+            timestamps: timestamps === true,
+            recording: {
+                enabled: logEnabled === true,
+                raw: logRaw === true,
+                maxBytesPerFile: clampLogBytes(logMaxBytes),
+                outputDirectory: this._agentLog?.directory ?? null,
+                files: this._active()
+                    .filter((entry) => entry.log?.file)
+                    .map((entry) => ({ channel: entry.channel, path: entry.log.file })),
+                failedChannels: this._active()
+                    .filter((entry) => entry.logFailed)
+                    .map((entry) => entry.channel)
+            }
+        };
     }
 
     _configurationTarget() {
@@ -588,6 +695,7 @@ class RttTerminalService {
         const log = new RttLogWriter({
             maxBytes,
             raw,
+            validatePath: this._agentLog?.validatePath,
             onError: (error) => {
                 entry.logFailed = file;
                 if (entry.log === log) entry.log = null;

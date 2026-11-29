@@ -194,6 +194,7 @@ class ProbeConnectionService {
         return Promise.all(
             probes.map(async ({ device, probe, probeSerial }) => {
                 let identity = null;
+                let reason;
                 try {
                     identity = normalizeTargetIdentity(
                         await this.identifyTarget({
@@ -206,11 +207,12 @@ class ProbeConnectionService {
                             successfulConnection: null
                         })
                     );
-                } catch {
+                } catch (error) {
                     // Not readable now: the card shows no chip.
+                    reason = error?.code;
                 }
                 this.rememberTargetReading(device, identity);
-                return [device.id, identity];
+                return [device.id, identity, identity ? undefined : reason || "TARGET_IDENTITY_UNAVAILABLE"];
             })
         );
     }

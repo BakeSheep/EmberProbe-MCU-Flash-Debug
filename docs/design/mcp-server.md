@@ -101,14 +101,22 @@ MCP 固定暴露 `core`、`debug` 和 `cubemx` 的全部工具和工作流提示
 - 注解：`readOnlyHint` 由 `agent-client.js` 的 `READ_ONLY_METHODS`（可重试的只读方法）与 `OBSERVATION_METHODS`（不改变状态但可能访问硬件的方法）派生；`flash_program`、写入、CubeMX 生成与 `debug_control` 标记为 `destructiveHint`；所有工具 `openWorldHint: false`。
 - schema 手写在 `src/mcp/tools.js`，全部 `additionalProperties: false`；`probeSerial` 保持字符串原样传递。最终校验仍由 Bridge 完成。
 - 漂移测试（`test/mcp-tools.test.js`）要求每个工具对应现有的 Bridge 路由，每个路由要么被映射，要么列入显式排除清单。
+- `config_get` 返回贡献清单中的全部设置和既有工作区选择。`config_set.values` 从同一清单生成字段，使用省略 `emberprobe.` 的平铺键。Bridge 复验类型、取值及 RTT 搜索范围等运行时约束。机器级工具路径写入用户设置，资源级外部 GDB 设置在多根工作区按 Bridge 主文件夹保存，其余设置写入工作区。工具路径、脚本、外部 GDB 和日志文件设置由 VS Code 显示具体变更并确认。
 - `flash_program` / `flash_verify` 先在服务器进程内运行与 skill 相同的预检（`flash-common.preflight`）；`ready === false` 时直接返回 `diagnostics` 与 `notes`，不进入确认。已有 24 小时工作区授权时直接执行，并在结果的 `authorization.trustedExpiresAt` 中报告到期时间。
 - `debug_inspect` 的 `frame` 与 `reference` 是 Bridge 在上一次列表中返回的字符串句柄（`stackFrames[].frame`、`scopes[].reference`、`variables[].reference`），不是 DAP 整数；整数在 schema 校验时即被拒绝。句柄在恢复运行、写入、控制台命令或切换会话后失效，需要重新列出。
 - `debug_evaluate` 在已暂停的原生会话中以 DAP `hover` 上下文求值，只接受无副作用的变量路径（全局/局部变量、成员、下标、`*ptr`）；含赋值、`++`/`--` 或函数调用的表达式在到达调试器前以 `DEBUG_EXPRESSION_REJECTED` 拒绝。读取方式与 Variables 视图相同：经指针访问外设地址时同样会读取该地址。返回的 `reference` 是与 `debug_inspect` 共用的句柄。
 - `memory_read` 在已暂停的原生会话中读取最多 4096 字节，只允许 Cortex-M 的 Code 与 SRAM 区（`0x00000000`–`0x3FFFFFFF`），其他地址返回 `MEMORY_REGION_NOT_ALLOWED`：外设、外部设备与系统区的读取可能清除状态位或弹出 FIFO，外设寄存器改用按 SVD 检查读副作用的 `peripherals_read`。
 - `target_control` 不需要调试会话即可暂停、继续或复位目标，对应侧栏芯片卡片的按钮；需要先用 `chip_read` 在相同探针与目标上读取一次（否则 `CHIP_NOT_READ` / `CHIP_INFO_STALE`），调试、采样或烧录期间返回 `PROBE_BUSY`。动作已生效但随后的芯片信息刷新失败时，结果仍返回新的 `targetState` 并附 `refreshError`，不按失败处理。
 - `variables_list` 在扩展已加载的 ELF 符号表（`variables_read` 解析名称所用的同一份）中按名称、显示名或源文件做不区分大小写的子串搜索，分页返回地址、大小、DWARF 标量类型与 `composite` 标记；`nextStart` 存在时还有下一页。它对应 skill 的 `read.js --list`，但后者在本地解析工作区中最新的 ELF。
-- `watch_list` 返回侧栏观察列表与当前聚焦图表面板（`sampling_control start` 采样的范围）中保存的原始名称与显示名；`watch_remove` 接受原始名称或显示名，复合变量名会同时移除其成员（如 `sensor` 移除 `sensor.x`、`sensor[0]`），已记录的图表历史保留。
+- `chart_panels_list` 返回活动面板 ID、可见性、就绪状态和最近聚焦的面板。`watch_list`、`watch_add`、`watch_remove` 接受可选 `panelId`。显式 ID 只接受已就绪面板，省略时沿用聚焦面板和默认列表回退行为。`watch_remove` 识别原始名称、显示名和复合变量路径，已记录的历史保留。
+- `chart_history_status` 读取该面板在当前会话的归档摘要。`chart_history_clear` 需要显式 `panelId`，与波形页面共用 `ChartHistoryFeed.clear`。宿主递增历史版本并通知页面，使晚到的视口和导出结果失效。归档按会话和面板的存储键隔离。
+- `sampling_configure` 调用 `LiveWatchController` 的频率、不限速、指针采样和 SWD 时钟设置。时钟沿用采样占用检查，`sampling_status.settings` 同时暴露配置值与有效时钟。
+- `rtt_configure` 与 RTT 终端共用设置和通道重启流程。重启继续使用 Agent 启动来源。`rtt_record` 在 Bridge 所属工作区中新建录制目录，复用终端的逐通道写入、格式化和轮转。写入和轮转校验目录身份与文件类型。`rtt_status` 返回固件报告的通道、当前配置和录制状态。
 - `probe_select` 接收用户指定的、由 `probe_list` 返回的准确设备 ID。Bridge 复用侧栏选择服务校验设备和占用状态，然后更新工作区探针记录。详见[探针选择设计](probe-selection.md#agent-与命令行)。
+- `project_discover` 复用侧栏工程发现和 CubeMX 工程扫描，返回推荐值、候选和排除原因。需要采用推荐值时调用 `config_set`。`openocd_check` 复用侧栏状态服务检查当前配置的可执行文件。
+- `probe_scan_targets` 复用连接探针卡片的芯片身份读取。它校验目标配置变化和探针占用，取得 `targetScan` 租约后执行短连接。结果按设备给出身份或失败原因，且仅更新连接探针读数缓存。
+- `svd_list` 和 `svd_bind` 使用 SVD 库的 SHA-256 条目 ID。`svd_download` 复用官方 CMSIS-Pack 来源、候选选择、许可证确认和验证流程。下载结果会重新核对目标身份和绑定版本，再写入当前工作区绑定。
+- `memory_source_get` 和 `memory_source_set` 与侧栏共用按 ELF 路径保存的内存分析来源。路径由分析服务校验，保存后重新分析并更新文件监听。单次 `elf_analyze` 的布局参数优先于保存的选择。
 
 ## 确认
 

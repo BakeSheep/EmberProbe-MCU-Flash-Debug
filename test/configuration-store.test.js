@@ -6,7 +6,6 @@ const assert = require("assert");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const { assertAgentSettable } = require("../src/services/configurationStore");
 const { createFixture } = require("./helpers/service-fixture");
 
 scenario("Expose grouped bilingual settings without removed configuration keys", () => {
@@ -30,6 +29,11 @@ scenario("Expose grouped bilingual settings without removed configuration keys",
         assert.ok(groups[0].properties[`emberprobe.${key}`], `${key} belongs with tools and paths`);
     for (const key of ["transport", "cmsisDapQuirk", "rtos", "prettyPrintingMode", "prettyPrinterFiles"])
         assert.ok(groups[1].properties[`emberprobe.${key}`], `${key} belongs with connection and debugging`);
+    assert.match(groups[0].properties["emberprobe.openocdPath"].description, /留空或填写 'openocd' 时使用内置版本/);
+    assert.doesNotMatch(
+        groups[1].properties["emberprobe.cmsisDapQuirk"].description,
+        /ATK-HS-V3|略微降低|lower throughput/
+    );
     const entries = groups.flatMap((group) => Object.entries(group.properties));
     const keys = entries.map(([key]) => key);
     assert.strictEqual(keys.length, 36);
@@ -78,15 +82,13 @@ scenario("Expose grouped bilingual settings without removed configuration keys",
         assert.strictEqual(fixture.changed, 2);
         settings.set("cubemxPath", "C:/ST/STM32CubeMX.exe");
         assert.strictEqual(store.snapshot().cubemxPath, "C:/ST/STM32CubeMX.exe");
-        assert.throws(() => assertAgentSettable({ cubemxPath: "other.exe" }), { code: "CONFIG_KEY_FORBIDDEN" });
-        await assert.rejects(store.update({ iocPath: "", cubemxPath: "other.exe" }), { code: "CONFIG_KEY_FORBIDDEN" });
+        await assert.rejects(store.update({ iocPath: "", cubemxPath: "other.exe" }), { code: "CONFIRMATION_DENIED" });
         assert.strictEqual(store.snapshot().iocPath, selected.iocPath);
-        await scenario("Expose the machine CubeMX2 path without allowing Agent changes", async () => {
+        await scenario("Preserve the machine CubeMX2 path if host approval is unavailable", async () => {
             settings.set("cubemx2Path", "D:/tools/stm32cubemx2-1.1.2.exe");
             assert.strictEqual(store.snapshot().cubemx2Path, "D:/tools/stm32cubemx2-1.1.2.exe");
-            assert.throws(() => assertAgentSettable({ cubemx2Path: "other.exe" }), { code: "CONFIG_KEY_FORBIDDEN" });
             await assert.rejects(store.update({ iocPath: "", cubemx2Path: "other.exe" }), {
-                code: "CONFIG_KEY_FORBIDDEN"
+                code: "CONFIRMATION_DENIED"
             });
             assert.strictEqual(store.snapshot().iocPath, selected.iocPath);
         });
@@ -138,18 +140,9 @@ scenario("Expose grouped bilingual settings without removed configuration keys",
         assert.strictEqual((await store.update({ sampleFrequencyHz: 30.5 })).sampleFrequencyHz, 30.5);
         await assert.rejects(store.update({ sampleFrequencyHz: 30.55 }), { code: "INVALID_CONFIG_VALUE" });
 
-        // Keys the Agent Bridge may not change: openocdPath could point probe calls at any executable and must be
-        // refused
-        assert.throws(
-            () => assertAgentSettable({ openocdPath: "/tmp/evil" }),
-            (error) => error.code === "CONFIG_KEY_FORBIDDEN" && error.retryable === false
-        );
-        assert.throws(
-            () => assertAgentSettable({ mcu: "stm32f4x.cfg", openocdPath: "openocd" }),
-            (error) => error.code === "CONFIG_KEY_FORBIDDEN"
-        );
-        assert.doesNotThrow(() => assertAgentSettable({ mcu: "stm32f4x.cfg", tclPort: 7777 }));
-        assert.doesNotThrow(() => assertAgentSettable(undefined));
+        await assert.rejects(store.update({ mcu: "stm32f4x.cfg", openocdPath: "openocd" }), {
+            code: "CONFIRMATION_DENIED"
+        });
         const hidden = path.join(temp, "..firmware.ELF");
         fs.writeFileSync(hidden, "fixture");
         const canonical = (file) => fs.realpathSync(file).replace(/\\/g, "/");
@@ -252,6 +245,135 @@ scenario("Expose grouped bilingual settings without removed configuration keys",
         } finally {
             fixture.context.workspaceState.update = original;
             fixture.dispose();
+        }
+    });
+
+    await scenario("Set the CMSIS-DAP mode through the workspace connection guard", async () => {
+        const { loadProvider } = require("./helpers/load-provider");
+        const { ProbeCoordinator } = require("../src/probeCoordinator");
+        const { store, settings, dispose } = createFixture();
+        const coordinator = new ProbeCoordinator();
+        const host = {
+            _connectedProbes: { assertDriverIdle() {} },
+            _sampling: {},
+            debugLaunch: {},
+            _agentOps: {},
+            _probeCoordinator: coordinator,
+            _debugBridge: {}
+        };
+        const assertConnectionEditable = loadProvider().prototype._assertConnectionEditable;
+        store.beforeChange = (values) => assertConnectionEditable.call(host, values);
+        try {
+            for (const mode of ["enable", "disable", "auto"]) {
+                const values = { cmsisDapQuirk: mode };
+                assert.strictEqual((await store.update(values)).cmsisDapQuirk, mode);
+                assert.strictEqual(settings.get("cmsisDapQuirk"), mode);
+            }
+            await assert.rejects(store.update({ sampleFrequencyHz: 45, cmsisDapQuirk: "invalid" }), {
+                code: "CMSIS_DAP_QUIRK_INVALID"
+            });
+            assert.strictEqual(settings.has("sampleFrequencyHz"), false);
+            const lease = coordinator.acquire("liveWatch");
+            try {
+                await assert.rejects(store.update({ cmsisDapQuirk: "enable" }), { code: "PROBE_CONFIGURATION_BUSY" });
+                assert.strictEqual(store.snapshot().cmsisDapQuirk, "auto");
+                assert.strictEqual((await store.update({ tclPort: 7777 })).tclPort, 7777);
+            } finally {
+                lease.release();
+            }
+        } finally {
+            dispose();
+        }
+    });
+
+    await scenario("Read the registered settings and write confirmed values at their VS Code scopes", async () => {
+        const { store, vscode, settings, state, temp, dispose } = createFixture();
+        const registered = require("../package.json").contributes.configuration.flatMap((group) =>
+            Object.keys(group.properties).map((key) => key.slice("emberprobe.".length))
+        );
+        const writes = [];
+        const originalGet = vscode.workspace.getConfiguration;
+        const workspaceUri = vscode.workspace.workspaceFolders[0].uri;
+        vscode.ConfigurationTarget = { Global: 1, Workspace: 2, WorkspaceFolder: 3 };
+        vscode.workspace.workspaceFolders.push({ uri: { fsPath: path.join(temp, "secondary") } });
+        vscode.workspace.getConfiguration = (section, uri) => ({
+            ...originalGet(section),
+            async update(key, value, target) {
+                writes.push({ key, value, target, uri });
+                settings.set(key, value);
+            }
+        });
+        let allow = false;
+        let detail;
+        vscode.window = {
+            showWarningMessage: async (_title, options, approve) => {
+                assert.strictEqual(options.modal, true);
+                detail = options.detail;
+                return allow ? approve : undefined;
+            }
+        };
+        try {
+            const snapshot = store.snapshot();
+            assert.ok(registered.every((key) => Object.hasOwn(snapshot, key)));
+            const values = {
+                debugger: "stlink.cfg",
+                cubemx2Path: "C:/Tools/STM32CubeMX2.exe",
+                openocdPath: "",
+                "experimental.externalGdb.target": "localhost:3333",
+                "rtt.logFile.directory": temp,
+                "rtt.channels": [0, { index: 2, format: "hex", down: 3 }],
+                "rtt.searchRange": { address: "0x20000000", size: "0x20000" }
+            };
+            await assert.rejects(store.update(values), { code: "CONFIRMATION_DENIED" });
+            assert.strictEqual(writes.length, 0);
+            assert.strictEqual(state.size, 0);
+            assert.match(detail, /C:\/Tools\/STM32CubeMX2\.exe/);
+            assert.match(detail, /emberprobe\.openocdPath = ""/);
+            allow = true;
+            const updated = await store.update(values);
+            for (const [key, value] of Object.entries(values)) assert.deepStrictEqual(updated[key], value, key);
+            assert.deepStrictEqual(
+                writes.find(({ key }) => key === "cubemx2Path"),
+                {
+                    key: "cubemx2Path",
+                    value: values.cubemx2Path,
+                    target: 1,
+                    uri: undefined
+                }
+            );
+            assert.deepStrictEqual(
+                writes.find(({ key }) => key === "experimental.externalGdb.target"),
+                {
+                    key: "experimental.externalGdb.target",
+                    value: "localhost:3333",
+                    target: 3,
+                    uri: workspaceUri
+                }
+            );
+            assert.strictEqual(writes.find(({ key }) => key === "rtt.channels").target, 2);
+            await assert.rejects(store.update({ "rtt.channels": [0, { index: 0 }] }), { code: "RTT_INVALID_CHANNELS" });
+            await assert.rejects(store.update({ "rtt.searchRange": { address: "0x20000000", size: "0x2000000" } }), {
+                code: "RTT_SCAN_RANGE_TOO_LARGE"
+            });
+            await assert.rejects(store.update({ "experimental.externalGdb.target": "bad endpoint" }), {
+                code: "EXTERNAL_GDB_INVALID"
+            });
+            const context = { aborted: false };
+            vscode.window.showWarningMessage = async (_title, _options, approve) => {
+                context.aborted = true;
+                return approve;
+            };
+            await assert.rejects(store.update({ openocdPath: "other.exe" }, context), {
+                code: "CONFIG_UPDATE_CANCELLED"
+            });
+            vscode.window.showWarningMessage = async (_title, _options, approve) => {
+                settings.set("openocdPath", "user-choice.exe");
+                return approve;
+            };
+            await assert.rejects(store.update({ openocdPath: "other.exe" }), { code: "CONFIG_UPDATE_STALE" });
+            assert.strictEqual(settings.get("openocdPath"), "user-choice.exe");
+        } finally {
+            dispose();
         }
     });
 })().catch((error) => {

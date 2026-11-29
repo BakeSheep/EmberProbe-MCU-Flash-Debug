@@ -12,12 +12,18 @@ const DEFAULT_MAX_BYTES = 8 * 1024 * 1024;
 
 class RttLogWriter {
     // options: { maxBytes, raw, onError }. onError(error, file) fires at most once per opened file.
-    constructor({ maxBytes = DEFAULT_MAX_BYTES, raw = false, onError = (_error, _file) => {} } = {}) {
+    constructor({
+        maxBytes = DEFAULT_MAX_BYTES,
+        raw = false,
+        onError = (_error, _file) => {},
+        validatePath = (_file) => {}
+    } = {}) {
         if (!Number.isSafeInteger(maxBytes) || maxBytes < 4)
             throw Object.assign(new Error(`Invalid RTT log size: ${maxBytes}`), { code: "RTT_INVALID_LOG_SIZE" });
         this.maxBytes = maxBytes;
         this.raw = raw === true;
         this._onError = onError;
+        this._validatePath = validatePath;
         this._file = null;
         this._bytes = 0;
         this._failed = false;
@@ -34,6 +40,7 @@ class RttLogWriter {
         this._failed = false;
         if (!this._file) return;
         try {
+            this._validatePath(this._file);
             this._bytes = this._sizeOf(this._file);
         } catch (error) {
             this._fail(error);
@@ -51,6 +58,7 @@ class RttLogWriter {
     _write(data, keepCharacters) {
         if (this._failed || !this._file || !data.length) return;
         try {
+            this._validatePath(this._file);
             for (let offset = 0; offset < data.length;) {
                 if (this._bytes >= this.maxBytes) this._rotate();
                 const remaining = data.subarray(offset);
@@ -77,6 +85,7 @@ class RttLogWriter {
 
     _rotate() {
         const backup = `${this._file}.1`;
+        this._validatePath(backup);
         try {
             fs.unlinkSync(backup);
         } catch (error) {

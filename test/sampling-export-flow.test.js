@@ -150,6 +150,19 @@ for (const lang of ["zh", "en"]) {
             info.lastTimestampMs + 15,
             "the timeline starts at the new archive"
         );
+        w.eval("exportDialog").open();
+        page.send({ ...info, historyRevision: revision });
+        assert.ok(w.eval("exportDialog").candidates.length);
+        page.send({ type: "samplingHistoryCleared", historyRevision: revision + 1 });
+        assert.strictEqual(w.historyRevision, revision + 1);
+        assert.strictEqual(w.eval("exportDialog").candidates.length, 0, "an Agent clear resets the open export dialog");
+        assert.deepStrictEqual(page.messages.at(-1), {
+            type: "samplingArchiveInfo",
+            historyRevision: revision + 1,
+            panelId: 1
+        });
+        page.send({ type: "samplingHistoryCleared", historyRevision: revision });
+        assert.strictEqual(w.historyRevision, revision + 1, "late acknowledgements cannot rewind the revision");
         page.assertHealthy();
     } finally {
         page.close();

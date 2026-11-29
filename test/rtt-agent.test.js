@@ -88,6 +88,7 @@ function writeFixture() {
             retry: null,
             block: null,
             channels: null,
+            firmwareChannels: [],
             missingChannels: [],
             buffers: [],
             configuredPollingIntervalMs: null,
@@ -95,6 +96,16 @@ function writeFixture() {
             targetDroppedBytes: null,
             targetTelemetry: { available: false, reason: "RTT_NOT_RUNNING", sampledAt: null, channels: [] },
             recovery: null,
+            selectedChannels: [0],
+            timestamps: false,
+            recording: {
+                enabled: false,
+                raw: false,
+                maxBytesPerFile: 8 * 1024 * 1024,
+                outputDirectory: null,
+                files: [],
+                failedChannels: []
+            },
             error: null
         });
         controller._servers = [{ channel: 0, port: 12345 }];
@@ -344,6 +355,8 @@ function writeFixture() {
         const routes = Object.keys(createAgentRoutes({})).filter((method) => method.startsWith("rtt."));
         assert.deepStrictEqual(routes, [
             "rtt.status",
+            "rtt.configure",
+            "rtt.record",
             "rtt.read",
             "rtt.start",
             "rtt.stop",
@@ -352,7 +365,7 @@ function writeFixture() {
         ]);
         assert.deepStrictEqual(
             TOOLS.filter((tool) => tool.name.startsWith("rtt_")).map((tool) => tool.name),
-            ["rtt_status", "rtt_read", "rtt_control", "rtt_write"]
+            ["rtt_status", "rtt_read", "rtt_control", "rtt_configure", "rtt_record", "rtt_write"]
         );
         const tool = TOOLS.find((entry) => entry.name === "rtt_write");
         assert.strictEqual(tool.confirm, true);

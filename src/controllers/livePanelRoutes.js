@@ -52,35 +52,6 @@ async function importSidebarWatch({ host, post, watchKey }, message) {
     post({ type: "sidebarImportResult", added: merged.length - current.length, sourceCount: sidebarItems.length });
 }
 
-async function clearSamplingHistory({ host, entry, post, watchKey }, message) {
-    host._historyFeed.resetWarnings();
-    host._historyFeed.discardAppend(entry);
-    entry.historyClearedAt = Date.now();
-    entry.historyRevision = message.historyRevision;
-    host._samplingArchive.clear(host._debugSamplingScope(watchKey));
-    entry.latestSamples.clear();
-    if (entry._batchTimer) clearTimeout(entry._batchTimer);
-    entry._batchTimer = null;
-    entry._pendingScalars = [];
-    entry._pendingComposites = [];
-    const scope = host._debugSamplingScope(watchKey);
-    try {
-        if (host._chartHistory && !host._chartHistory.failed)
-            await host._chartHistory.request("clear", [scope, host._samplingArchive.generations?.get(scope) || 0]);
-        await host._samplingArchive.reclaimCleared?.();
-    } finally {
-        post({ type: "samplingHistoryCleared", historyRevision: message.historyRevision });
-        host._chartHistory?.archiveProgress(
-            {
-                dataPath: host._samplingArchive.dataPath,
-                bytes: host._samplingArchive.indexedBytes,
-                limited: host._samplingArchive.limitReached || !!host._samplingArchive.failed
-            },
-            true
-        );
-    }
-}
-
 async function chartHistoryRequest({ host, entry, post, watchKey }, message) {
     if (!host._chartHistory) return;
     if ((message.historyRevision || 0) !== (entry.historyRevision || 0)) return;
@@ -188,7 +159,8 @@ const LIVE_PANEL_ROUTES = {
     ready,
     importVariables,
     importSidebarWatch,
-    clearSamplingHistory,
+    clearSamplingHistory: ({ host, entry }, message) =>
+        host._historyFeed.clear(entry, Number.isSafeInteger(message.historyRevision) ? message.historyRevision : 0),
     ...Object.fromEntries([...CHART_HISTORY_REQUESTS].map((type) => [type, chartHistoryRequest])),
     exportCsv,
     selectChartBackgroundIcon: ({ host, entry }) => host.chartBackground().select(entry),
@@ -234,8 +206,8 @@ const LIVE_PANEL_ROUTES = {
             post(host._sampling.unlimitedState());
         }
     },
-    samplingArchiveInfo: ({ host, post, watchKey }, message) => {
-        const history = host._samplingArchive.status(host._debugSamplingScope(watchKey));
+    samplingArchiveInfo: ({ host, entry, post, watchKey }, message) => {
+        const history = host._historyFeed.archiveStatus(entry);
         post({
             type: "samplingArchiveInfo",
             historyRevision: message.historyRevision,

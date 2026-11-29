@@ -93,9 +93,11 @@ class MemoryAnalysisService {
         let definitions = [];
         const warn = (code, message) => diagnostics.push({ code, message });
         let maps = [];
-        const requestedMap = params.mapFile ?? selected.mapFile;
+        const requestedMap = params.mapFile ?? (params.linkerScript === undefined ? selected.mapFile : undefined);
+        const requestedScript =
+            params.linkerScript ?? (params.mapFile === undefined ? selected.linkerScript : undefined);
         if (requestedMap) maps = [this.filePath(requestedMap, snapshot.elf.path, ".map")];
-        else {
+        else if (!requestedScript) {
             maps = [snapshot.elf.path.replace(/\.(?:elf|axf|out)$/i, ".map"), snapshot.elf.path + ".map"];
             for (const file of maps) this.files.add(file);
             maps = [...new Set(maps)].filter((file) => this.fs.existsSync(file));
@@ -117,7 +119,6 @@ class MemoryAnalysisService {
             }
         }
         if (!definitions.length && maps.length <= 1) {
-            const requestedScript = params.linkerScript ?? selected.linkerScript;
             let scripts;
             if (requestedScript) scripts = [this.filePath(requestedScript, snapshot.elf.path, ".ld")];
             else {

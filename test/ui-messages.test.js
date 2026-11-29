@@ -122,9 +122,11 @@ async function commands() {
     const manager = Object.create(SvdManager.prototype);
     Object.assign(manager, {
         activeDownload: null,
-        workspaceForElf: () => ({}),
+        workspaceForElf: () => ({ uri: { toString: () => "file:///workspace" } }),
+        library: { bindingStamp: () => "0:" },
         identityForAsync: async () => ({}),
         onStatus: (status) => statuses.push(status),
+        notify() {},
         t: f.provider._t,
         vscode: {
             ProgressLocation: { Notification: 15 },

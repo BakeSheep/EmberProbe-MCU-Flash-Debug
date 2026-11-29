@@ -115,6 +115,7 @@
 
     const RANGE_BLOCK_POINTS = 64;
     const FIT_HOLD_MS = 1000;
+    const FOLLOW_GAP_RESET_MS = 1000;
 
     function summarizeRanges(points) {
         const blocks = [];
@@ -276,12 +277,24 @@
         return base + "." + msText + usText;
     }
 
-    function commitFollowClock(clock, bounds, xMax, spanValue, key, now) {
-        if (!clock || clock.key !== key || Math.abs(clock.span - spanValue) > 0.001 || bounds.max < clock.dataMax) {
+    function commitFollowClock(clock, bounds, xMax, spanValue, key, now, resync = false) {
+        const outage =
+            !!clock && now - clock.committedAt >= FOLLOW_GAP_RESET_MS && bounds.max - clock.time > FOLLOW_GAP_RESET_MS;
+        if (
+            !clock ||
+            clock.key !== key ||
+            Math.abs(clock.span - spanValue) > 0.001 ||
+            bounds.max < clock.dataMax ||
+            outage
+        ) {
+            const start =
+                (outage || resync) && bounds.max - xMax > FOLLOW_GAP_RESET_MS
+                    ? bounds.max
+                    : Math.max(bounds.min, Math.min(xMax, bounds.max));
             return {
                 key,
                 span: spanValue,
-                time: Math.max(bounds.min, Math.min(xMax, bounds.max)),
+                time: start,
                 interval: 45,
                 peakInterval: 60,
                 committedAt: now,
@@ -324,6 +337,7 @@
         summarizeRanges,
         visibleRange,
         FIT_HOLD_MS,
+        FOLLOW_GAP_RESET_MS,
         padRange,
         fitY,
         stabilizeY,

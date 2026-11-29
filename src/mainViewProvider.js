@@ -319,8 +319,8 @@ class MainViewProvider {
     }
     // Resolves a usable OpenOCD path before programming, debugging or live watch; a missing OpenOCD is only reported to
     // the sidebar.
-    async _resolveOpenOcdPath(executable) {
-        return this._openOcdStatusService.resolve(executable);
+    async _resolveOpenOcdPath(executable, reveal = true) {
+        return this._openOcdStatusService.resolve(executable, reveal);
     }
     registerCommandHandlers() {
         this.commandHandlers["mcu-vscode.autoDetect"] = async () => this.runAutoDetect(true);
@@ -449,7 +449,16 @@ class MainViewProvider {
         return snapshot;
     }
     _assertConnectionEditable(values) {
-        const keys = ["debugger", "mcu", "openocdPath", "transport", "probeSerial", "adapterSpeedKhz"];
+        const keys = [
+            "debugger",
+            "mcu",
+            "openocdPath",
+            "transport",
+            "probeSerial",
+            "adapterSpeedKhz",
+            "cmsisDapQuirk",
+            "samplingAdapterSpeedKhz"
+        ];
         if (keys.some((key) => Object.hasOwn(values, key))) {
             this._connectedProbes.assertDriverIdle();
         }
@@ -1404,10 +1413,10 @@ class MainViewProvider {
     }
     // Target/interface scripts available in the current OpenOCD; an empty list (no filtering) when OpenOCD is not
     // ready.
-    async _availableOpenOcdScripts() {
+    async _availableOpenOcdScripts(reveal = true) {
         try {
             const configured = vscode.workspace.getConfiguration("emberprobe").get("openocdPath", "openocd");
-            const executable = this._openOcdStatusService ? await this._resolveOpenOcdPath(configured) : "";
+            const executable = this._openOcdStatusService ? await this._resolveOpenOcdPath(configured, reveal) : "";
             if (!executable) return { targets: [], interfaces: [] };
             return {
                 targets: openocdScripts.discoverTargetConfigs(executable),

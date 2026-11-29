@@ -6,6 +6,7 @@ const os = require("os");
 const path = require("path");
 const { scenario } = require("./helpers/scenario");
 const { RttTerminalService, MAX_INPUT_BYTES } = require("../src/services/rttTerminalService");
+const { RttAgentService } = require("../src/services/rttAgentService");
 const { RttBuffer } = require("../src/rttBuffer");
 const { formatTimestamp } = require("../src/rttLineFormatter");
 const { FakeClock } = require("./helpers/fake-clock");
@@ -70,7 +71,8 @@ function fakeController(channels) {
                 }))
             };
         },
-        async start() {
+        async start({ origin } = {}) {
+            controller.lastOrigin = origin;
             generation += 1;
             state = "running";
             extras = {};
@@ -956,6 +958,104 @@ const panelChannels = (panel) =>
             assert.strictEqual(fs.readFileSync(path.join(dir, "rtt-ch2.log"), "utf8"), "second\r\n");
         } finally {
             fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    await scenario("Agent recording uses the shared writers and refuses existing or redirected files", async () => {
+        const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-rtt-workspace-"));
+        const vscode = {
+            workspace: {
+                workspaceFolders: [{ uri: { fsPath: workspace } }],
+                getConfiguration: () => ({ get: (_key, fallback) => fallback })
+            }
+        };
+        const { service, controller, posted } = makeService({ channels: twoChannels, vscode });
+        const agent = new RttAgentService({ _rtt: controller, _rttTerminals: service });
+        try {
+            await assert.rejects(agent.record({ action: "start", outputDirectory: "../escape" }), {
+                code: "PATH_OUTSIDE_WORKSPACE"
+            });
+            await assert.rejects(agent.record({ action: "start", outputDirectory: workspace }), {
+                code: "PATH_OUTSIDE_WORKSPACE"
+            });
+            await assert.rejects(agent.record({ action: "start" }), { code: "INVALID_PARAMS" });
+            await assert.rejects(agent.record({ action: "stop", raw: true }), { code: "INVALID_PARAMS" });
+            const protectedFile = path.join(workspace, "protected.bin");
+            fs.writeFileSync(protectedFile, "original");
+            fs.mkdirSync(path.join(workspace, "existing"));
+            await assert.rejects(agent.record({ action: "start", outputDirectory: "existing" }), {
+                code: "RTT_RECORDING_DIRECTORY_EXISTS"
+            });
+            const parentLink = path.join(workspace, "outside");
+            fs.symlinkSync(path.dirname(workspace), parentLink, "junction");
+            await assert.rejects(agent.record({ action: "start", outputDirectory: "outside/redirected" }), {
+                code: "PATH_OUTSIDE_WORKSPACE"
+            });
+            const armed = await agent.record({ action: "start", outputDirectory: "logs/session", raw: true });
+            assert.strictEqual(armed.state, "stopped");
+            assert.strictEqual(armed.recording.enabled, true);
+            assert.deepStrictEqual(armed.recording.files, []);
+            assert.strictEqual(posted.at(-1).view.log.enabled, true);
+            const directory = armed.recording.outputDirectory;
+            const redirectedFile = path.join(directory, "rtt-ch2.bin");
+            fs.linkSync(protectedFile, redirectedFile);
+            await service.startCommand();
+            const data = Buffer.from([0, 255, 7]);
+            controller.emit(0, data);
+            controller.emit(2, data);
+            const recording = agent.status().recording;
+            assert.deepStrictEqual(recording.files, [{ channel: 0, path: path.join(directory, "rtt-ch0.bin") }]);
+            assert.deepStrictEqual(recording.failedChannels, [2]);
+            assert.strictEqual((await agent.record({ action: "stop" })).recording.enabled, false);
+            assert.deepStrictEqual(fs.readFileSync(recording.files[0].path), data);
+            assert.strictEqual(fs.readFileSync(protectedFile, "utf8"), "original");
+            assert.strictEqual(agent.status().state, "running");
+            assert.strictEqual(posted.at(-1).view.log.enabled, false);
+        } finally {
+            await service.stopCommand();
+            fs.rmSync(workspace, { recursive: true, force: true });
+        }
+    });
+
+    await scenario("Agent channel selection preserves channel options and restarts with Agent origin", async () => {
+        const original = { index: 2, format: "hex", downChannel: 3 };
+        const config = new Map([["rtt.channels", [0, original]]]);
+        const vscode = {
+            ConfigurationTarget: { Workspace: 2 },
+            workspace: {
+                workspaceFolders: [{}],
+                getConfiguration: () => ({
+                    get: (key, fallback) => config.get(key) ?? fallback,
+                    update: async (key, value) => config.set(key, value)
+                })
+            }
+        };
+        const { service, controller } = makeService({ channels: twoChannels, vscode });
+        const configured = service._settings;
+        service._settings = () => ({
+            ...configured(),
+            channels: config.get("rtt.channels"),
+            timestamps: config.get("rtt.timestamps")
+        });
+        const agent = new RttAgentService({ _rtt: controller, _rttTerminals: service });
+        try {
+            await assert.rejects(agent.configure({ channels: [2, 2] }), { code: "RTT_INVALID_CHANNELS" });
+            await assert.rejects(agent.configure({ channels: [2], timestamps: "yes" }), { code: "INVALID_PARAMS" });
+            assert.deepStrictEqual(config.get("rtt.channels"), [0, original]);
+            assert.deepStrictEqual((await agent.configure({ channels: [3, 2] })).selectedChannels, [2, 3]);
+            assert.strictEqual(agent.status().state, "stopped");
+            await service.startCommand();
+            const generation = agent.status().buffers[0].generation;
+            const updated = await agent.configure({ channels: [2, 0], timestamps: true });
+            assert.deepStrictEqual(config.get("rtt.channels"), [0, original]);
+            assert.deepStrictEqual(updated.selectedChannels, [0, 2]);
+            assert.strictEqual(updated.timestamps, true);
+            assert.notStrictEqual(updated.buffers[0].generation, generation);
+            assert.strictEqual(controller.lastOrigin, "agent");
+            const stable = await agent.configure({ channels: [2, 0] });
+            assert.strictEqual(stable.buffers[0].generation, updated.buffers[0].generation);
+        } finally {
+            await service.stopCommand();
         }
     });
 

@@ -42,6 +42,8 @@ const { DebugSessionBridge } = require("../src/services/debugSessionBridge");
 const { ProbeCoordinator } = require("../src/probeCoordinator");
 const { encodeValue, decodeValue, decodeValueText } = require("../src/elfSymbols");
 const { minimalElf } = require("./helpers/elf-fixture");
+const { createFixture } = require("./helpers/service-fixture");
+const { waitFor } = require("./helpers/wait");
 
 const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-mcp-server-")));
 const storageDir = path.join(base, "storage");
@@ -68,9 +70,9 @@ async function startBridge(workspace, handlers) {
     const wrapped = Object.fromEntries(
         Object.entries(handlers).map(([method, handler]) => [
             method,
-            async (params) => {
+            async (params, context) => {
                 calls.push({ method, params });
-                return handler(params, calls);
+                return handler(params, calls, context);
             }
         ])
     );
@@ -278,8 +280,16 @@ debugBridge.stopEpoch = 1;
 const inspection = new AgentDebugInspection(debugBridge);
 
 (async () => {
+    let svdDownloadAborted = false;
     const bridge = await startBridge(workspace, {
         "config.get": () => ({ workspace }),
+        "svd.download": (_params, _calls, context) =>
+            new Promise((resolve) =>
+                context.onAbort(() => {
+                    svdDownloadAborted = true;
+                    resolve({ state: "cancelled" });
+                })
+            ),
         "variables.write": writeHandler,
         "peripherals.write": (params) => peripherals.write(params),
         "debug.status": () => new Promise((resolve) => setTimeout(() => resolve({ state: "paused" }), 120)),
@@ -343,6 +353,45 @@ const inspection = new AgentDebugInspection(debugBridge);
             const second = await client.callTool({ name: "config_get", arguments: {} });
             assert.deepStrictEqual(second.structuredContent, { workspace: "other" }, "roots changes re-locate");
             await client.close();
+        });
+
+        await scenario("Apply typed settings and keep host changes behind native approval", async () => {
+            const { store, vscode, temp, dispose } = createFixture();
+            let dialogCount = 0;
+            let decision = (_approve) => undefined;
+            vscode.window = {
+                async showWarningMessage(_title, options, approve) {
+                    dialogCount++;
+                    assert.strictEqual(options.modal, true);
+                    return decision(approve);
+                }
+            };
+            const settingsBridge = await startBridge(temp, {
+                "config.get": () => store.snapshot(),
+                "config.set": (params, _calls, context) => store.update(params.values, context)
+            });
+            const { client, elicitations } = await connect({ env: { EMBERPROBE_WORKSPACE: temp }, elicitation: true });
+            try {
+                const set = (values) => client.callTool({ name: "config_set", arguments: { values } });
+                const updated = await set({ "rtt.timestamps": true, "rtt.channels": [{ index: 2, format: "hex" }] });
+                assert.strictEqual(updated.structuredContent["rtt.timestamps"], true);
+                assert.strictEqual(dialogCount, 0);
+                assert.strictEqual(
+                    (await set({ openocdPath: "" })).structuredContent.error.code,
+                    "CONFIRMATION_DENIED"
+                );
+                assert.strictEqual(store.snapshot().openocdPath, "openocd");
+                decision = (approve) => approve;
+                assert.strictEqual((await set({ openocdPath: "" })).structuredContent.openocdPath, "");
+                assert.strictEqual(dialogCount, 2);
+                assert.deepStrictEqual(elicitations, [], "MCP cannot answer a settings dialog");
+                const snapshot = await client.callTool({ name: "config_get", arguments: {} });
+                assert.deepStrictEqual(snapshot.structuredContent["rtt.channels"], [{ index: 2, format: "hex" }]);
+            } finally {
+                await client.close();
+                await settingsBridge.service.stop();
+                dispose();
+            }
         });
 
         await scenario("Fall back to the working directory and honor EMBERPROBE_WORKSPACE", async () => {
@@ -801,6 +850,23 @@ const inspection = new AgentDebugInspection(debugBridge);
             cubeGate = null;
             assert.ok(bridge.calls.some((call) => call.method === "cubemx.cancel"));
             await client.close();
+        });
+
+        await scenario("Cancel an official SVD download through the Bridge request", async () => {
+            const { client } = await connect({ env: { EMBERPROBE_WORKSPACE: workspace } });
+            const controller = new AbortController();
+            const pending = client
+                .callTool({ name: "svd_download", arguments: {} }, CallToolResultSchema, { signal: controller.signal })
+                .catch((error) => error);
+            try {
+                await waitFor(() => bridge.calls.some((call) => call.method === "svd.download"));
+                controller.abort();
+                await pending;
+                await waitFor(() => svdDownloadAborted);
+            } finally {
+                controller.abort();
+                await client.close();
+            }
         });
 
         await scenario("Inspect a paused session with the Bridge's string handles", async () => {

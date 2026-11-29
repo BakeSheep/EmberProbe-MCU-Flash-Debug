@@ -19,6 +19,7 @@ const { encodeViewport, decodeViewport } = require("../src/webview/liveWatch/cha
 const { loadProvider } = require("./helpers/load-provider");
 const { render } = require("./helpers/render-webview");
 const { scenario } = require("./helpers/scenario");
+const { createAgentRoutes } = require("../src/services/agentRoutes");
 
 // Panel migration, multi-panel styles, history batches and snapshot export
 async function panels() {
@@ -611,6 +612,37 @@ async function panels() {
     assert.strictEqual(compositeBatch.type, "liveCompositeSample");
     assert.strictEqual(compositeBatch.actualHz, 30.3, "host forwards acquisition rate even when no scalar is plotted");
     assert.strictEqual(compositeBatch.bytesPerSecond, 12345, "host forwards measured throughput for composites");
+    await scenario("Agent clear and status use the explicit panel and keep other archives intact", async () => {
+        const routes = createAgentRoutes(p);
+        const first = p._livePanels.get(1);
+        const scopes = new Map([
+            [p._debugSamplingScope(first.watchKey), { rows: 3, variables: ["first"] }],
+            [p._debugSamplingScope(entry.watchKey), { rows: 2, variables: ["shared"] }]
+        ]);
+        p._samplingArchive.status = (scope) => scopes.get(scope) || { rows: 0, variables: [] };
+        p._samplingArchive.clear = (scope) => scopes.delete(scope);
+        p._chartHistory = null;
+        const beforeRevision = entry.historyRevision;
+        const otherMessageCount = panels[0].messages.length;
+        assert.strictEqual(routes["chart.history.status"]({ panelId: 2 }).rows, 2);
+        await assert.rejects(routes["chart.history.clear"]({}), { code: "INVALID_PARAMS" });
+        await assert.rejects(routes["chart.history.clear"]({ panelId: 3 }), { code: "LIVE_PANEL_NOT_OPEN" });
+        assert.deepStrictEqual(await routes["chart.history.clear"]({ panelId: 2 }), {
+            panelId: 2,
+            historyRevision: beforeRevision + 1
+        });
+        assert.strictEqual(routes["chart.history.status"]({ panelId: 2 }).rows, 0);
+        assert.strictEqual(routes["chart.history.status"]({ panelId: 1 }).rows, 3);
+        assert.strictEqual(panels[0].messages.length, otherMessageCount);
+        assert.deepStrictEqual(panels[1].messages.at(-1), {
+            type: "samplingHistoryCleared",
+            historyRevision: beforeRevision + 1
+        });
+        assert.deepStrictEqual(
+            p._scalarWatchList(entry.watchKey).map((item) => item.name),
+            ["shared", "pending", "sidebarOnly"]
+        );
+    });
     console.log("Chart host migration, multi-panel styles and snapshot export tests passed");
 }
 

@@ -420,6 +420,13 @@ const DIAGNOSTICS = {
         ["openocdPath 等安全敏感配置请在 VS Code 设置或 EmberProbe 侧边栏中由用户修改。"],
         false
     ],
+    CONFIG_UPDATE_CANCELLED: [
+        "cancelled",
+        "调用取消或工作区变化，设置未开始保存。",
+        ["用 {{config}} 核对当前设置。"],
+        false
+    ],
+    CONFIG_UPDATE_STALE: ["configuration", "待保存的设置在确认期间被修改。", ["用 {{config}} 查看当前值。"], false],
     FAULT_READ_FAILED: [
         "target_connection",
         "未能读取到故障寄存器。",
@@ -666,6 +673,8 @@ const READ_ONLY_METHODS = new Set([
     "config.get",
     "probe.list",
     "elf.analyze",
+    "memory.source.get",
+    "svd.list",
     "debug.status",
     "debug.inspect",
     "rtos.status",
@@ -675,7 +684,9 @@ const READ_ONLY_METHODS = new Set([
     "debug.evaluate",
     "memory.read",
     "variables.list",
-    "watch.list"
+    "watch.list",
+    "chart.panels.list",
+    "chart.history.status"
 ]);
 
 // Observation methods do not change the target, workspace or extension state, but may touch hardware or install a USB
@@ -683,6 +694,9 @@ const READ_ONLY_METHODS = new Set([
 // sets.
 const OBSERVATION_METHODS = new Set([
     ...READ_ONLY_METHODS,
+    "project.discover",
+    "openocd.check",
+    "probe.scan.targets",
     "cubemx.detect",
     "cubemx.status",
     "chip.read",
@@ -721,6 +735,8 @@ const DRIVER_SETUP_METHODS = new Set([
 const STATUS_QUERY_FOR = {
     "rtt.start": "rtt.status",
     "rtt.stop": "rtt.status",
+    "rtt.configure": "rtt.status",
+    "rtt.record": "rtt.status",
     "rtt.write": "rtt.read",
     "chip.read": "probe.list",
     "fault.read": "probe.list",
@@ -731,11 +747,17 @@ const STATUS_QUERY_FOR = {
     "cubemx.execute": "cubemx.inspect",
     "config.set": "config.get",
     "probe.select": "probe.list",
+    "probe.scan.targets": "probe.list",
+    "svd.bind": "svd.list",
+    "svd.download": "svd.list",
+    "memory.source.set": "memory.source.get",
     "debug.start": "debug.status",
     "debug.control": "debug.status",
     "target.control": "chip.read",
     "watch.add": "watch.list",
     "watch.remove": "watch.list",
+    "chart.history.clear": "chart.history.status",
+    "sampling.configure": "sampling.status",
     "debug.breakpoints.update": "debug.breakpoints.list",
     "peripherals.write": "peripherals.read",
     "variables.write": "variables.read"
@@ -883,7 +905,7 @@ function channelHeaders(channel) {
     return headers;
 }
 
-function send(located, channel, method, params, budget) {
+function send(located, channel, method, params, budget, signal) {
     const info = located.descriptor;
     const body = Buffer.from(JSON.stringify({ method, params: params || {} }));
     const startedAt = Date.now();
@@ -900,7 +922,8 @@ function send(located, channel, method, params, budget) {
                     "Content-Length": body.length,
                     ...channelHeaders(channel)
                 },
-                timeout: budget
+                timeout: budget,
+                signal
             },
             (response) => {
                 const chunks = [];
@@ -943,6 +966,7 @@ function send(located, channel, method, params, budget) {
 // recovery.
 function requestBudget(method, timeoutMs) {
     let defaultMs = DRIVER_SETUP_METHODS.has(method) ? 360000 : 20000;
+    if (method === "config.set") defaultMs = 120000;
     if (method === "debug.start") defaultMs += DEFAULT_IMAGE_START_AND_STATE_TIMEOUT_MS;
     return Math.max(1000, Math.min(2147483647, Number(timeoutMs) || defaultMs));
 }
@@ -950,13 +974,13 @@ function requestBudget(method, timeoutMs) {
 // Makes one Bridge call through the locator; channel describes the caller (skill script or MCP server). If a registry
 // entry refuses the connection (its window is closing) the request never arrived, so retrying the next matching
 // instance is safe.
-async function callVia(channel, workspace, method, params, timeoutMs) {
+async function callVia(channel, workspace, method, params, timeoutMs, signal) {
     const budget = requestBudget(method, timeoutMs);
     const exclude = new Set();
     for (;;) {
         const located = locate(workspace, { exclude, instance: channel.instance });
         try {
-            const result = await send(located, channel, method, params, budget);
+            const result = await send(located, channel, method, params, budget, signal);
             if (located.secondaryRoot && result && typeof result === "object" && !Array.isArray(result))
                 return { ...result, bridge: { workspace: located.primaryWorkspace, notice: "BRIDGE_SECONDARY_ROOT" } };
             return result;

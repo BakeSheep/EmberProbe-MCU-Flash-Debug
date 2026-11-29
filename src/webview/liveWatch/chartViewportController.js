@@ -85,6 +85,7 @@
             c.fitHold = null;
             c.yFitMotion = null;
             c.fitRequested = false;
+            c.resyncFollow = false;
             c.suppressClickUntil = 0;
         }
         reset();
@@ -145,9 +146,37 @@
             dirty();
         }
         function acquisitionChanged(running, suspended) {
+            const wasStopped = !!c.acquisitionStopped;
             c.acquisitionStopped = !running;
             if (!running) holdAxes();
-            else if (!suspended) c.heldFitX = null;
+            else if (!suspended) {
+                c.heldFitX = null;
+                if (wasStopped) c.resyncFollow = true;
+            }
+        }
+        function commitFollow(bounds, span, key, now) {
+            c.followClock = VP.commitFollowClock(c.followClock, bounds, c.x.max, span, key, now, c.resyncFollow);
+            c.resyncFollow = false;
+        }
+        function linkLost(message, isRunning) {
+            return (
+                isRunning &&
+                (message?.recoveringSampling === true ||
+                    message?.mode === "debug-running-degraded" ||
+                    message?.mode === "debug-server-exited")
+            );
+        }
+        function acquisitionStatus(wasRunning, message, suspended) {
+            const nextRunning = typeof message?.running === "boolean" ? message.running : !!wasRunning;
+            const prevActive = !!wasRunning && !c.connectionLost;
+            const nextLost = linkLost(message, nextRunning);
+            const nextActive = nextRunning && !nextLost;
+            c.connectionLost = nextLost;
+            if (prevActive !== nextActive) {
+                acquisitionChanged(nextActive, suspended);
+                return true;
+            }
+            return false;
         }
         function syncBounds(next, suspended, smooth) {
             const previous = c.bounds;
@@ -291,6 +320,8 @@
             fit,
             holdAxes,
             acquisitionChanged,
+            acquisitionStatus,
+            commitFollow,
             syncBounds,
             reset,
             canvasSize,

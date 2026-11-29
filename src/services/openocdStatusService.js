@@ -40,16 +40,34 @@ class OpenOcdStatusService {
     }
 
     async refresh(showChecking = true) {
+        return (await this.checkEnvironment(showChecking)).resolvedOpenOcdPath;
+    }
+
+    async checkEnvironment(showChecking = true) {
         const operation = ++this.operation;
         const report = this.reporter(operation);
-        const target =
-            String(this.vscode.workspace.getConfiguration("emberprobe").get("openocdPath", "openocd") || "").trim() ||
-            "openocd";
+        const configuredPath = String(
+            this.vscode.workspace.getConfiguration("emberprobe").get("openocdPath", "openocd") || ""
+        ).trim();
+        const target = configuredPath || "openocd";
         if (showChecking) report({ state: "checking", key: "oc.checking" });
         const result = await this.probe(target, report);
-        if (operation !== this.operation) return null;
+        if (operation !== this.operation) return { state: "superseded", configuredPath, resolvedOpenOcdPath: null };
         this.checker.setCache(result);
-        return this.checker.resolveOpenOcdStatus(target, this.context, result, report);
+        let final;
+        const resolvedOpenOcdPath = await this.checker.resolveOpenOcdStatus(target, this.context, result, (status) => {
+            final = status;
+            report(status);
+        });
+        if (operation !== this.operation) return { state: "superseded", configuredPath, resolvedOpenOcdPath: null };
+        return {
+            state: final?.state || (resolvedOpenOcdPath ? "ready" : "missing"),
+            configuredPath,
+            resolvedOpenOcdPath,
+            version: result?.version || "",
+            bundled: result?.bundled === true,
+            ...(final?.message || result?.error ? { message: final?.message || result.error } : {})
+        };
     }
 
     async handleAction(action, beforeSave = () => {}) {
@@ -66,7 +84,7 @@ class OpenOcdStatusService {
         return resolved;
     }
 
-    async resolve(executable) {
+    async resolve(executable, reveal = true) {
         const operation = ++this.operation;
         const report = this.reporter(operation);
         const target = String(executable || "").trim() || "openocd";
@@ -87,7 +105,7 @@ class OpenOcdStatusService {
         const result = await this.probe(target, report);
         this.checker.setCache(result);
         const resolved = await this.checker.resolveOpenOcdStatus(target, this.context, result, report);
-        if (!resolved && operation === this.operation)
+        if (!resolved && reveal && operation === this.operation)
             this.vscode.commands.executeCommand("workbench.view.extension.mcu-vscode-container");
         return resolved;
     }

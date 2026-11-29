@@ -81,6 +81,7 @@ class RttAgentService {
             retry,
             block,
             channels,
+            firmwareChannels,
             missingChannels,
             buffers,
             configuredPollingIntervalMs,
@@ -98,6 +99,7 @@ class RttAgentService {
             retry,
             block,
             channels,
+            firmwareChannels,
             missingChannels,
             buffers,
             configuredPollingIntervalMs,
@@ -105,6 +107,7 @@ class RttAgentService {
             targetDroppedBytes,
             targetTelemetry,
             recovery,
+            ...this.host._rttTerminals?.agentSettings?.(),
             error: publicError(error)
         };
     }
@@ -292,6 +295,37 @@ class RttAgentService {
     async stop(params = {}) {
         validate(params, []);
         await this.host._rttTerminals.stopCommand();
+        return this.status();
+    }
+
+    async configure(params) {
+        validate(params, ["channels", "timestamps"]);
+        const { channels, timestamps } = params;
+        if (timestamps !== undefined && typeof timestamps !== "boolean") invalid("timestamps must be a boolean");
+        if (channels === undefined && timestamps === undefined) invalid("Provide channels or timestamps");
+        if (channels !== undefined) await this.host._rttTerminals.setChannels(channels, "agent");
+        if (timestamps !== undefined) await this.host._rttTerminals.setTimestamps(timestamps);
+        return this.status();
+    }
+
+    async record(params) {
+        validate(params, ["action", "outputDirectory", "raw"]);
+        const { action, outputDirectory, raw } = params;
+        if (action === "start") {
+            if (
+                typeof outputDirectory !== "string" ||
+                !outputDirectory.trim() ||
+                outputDirectory.length > 512 ||
+                /[\u0000-\u001f]/.test(outputDirectory) ||
+                (raw !== undefined && typeof raw !== "boolean")
+            )
+                invalid("Recording start requires outputDirectory and optionally boolean raw");
+            this.host._rttTerminals.startAgentRecording(outputDirectory, raw);
+        } else {
+            if (action !== "stop" || outputDirectory !== undefined || raw !== undefined)
+                invalid("Recording stop takes no additional arguments");
+            await this.host._rttTerminals.stopRecording();
+        }
         return this.status();
     }
 }

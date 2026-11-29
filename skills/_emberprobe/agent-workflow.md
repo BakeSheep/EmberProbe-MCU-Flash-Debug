@@ -101,10 +101,11 @@ evidence that hardware is disconnected.
 
 - **Read-only calls** (`config.get`, `chip.read`, `fault.read`, `elf.analyze`, `peripherals.list`,
   `peripherals.read`, `debug.status`, `debug.inspect`, `debug.evaluate`, `memory.read`, `rtos.status`, `rtos.snapshot`,
-  `debug.breakpoints.list`, `variables.read`, `variables.list`, `watch.list`,
+  `debug.breakpoints.list`, `variables.read`, `variables.list`, `watch.list`, `chart.panels.list`, `chart.history.status`,
   `variables.sample`, `variables.exportCsv`): if preconditions are unchanged, retry **at most once**.
   If it fails again, stop and report the diagnostic.
 - **State-changing calls** (`config.set`, `debug.start`, `debug.control`, `target.control`, `watch.add`, `watch.remove`,
+  `sampling.configure`, `chart.history.clear`, `rtt.configure`, `rtt.record`,
   `debug.breakpoints.update`, `peripherals.write`, `variables.write`, `rtt.write`, flash programming): a
   transport timeout means the **result is unknown** (`details.resultUnknown` is `true`). The
   request may have taken effect, not taken effect, or still be running. **Do not resend it

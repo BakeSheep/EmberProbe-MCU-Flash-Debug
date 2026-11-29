@@ -116,6 +116,15 @@ class CubeMxConfiguration {
             .filter(Boolean)
             .sort();
     }
+
+    async projectChoices() {
+        const previous = this.context.workspaceState.get("mcu.iocPath", "");
+        const [iocCandidates, selected] = await Promise.all([
+            this.iocCandidates(),
+            previous ? workspaceIoc(this.vscode, previous).catch(() => "") : ""
+        ]);
+        return { iocPath: selected || (iocCandidates.length === 1 ? iocCandidates[0] : ""), iocCandidates };
+    }
     async detectIoc({ interactive = true } = {}) {
         const previous = this.context.workspaceState.get("mcu.iocPath", "");
         if (!interactive && previous) {

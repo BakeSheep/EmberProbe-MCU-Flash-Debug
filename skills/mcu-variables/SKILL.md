@@ -8,6 +8,8 @@ description: Read, monitor, trend, export, or explicitly modify MCU variables re
 ## Before you run
 
 - **MCP first**: if this session provides EmberProbe MCP tools (such as `variables_read`), use them; the scripts here are the fallback. The authorization and hardware rules on this page apply to both.
+- Use `sampling_status` and `sampling_configure` to inspect or change Live Watch settings the user requested. Unlimited sampling is standalone only. Stop sampling before changing the SWD clock.
+- Use `chart_panels_list` to find a `panelId` for `watch_list`, `watch_add`, `watch_remove`, `chart_history_status` or `variables_export_csv`. Use `chart_history_clear` only when the user asks to discard the history of that specific panel.
 - **Applies to**: listing, reading, controlling shared sampling, trending, or exporting variables, and — only on explicit request — modifying one.
 - **Requires**: the EmberProbe Agent Bridge; live reads/writes also need a connected, powered target. Listing ELF symbols and exporting CSV from an existing chart do not touch the probe.
 - **Preconditions**: an ELF is selected for reads; starting sampling uses the configured probe and current watch lists, sharing a compatible debug connection when available. Stopping or querying sampling needs no ELF or connected probe. A write needs plan-bound confirmation or an applicable workspace permission explicitly reported by the Bridge (including the sidebar full-access grant).

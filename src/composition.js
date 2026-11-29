@@ -308,6 +308,7 @@ function createWorkspaceServices(host, context, vscode, fullAccess) {
         cacheKeys: CACHE_KEYS,
         cleanPath: validation.cleanWindowsPath,
         isSafeCfg: openocdRunner.isSafeCfg,
+        t: (key) => host._t(key),
         beforeChange: (values) => host._assertConnectionEditable(values),
         onChanged: async () => {
             host.connectionConfigurationChanged();

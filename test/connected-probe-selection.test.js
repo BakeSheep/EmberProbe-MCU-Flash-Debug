@@ -7,6 +7,7 @@ const { SELECTED_PROBE_KEY, LEGACY_SUCCESS_KEY } = require("../src/services/prob
 const { ProbeConnectionService } = require("../src/services/probeConnectionService");
 const { reportTargetMismatch, targetMismatchError } = require("../src/chip/targetIdentity");
 const { ProbeCoordinator } = require("../src/probeCoordinator");
+const { createAgentRoutes } = require("../src/services/agentRoutes");
 
 function jlink(serial, service = "jlink") {
     const id = `USB\\VID_1366&PID_0101\\${serial.padStart(12, "0")}`;
@@ -355,6 +356,36 @@ async function main() {
         await provider._connectedProbes.refresh();
         assert.deepStrictEqual([shown().state, shown().source, selectedId()], ["selected", "target-chip", second.id]);
         assert.strictEqual(requests.length, 3);
+    });
+    await scenario("MCP target discovery checks availability and scans only the requested probe", async () => {
+        const scan = createAgentRoutes(provider)["probe.scan.targets"];
+        requests.length = 0;
+        const lease = provider._probeCoordinator.acquire("liveWatch");
+        try {
+            assert.strictEqual((await scan({ deviceId: first.id })).reason, "PROBE_BUSY");
+            assert.deepStrictEqual(requests, []);
+        } finally {
+            lease.release();
+        }
+        const before = new Map(state);
+        const reading = await scan({ deviceId: first.id });
+        assert.strictEqual(reading.state, "complete");
+        assert.strictEqual(reading.devices.length, 1);
+        assert.strictEqual(reading.devices[0].deviceId, first.id);
+        assert.strictEqual(reading.devices[0].targetCore, "Cortex-M7");
+        assert.deepStrictEqual(
+            requests.map((request) => request[1]),
+            ["1234"]
+        );
+        assert.strictEqual(provider._probeCoordinator.anyActive(), false);
+        assert.deepStrictEqual(state, before);
+        assert.strictEqual((await scan({ deviceId: "unknown-probe" })).reason, "NO_ELIGIBLE_PROBES");
+        assert.strictEqual(
+            (await scan({ deviceId: second.id }, { aborted: true })).reason,
+            "PROBE_TARGET_SCAN_CANCELLED"
+        );
+        assert.strictEqual(requests.length, 1);
+        await assert.rejects(scan({ deviceId: "" }), { code: "PROBE_SELECTION_INVALID" });
     });
     await scenario("selecting and clearing a physical probe discards the previous adaptive clock", async () => {
         const sampling = provider._sampling;

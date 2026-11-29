@@ -44,7 +44,7 @@ const validator = new AjvJsonSchemaValidator();
             assert.ok(routes.includes(method), `method set lists unknown route ${method}`);
         for (const tool of tools.TOOLS) {
             const hints = tools.annotations(tool);
-            assert.strictEqual(hints.openWorldHint, false);
+            assert.strictEqual(hints.openWorldHint, tool.name === "svd_download");
             if (tool.methods.every((method) => READ_ONLY_METHODS.has(method)))
                 assert.strictEqual(hints.readOnlyHint, true, `${tool.name} only uses retry-safe methods`);
             if (hints.readOnlyHint)
@@ -73,8 +73,34 @@ const validator = new AjvJsonSchemaValidator();
             assert.strictEqual(check({ unexpected: true }).valid, false, `${tool.name} accepted an extra field`);
         }
         const schema = (name) => validator.getValidator(tools.TOOLS.find((tool) => tool.name === name).inputSchema);
-        assert.strictEqual(schema("config_set")({ values: { openocdPath: "/tmp/x" } }).valid, false);
+        assert.strictEqual(schema("config_set")({ values: { openocdPath: "/tmp/x" } }).valid, true);
         assert.strictEqual(schema("config_set")({ values: { mcu: "target/stm32f4x.cfg" } }).valid, true);
+        const configSet = tools.TOOLS.find((tool) => tool.name === "config_set");
+        const registered = Object.fromEntries(
+            require("../package.json").contributes.configuration.flatMap((group) =>
+                Object.entries(group.properties).map(([key, definition]) => [
+                    key.slice("emberprobe.".length),
+                    definition.default
+                ])
+            )
+        );
+        assert.strictEqual(schema("config_set")({ values: registered }).valid, true);
+        assert.deepStrictEqual(
+            Object.keys(configSet.inputSchema.properties.values.properties).sort(),
+            [...Object.keys(registered), "elf", "debugger", "mcu", "svd", "iocPath"].sort()
+        );
+        assert.strictEqual(schema("config_set")({ values: { agentFullAccess: true } }).valid, false);
+        assert.strictEqual(
+            schema("config_set")({ values: { "rtt.channels": [{ index: 1, unknown: true }] } }).valid,
+            false
+        );
+        for (const mode of ["auto", "enable", "disable"]) {
+            const params = { values: { cmsisDapQuirk: mode } };
+            assert.strictEqual(schema("config_set")(params).valid, true);
+            assert.deepStrictEqual(configSet.request(params), { method: "config.set", params });
+        }
+        for (const mode of ["", "invalid", true])
+            assert.strictEqual(schema("config_set")({ values: { cmsisDapQuirk: mode } }).valid, false);
         assert.strictEqual(schema("probe_select")({ deviceId: "" }).valid, false);
         assert.strictEqual(schema("probe_select")({ deviceId: String.raw`USB\A` }).valid, true);
         const selectProbe = tools.TOOLS.find((tool) => tool.name === "probe_select");
@@ -137,6 +163,79 @@ const validator = new AjvJsonSchemaValidator();
         assert.match(tool("rtt_read").description, /reset.*cursor no longer applies/);
         assert.match(tool("rtt_read").description, /droppedBytes.*evicted/);
         assert.ok(INSTRUCTIONS.includes("rtt_status"));
+    });
+
+    await scenario("Expose shared sampling, chart and RTT controls with bounded arguments", () => {
+        const tool = (name) => tools.TOOLS.find((item) => item.name === name);
+        const check = (name, params) => validator.getValidator(tool(name).inputSchema)(params).valid;
+        const cases = [
+            [
+                "sampling_configure",
+                "sampling.configure",
+                { frequencyHz: 37.3, clock: { adaptive: false, speedKhz: 5000 } },
+                [{}, { clock: { adaptive: false, speedKhz: 1234 } }]
+            ],
+            ["chart_history_status", "chart.history.status", { panelId: 2 }, [{ panelId: 0 }]],
+            ["chart_history_clear", "chart.history.clear", { panelId: 2 }, [{}, { panelId: 0 }]],
+            ["watch_list", "watch.list", { panelId: 2 }, [{ panelId: "2" }]],
+            [
+                "rtt_configure",
+                "rtt.configure",
+                { channels: [0, 2], timestamps: true },
+                [{}, { channels: [0, 0] }, { channels: [256] }]
+            ],
+            [
+                "rtt_record",
+                "rtt.record",
+                { action: "start", outputDirectory: "logs/run-1", raw: true },
+                [{ action: "start" }, { action: "stop", raw: true }]
+            ]
+        ];
+        for (const [name, method, params, rejected] of cases) {
+            assert.ok(check(name, params), name);
+            for (const input of rejected) assert.strictEqual(check(name, input), false, name);
+            assert.deepStrictEqual(tool(name).request(params), { method, params });
+        }
+        assert.strictEqual(tools.annotations(tool("chart_panels_list")).readOnlyHint, true);
+        assert.strictEqual(tools.annotations(tool("chart_history_status")).readOnlyHint, true);
+        assert.strictEqual(tools.annotations(tool("chart_history_clear")).destructiveHint, true);
+        assert.strictEqual(tools.annotations(tool("rtt_record")).readOnlyHint, false);
+        for (const [name, method] of [
+            ["watch_add", "watch.add"],
+            ["watch_remove", "watch.remove"]
+        ]) {
+            const request = tool(name).request({ variables: ["counter"], destination: "chart", panelId: 2 });
+            assert.strictEqual(request.method, method);
+            assert.strictEqual(request.params.panelId, 2);
+        }
+    });
+
+    await scenario("Expose discovery, SVD management and the memory source through validated tools", () => {
+        const cases = [
+            ["project_discover", "project.discover", {}, { apply: true }],
+            ["openocd_check", "openocd.check", {}, { executable: "another-command" }],
+            ["probe_scan_targets", "probe.scan.targets", { deviceId: "USB-ID" }, { deviceId: "" }],
+            ["svd_list", "svd.list", { count: 10, start: 0 }, { count: 101 }],
+            ["svd_bind", "svd.bind", { hash: "" }, { hash: "../device.svd" }],
+            ["svd_download", "svd.download", {}, { url: "https://example.invalid" }],
+            ["memory_source_get", "memory.source.get", {}, { elf: "another.elf" }],
+            ["memory_source_set", "memory.source.set", { file: "" }, { file: null }]
+        ];
+        for (const [name, method, valid, invalid] of cases) {
+            const tool = tools.TOOLS.find((entry) => entry.name === name);
+            const validate = validator.getValidator(tool.inputSchema);
+            assert.strictEqual(validate(valid).valid, true, name);
+            assert.strictEqual(validate(invalid).valid, false, name);
+            assert.strictEqual(tool.request(valid).method, method);
+        }
+        const config = tools.TOOLS.find((entry) => entry.name === "config_get");
+        const download = tools.TOOLS.find((entry) => entry.name === "svd_download");
+        assert.strictEqual(tools.annotations(download).openWorldHint, true);
+        assert.strictEqual(download.request({}).timeoutMs, 300000);
+        assert.deepStrictEqual(config.request({ resolveOpenOcd: true }), {
+            method: "config.get",
+            params: { resolveOpenOcd: true }
+        });
     });
 
     await scenario("Plan CubeMX generation through cubemx.prepare and keep its confirmation ID from the agent", () => {
