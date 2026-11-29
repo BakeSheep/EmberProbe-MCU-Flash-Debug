@@ -1264,12 +1264,11 @@ module.exports = Object.freeze({
     "dbg.variableUnavailable": "该变量不可用、有歧义或尚未展开。",
     "dbg.variableUnavailableNamed": "变量不可用：{reason}",
     "egg.stageLabel": "EmberProbe 彩蛋庆祝画面",
-    "egg.replay": "再放一次",
-    "egg.back": "返回",
-    // Placeholder copy for the v0.9.5 10k-downloads milestone easter egg; replace before release.
-    "egg.v095.badge": "v0.9.5 · 里程碑",
-    "egg.v095.metric": "10,000+",
-    "egg.v095.title": "下载量突破 1 万！",
-    "egg.v095.body":
-        "【占位文案】感谢每一位使用、反馈和支持 EmberProbe 的开发者，因为有你们的陪伴，我们一起走到了 10,000+ 下载量。正式发布前请替换为最终致谢文案。"
+    "egg.close": "关闭",
+    "egg.v095.title": "EmberProbe累计下载量突破10000+",
+    "egg.v095.subtitle": "Ember与你同在",
+    "egg.v095.creditsTitle": "特别感谢",
+    "egg.v095.githubCredits": "GitHub Issue & PR",
+    "egg.v095.communityCredits": "QQ Issue",
+    "egg.v095.footnote": "以及屏幕前的你"
 });

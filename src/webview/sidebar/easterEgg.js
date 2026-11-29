@@ -7,16 +7,76 @@
     const TRIPLE_CLICK_WINDOW_MS = 600;
     const SECOND_WAVE_DELAY_MS = 320;
     const GRAVITY_PX_S2 = 480;
+    const WAVE_Y_RATIOS = Object.freeze({ primary: 0.84, secondary: 0.72, delayed: 0.78 });
     const PALETTE = ["#ff6b35", "#f7b801", "#ff4d8d", "#2ec4b6", "#3a86ff", "#9b5de5", "#fb5607"];
 
     // Per-version easter egg registry. Versions absent from this map keep the triple-click entry point inert.
     const VERSION_EASTER_EGGS = Object.freeze({
         "0.9.5": Object.freeze({
             id: "downloads-10k",
-            badgeKey: "egg.v095.badge",
-            metricKey: "egg.v095.metric",
             titleKey: "egg.v095.title",
-            bodyKey: "egg.v095.body"
+            subtitleKey: "egg.v095.subtitle",
+            creditsTitleKey: "egg.v095.creditsTitle",
+            footnoteKey: "egg.v095.footnote",
+            creditGroups: Object.freeze([
+                Object.freeze({
+                    id: "github",
+                    labelKey: "egg.v095.githubCredits",
+                    names: Object.freeze([
+                        "gentle120",
+                        "Tacrine",
+                        "MermaidFAR",
+                        "PraySky1337",
+                        "xzqiaochu",
+                        "Only-Lamp",
+                        "hyj0824",
+                        "Choose-B",
+                        "Young-Yihang",
+                        "CwaysYxmut",
+                        "FengbaoX",
+                        "Octo-Z",
+                        "bale-deng",
+                        "111222121"
+                    ])
+                }),
+                Object.freeze({
+                    id: "community",
+                    labelKey: "egg.v095.communityCredits",
+                    names: Object.freeze([
+                        "狗头军师",
+                        "弦辉",
+                        "WonderBoy",
+                        "是杰杰鸭🇨🇳",
+                        "不知名の群众",
+                        "豪宇",
+                        "赤殇",
+                        "sofew",
+                        "笙箫啊哈",
+                        "AAA国道重卡",
+                        "luo",
+                        "腺苷三磷酸",
+                        "keysking",
+                        "鱼蛋睡不醒",
+                        "阿莫西林胶囊",
+                        "Avear",
+                        "\u115f\u1160",
+                        "jzrw",
+                        "砕蒼",
+                        "夏日岛",
+                        "赫叶",
+                        "无聊",
+                        "Q",
+                        "vjhc",
+                        "FAR",
+                        "谷枫",
+                        "客栈",
+                        "Huan_Wu",
+                        "......",
+                        "B！",
+                        "ΖÈБЯÂ"
+                    ])
+                })
+            ])
         })
     });
 
@@ -53,9 +113,9 @@
         return {
             kind,
             x: side === "left" ? -4 : width + 4,
-            y: height * yRatio + (Math.random() - 0.5) * 44,
+            y: height * yRatio + (Math.random() - 0.5) * 36,
             vx: dir * speedXBase * (0.85 + Math.random() * 0.9),
-            vy: -speedYBase * (0.55 + Math.random() * 0.6),
+            vy: -speedYBase * (0.68 + Math.random() * 0.62),
             length: kind === "ribbon" ? 15 + Math.random() * 11 : 7 + Math.random() * 5,
             width: kind === "ribbon" ? 4 + Math.random() * 2 : 4 + Math.random() * 3,
             radius: 2 + Math.random() * 1.5,
@@ -109,7 +169,7 @@
         ctx.restore();
     }
 
-    function buildStage(document, egg, t, onReplay, onClose) {
+    function buildStage(document, egg, t, onClose) {
         const stage = document.createElement("div");
         stage.id = "easterEggStage";
         stage.className = "easter-egg-stage";
@@ -123,13 +183,15 @@
         canvas.className = "easter-egg-canvas";
         canvas.setAttribute("aria-hidden", "true");
 
-        const card = document.createElement("div");
-        card.className = "easter-egg-card";
-
-        const mark = document.createElement("div");
-        mark.className = "easter-egg-mark";
-        mark.setAttribute("aria-hidden", "true");
-        mark.textContent = "EP";
+        const closeBtn = document.createElement("button");
+        closeBtn.id = "easterEggClose";
+        closeBtn.className = "easter-egg-close";
+        closeBtn.type = "button";
+        closeBtn.textContent = "×";
+        closeBtn.title = t("egg.close");
+        closeBtn.setAttribute("data-i18n-title", "egg.close");
+        closeBtn.setAttribute("aria-label", t("egg.close"));
+        closeBtn.addEventListener("click", onClose);
 
         const localized = (tag, className, key) => {
             const el = document.createElement(tag);
@@ -139,27 +201,48 @@
             return el;
         };
 
-        const badge = localized("div", "easter-egg-badge", egg.badgeKey);
-        const metric = localized("div", "easter-egg-metric", egg.metricKey);
+        const scroll = document.createElement("div");
+        scroll.className = "easter-egg-scroll";
+
+        const content = document.createElement("div");
+        content.className = "easter-egg-content";
+
         const title = localized("h2", "easter-egg-title", egg.titleKey);
-        const body = localized("p", "easter-egg-body", egg.bodyKey);
+        const subtitle = localized("p", "easter-egg-subtitle", egg.subtitleKey);
 
-        const actions = document.createElement("div");
-        actions.className = "easter-egg-actions";
+        content.append(title, subtitle);
 
-        const replayBtn = localized("button", "mini", "egg.replay");
-        replayBtn.id = "easterEggReplay";
-        replayBtn.type = "button";
-        replayBtn.addEventListener("click", onReplay);
+        if (egg.creditGroups?.length) {
+            const credits = document.createElement("section");
+            credits.className = "easter-egg-credits";
+            if (egg.creditsTitleKey) {
+                credits.appendChild(localized("h3", "easter-egg-credits-title", egg.creditsTitleKey));
+            }
+            for (const group of egg.creditGroups) {
+                const groupEl = document.createElement("div");
+                groupEl.className = "easter-egg-credit-group";
+                groupEl.dataset.creditGroup = group.id;
+                groupEl.appendChild(localized("div", "easter-egg-credit-label", group.labelKey));
 
-        const closeBtn = localized("button", "mini primary", "egg.back");
-        closeBtn.id = "easterEggClose";
-        closeBtn.type = "button";
-        closeBtn.addEventListener("click", onClose);
+                const list = document.createElement("div");
+                list.className = "easter-egg-credit-list";
+                for (const name of group.names) {
+                    const item = document.createElement("span");
+                    item.className = "easter-egg-credit-name";
+                    item.textContent = name;
+                    list.appendChild(item);
+                }
+                groupEl.appendChild(list);
+                credits.appendChild(groupEl);
+            }
+            if (egg.footnoteKey) {
+                credits.appendChild(localized("p", "easter-egg-footnote", egg.footnoteKey));
+            }
+            content.appendChild(credits);
+        }
 
-        actions.append(replayBtn, closeBtn);
-        card.append(mark, badge, metric, title, body, actions);
-        stage.append(canvas, card);
+        scroll.appendChild(content);
+        stage.append(canvas, closeBtn, scroll);
         return { stage, canvas, closeBtn };
     }
 
@@ -175,6 +258,7 @@
         let active = false;
         let stage = null;
         let canvas = null;
+        let closeBtn = null;
         let ctx = null;
         let rafId = 0;
         let waveTimer = null;
@@ -272,8 +356,8 @@
             if (!active) return;
             cancelCelebration();
             particles = [];
-            spawnWave(42, 0.62);
-            spawnWave(16, 0.42);
+            spawnWave(42, WAVE_Y_RATIOS.primary);
+            spawnWave(16, WAVE_Y_RATIOS.secondary);
             const reducedMotion = view.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches === true;
             if (reducedMotion) {
                 for (let i = 0; i < 8; i++) stepParticles(0.04);
@@ -285,7 +369,7 @@
             waveTimer = view.setTimeout(() => {
                 waveTimer = null;
                 if (!active) return;
-                spawnWave(26, 0.48);
+                spawnWave(26, WAVE_Y_RATIOS.delayed);
                 startLoop();
             }, SECOND_WAVE_DELAY_MS);
         }
@@ -317,6 +401,7 @@
             stage?.remove();
             stage = null;
             canvas = null;
+            closeBtn = null;
             ctx = null;
             activeEgg = null;
             document.body.classList.remove("easter-egg-active");
@@ -329,9 +414,10 @@
             savedScrollTop = document.documentElement.scrollTop || document.body.scrollTop || 0;
             active = true;
             activeEgg = egg;
-            const built = buildStage(document, egg, t, launchCelebration, close);
+            const built = buildStage(document, egg, t, close);
             stage = built.stage;
             canvas = built.canvas;
+            closeBtn = built.closeBtn;
             document.body.appendChild(stage);
             document.body.classList.add("easter-egg-active");
             document.documentElement.scrollTop = 0;
@@ -365,6 +451,7 @@
             render() {
                 if (!active || !stage || !activeEgg) return;
                 stage.setAttribute("aria-label", t("egg.stageLabel"));
+                closeBtn?.setAttribute("aria-label", t("egg.close"));
             },
             resize,
             dispose() {
@@ -377,6 +464,7 @@
     return {
         TRIPLE_CLICK_COUNT,
         TRIPLE_CLICK_WINDOW_MS,
+        WAVE_Y_RATIOS,
         VERSION_EASTER_EGGS,
         normalizeVersion,
         resolveEasterEgg,

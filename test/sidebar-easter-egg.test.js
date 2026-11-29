@@ -6,7 +6,12 @@ const { render } = require("./helpers/render-webview");
 const { FakeClock } = require("./helpers/fake-clock");
 const { createProvider } = require("./helpers/load-provider");
 const { getModernWebviewContent } = require("../src/modernView");
-const { TRIPLE_CLICK_WINDOW_MS, normalizeVersion, resolveEasterEgg } = require("../src/webview/sidebar/easterEgg");
+const {
+    TRIPLE_CLICK_WINDOW_MS,
+    WAVE_Y_RATIOS,
+    normalizeVersion,
+    resolveEasterEgg
+} = require("../src/webview/sidebar/easterEgg");
 
 function clickVersion(page, options = {}) {
     const badge = page.document.querySelector(".toolbar .build-version");
@@ -52,6 +57,10 @@ scenario("Version normalization and registry match only 0.9.5", () => {
     for (const version of ["0.9.4", "0.9.6", "0.9.5-rc.1", "0.9.50", "1.0.0", "", null, undefined, "toString"]) {
         assert.strictEqual(resolveEasterEgg(version), null, `version ${String(version)} must not unlock an egg`);
     }
+
+    for (const [wave, ratio] of Object.entries(WAVE_Y_RATIOS)) {
+        assert.ok(ratio >= 0.7 && ratio <= 0.9, `wave ${wave} yRatio (${ratio}) launches from the lower viewport`);
+    }
 });
 
 (async () => {
@@ -90,9 +99,50 @@ scenario("Version normalization and registry match only 0.9.5", () => {
                 assert.strictEqual(stage.getAttribute("role"), "dialog");
                 assert.strictEqual(doc.documentElement.scrollTop, 0);
                 assert.ok(doc.getElementById("easterEggCanvas"), "confetti canvas is mounted");
-                assert.strictEqual(stage.querySelector(".easter-egg-metric").textContent, "10,000+");
-                assert.strictEqual(stage.querySelector(".easter-egg-title").textContent, "下载量突破 1 万！");
-                assert.match(stage.querySelector(".easter-egg-body").textContent, /占位文案/);
+                assert.strictEqual(stage.querySelector(".easter-egg-card"), null, "card wrapper is removed");
+                assert.strictEqual(stage.querySelector(".easter-egg-mark"), null, "EP mark is removed");
+                assert.strictEqual(stage.querySelector(".easter-egg-actions"), null, "bottom action bar is removed");
+                assert.strictEqual(doc.getElementById("easterEggReplay"), null, "replay button is removed");
+
+                const closeBtn = doc.getElementById("easterEggClose");
+                assert.ok(closeBtn, "close button is mounted");
+                assert.strictEqual(closeBtn.parentElement, stage, "close button sits directly on the stage");
+                assert.strictEqual(closeBtn.classList.contains("easter-egg-close"), true);
+                assert.strictEqual(closeBtn.textContent, "×");
+                assert.strictEqual(closeBtn.title, "关闭");
+                assert.strictEqual(closeBtn.getAttribute("aria-label"), "关闭");
+
+                assert.strictEqual(stage.querySelector(".easter-egg-badge"), null, "badge is removed");
+                assert.strictEqual(stage.querySelector(".easter-egg-metric"), null, "metric is removed");
+                assert.strictEqual(stage.querySelector(".easter-egg-body"), null, "body copy is removed");
+                assert.strictEqual(
+                    stage.querySelector(".easter-egg-title").textContent,
+                    "EmberProbe累计下载量突破10000+"
+                );
+                assert.strictEqual(stage.querySelector(".easter-egg-subtitle").textContent, "Ember与你同在");
+                assert.strictEqual(stage.querySelector(".easter-egg-credits-title").textContent, "特别感谢");
+                assert.strictEqual(
+                    stage.querySelector('[data-credit-group="community"] .easter-egg-credit-label').textContent,
+                    "QQ Issue"
+                );
+
+                const githubNames = [
+                    ...stage.querySelectorAll('[data-credit-group="github"] .easter-egg-credit-name')
+                ].map((el) => el.textContent);
+                assert.strictEqual(githubNames.length, 14);
+                for (const name of ["PraySky1337", "Octo-Z", "111222121"]) {
+                    assert.ok(githubNames.includes(name), `GitHub credit ${name} is rendered`);
+                }
+
+                const communityNames = [
+                    ...stage.querySelectorAll('[data-credit-group="community"] .easter-egg-credit-name')
+                ].map((el) => el.textContent);
+                assert.strictEqual(communityNames.length, 31);
+                for (const name of ["狗头军师", "是杰杰鸭🇨🇳", "\u115f\u1160", "砕蒼", "......", "B！", "ΖÈБЯÂ"]) {
+                    assert.ok(communityNames.includes(name), `community credit ${name} is rendered`);
+                }
+                assert.strictEqual(stage.querySelector(".easter-egg-footnote").textContent, "以及屏幕前的你");
+
                 assert.strictEqual(
                     page.messages.length,
                     beforeMessages,
@@ -105,14 +155,8 @@ scenario("Version normalization and registry match only 0.9.5", () => {
                 await clock.advance(320);
                 assert.ok(raf.step(clock.now() + 16) >= 1, "second side wave continues animating");
 
-                // Replay restarts the celebration without closing the stage.
-                const callsBeforeReplay = raf.callbacks.length;
-                doc.getElementById("easterEggReplay").click();
-                assert.strictEqual(doc.body.classList.contains("easter-egg-active"), true);
-                assert.ok(raf.callbacks.length > callsBeforeReplay || raf.step(clock.now()) >= 0);
-
                 // Close button restores the sidebar and scroll position.
-                doc.getElementById("easterEggClose").click();
+                closeBtn.click();
                 assert.strictEqual(doc.body.classList.contains("easter-egg-active"), false);
                 assert.strictEqual(doc.getElementById("easterEggStage"), null);
                 assert.strictEqual(doc.documentElement.scrollTop, 120);
@@ -192,11 +236,28 @@ scenario("Version normalization and registry match only 0.9.5", () => {
 
             page.send({ type: "setLang", lang: "en" });
             assert.strictEqual(stage.getAttribute("aria-label"), "EmberProbe celebration easter egg");
-            assert.strictEqual(stage.querySelector(".easter-egg-badge").textContent, "v0.9.5 · Milestone");
-            assert.strictEqual(stage.querySelector(".easter-egg-title").textContent, "10,000+ Downloads!");
-            assert.match(stage.querySelector(".easter-egg-body").textContent, /\[Placeholder\]/);
-            assert.strictEqual(doc.getElementById("easterEggReplay").textContent, "Celebrate again");
-            assert.strictEqual(doc.getElementById("easterEggClose").textContent, "Back");
+            assert.strictEqual(
+                stage.querySelector(".easter-egg-title").textContent,
+                "EmberProbe Reaches 10,000+ Downloads"
+            );
+            assert.strictEqual(stage.querySelector(".easter-egg-subtitle").textContent, "Ember Is Always With You");
+            assert.strictEqual(stage.querySelector(".easter-egg-credits-title").textContent, "Special Thanks");
+            assert.strictEqual(
+                stage.querySelector('[data-credit-group="github"] .easter-egg-credit-label').textContent,
+                "GitHub Issues & PRs"
+            );
+            assert.strictEqual(
+                stage.querySelector('[data-credit-group="community"] .easter-egg-credit-label').textContent,
+                "QQ Issues"
+            );
+            assert.strictEqual(
+                stage.querySelector(".easter-egg-footnote").textContent,
+                "And you, right in front of the screen"
+            );
+            const closeBtn = doc.getElementById("easterEggClose");
+            assert.strictEqual(closeBtn.textContent, "×");
+            assert.strictEqual(closeBtn.title, "Close");
+            assert.strictEqual(closeBtn.getAttribute("aria-label"), "Close");
 
             page.window.dispatchEvent(new page.window.Event("resize"));
             assert.ok(doc.getElementById("easterEggCanvas").width >= 200);
