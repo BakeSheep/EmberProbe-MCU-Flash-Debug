@@ -139,6 +139,21 @@ scenario("Expose grouped bilingual settings without removed configuration keys",
         );
         assert.strictEqual((await store.update({ sampleFrequencyHz: 30.5 })).sampleFrequencyHz, 30.5);
         await assert.rejects(store.update({ sampleFrequencyHz: 30.55 }), { code: "INVALID_CONFIG_VALUE" });
+        await scenario("Only numeric strings and numbers can set the sampling frequency and Tcl port", async () => {
+            const snapshot = await store.update({ sampleFrequencyHz: " 25.5 ", tclPort: "7777" });
+            assert.strictEqual(snapshot.sampleFrequencyHz, 25.5);
+            assert.strictEqual(snapshot.tclPort, 7777);
+            for (const key of ["sampleFrequencyHz", "tclPort"]) {
+                for (const value of [true, false, [10], null, {}, "", "  ", "not a number"]) {
+                    await assert.rejects(store.update({ debugger: "jlink.cfg", [key]: value }), {
+                        code: "INVALID_CONFIG_VALUE"
+                    });
+                }
+            }
+            assert.strictEqual(settings.get("sampleFrequencyHz"), 25.5);
+            assert.strictEqual(settings.get("tclPort"), 7777);
+            assert.strictEqual(store.snapshot().debugger, "cmsis-dap.cfg");
+        });
 
         await assert.rejects(store.update({ mcu: "stm32f4x.cfg", openocdPath: "openocd" }), {
             code: "CONFIRMATION_DENIED"
@@ -286,23 +301,80 @@ scenario("Expose grouped bilingual settings without removed configuration keys",
         }
     });
 
+    await scenario("Persist RTT channel mode overrides only after native confirmation", async () => {
+        const { store, vscode, settings, dispose } = createFixture();
+        const prompts = [];
+        let allow = false;
+        store.t = require("../src/i18n").t.bind(null, "en");
+        vscode.window = {
+            async showWarningMessage(_title, options, approve) {
+                prompts.push(options);
+                return allow ? approve : undefined;
+            }
+        };
+        try {
+            const select = (channels) => store.update({ "rtt.channels": channels });
+            const ordinary = [0, { index: 1, down: 3, format: "hex" }];
+            await select(ordinary);
+            for (const mode of ["skip", "trim", "block"]) {
+                const channels = [0, { index: 1, mode }];
+                await assert.rejects(select(channels), { code: "CONFIRMATION_DENIED" });
+                const { modal, detail } = prompts.at(-1);
+                assert.strictEqual(modal, true);
+                assert.ok(
+                    detail.includes(`emberprobe.rtt.channels = ${JSON.stringify(channels)} (Workspace settings)`)
+                );
+                assert.match(detail, /target RAM.*block mode can stall/s);
+            }
+            assert.deepStrictEqual(settings.get("rtt.channels"), ordinary);
+            const mixed = {
+                "rtt.channels": [{ index: 0, mode: "block" }],
+                sampleFrequencyHz: 45,
+                "rtt.logFile.raw": true
+            };
+            await assert.rejects(store.update(mixed), { code: "CONFIRMATION_DENIED" });
+            assert.strictEqual(settings.has("sampleFrequencyHz"), false);
+            assert.strictEqual(settings.has("rtt.logFile.raw"), false);
+            allow = true;
+            const updated = await store.update(mixed);
+            for (const [key, value] of Object.entries(mixed)) assert.deepStrictEqual(updated[key], value);
+            assert.match(prompts.at(-1).detail, /emberprobe\.rtt\.logFile\.raw = true/);
+            allow = false;
+            await select([1]);
+            await select([{ index: 1, format: "text" }]);
+            assert.strictEqual(prompts.length, 5);
+        } finally {
+            dispose();
+        }
+    });
+
     await scenario("Read the registered settings and write confirmed values at their VS Code scopes", async () => {
         const { store, vscode, settings, state, temp, dispose } = createFixture();
         const registered = require("../package.json").contributes.configuration.flatMap((group) =>
             Object.keys(group.properties).map((key) => key.slice("emberprobe.".length))
         );
         const writes = [];
-        const originalGet = vscode.workspace.getConfiguration;
+        const globalSettings = new Map();
+        const folderSettings = new Map();
         const workspaceUri = vscode.workspace.workspaceFolders[0].uri;
         vscode.ConfigurationTarget = { Global: 1, Workspace: 2, WorkspaceFolder: 3 };
         vscode.workspace.workspaceFolders.push({ uri: { fsPath: path.join(temp, "secondary") } });
-        vscode.workspace.getConfiguration = (section, uri) => ({
-            ...originalGet(section),
-            async update(key, value, target) {
-                writes.push({ key, value, target, uri });
-                settings.set(key, value);
-            }
-        });
+        vscode.workspace.getConfiguration = (_section, uri) => {
+            const layers = [globalSettings, settings, ...(uri === workspaceUri ? [folderSettings] : [])];
+            const snapshot = new Map(layers.flatMap((layer) => [...layer]));
+            return {
+                get: (key, fallback) => (snapshot.has(key) ? snapshot.get(key) : fallback),
+                inspect: (key) => ({
+                    globalValue: globalSettings.get(key),
+                    workspaceValue: settings.get(key),
+                    workspaceFolderValue: uri === workspaceUri ? folderSettings.get(key) : undefined
+                }),
+                async update(key, value, target) {
+                    writes.push({ key, value, target, uri });
+                    layers[target - 1].set(key, value);
+                }
+            };
+        };
         let allow = false;
         let detail;
         vscode.window = {
@@ -366,12 +438,25 @@ scenario("Expose grouped bilingual settings without removed configuration keys",
             await assert.rejects(store.update({ openocdPath: "other.exe" }, context), {
                 code: "CONFIG_UPDATE_CANCELLED"
             });
-            vscode.window.showWarningMessage = async (_title, _options, approve) => {
-                settings.set("openocdPath", "user-choice.exe");
-                return approve;
-            };
-            await assert.rejects(store.update({ openocdPath: "other.exe" }), { code: "CONFIG_UPDATE_STALE" });
-            assert.strictEqual(settings.get("openocdPath"), "user-choice.exe");
+            for (const [key, level, field, concurrent] of [
+                ["cubemx2Path", 1, "globalValue", "user-cubemx.exe"],
+                ["openocdPath", 2, "workspaceValue", "user-openocd.exe"],
+                ["experimental.externalGdb.target", 3, "workspaceFolderValue", "localhost:4444"]
+            ]) {
+                const config = vscode.workspace.getConfiguration("emberprobe", level === 3 ? workspaceUri : undefined);
+                const previous = config.get(key);
+                vscode.window.showWarningMessage = async (_title, _options, approve) => {
+                    await config.update(key, concurrent, level);
+                    assert.strictEqual(config.get(key), previous, "get retains its original snapshot");
+                    assert.strictEqual(config.inspect(key)[field], concurrent, "inspect reads the current target");
+                    return approve;
+                };
+                await assert.rejects(store.update({ [key]: values[key], debugger: "jlink.cfg" }), {
+                    code: "CONFIG_UPDATE_STALE"
+                });
+                assert.strictEqual(store.snapshot()[key], concurrent);
+                assert.strictEqual(state.get("debugger"), "stlink.cfg");
+            }
         } finally {
             dispose();
         }

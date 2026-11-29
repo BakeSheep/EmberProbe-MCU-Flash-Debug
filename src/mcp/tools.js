@@ -183,7 +183,7 @@ const TOOLS = [
         toolset: "core",
         title: "Update EmberProbe configuration",
         description:
-            "Set EmberProbe configuration by key without the emberprobe. prefix. Tool paths, GDB scripts, external GDB and RTT file logging settings require confirmation in VS Code. Set only the values the user requested.",
+            "Set EmberProbe configuration by key without the emberprobe. prefix. Tool paths, GDB scripts, external GDB, RTT file logging, and RTT channel mode overrides require confirmation in VS Code. Set only the values the user requested.",
         methods: ["config.set"],
         inputSchema: object(
             {

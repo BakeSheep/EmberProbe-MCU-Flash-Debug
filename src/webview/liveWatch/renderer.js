@@ -1196,8 +1196,8 @@ function stop() {
     setStatusKey("lw.stopping");
     updateRun();
 }
-function clearHistory(clearArchive = true) {
-    historyRevision++;
+function clearHistory(clearArchive = true, revision = historyRevision + 1) {
+    historyRevision = revision;
     historyClearPending = clearArchive;
     state.remoteHistory.status = state.remoteHistory.liveStatus = null;
     resetChartHistoryViews();
@@ -1217,6 +1217,18 @@ function clearHistory(clearArchive = true) {
     updateValues();
     resetChartView();
     state.dirty = true;
+}
+function syncHistoryRevision({ type, historyRevision: revision }) {
+    if (!Number.isSafeInteger(revision) || revision < 0) {
+        if (type !== "debugSessionChanged" || historyClearPending) return;
+        revision = historyRevision + 1;
+    }
+    if (revision < historyRevision || (type === "chartHistoryReady" && historyClearPending)) return;
+    if (type === "debugSessionChanged" && revision === historyRevision) return;
+    if (type === "samplingHistoryCleared" && revision === historyRevision && historyClearPending)
+        historyClearPending = false;
+    else clearHistory(false, revision);
+    post({ type: "samplingArchiveInfo", historyRevision });
 }
 const importPicker = EmberProbeSymbolPicker.create({
     t: (key, params) => t(key, params),
@@ -2213,9 +2225,7 @@ window.EmberProbeMessages.connect(window, {
         if (running && Number.isFinite(m.actualHz)) $("rate").textContent = rateText(m.actualHz, m.bytesPerSecond);
         onCompositeSamples(m.samples || []);
     },
-    debugSessionChanged: function () {
-        clearHistory(false);
-    },
+    debugSessionChanged: syncHistoryRevision,
     liveStatus: function (m) {
         var fresh = window.EmberProbeRuntime.liveState({ running: running }, m).fresh;
         document.body.classList.toggle("debug-stale", !fresh);
@@ -2421,12 +2431,7 @@ $("pointerExpandedOnly").onchange = function () {
 };
 $("timeWindow").value = windowPreset;
 window.EmberProbeMessages.connect(window, {
-    chartHistoryReady: function (m) {
-        if (historyClearPending || !Number.isSafeInteger(m.historyRevision) || m.historyRevision < 0) return;
-        clearHistory(false);
-        historyRevision = m.historyRevision;
-        post({ type: "samplingArchiveInfo", historyRevision: historyRevision });
-    },
+    chartHistoryReady: syncHistoryRevision,
     samplingArchiveInfo: function (m) {
         if ((m.historyRevision ?? 0) !== historyRevision) return;
         if (historyClearPending) return;
@@ -2548,13 +2553,7 @@ window.EmberProbeMessages.connect(window, {
         chartState.fastDirty = true;
         renderVars();
     },
-    samplingHistoryCleared: function (m) {
-        if (m.historyRevision < historyRevision) return;
-        if (m.historyRevision > historyRevision || !historyClearPending) clearHistory(false);
-        historyRevision = m.historyRevision;
-        historyClearPending = false;
-        post({ type: "samplingArchiveInfo", historyRevision: historyRevision });
-    },
+    samplingHistoryCleared: syncHistoryRevision,
     exportCsvProgress: function (m) {
         $("export").disabled = true;
         setStatusKey("lw.exportProgress", { percent: Math.max(0, Math.min(100, Math.round(Number(m.percent) || 0))) });

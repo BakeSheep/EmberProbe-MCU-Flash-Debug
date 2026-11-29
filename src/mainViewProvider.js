@@ -561,7 +561,7 @@ class MainViewProvider {
             entry._pendingComposites = [];
             this._historyFeed.discardAppend(entry);
             entry.historyRevision = (entry.historyRevision || 0) + 1;
-            entry.post({ type: "debugSessionChanged", sessionId });
+            entry.post({ type: "debugSessionChanged", sessionId, historyRevision: entry.historyRevision });
             this._historyFeed.configure(entry);
         }
     }

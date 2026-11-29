@@ -10,6 +10,7 @@ const { MiClient, quote } = require("../../src/debug/mi");
 const { EmberDebugSession } = require("../../src/debug/session");
 const { normalizeDebugImages } = require("../../src/services/debugImages");
 const { FreeRtosSnapshot } = require("../../src/services/freeRtosSnapshot");
+const { buildElf32 } = require("../helpers/elf-fixture");
 const { scenario } = require("../helpers/scenario");
 const { RspMemory } = require("./rsp-memory");
 
@@ -232,6 +233,60 @@ const { RspMemory } = require("./rsp-memory");
             adapter.config.executable = primary;
             await adapter.debugImages.symbols();
         });
+        await scenario(
+            "Managed GDB writes independent calibration bytes for default and relocated scatter images",
+            async () => {
+                const config = adapter.config;
+                const flash = 0x08080000;
+                const calibration = Buffer.from([11, 22, 33, 44]);
+                for (const scatter of [false, true]) {
+                    const file = path.join(root, scatter ? "scatter-calibration.elf" : "calibration.elf");
+                    const code = Buffer.from(scatter ? [1, 2, 3, 4, 5, 6, 7, 8] : [1, 2, 3, 4]);
+                    fs.writeFileSync(
+                        file,
+                        buildElf32({
+                            sections: [
+                                { name: ".text", flags: 6, addr: flash, offset: 128, data: code, size: 4 },
+                                { name: ".calibration", flags: 2, addr: flash + 0x1000, offset: 144, data: calibration }
+                            ],
+                            programHeaders: [{ offset: 128, vaddr: flash, filesz: code.length, flags: 5 }]
+                        })
+                    );
+                    const offset = scatter ? 0x10000 : 0;
+                    const start = flash + offset;
+                    const address = start + 0x1000;
+                    adapter.config = {
+                        executable: scatter ? primary : file,
+                        __emberprobeFlashBounds: true,
+                        ...(scatter ? normalizeDebugImages({ loadFiles: [{ file, offset }] }, root) : {})
+                    };
+                    await adapter.debugImages.symbols();
+                    let guard = "";
+                    let approved = false;
+                    memory.monitor = (command) => {
+                        guard = command;
+                        return approved ? "EP_FLASH_BOUNDS_OK\n" : "EP_FLASH_BOUNDS_ERROR Calibration outside bank\n";
+                    };
+                    const writes = memory.writes.length;
+                    await assert.rejects(adapter.debugImages.download(), /Calibration outside bank/);
+                    assert(guard.includes(`{${address} ${address + calibration.length}}`), guard);
+                    assert(guard.includes(`{${start} ${start + code.length}}`), guard);
+                    assert.strictEqual(memory.writes.length, writes);
+                    approved = true;
+                    assert.strictEqual((await adapter.debugImages.download()).firmware, "programmed");
+                    assert.deepStrictEqual(memory.read(start, code.length), code);
+                    assert.deepStrictEqual(memory.read(address, calibration.length), calibration);
+                    if (!scatter) {
+                        assert.strictEqual(await adapter.debugImages.compareSections(), "matched");
+                        memory.memory.set(address, calibration[0] ^ 0xff);
+                        assert.strictEqual(await adapter.debugImages.compareSections(), "mismatched");
+                    }
+                }
+                memory.monitor = undefined;
+                adapter.config = config;
+                await adapter.debugImages.symbols();
+            }
+        );
         adapter.config.loadFiles = normalizeDebugImages(
             { loadFiles: [{ file: primary, offset: "0x40000" }] },
             root

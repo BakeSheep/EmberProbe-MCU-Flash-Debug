@@ -14,24 +14,33 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 - 为显式 TCP 无线/网络探针关闭自动升频并放宽下载和启动超时，为识别为高 RTT 的 USB 链路关闭自动升频；烧录提速需连续 3 次 CPUID 一致且降速恢复须经 OpenOCD 明确确认；自适应采样区分 CMSIS-DAP v2（12 MHz 上限）与 HID（4 MHz 上限），支持 `arp_examine` 恢复与单调保底降档（兼容离散分频探针）。
 - Skip automatic clock boosting and widen download/startup timeouts for explicit TCP probes, and skip automatic clock boosting on USB links detected as high-RTT; require three consecutive CPUID checks and explicit OpenOCD clock-restore confirmation during flash/debug downloads, separate CMSIS-DAP v2 (12 MHz cap) and HID (4 MHz cap) sampling ladders, and support `arp_examine` recovery with monotonic floor step-down (including discrete-divider probes).
 
+- 独立 USB CMSIS-DAPv2 周期采样遇到 Tcl 读超时时，会等待原 OpenOCD 进程退出，再按已记录的探针序列号重连。同一探针的 SWD 初始化失败时可再试一次。核对目标 UID 后，波形标出断档并继续采样。
+- Standalone USB CMSIS-DAPv2 sampling recovers from a periodic Tcl read timeout by waiting for OpenOCD to exit and reopening the probe by its observed serial number. SWD initialization on the same probe can be retried once. After verifying the target UID, the chart marks the gap and sampling resumes.
+
 ### 变量与调试 / Variables and debugging
 
-- 托管 GDB 下载为含未覆盖非零 `PT_LOAD` 数据的固件（如 Keil / Arm Compiler 6 scatter-loading 镜像）自动生成完整段临时 ELF 进行烧录与 `compare-sections` 校验，保持原 ELF 符号表与 Flash 边界检查一致。
-- Materialize a segment-complete temporary ELF for managed GDB downloads when `PT_LOAD` contains non-zero data outside allocated sections (such as Keil / Arm Compiler 6 scatter-loading images), preserving original symbols and Flash bounds checks.
+- 托管 GDB 下载保留 `PT_LOAD` 外的独立校准节。Keil / Arm Compiler 6 等镜像的加载段含节外非零数据时，临时 ELF 同时包含完整加载段和独立节，供下载和 `compare-sections` 校验。调试符号来自原 ELF，Flash 边界检查覆盖两者的实际写入地址。
+- Managed GDB downloads preserve independent calibration sections outside `PT_LOAD`. For images with nonzero payload between or after sections, such as Keil / Arm Compiler 6 scatter-loading images, the temporary ELF includes the complete segments and the independent sections for download and verification. GDB keeps the original symbols, and Flash bounds checks cover all relocated write addresses.
 
 - 存在动态写卡时按采样轮次保留侧栏帧并做双源写门控协调，断档时自动取消待写入，修复滑块拖动与确认回读之间的跳回；运行态线程查询与 `restart` 复用已缓存线程，过滤 OpenOCD 信息/版本日志误报；修复 C++ STL 引用类型的暂停显示。
 - Preserve sidebar sample frames for dual-source dynamic write gating with gap invalidation and stable slider drafts, serve running-state DAP thread queries and `restart` without erroring on running targets, tighten OpenOCD error-log filtering, and strip reference suffixes when inspecting C++ STL types.
 
 ### Agent 与 MCP / Agent and MCP
 
+- `config_set` 支持全部已注册的 `emberprobe.*` 设置。Agent 更改工具路径、GDB 脚本、外部 GDB、RTT 文件日志或 RTT 通道模式覆盖时，VS Code 会列出具体值和作用域，请求确认后再保存。
+- `config_set` accepts all registered `emberprobe.*` settings. VS Code shows the proposed values and scopes for confirmation before saving changes to tool paths, GDB scripts, external GDB, RTT file logging, or RTT channel mode overrides.
+
 - MCP 支持修改实时采样设置、按面板管理波形观察列表和历史，以及选择 RTT 采集通道并录制到工作区。
 - Add MCP controls for live sampling settings, per-panel waveform watches and history, and RTT channel selection and workspace recording.
+
+- Agent 清除波形历史时切换调试会话，新会话的曲线仍能刷新。运行中修改 RTT 通道若需要从 VS Code 应用通道模式，Agent 会在修改配置前收到提示，采集与录制继续。
+- Waveforms keep updating when a debug session changes during an Agent history clear. If an RTT channel change requires a mode override from VS Code, the Agent receives the error before the settings change and recording continues.
 
 - MCP 支持工程候选预览、OpenOCD 检测、按探针读取目标身份、SVD 库与官方 SVD 下载，以及按 ELF 设置内存分析来源。
 - Add MCP tools to preview workspace project candidates, check OpenOCD, identify targets by probe, manage and download SVDs, and choose the memory analysis source per ELF.
 
-- Windows 下为 Codex 生成和升级 MCP 配置时，在 `PATH` 中存在已验证的 Node.js ≥ 18 原生 `node.exe` 时优先直接使用该运行时启动（避免清理环境变量后按完整 VS Code GUI 启动弹窗），其余外部客户端保持使用编辑器内置运行时；未检测到合规 `node.exe` 时仍回退到内置运行时。
-- On Windows, Codex MCP configurations prefer a verified native Node.js ≥ 18 `node.exe` on `PATH` when available (preventing stripped-environment launches from opening the VS Code GUI), while other external clients keep using the editor runtime; falls back to the editor runtime when no compliant `node.exe` is found.
+- Windows 上为 Codex 生成和升级 MCP 配置时，优先使用 `PATH` 中已验证的 Node.js ≥ 18 原生 `node.exe`，避免客户端清理环境变量后弹出 VS Code 窗口。路径须包含盘符和根目录，或使用完整 UNC 路径，以便在不同工作区复用。缺少合适的 Node.js 时使用编辑器内置运行时，其他外部客户端也使用内置运行时。
+- On Windows, Codex MCP configurations prefer a verified native Node.js ≥ 18 executable on `PATH` to avoid opening a VS Code window when clients clear environment variables. Drive-qualified absolute paths and full UNC paths work across workspace drives. Codex falls back to the editor runtime when no suitable Node.js is available, and other external clients use the editor runtime.
 
 ## [0.9.4] - 2026-11-22
 

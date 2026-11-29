@@ -74,6 +74,10 @@ std::string embeddedNul("a\0b", 3);
 const std::vector<int> constNumbers = {1, 2};
 using VectorAlias = std::vector<int>;
 VectorAlias aliasNumbers = {31, 32};
+using VectorPointer = VectorAlias *;
+VectorPointer volatile vectorPointer = &aliasNumbers;
+VectorPointer volatile &vectorPointerRef = vectorPointer;
+VectorPointer const volatile &constVectorPointerRef = vectorPointer;
 std::optional<std::vector<int>> nestedOptional = std::vector<int>{51, 52};
 
 int reviewCounter = 100;

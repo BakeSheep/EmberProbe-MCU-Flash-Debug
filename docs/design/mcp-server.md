@@ -98,10 +98,10 @@ MCP 固定暴露 `core`、`debug` 和 `cubemx` 的全部工具和工作流提示
 | `debug` | 调试会话与执行控制、栈和变量检查、内存读取、断点、RTOS |
 | `cubemx` | 工具和工程检测、只读查询、候选计划、生成与一致性检查 |
 
-- 注解：`readOnlyHint` 由 `agent-client.js` 的 `READ_ONLY_METHODS`（可重试的只读方法）与 `OBSERVATION_METHODS`（不改变状态但可能访问硬件的方法）派生；`flash_program`、写入、CubeMX 生成与 `debug_control` 标记为 `destructiveHint`；所有工具 `openWorldHint: false`。
+- `readOnlyHint` 由 `agent-client.js` 的 `READ_ONLY_METHODS`（可重试的只读方法）与 `OBSERVATION_METHODS`（不改变状态但可能访问硬件的方法）派生。`flash_program`、写入、CubeMX 生成与 `debug_control` 标记为 `destructiveHint`。`svd_download` 会下载官方 CMSIS-Pack，因此其 `openWorldHint` 为 `true`，其余工具为 `false`。
 - schema 手写在 `src/mcp/tools.js`，全部 `additionalProperties: false`；`probeSerial` 保持字符串原样传递。最终校验仍由 Bridge 完成。
 - 漂移测试（`test/mcp-tools.test.js`）要求每个工具对应现有的 Bridge 路由，每个路由要么被映射，要么列入显式排除清单。
-- `config_get` 返回贡献清单中的全部设置和既有工作区选择。`config_set.values` 从同一清单生成字段，使用省略 `emberprobe.` 的平铺键。Bridge 复验类型、取值及 RTT 搜索范围等运行时约束。机器级工具路径写入用户设置，资源级外部 GDB 设置在多根工作区按 Bridge 主文件夹保存，其余设置写入工作区。工具路径、脚本、外部 GDB 和日志文件设置由 VS Code 显示具体变更并确认。
+- `config_get` 返回贡献清单中的全部设置和既有工作区选择。`config_set.values` 从同一清单生成字段，使用省略 `emberprobe.` 的平铺键。Bridge 复验类型、取值及 RTT 搜索范围等运行时约束。机器级工具路径写入用户设置，资源级外部 GDB 设置在多根工作区按 Bridge 主文件夹保存，其余设置写入工作区。修改工具路径、脚本、外部 GDB、RTT 日志文件设置，或保存含 `mode` 的 `rtt.channels` 时，VS Code 会显示具体变更并请求确认。
 - `flash_program` / `flash_verify` 先在服务器进程内运行与 skill 相同的预检（`flash-common.preflight`）；`ready === false` 时直接返回 `diagnostics` 与 `notes`，不进入确认。已有 24 小时工作区授权时直接执行，并在结果的 `authorization.trustedExpiresAt` 中报告到期时间。
 - `debug_inspect` 的 `frame` 与 `reference` 是 Bridge 在上一次列表中返回的字符串句柄（`stackFrames[].frame`、`scopes[].reference`、`variables[].reference`），不是 DAP 整数；整数在 schema 校验时即被拒绝。句柄在恢复运行、写入、控制台命令或切换会话后失效，需要重新列出。
 - `debug_evaluate` 在已暂停的原生会话中以 DAP `hover` 上下文求值，只接受无副作用的变量路径（全局/局部变量、成员、下标、`*ptr`）；含赋值、`++`/`--` 或函数调用的表达式在到达调试器前以 `DEBUG_EXPRESSION_REJECTED` 拒绝。读取方式与 Variables 视图相同：经指针访问外设地址时同样会读取该地址。返回的 `reference` 是与 `debug_inspect` 共用的句柄。

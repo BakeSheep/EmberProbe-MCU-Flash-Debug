@@ -350,6 +350,13 @@ const { initializePrettyPrinting } = require("../../src/services/prettyPrinting"
             (await expand(await evaluate("aliasNumbers"))).map((item) => item.value),
             ["31", "32"]
         );
+        for (const name of ["vectorPointerRef", "constVectorPointerRef"]) {
+            const firstMessage = output.length;
+            const pointer = await evaluate(name);
+            assert.doesNotMatch(pointer.result, /vector length/);
+            assert(pointer.variablesReference, name);
+            assert(!output.slice(firstMessage).some((line) => line.includes("Built-in STL display unavailable")), name);
+        }
         assert.deepStrictEqual(await leaves(await evaluate("nestedOptional")), ["51", "52"]);
         const constVector = await evaluate("constNumbers");
         const owner = await evaluate("constOwner");

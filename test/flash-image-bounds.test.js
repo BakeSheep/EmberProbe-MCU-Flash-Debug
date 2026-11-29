@@ -213,6 +213,90 @@ try {
         assert.strictEqual(unalignedBuf.readUInt32LE(unalignedHdr.shoff + unalignedHdr.shentsize + 32), 1);
         assert.strictEqual(unalignedSecs[1].addr, flash + 2);
     });
+    scenario("Keep independent calibration sections in GDB downloads and relocated Flash bounds", () => {
+        const flash = 0x08000000;
+        const calibration = {
+            name: ".calibration",
+            addr: flash + 0x1000,
+            offset: 144,
+            flags: 3,
+            data: Buffer.from([11, 22, 33, 44])
+        };
+        const text = { name: ".text", addr: flash, offset: 128, flags: 6, data: Buffer.from([1, 2, 3, 4]) };
+        const header = { offset: text.offset, vaddr: flash, filesz: 4, flags: 5 };
+        const file = path.join(directory, "calibration.elf");
+        const expected = [
+            [flash + 16, flash + 20],
+            [calibration.addr + 16, calibration.addr + 20]
+        ];
+        fs.writeFileSync(file, buildElf32({ sections: [text, calibration], programHeaders: [header] }));
+        assert.strictEqual(elfLoadPlan(file).needsSegmentElf, false);
+        assert.deepStrictEqual(imageRanges({ file, offset: 16 }, true), expected);
+        assert.deepStrictEqual(imageRanges({ file, offset: 16 }), [expected[0]], "OpenOCD loads PT_LOAD only");
+        fs.writeFileSync(file, buildElf32({ sections: [calibration] }));
+        assert.deepStrictEqual(imageRanges({ file, offset: 16 }, true), [expected[1]]);
+
+        // A scatter-loading tail requires a synthetic image that includes the independent section exactly once.
+        const payload = Buffer.from([1, 2, 3, 4, 5, 6, 7, 8]);
+        fs.writeFileSync(
+            file,
+            buildElf32({
+                sections: [{ ...text, data: payload, size: 4 }, calibration],
+                programHeaders: [{ ...header, filesz: payload.length }]
+            })
+        );
+        const plan = elfLoadPlan(file, 16);
+        assert.strictEqual(plan.needsSegmentElf, true);
+        assert.deepStrictEqual(imageRanges({ file, offset: 16 }, true), [[flash + 16, flash + 24], expected[1]]);
+        const output = path.join(directory, "complete-calibration.elf");
+        writeSegmentElf(file, output, plan);
+        const buffer = fs.readFileSync(output);
+        const result = readSectionEntries(buffer, readElf32Header(buffer)).filter((section) => section.flags & 2);
+        assert.deepStrictEqual(
+            result.map(({ addr, flags, offset, size }) => [addr, flags, buffer.subarray(offset, offset + size)]),
+            [
+                [flash, 6, payload],
+                [calibration.addr, calibration.flags, calibration.data]
+            ]
+        );
+    });
+
+    scenario(
+        "Reject ambiguous mappings, truncated sections and overflowing calibration addresses before transfer",
+        () => {
+            const flash = 0x08000000;
+            const ram = 0x20000000;
+            const header = { offset: 128, vaddr: ram, paddr: flash, filesz: 8, memsz: 16 };
+            const section = {
+                name: ".calibration",
+                addr: flash + 0x1000,
+                offset: 144,
+                flags: 2,
+                data: Buffer.alloc(4)
+            };
+            const file = path.join(directory, "invalid-calibration.elf");
+            for (const fields of [{ offset: 134 }, { addr: ram + 14 }, { addr: flash + 6 }]) {
+                fs.writeFileSync(file, buildElf32({ sections: [{ ...section, ...fields }], programHeaders: [header] }));
+                assert.throws(() => elfLoadPlan(file), /unambiguous load address/);
+            }
+            fs.writeFileSync(
+                file,
+                buildElf32({
+                    sections: [section, { ...section, name: ".settings", offset: 160, addr: section.addr + 2 }]
+                })
+            );
+            assert.throws(() => elfLoadPlan(file), /unambiguous load address/);
+            for (const fields of [{ size: 4096 }, { addr: 0xfffffffe }]) {
+                fs.writeFileSync(file, buildElf32({ sections: [{ ...section, ...fields }] }));
+                assert.throws(() => elfLoadPlan(file, -16), /exceeds the file or memory range/);
+            }
+            fs.writeFileSync(file, buildElf32({ sections: [{ ...section, addr: 0xfffffffc }] }));
+            assert.throws(() => elfLoadPlan(file, 1), /ARM32 address range/);
+            fs.writeFileSync(file, buildElf32({ sections: [{ ...section, type: 7 }], programHeaders: [header] }));
+            assert.throws(() => elfLoadPlan(file), /special section outside its load segments/);
+        }
+    );
+
     scenario("Bound the combined segment payload and temporary ELF before copying", () => {
         const source = path.join(directory, "overlapping-large-load.elf");
         const output = path.join(directory, "overlapping-large-output.elf");
@@ -224,6 +308,15 @@ try {
             filesz: segmentSize
         }));
         fs.writeFileSync(source, buildElf32({ programHeaders }));
+        fs.truncateSync(source, fileOffset + segmentSize);
+        assert.throws(() => elfLoadPlan(source), /segment payload exceeds the 64 MiB limit/);
+        fs.writeFileSync(
+            source,
+            buildElf32({
+                sections: [{ name: ".calibration", addr: 0x20000000, offset: 512, flags: 2, size: 4 }],
+                programHeaders: programHeaders.slice(0, 8)
+            })
+        );
         fs.truncateSync(source, fileOffset + segmentSize);
         assert.throws(() => elfLoadPlan(source), /segment payload exceeds the 64 MiB limit/);
         assert.throws(
@@ -239,6 +332,10 @@ try {
                     segments: [{ fileOffset, loadAddr: 0x08000000, size: 64 * 1024 * 1024 }]
                 }),
             /Temporary ELF exceeds the 64 MiB limit/
+        );
+        assert.throws(
+            () => writeSegmentElf(source, output, { segments: Array(4095).fill({ size: 1 }) }),
+            /header limit/
         );
         assert.strictEqual(fs.existsSync(output), false);
     });

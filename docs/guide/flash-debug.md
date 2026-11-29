@@ -401,7 +401,7 @@ ELF 中有多个 `_SEGGER_RTT` 时报 `RTT_CONTROL_BLOCK_AMBIGUOUS`，这时也�
 
 单个文件默认 8 MiB（`emberprobe.rtt.logFile.maxBytes`），写满后轮转为 `.1`，只保留一个备份。默认去除 ANSI 颜色序列，关闭 `emberprobe.rtt.logFile.stripAnsi` 可以保留。
 
-MCP 的 `rtt_configure` 可设置采集的 `channels` 和主机时间戳 `timestamps`。修改采集通道会重启运行中的 RTT，读取日志时请用 `rtt_status` 返回的新缓冲区游标。保留的通道会沿用原有设置。
+MCP 的 `rtt_configure` 可设置采集的 `channels` 和主机时间戳 `timestamps`。修改运行中的采集通道会重启 RTT，成功后请用 `rtt_status` 返回的新缓冲区游标。保留的通道会沿用原有设置。如果其中有通道配置了 `mode`，Agent 的变更请求会返回 `RTT_MODE_REQUIRES_UI_START`，当前采集和录制继续。此时请在 VS Code 的 RTT 卡片中点击“通道”完成修改。
 
 用 `rtt_record` 的 `start` 操作保存日志，`outputDirectory` 要指定工作区内一个新目录，例如 `logs/run-1`。设置 `raw: true` 保存原始字节，省略时沿用终端设置。录制可先于 RTT 启动，日志文件在收到输出后写入。用 `rtt_status` 查看录制状态和文件。`rtt_record` 的 `stop` 只停止由该工具启动的录制。RTT 连接由 `rtt_control` 单独控制。
 

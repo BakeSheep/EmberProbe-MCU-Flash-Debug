@@ -12,7 +12,7 @@ Use `scripts/config.js` from this skill directory. Never edit VS Code storage or
 - **MCP first**: if this session provides EmberProbe MCP tools (such as `config_get`), use them; the scripts here are the fallback. The authorization and hardware rules on this page apply to both.
 - **Applies to**: reading or changing EmberProbe workspace configuration (ELF, debugger, MCU target, SVD, selected `.ioc`, sampling interval, Tcl port, sample history limit), and identifying the supported route for CubeMX and firmware package setup.
 - **Requires**: the EmberProbe Agent Bridge. No probe or hardware is needed.
-- **Preconditions**: read the current configuration and change only the fields the user explicitly requested. Changes to tool paths, GDB scripts, external GDB and RTT file output require the user's confirmation in VS Code.
+- Read the current configuration and change only the fields the user explicitly requested. VS Code asks the user to confirm changes to tool paths, GDB scripts, external GDB, RTT file output, and any `rtt.channels` value that specifies a channel `mode`.
 - **Side effects**: `--get` is read-only and never mutates configuration, bindings, or hardware; `--set` changes workspace configuration and immediately synchronizes the sidebar.
 - **Success evidence**: the normalized configuration returned by EmberProbe. A config read does not verify hardware, and a config write success does not prove a later debug or flash will start.
 

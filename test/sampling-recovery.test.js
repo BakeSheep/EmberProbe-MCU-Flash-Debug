@@ -5,6 +5,7 @@ const { EventEmitter } = require("events");
 const { ManagedOpenOcdSession } = require("../src/liveWatch");
 const { run } = require("../src/samplingWorker");
 const { FakeClock } = require("./helpers/fake-clock");
+const { loadModule } = require("./helpers/load-module");
 const { scenario } = require("./helpers/scenario");
 
 const serialLine = "Info : Using CMSIS-DAPv2 interface with VID:PID=0x1a86:0x8012, serial=D861FE88D88E";
@@ -24,11 +25,11 @@ function fakeSocket() {
     });
 }
 
-function setup(options = {}) {
+function setup(options = {}, Session = ManagedOpenOcdSession) {
     const clock = new FakeClock();
     const gaps = [];
     const disconnects = [];
-    const session = new ManagedOpenOcdSession(
+    const session = new Session(
         {
             probe: "cmsis-dap.cfg",
             target: "stm32c5x.cfg",
@@ -182,6 +183,85 @@ async function main() {
             }
         }
     );
+
+    await scenario("a replacement OpenOCD exiting before Tcl listens can reopen the same probe once", async () => {
+        const children = [];
+        const processModule = loadModule("src/openocdProcess.js", {
+            child_process: {
+                spawn() {
+                    const child = Object.assign(new EventEmitter(), {
+                        stdout: new EventEmitter(),
+                        stderr: new EventEmitter(),
+                        exitCode: null,
+                        close(code) {
+                            this.exitCode = code;
+                            this.emit("close", code);
+                        }
+                    });
+                    children.push(child);
+                    return child;
+                }
+            }
+        });
+        const { ManagedOpenOcdSession: Session } = loadModule("src/liveWatch.js", {
+            "./openocdProcess": { ...processModule, managedServerLaunch: () => ({ executable: "fixture" }) },
+            "./samplingRecovery": loadModule("src/samplingRecovery.js", { "./openocdProcess": processModule })
+        });
+        for (const outcome of ["recover", "fail", "stop"]) {
+            children.length = 0;
+            const { session, clock, exit, gaps, disconnects } = setup({ adapterSpeedKhz: 1000 }, Session);
+            let connects = 0;
+            session._connectWithRetry = async () => {
+                connects++;
+                return fakeSocket();
+            };
+            session.tcl.detectNoEcho = async () => true;
+            session._detectScatter = async () => {};
+            session._readingSamplingFrame = true;
+            const read = assert.rejects(session.tcl.send("read", "memory-read"), { code: "OPENOCD_RPC_TIMEOUT" });
+            exit.resolve(true);
+            await clock.advance(2000);
+            await read;
+            assert.strictEqual(children.length, 1);
+            children[0].stderr.emit("data", serialLine + "\n");
+            const stopping = outcome === "stop" && session.stop();
+            children[0].close(1);
+            await clock.advance(20);
+            if (stopping) {
+                assert.strictEqual(await stopping, true);
+                assert.strictEqual(children.length, 1);
+                assert.deepStrictEqual(disconnects, []);
+                assert.deepStrictEqual(gaps, []);
+                continue;
+            }
+            assert.strictEqual(children.length, 2, "the real close handler allows one more start");
+            children[1].stderr.emit("data", serialLine + "\n");
+            if (outcome === "fail") {
+                children[1].close(1);
+                await clock.advance(20);
+                assert.strictEqual(children.length, 2);
+                assert.strictEqual(session.stopped, true);
+                assert.deepStrictEqual(
+                    disconnects.map((error) => error.code),
+                    ["OPENOCD_START_FAILED"]
+                );
+                assert.deepStrictEqual(gaps, []);
+                continue;
+            }
+            children[1].stderr.emit(
+                "data",
+                `EP_TARGET_ID uid=${identity.uid}\nListening on port 6666 for tcl connections\n`
+            );
+            await clock.advance(20);
+            assert.strictEqual(connects, 1, "only the listening process opens a Tcl connection");
+            assert.strictEqual(session.samplingEnabled, true);
+            assert.strictEqual(gaps.length, 1);
+            assert.deepStrictEqual(disconnects, []);
+            const stopped = session.stop();
+            children[1].close(0);
+            assert.strictEqual(await stopped, true);
+        }
+    });
 
     await scenario("a foreground read timeout stops the session", async () => {
         const { session, clock, disconnects } = setup();

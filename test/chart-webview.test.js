@@ -3575,23 +3575,38 @@ async function remoteHistory() {
         const w = clearing.window;
         clearing.send({ type: "watchList", items: [{ name: "tick", type: "u32", address: 0x20000000 }] });
         clearing.send({ type: "chartValues", samples: [{ name: "tick", value: 1, t: 1000 }], t: 1000 });
-        w.clearHistory();
+        clearing.document.getElementById("clear").click();
+        clearing.document.getElementById("clear").click();
         const revision = w.historyRevision;
         assert.strictEqual(clearing.messages.at(-1).type, "clearSamplingHistory");
+        for (const historyRevision of [revision - 1, revision, -1, "3", undefined, Number.MAX_SAFE_INTEGER + 1]) {
+            clearing.send({ type: "debugSessionChanged", historyRevision });
+            assert.strictEqual(w.historyRevision, revision);
+            assert.strictEqual(w.historyClearPending, true, "only a newer session generation supersedes the clear");
+        }
         clearing.send({ type: "chartValues", samples: [{ name: "tick", value: 99, t: 2000 }], t: 2000 });
         assert.strictEqual(
             w.eval("state").latest.tick,
             null,
             "values sent before the clear acknowledgement are discarded"
         );
-        clearing.send({ type: "samplingHistoryCleared", historyRevision: revision - 1 });
-        assert.strictEqual(w.historyClearPending, true, "an older acknowledgement does not end the clear");
+        for (const historyRevision of [revision - 1, -1, "3", undefined]) {
+            clearing.send({ type: "samplingHistoryCleared", historyRevision });
+            assert.strictEqual(w.historyClearPending, true);
+        }
         clearing.send({ type: "samplingHistoryCleared", historyRevision: revision });
         clearing.send({ type: "chartValues", samples: [{ name: "tick", value: 7, t: 3000 }], t: 3000 });
+        clearing.send({ type: "debugSessionChanged", historyRevision: revision - 1 });
+        clearing.send({ type: "chartHistoryReady", historyRevision: revision - 1 });
+        assert.strictEqual(w.historyRevision, revision);
         assert.strictEqual(w.eval("state").latest.tick, 7);
         w.clearHistory();
-        clearing.send({ type: "debugSessionChanged" });
+        clearing.send({ type: "debugSessionChanged", historyRevision: revision + 4 });
+        assert.strictEqual(w.historyRevision, revision + 4);
         assert.strictEqual(w.historyClearPending, false, "session changes clear the view without erasing the archive");
+        clearing.send({ type: "debugSessionChanged", historyRevision: "invalid" });
+        assert.strictEqual(w.historyRevision, revision + 5);
+        assert.strictEqual(clearing.messages.at(-1).historyRevision, revision + 5);
         clearing.assertHealthy();
     } finally {
         clearing.close();

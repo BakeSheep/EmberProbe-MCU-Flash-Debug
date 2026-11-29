@@ -42,7 +42,8 @@ class StlMi extends EventEmitter {
             else {
                 const path = name.replace(/^(?:whatis|ptype) \/r /, "");
                 const item = this.items.get(path);
-                this.emit("output", `type = ${this.aliases.get(item?.type) || item?.type || "int"}\n`);
+                const definition = name.startsWith("ptype /r ") && item?.definition;
+                this.emit("output", `type = ${definition || this.aliases.get(item?.type) || item?.type || "int"}\n`);
             }
             return {};
         }

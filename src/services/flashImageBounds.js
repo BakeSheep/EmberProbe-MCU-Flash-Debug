@@ -60,6 +60,10 @@ function checkSegmentPayloadBudget(segments) {
         throw new Error("ELF load segment payload exceeds the 64 MiB limit");
 }
 
+function overlaps(start, size, otherStart, otherSize) {
+    return otherSize > 0 && start < otherStart + otherSize && otherStart < start + size;
+}
+
 function hasNonZeroRange(fd, start, end) {
     const chunk = Buffer.alloc(Math.min(65536, Math.max(1, end - start)));
     for (let cursor = start; cursor < end;) {
@@ -102,7 +106,11 @@ function inspectElfLoad(fd, size, offset, mode) {
         const memory = segment.readUInt32LE(20);
         const flags = segment.readUInt32LE(24);
         if (memory && physical) allPhysicalAddressesZero = false;
-        if (start + bytes > size || (mode !== "validate" && (bytes > memory || virtual + memory > ADDRESS_LIMIT)))
+        if (
+            start + bytes > size ||
+            (mode !== "validate" &&
+                (bytes > memory || virtual + memory > ADDRESS_LIMIT || physical + bytes > ADDRESS_LIMIT))
+        )
             throw new Error("ELF load segment exceeds the file or memory range");
         loads.push({ start, virtual, physical, bytes, memory, flags });
     }
@@ -127,9 +135,7 @@ function inspectElfLoad(fd, size, offset, mode) {
     };
 }
 
-// Inspects an ARM ELF32 file and reports its PT_LOAD segments plus whether GDB's section-based
-// loader would omit non-zero PT_LOAD payload (for example Keil AC6 scatter-loading init tables
-// placed after ER_IROM1 inside PT_LOAD).
+// Plan both GDB's section-based download and a complete image for scatter-loading payloads.
 /** @param {number | string} [offset] */
 function elfLoadPlan(file, offset = 0, expected = undefined) {
     const displacement = offsetValue(offset);
@@ -142,11 +148,15 @@ function elfLoadPlan(file, offset = 0, expected = undefined) {
         const info = inspectElfLoad(fd, size, displacement, "openocd");
         const { header, loads, loadAddress, segments } = info;
         checkSegmentPayloadBudget(segments);
+        const loadCount = segments.length;
         const coveredByLoad = new Map(loads.map((load) => [load, []]));
         const sectionRanges = [];
-        let unmappedSection = false;
-        if (header.shoff && header.shnum) {
+        let hasMappedSection = false;
+        let unsupportedStandalone = false;
+        if (header.shoff || header.shnum) {
             if (
+                !header.shoff ||
+                !header.shnum ||
                 header.shnum > MAX_HEADERS ||
                 header.shentsize < 40 ||
                 header.shoff + header.shnum * header.shentsize > size
@@ -156,35 +166,59 @@ function elfLoadPlan(file, offset = 0, expected = undefined) {
             for (let index = 0; index < header.shnum; index++) {
                 readAt(fd, section, header.shoff + index * header.shentsize, "ELF load section");
                 const bytes = section.readUInt32LE(20);
-                if (!bytes || !(section.readUInt32LE(8) & 2) || section.readUInt32LE(4) === 8) continue;
+                const flags = section.readUInt32LE(8);
+                const type = section.readUInt32LE(4);
+                if (!bytes || !(flags & 2) || type === 8) continue;
                 const virtual = section.readUInt32LE(12);
                 const start = section.readUInt32LE(16);
-                const matches = [];
-                const addresses = new Set();
+                if (start + bytes > size || virtual + bytes > ADDRESS_LIMIT)
+                    throw new Error("ELF load section exceeds the file or memory range");
+                let address;
                 for (const load of loads) {
                     const delta = virtual - load.virtual;
                     if (delta >= 0 && start === load.start + delta && delta + bytes <= load.bytes) {
-                        matches.push(load);
-                        addresses.add(loadAddress(load) + delta);
+                        const lma = loadAddress(load) + delta;
+                        if (address !== undefined && address !== lma)
+                            throw new Error("ELF section has no unambiguous load address");
+                        address = lma;
+                        coveredByLoad.get(load).push([start, start + bytes]);
                     }
                 }
-                if (addresses.size > 1) {
-                    throw new Error("ELF section has no unambiguous load address");
-                }
-                if (addresses.size === 0) {
-                    unmappedSection = true;
+                const range = relocate(address ?? virtual, bytes, displacement);
+                sectionRanges.push(range);
+                if (address === undefined) {
+                    // BFD loads an independent section at sh_addr. A partial mapping or conflicting destination
+                    // cannot be reproduced by appending a second load segment at that address.
+                    if (
+                        loads.some((load) => overlaps(virtual, bytes, load.virtual, load.memory)) ||
+                        segments.some(
+                            (seg) =>
+                                overlaps(start, bytes, seg.fileOffset, seg.size) ||
+                                overlaps(virtual, bytes, seg.loadAddr, seg.size)
+                        )
+                    )
+                        throw new Error("ELF section has no unambiguous load address");
+                    segments.push({
+                        fileOffset: start,
+                        loadAddr: virtual,
+                        size: bytes,
+                        flags: 4 | (flags & 1 ? 2 : 0) | (flags & 4 ? 1 : 0),
+                        range
+                    });
+                    // A synthetic PROGBITS section can reproduce ordinary raw data. Leave special section
+                    // semantics to BFD when using the original ELF.
+                    if (type !== 1 || flags & (0x800 | 0x80000000)) unsupportedStandalone = true;
                 } else {
-                    const lma = [...addresses][0];
-                    sectionRanges.push(relocate(lma, bytes, displacement));
-                    for (const load of matches) coveredByLoad.get(load).push([start, start + bytes]);
+                    hasMappedSection = true;
                 }
             }
         }
-        const needsSegmentElf =
-            segments.length > 0 &&
-            (unmappedSection ||
-                !sectionRanges.length ||
-                loads.some((load) => load.bytes > 0 && hasUncoveredPayload(fd, load, coveredByLoad.get(load))));
+        if (segments.length > loadCount) checkSegmentPayloadBudget(segments);
+        const needsSegmentElf = loads.some(
+            (load) => load.bytes > 0 && (!hasMappedSection || hasUncoveredPayload(fd, load, coveredByLoad.get(load)))
+        );
+        if (needsSegmentElf && unsupportedStandalone)
+            throw new Error("Cannot materialize an ELF with a special section outside its load segments");
         assertExecutableStamp(fs.fstatSync(fd), before);
         return {
             machine: header.machine,
@@ -199,14 +233,11 @@ function elfLoadPlan(file, offset = 0, expected = undefined) {
     }
 }
 
-// Writes a minimal ARM ELF32 whose allocated PROGBITS sections cover every PT_LOAD segment 1:1
-// at its physical load address, so GDB's -target-download / load / compare-sections write and
-// verify the complete PT_LOAD payload in a single Flash transaction while keeping symbols on the
-// original ELF.
+// Expose each planned payload as a PROGBITS section at its original load address for GDB download and verification.
 function writeSegmentElf(sourceFile, targetFile, plan) {
     const segments = plan?.segments || [];
     if (!segments.length) throw new Error("ELF has no loadable segments");
-    if (segments.length > MAX_HEADERS) throw new Error("Invalid ELF load segment table");
+    if (segments.length + 2 > MAX_HEADERS) throw new Error("Temporary ELF exceeds the section header limit");
     checkSegmentPayloadBudget(segments);
     const phoff = 52;
     const phentsize = 32;

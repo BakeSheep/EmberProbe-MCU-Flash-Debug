@@ -4,6 +4,7 @@ const assert = require("assert");
 const { EmberDebugSession } = require("../src/debug/session");
 const { templateType, kindOf, constValue, safeType, safePath, integer, gdbVariablePath } = require("../src/debug/stl");
 const { StlMi } = require("./fixtures/stl-mi");
+const { scenario } = require("./helpers/scenario");
 
 function setup(width = 4) {
     const mi = new StlMi(width);
@@ -38,6 +39,28 @@ function vector(mi, name = "numbers", length = 250, type = "std::vector<int, std
     assert.strictEqual(kindOf("std::vector<int>*"), null);
     assert.strictEqual(kindOf("std::vector<int> *&"), null);
     assert.strictEqual(kindOf("std::vector<int> * const &"), null);
+    await scenario("Preserve the outer declarator on references to STL values and pointers", async () => {
+        const { mi, evaluate, output } = setup();
+        for (const suffix of ["* volatile &", "* const volatile &", "* volatile const &&", "** &", "(&)[2]"])
+            assert.strictEqual(kindOf("std::vector<int> " + suffix), null);
+        assert.strictEqual(kindOf("const std::vector<int *> &").kind, "vector");
+        for (const [name, declarator] of [
+            ["ptr", "* volatile &"],
+            ["constPtr", "* const volatile &"],
+            ["ref", "&"]
+        ]) {
+            const item = vector(mi, name, 2, name + "Alias &");
+            item.definition = `class std::vector<int> : protected std::_Vector_base<int>\n{\n  struct X { int n; };\n} ${declarator}`;
+            const value = await evaluate(name);
+            if (name === "ref") assert.strictEqual(value.indexedVariables, 2);
+            else assert.strictEqual(value.result, "{...}");
+            assert(
+                mi.commands.some((cmd) => cmd.includes("ptype /r " + name)),
+                "exercise expanded typedef output"
+            );
+        }
+        assert(!output.some((event) => event.body?.output?.includes("Built-in STL display unavailable")));
+    });
     assert.strictEqual(kindOf("const std::list<int> &").type, "const std::list<int>");
     assert.strictEqual(kindOf("std::map<int, int> &&").type, "std::map<int, int>");
     assert(constValue("int const"));

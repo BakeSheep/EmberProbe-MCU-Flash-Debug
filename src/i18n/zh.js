@@ -448,6 +448,8 @@ module.exports = Object.freeze({
     "agent.settingsUser": "用户设置",
     "agent.settingsWorkspace": "工作区设置",
     "agent.settingsEffects": "这些设置可能运行本机程序或脚本、更改外部调试器，或写入 RTT 日志文件。",
+    "agent.settingsRttMode":
+        "下次从 VS Code 启动 RTT 时，这些通道模式会写入目标 RAM。缓冲区满时，block 模式可能阻塞固件。",
     "agent.settingsExternalStop": "停止外部 GDB 服务器后再应用此更改。",
     "sb.agentSkills": "Agent Skills",
     "sb.mcpServer": "MCP 服务器",

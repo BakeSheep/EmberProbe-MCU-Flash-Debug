@@ -255,8 +255,7 @@
             lastValues = lastStatus = 0;
             configureHistory();
             historyRevision++;
-            send({ type: "debugSessionChanged" });
-            send({ type: "chartHistoryReady", historyRevision: historyRevision });
+            send({ type: "debugSessionChanged", historyRevision });
             postHistoryStatus();
         }
         function postHistoryStatus() {

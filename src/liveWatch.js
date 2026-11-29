@@ -733,7 +733,7 @@ class ManagedOpenOcdSession {
                     reject(this.connectionError || new Error("OpenOCD exited during connection startup"));
                     return;
                 }
-                this._waitForTclListening(6000)
+                this._waitForTclListening(server, 6000)
                     .then(() => this._connectWithRetry(port, 1000))
                     .then(async (sock) => {
                         if (this.stopped) {
@@ -850,12 +850,12 @@ class ManagedOpenOcdSession {
     // OpenOCD exited. Unless the session was stopping, this is the one report of the failure: through start() while it
     // runs, otherwise onDisconnect.
     _handleServerClose(code, targetCheck, port) {
-        const expected = this.stopped;
         this._clearSamplingTimer();
         this._releaseTimerResolution();
         this.tcl.close();
-        this.stopped = true;
-        if (expected) return;
+        if (this.stopped) return;
+        // A replacement that exits before Tcl listens is still owned by the pending recovery.
+        this.stopped = !(this._startReject && this.samplingRecovery.pending && !this.server.listening);
         const diagnostic = diagnoseOpenOcdFailure(this.server.logTail, {
             ...connectionDetails(this.options),
             exitCode: code,
@@ -883,12 +883,14 @@ class ManagedOpenOcdSession {
         return this.server.waitForExit(timeoutMs);
     }
 
-    async _waitForTclListening(timeoutMs) {
+    async _waitForTclListening(server, timeoutMs) {
         const deadline = this.clock.now() + timeoutMs;
-        while (!this.server.listening) {
-            if (this.stopped) throw this.connectionError || new Error("OpenOCD service exited before Tcl was ready");
-            if (!this.server.child || this.clock.now() >= deadline) {
-                const diagnostic = diagnoseOpenOcdFailure(this.server.logTail, {
+        for (;;) {
+            if (this.stopped || this.connectionFailed || server !== this.server)
+                throw this.connectionError || new Error("OpenOCD service exited before Tcl was ready");
+            if (server.listening) return;
+            if (!server.child || this.clock.now() >= deadline) {
+                const diagnostic = diagnoseOpenOcdFailure(server.logTail, {
                     ...connectionDetails(this.options),
                     port: clampInteger(this.options.port, 6666, 1, 65535)
                 });

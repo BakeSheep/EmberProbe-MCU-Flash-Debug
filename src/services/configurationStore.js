@@ -21,7 +21,8 @@ function normalizeSetting(key, value) {
     if (key === "adapterSpeedKhz") return normalizeAdapterSpeed(value);
     if (key === "cmsisDapQuirk") return normalizeCmsisDapQuirk(value);
     // The configuration skill has historically sent these settings as strings.
-    if (key === "sampleFrequencyHz" || key === "tclPort") return Number(value);
+    if ((key === "sampleFrequencyHz" || key === "tclPort") && typeof value === "string" && value.trim())
+        return Number(value);
     return value;
 }
 
@@ -110,14 +111,23 @@ class ConfigurationStore {
     }
 
     async confirmSettings(operations) {
-        const protectedOperations = operations.filter(({ key }) => HOST_CONFIRMATION_KEYS.has(key));
+        const hasChannelModes = operations.some(
+            ({ key, value }) => key === "rtt.channels" && value.some((channel) => channel.mode !== undefined)
+        );
+        const protectedOperations = operations.filter(
+            ({ key }) => HOST_CONFIRMATION_KEYS.has(key) || (key === "rtt.channels" && hasChannelModes)
+        );
         if (!protectedOperations.length) return;
         const approve = this.t("agent.settingsApprove");
         const changes = protectedOperations.map(
             ({ key, value, target }) =>
                 `emberprobe.${key} = ${JSON.stringify(value)} (${this.t(target === "globalValue" ? "agent.settingsUser" : "agent.settingsWorkspace")})`
         );
-        const detail = [this.t("agent.settingsEffects"), ...changes];
+        const detail = [];
+        if (protectedOperations.some(({ key }) => HOST_CONFIRMATION_KEYS.has(key)))
+            detail.push(this.t("agent.settingsEffects"));
+        if (hasChannelModes) detail.push(this.t("agent.settingsRttMode"));
+        detail.push(...changes);
         if (protectedOperations.some(({ key, value }) => key === "experimental.externalGdb.enabled" && value === false))
             detail.push(this.t("agent.settingsExternalStop"));
         const choice = await this.vscode.window?.showWarningMessage?.(

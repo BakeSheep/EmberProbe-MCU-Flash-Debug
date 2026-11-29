@@ -492,6 +492,8 @@ module.exports = Object.freeze({
     "agent.settingsWorkspace": "Workspace settings",
     "agent.settingsEffects":
         "These settings can run local executables or scripts, change the external debugger, or write RTT log files.",
+    "agent.settingsRttMode":
+        "The next RTT start from VS Code will write these channel modes to target RAM. A full buffer in block mode can stall the firmware.",
     "agent.settingsExternalStop": "Apply this change only after stopping the external GDB server.",
     "sb.agentSkills": "Agent Skills",
     "sb.mcpServer": "MCP server",

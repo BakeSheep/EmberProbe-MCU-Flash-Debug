@@ -20,6 +20,7 @@ const { loadProvider } = require("./helpers/load-provider");
 const { render } = require("./helpers/render-webview");
 const { scenario } = require("./helpers/scenario");
 const { createAgentRoutes } = require("../src/services/agentRoutes");
+const { createLivePanelHandler } = require("../src/controllers/livePanelRoutes");
 
 // Panel migration, multi-panel styles, history batches and snapshot export
 async function panels() {
@@ -1133,6 +1134,10 @@ async function recording() {
             await recovering.request("configure", ["p", entry.historyItems]);
             await recovering.worker.terminate();
             await sourceEntered;
+            assert.strictEqual(
+                messages.findLast((message) => message.type === "debugSessionChanged").historyRevision,
+                entry.historyRevision
+            );
             const recovery = p._historyFeed.recovery;
             assert.strictEqual(p._historyFeed.recover(), recovery, "concurrent failures share one recovery");
             p._sampling.handleRawSamples(
@@ -1521,6 +1526,73 @@ async function transport() {
 
 (async () => {
     await scenario("Panel migration, multi-panel styles, history batches and snapshot export", panels);
+    await scenario(
+        "A session switch during an Agent clear keeps the new chart history and viewport in sync",
+        async () => {
+            const host = Object.create(loadProvider().prototype);
+            const page = render(getLiveWatchContent({}, "en"));
+            const entry = { ready: true, panelId: 1, watchKey: "watch", latestSamples: new Map(), post: page.send };
+            const items = [{ name: "tick", type: "u32", address: 0x20000000 }];
+            const store = new ChartHistoryStore();
+            const pending = Promise.withResolvers();
+            const viewports = [];
+            host._livePanels = new Map([[1, entry]]);
+            host.debugLaunch.managedGroup = { id: "group" };
+            host._debugBridge = { activeSession: { id: "A" } };
+            host._scalarWatchList = () => items;
+            host._samplingArchive = { clear() {} };
+            host._chartHistory = {
+                async request(method, args) {
+                    if (method === "clear") {
+                        store.clear(...args);
+                        await pending.promise;
+                    } else if (method === "viewport") {
+                        viewports.push(args[0]);
+                        return encodeViewport(store.viewport(...args)).message;
+                    } else return store[method](...args);
+                },
+                fail: assert.fail,
+                archiveProgress() {}
+            };
+            try {
+                page.send({ type: "watchList", items });
+                host._syncDebugSampleContext();
+                const firstRevision = entry.historyRevision;
+                assert.strictEqual(page.window.historyRevision, firstRevision);
+                const clearing = createAgentRoutes(host)["chart.history.clear"]({ panelId: 1 });
+                assert.strictEqual(entry.historyRevision, firstRevision + 1);
+                assert.strictEqual(page.window.historyRevision, firstRevision);
+                host._debugBridge.activeSession = { id: "B" };
+                host._syncDebugSampleContext();
+                pending.resolve();
+                const cleared = await clearing;
+                const revision = entry.historyRevision;
+                assert.strictEqual(revision, cleared.historyRevision + 1);
+                page.send({ type: "samplingHistoryCleared", historyRevision: cleared.historyRevision });
+                assert.strictEqual(page.window.historyRevision, revision);
+                assert(
+                    page.messages.some(
+                        (message) => message.type === "samplingArchiveInfo" && message.historyRevision === revision
+                    )
+                );
+
+                const scope = host._debugSamplingScope(entry.watchKey);
+                store.append(scope, [{ name: "tick", value: 7, t: 1000 }], 1000);
+                page.send({ type: "chartHistoryStatus", ...store.status(scope), historyRevision: revision });
+                assert.strictEqual(page.window.eval("state").remoteHistory.liveStatus.historyRevision, revision);
+                const canvas = page.document.getElementById("chart");
+                Object.defineProperties(canvas, { clientWidth: { value: 800 }, clientHeight: { value: 400 } });
+                page.window.draw(1000);
+                const request = page.messages.findLast((message) => message.type === "chartViewport");
+                assert.strictEqual(request?.historyRevision, revision);
+                await createLivePanelHandler(host, entry, {})(request);
+                assert.deepStrictEqual(viewports, [scope]);
+                assert.strictEqual(page.window.eval("state").remoteHistory.view.series[0].arr[0].v, 7);
+            } finally {
+                page.close();
+            }
+        }
+    );
     await scenario("Panel identity, hidden tabs and restore isolation", identity);
     await scenario("Restored charts keep their curves; narrow sidebar rows keep values aligned", restore);
     await scenario(

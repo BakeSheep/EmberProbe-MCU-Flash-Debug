@@ -13,7 +13,7 @@
 
 const net = require("net");
 const { SYSTEM_CLOCK } = require("../samplingClock");
-const { normalizeRttSettings, resolveControlBlock, scanSlices } = require("../rttControlBlock");
+const { rttStartSettings, resolveControlBlock, scanSlices } = require("../rttControlBlock");
 const { RttBuffer } = require("../rttBuffer");
 const { MAX_SERVER_COMMANDS } = require("../rttControl");
 const { findFreePort } = require("../liveWatch");
@@ -220,12 +220,7 @@ class RttController {
             if (this.state === "running" || this.state === "starting") return this.status();
             if (this.state === "stop-failed") throw this._exitUnconfirmed();
             if (origin === "auto" && (this.state !== "stopped" || !this._selectHost()?.session)) return this.status();
-            const settings = normalizeRttSettings(this._settings());
-            if (origin !== "user" && settings.channels?.some((channel) => channel.mode !== undefined))
-                throw rttError(
-                    "RTT_MODE_REQUIRES_UI_START",
-                    "Start RTT from VS Code to apply configured channel modes"
-                );
+            const settings = rttStartSettings(this._settings(), origin);
             const selection = this._selectHost();
             if (selection?.blocked === "multicore")
                 throw rttError("RTT_MULTICORE_UNSUPPORTED", "RTT control is unavailable for multicore debug sessions");

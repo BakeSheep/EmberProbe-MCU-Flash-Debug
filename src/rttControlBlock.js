@@ -277,6 +277,13 @@ function normalizeRttSettings(settings = {}) {
     });
 }
 
+function rttStartSettings(settings, origin) {
+    const normalized = normalizeRttSettings(settings);
+    if (origin !== "user" && normalized.channels?.some((channel) => channel.mode !== undefined))
+        throw rttError("RTT_MODE_REQUIRES_UI_START", "Start RTT from VS Code to apply configured channel modes");
+    return normalized;
+}
+
 module.exports = {
     AUTO_SCAN_MAX_BYTES,
     CHANNEL_ENCODINGS,
@@ -288,6 +295,7 @@ module.exports = {
     SCAN_SLICE_BYTES,
     commands,
     normalizeRttSettings,
+    rttStartSettings,
     parseChannelList,
     resolveControlBlock,
     scanSlices

@@ -89,7 +89,7 @@ function gdbVariablePath(expression) {
 
 function kindOf(type) {
     const objectType = String(type).replace(/\s*&&?\s*$/, "");
-    if (/\*\s*(?:const)?\s*$/.test(objectType)) return null;
+    if (/[\[*]/.test(outerType(objectType))) return null;
     const parsed = templateType(objectType);
     if (/std::(?:__debug|__\d+)::/.test(parsed.name)) return null;
     const match = parsed.name.match(
@@ -117,6 +117,22 @@ function constValue(type) {
 
 function indirectType(type) {
     return /[*&]/.test(outerType(type));
+}
+
+function consoleType(output) {
+    const declaration = output.match(TYPE_LINE);
+    if (!declaration) return "";
+    const name = declaration[1].split(/ \[with | : | \{/, 1)[0].trim();
+    const body = output.indexOf("{", declaration.index);
+    if (body < 0) return name;
+    // ptype puts the outer pointer, reference or array declarator after the complete class definition.
+    const end = output.lastIndexOf("}");
+    if (end < body) throw new Error("Incomplete C++ type definition");
+    const suffix = output
+        .slice(end + 1)
+        .split(/[\r\n]| \[with /, 1)[0]
+        .trim();
+    return suffix ? name + " " + suffix : name;
 }
 
 // Every target and layout condition this module reports is a plain Error. A TypeError, RangeError
@@ -216,20 +232,13 @@ class StlDisplay {
         if (kindOf(item.type)) return safeType(item.type);
         const expression = await this.path(item, context);
         const resolved = (command) => this.session.captureConsole(() => this.command(command, context));
-        let match = (await resolved(`-interpreter-exec console ${quote(`whatis /r ${expression}`)}`)).match(TYPE_LINE);
-        if (!match) throw new Error("GDB did not resolve the C++ type");
-        if (
-            !kindOf(match[1]) &&
-            !/[\[*]|^(?:unsigned |signed |long |short )*(?:int|char|bool|float|double)\b/.test(match[1])
-        ) {
-            const expanded = (await resolved(`-interpreter-exec console ${quote(`ptype /r ${expression}`)}`)).match(
-                TYPE_LINE
-            );
-            if (expanded) match = expanded;
+        let type = consoleType(await resolved(`-interpreter-exec console ${quote(`whatis /r ${expression}`)}`));
+        if (!type) throw new Error("GDB did not resolve the C++ type");
+        if (!kindOf(type) && !/[\[*]|^(?:unsigned |signed |long |short )*(?:int|char|bool|float|double)\b/.test(type)) {
+            type = consoleType(await resolved(`-interpreter-exec console ${quote(`ptype /r ${expression}`)}`)) || type;
         }
-        match[1] = match[1].split(" [with ")[0].split(" {")[0].split(" : ")[0].trim();
-        this.types.set(key, match[1]);
-        return match[1];
+        this.types.set(key, type);
+        return type;
     }
     async constant(expression, context) {
         const key = `${context.frameKey || ""}:${expression}`;

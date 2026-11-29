@@ -14,6 +14,7 @@ const fs = require("fs");
 const path = require("path");
 
 const pkg = require("../package.json");
+const { formatSiteVersion } = require("../src/buildInfo");
 const modernView = require("../src/modernView");
 const liveWatchView = require("../src/liveWatchView");
 const rttPanelView = require("../src/rttPanelView");
@@ -53,7 +54,7 @@ const combinedThemeCss =
 
 const SIDEBAR_STATE = {
     version: pkg.version,
-    versionLabel: `v${pkg.version}`,
+    versionLabel: `v${formatSiteVersion(pkg.version)}`,
     ...Object.fromEntries(
         Object.entries(configuration.defaults).map(([field, value]) => [field, configuration.filename(value)])
     ),
@@ -162,4 +163,5 @@ function main() {
     console.log(`Mock built at ${dist}\n${sizes}\nOpen mockup/dist/index.html or run: node mockup/serve.js`);
 }
 
-main();
+if (require.main === module) main();
+module.exports = { buildSidebar };

@@ -21,6 +21,7 @@ const { SYSTEM_CLOCK } = require("../samplingClock");
 const { AnsiStripper, createRttFormatter } = require("../rttLineFormatter");
 const { RttLogWriter } = require("./rttLogWriter");
 const { MAX_SERVER_COMMANDS: MAX_CHANNELS } = require("../rttControl");
+const { rttStartSettings } = require("../rttControlBlock");
 const { leavesDirectory, workspaceOutputPath } = require("../../skills/_emberprobe/file-identity");
 
 // Terminal responsiveness versus host wakeups; every read is a plain buffer access, so this stays cheap.
@@ -373,15 +374,14 @@ class RttTerminalService {
             });
         if (order.length === selected.size && order.every((index) => selected.has(index))) return true;
         const kept = new Map(configured.map((entry) => [entry.index, entry.raw]));
+        const next = order.map((index) => kept.get(index) ?? index);
+        const restart = this.state !== "stopped";
+        if (restart) rttStartSettings({ channels: next }, origin);
         this._changingChannels = true;
         try {
-            await config.update(
-                "rtt.channels",
-                order.map((index) => kept.get(index) ?? index),
-                this._configurationTarget()
-            );
+            await config.update("rtt.channels", next, this._configurationTarget());
             this._postStatus();
-            if (this.state !== "stopped") {
+            if (restart && this.state !== "stopped") {
                 await this.stopCommand();
                 await this._startCommand(origin);
             }

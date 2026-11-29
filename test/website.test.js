@@ -9,6 +9,7 @@ const { scenario } = require("./helpers/scenario");
 const { FakeClock } = require("./helpers/fake-clock");
 const { render } = require("./helpers/render-webview");
 const { formatSiteVersion } = require("../website/build");
+const { buildSidebar } = require("../mockup/build");
 const { home, demoPage, installPage, origin } = require("../website/template");
 const { createSiteServer, base } = require("../website/serve");
 const { content, extensionId, chipVendors, agentClients, mcpTools } = require("../website/content");
@@ -17,7 +18,7 @@ const { chapters } = require("../website/tour-data");
 const { scenes } = require("../website/capture/scenes");
 const { cjkText, covered } = require("../website/capture/fonts");
 const timeline = require("../website/assets/media/timeline.json");
-const { publisher, name } = require("../package.json");
+const { publisher, name, version } = require("../package.json");
 
 // Claims the product no longer makes.
 const RETIRED = [/跳过擦写|一致时跳过|skips? (the )?(erase|write)|仅暂停时|only while paused\. Peripheral/i];
@@ -842,6 +843,16 @@ async function testServer() {
             assert.strictEqual(formatSiteVersion("1.3.0", text), "1.3.0 beta");
             assert.strictEqual(formatSiteVersion("1.3.0-rc.1", text), "1.3.0-rc.1");
             assert.strictEqual(formatSiteVersion("1.2.1", text), "1.2.1");
+        }
+    });
+    scenario("the demo sidebar and the website footer show the same release label in both languages", () => {
+        const siteVersion = formatSiteVersion(version);
+        for (const lang of ["en", "zh"]) {
+            const sidebar = JSDOM.fragment(buildSidebar(lang));
+            const homepage = JSDOM.fragment(home(lang, siteVersion));
+            const label = sidebar.querySelector(".build-version").textContent;
+            assert.strictEqual(label, "v" + siteVersion);
+            assert.strictEqual(homepage.querySelector(".footer p").textContent, "EmberProbe " + label);
         }
     });
     scenario("setup groups targets by vendor, and flashing and writing have distinct demos", testChapterPresentation);

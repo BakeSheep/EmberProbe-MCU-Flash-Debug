@@ -326,6 +326,57 @@ function cursorApi() {
             );
         });
 
+        await scenario(
+            "Codex only registers Windows Node paths that resolve independently of the current drive",
+            async () => {
+                const relative = ["\\Program Files\\nodejs", "/nodejs", "D:nodejs"];
+                const unc = "\\\\server\\share\\nodejs";
+                const fnm = "C:\\Users\\me\\AppData\\Local\\fnm_multishells\\123_0";
+                const candidates = findWindowsNodeCandidates(
+                    { Path: [...relative, fnm, unc].join(";") },
+                    {
+                        statSync: () => ({ isFile: () => true, mtimeMs: 1, size: 10 }),
+                        realpathSync: () => "\\nodejs\\node.exe"
+                    }
+                );
+                const uncNode = path.win32.join(unc, "node.exe");
+                assert.deepStrictEqual(
+                    candidates.map(({ file }) => file),
+                    [uncNode]
+                );
+                const files = relative.map((dir) => dir + "\\node.exe");
+                for (const file of files) {
+                    assert.deepStrictEqual(await probeNodeExecutable(file, { execFile: assert.fail }), { ok: false });
+                    assert.strictEqual(
+                        serverCommand({ platform: "win32", runtime: RUNTIME, nodeRuntime: file }).command,
+                        RUNTIME
+                    );
+                }
+                const probes = [];
+                const { registration, clientHome } = setup(
+                    {},
+                    {
+                        platform: "win32",
+                        nodeCandidates: files,
+                        probeNode: async (file) => {
+                            probes.push(file);
+                            return true;
+                        }
+                    }
+                );
+                assert.strictEqual((await registration.serverSpec("codex")).command, RUNTIME);
+                files.push(uncNode);
+                const spec = await registration.serverSpec("codex");
+                assert.strictEqual(spec.command, uncNode);
+                assert.deepStrictEqual(probes, [uncNode]);
+                const old = configSnippet("codex", { ...spec, command: files[0] });
+                await commitClientInstall(await prepareClientInstall("codex", old, { home: clientHome, env: {} }));
+                assert.strictEqual((await registration.readClient("codex", spec)).state, "outdated");
+                await registration.runClientAction("codex", "upgrade");
+                assert.strictEqual((await registration.readClient("codex", spec)).state, "installed");
+            }
+        );
+
         await scenario("Discover, validate, scope and cache Windows node.exe candidates for Codex", async () => {
             assert.strictEqual(parseNodeMajor("v24.16.0\n"), 24);
             assert.strictEqual(parseNodeMajor("18.20.4"), 18);

@@ -84,6 +84,11 @@ function sanitizedNodeEnv(env = process.env) {
     return clean;
 }
 
+function isFullyQualifiedWindowsPath(file) {
+    // A single leading slash still resolves against the launching process's current drive.
+    return typeof file === "string" && path.win32.isAbsolute(file) && path.win32.parse(file).root.length > 1;
+}
+
 /**
  * Finds absolute Windows node.exe candidates on PATH, skipping relative entries, .cmd/.bat shims, and unresolvable
  * ephemeral fnm multishell directories.
@@ -103,7 +108,7 @@ function findWindowsNodeCandidates(env = process.env, options = {}) {
                 .replace(/^"(.*)"$/, "$1")
                 .trim()
         )
-        .filter((dir) => dir && path.win32.isAbsolute(dir));
+        .filter(isFullyQualifiedWindowsPath);
     const seen = new Set();
     const candidates = [];
     for (const dir of dirs) {
@@ -115,7 +120,12 @@ function findWindowsNodeCandidates(env = process.env, options = {}) {
             if (!stat.isFile()) continue;
             if (EPHEMERAL_NODE_DIR.test(file)) {
                 file = realpathSync(file);
-                if (!file || EPHEMERAL_NODE_DIR.test(file) || !/\.exe$/i.test(file) || !path.win32.isAbsolute(file))
+                if (
+                    !file ||
+                    EPHEMERAL_NODE_DIR.test(file) ||
+                    !/\.exe$/i.test(file) ||
+                    !isFullyQualifiedWindowsPath(file)
+                )
                     continue;
                 stat = statSync(file);
                 if (!stat.isFile()) continue;
@@ -139,7 +149,7 @@ function findWindowsNodeCandidates(env = process.env, options = {}) {
  * @returns {Promise<{ ok: boolean, transient?: boolean }>}
  */
 function probeNodeExecutable(file, options = {}) {
-    if (!file || !/\.exe$/i.test(file) || !path.win32.isAbsolute(file)) return Promise.resolve({ ok: false });
+    if (!file || !/\.exe$/i.test(file) || !isFullyQualifiedWindowsPath(file)) return Promise.resolve({ ok: false });
     const run = options.execFile || execFile;
     const env = sanitizedNodeEnv(options.env || process.env);
     return new Promise((resolve) => {
@@ -168,7 +178,7 @@ function probeNodeExecutable(file, options = {}) {
  */
 function serverCommand({ platform, runtime, launcher, wrapper, nodeRuntime = "" }) {
     if (platform === "win32") {
-        if (nodeRuntime) return { command: nodeRuntime, args: [launcher], env: {} };
+        if (isFullyQualifiedWindowsPath(nodeRuntime)) return { command: nodeRuntime, args: [launcher], env: {} };
         return { command: runtime, args: [launcher], env: { ELECTRON_RUN_AS_NODE: "1" } };
     }
     return { command: wrapper, args: [], env: {} };
@@ -318,7 +328,7 @@ class McpRegistration {
     async resolveWindowsNodeRuntime() {
         for (const entry of this.findNodeCandidates() || []) {
             const file = typeof entry === "string" ? entry : entry?.file || "";
-            if (!file || !/\.exe$/i.test(file) || !path.win32.isAbsolute(file)) continue;
+            if (!file || !/\.exe$/i.test(file) || !isFullyQualifiedWindowsPath(file)) continue;
             const key = (typeof entry === "object" && entry?.fingerprint) || file.toLowerCase();
             if (this.nodeCache.has(key)) {
                 if (this.nodeCache.get(key)) return file;

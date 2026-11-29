@@ -2,7 +2,7 @@
 
 在 VS Code 设置页搜索 `@ext:BakeSheep.emberprobe` 可查看 5 类插件设置。波形背景可在[绘图设置](waveform.md#波形图背景图标)中调整。下表中的设置键省略了 `emberprobe.` 前缀。
 
-MCP 的 `config_get` 读取全部设置，`config_set` 接受表中的设置键。例如 `{"values":{"rtt.timestamps":true,"sampleFrequencyHz":50}}`。带点的键直接写在 `values` 中。更改工具路径、GDB 脚本、外部 GDB 或 RTT 日志文件设置时，请在 VS Code 确认显示的值。CubeMX 路径保存到用户设置，其他项保存到工作区。多根工作区的外部 GDB 设置保存到 Bridge 所属文件夹。
+MCP 的 `config_get` 读取全部设置，`config_set` 接受表中的设置键。例如 `{"values":{"rtt.timestamps":true,"sampleFrequencyHz":50}}`。带点的键直接写在 `values` 中。更改工具路径、GDB 脚本、外部 GDB 或 RTT 日志文件设置时，请在 VS Code 确认显示的值。若 `rtt.channels` 包含 `mode`，保存前也需要确认。这些模式会在下次从 VS Code 启动 RTT 时写入目标 RAM。CubeMX 路径保存到用户设置，其他项保存到工作区。多根工作区的外部 GDB 设置保存到 Bridge 所属文件夹。
 
 | 分组 | 设置 | 用途 |
 | --- | --- | --- |

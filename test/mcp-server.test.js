@@ -198,7 +198,10 @@ const flashRuns = [];
 const flash = new AgentFlashService({
     getConfig: () => ({ openocdPath: process.execPath }),
     coordinator: new ProbeCoordinator(),
-    authorization: new FlashAuthorization({ storage: memoryStorage(), createId: () => `flash-${++confirmations}` }),
+    authorization: new FlashAuthorization({
+        storage: memoryStorage(),
+        createId: () => `flash-confirm-${++confirmations}`
+    }),
     isDebugActive: () => false,
     resolveLaunch: (executable) => ({ executable }),
     check: async () => ({ compatible: true, version: "test" }),
@@ -982,7 +985,7 @@ const inspection = new AgentDebugInspection(debugBridge);
                 assert.strictEqual(programmed.structuredContent.verified, true);
                 assert.deepStrictEqual(programmed.structuredContent.lines, ["** Programming Finished **"]);
                 const execute = bridge.calls.filter((call) => call.method === "flash.execute").at(-1);
-                assert.match(execute.params.confirmationId, /^flash-\d+$/);
+                assert.match(execute.params.confirmationId, /^flash-confirm-\d+$/);
                 assert.strictEqual(execute.params.probeSerial, undefined, "inventory serials are not overrides");
                 assert.ok(!JSON.stringify(programmed).includes(execute.params.confirmationId));
                 const message = elicitations[0].message;

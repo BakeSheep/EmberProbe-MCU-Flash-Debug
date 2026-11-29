@@ -172,6 +172,27 @@ async function run() {
     await vscode.commands.executeCommand("workbench.view.extension.mcu-vscode-container");
     await waitFor(() => extension.exports.viewState().sidebar, "sidebar renderer");
     const provider = extension.exports.debugTestProvider;
+    await scenario("Preserve settings edited in VS Code during Agent confirmation", async () => {
+        const key = "cubemx2Path";
+        const retained = vscode.workspace.getConfiguration("emberprobe");
+        const initial = retained.get(key);
+        const previous = retained.inspect(key).globalValue;
+        const concurrent = path.join(workspace, "concurrent-cubemx2.exe");
+        const store = provider._configurationStore;
+        const confirm = store.confirmSettings;
+        try {
+            store.confirmSettings = async () => {
+                await retained.update(key, concurrent, vscode.ConfigurationTarget.Global);
+                assert.strictEqual(retained.get(key), initial);
+                assert.strictEqual(retained.inspect(key).globalValue, concurrent);
+            };
+            await assert.rejects(store.update({ [key]: "" }), { code: "CONFIG_UPDATE_STALE" });
+            assert.strictEqual(vscode.workspace.getConfiguration("emberprobe").get(key), concurrent);
+        } finally {
+            store.confirmSettings = confirm;
+            await retained.update(key, previous, vscode.ConfigurationTarget.Global);
+        }
+    });
     await scenario("Discover and persist a CubeMX2 project through the real workspace search", async () => {
         const project = path.join(workspace, "emberprobe-e2e.ioc2");
         const previous = provider._context.workspaceState.get("mcu.iocPath");

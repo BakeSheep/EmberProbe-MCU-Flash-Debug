@@ -19,4 +19,9 @@ function versionLabel(version, directory = __dirname) {
     return `v${version}${officialRelease ? "" : " beta"}`;
 }
 
-module.exports = { isOfficialRelease, versionLabel };
+function formatSiteVersion(version, changelog = fs.readFileSync(path.join(__dirname, "../CHANGELOG.md"), "utf8")) {
+    const headings = changelog.matchAll(/^## \[([^\]\r\n]+)\] - \d{4}-\d{2}-\d{2}$/gmu);
+    return [...headings].some(([, releasedVersion]) => releasedVersion === version) ? version : `${version} beta`;
+}
+
+module.exports = { isOfficialRelease, versionLabel, formatSiteVersion };

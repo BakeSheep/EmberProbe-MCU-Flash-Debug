@@ -1065,7 +1065,7 @@ const panelChannels = (panel) =>
     });
 
     await scenario("Agent channel selection preserves channel options and restarts with Agent origin", async () => {
-        const original = { index: 2, format: "hex", downChannel: 3 };
+        const original = { index: 2, format: "hex", down: 3 };
         const config = new Map([["rtt.channels", [0, original]]]);
         const vscode = {
             ConfigurationTarget: { Workspace: 2 },
@@ -1105,6 +1105,65 @@ const panelChannels = (panel) =>
             await service.stopCommand();
         }
     });
+
+    await scenario(
+        "An Agent channel change requiring UI mode authorization preserves the running attachment",
+        async () => {
+            const directory = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-rtt-mode-"));
+            const original = { index: 0, mode: "trim" };
+            const settings = {
+                channels: [original],
+                logEnabled: true,
+                logRaw: true,
+                logFile: path.join(directory, "capture.bin")
+            };
+            const updates = [];
+            const vscode = {
+                ConfigurationTarget: { Workspace: 2 },
+                workspace: {
+                    workspaceFolders: [{ uri: { fsPath: directory } }],
+                    getConfiguration: () => ({
+                        get: (key, fallback) => (key === "rtt.channels" ? settings.channels : fallback),
+                        update: async (key, value) => {
+                            updates.push(key);
+                            if (key === "rtt.channels") settings.channels = value;
+                        }
+                    })
+                }
+            };
+            const { service, controller, clock } = makeService({ settings, vscode });
+            const agent = new RttAgentService({ _rtt: controller, _rttTerminals: service });
+            try {
+                await service.startCommand();
+                controller.emit(0, "first");
+                await clock.advance(50);
+                const before = agent.status();
+                const cursor = controller.read(0);
+                assert.strictEqual((await agent.configure({ channels: [0] })).buffers[0].generation, cursor.generation);
+                await assert.rejects(agent.configure({ channels: [0, 1], timestamps: true }), {
+                    code: "RTT_MODE_REQUIRES_UI_START"
+                });
+                assert.deepStrictEqual(updates, []);
+                assert.deepStrictEqual(settings.channels, [original]);
+                assert.strictEqual(controller.lastOrigin, "user");
+                assert.strictEqual(agent.status().state, "running");
+                assert.deepStrictEqual(agent.status().buffers, before.buffers);
+                assert.deepStrictEqual(agent.status().recording, before.recording);
+                controller.emit(0, "second");
+                const next = controller.read(0, { generation: cursor.generation, cursor: cursor.nextCursor });
+                assert.strictEqual(next.reset, false);
+                assert.strictEqual(next.data.toString(), "second");
+                await clock.advance(50);
+                assert.strictEqual(fs.readFileSync(settings.logFile, "utf8"), "firstsecond");
+                await service.setChannels([0, 1], "user");
+                assert.deepStrictEqual(settings.channels, [original, 1]);
+                assert.notStrictEqual(agent.status().buffers[0].generation, cursor.generation);
+            } finally {
+                await service.stopCommand();
+                fs.rmSync(directory, { recursive: true, force: true });
+            }
+        }
+    );
 
     await scenario("a single channel logs to the configured path itself", async () => {
         const dir = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-rtt-term-"));

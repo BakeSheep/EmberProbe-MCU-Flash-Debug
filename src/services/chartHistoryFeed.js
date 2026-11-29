@@ -309,7 +309,7 @@ class ChartHistoryFeed {
                             for (const entry of this.host._livePanels.values()) {
                                 if (!token.active) return;
                                 entry.historyRevision = (entry.historyRevision || 0) + 1;
-                                entry.post({ type: "debugSessionChanged" });
+                                entry.post({ type: "debugSessionChanged", historyRevision: entry.historyRevision });
                                 const scope = this.host._debugSamplingScope(entry.watchKey);
                                 await this.host._chartHistory.request("configure", [
                                     scope,
