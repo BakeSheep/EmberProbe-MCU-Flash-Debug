@@ -209,7 +209,7 @@ const chipRead = document.getElementById("chipRead"),
 const peripheralView = window.EmberProbePeripheralView?.create({ api, t, uiState });
 const rtosView = window.EmberProbeRtosView?.create({ api, t, uiState });
 const rttView = window.EmberProbeRttView?.create({ api, t, uiState, setNotice, clearNotice });
-const openocdCard = window.EmberProbeOpenocdCard?.create({ api, uiState, setNotice, clearNotice });
+const openocdCard = window.EmberProbeDeploymentCard?.create({ api, uiState, setNotice, clearNotice });
 const memoryView = window.EmberProbeMemoryView?.create({ api, t, uiState });
 const agentControls = EmberProbeAgentControls.create({ document, api, state, uiState, setNotice, clearNotice, t });
 const easterEgg = window.EmberProbeSidebarEasterEgg?.create({ document, version: window.__APP_VERSION__, t });
@@ -1424,7 +1424,7 @@ window.EmberProbeMessages.connect(window, {
     skillStatus: (m) => renderSkillStatus(m),
     ...agentControls.routes,
     agentAccess: (m) => renderAgentAccess(m),
-    openocdStatus: (m) => openocdCard?.onStatus(m),
+    ...openocdCard?.routes,
     notice: function (m) {
         setNotice(m.area, m.id, window.EmberProbeNotice.hostNotice(m.notice));
         if (m.area === "rtt" && (m.notice?.level === "error" || m.notice?.level === "warning")) rttView?.reveal();
@@ -1652,7 +1652,7 @@ window.EmberProbeMessages.connect(window, {
 });
 updateLangToggle();
 if (window.__FIRMWARE_NOTICE__) setNotice("firmware", "cubemx-firmware", window.__FIRMWARE_NOTICE__);
-if (uiState.sidebarStatus?.openocd) openocdCard?.onStatus(uiState.sidebarStatus.openocd);
+openocdCard?.render();
 renderSkillStatus(uiState.sidebarStatus?.skill || lastSkill);
 if (langToggle) langToggle.onclick = () => setLang(LANG === "zh" ? "en" : "zh", true);
 if (api) api.postMessage({ type: "initCheck" });

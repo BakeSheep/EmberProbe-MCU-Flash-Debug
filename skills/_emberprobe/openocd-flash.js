@@ -154,7 +154,7 @@ function buildFlashBoundsCommand(ranges) {
         "lassign $range next end; foreach bank $banks { lassign $bank low high; " +
         "if {$next >= $low && $next < $high} { set next $high }; if {$next >= $end} { break } }; " +
         'if {$next < $end} { set msg [format "Image address 0x%08x is outside the configured Flash banks" $next]; echo "EP_FLASH_BOUNDS_ERROR $msg"; error $msg } } }; ' +
-        `_ep_flash_check {${intervals}}; ` +
+        `set ::_ep_image_ranges {${intervals}}; _ep_flash_check $::_ep_image_ranges; ` +
         "echo EP_FLASH_BOUNDS_OK"
     );
 }
@@ -165,11 +165,19 @@ function buildFlashProgramCommand(fileWord, speedKhz = 0, ranges = undefined, { 
     const khz = normalizeAdapterSpeed(speedKhz);
     const bounds = ranges ? `${buildFlashBoundsCommand(ranges)}; ` : "";
     const boostArgs = explicitSpeed ? "$::_ep_flash_khz ::_ep_flash_cpuid 1" : "$::_ep_flash_khz ::_ep_flash_cpuid";
+    const verifyWorkArea = ranges
+        ? "set t [target current]; set size [$t cget -work-area-size]; " +
+          "set base [$t cget -work-area-phys]; set overlap 0; foreach r $::_ep_image_ranges { lassign $r a end; " +
+          "if {$size > 0 && $a < $base + $size && $base < $end} { set overlap 1 } }; " +
+          "if {$overlap} { echo EP_FLASH_WORK_AREA_HOST_VERIFY; $t configure -work-area-size 0; " +
+          "set rc [catch {upcall verify_image {*}$args} msg]; $t configure -work-area-size $size; if {$rc} { error $msg }; return }; "
+        : "";
     return (
         BOOST_PROC +
         SLOW_PROC +
         `proc _ep_flash_program {file} { set ::_ep_flash_khz ${khz}; set ::_ep_flash_base 0; ` +
-        "local proc reset {args} { echo EP_FLASH_STAGE=reset_[lindex $args 0]; upcall reset {*}$args }; " +
+        "local proc reset {args} { echo EP_FLASH_STAGE=reset_[lindex $args 0]; upcall reset {*}$args; " +
+        'if {[lindex $args 0] eq "init"} { foreach t [target names] { $t configure -work-area-backup 1 } } }; ' +
         "local proc flash {args} { " +
         'if {[llength $args] != 3 || [lindex $args 0] ne "write_image" || [lindex $args 1] ne "erase"} { ' +
         "return [upcall flash {*}$args] }; " +
@@ -178,7 +186,9 @@ function buildFlashProgramCommand(fileWord, speedKhz = 0, ranges = undefined, { 
         "if {!$::_ep_flash_base} { echo EP_FLASH_STAGE=program; return [upcall flash {*}$args] }; " +
         "echo EP_FLASH_STAGE=program_boost; if {![catch {upcall flash {*}$args}]} { return }; " +
         "_ep_flash_slow; echo EP_FLASH_STAGE=program; upcall flash {*}$args }; " +
-        "local proc verify_image {args} { if {!$::_ep_flash_base} { return [upcall verify_image {*}$args] }; " +
+        "local proc verify_image {args} { " +
+        verifyWorkArea +
+        "if {!$::_ep_flash_base} { return [upcall verify_image {*}$args] }; " +
         "echo EP_FLASH_STAGE=verify_boost; if {![catch {upcall verify_image {*}$args}]} { return }; " +
         "_ep_flash_slow; echo EP_FLASH_STAGE=program; upcall flash write_image erase {*}$args; " +
         "echo EP_FLASH_STAGE=verify; upcall verify_image {*}$args }; " +

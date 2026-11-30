@@ -42,6 +42,7 @@ async function executeCommand({ host, post }, message) {
 }
 
 function initCheck({ host, post }) {
+    void host._deploymentService?.publish();
     host._getMemoryAnalysisController().refresh();
     host._sidebarReady = true;
     host._sidebarDataBreakpoints?.changed();
@@ -205,6 +206,13 @@ async function writeVariable(page, message) {
 
 const SIDEBAR_ROUTES = {
     ...SHARED_ROUTES,
+    deploymentAction: async ({ host, post }, message) => {
+        try {
+            await host._deploymentService.uiAction(message.action);
+        } catch (error) {
+            post({ type: "deploymentStatus", selected: host._deploymentService.selected, error: error.message });
+        }
+    },
     getAgentPermissions: ({ host, post }) => post(host._agentPermissions.status()),
     setAgentFullAccess: async ({ host, post }, message) => {
         try {

@@ -110,6 +110,9 @@ jobs:
       - run: node test/gdb/debug-images.test.js
         env:
           IMAGE_GDB: gdb-multiarch
+      - run: node test/gdb/debug-startup.test.js
+        env:
+          IMAGE_GDB: gdb-multiarch
       - run: node test/gdb/external-debug.test.js
         env:
           IMAGE_GDB: gdb-multiarch

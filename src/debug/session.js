@@ -25,6 +25,7 @@ const { normalizeDebugImages, DebugImages } = require("../services/debugImages")
 const { normalizeDebugServerOptions, normalizeStartupTrace } = require("../services/debugConfiguration");
 const { initializePrettyPrinting } = require("../services/prettyPrinting");
 const { normalizeExternalTarget } = require("../services/externalDebugService");
+const { DebugStartup } = require("../services/debugStartup");
 
 // GDB reports a single thread as a bare tuple rather than a one-element list, so -thread-info can
 // yield either shape depending on the build and the number of tasks.
@@ -74,6 +75,7 @@ class EmberDebugSession extends DebugSession {
         this.variableStore = new DebugVariables(this);
         this.symbolDirectory = new SymbolDirectory(this);
         this.debugImages = new DebugImages(this);
+        this.debugStartup = new DebugStartup(this, options.clock);
         this.clientCapabilities = {};
         this.breakpoints = new Map();
         this.nextBreakpoint = 1;
@@ -316,6 +318,7 @@ class EmberDebugSession extends DebugSession {
         }
         if (record.kind !== "*") return;
         if (record.class === "running") {
+            this.debugStartup.invalidate();
             this.executionEpoch++;
             this.running = true;
             this.selectedFrame = undefined;
@@ -363,7 +366,7 @@ class EmberDebugSession extends DebugSession {
         if (this.internalStop) this.internalStop.interrupted = !!internal;
         for (const waiter of this.stopWaiters) waiter.resolve(record);
         this.stopWaiters.clear();
-        if (this.ready && !internal) {
+        if (this.ready && !internal && !this.debugStartup.pending) {
             const dapReason =
                 reason === "breakpoint-hit"
                     ? "breakpoint"
@@ -374,6 +377,7 @@ class EmberDebugSession extends DebugSession {
             const event = new StoppedEvent(dataStop?.reason || dapReason, this.stopThreadId());
             Object.assign(event.body, { allThreadsStopped: true }, dataStop);
             this.sendEvent(event);
+            if (this.debugStartup.options) void this.debugStartup.verify().catch(() => {});
         }
     }
     updateBreakpoint(item, bkpt) {
@@ -743,7 +747,11 @@ class EmberDebugSession extends DebugSession {
         trace?.phase("connect");
         await this.debugImages.hooks(attach ? "preAttachCommands" : "preLaunchCommands");
         trace?.phase("preHooks");
-        if (!external && attach) {
+        if (this.config.__emberprobeDeployment) {
+            await this.debugStartup.initialize();
+            await this.debugStartup.start();
+            trace?.phase("deploymentStartup");
+        } else if (!external && attach) {
             await this.mi.command(`-interpreter-exec console ${quote("monitor halt")}`);
             trace?.phase("halt");
         } else if (!external) {
@@ -757,6 +765,7 @@ class EmberDebugSession extends DebugSession {
             await this.reportFirmware(download, executableStamp);
         }
         await this.debugImages.hooks(attach ? "postAttachCommands" : "postLaunchCommands");
+        if (this.debugStartup.options) await this.debugStartup.verify();
         trace?.phase("postHooks");
         if (external) {
             const threads = threadList(await this.mi.command("-thread-info"));
@@ -920,6 +929,7 @@ class EmberDebugSession extends DebugSession {
     }
     async execute(command) {
         this.checkRequest();
+        this.debugStartup.invalidate();
         if (this.dataBreakpoints.unsafe)
             throw debugError("dataBreakpointUnsafe", "Remove the unconfirmed software watchpoint before continuing");
         const epoch = ++this.executionEpoch;
@@ -1044,6 +1054,11 @@ class EmberDebugSession extends DebugSession {
     }
     async evaluate(args) {
         if (args.context === "repl") return this.evaluateConsole(args);
+        try {
+            safePath(args.expression);
+        } catch {
+            this.debugStartup.invalidate();
+        }
         this.paused();
         if (typeof args.expression !== "string" || !args.expression.trim() || args.expression.length > 16384)
             throw debugError("expressionRequired", "Provide a nonempty expression of at most 16384 characters");
@@ -1094,6 +1109,7 @@ class EmberDebugSession extends DebugSession {
         return { result: value, ...metadata };
     }
     async evaluateConsole(args) {
+        this.debugStartup.invalidate();
         this.checkRequest();
         if (!this.ready) throw debugError("notInitialized", "Debugger is not initialized");
         const command = args.expression;
@@ -1333,8 +1349,10 @@ class EmberDebugSession extends DebugSession {
                 this.lang = adapterLanguage(args.lang);
                 return {};
             case "setExpression":
+                this.debugStartup.invalidate();
                 return this.setExpression(args);
             case "setVariable": {
+                this.debugStartup.invalidate();
                 const result = await this.variableStore.setVariable(args);
                 this.invalidateVariables();
                 return result;
@@ -1369,6 +1387,7 @@ class EmberDebugSession extends DebugSession {
                 return command === "continue" ? { allThreadsContinued: true } : {};
             }
             case "restart":
+                this.debugStartup.invalidate();
                 if (this.config.servertype === "external")
                     throw debugError("externalRestartUnsupported", "External GDB restart is unsupported");
                 if (this.config.serverGroup)
@@ -1381,8 +1400,10 @@ class EmberDebugSession extends DebugSession {
                 try {
                     await this.clearVariables({ defer: true });
                     await this.debugImages.hooks("preResetCommands");
-                    await this.mi.command(`-interpreter-exec console ${quote("monitor reset halt")}`);
+                    if (this.debugStartup.options) await this.debugStartup.start(true);
+                    else await this.mi.command(`-interpreter-exec console ${quote("monitor reset halt")}`);
                     await this.debugImages.hooks("postResetCommands");
+                    if (this.debugStartup.options) await this.debugStartup.verify();
                     // A reset destroys every TCB, so the confirmed task list has to be rebuilt.
                     if (this.rtosAware) await this.seedThreads();
                     await this.enter();
@@ -1441,6 +1462,7 @@ class EmberDebugSession extends DebugSession {
         if (bytes.length > 65536 || address + BigInt(bytes.length) > 0x100000000n)
             throw debugError("memoryWriteLimit", "Memory write limit exceeded");
         if (bytes.length) {
+            this.debugStartup.invalidate();
             await this.mi.command(`-data-write-memory-bytes ${location} ${bytes.toString("hex")}`);
             // Invalidating "stacks" makes VS Code refetch the call stack and redraw the current-line
             // decoration, so live-tuning writes would flash the editor. Raw memory writes target

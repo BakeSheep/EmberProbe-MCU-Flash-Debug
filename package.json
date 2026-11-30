@@ -61,6 +61,12 @@
     "onDebugResolve:emberprobe"
   ],
   "contributes": {
+    "jsonValidation": [
+      {
+        "fileMatch": "/.vscode/emberprobe.json",
+        "url": "./resources/deployment.schema.json"
+      }
+    ],
     "mcpServerDefinitionProviders": [
       {
         "id": "emberprobe",
@@ -927,6 +933,28 @@
                 "type": "string",
                 "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$",
                 "description": "Experimental shared OpenOCD group. Requires numberOfProcessors >= 2. Start the first core, then attach other cores with matching physical settings; stop all members before resetting."
+              },
+              "deploymentProfile": {
+                "type": "string",
+                "description": "Profile from .vscode/emberprobe.json; defaults to the sidebar selection."
+              },
+              "deploymentScope": {
+                "type": "string",
+                "enum": [
+                  "application",
+                  "all"
+                ],
+                "default": "application",
+                "description": "Application updates preserve bootloader partitions."
+              },
+              "startupMode": {
+                "type": "string",
+                "enum": [
+                  "reset",
+                  "bootloader",
+                  "ram"
+                ],
+                "description": "Override the deployment profile startup strategy."
               }
             }
           },
@@ -1223,6 +1251,28 @@
                 "type": "string",
                 "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$",
                 "description": "Experimental shared OpenOCD group. Requires numberOfProcessors >= 2. Start the first core, then attach other cores with matching physical settings; stop all members before resetting."
+              },
+              "deploymentProfile": {
+                "type": "string",
+                "description": "Profile from .vscode/emberprobe.json; defaults to the sidebar selection."
+              },
+              "deploymentScope": {
+                "type": "string",
+                "enum": [
+                  "application",
+                  "all"
+                ],
+                "default": "application",
+                "description": "Application updates preserve bootloader partitions."
+              },
+              "startupMode": {
+                "type": "string",
+                "enum": [
+                  "reset",
+                  "bootloader",
+                  "ram"
+                ],
+                "description": "Override the deployment profile startup strategy."
               }
             }
           }
@@ -1266,6 +1316,7 @@
     "dist/elfWorker.js",
     "src/webview/**/*",
     "resources/**/*.tar.gz",
+    "resources/deployment.schema.json",
     "resources/driver-helper/win32-x64/*",
     "media/**/*",
     "skills/**/*",

@@ -8,7 +8,7 @@ const { toUiError } = require("./errorEnvelope");
 // The sidebar's program command: stops sampling, programs the selected ELF through FlashService while holding the
 // download lease, then refreshes the ELF bindings and resumes sampling that was running. host is the
 // MainViewProvider.
-async function runDownload(host, vscode, resource) {
+async function runDownload(host, vscode, resource, options = {}) {
     const cmd = "mcu-vscode.download";
     const notify = (notice) => host._notices.notify("flash", cmd, notice);
     const warn = (key, params) => {
@@ -60,15 +60,20 @@ async function runDownload(host, vscode, resource) {
             host._context.workspaceState.get(CACHE_KEYS.debugger) ||
             (await host._probeConnectionService.resolveProbe());
         const mcuCore = host._context.workspaceState.get(CACHE_KEYS.mcuCore);
+        const { cwd } = host._commandContext(resource);
+        const deployment = await host._deploymentService?.load(undefined, options.scope || "application", cwd);
+        if (options.deploymentDigest && deployment?.digest !== options.deploymentDigest)
+            throw Object.assign(new Error("Deployment changed after review"), { code: "DEPLOYMENT_CHANGED" });
+        if (deployment) elfPath = deployment.runtime.file;
         if (!elfPath || !debuggerCfg || !mcuCore) return warn("msg.configIncomplete");
         const cleanElfPath = cleanWindowsPath(elfPath);
-        const { cwd } = host._commandContext(resource);
         let connection;
         await host._flashService.download(
             vscode,
             {
                 executable,
                 elf: cleanElfPath,
+                ...(deployment ? { deployment } : {}),
                 transport: vscode.workspace.getConfiguration("emberprobe").get("transport", "auto"),
                 probe: debuggerCfg,
                 target: mcuCore,

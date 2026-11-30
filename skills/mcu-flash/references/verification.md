@@ -1,5 +1,10 @@
 # Verifying existing Flash
 
+For a selected deployment profile, add `--profile <id> --scope application` (or explicitly authorized
+`all`) to both detection and execution. Verify compares every selected storage image, not runtime RAM.
+Success restores the prior run state; failure attempts to keep the target halted. A matching storage
+image does not establish successful bootloader handoff or current runtime identity.
+
 Use `scripts/verify.js` from the Skill directory. This operation does not program Flash, but it temporarily halts the core while comparing and restores the original running state.
 
 The sidebar full-access workspace grant is an alternative to per-operation confirmation. If the Bridge

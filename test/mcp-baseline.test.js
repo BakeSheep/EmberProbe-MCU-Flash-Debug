@@ -278,6 +278,7 @@ const named = (report, status) => report.steps.filter((step) => step.status === 
                 "rtt_configure",
                 "rtt_record",
                 "target_control",
+                "deployment_plan",
                 "watch_list",
                 "watch_remove",
                 "chart_panels_list",

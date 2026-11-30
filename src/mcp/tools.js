@@ -42,6 +42,8 @@ const confirmation = {
 };
 // probeSerial is passed through as a string without case or leading-zero changes.
 const flashPlan = {
+    profile: str("Deployment profile from .vscode/emberprobe.json; mutually exclusive with elf."),
+    scope: str("Deployment scope; application preserves the bootloader.", { enum: ["application", "all"] }),
     elf: str("ELF path; defaults to the workspace selection or the newest build."),
     target: str("OpenOCD target script, e.g. target/stm32f4x.cfg; never guess it."),
     probe: str("OpenOCD interface script, e.g. interface/stlink.cfg; never guess it."),
@@ -344,6 +346,15 @@ const TOOLS = [
         destructive: true,
         hardware: true,
         inputSchema: object({ ...flashPlan, ...confirmation })
+    },
+    {
+        name: "deployment_plan",
+        toolset: "core",
+        title: "Preview firmware deployment",
+        description: "Read the workspace deployment layout and image hashes without contacting hardware.",
+        methods: ["deployment.plan"],
+        inputSchema: object({ profile: flashPlan.profile, scope: flashPlan.scope }),
+        request: (args) => ({ method: "deployment.plan", params: args })
     },
     {
         name: "flash_verify",
@@ -897,11 +908,15 @@ const TOOLS = [
         methods: ["debug.start"],
         hardware: true,
         inputSchema: object({
-            attach: bool("Halt the running firmware in place instead of resetting and downloading.")
+            attach: bool("Halt the running firmware in place instead of resetting and downloading."),
+            profile: flashPlan.profile,
+            scope: flashPlan.scope,
+            startupMode: str("Override the profile startup strategy.", { enum: ["reset", "bootloader", "ram"] })
         }),
         request: (args) => ({
             method: "debug.start",
-            params: args?.attach === undefined ? {} : { attach: args.attach }
+            timeoutMs: 450000,
+            params: args || {}
         })
     },
     {

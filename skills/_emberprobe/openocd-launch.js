@@ -141,6 +141,19 @@ function buildOpenOcdConfigArgs(launch, transport = "auto", connection = {}) {
         ...(transport === "auto" ? [] : ["-c", `transport select ${transport}`]),
         "-f",
         launch.targetPath,
+        ...(connection.configFiles || []).flatMap((entry) => {
+            if (
+                !entry ||
+                typeof entry.file !== "string" ||
+                !path.isAbsolute(entry.file) ||
+                /[\x00-\x1f]/.test(entry.file) ||
+                (entry.directory && (!path.isAbsolute(entry.directory) || /[\x00-\x1f]/.test(entry.directory)))
+            )
+                throw Object.assign(new Error("Invalid project OpenOCD configuration"), {
+                    code: "OPENOCD_CONFIG_INVALID"
+                });
+            return [...(entry.directory ? ["-s", entry.directory] : []), "-f", entry.file];
+        }),
         ...(speed
             ? [
                   "-c",

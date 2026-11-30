@@ -671,6 +671,7 @@ const READ_ONLY_METHODS = new Set([
     "cubemx.inspect",
     "cubemx.query",
     "config.get",
+    "deployment.plan",
     "probe.list",
     "elf.analyze",
     "memory.source.get",

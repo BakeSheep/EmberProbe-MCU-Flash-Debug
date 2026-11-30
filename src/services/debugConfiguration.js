@@ -99,6 +99,18 @@ function validateDebugConfiguration(config, folder) {
     if (!folder) throw new Error("Open a workspace folder before debugging");
     if (!["launch", "attach"].includes(config.request)) throw new Error("Use launch or attach for EmberProbe");
     const result = { ...config };
+    delete result.__emberprobeDeployment;
+    if (
+        result.deploymentProfile !== undefined &&
+        (typeof result.deploymentProfile !== "string" || !/^[a-zA-Z][\w-]{0,63}$/.test(result.deploymentProfile))
+    )
+        throw new Error("Invalid deploymentProfile");
+    if (result.deploymentScope !== undefined && !["application", "all"].includes(result.deploymentScope))
+        throw new Error("deploymentScope must be application or all");
+    if (result.startupMode !== undefined && !["reset", "bootloader", "ram"].includes(result.startupMode))
+        throw new Error("Invalid startupMode");
+    if (result.deploymentProfile && (result.loadFiles !== undefined || result.symbolFiles !== undefined))
+        throw new Error("Deployment profiles cannot be combined with loadFiles or symbolFiles");
     Object.assign(result, normalizeDebugServerOptions(result));
     const pretty = resolvePrettyPrinting(
         result,

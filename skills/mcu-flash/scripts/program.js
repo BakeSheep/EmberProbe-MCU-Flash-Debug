@@ -33,6 +33,10 @@ async function main() {
     if (options.remember && !(options.execute && options["confirmation-id"]))
         fail("--remember requires --execute --confirmation-id <id> after the user chose the workspace option.");
     const result = await preflight(options);
+    if (!("elf" in result)) {
+        emit(await require("../../_emberprobe/deployment-client").deploymentCommand(options, result));
+        return;
+    }
     if (!result.ready) {
         emit(result);
         if (options.execute) fail("OpenOCD preflight failed: " + result.notes.join(" "));

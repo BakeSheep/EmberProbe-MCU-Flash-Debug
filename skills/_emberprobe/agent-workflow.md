@@ -100,6 +100,7 @@ evidence that hardware is disconnected.
 ## Retry policy
 
 - **Read-only calls** (`config.get`, `chip.read`, `fault.read`, `elf.analyze`, `peripherals.list`,
+  `deployment.plan`,
   `peripherals.read`, `debug.status`, `debug.inspect`, `debug.evaluate`, `memory.read`, `rtos.status`, `rtos.snapshot`,
   `debug.breakpoints.list`, `variables.read`, `variables.list`, `watch.list`, `chart.panels.list`, `chart.history.status`,
   `variables.sample`, `variables.exportCsv`): if preconditions are unchanged, retry **at most once**.
@@ -113,6 +114,15 @@ evidence that hardware is disconnected.
   let the user decide. A timeout never means the request was cancelled.
 
 ## Cross-skill calls
+
+- A selected deployment profile separates storage images from the runtime ELF. Use `deployment.plan`
+  (MCP `deployment_plan`) for offline inspection; this does not open hardware or confirm Flash banks.
+  Flash authorization must show every image, SHA-256, range, scope and board configuration. The default
+  application scope protects the bootloader; never change it to `all` without explicit authorization.
+  Failure may follow partial erases/writes: report per-image status and target state, do not reset,
+  resume or retry automatically. A live runtime `match` is session/epoch-bound immutable byte evidence;
+  historical `recordStatus: match` is not proof of current target contents. RAM quick startup does not
+  exercise the bootloader or prove its compatibility.
 
 - Peripheral reads/writes reuse an active sampling connection or the selected supported debug connection;
   they never start a temporary connection. Without debugging, start sampling explicitly and wait for it to

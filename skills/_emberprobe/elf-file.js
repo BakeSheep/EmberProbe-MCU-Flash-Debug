@@ -39,7 +39,13 @@ async function inspectElf(file, options = {}) {
         const after = await handle.stat();
         if (size !== before.size || after.size !== before.size || after.mtimeMs !== before.mtimeMs)
             throw failure("ELF_CHANGED_DURING_FLASH_CONFIRMATION", "ELF changed while being read");
-        return { path: resolved, sha256: digest.digest("hex"), size, mtimeMs: before.mtimeMs };
+        return {
+            path: resolved,
+            sha256: digest.digest("hex"),
+            size,
+            mtimeMs: before.mtimeMs,
+            programHeaderCount: header.readUInt16LE(44)
+        };
     } finally {
         try {
             if (output) await output.close();

@@ -24,6 +24,10 @@ async function main() {
     if (options.remember || options.permission || options["reset-permission"])
         fail("Flash verification supports one-time confirmation only; manage programming permission with program.js.");
     const result = await preflight(options);
+    if (!("elf" in result)) {
+        emit(await require("../../_emberprobe/deployment-client").deploymentCommand(options, result, true));
+        return;
+    }
     if (!result.ready) {
         emit(result);
         if (options.execute) fail("OpenOCD preflight failed: " + result.notes.join(" "));

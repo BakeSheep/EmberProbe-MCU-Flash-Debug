@@ -54,7 +54,13 @@ const connection = { probe: "stlink", target: "stm32f4x", probeSerial: "1234", p
                     probeSerial: "1234",
                     flashedAt: "2026-10-24T00:00:00.000Z"
                 });
-                assert.strictEqual(record.check({ sha256 }).status, "match");
+                assert.strictEqual(record.check({ sha256 }).status, "unknown");
+                assert.strictEqual(record.check({ sha256 }).recordStatus, "match");
+                record.observe("session", { status: "match", elfSha256: sha256, scope: "runtime", epoch: 2 });
+                assert.strictEqual(record.check({ sha256 }, "session").status, "match");
+                assert.strictEqual(record.check({ sha256 }, "other-session").status, "unknown");
+                record.invalidate("session");
+                assert.strictEqual(record.check({ sha256 }, "session").status, "unknown");
             }
         });
 

@@ -1,6 +1,15 @@
 "use strict";
 
 module.exports = Object.freeze({
+    "deployment.title": "固件部署",
+    "deployment.review": "请核对部署镜像和地址范围。此操作将擦除并写入 Flash。",
+    "deployment.deploy": "部署",
+    "deployment.choose": "选择部署方案",
+    "deployment.legacy": "使用当前选择的 ELF",
+    "deployment.refresh": "刷新计划",
+    "deployment.application": "更新应用",
+    "deployment.all": "完整部署 Bootloader 与应用",
+    "deployment.open": "打开部署配置",
     "sb.dataWrite": "值变化时中断",
     "sb.dataRead": "读取时中断",
     "sb.dataAccess": "访问时中断",

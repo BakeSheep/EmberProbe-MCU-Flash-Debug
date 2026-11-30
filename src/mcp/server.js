@@ -141,6 +141,8 @@ function createServer(options = {}) {
         const plan = await flashCommon.preflight(
             {
                 workspace: target,
+                profile: args.profile,
+                scope: args.scope,
                 elf: args.elf,
                 target: args.target,
                 probe: args.probe,
@@ -152,6 +154,28 @@ function createServer(options = {}) {
         );
         // Preflight not ready: report diagnostics and notes directly without asking for confirmation.
         if (!plan.ready) return results.rejected({ ok: false, type: "preflight", ...plan });
+        if (!("elf" in plan)) {
+            const identity = {
+                profile: plan.profile,
+                scope: plan.scope,
+                ...Object.fromEntries(
+                    ["target", "probe", "transport", "probeSerial", "adapterSpeedKhz"]
+                        .filter((key) => args[key] !== undefined)
+                        .map((key) => [key, args[key]])
+                )
+            };
+            const execute = async (approval) =>
+                results.success(await call(tool.operation, { ...identity, ...approval }, 150000));
+            if (args.confirmationId)
+                return execute({
+                    confirmationId: args.confirmationId,
+                    ...(program && args.remember ? { remember: true } : {})
+                });
+            const authorization = await call("flash.authorize", { ...identity, operation: tool.operation });
+            if (authorization.authorized) return execute({});
+            const approval = await approve(authorization, extra);
+            return approval ? execute(approval) : results.success(confirm.pending(authorization));
+        }
         if (
             !fs.existsSync(plan.elf) ||
             !flashCommon.isSafeCfgPath(plan.target) ||

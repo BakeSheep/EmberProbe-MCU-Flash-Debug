@@ -134,7 +134,8 @@ const sha = (text) => crypto.createHash("sha256").update(text).digest("hex");
         assert.strictEqual(once.verified, true);
         assert.strictEqual(once.permission.mode, "once");
         assert.strictEqual(once.permission.trusted, false);
-        assert.strictEqual(record.check({ sha256: digest }).status, "match");
+        assert.strictEqual(record.check({ sha256: digest }).status, "unknown");
+        assert.strictEqual(record.check({ sha256: digest }).recordStatus, "match");
 
         const second = await service.authorize(params);
         const remembered = await service.execute({ ...params, confirmationId: second.confirmationId, remember: true });

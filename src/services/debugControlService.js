@@ -68,6 +68,13 @@ class DebugControlService {
 
     // params.attach: attach to the running firmware (halt only, no reset or download) instead of a launch
     async start(params = {}) {
+        if (
+            (params.profile !== undefined &&
+                (typeof params.profile !== "string" || !/^[a-zA-Z][\w-]{0,63}$/.test(params.profile))) ||
+            (params.scope !== undefined && !["application", "all"].includes(params.scope)) ||
+            (params.startupMode !== undefined && !["reset", "bootloader", "ram"].includes(params.startupMode))
+        )
+            throw error("Invalid deployment debug options", "INVALID_DEBUG_START");
         if (params.attach !== undefined && typeof params.attach !== "boolean")
             throw error("attach must be boolean", "INVALID_DEBUG_START");
         const attach = params.attach === true;
@@ -75,7 +82,12 @@ class DebugControlService {
         if (current.state === "running" || current.state === "paused") return { alreadyActive: true, status: current };
         if (current.state === "conflict")
             throw error("Multiple debugger sessions match this workspace", "DEBUG_SESSION_CONFLICT");
-        const started = await this.startDebug({ attach });
+        const started = await this.startDebug({
+            attach,
+            ...(params.profile ? { profile: params.profile } : {}),
+            ...(params.scope ? { scope: params.scope } : {}),
+            ...(params.startupMode ? { startupMode: params.startupMode } : {})
+        });
         if (!started) throw error("debugger did not start", "DEBUG_START_FAILED");
         const status = await this.debugBridge.waitForState(
             (next) => next.state === "running" || next.state === "paused" || next.state === "conflict",

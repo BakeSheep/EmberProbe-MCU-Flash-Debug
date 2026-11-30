@@ -81,7 +81,36 @@ class DebugLaunch {
             this.startupFailureCleanedUp = false;
             const startup = configuration?.performanceTrace ? startupTrace() : null;
             const serverOptions = normalizeDebugServerOptions(configuration || {});
+            const deploymentProfile =
+                configuration?.deploymentProfile || startOptions?.profile || this.host._deploymentService?.selected;
+            let deployment;
+            if (
+                !deploymentProfile &&
+                (configuration?.deploymentScope ||
+                    configuration?.startupMode ||
+                    startOptions?.scope ||
+                    startOptions?.startupMode)
+            )
+                throw new Error("Deployment scope and startup mode require a deployment profile");
+            if (deploymentProfile) {
+                if (
+                    serverOptions.serverGroup ||
+                    serverOptions.numberOfProcessors > 1 ||
+                    configuration?.loadFiles !== undefined ||
+                    configuration?.symbolFiles !== undefined
+                )
+                    throw new Error("Deployment profiles require single-core startup without loadFiles or symbolFiles");
+                const root = this.host._commandContext(resource).folder?.uri.fsPath;
+                deployment = await this.host._deploymentService.prepareDebug(
+                    deploymentProfile,
+                    configuration?.deploymentScope || startOptions?.scope || "application",
+                    root
+                );
+                this.deploymentDebugKey = deployment.key;
+                Object.assign(serverOptions, { configFiles: deployment.snapshot.configFiles });
+            }
             let elfPath = configuration?.executable || this.host._context.workspaceState.get(CACHE_KEYS.elfPath);
+            if (deployment) elfPath = deployment.plan.runtime.file;
             const debuggerCfg =
                 this.host._context.workspaceState.get(CACHE_KEYS.debugger) ||
                 (await this.host._probeConnectionService.resolveProbe());
@@ -204,6 +233,21 @@ class DebugLaunch {
             Object.assign(debugConfig, cortexTools);
             Object.assign(debugConfig, pretty);
             Object.assign(debugConfig, images);
+            if (deployment) {
+                const { publicPlan } = require("./deploymentPlan");
+                const { snapshot, plan } = deployment;
+                debugConfig.symbolFiles = [{ file: snapshot.runtime }];
+                debugConfig.loadFiles = [];
+                debugConfig.__emberprobeDeployment = {
+                    mode: configuration?.startupMode || startOptions?.startupMode || plan.startup.mode,
+                    plan: publicPlan(plan),
+                    snapshot: {
+                        combined: snapshot.combined,
+                        runtime: snapshot.runtime,
+                        files: snapshot.files.map(({ data: _data, ...file }) => file)
+                    }
+                };
+            }
             // Debug downloads use the sidebar's programming clock (see docs/design/flash-and-debug.md).
             if (debugConfig.request === "launch" && this.managedServer?.options) {
                 debugConfig.__emberprobeDownloadSpeedKhz = flashSpeedKhz(this.managedServer.options);
@@ -214,7 +258,10 @@ class DebugLaunch {
             }
             if (startup)
                 debugConfig.__emberprobeStartupTrace = startup.finish(this.gdbWarmup?.snapshot?.(cortexTools.gdbPath));
-            const startupGate = this.armStartupWatchdog(debugConfig);
+            const startupGate = this.armStartupWatchdog(
+                debugConfig,
+                deployment ? 300000 + deployment.plan.startup.timeoutMs : undefined
+            );
             if (configuration) {
                 startAccepted = true;
                 return debugConfig;
@@ -261,6 +308,10 @@ class DebugLaunch {
             }
             throw err; // Reported above; callers outside the sidebar still see the failure.
         } finally {
+            if (!startAccepted && !this.managedServer && this.deploymentDebugKey) {
+                await this.host._deploymentService?.releaseDebug(this.deploymentDebugKey);
+                this.deploymentDebugKey = null;
+            }
             if (ownsPending) {
                 if (this.starting && !this.managedServer) this.startLease?.release();
                 if (!startAccepted) this.clearStartupWatchdog();
@@ -299,6 +350,7 @@ class DebugLaunch {
             const server = new this._modules.OpenOcdDebugController(
                 {
                     ...selection,
+                    ...(serverOptions.configFiles ? { configFiles: serverOptions.configFiles } : {}),
                     executable,
                     isolated: true,
                     probe,
@@ -422,10 +474,15 @@ class DebugLaunch {
             this.host._sampling.resetRuntimeNotices();
         }
         if (!group) lease?.release();
+        if (this.deploymentDebugKey) {
+            await this.host._deploymentService?.releaseDebug(this.deploymentDebugKey);
+            this.deploymentDebugKey = null;
+        }
         this.host._rtt?.onSessionsChanged();
     }
-    armStartupWatchdog(config = undefined) {
-        return this.lifecycle.arm(debugStartupTimeoutMs(config), () => this.recoverStartupTimeout());
+    armStartupWatchdog(config = undefined, minimumTimeoutMs = 0) {
+        const timeoutMs = Math.max(debugStartupTimeoutMs(config), minimumTimeoutMs);
+        return this.lifecycle.arm(timeoutMs, () => this.recoverStartupTimeout());
     }
     matchesManagedSession(session) {
         if (this.host._externalDebug?.matches(session)) return true;
@@ -759,6 +816,13 @@ class DebugLaunch {
         await this.host._externalDebug.releaseIfDisabled();
     }
     async prepareExternal(folder, config) {
+        if (
+            config.deploymentProfile ||
+            config.deploymentScope ||
+            config.startupMode ||
+            this.host._deploymentService?.selected
+        )
+            throw new Error("Deployment startup requires a single-core managed OpenOCD session");
         if (!this._vscode.workspace.isTrusted) throw new Error("Debugging requires a trusted workspace");
         const connection = resolveExternalSettings(this._vscode.workspace.getConfiguration("emberprobe", folder.uri));
         if (this.commandPending || this.starting || this.managedServer || this.host._debugBridge.hasAnySession)
@@ -896,6 +960,12 @@ class DebugLaunch {
         this.host._samplingCoordinator?.setDebugIntent(this.host._debugBridge, this.host._sampling.intent);
     }
     handleAdapterMessage(session, message) {
+        if (this.matchesManagedSession(session)) {
+            if (message?.event === "emberprobe.firmwareConsistency")
+                this.host._firmwareRecord?.observe?.(session.id, message.body);
+            else if (["continued", "terminated", "exited"].includes(message?.event))
+                this.host._firmwareRecord?.invalidate?.(session.id);
+        }
         this.host._sidebarDataBreakpoints?.adapterMessage(session, message);
         void this.host._externalDebug?.message(session, message).catch(console.error);
         if (
@@ -937,6 +1007,22 @@ class DebugLaunch {
         this.host._debugBridge.handleMessage(session, message);
     }
     handleAdapterRequest(session, message) {
+        if (
+            [
+                "continue",
+                "next",
+                "stepIn",
+                "stepOut",
+                "restart",
+                "setVariable",
+                "setExpression",
+                "writeMemory",
+                "disconnect",
+                "terminate"
+            ].includes(message?.command) ||
+            (message?.command === "evaluate" && message.arguments?.context === "repl")
+        )
+            this.host._firmwareRecord?.invalidate?.(session?.id);
         void this.host._externalDebug?.request(session, message).catch(console.error);
         this.host._debugBridge.handleRequest(session, message);
     }
@@ -952,6 +1038,7 @@ class DebugLaunch {
         return this.sessionReleases?.get(session?.id);
     }
     async handleSessionTerminate(session) {
+        this.host._firmwareRecord?.invalidate?.(session?.id);
         if (!session || !isSupportedDebugSession(session)) return;
         if (this.terminatedSessionIds.has(session.id)) return;
         this.terminatedSessionIds.add(session.id);

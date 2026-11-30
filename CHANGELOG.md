@@ -6,6 +6,13 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 ## [Unreleased]
 
+### Bootloader 部署 / Bootloader deployment
+
+- 新增工作区部署配置、只更新应用和完整部署入口，关联 ELF/HEX/BIN 的存储地址与运行 ELF，擦除前核对实际 Flash bank 与扇区保护边界。默认保留 bootloader；校验失败停核，不自动重烧。侧栏、Agent Bridge、MCP 和烧录 skill 共用部署计划及授权范围。
+- Add workspace deployment profiles, application updates and explicit complete deployments, linking ELF/HEX/BIN storage bytes to the runtime ELF. Check actual Flash banks and protected sector boundaries before erasing. Preserve the bootloader by default, halt on verification failure and share scope-bound plans across the sidebar, Agent Bridge, MCP and flashing skill.
+- 新增单核托管 Cortex-M 的 bootloader 启动交接、重启重装及显式 RAM 快速调试；运行镜像一致性依据当前会话的不可变段逐字节校验，历史烧录记录不再代表目标已匹配。
+- Add bootloader handoff, restart handling and explicit RAM debugging for single-core managed Cortex-M sessions. Runtime identity comes from current-session immutable byte checks; historical programming records no longer imply a live match.
+
 ## [0.9.5] - 2026-11-29
 
 ### 烧录、探针与采样时钟 / Flashing, probes, and sampling clocks

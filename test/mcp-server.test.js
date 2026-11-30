@@ -89,8 +89,8 @@ async function startBridge(workspace, handlers) {
     return { service, calls, metas };
 }
 
-async function connect({ elicitation, roots, answer, env = {}, progressIntervalMs } = {}) {
-    const server = createServer({ env: { ...env }, cwd: base, progressIntervalMs });
+async function connect({ elicitation, roots, answer, env = {}, progressIntervalMs, call } = {}) {
+    const server = createServer({ env: { ...env }, cwd: base, progressIntervalMs, call });
     const capabilities = {};
     if (elicitation) capabilities.elicitation = {};
     if (roots) capabilities.roots = { listChanged: true };
@@ -944,6 +944,80 @@ const inspection = new AgentDebugInspection(debugBridge);
             await client.close();
         });
 
+        await scenario(
+            "Show and authorize complete deployment ranges without dropping connection overrides",
+            async () => {
+                const realPreflight = flashCommon.preflight;
+                const calls = [];
+                const deployment = {
+                    profile: "copy",
+                    scope: "all",
+                    digest: "digest",
+                    startup: { mode: "bootloader" },
+                    images: [
+                        {
+                            id: "boot",
+                            role: "bootloader",
+                            file: "boot.bin",
+                            sha256: "b".repeat(64),
+                            ranges: [{ address: "0x08000000", size: 1024 }]
+                        }
+                    ],
+                    configFiles: [{ file: "board.cfg", sha256: "c".repeat(64) }],
+                    protectedPartitions: []
+                };
+                let client;
+                try {
+                    flashCommon.preflight = async () => ({ ready: true, profile: "copy", scope: "all", deployment });
+                    const connection = await connect({
+                        elicitation: true,
+                        answer: { action: "accept", content: { decision: "once" } },
+                        call: async (_channel, _workspace, method, params) => {
+                            calls.push({ method, params });
+                            if (method === "deployment.plan") return deployment;
+                            if (method === "flash.authorize")
+                                return {
+                                    authorized: false,
+                                    confirmationRequired: true,
+                                    confirmationId: "approved",
+                                    choices: ["once", "deny"],
+                                    deployment
+                                };
+                            return { verified: true };
+                        }
+                    });
+                    client = connection.client;
+                    await client.callTool({ name: "deployment_plan", arguments: { profile: "copy", scope: "all" } });
+                    assert.strictEqual(calls[0].method, "deployment.plan");
+                    const result = await client.callTool({
+                        name: "flash_program",
+                        arguments: { profile: "copy", scope: "all", probeSerial: "001" }
+                    });
+                    assert.strictEqual(result.structuredContent.verified, true);
+                    assert.strictEqual(calls.at(-1).method, "flash.execute");
+                    assert.deepStrictEqual(calls.at(-1).params, {
+                        profile: "copy",
+                        scope: "all",
+                        probeSerial: "001",
+                        confirmationId: "approved"
+                    });
+                    const message = connection.elicitations[0].message;
+                    for (const text of [
+                        "bootloader",
+                        "boot.bin",
+                        "0x08000000",
+                        "1024",
+                        "b".repeat(64),
+                        "board.cfg",
+                        "c".repeat(64)
+                    ])
+                        assert(message.includes(text), message);
+                } finally {
+                    await client?.close();
+                    flashCommon.preflight = realPreflight;
+                }
+            }
+        );
         await scenario("Run flash preflight, confirmation and execution", async () => {
             const realPreflight = flashCommon.preflight;
             const plan = (file) => ({

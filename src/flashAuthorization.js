@@ -29,6 +29,7 @@ function flashIdentity(plan) {
             path: normalizeFileIdentity(plan?.elf?.path || ""),
             sha256: String(plan?.elf?.sha256 || "")
         },
+        ...(plan?.deployment ? { deployment: plan.deployment } : {}),
         transport: normalizeTransport(plan?.transport),
         probeSerial: normalizeProbeSerial(plan?.probeSerial, probeFamily(plan || {})),
         ...(plan?.selectionIdentity ? { selectionIdentity: plan.selectionIdentity } : {}),
@@ -42,6 +43,15 @@ function flashIdentity(plan) {
 // The remembered identity is the confirmation identity without the image digest.
 function flashTrustIdentity(plan) {
     const { elf, ...identity } = flashIdentity(plan);
+    if (identity.deployment) {
+        const { digest: _digest, runtime, images, ...layout } = identity.deployment;
+        const { sha256: _runtimeDigest, ...runtimeIdentity } = runtime;
+        identity.deployment = {
+            ...layout,
+            runtime: runtimeIdentity,
+            images: images.map(({ sha256: _imageDigest, ...image }) => image)
+        };
+    }
     return { ...identity, elfPath: elf.path };
 }
 
@@ -148,12 +158,15 @@ class FlashAuthorization {
                 confirmationId: nextId,
                 expiresAt,
                 choices: rememberable ? ["once", "workspace", "deny"] : ["once", "deny"],
-                question:
-                    identity.operation === "flash.verify"
-                        ? "Allow this one-time Flash verification? It temporarily halts the target and restores its prior state."
-                        : rememberable
-                          ? "Allow this MCU flash erase and firmware download once, or allow programming this ELF path through this probe, target and OpenOCD in this workspace for 24 hours? Rebuilding the same ELF path keeps the permission; changing the path, target, probe or OpenOCD requires confirmation again."
-                          : "Allow this one-time MCU flash erase and firmware download?",
+                question: identity.deployment
+                    ? identity.operation === "flash.verify"
+                        ? "Allow verification of these deployment images? Success restores the prior run state; failure keeps the target halted."
+                        : `Allow erasing and programming the listed ${identity.deployment.scope} deployment images? Any workspace permission is limited to this scope, layout, paths, board configuration and connection for 24 hours.`
+                    : identity.operation === "flash.verify"
+                      ? "Allow this one-time Flash verification? It temporarily halts the target and restores its prior state."
+                      : rememberable
+                        ? "Allow this MCU flash erase and firmware download once, or allow programming this ELF path through this probe, target and OpenOCD in this workspace for 24 hours? Rebuilding the same ELF path keeps the permission; changing the path, target, probe or OpenOCD requires confirmation again."
+                        : "Allow this one-time MCU flash erase and firmware download?",
                 ...identity
             };
         }

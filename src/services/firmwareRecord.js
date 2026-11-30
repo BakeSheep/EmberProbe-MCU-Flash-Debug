@@ -13,12 +13,14 @@ class FirmwareRecord {
         this.storageKey = options.storageKey || DEFAULT_STORAGE_KEY;
         this.now = options.now || (() => Date.now());
         this.inspectElf = options.inspectElf || null;
+        this.evidence = new Map();
     }
 
     /**
      * @param {{ elf?: string, sha256?: string, connection?: { target?: string, probe?: string, probeSerial?: string } }} entry
      */
     async record({ elf, sha256, connection = {} }) {
+        this.evidence.clear();
         if (!this.storage || typeof sha256 !== "string" || !/^[0-9a-f]{64}$/.test(sha256)) return;
         await this.storage.update(this.storageKey, {
             elfPath: normalizeFileIdentity(elf || ""),
@@ -32,6 +34,7 @@ class FirmwareRecord {
 
     // The target was programmed with something this record cannot identify; report "unknown", not a stale match.
     async forget() {
+        this.evidence.clear();
         if (this.storage && this.saved()) await this.storage.update(this.storageKey, undefined);
     }
 
@@ -63,9 +66,24 @@ class FirmwareRecord {
     }
 
     // status: match | mismatch | unknown (nothing recorded by EmberProbe in this workspace).
-    check(elf = {}) {
+    observe(sessionId, evidence) {
+        if (
+            !sessionId ||
+            !evidence ||
+            !["match", "mismatch", "unknown"].includes(evidence.status) ||
+            !/^[0-9a-f]{64}$/.test(evidence.elfSha256 || "")
+        )
+            return;
+        this.evidence.set(sessionId, { ...evidence, sessionId });
+    }
+    invalidate(sessionId) {
+        this.evidence.delete(sessionId);
+    }
+    check(elf = {}, sessionId) {
         const saved = this.saved();
         const elfSha256 = String(elf.sha256 || "");
+        const evidence = this.evidence.get(sessionId);
+        if (evidence && evidence.elfSha256 === elfSha256) return { ...evidence };
         if (!saved || !elfSha256) return { status: "unknown", elfSha256 };
         const flashed = {
             flashedSha256: saved.sha256,
@@ -74,12 +92,12 @@ class FirmwareRecord {
             target: saved.target
         };
         return saved.sha256 === elfSha256
-            ? { status: "match", elfSha256, ...flashed }
-            : { status: "mismatch", elfSha256, ...flashed };
+            ? { status: "unknown", recordStatus: "match", evidenceSource: "lastProgrammed", elfSha256, ...flashed }
+            : { status: "mismatch", recordStatus: "mismatch", evidenceSource: "lastProgrammed", elfSha256, ...flashed };
     }
 
-    warning(elf) {
-        const consistency = this.check(elf);
+    warning(elf, sessionId) {
+        const consistency = this.check(elf, sessionId);
         return consistency.status === "mismatch"
             ? {
                   code: "ELF_TARGET_MISMATCH",

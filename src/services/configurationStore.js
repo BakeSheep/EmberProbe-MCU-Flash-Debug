@@ -75,6 +75,7 @@ class ConfigurationStore {
                 ])
             ),
             elf: this.context.workspaceState.get(this.cacheKeys.elfPath) || "",
+            deploymentProfile: this.context.workspaceState.get("deployment.profile") || "",
             debugger: this.context.workspaceState.get(this.cacheKeys.debugger) || "",
             mcu: this.context.workspaceState.get(this.cacheKeys.mcuCore) || "",
             svd: this.context.workspaceState.get(this.cacheKeys.svdPath) || "",

@@ -119,9 +119,10 @@ const validator = new AjvJsonSchemaValidator();
         const debugStart = tools.TOOLS.find((tool) => tool.name === "debug_start");
         assert.deepStrictEqual(debugStart.request({ attach: true }), {
             method: "debug.start",
+            timeoutMs: 450000,
             params: { attach: true }
         });
-        assert.deepStrictEqual(debugStart.request({}), { method: "debug.start", params: {} });
+        assert.deepStrictEqual(debugStart.request({}), { method: "debug.start", timeoutMs: 450000, params: {} });
         assert.strictEqual(schema("debug_inspect")({ action: "variables", reference: "h", count: 101 }).valid, false);
         // The Bridge issues string handles; DAP integers must be rejected before reaching it.
         assert.strictEqual(schema("debug_inspect")({ action: "variables", reference: 3 }).valid, false);
@@ -372,7 +373,11 @@ const validator = new AjvJsonSchemaValidator();
     await scenario("Map the debugger, target and watch-list tools to their Bridge requests", () => {
         const tool = (name) => tools.TOOLS.find((item) => item.name === name);
         const valid = (name, args) => validator.getValidator(tool(name).inputSchema)(args).valid;
-        assert.deepStrictEqual(tool("debug_start").request({}), { method: "debug.start", params: {} });
+        assert.deepStrictEqual(tool("debug_start").request({}), {
+            method: "debug.start",
+            timeoutMs: 450000,
+            params: {}
+        });
         assert.deepStrictEqual(tool("debug_start").request({ attach: true }).params, { attach: true });
         assert.ok(!valid("debug_start", { attach: "yes" }));
         assert.deepStrictEqual(tool("target_control").request({ action: "reset" }), {

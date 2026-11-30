@@ -21,6 +21,7 @@ const { imageRanges } = require("./flashImageBounds");
 
 class AgentFlashService {
     constructor(options) {
+        this.deployment = options.deployment;
         this.getConfig = options.getConfig;
         this.resolveExecutable = options.resolveExecutable || resolveExecutablePath;
         this.coordinator = options.coordinator;
@@ -75,6 +76,7 @@ class AgentFlashService {
         // Probe preflight participates in admission even before flash confirmation.
         const rttYielded = this.yieldOwnRtt?.("agentRead");
         if (rttYielded) await rttYielded;
+        if (params.profile || this.deployment?.selected) return this.deployment.authorize(params);
         const lease = this.coordinator.acquire("agentRead");
         try {
             const request = await this.request(params);
@@ -130,6 +132,13 @@ class AgentFlashService {
             const rttYielded = this.yieldRtt("agentDownload");
             if (rttYielded) await rttYielded;
         }
+        if (params.profile || this.deployment?.selected) {
+            try {
+                return await this.deployment.execute(params, verify);
+            } finally {
+                this.notifyRtt?.();
+            }
+        }
         const lease = this.coordinator.acquire("download");
         let temporary;
         try {
@@ -140,6 +149,10 @@ class AgentFlashService {
             temporary = await fs.mkdtemp(path.join(os.tmpdir(), "emberprobe-flash-"));
             const snapshot = path.join(temporary, "firmware.elf");
             const inspected = await inspectElf(params.elf, { snapshot });
+            const ranges =
+                inspected.programHeaderCount || (!verify && requiresFlashBounds(request.target))
+                    ? imageRanges({ file: snapshot })
+                    : undefined;
             const { path: elf, sha256 } = inspected;
             this.assertDigest(sha256, params.elfSha256);
             await this.request(request);
@@ -184,12 +197,9 @@ class AgentFlashService {
                 ? ["set _ep_target [target current]; $_ep_target configure -work-area-size 0", "init", verifyCommand]
                 : [
                       "foreach _ep_target [target names] { $_ep_target configure -work-area-backup 1 }",
-                      buildFlashProgramCommand(
-                          word,
-                          flashSpeedKhz(connection),
-                          requiresFlashBounds(request.target) ? imageRanges({ file: snapshot }) : undefined,
-                          { explicitSpeed: Number(connection.adapterSpeedKhz) > 0 }
-                      )
+                      buildFlashProgramCommand(word, flashSpeedKhz(connection), ranges, {
+                          explicitSpeed: Number(connection.adapterSpeedKhz) > 0
+                      })
                   ];
             let verifyResult;
             const programming = { unchanged: false, flashClockKhz: 0, speedFallback: false };

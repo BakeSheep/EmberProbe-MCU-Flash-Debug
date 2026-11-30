@@ -148,6 +148,27 @@ const { scenario } = require("./helpers/scenario");
     assert.strictEqual(failedWarmup.request, "attach", "a failed optimization does not prevent normal startup");
     assert.strictEqual(failedWarmup.__emberprobeStartupTrace.gdbWarmup.state, "failed");
     await host.debugLaunch.stopManagedServer();
+    await scenario(
+        "Release deployment snapshots when configuration is incomplete before probe preparation",
+        async () => {
+            const released = [];
+            host._deploymentService = {
+                selected: "copy",
+                prepareDebug: async () => ({
+                    key: "snapshot",
+                    plan: { runtime: { file: __filename } },
+                    snapshot: { configFiles: [] }
+                }),
+                releaseDebug: async (key) => released.push(key)
+            };
+            values.delete("mcu.mcuCore");
+            assert.strictEqual(await host.debugLaunch.start(), false);
+            assert.deepStrictEqual(released, ["snapshot"]);
+            assert.strictEqual(host.debugLaunch.deploymentDebugKey, null);
+            values.set("mcu.mcuCore", "stm32f1x.cfg");
+            host._deploymentService = null;
+        }
+    );
     console.log("attach-debug-command tests passed");
 })().catch((error) => {
     console.error(error);

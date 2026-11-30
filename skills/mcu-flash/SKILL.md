@@ -36,4 +36,15 @@ Both operations must complete detection first and report the selected ELF, ELF S
 
 ## Execution safety
 
+For bootloader, external Flash or copy-to-RAM projects, use the workspace deployment profile instead of
+passing a RAM-linked ELF as a Flash image. MCP `deployment_plan` checks files and mappings offline;
+`flash_program` and `flash_verify` accept `profile` and `scope`. Scripts accept `--profile <id>` and
+`--scope application|all`. A selected sidebar profile is the default. Do not combine it with `--elf`.
+Report all returned storage images, hashes, ranges, protected partitions and configuration files before
+confirmation. Offline readiness still requires target preflight. Default `application` preserves the
+bootloader; `all` requires explicit authorization for its listed bootloader bytes. Programming failure
+attempts to hold the target halted and never automatically retries; report partial or unknown results.
+Verification restores the prior running state only on success. Deployment setup is described in the
+extension's user guide under Bootloader and external Flash.
+
 Preflight, authorization, programming and verification use the OpenOCD executable resolved by EmberProbe. The default uses the bundled runtime on Windows and Linux x64. An explicit `--openocd` must match the resolved executable or the configured default name; a mismatch returns `OPENOCD_EXECUTABLE_MISMATCH`. Change the extension setting through the user interface before selecting another installation. ELF inputs must be regular ELF32 little-endian files no larger than 64 MiB. The extension hashes bounded reads and programs only a private snapshot matching the authorized digest.

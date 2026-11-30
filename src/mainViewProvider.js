@@ -203,6 +203,7 @@ class MainViewProvider {
         this._cubemxConfiguration = services.cubemxConfiguration;
         this._cubemxService = services.cubemxService;
         this._flashService = services.flashService;
+        this._deploymentService = services.deploymentService;
         this._faultService = services.faultService;
         this._elfService = services.elfService;
         this._openOcdStatusService = services.openOcdStatusService;
@@ -1202,6 +1203,7 @@ class MainViewProvider {
             this._probeConnectionService?.dispose();
             this.disposeDebugBridge();
             await this._agentService.dispose().catch(() => {});
+            await this._deploymentService?.dispose();
         })();
         return this._shutdownPromise;
     }

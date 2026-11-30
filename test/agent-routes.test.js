@@ -20,6 +20,7 @@ const { AgentService } = require("../src/services/agentService");
     const bridge = new AgentService({ handlers: routes });
     const expected = {
         "config.get": "_configurationSnapshot",
+        "deployment.plan": "_deploymentService.plan",
         "config.set": "_agentOps.setConfiguration",
         "project.discover": "_agentOps.discoverProject",
         "openocd.check": "_openOcdStatusService.checkEnvironment",

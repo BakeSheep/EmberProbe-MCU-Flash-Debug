@@ -170,6 +170,13 @@ const { scenario } = require("./helpers/scenario");
     await host.debugLaunch.externalSettingsChanged();
     assert(!host._externalDebug.held);
     assert.strictEqual(restored, 0, "disabling the setting never auto-starts sampling");
+    await scenario("Reject deployment strategy on external servers before probe ownership changes", async () => {
+        await assert.rejects(
+            host.debugLaunch.prepareExternal(folder, { request: "attach", deploymentProfile: "copy" }),
+            /single-core managed/
+        );
+        assert(!host._externalDebug.active && !host._externalDebug.held);
+    });
     host._debugBridge.dispose();
     host.debugLaunch.lifecycle.clear();
     console.log("External GDB native settings, host routing, DAP identity and sampling protection tests passed");

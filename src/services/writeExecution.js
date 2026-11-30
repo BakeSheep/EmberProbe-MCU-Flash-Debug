@@ -503,12 +503,16 @@ class WriteExecution {
         return this.preparePlan(params.values, null, async (plan, active) => {
             plan.connection ||= await this.prepareConnection();
             const consistency = this.firmwareConsistency(plan.elfResult);
-            // A remembered write permission never applies while the ELF differs from the last
-            // EmberProbe-programmed image: the addresses may target different data on the device.
+            const deploymentActive =
+                this.host._deploymentService?.selected ||
+                this.host._debugBridge?.activeSession?.configuration?.__emberprobeDeployment;
+            // Deployment writes require live verification before reusing a remembered permission.
             const authorization = this.host._writeAuthorization.authorize(plan, {
                 confirmationId: params.confirmationId,
                 remember: params.remember,
-                allowTrusted: consistency.firmwareConsistency.status !== "mismatch"
+                allowTrusted: deploymentActive
+                    ? consistency.firmwareConsistency.status === "match"
+                    : consistency.firmwareConsistency.status !== "mismatch"
             });
             if (!authorization.authorized) return { ...authorization.response, ...consistency };
             // Use the real DAP bridge for a paused managed debug session. The generic Agent probe
@@ -541,8 +545,8 @@ class WriteExecution {
     }
     firmwareConsistency(elfResult) {
         const record = this.host._firmwareRecord || new FirmwareRecord(null);
-        const firmwareConsistency = record.check(elfResult?.elf);
-        const warning = record.warning(elfResult?.elf);
+        const firmwareConsistency = record.check(elfResult?.elf, this.host._debugBridge?.activeSession?.id);
+        const warning = record.warning(elfResult?.elf, this.host._debugBridge?.activeSession?.id);
         return { firmwareConsistency, ...(warning ? { warnings: [warning] } : {}) };
     }
     async permissionGrant(authorization, plan) {

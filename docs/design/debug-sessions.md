@@ -1,5 +1,11 @@
 # 调试会话设计
 
+## 部署启动会话
+
+托管单核部署由 DebugLaunch 在取得探针前冻结配置和镜像，快照随 managed server 清理；配置不完整、工具链取消或启动失败也释放。启动门限覆盖擦写、bootloader 交接及运行校验的预算。多核共享组与外部服务器拒绝部署策略，避免把芯片级复位、外部 Flash loader 和单核断点流程混用。
+
+运行证据通过适配器事件 `emberprobe.firmwareConsistency` 传递，只有 managed token 与当前会话匹配时接收。结果保存在 FirmwareRecord 的会话内存中，不持久化为硬件身份；继续、写入、复位、控制台命令、结束会话均使旧结果失效。暂停后只读比较不可变段；读失败或 epoch 改变报告 unknown，而非沿用上次 match。部署策略的初始化、交接与重启约束见[烧录设计](flash-and-debug.md#结构化部署与启动)。
+
 用户行为见 [GDB 控制台](../guide/flash-debug.md#gdb-控制台)、[RTOS 调试](../guide/flash-debug.md#rtos-调试)、[多核调试](../guide/flash-debug.md#多核调试)和[外部 GDB Server](../guide/flash-debug.md#外部-gdb-server)。
 
 ## GDB 控制台

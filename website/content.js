@@ -65,7 +65,7 @@ const mcpTools = {
         "probe_scan_targets"
     ],
     target: ["chip_read", "target_control", "fault_read"],
-    flash: ["flash_program", "flash_verify"],
+    flash: ["deployment_plan", "flash_program", "flash_verify"],
     variables: ["variables_list", "variables_read", "variables_write"],
     watch: ["chart_panels_list", "watch_add", "watch_list", "watch_remove"],
     sampling: [

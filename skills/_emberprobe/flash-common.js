@@ -31,6 +31,8 @@ function parseArgs(argv) {
     const out = { execute: false };
     const valued = [
         "--workspace",
+        "--profile",
+        "--scope",
         "--elf",
         "--target",
         "--probe",
@@ -333,6 +335,22 @@ async function preflight(options, deps = {}) {
     const bridgeCall = deps.call || call;
     const root = fs.realpathSync(path.resolve(options.workspace));
     const { config, diagnostic } = await getEmberProbeConfig(root, bridgeCall);
+    const profile = options.profile || config?.deploymentProfile;
+    if (options.scope !== undefined && !profile) throw new Error("Deployment scope requires a deployment profile");
+    if (profile) {
+        if (options.elf) throw new Error("Choose a deployment profile or an ELF, not both");
+        const scope = options.scope || "application";
+        const deployment = await bridgeCall(root, "deployment.plan", { profile, scope });
+        return {
+            workspace: root,
+            ready: true,
+            profile,
+            scope,
+            deployment,
+            notes: [],
+            sources: { profile: options.profile ? "explicit" : "config" }
+        };
+    }
     // diagnostics keeps the original config.get failure (code and details) even when degrading; sources records where
     // each field came from, so agents can tell explicit arguments, EmberProbe configuration and detection apart.
     const diagnostics = diagnostic ? [diagnostic] : [];

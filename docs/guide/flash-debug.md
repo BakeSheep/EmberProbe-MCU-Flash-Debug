@@ -4,7 +4,7 @@
 
 ## 烧录与下载
 
-侧栏下载、调试启动和 Agent 烧录都会把固件写入目标 Flash。每次都完整擦除、写入、校验并复位运行。
+普通 ELF 下载会擦除、写入、校验并复位运行。使用 bootloader 或外部 Flash 的工程可选择下文的部署配置，分别指定存储镜像、运行 ELF 和启动方式。
 
 ### 怎么用
 
@@ -41,6 +41,76 @@ EmberProbe 后重试；使用外部 OpenOCD 或自定义配置时，需修正对
 | `loadFiles: ["a.elf", "b.elf"]` | 按顺序下载这些文件           |
 | `loadFiles: []`                 | 不下载                       |
 | `request: "attach"`             | 从不写入 Flash               |
+
+### Bootloader 与外部 Flash
+
+在工作区的 `.vscode/emberprobe.json` 中定义部署配置，然后在侧栏“固件部署”中选择。普通下载与默认调试只更新应用；“完整部署”明确包含 bootloader，并在写入前列出全部镜像、摘要和地址。取消部署配置可恢复普通 ELF 下载。
+
+支持已有的 ELF、HEX 和 BIN 构建产物，不负责生成 bootloader、打包、压缩、加密或签名。文件必须位于当前工作区内。BIN 必须指定 `address`，ELF/HEX 可使用 `offset` 调整存储地址；运行 ELF 的地址保持原始链接地址。
+
+下面以内部 Flash bootloader 将 QSPI 应用拷贝到 AXI SRAM 为例。请按实际板卡修改分区、文件、向量表和映射长度；示例的 40 字节只用于说明映射关系。
+
+```json
+{
+    "schemaVersion": 1,
+    "profiles": [
+        {
+            "id": "qspi-copy",
+            "configFiles": ["openocd/qspi-bank2.cfg"],
+            "partitions": [
+                { "id": "boot", "kind": "flash", "role": "bootloader", "address": "0x08000000", "size": "0x20000" },
+                { "id": "qspi", "kind": "flash", "role": "application", "address": "0x90000000", "size": "0x1000000" },
+                { "id": "dtcm", "kind": "ram", "role": "runtime", "address": "0x20000000", "size": "0x20000" },
+                { "id": "axi", "kind": "ram", "role": "runtime", "address": "0x24000000", "size": "0x80000" }
+            ],
+            "images": [
+                {
+                    "id": "boot",
+                    "role": "bootloader",
+                    "partition": "boot",
+                    "file": "build/bootloader.bin",
+                    "address": "0x08000000"
+                },
+                {
+                    "id": "app",
+                    "role": "application",
+                    "partition": "qspi",
+                    "file": "build/application.bin",
+                    "address": "0x90000000"
+                }
+            ],
+            "runtime": {
+                "file": "build/application.elf",
+                "vectorTable": "0x24000000",
+                "mappings": [
+                    { "image": "app", "storageAddress": "0x90000000", "loadAddress": "0x24000000", "size": 40 }
+                ]
+            },
+            "startup": { "mode": "bootloader", "timeoutMs": 30000 }
+        }
+    ]
+}
+```
+
+`configFiles` 是在侧栏所选 interface/target 配置之后加载的补充 OpenOCD 配置，用来声明外部 Flash bank、loader 和板级初始化。由工程维护者提供可信脚本，不应再次创建同一 target。脚本引用的其他文件也必须可信。扩展不会猜测 QSPI 引脚、bank 编号、Flash 型号或初始化代码。
+
+`mappings` 描述存储镜像中的原始字节对应运行 ELF 的装载地址（LMA）。每个有文件内容的运行段必须有完整且相同的存储字节；不接受压缩或带未声明转换的镜像。直接存储同一个 ELF 时可省略映射。代码运行地址（VMA）、数据初值的 LMA 和 BIN 存储地址可以不同。
+
+F5 配置使用 `"deploymentProfile": "qspi-copy"`；可用 `deploymentScope: "all"` 明确选择完整部署。不要同时配置 `loadFiles` 或 `symbolFiles`。
+
+| 启动方式     | 行为                                                                                                 |
+| ------------ | ---------------------------------------------------------------------------------------------------- |
+| `bootloader` | 写入应用后从复位路径运行，在应用向量表入口用临时硬件断点等待 bootloader 交接，再核对运行代码         |
+| `reset`      | 用于普通内部 Flash 应用或 XIP，同样从复位路径到达应用向量表入口                                      |
+| `ram`        | 显式快速调试：直接装载运行 ELF 的 RAM 初值，设置 VTOR、MSP、PC 等，不经过 bootloader；加载后不再复位 |
+
+`startupMode` 可在 F5 配置中覆盖默认方式。RAM 模式仅支持已确认寄存器描述的 Cortex-M3/M4/M7；启动函数仍负责复制 `.data`、清零 `.bss` 和应用初始化，调试器不会模拟板级初始化。默认 bootloader 模式需要真实 bootloader 已存在且能正确交接；硬件断点不足或超时即停止。Attach 只暂停并校验当前运行代码，不复位或下载。
+
+当前仅支持单核 Cortex-M 托管 OpenOCD，会拒绝共享多核组及外部 GDB Server 的部署启动。普通多镜像配置可继续使用原有流程。
+
+部署前会核对实际 Flash bank 与擦除扇区。没有对应 bank、范围越界或扇区跨过声明分区时，在首次擦除前拒绝。失败可能已经擦除或写入部分镜像；请查看每个镜像的 `verified`、`unknown` 或 `pending` 状态及目标状态。失败后尝试停核，不自动复位、继续或重试；通信丢失时目标状态可能未知。成功校验存储内容不等于应用已正确运行。
+
+Agent 可先调用 MCP `deployment_plan` 离线检查，再用 `flash_program` / `flash_verify` 的 `profile`、`scope` 参数。skill 脚本对应 `--profile qspi-copy --scope application`。授权绑定镜像摘要、分区、范围、配置脚本和连接；应用更新的授权不能用于完整部署。运行一致性只有在当前暂停会话核对不可变代码后才为 `match`，继续执行、复位或任意控制台命令会使该证据失效。
 
 ### 查看启动耗时
 

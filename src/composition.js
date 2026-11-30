@@ -27,6 +27,7 @@ const { ConfigurationStore } = require("./services/configurationStore");
 const { FlashService } = require("./services/flashService");
 const { FirmwareRecord } = require("./services/firmwareRecord");
 const { AgentFlashService } = require("./services/agentFlashService");
+const { DeploymentService } = require("./services/deploymentService");
 const { FaultService } = require("./services/faultService");
 const { AgentService } = require("./services/agentService");
 const { AgentPermissions } = require("./services/agentPermissions");
@@ -406,7 +407,22 @@ function createWorkspaceServices(host, context, vscode, fullAccess) {
 
 // Agent flashing, the Bridge with its instance registry, and the MCP server definition.
 function createAgentServices(host, context, vscode, { probeCoordinator, flashAuthorization }) {
+    const deploymentService = new DeploymentService({
+        host,
+        vscode,
+        state: context.workspaceState,
+        root: () => host._commandContext().cwd,
+        bindRuntime: (file) => host._configurationStore.update({ elf: file }),
+        post: (message) => host._webviewView?.webview.postMessage(message),
+        coordinator: probeCoordinator,
+        authorization: flashAuthorization,
+        request: (params) => host._agentFlashService.request(params),
+        prepare: (request) => host._probeConnectionService.prepare(request, false),
+        record: (plan, connection) =>
+            host._firmwareRecord.record({ elf: plan.runtime.file, sha256: plan.runtime.sha256, connection })
+    });
     const agentFlashService = new AgentFlashService({
+        deployment: deploymentService,
         getConfig: () => host._configurationStore.snapshot(),
         resolveExecutable: (executable) => host._resolveOpenOcdPath(executable),
         coordinator: probeCoordinator,
@@ -454,7 +470,7 @@ function createAgentServices(host, context, vscode, { probeCoordinator, flashAut
         onConfigured: () => host._markMcpConfigured(),
         post: (message) => host._webviewView?.webview.postMessage(message)
     });
-    return { agentFlashService, bridgeRegistry, agentService, mcpRegistration };
+    return { agentFlashService, deploymentService, bridgeRegistry, agentService, mcpRegistration };
 }
 
 // The composition root: builds the services the MainViewProvider owns and connects their callbacks to it. host is the

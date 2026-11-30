@@ -1,6 +1,15 @@
 "use strict";
 
 module.exports = Object.freeze({
+    "deployment.title": "Firmware deployment",
+    "deployment.review": "Review the deployment images and ranges. This operation erases and programs Flash.",
+    "deployment.deploy": "Deploy",
+    "deployment.choose": "Choose deployment profile",
+    "deployment.legacy": "Use the selected ELF",
+    "deployment.refresh": "Refresh plan",
+    "deployment.application": "Update application",
+    "deployment.all": "Deploy bootloader and application",
+    "deployment.open": "Open deployment configuration",
     "sb.dataWrite": "Break on Value Change",
     "sb.dataRead": "Break on Read",
     "sb.dataAccess": "Break on Access",

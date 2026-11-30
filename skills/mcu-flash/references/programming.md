@@ -1,5 +1,11 @@
 # Programming firmware
 
+With a deployment profile, add `--profile <id> --scope application` to both planning and execution.
+The same confirmation workflow applies to every returned storage image and its ranges. `--scope all`
+also includes the bootloader and needs separate scope-bound authorization. Profile programming uses
+one combined erase/write transaction, raw byte verification and failure halt, with no automatic retry.
+The runtime ELF is for symbols and provenance; it is not implicitly written to Flash. Do not add `--elf`.
+
 Use `scripts/program.js` from the Skill directory. Do not construct an OpenOCD shell command manually.
 
 1. Run preflight without `--execute`:

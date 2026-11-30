@@ -108,6 +108,20 @@ function summary(result) {
             lines.push(`${label} SHA-256: ${digest}`);
     }
     lines.push(...rttInputLines(result.rttInput));
+    const deployment = result.deployment;
+    if (deployment) {
+        lines.push(
+            `Deployment: ${deployment.profile}, scope ${deployment.scope}, startup ${deployment.startup.mode}`,
+            `Deployment digest: ${deployment.digest}`
+        );
+        for (const image of deployment.images) {
+            lines.push(`${image.role} image ${image.id}: ${image.file}`, `SHA-256: ${image.sha256}`);
+            for (const range of image.ranges) lines.push(`  ${range.address} + ${range.size} bytes`);
+        }
+        for (const config of deployment.configFiles)
+            lines.push(`OpenOCD config: ${config.file}, SHA-256 ${config.sha256}`);
+        for (const partition of deployment.protectedPartitions) lines.push(`Protected partition: ${partition.id}`);
+    }
     for (const [key, label, limit] of ITEM_LISTS) {
         const items = result[key] ?? result.plan?.[key];
         if (!Array.isArray(items) || !items.length) continue;

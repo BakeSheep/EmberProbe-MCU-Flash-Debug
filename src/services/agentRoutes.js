@@ -28,6 +28,7 @@ function createAgentRoutes(host, probes = listProbes) {
                 };
             return snapshot;
         },
+        "deployment.plan": (params) => host._deploymentService.plan(params || {}),
         "probe.list": async (params = {}) => {
             const query = normalizeInventoryQuery(params);
             const [inventory, selectedId] = await Promise.all([

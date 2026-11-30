@@ -1,5 +1,29 @@
 # 烧录与调试启动设计
 
+## 结构化部署与启动
+
+以下普通 ELF 流程仍适用于未选择部署配置的工程。部署配置走独立事务，不使用普通下载的降速重烧。用户入口见[烧录与调试指南](../guide/flash-debug.md#bootloader-与外部-flash)。
+
+`deploymentImages` 负责有界读取及 ELF32 ARM PT_LOAD、分配节、HEX/BIN 解析；ELF 存储字节包含 PT_LOAD 头映射，运行身份只覆盖实际分配且有文件内容的节。`deploymentPlan` 校验分区、映射、VMA/LMA、镜像原始字节来源，生成计划及摘要。部署与运行 ELF 合计限制 64 MiB，最多 4096 个存储范围；配置文件各限 1 MiB，路径必须在所选工作区内。
+
+`deploymentService` 管理选择、Bridge 授权和调试快照；Provider 只持有服务和处理生命周期。侧栏、FlashService、AgentFlashService 与 MCP 共用同一计划，`deployment.plan` / `deployment_plan` 只检查本地文件，不开启探针。离线可行不代表目标 bank 已确认。补充 cfg 在已解析的 interface/target 后加载；它们属于可信本地代码，顶层内容快照化，依赖的 source 文件继续按可信脚本语义加载，并非沙箱或递归依赖封装。
+
+一次性授权绑定完整摘要、镜像哈希、范围、运行 ELF、分区、scope、cfg 哈希及物理连接身份。24 小时授权仅忽略镜像摘要，保留路径、范围、分区、scope、启动策略、cfg 和连接；相同布局的重新构建可复用授权，应用授权不能扩大为完整部署。UI 完整部署先展示具体镜像，再核对摘要防止审阅后变化。
+
+`deploymentTransaction` 冻结镜像、运行 ELF 与 cfg，合并为单个 HEX。目标 `reset init` 后重新设置 work-area-backup，探测当前 target 的所有 Flash bank，检查每个存储范围只属于一个 bank；解析真实扇区几何，确保每个被擦扇区完整落在所属声明分区内。全部检查成功才按去重扇区集合擦除，再一次 `flash write_image`（不带 erase），避免后续镜像擦掉前一个镜像的同扇区数据。逐范围 `verify_image` 期间禁用 work area，避免校验器自身覆盖 RAM。
+
+失败不降速重烧、不回滚，也不宣称未修改目标。报告最后阶段、是否开始擦除、每个镜像完整校验与否和已知目标状态；校验到一半或进程超时的镜像标为 unknown。失败尝试 halt；不能确认退出时沿用既有进程所有权保护。成功烧录才 reset run；独立 verify 成功恢复先前运行状态，失败保留暂停。普通 ELF 烧录也新增实际 bank 范围预检，禁止静默跳过 RAM PT_LOAD；work area 与镜像地址重叠时改为禁用 work area 的主机校验，不排除重叠字节。
+
+`debugStartup` 在适配器内执行策略，独立于普通 `debugImages` 的 reset/download/reset。bootloader/reset 策略完成存储事务后，在向量表 Reset_Handler 设置临时硬件断点，复位运行并有界等待指定断点；其他停止和超时均不视为成功。显式 ram 策略只允许 RAM LMA，检查 M3/M4/M7 CPUID 和 GDB 的 MSP/CONTROL/xPSR 描述，复位初始化后禁用 work area，写入初值、逐字节校验，再设置 VTOR 与寄存器，写后不复位。`.data` 的 VMA 初始化和 `.bss` 清零交给应用 reset handler。
+
+重启复用冻结产物；bootloader 模式重新交接而不重复擦写，RAM 模式重新装载。reset/拷贝前禁用原先启用的软件断点，完成运行身份验证后才重新启用；保留原禁用状态，临时硬件断点始终清理。失败保持软件断点禁用，避免在未知内容中恢复旧指令。
+
+运行身份按 VMA 逐字节比较不可写分配节，排除 `.data`、`.bss`。结果绑定会话、执行 epoch、ELF 哈希和校验时间，每块最多 4096 字节，总校验预算 120 秒。继续执行、重启、原始写内存或任意控制台输入立即使证据失效；旧 epoch 或校验代次的读取不能发布 match。历史烧录哈希单独报告 recordStatus，不能变成目标已验证。部署模式的记住变量写权限要求当前 match。
+
+部署的运行比较在每次读取前关闭 GDB 的 `trust-readonly-sections` 并执行 `maintenance flush dcache`。因此，即使用户 hook 修改了 GDB 选项，比较也不会以本地 `.text` 或旧目标缓存作为目标字节。真实 ARM GDB 回归先建立缓存，再从 RSP 目标侧改变代码并开启只读段信任，验证依然必须检出不一致。
+
+普通测试用 FakeClock 和本地二进制夹具；真实 OpenOCD Jim Tcl 测试替换全部硬件命令并使用 noinit；ARM GDB 测试只连接内存 RSP；Extension Host 测试检查 Bridge、配置和快照生命周期。它们不建立 H750、特定 QSPI loader 或实板启动兼容性；实板证据另记。
+
 用户行为见[烧录与下载](../guide/flash-debug.md#烧录与下载)。
 
 ## 烧录命令
@@ -14,8 +38,8 @@
 
 target 脚本的速度偏保守（例如 STM32F1 为 1 MHz，STM32H7 在 reset-init 后为 4 MHz）。`reset init` 完成目标时钟配置后，EmberProbe 为写入提高 SWD 时钟：
 
-| 探针 | 请求 | 实际 |
-| --- | --- | --- |
+| 探针                        | 请求      | 实际                               |
+| --------------------------- | --------- | ---------------------------------- |
 | ST-Link（`hla`、`st-link`） | 24000 kHz | V2/V2-1 钳制为 4 MHz，V3 为 24 MHz |
 | J-Link | 15000 kHz | 驱动按型号上限降低 |
 | CMSIS-DAP（HID） | 4000 kHz | 保守上限，避免纯 HID 探针流水线包失配 |

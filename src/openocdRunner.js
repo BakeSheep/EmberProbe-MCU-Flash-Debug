@@ -213,7 +213,8 @@ function runOpenOcd(vscode, options, onProgress) {
     let programCmd;
     try {
         launch = resolveOpenOcdLaunch(options.executable, options.probe, options.target, options.transport);
-        const ranges = requiresFlashBounds(options.target) ? imageRanges({ file: elfPath }) : undefined;
+        const ranges =
+            options.imageRanges ?? (requiresFlashBounds(options.target) ? imageRanges({ file: elfPath }) : undefined);
         programCmd = buildFlashProgramCommand(quoteTclWord(elfPath), flashSpeedKhz(options), ranges, {
             explicitSpeed: Number(options.adapterSpeedKhz) > 0
         });
