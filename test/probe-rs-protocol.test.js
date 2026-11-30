@@ -56,6 +56,22 @@ scenario("sample frames preserve exact bytes, timestamps and generation", () => 
     assert.throws(() => decodeSamples(body), /unordered/);
 });
 
+scenario("touching RAM sections remain separate in combined and one-shot reads", () => {
+    const base = 0x20000000;
+    const ranges = [
+        { start: base, end: base + 4 },
+        { start: base + 4, end: base + 8 }
+    ];
+    const vars = [
+        { name: "data", address: base, size: 4 },
+        { name: "bss", address: base + 4, size: 4 }
+    ];
+    const plan = nativePlan({ graphItems: vars.slice(0, 1), sidebarItems: vars.slice(1), ramSectionRanges: ranges });
+    for (const recipe of [plan.recipes[3], nativeRecipe(vars, ranges)]) {
+        assert.equal(recipe.groups.length, 2);
+        assert(recipe.groups.every((g) => ranges.some((r) => g.address >= r.start && g.address + g.count <= r.end)));
+    }
+});
 scenario("native plans merge safe adjacent RAM and preserve consumer widths", () => {
     const ram = [{ start: 0x20000000, end: 0x20001000 }];
     const a = { name: "a", address: 0x20000000, size: 4 };

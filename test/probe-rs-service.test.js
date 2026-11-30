@@ -167,7 +167,16 @@ async function main() {
             fs.mkdirSync(targets);
             fs.writeFileSync(path.join(targets, "STM32C593RGT6.yaml"), "name: test");
             config = { ...config, probeRsNativePath: "", probeRsTargetDescription: "", probeRsChip: "STM32C593RGT6" };
+            let checks = 0;
+            const verifyExecutable = service.verifyExecutable.bind(service);
+            service.verifyExecutable = (...args) => {
+                checks++;
+                return verifyExecutable(...args);
+            };
+            await Promise.all([service.resolveExecutable(config, root), service.resolveExecutable(config, root)]);
+            assert.equal(checks, 1);
             const result = await service.prepare(options);
+            assert.equal(checks, 2);
             assert.match(result.native.targetDescription, /STM32C593RGT6.yaml$/);
             fs.writeFileSync(path.join(directory, name), "tampered");
             await assert.rejects(service.prepare(options), { code: "PROBE_RS_PACKAGE_INVALID" });

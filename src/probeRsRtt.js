@@ -2,7 +2,7 @@
 
 const { validateTargetRequest } = require("./rttTarget");
 
-const OPERATIONS = new Set(["start", "channels", "poll", "send", "snapshot", "setMode", "stop"]);
+const OPERATIONS = new Set(["start", "channels", "poll", "pollBatch", "send", "snapshot", "setMode", "stop"]);
 const mutation = new Set(["send", "setMode"]);
 const knownRejections = new Set(["RTT_INPUT_BUSY", "RTT_UNKNOWN_CHANNEL", "RTT_INVALID_MODE", "RTT_VALUE_CHANGED"]);
 
@@ -26,7 +26,7 @@ async function rttControl(session, request) {
         ...(operation === "start" ? { address: block?.address, size: block?.size, exact: block?.exact === true } : {}),
         ...(operation === "poll" ? { channel, count } : {}),
         ...(operation === "send" ? { channel, bytes } : {}),
-        ...(operation === "snapshot" ? { channels } : {}),
+        ...(operation === "snapshot" || operation === "pollBatch" ? { channels } : {}),
         ...(operation === "setMode" ? { channel, mode } : {})
     };
     try {

@@ -5,7 +5,7 @@
 设置变更在会话释放后应用。旧 `samplingBackend` 设置仅用于提示用户重新选择。
 原生会话持有现有 ProbeCoordinator 租约，不在它占用探针时启动第二个硬件连接。
 
-Rust 子进程直接使用锁定版本的 probe-rs 库，独占 Session/Core，在进程内按图表和侧栏各自的节拍采样。
+Rust 子进程使用锁定版本的 probe-rs 库，在进程内按图表和侧栏各自的节拍采样。独立采样、独立 RTT 和空闲时的芯片信息读取通过目标的 ARM 内存访问端口（MEM-AP）访问目标。只有托管调试和烧录建立 probe-rs Session。这样独立连接和断开时可以保留固件运行状态与硬件断点。
 控制消息使用有界的私有 stdio 帧，样本用二进制帧批量传输，避免每轮 JavaScript/Rust 请求往返和 Base64。
 Worker 保留现有代次、流控、历史和归档行为。旧 DAP 后端不恢复。
 启动失败会关闭共享采样意图，`sampling.status.lastStartError` 保留最近启动失败的结构化原因，
@@ -33,6 +33,7 @@ C593 和用户配置的 YAML，筛选单核 Cortex-M，以协议版本、4 MiB �
 
 `NativeSamplingService` 从原生探针目录复核 USB 身份，系统枚举用于补充系统设备信息。打开前 helper 再枚举并要求 VID/PID/序列号唯一匹配。
 采样启动前检查配置和 ELF 指纹，预检无需解析 OpenOCD 路径、接口、目标脚本或 Tcl 端口。
+随附 helper 的 SHA-256 通过异步流计算，同时验证同一路径的调用共享一次校验，下一次独立调用重新核对文件。
 原生设置只由用户设置，Agent 不能指定可执行程序或 YAML。
 SEGGER VID `1366` 的 J-Link 序列号按非零 u32 十进制身份比较，兼容 USB 描述符的前导零，
 例如 `20781318` 与 `000020781318`；VID/PID 仍须相同，多个匹配仍拒绝，其他探针序列号保持逐字节精确匹配。
@@ -40,7 +41,7 @@ SEGGER VID `1366` 的 J-Link 序列号按非零 u32 十进制身份比较，兼�
 
 helper 限定单核 ARM ELF32 小端目标。可读 RAM 是 ELF 已分配、可写 section 与目标 RAM 映射的交集；
 不支持无 section ELF、RAM-only 固件或找不到可验证 Flash 段的目标。初始化核对 ELF SHA-256，
-只读比较落入目标 NVM 映射的非空 PT_LOAD 物理地址段（总计不超过 16 MiB）；Flash 不一致即退出。
+只读比较落入目标 NVM 映射的非空 PT_LOAD 物理地址段，总计不超过 16 MiB。跨连续 Flash Bank 的段按 Bank 切分，保留原文件偏移。段与 NVM 部分重叠且含空洞、或读回与 ELF 不一致时，初始化失败。
 文件上限为 ELF 64 MiB、YAML 4 MiB、section 16384、program header 1024。
 
 所有帧都有 4 字节小端长度，正文最多 1 MiB。类型 1 为带请求 id 的 JSON 控制帧，
@@ -52,7 +53,8 @@ stdin 命令队列 32、stdout 队列 16、JS 在途请求 64，满时暂停生�
 采样计划预编译 graph/sidebar/combined 三种读取配方。静态范围仅在同一允许 RAM section 内合并，
 最多扩读 4 字节间隙，每轮最多 4096 字节 / 64 范围（上层仍保留 32 项预算）。对齐范围使用
 `read_32`，其次 `read_16`，其余 `read_8`；不扩大到范围以外。无限速环路不经过 JS 定时器或每点 RPC，
-有限速跳过错过的截止点、不追补突发。Worker 的 ACK、host hold、归档背压和代次继续生效。
+有限速按固定截止时间推进。
+probe-rs 在每个计划代次内累计错过的图表周期，只有侧栏时统计侧栏周期，最多每 250 ms 上报一次 `missedDeadlines`。不限速图表、主动暂停或宿主挂起的时间不计入。Worker 的 ACK、host hold、归档背压和代次继续生效。
 
 开发与发行构建见 [发布指南](../development/releasing.md)。只读实板测量脚本为
 `scripts/measure-probe-rs.js PLAN HELPER SPEED_KHZ OUTPUT`，需 `EMBERPROBE_HIL_CONFIRM=YES`，

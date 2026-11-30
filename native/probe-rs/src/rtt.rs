@@ -1,6 +1,6 @@
 use crate::memory::{self, Range};
 use anyhow::{Result, ensure};
-use probe_rs::{Core, MemoryInterface};
+use probe_rs::MemoryInterface;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::fmt;
@@ -63,6 +63,9 @@ pub enum Request {
         channel: usize,
         count: usize,
     },
+    PollBatch {
+        channels: Vec<usize>,
+    },
     Send {
         channel: usize,
         bytes: Vec<u8>,
@@ -86,7 +89,7 @@ fn allowed(ranges: &[(u64, u64)], address: u64, size: usize) -> bool {
         })
 }
 
-fn read(core: &mut Core<'_>, address: u64, bytes: &mut [u8]) -> Result<()> {
+fn read(core: &mut dyn MemoryInterface, address: u64, bytes: &mut [u8]) -> Result<()> {
     memory::read(
         core,
         &Range {
@@ -192,7 +195,7 @@ pub struct Rtt {
     attached: Option<Attachment>,
 }
 
-fn header(core: &mut Core<'_>, address: u64, ram: &[(u64, u64)]) -> Result<Header> {
+fn header(core: &mut dyn MemoryInterface, address: u64, ram: &[(u64, u64)]) -> Result<Header> {
     ensure!(address % 4 == 0, INVALID());
     ensure!(allowed(ram, address, HEADER), RAM_REQUIRED());
     let mut bytes = [0; HEADER];
@@ -200,7 +203,12 @@ fn header(core: &mut Core<'_>, address: u64, ram: &[(u64, u64)]) -> Result<Heade
     Header::decode(address, &bytes, ram)
 }
 
-fn scan(core: &mut Core<'_>, address: u64, size: usize, ram: &[(u64, u64)]) -> Result<Header> {
+fn scan(
+    core: &mut dyn MemoryInterface,
+    address: u64,
+    size: usize,
+    ram: &[(u64, u64)],
+) -> Result<Header> {
     ensure!(
         (16..=MAX_SCAN).contains(&size)
             && address < 0x100000000
@@ -233,7 +241,7 @@ fn scan(core: &mut Core<'_>, address: u64, size: usize, ram: &[(u64, u64)]) -> R
     Err(MISSING().into())
 }
 
-fn name(core: &mut Core<'_>, address: u64, ranges: &[(u64, u64)]) -> Result<String> {
+fn name(core: &mut dyn MemoryInterface, address: u64, ranges: &[(u64, u64)]) -> Result<String> {
     let size = ranges
         .iter()
         .find(|&&(start, end)| address >= start && address < end)
@@ -251,7 +259,7 @@ fn name(core: &mut Core<'_>, address: u64, ranges: &[(u64, u64)]) -> Result<Stri
 }
 
 fn list(
-    core: &mut Core<'_>,
+    core: &mut dyn MemoryInterface,
     address: Header,
     ram: &[(u64, u64)],
     readable: &[(u64, u64)],
@@ -293,9 +301,37 @@ fn list(
 }
 
 impl Attachment {
+    fn poll(
+        &self,
+        core: &mut dyn MemoryInterface,
+        ram: &[(u64, u64)],
+        channel: usize,
+        up: Channel,
+        count: usize,
+    ) -> Result<Vec<u8>> {
+        let total = count.min(up.used());
+        if total == 0 {
+            return Ok(Vec::new());
+        }
+        let (first, second) = split(up.read, total, up.size);
+        let mut bytes = vec![0; total];
+        read(core, up.buffer + up.read as u64, &mut bytes[..first])?;
+        if second > 0 {
+            read(core, up.buffer, &mut bytes[first..])?;
+        }
+        self.check(core, ram)?;
+        ensure!(
+            self.current(core, ram, false, channel)?.read == up.read,
+            STALE()
+        );
+        core.write_word_32(up.slot + 16, ((up.read + total) % up.size) as u32)?;
+        core.flush()?;
+        Ok(bytes)
+    }
+
     fn current(
         &self,
-        core: &mut Core<'_>,
+        core: &mut dyn MemoryInterface,
         ram: &[(u64, u64)],
         down: bool,
         index: usize,
@@ -311,7 +347,7 @@ impl Attachment {
         ensure!(expected.same(actual), STALE());
         Ok(actual)
     }
-    fn check(&self, core: &mut Core<'_>, ram: &[(u64, u64)]) -> Result<()> {
+    fn check(&self, core: &mut dyn MemoryInterface, ram: &[(u64, u64)]) -> Result<()> {
         ensure!(
             header(core, self.header.address, ram)? == self.header,
             STALE()
@@ -327,10 +363,23 @@ fn split(offset: usize, count: usize, size: usize) -> (usize, usize) {
     )
 }
 
+// Satisfy small/empty rings first; divide the remaining budget among busy channels.
+fn poll_budget(available: &[usize]) -> Vec<usize> {
+    let mut order: Vec<_> = (0..available.len()).collect();
+    order.sort_by_key(|&i| available[i]);
+    let mut result = vec![0; available.len()];
+    let mut remaining = memory::MAX_BYTES;
+    for (n, i) in order.into_iter().enumerate() {
+        result[i] = available[i].min(remaining / (available.len() - n));
+        remaining -= result[i];
+    }
+    result
+}
+
 impl Rtt {
     pub fn run(
         &mut self,
-        core: &mut Core<'_>,
+        core: &mut dyn MemoryInterface,
         ram: &[(u64, u64)],
         readable: &[(u64, u64)],
         request: Request,
@@ -372,24 +421,35 @@ impl Rtt {
             Request::Poll { channel, count } => {
                 ensure!((1..=memory::MAX_BYTES).contains(&count), INVALID());
                 let up = attached.current(core, ram, false, channel)?;
-                let total = count.min(up.used());
-                if total == 0 {
-                    return Ok(json!({"bytes": []}));
-                }
-                let (first, second) = split(up.read, total, up.size);
-                let mut bytes = vec![0; total];
-                read(core, up.buffer + up.read as u64, &mut bytes[..first])?;
-                if second > 0 {
-                    read(core, up.buffer, &mut bytes[first..])?;
-                }
-                attached.check(core, ram)?;
+                Ok(json!({"bytes":attached.poll(core, ram, channel, up, count)?}))
+            }
+            Request::PollBatch { channels } => {
                 ensure!(
-                    attached.current(core, ram, false, channel)?.read == up.read,
-                    STALE()
+                    !channels.is_empty()
+                        && channels.len() <= MAX_SELECTED
+                        && channels
+                            .iter()
+                            .enumerate()
+                            .all(|(i, channel)| !channels[..i].contains(channel)),
+                    INVALID()
                 );
-                core.write_word_32(up.slot + 16, ((up.read + total) % up.size) as u32)?;
-                core.flush()?;
-                Ok(json!({"bytes": bytes}))
+                let up = channels
+                    .iter()
+                    .map(|&index| attached.current(core, ram, false, index))
+                    .collect::<Result<Vec<_>>>()?;
+                let sizes = poll_budget(&up.iter().map(|c| c.used()).collect::<Vec<_>>());
+                let mut chunks = Vec::new();
+                for ((channel, descriptor), count) in channels.into_iter().zip(up).zip(sizes) {
+                    match attached.poll(core, ram, channel, descriptor, count) {
+                        Ok(bytes) => chunks.push(json!({"channel": channel, "bytes": bytes})),
+                        Err(error) => {
+                            // Earlier read offsets are already committed. Deliver that prefix before recovery.
+                            eprintln!("RTT channel {channel}: {error:#}");
+                            return Ok(json!({"chunks": chunks, "failedChannel": channel}));
+                        }
+                    }
+                }
+                Ok(json!({"chunks": chunks}))
             }
             Request::Send { channel, bytes } => {
                 ensure!((1..=MAX_INPUT).contains(&bytes.len()), INVALID());
@@ -463,6 +523,13 @@ impl Rtt {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn batched_poll_shares_the_byte_budget_and_reclaims_idle_capacity() {
+        assert_eq!(poll_budget(&[0, 8192, 0]), [0, 4096, 0]);
+        assert_eq!(poll_budget(&[8192, 8, 8192]), [2044, 8, 2044]);
+        assert_eq!(poll_budget(&[1, 2, 3]), [1, 2, 3]);
+    }
 
     #[test]
     fn rtt_header_and_ring_are_limited_to_verified_ram() {

@@ -7,6 +7,7 @@ mod gdb;
 mod gdb_registers;
 mod identity;
 mod memory;
+mod passive;
 mod protocol;
 mod rtt;
 use serde_json::json;

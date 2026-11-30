@@ -6,6 +6,18 @@
 // Register every new compatibility path here, with its removal release, instead of leaving it to be found later.
 const COMPAT_LAYERS = Object.freeze([
     {
+        id: "probe-rs-legacy-passive-request-names",
+        purpose: "Accepts older clients' standalone start and chip-read requests through the passive memory port",
+        removeIn: "1.0.0",
+        sites: [{ file: "native/probe-rs/src/engine.rs", marker: '"sampling.start" | "start"' }]
+    },
+    {
+        id: "probe-rs-single-channel-rtt-poll",
+        purpose: "Reads RTT channels individually on older configured helpers without batch polling",
+        removeIn: "1.0.0",
+        sites: [{ file: "src/services/nativeRttStream.js", marker: 'operation: "poll"' }]
+    },
+    {
         id: "probe-rs-sampling-backend-setting",
         purpose: "Explains that the previously experimental sampling-only setting requires an explicit backend choice",
         removeIn: "1.0.0",

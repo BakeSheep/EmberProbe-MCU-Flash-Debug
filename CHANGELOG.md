@@ -8,6 +8,12 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 ### 采样与波形 / Sampling and waveforms
 
+- probe-rs 独立采样、RTT 和芯片识别保留目标运行状态及硬件断点。修复跨 Flash Bank 校验、相邻 RAM section 的采样和错过采样周期统计。多通道 RTT 共用一次轮询，随附 helper 的完整性校验改为异步。
+- Standalone probe-rs sampling, RTT and chip identification preserve execution state and hardware breakpoints. Flash verification covers adjacent banks, sampling respects RAM section boundaries and reports missed deadlines. RTT channels share one poll and bundled helper integrity checks run asynchronously.
+
+- 修复 GDB 连接前取消 launch 时的目标恢复，停止调试时现在会报告目标清理失败。多镜像烧录错误保留各镜像结果和已校验字节数。
+- Cancelling a launch before GDB connects resumes the target. Debug shutdown reports target cleanup failures, and multi-image flash errors retain per-image outcomes and verified byte counts.
+
 - 新增工作区硬件后端设置。probe-rs 可独立采样固定地址变量，侧栏会说明尚未支持的操作，并提供切换到 OpenOCD 的入口。
 - Add a workspace hardware backend setting. probe-rs samples fixed-address variables independently. The sidebar explains unavailable operations and offers a switch to OpenOCD.
 

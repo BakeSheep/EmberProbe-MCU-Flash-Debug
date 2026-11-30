@@ -45,12 +45,13 @@ class NativeSamplingService {
         this.snapshot = options.snapshot;
         this.selection = options.selection;
         this.inventory = options.inventory;
+        this.verifications = new Map();
         this.inspect = options.inspectElf || inspectElf;
         this.getBackendGeneration = options.getBackendGeneration || (() => 0);
         this.runCatalog = options.runCatalog || require("util").promisify(require("child_process").execFile);
     }
     async listProbes(cwd, system = {}) {
-        const executable = this.resolveExecutable(this.snapshot(), cwd);
+        const executable = await this.resolveExecutable(this.snapshot(), cwd);
         const { stdout } = await this.runCatalog(executable, ["--list-probes"], {
             cwd,
             windowsHide: true,
@@ -153,28 +154,58 @@ class NativeSamplingService {
         )
             return "backend.helperPackageInvalid";
     }
-    resolveExecutable(config, cwd) {
-        const configuredPath = String(config.probeRsNativePath || "").trim();
-        const binary = "emberprobe-probe-rs" + (process.platform === "win32" ? ".exe" : "");
+    async resolveExecutable(config, cwd) {
         const executable = this.executablePath(config, cwd);
-        if (!fs.existsSync(executable) || !fs.statSync(executable).isFile())
+        const bundled = !String(config.probeRsNativePath || "").trim();
+        if (bundled && this.verifications.has(executable)) return this.verifications.get(executable);
+        const pending = this.verifyExecutable(executable, bundled);
+        if (bundled) this.verifications.set(executable, pending);
+        try {
+            return await pending;
+        } finally {
+            if (bundled) this.verifications.delete(executable);
+        }
+    }
+    async verifyExecutable(executable, bundled) {
+        const stat = await fs.promises.stat(executable).catch((error) => {
+            if (error.code !== "ENOENT") throw error;
+            return null;
+        });
+        if (!stat?.isFile())
             throw Object.assign(failure("PROBE_RS_NOT_INSTALLED", "The probe-rs helper is unavailable"), {
                 i18nKey: "backend.helperUnavailable"
             });
-        if (!configuredPath) {
-            const manifestPath = path.join(path.dirname(executable), "manifest.json");
-            if (fs.statSync(manifestPath).size > 4096 || fs.statSync(executable).size > 128 * 1024 * 1024)
+        if (!bundled) return executable;
+        const manifestPath = path.join(path.dirname(executable), "manifest.json");
+        const manifestFile = await fs.promises.open(manifestPath, "r");
+        let manifest;
+        try {
+            const buffer = Buffer.alloc(4097);
+            const { bytesRead } = await manifestFile.read(buffer);
+            if (bytesRead > 4096 || stat.size > 128 * 1024 * 1024)
                 throw failure("PROBE_RS_PACKAGE_INVALID", "Native package exceeds its file budget");
-            const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-            const digest = crypto.createHash("sha256").update(fs.readFileSync(executable)).digest("hex");
-            if (manifest.protocol !== 1 || manifest.file !== binary || manifest.sha256 !== digest)
-                throw failure("PROBE_RS_PACKAGE_INVALID", "Bundled native sampler failed its integrity check");
+            manifest = JSON.parse(buffer.toString("utf8", 0, bytesRead));
+        } finally {
+            await manifestFile.close();
         }
+        const hash = crypto.createHash("sha256");
+        let length = 0;
+        for await (const bytes of fs.createReadStream(executable, { end: 128 * 1024 * 1024 })) {
+            length += bytes.length;
+            hash.update(bytes);
+        }
+        if (
+            length !== stat.size ||
+            manifest.protocol !== 1 ||
+            manifest.file !== path.basename(executable) ||
+            manifest.sha256 !== hash.digest("hex")
+        )
+            throw failure("PROBE_RS_PACKAGE_INVALID", "Bundled native sampler failed its integrity check");
         return executable;
     }
     async listChips(cwd) {
         const config = this.snapshot();
-        const executable = this.resolveExecutable(config, cwd);
+        const executable = await this.resolveExecutable(config, cwd);
         const descriptions = [path.join(this.root, "resources", "probe-rs-targets", "STM32C593RGT6.yaml")];
         if (config.probeRsTargetDescription) descriptions.push(path.resolve(cwd, config.probeRsTargetDescription));
         const { stdout } = await this.runCatalog(executable, ["--list-chips", ...new Set(descriptions)], {
@@ -233,7 +264,7 @@ class NativeSamplingService {
                 failure("PROBE_RS_CHIP_REQUIRED", "Select the exact probe-rs MCU model under MCU Configuration"),
                 { i18nKey: "native.chipRequired" }
             );
-        const executable = this.resolveExecutable(config, options.cwd);
+        const executable = await this.resolveExecutable(config, options.cwd);
         if (options.forFlash) return this.flashConnection(options, config, selected, device, serial, chip, executable);
         let description = String(config.probeRsTargetDescription || "").trim();
         if (!description && chip === "STM32C593RGT6")
@@ -303,7 +334,7 @@ class NativeSamplingService {
             throw failure("PROBE_CONFIGURATION_CHANGED", "Probe settings changed");
         const helper = new ProbeRsProcess({ cwd, nativeExecutable: request.nativeExecutable });
         try {
-            return { ...(await helper.start(request.native, "chip.read")), targetName: request.native.chip };
+            return { ...(await helper.start(request.native, "chip.readPassive")), targetName: request.native.chip };
         } finally {
             if (!(await helper.stop())) await helper.exitPromise;
         }

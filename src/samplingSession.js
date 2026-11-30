@@ -204,6 +204,8 @@ class SamplingSession {
     }
     async start() {
         const response = await this.request("start");
+        this.nativeDebugCleanupPending =
+            this.mode === "debug" && this.options.samplingBackend === "probe-rs" && !!response.result?.gdbTarget;
         this.samplingEnabled = response.state.samplingEnabled;
         return response.result;
     }
@@ -239,18 +241,24 @@ class SamplingSession {
         return (await this.request("waitForExit", args)).result;
     }
     stop(...args) {
-        if (this.exited) return this.confirmChildExit();
+        if (this.exited) return this.stoppedWorkerResult();
         if (!this.stopping) {
             this.samplingEnabled = false;
             this.generation++;
             this.stopping = this.request("stop", args)
                 .then(async (response) => {
                     if (response.result !== true) return false;
+                    this.nativeDebugCleanupPending = false;
                     await this.worker.terminate();
                     return this.confirmChildExit();
                 })
                 .catch(async (error) => {
-                    if (this.exited) return this.confirmChildExit();
+                    if (error.code === "PROBE_RS_TARGET_CLEANUP_FAILED" && error.details?.helperExited) {
+                        this.cleanupError = error;
+                        await this.worker.terminate();
+                        return this.stoppedWorkerResult();
+                    }
+                    if (this.exited) return this.stoppedWorkerResult();
                     throw error;
                 })
                 .finally(() => {
@@ -258,6 +266,21 @@ class SamplingSession {
                 });
         }
         return this.stopping;
+    }
+    async stoppedWorkerResult() {
+        const exited = await this.confirmChildExit();
+        if (this.cleanupError || this.nativeDebugCleanupPending) {
+            this.cleanupError ||= Object.assign(
+                new Error("The worker exited before confirming probe-rs target cleanup"),
+                {
+                    code: "PROBE_RS_TARGET_CLEANUP_FAILED",
+                    details: { resultUnknown: true }
+                }
+            );
+            this.cleanupError.details.helperExited = exited;
+            throw this.cleanupError;
+        }
+        return exited;
     }
     async confirmChildExit() {
         if (!this.childPid) return true;

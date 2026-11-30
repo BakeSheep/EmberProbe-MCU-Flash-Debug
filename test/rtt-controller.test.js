@@ -180,6 +180,43 @@ function makeController(host, options = {}) {
         assert.equal(calls.at(-1).operation, "stop");
         assert.equal(host._probeCoordinator.anyActive(), false);
     });
+    await scenario("native RTT drains a busy channel with one multi-channel request per turn", async () => {
+        const { NativeRttStream } = require("../src/services/nativeRttStream");
+        const clock = new FakeClock();
+        const polls = [];
+        const received = [];
+        const failures = [];
+        const stream = new NativeRttStream({
+            clock: { ...clock, monotonicMs: clock.now },
+            intervalMs: 10,
+            channels: [0, 1],
+            session: {
+                capabilities: { rttBatch: true },
+                async rttControl(request) {
+                    polls.push(request);
+                    return polls.length === 1
+                        ? {
+                              chunks: [
+                                  { channel: 0, bytes: [] },
+                                  { channel: 1, bytes: Array(4096).fill(7) }
+                              ]
+                          }
+                        : { chunks: [{ channel: 0, bytes: [1] }], failedChannel: 1 };
+                }
+            },
+            onData: (channel, data) => received.push([channel, data.length]),
+            onFailure: (channel) => failures.push(channel)
+        });
+        await clock.advance(1);
+        assert.deepEqual(polls, [{ operation: "pollBatch", channels: [0, 1] }]);
+        await clock.advance(10);
+        assert.deepEqual(received, [
+            [1, 4096],
+            [0, 1]
+        ]);
+        assert.deepEqual(failures, [1]);
+        assert.equal(stream.active, false);
+    });
     await scenario("native RTT scans across a 32 KiB boundary within the helper limit", async () => {
         const host = fakeHost();
         const starts = [];

@@ -285,6 +285,7 @@ dependencies = [
  "anyhow",
  "gdbstub",
  "probe-rs",
+ "probe-rs-target",
  "serde",
  "serde_json",
  "sha2",

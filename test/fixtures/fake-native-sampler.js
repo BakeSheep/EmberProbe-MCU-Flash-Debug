@@ -15,8 +15,10 @@ function reply(id, result) {
     control({ id, ok: true, result });
 }
 let failSampling = false;
+let failCleanup = false;
 const decoder = new ProbeRsDecoder(({ value: request }) => {
-    if (request.method === "start" || request.method === "debug.start") {
+    if (request.method === "sampling.start" || request.method === "debug.start") {
+        failCleanup = request.params.elfSha256 === "cleanup-fault";
         failSampling = request.params.elfSha256 === "sampling-fault";
         reply(request.id, {
             ...(request.method === "debug.start" ? { gdbTarget: "127.0.0.1:12345" } : {}),
@@ -45,7 +47,8 @@ const decoder = new ProbeRsDecoder(({ value: request }) => {
     } else if (request.method === "read")
         reply(request.id, { bytes: request.params.flatMap((range) => Array(range.count).fill(7)), t: time });
     else if (request.method === "stop") {
-        reply(request.id, true);
+        if (failCleanup) control({ id: request.id, ok: false, error: { message: "Unable to resume the core" } });
+        else reply(request.id, true);
         process.stdin.pause();
         process.exitCode = 0;
         process.stdin.destroy();

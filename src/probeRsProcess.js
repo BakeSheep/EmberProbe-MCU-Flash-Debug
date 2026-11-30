@@ -3,6 +3,29 @@ const { spawn } = require("child_process");
 const { SYSTEM_CLOCK } = require("./samplingClock");
 const { ProbeRsDecoder, encodeRequest, protocolError } = require("./probeRsProtocol");
 
+function nativeErrorDetails(details) {
+    const result = {};
+    if (typeof details?.resultUnknown === "boolean") result.resultUnknown = details.resultUnknown;
+    if (["preflight", "program", "verify", "reset", "debugElf"].includes(details?.flashPhase))
+        result.flashPhase = details.flashPhase;
+    if (typeof details?.reset === "boolean") result.reset = details.reset;
+    if (
+        Number.isInteger(details?.verifiedBytes) &&
+        details.verifiedBytes >= 0 &&
+        details.verifiedBytes <= 64 * 1024 * 1024
+    )
+        result.verifiedBytes = details.verifiedBytes;
+    if (
+        Array.isArray(details?.imageResults) &&
+        details.imageResults.length <= 32 &&
+        details.imageResults.every(
+            (entry, index) => entry?.index === index && ["verified", "unknown", "notStarted"].includes(entry.state)
+        )
+    )
+        result.imageResults = details.imageResults.map(({ index, state }) => ({ index, state }));
+    return result;
+}
+
 class ProbeRsProcess {
     constructor(options, handlers = {}, dependencies = {}) {
         this.options = options;
@@ -14,8 +37,9 @@ class ProbeRsProcess {
         this.stderr = "";
         this.decoder = new ProbeRsDecoder((message) => this.receive(message));
     }
-    async start(params, method = "start", timeoutMs = 30000) {
+    async start(params, method = "sampling.start", timeoutMs = 30000) {
         if (this.child) throw new Error("Native sampling process already started");
+        this.startMethod = method;
         this.exitPromise = new Promise((resolve) => {
             this.resolveExit = resolve;
         });
@@ -28,7 +52,7 @@ class ProbeRsProcess {
         this.child.once("close", (code) => {
             this.exited = true;
             this.resolveExit(true);
-            if (!this.closing)
+            if (!this.closing && !this.stopRequested)
                 this.fail(
                     Object.assign(new Error(`Native sampler exited (${code}): ${this.stderr}`), {
                         code: "PROBE_RS_EXITED"
@@ -49,7 +73,9 @@ class ProbeRsProcess {
                 this.fail(error);
             }
         });
-        return this.request(method, params, timeoutMs);
+        const ready = await this.request(method, params, timeoutMs);
+        this.debugCleanupPending = ["debug.start", "debug.launch"].includes(method) && !!ready?.gdbTarget;
+        return ready;
     }
     request(method, params, timeoutMs = 5000) {
         if (this.failed) return Promise.reject(this.failed);
@@ -85,6 +111,7 @@ class ProbeRsProcess {
         if (message.type === "samples") return this.handlers.onSamples?.(message);
         const value = message.value;
         if (value.event === "failure") return this.fail(this.error(value.error));
+        if (value.event === "samplingStats") return this.handlers.onStats?.(value.generation, value.missedDeadlines);
         if (value.event === "samplingError")
             return this.handlers.onSamplingError?.(this.error(value.error), value.generation);
         const request = this.pending.get(value.id);
@@ -99,6 +126,16 @@ class ProbeRsProcess {
     }
     error(error) {
         const code = String(error?.code || "PROBE_RS_REQUEST_FAILED");
+        if (
+            code === "PROBE_RS_CONNECTION_FAILED" &&
+            ["sampling.start", "chip.readPassive"].includes(this.startMethod) &&
+            error?.message === "First request must initialize the session"
+        )
+            return Object.assign(new Error("Update the probe-rs helper to use passive access"), {
+                code: "PROBE_RS_PASSIVE_HELPER_OLD",
+                i18nKey: "backend.passiveHelperOld",
+                retryable: false
+            });
         const key =
             code === "PROBE_RS_PROBE_NOT_FOUND"
                 ? "backend.nativeProbeMissing"
@@ -111,8 +148,7 @@ class ProbeRsProcess {
             retryable: false,
             details: {
                 nativeTail: this.stderr,
-                ...(error?.details?.resultUnknown === false ? { resultUnknown: false } : {}),
-                ...(error?.details?.flashPhase === "preflight" ? { flashPhase: "preflight" } : {})
+                ...nativeErrorDetails(error?.details)
             }
         });
     }
@@ -127,7 +163,7 @@ class ProbeRsProcess {
         if (this.failed || this.closing) return;
         this.failed = error;
         this.rejectPending(error);
-        this.handlers.onFailure?.(error);
+        if (!this.stopRequested) this.handlers.onFailure?.(error);
     }
     waitForExit(timeoutMs = 1200) {
         if (!this.child || this.exited) return Promise.resolve(true);
@@ -141,25 +177,40 @@ class ProbeRsProcess {
     }
     stop(timeoutMs = 1200) {
         if (this.stopping) return this.stopping;
+        this.stopRequested = true;
         this.stopping = (async () => {
-            if (!this.child || this.exited) return true;
-            if (!this.failed) {
-                try {
-                    await this.request("stop", null, timeoutMs);
-                } catch {
-                    /* Still confirm physical exit below. */
+            if (this.child && !this.exited) {
+                if (!this.failed) {
+                    try {
+                        const ack = await this.request("stop", null, timeoutMs);
+                        if (ack === true) this.debugCleanupPending = false;
+                    } catch (error) {
+                        if (this.debugCleanupPending) this.cleanupCause = error;
+                    }
+                }
+                this.closing = true;
+                this.rejectPending(new Error("Native sampling process stopped"));
+                this.child.stdin.end();
+                if (!(await this.waitForExit(timeoutMs))) {
+                    try {
+                        this.child.kill();
+                    } catch {
+                        /* A failed kill cannot establish exit. */
+                    }
+                    if (!(await this.waitForExit(timeoutMs))) return false;
                 }
             }
-            this.closing = true;
-            this.rejectPending(new Error("Native sampling process stopped"));
-            this.child.stdin.end();
-            if (await this.waitForExit(timeoutMs)) return true;
-            try {
-                this.child.kill();
-            } catch {
-                /* A failed kill cannot establish exit. */
-            }
-            return this.waitForExit(timeoutMs);
+            if (this.debugCleanupPending)
+                throw Object.assign(
+                    new Error(
+                        this.cleanupCause?.message || "The probe-rs helper exited without confirming target cleanup"
+                    ),
+                    {
+                        code: "PROBE_RS_TARGET_CLEANUP_FAILED",
+                        details: { helperExited: true, resultUnknown: true }
+                    }
+                );
+            return true;
         })().finally(() => {
             this.stopping = null;
         });

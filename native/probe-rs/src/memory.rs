@@ -1,5 +1,6 @@
+use crate::passive::LiveMemory;
 use anyhow::{Context, Result, ensure};
-use probe_rs::{Core, CoreStatus, MemoryInterface};
+use probe_rs::{CoreStatus, MemoryInterface};
 use serde::{Deserialize, Serialize};
 pub const MAX_BYTES: usize = 4096;
 pub const MAX_RANGES: usize = 64;
@@ -93,11 +94,36 @@ pub fn bind_regions(elf: &mut Elf, ram: &[(u64, u64)], flash: &[(u64, u64)]) -> 
         !elf.ram.is_empty(),
         "ELF SRAM is outside the selected target"
     );
-    elf.flash.retain(|(address, _, size)| {
-        flash
-            .iter()
-            .any(|(a, b)| address >= a && address + *size as u64 <= *b)
-    });
+    // An ELF load segment can span neighbouring banks. Validate the whole segment
+    // before admitting it, then verify each slice with its original file offset.
+    let mut banks = flash.to_vec();
+    banks.sort_unstable();
+    let mut verified = Vec::new();
+    for &(start, offset, size) in &elf.flash {
+        let end = start + size as u64;
+        let mut cursor = start;
+        for &(base, limit) in &banks {
+            if limit <= cursor || base >= end {
+                continue;
+            }
+            ensure!(base <= cursor, "ELF Flash segment crosses unmapped memory");
+            let next = limit.min(end);
+            verified.push((
+                cursor,
+                offset + (cursor - start) as usize,
+                (next - cursor) as usize,
+            ));
+            cursor = next;
+            if cursor == end {
+                break;
+            }
+        }
+        ensure!(
+            cursor == start || cursor == end,
+            "ELF Flash segment crosses unmapped memory"
+        );
+    }
+    elf.flash = verified;
     let total: usize = elf.flash.iter().map(|(_, _, size)| size).sum();
     ensure!(
         total > 0 && total <= 16 * 1024 * 1024,
@@ -128,7 +154,7 @@ pub fn validate_ranges(ranges: &[Range], ram: &[(u64, u64)]) -> Result<usize> {
     Ok(total)
 }
 // Never widen ranges. Naturally aligned words use the library's widest read interface.
-pub fn read(core: &mut Core<'_>, range: &Range, output: &mut [u8]) -> Result<()> {
+pub fn read(core: &mut dyn MemoryInterface, range: &Range, output: &mut [u8]) -> Result<()> {
     ensure!(output.len() == range.count, "Read output shape mismatch");
     if access_width(range.address, range.count) == 4 {
         let mut words = [0u32; MAX_BYTES / 4];
@@ -155,7 +181,7 @@ fn access_width(address: u64, count: usize) -> usize {
         .unwrap_or(1)
 }
 
-pub(crate) fn write_bytes(core: &mut Core<'_>, address: u64, data: &[u8]) -> Result<()> {
+pub(crate) fn write_bytes(core: &mut dyn MemoryInterface, address: u64, data: &[u8]) -> Result<()> {
     match access_width(address, data.len()) {
         4 => {
             let words: Vec<_> = data
@@ -192,7 +218,7 @@ fn validate_word(address: u64, ram: &[(u64, u64)]) -> Result<()> {
     Ok(())
 }
 
-pub fn write_word(core: &mut Core<'_>, ram: &[(u64, u64)], word: WriteWord) -> Result<()> {
+pub fn write_word(core: &mut dyn LiveMemory, ram: &[(u64, u64)], word: WriteWord) -> Result<()> {
     validate_word(word.address, ram)?;
     ensure!(
         matches!(core.status()?, CoreStatus::Running | CoreStatus::Sleeping),
@@ -221,7 +247,7 @@ pub struct GuardedWrite {
 }
 
 pub fn write_guarded(
-    core: &mut Core<'_>,
+    core: &mut dyn LiveMemory,
     ram: &[(u64, u64)],
     readable: &[(u64, u64)],
     write: GuardedWrite,
@@ -317,7 +343,10 @@ impl std::fmt::Display for PeripheralWritePreflight {
     }
 }
 
-pub fn write_peripheral(core: &mut Core<'_>, write: PeripheralWrite) -> Result<serde_json::Value> {
+pub fn write_peripheral(
+    core: &mut dyn LiveMemory,
+    write: PeripheralWrite,
+) -> Result<serde_json::Value> {
     let PeripheralWrite {
         range,
         expected,
@@ -413,6 +442,30 @@ mod tests {
         assert_eq!(elf.ram, vec![(0x20000000, 0x20000004)]);
         assert_eq!(elf.flash, vec![(0, 0, 4)]);
         assert!(bind_regions(&mut elf, &[(0x20000000, 0x20001000)], &[]).is_err());
+    }
+    #[test]
+    fn verifies_both_banks_and_rejects_partial_flash_coverage() {
+        let start = 0x080f_ffc0;
+        let ram = [(0x20000000, 0x20000004)];
+        let make = || Elf {
+            bytes: vec![0; 199],
+            ram: ram.to_vec(),
+            flash: vec![(start, 7, 128), (start + 256, 135, 64)],
+        };
+        let banks = [(start + 64, start + 512), (start - 128, start + 64)];
+        let mut elf = make();
+        bind_regions(&mut elf, &ram, &banks).unwrap();
+        assert_eq!(
+            elf.flash,
+            [(start, 7, 64), (start + 64, 71, 64), (start + 256, 135, 64)]
+        );
+        for incomplete in [
+            vec![banks[0]],
+            vec![banks[1]],
+            vec![banks[1], (start + 65, start + 512)],
+        ] {
+            assert!(bind_regions(&mut make(), &ram, &incomplete).is_err());
+        }
     }
     #[test]
     fn bounded_sram_only() {

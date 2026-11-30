@@ -52,26 +52,34 @@ pub(crate) struct DebugCore<'a> {
     ram: Vec<(u64, u64)>,
     breakpoints: BTreeSet<u64>,
     stepped: bool,
+    resume_on_stop: bool,
     registers: Layout,
     xml: String,
 }
 
 impl<'a> DebugCore<'a> {
-    pub(crate) fn new(mut core: Core<'a>, ram: Vec<(u64, u64)>, debugging: bool) -> Result<Self> {
-        let has_fpu = debugging && core.fpu_support()?;
-        let registers = Layout::new(core.core_type(), has_fpu);
-        let xml = registers.xml();
-        Ok(Self {
+    pub(crate) fn new(core: Core<'a>, ram: Vec<(u64, u64)>, launched: bool) -> Result<Self> {
+        // Register the launch halt before any fallible debug setup.
+        let registers = Layout::new(core.core_type(), false);
+        let mut target = Self {
             core,
             write_epoch: 0,
             ram,
             breakpoints: BTreeSet::new(),
             stepped: false,
+            resume_on_stop: launched,
             registers,
-            xml,
-        })
+            xml: String::new(),
+        };
+        target.registers = Layout::new(target.core.core_type(), target.core.fpu_support()?);
+        target.xml = target.registers.xml();
+        Ok(target)
     }
-
+    pub(crate) fn reset_for_launch(&mut self) -> Result<()> {
+        self.resume_on_stop = true;
+        self.core.reset_and_halt(HALT_TIMEOUT)?;
+        Ok(())
+    }
     fn stopped(&mut self) -> Result<Option<SingleThreadStopReason<u32>>> {
         Ok(match self.core.status()? {
             CoreStatus::Halted(_) if std::mem::take(&mut self.stepped) => {
@@ -91,16 +99,17 @@ impl<'a> DebugCore<'a> {
         })
     }
 
-    fn release(&mut self, resume: bool) -> Result<()> {
+    fn release(&mut self) -> Result<()> {
         while let Some(address) = self.breakpoints.first().copied() {
             self.core.clear_hw_breakpoint(address)?;
             self.breakpoints.remove(&address);
         }
-        if resume && self.core.core_halted()? {
+        if self.resume_on_stop && self.core.core_halted()? {
             self.core
                 .run()
                 .context("Unable to resume the core at the end of debugging")?;
         }
+        self.resume_on_stop = false;
         Ok(())
     }
 
@@ -123,8 +132,8 @@ impl<'a> DebugCore<'a> {
 
 impl Drop for DebugCore<'_> {
     fn drop(&mut self) {
-        for &address in &self.breakpoints {
-            let _ = self.core.clear_hw_breakpoint(address);
+        if let Err(error) = self.release() {
+            eprintln!("Debug cleanup failed: {error:#}");
         }
     }
 }
@@ -330,12 +339,11 @@ pub(crate) struct Server<'a> {
     state: Option<GdbStubStateMachine<'static, DebugCore<'a>, GdbConnection>>,
     poll_at: f64,
     closed: bool,
-    launched: bool,
-    resume_on_stop: bool,
+    cleanup_error: Option<anyhow::Error>,
 }
 
 impl Server<'_> {
-    pub(crate) fn bind(launched: bool) -> Result<(Self, SocketAddr)> {
+    pub(crate) fn bind() -> Result<(Self, SocketAddr)> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         listener.set_nonblocking(true)?;
         let address = listener.local_addr()?;
@@ -345,8 +353,7 @@ impl Server<'_> {
                 state: None,
                 poll_at: 0.0,
                 closed: false,
-                launched,
-                resume_on_stop: false,
+                cleanup_error: None,
             },
             address,
         ))
@@ -442,7 +449,8 @@ impl<'a> Server<'a> {
     pub(crate) fn release(&mut self, target: &mut DebugCore<'a>) -> Result<()> {
         self.closed = true;
         self.state = None;
-        target.release(std::mem::take(&mut self.resume_on_stop))
+        target.release()?;
+        self.cleanup_error.take().map_or(Ok(()), Err)
     }
 
     fn process_connected(&mut self, target: &mut DebugCore<'a>, now: f64) -> Result<()> {
@@ -455,10 +463,10 @@ impl<'a> Server<'a> {
             self.listener = None;
             stream.set_write_timeout(Some(HALT_TIMEOUT))?;
             let status = target.core.status()?;
+            target.resume_on_stop = should_resume(target.resume_on_stop, status);
             if !status.is_halted() {
                 target.core.halt(HALT_TIMEOUT)?;
             }
-            self.resume_on_stop = should_resume(self.launched, status);
             self.state = Some(
                 GdbStub::builder(GdbConnection(BufReader::with_capacity(
                     INPUT_BYTES_PER_TURN,
@@ -510,9 +518,9 @@ impl<'a> Server<'a> {
                 GdbStubStateMachine::Disconnected(disconnected) => {
                     self.closed = true;
                     if disconnected.get_reason() == DisconnectReason::Disconnect
-                        && let Err(error) = self.release(target)
+                        && let Err(error) = target.release()
                     {
-                        eprintln!("{error:#}");
+                        self.cleanup_error = Some(error);
                     }
                     break;
                 }
@@ -538,6 +546,21 @@ mod tests {
         ));
         assert!(!should_resume(false, CoreStatus::LockedUp));
         assert!(should_resume(true, CoreStatus::Halted(HaltReason::Request)));
+    }
+
+    #[test]
+    fn stopping_before_the_first_gdb_client_restores_a_launch_halt() -> Result<()> {
+        use probe_rs::{Permissions, probe::fake_probe::FakeProbe};
+        let mut session = FakeProbe::with_mocked_core()
+            .into_probe()
+            .attach("nrf51822_xxAC", Permissions::default())?;
+        let mut core = session.core(0)?;
+        core.halt(HALT_TIMEOUT)?;
+        let mut target = DebugCore::new(core, vec![], true)?;
+        let (mut server, _) = Server::bind()?;
+        server.release(&mut target)?;
+        assert!(!target.core.core_halted()?);
+        Ok(())
     }
 
     #[test]

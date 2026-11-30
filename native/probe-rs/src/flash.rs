@@ -118,7 +118,10 @@ pub(crate) struct Prepared {
     pub(crate) probe_label: String,
 }
 
-pub(crate) fn observe_chip(core: &mut Core<'_>, name: &str) -> Result<Option<(u32, u16)>> {
+pub(crate) fn observe_chip(
+    core: &mut dyn MemoryInterface,
+    name: &str,
+) -> Result<Option<(u32, u16)>> {
     let Ok(chip) = chip(name) else {
         return Ok(None);
     };

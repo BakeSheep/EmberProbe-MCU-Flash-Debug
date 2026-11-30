@@ -146,7 +146,7 @@ async function main() {
         let found = false;
         const fixture = nativeSamplerFixture({
             onRequest(request, respond) {
-                if (request.method === "start")
+                if (request.method === "sampling.start")
                     respond(request.id, {
                         protocol: 1,
                         elfSha256: "digest",
@@ -258,12 +258,99 @@ async function main() {
         assert.equal(session.setSamplingEnabled(true), false);
         assert.ok(fixture.requests.some((request) => request.method === "hold"));
     });
+    await scenario("old helpers reject passive operations before opening a debug session", async () => {
+        for (const method of ["sampling.start", "chip.readPassive"]) {
+            const fixture = nativeSamplerFixture({
+                onRequest(request, respond) {
+                    if (request.method !== method) return;
+                    respond(request.id, null, {
+                        code: "PROBE_RS_CONNECTION_FAILED",
+                        message: "First request must initialize the session"
+                    });
+                    return false;
+                }
+            });
+            const client = new ProbeRsProcess({}, {}, { spawn: fixture.spawn });
+            await assert.rejects(client.start({}, method), { code: "PROBE_RS_PASSIVE_HELPER_OLD" });
+            await client.stop();
+            assert.deepEqual(
+                fixture.requests.map(({ method }) => method),
+                [method, "stop"]
+            );
+        }
+    });
+    await scenario("debug cleanup refusal survives a confirmed helper exit", async () => {
+        const fixture = nativeSamplerFixture({
+            onRequest(request, respond) {
+                if (request.method === "debug.start") respond(request.id, { gdbTarget: "127.0.0.1:12345" });
+                else if (request.method === "stop")
+                    respond(request.id, null, {
+                        code: "PROBE_RS_REQUEST_FAILED",
+                        message: "Unable to resume the core"
+                    });
+                else return;
+                return false;
+            }
+        });
+        const client = new ProbeRsProcess({}, {}, { spawn: fixture.spawn });
+        await client.start({}, "debug.start");
+        for (let i = 0; i < 2; i++)
+            await assert.rejects(client.stop(), {
+                message: "Unable to resume the core",
+                code: "PROBE_RS_TARGET_CLEANUP_FAILED",
+                details: { helperExited: true, resultUnknown: true }
+            });
+        assert.equal(await client.waitForExit(), true);
+    });
+    await scenario("multi-image failure keeps the bounded, verified prefix across IPC", async () => {
+        const details = {
+            flashPhase: "verify",
+            verifiedBytes: 128,
+            reset: false,
+            resultUnknown: true,
+            imageResults: [
+                { index: 0, state: "verified" },
+                { index: 1, state: "unknown" }
+            ]
+        };
+        const fixture = nativeSamplerFixture({
+            onRequest(request, respond) {
+                if (request.method !== "debug.launch") return;
+                respond(request.id, null, { code: "PROBE_RS_FLASH_RESULT_UNKNOWN", message: "Read failed", details });
+                return false;
+            }
+        });
+        const client = new ProbeRsProcess({}, {}, { spawn: fixture.spawn });
+        await assert.rejects(client.start({}, "debug.launch"), { details: { nativeTail: "", ...details } });
+        assert.deepEqual(
+            client.error({
+                details: { verifiedBytes: -1, flashPhase: "?", imageResults: Array(33).fill({}), reset: {} }
+            }).details,
+            { nativeTail: "" }
+        );
+        await client.stop();
+    });
+    await scenario("missed deadlines belong to the current native plan", async () => {
+        const fixture = nativeSamplerFixture();
+        const session = new ProbeRsSamplingSession({ native: { elfSha256: "digest" } }, {}, { spawn: fixture.spawn });
+        await session.start();
+        const update = (generation, missedDeadlines) =>
+            session.client.receive({ type: "control", value: { event: "samplingStats", generation, missedDeadlines } });
+        update(session.generation, 8);
+        update(session.generation, 3);
+        assert.equal(session.stats().missedDeadlines, 8);
+        const previous = session.generation;
+        await session.setSamplingPlan(input);
+        update(previous, 100);
+        assert.equal(session.stats().missedDeadlines, 0);
+        await session.stop();
+    });
     await scenario("timeouts reject pending work and retain unconfirmed process ownership", async () => {
         const clock = new FakeClock();
         const fixture = nativeSamplerFixture({
             clock,
             exitOnStop: false,
-            onRequest: (request) => (request.method === "start" ? undefined : false)
+            onRequest: (request) => (request.method === "sampling.start" ? undefined : false)
         });
         const failures = [];
         const process = new ProbeRsProcess(
@@ -289,7 +376,7 @@ async function main() {
         let acknowledge = true;
         const fixture = nativeSamplerFixture({
             onRequest(request, respond) {
-                if (request.method === "start")
+                if (request.method === "sampling.start")
                     respond(request.id, {
                         protocol: 1,
                         elfSha256: "digest",
@@ -342,7 +429,7 @@ async function main() {
         const checks = [{ address: item.address + 8, bytes: [1, 2, 3, 4] }];
         const fixture = nativeSamplerFixture({
             onRequest(request, respond) {
-                if (request.method === "start")
+                if (request.method === "sampling.start")
                     respond(request.id, {
                         protocol: 1,
                         elfSha256: "digest",
@@ -447,7 +534,7 @@ async function main() {
         const fixture = nativeSamplerFixture({
             clock,
             onRequest(request, respond) {
-                if (request.method === "start")
+                if (request.method === "sampling.start")
                     respond(request.id, {
                         protocol: 1,
                         elfSha256: "digest",
@@ -554,7 +641,7 @@ async function main() {
     await scenario("native peripheral preflight rejection confirms a write did not start", async () => {
         const fixture = nativeSamplerFixture({
             onRequest(request, respond) {
-                if (request.method === "start") {
+                if (request.method === "sampling.start") {
                     respond(request.id, {
                         protocol: 1,
                         elfSha256: "digest",

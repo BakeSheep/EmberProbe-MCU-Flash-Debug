@@ -12,6 +12,10 @@
 
 ## probe-rs 烧录与校验
 
+原生 launch 在复位并暂停目标时即记录恢复责任。即使 GDB 尚未连接，停止会话也会尝试恢复目标。普通 attach 保留连接前已暂停的状态。helper 退出后，宿主释放租约；若恢复失败或缺少目标清理回执，停止操作报告错误，提示目标状态未知。无法确认进程退出时继续保留租约。
+
+多镜像操作的失败回执保留失败阶段、各镜像已校验或结果未知的状态、已校验字节数及复位结果，供宿主诊断。
+
 侧栏下载及 Agent 烧录和校验通过 `NativeFlashService` 使用独立事务。支持内置 STM32H750VB（128 KiB）和 STM32F407VG（1 MiB）定义及其封装别名，要求显式选择带可验证序列号的 USB 探针并使用 SWD。自定义 YAML、C593 和其他型号仍由能力提示引导切换后端。单核调试 launch 复用原生事务，并在烧录后继续使用原探针会话。
 
 helper 检查私有 ELF 快照的 SHA-256，读取所有非空 PT_LOAD 的物理地址段。每段必须完整落入内部 Flash Bank，区间不得重叠。锁定版本的内置算法必须覆盖整个 Bank，且擦除边界不能越过 Bank。完成镜像检查后才打开探针，复核设备 ID、出厂 Flash 容量及 UID。H750 依据 [RM0433](https://www.st.com/resource/en/reference_manual/dm00314099.pdf)，F407 依据 [RM0090](https://www.st.com/resource/en/reference_manual/dm00031020.pdf)。

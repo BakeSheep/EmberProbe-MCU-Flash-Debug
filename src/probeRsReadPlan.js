@@ -4,6 +4,7 @@ const { MultiRatePlan, SIDEBAR_INTERVAL_MS } = require("./services/multiRatePlan
 
 function nativeRecipe(items, ranges) {
     validateManagedReadPlan(items);
+    const sections = new Map();
     for (const item of items) {
         if (typeof item.name !== "string" || !item.name || item.name.length > 1024)
             throw Object.assign(new Error("Invalid native watch name"), { code: "INVALID_VARIABLE" });
@@ -11,12 +12,18 @@ function nativeRecipe(items, ranges) {
             throw Object.assign(new Error("Static native plans cannot read runtime layouts"), {
                 code: "PROBE_RS_LAYOUT_UNSUPPORTED"
             });
-        if (!ranges.some((range) => item.address >= range.start && item.address + item.size <= range.end))
+        const section = ranges.find(({ start, end }) => item.address >= start && item.address + item.size <= end);
+        if (!section)
             throw Object.assign(new Error("Native sampling requires writable ELF RAM"), {
                 code: "LIVE_ADDRESS_NOT_RAM"
             });
+        // The helper validates every transfer against a single ELF section.
+        if (!sections.has(section)) sections.set(section, []);
+        sections.get(section).push(item);
     }
-    const units = compileReadBatches(items, ranges, true, 0, 4).flat();
+    const units = [...sections].flatMap(([section, members]) =>
+        compileReadBatches(members, [section], true, 0, 4).flat()
+    );
     let byteCount = 0;
     const groups = units.map((unit) => {
         const group = { address: unit.start, count: unit.byteCount, offset: byteCount };

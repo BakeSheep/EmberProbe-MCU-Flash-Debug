@@ -552,6 +552,8 @@ module.exports = Object.freeze({
     "backend.switchToOpenOcd": "Switch to OpenOCD",
     "backend.fixedClock": "probe-rs uses a fixed sampling clock.",
     "backend.selectUsb": "Select a USB probe with a verifiable serial number in the sidebar.",
+    "backend.passiveHelperOld":
+        "This probe-rs helper cannot attach passively. Update the configured helper or clear its path to use the bundled version.",
     "backend.nativeProbeMissing":
         "probe-rs could not find the selected probe. Check the USB connection and permissions.",
     "backend.nativeProbeAmbiguous":

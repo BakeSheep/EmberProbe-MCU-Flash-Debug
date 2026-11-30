@@ -505,6 +505,8 @@ module.exports = Object.freeze({
     "backend.switchToOpenOcd": "切换到 OpenOCD",
     "backend.fixedClock": "probe-rs 使用固定采样时钟。",
     "backend.selectUsb": "请在侧栏选择带可验证序列号的 USB 探针。",
+    "backend.passiveHelperOld":
+        "此 probe-rs helper 不支持无暂停访问。请更新自定义 helper，或清空其路径以使用随附版本。",
     "backend.nativeProbeMissing": "probe-rs 找不到所选探针。请检查 USB 连接与访问权限。",
     "backend.nativeProbeAmbiguous": "有多个 USB 探针匹配所选设备。请只连接要使用的探针。",
     "backend.usbRequired": "请在侧栏选择受支持且带序列号的 USB 探针。",

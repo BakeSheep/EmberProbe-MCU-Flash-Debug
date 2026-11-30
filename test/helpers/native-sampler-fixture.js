@@ -33,7 +33,7 @@ function nativeSamplerFixture({ clock, onRequest, exitOnStop = true } = {}) {
     const decoder = new ProbeRsDecoder(({ value }) => {
         requests.push(value);
         if (onRequest?.(value, respond, child) === false) return;
-        if (value.method === "start")
+        if (value.method === "sampling.start")
             respond(value.id, {
                 protocol: 1,
                 speedKhz: 1000,

@@ -46,6 +46,24 @@ async function main() {
             assert.equal(await session.stop(), true);
         }
     });
+    await scenario("target cleanup errors survive worker termination and repeated stop calls", async () => {
+        const session = new NativeDebugSession({
+            samplingBackend: "probe-rs",
+            nativeExecutable: process.execPath,
+            nativeArgs: [path.join(__dirname, "fixtures", "fake-native-sampler.js")],
+            native: { elfSha256: "cleanup-fault" }
+        });
+        try {
+            await session.start();
+        } finally {
+            for (let i = 0; i < 2; i++)
+                await assert.rejects(session.stop(), {
+                    code: "PROBE_RS_TARGET_CLEANUP_FAILED",
+                    message: "Unable to resume the core",
+                    details: { resultUnknown: true, helperExited: true }
+                });
+        }
+    });
     await scenario("a native debug sampling failure crosses the Worker without disconnecting GDB", async () => {
         const degraded = [];
         const disconnects = [];

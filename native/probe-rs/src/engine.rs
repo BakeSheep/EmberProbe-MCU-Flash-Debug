@@ -4,12 +4,13 @@ use crate::{
     flash_images::Image,
     gdb::{DebugCore, Server},
     memory::{self, Elf, Range},
+    passive::{LiveMemory, PassiveMemory, PassivePort},
     protocol::{self, Batch, Request},
     rtt,
 };
 use anyhow::{Context, Result, bail, ensure};
 use probe_rs::{
-    Core, CoreStatus, MemoryInterface, Permissions,
+    CoreStatus, MemoryInterface, Permissions,
     config::Registry,
     probe::{
         DebugProbeInfo, WireProtocol, cmsisdap::CmsisDapFactory, jlink::JLinkFactory, list::Lister,
@@ -74,7 +75,7 @@ fn registry(description: Option<&str>) -> Result<Registry> {
     Ok(registry)
 }
 
-fn chip_info(core: &mut Core<'_>, chip: &str) -> Result<Value> {
+fn chip_info(core: &mut dyn LiveMemory, chip: &str) -> Result<Value> {
     let cpuid = core.read_word_32(0xE000_ED00)?;
     let target_state = match core.status()? {
         CoreStatus::Running => "running",
@@ -99,8 +100,8 @@ fn read_chip(request: ChipRead) -> Result<Value> {
         "Chip info requires one Cortex-M core"
     );
     let (probe, _, _) = request.probe.open()?;
-    let mut session = probe.attach_with_registry(target, Permissions::default(), &registry)?;
-    chip_info(&mut session.core(0)?, &request.chip)
+    let mut port = PassivePort::open(probe, &target)?;
+    chip_info(&mut port.memory()?, &request.chip)
 }
 
 #[derive(Deserialize)]
@@ -221,19 +222,41 @@ impl Plan {
 
 #[derive(Default)]
 struct Schedule {
-    graph: f64,
-    sidebar: f64,
+    graph: Option<f64>,
+    sidebar: Option<f64>,
+    missed: u64,
+    reported: u64,
+    report_at: f64,
 }
 impl Schedule {
     fn due(&mut self, plan: &Plan, now: f64) -> u8 {
-        let graph = plan.graph && (plan.unlimited || now >= self.graph);
-        let sidebar = plan.sidebar && now >= self.sidebar;
-        if graph {
-            self.graph = now + plan.graph_interval_ms;
+        fn advance(deadline: &mut Option<f64>, now: f64, period: f64) -> Option<u64> {
+            let next = deadline.unwrap_or(now);
+            if now < next {
+                return None;
+            }
+            let missed = ((now - next) / period).floor() as u64;
+            *deadline = Some(next + (missed as f64 + 1.0) * period);
+            Some(missed)
         }
-        if sidebar {
-            self.sidebar = now + 50.0;
+        let graph_slots = if plan.graph && !plan.unlimited {
+            advance(&mut self.graph, now, plan.graph_interval_ms)
+        } else {
+            None
+        };
+        let sidebar_slots = if plan.sidebar {
+            advance(&mut self.sidebar, now, 50.0)
+        } else {
+            None
+        };
+        self.missed += if plan.graph {
+            graph_slots
+        } else {
+            sidebar_slots
         }
+        .unwrap_or(0);
+        let graph = plan.graph && (plan.unlimited || graph_slots.is_some());
+        let sidebar = sidebar_slots.is_some();
         u8::from(graph) | (u8::from(sidebar) << 1)
     }
     fn delay(&self, plan: &Plan, now: f64) -> Duration {
@@ -241,12 +264,12 @@ impl Schedule {
             now
         } else {
             (if plan.graph {
-                self.graph
+                self.graph.unwrap_or(now)
             } else {
                 f64::INFINITY
             })
             .min(if plan.sidebar {
-                self.sidebar
+                self.sidebar.unwrap_or(now)
             } else {
                 f64::INFINITY
             })
@@ -289,7 +312,7 @@ fn reply_with_details(
     };
     tx.send(protocol::control(&body)).context("Output closed")
 }
-fn verify_flash(core: &mut Core<'_>, elf: &Elf) -> Result<usize> {
+fn verify_flash(core: &mut dyn MemoryInterface, elf: &Elf) -> Result<usize> {
     let mut compared = 0;
     for &(address, offset, count) in &elf.flash {
         verify_flash_range(core, address, &elf.bytes[offset..offset + count])?;
@@ -298,7 +321,11 @@ fn verify_flash(core: &mut Core<'_>, elf: &Elf) -> Result<usize> {
     Ok(compared)
 }
 
-pub(crate) fn verify_flash_range(core: &mut Core<'_>, address: u64, expected: &[u8]) -> Result<()> {
+pub(crate) fn verify_flash_range(
+    core: &mut dyn MemoryInterface,
+    address: u64,
+    expected: &[u8],
+) -> Result<()> {
     let mut actual = [0; memory::MAX_BYTES];
     for (index, expected) in expected.chunks(actual.len()).enumerate() {
         let address = address + (index * actual.len()) as u64;
@@ -336,7 +363,7 @@ pub(crate) fn compare_flash_chunk(address: u64, expected: &[u8], actual: &[u8]) 
     }
     Ok(())
 }
-fn read_ranges(core: &mut Core<'_>, ranges: &[Range]) -> Result<Vec<u8>> {
+fn read_ranges(core: &mut dyn MemoryInterface, ranges: &[Range]) -> Result<Vec<u8>> {
     let mut data = vec![0; ranges.iter().map(|range| range.count).sum()];
     let mut offset = 0;
     for range in ranges {
@@ -344,6 +371,30 @@ fn read_ranges(core: &mut Core<'_>, ranges: &[Range]) -> Result<Vec<u8>> {
         offset += range.count;
     }
     Ok(data)
+}
+
+enum Connection {
+    Sampling(PassivePort),
+    Debug(probe_rs::Session),
+}
+
+enum Endpoint<'a> {
+    Sampling(PassiveMemory<'a>),
+    Debug(DebugCore<'a>, Server<'a>),
+}
+impl Endpoint<'_> {
+    fn memory(&mut self) -> &mut dyn LiveMemory {
+        match self {
+            Self::Sampling(memory) => memory,
+            Self::Debug(target, _) => &mut target.core,
+        }
+    }
+    fn release(&mut self) -> Result<()> {
+        match self {
+            Self::Sampling(_) => Ok(()),
+            Self::Debug(target, server) => server.release(target),
+        }
+    }
 }
 
 pub fn run(rx: Receiver<Result<Request>>, tx: SyncSender<Vec<u8>>) -> Result<()> {
@@ -358,7 +409,7 @@ fn run_with_clock(
     if first.method == "flash.plan" {
         return crate::flash::run(first, rx, tx);
     }
-    if first.method == "chip.read" {
+    if matches!(first.method.as_str(), "chip.readPassive" | "chip.read") {
         return reply(
             &tx,
             first.id,
@@ -370,7 +421,7 @@ fn run_with_clock(
     let programming = first.method == "debug.launch";
     let debugging = programming || first.method == "debug.start";
     ensure!(
-        debugging || first.method == "start",
+        debugging || matches!(first.method.as_str(), "sampling.start" | "start"),
         "First request must initialize the session"
     );
     let mut may_have_programmed = false;
@@ -423,7 +474,7 @@ fn run_with_clock(
             speed_khz: init.speed_khz,
             protocol: init.protocol,
         };
-        let (mut session, description, speed);
+        let (connection, description, speed);
         let mut programmed = None;
         let mut reset = false;
         if let Some(debug) = &init.debug
@@ -441,24 +492,25 @@ fn run_with_clock(
             may_have_programmed = true;
             programmed = Some(prepared.perform(true, true)?);
             speed = prepared.speed_khz;
-            session = prepared.session;
+            connection = Connection::Debug(prepared.session);
             description = prepared.probe_label;
         } else {
             let (probe, label, link_speed) = usb.open()?;
-            session = probe.attach_with_registry(target, Permissions::default(), &registry)?;
+            connection = if debugging {
+                Connection::Debug(probe.attach_with_registry(
+                    target,
+                    Permissions::default(),
+                    &registry,
+                )?)
+            } else {
+                Connection::Sampling(PassivePort::open(probe, &target)?)
+            };
             description = label;
             speed = link_speed;
             reset = init.debug.as_ref().is_some_and(|debug| debug.launch);
         }
-        if !debugging {
-            let mut core = session.core(0)?;
-            ensure!(
-                matches!(core.status()?, CoreStatus::Running | CoreStatus::Sleeping),
-                "Target is halted; sampling does not resume it"
-            );
-        }
         Ok((
-            session,
+            connection,
             elf,
             description,
             speed,
@@ -468,7 +520,7 @@ fn run_with_clock(
             init.chip,
         ))
     })();
-    let (mut session, elf, description, speed, ram, reset, programmed, session_chip) =
+    let (mut connection, elf, description, speed, ram, reset, programmed, session_chip) =
         match initialized {
             Ok(value) => value,
             Err(error) => {
@@ -480,8 +532,27 @@ fn run_with_clock(
                 return reply_with_details(&tx, first.id, Err(error), details);
             }
         };
-    let mut target = DebugCore::new(session.core(0)?, ram, debugging)?;
-    let compared = match verify_flash(&mut target.core, &elf) {
+    let (mut endpoint, gdb_target) = match &mut connection {
+        Connection::Sampling(port) => {
+            let mut memory = port.memory()?;
+            if !matches!(memory.status()?, CoreStatus::Running | CoreStatus::Sleeping) {
+                return reply(
+                    &tx,
+                    first.id,
+                    Err(anyhow::anyhow!(
+                        "Target is halted; sampling does not resume it"
+                    )),
+                );
+            }
+            (Endpoint::Sampling(memory), None)
+        }
+        Connection::Debug(session) => {
+            let target = DebugCore::new(session.core(0)?, ram, programmed.is_some())?;
+            let (server, address) = Server::bind()?;
+            (Endpoint::Debug(target, server), Some(address.to_string()))
+        }
+    };
+    let compared = match verify_flash(endpoint.memory(), &elf) {
         Ok(count) => count,
         Err(error) if debugging => {
             let details = programmed.clone().map_or(Value::Null, |outcome| json!({
@@ -492,17 +563,9 @@ fn run_with_clock(
         }
         Err(error) => return reply(&tx, first.id, Err(error)),
     };
-    if reset {
-        if let Err(error) = target.core.reset_and_halt(Duration::from_secs(1)) {
-            return reply(&tx, first.id, Err(error.into()));
-        }
+    if reset && let Endpoint::Debug(target, _) = &mut endpoint {
+        target.reset_for_launch()?;
     }
-    let (mut debug, gdb_target) = if debugging {
-        let (server, address) = Server::bind(reset || programmed.is_some())?;
-        (Some(server), Some(address.to_string()))
-    } else {
-        (None, None)
-    };
     let mut runtime_ranges = elf.ram.clone();
     runtime_ranges.extend(
         elf.flash
@@ -518,7 +581,7 @@ fn run_with_clock(
         "ramRanges": elf.ram.iter().map(|(start, end)| json!({"start": start, "end": end})).collect::<Vec<_>>(),
         "runtimeRanges": runtime_ranges.iter().map(|(start, end)| json!({"start": start, "end": end})).collect::<Vec<_>>(),
         "gdbTarget": gdb_target, "programmed": programmed,
-        "capabilities": {"read": true, "runtimeRead": true, "write": true, "guardedWrite": true, "peripherals": true, "rtt": true}}),
+        "capabilities": {"read": true, "runtimeRead": true, "write": true, "guardedWrite": true, "peripherals": true, "rtt": true, "rttBatch": true}}),
         ),
     )?;
     let epoch = clock.wall_ms() - clock.now_ms();
@@ -530,11 +593,14 @@ fn run_with_clock(
     let mut batch_started = clock.now_ms();
     let mut pending: Option<Vec<u8>> = None;
     loop {
-        if let Some(server) = &mut debug {
-            server.process(&mut target, clock.now_ms())?;
-        }
-        let write_epoch = target.write_epoch;
-        let mut core = &mut target.core;
+        let (write_epoch, can_sample) = match &mut endpoint {
+            Endpoint::Debug(target, server) => {
+                server.process(target, clock.now_ms())?;
+                (target.write_epoch, server.running())
+            }
+            Endpoint::Sampling(_) => (0, true),
+        };
+        let core = endpoint.memory();
         match rx.try_recv() {
             Ok(request) => {
                 let request = request?;
@@ -555,9 +621,11 @@ fn run_with_clock(
                     })(),
                     "chip.read" => {
                         let chip: String = session_chip.clone();
-                        chip_info(&mut core, &chip)
+                        chip_info(core, &chip)
                     }
                     "hold" => {
+                        schedule.graph = None;
+                        schedule.sidebar = None;
                         held = request.params.as_bool().context("Invalid host hold")?;
                         Ok(json!(true))
                     }
@@ -570,44 +638,36 @@ fn run_with_clock(
                         };
                         memory::validate_ranges(&ranges, allowed)?;
                         let start = clock.now_ms();
-                        let bytes = read_ranges(&mut core, &ranges)?;
+                        let bytes = read_ranges(core, &ranges)?;
                         Ok(json!({"bytes": bytes, "t": epoch + (start + clock.now_ms()) / 2.0}))
                     })(),
                     "writeEpoch" => Ok(json!(write_epoch)),
                     "writeGuarded" => (|| -> Result<Value> {
                         let write: memory::GuardedWrite = serde_json::from_value(request.params)?;
-                        memory::write_guarded(
-                            &mut core,
-                            &elf.ram,
-                            &runtime_ranges,
-                            write,
-                            write_epoch,
-                        )
+                        memory::write_guarded(core, &elf.ram, &runtime_ranges, write, write_epoch)
                     })(),
                     "writeWord" => (|| -> Result<Value> {
                         ensure!(!debugging, "Native debug writes use the paused GDB session");
                         let word: memory::WriteWord = serde_json::from_value(request.params)?;
-                        memory::write_word(&mut core, &elf.ram, word)?;
+                        memory::write_word(core, &elf.ram, word)?;
                         Ok(json!(true))
                     })(),
                     "peripheralRead" => (|| -> Result<Value> {
                         let ranges: Vec<Range> = serde_json::from_value(request.params)?;
                         memory::validate_peripherals(&ranges)?;
-                        Ok(json!(read_ranges(&mut core, &ranges)?))
+                        Ok(json!(read_ranges(core, &ranges)?))
                     })(),
                     "peripheralWrite" => (|| -> Result<Value> {
                         let write: memory::PeripheralWrite = serde_json::from_value(request.params)
                             .context(memory::PeripheralWritePreflight)?;
-                        memory::write_peripheral(&mut core, write)
+                        memory::write_peripheral(core, write)
                     })(),
                     "rtt" => (|| -> Result<Value> {
                         let command: rtt::Request = serde_json::from_value(request.params)?;
-                        rtt_session.run(&mut core, &elf.ram, &runtime_ranges, command)
+                        rtt_session.run(core, &elf.ram, &runtime_ranges, command)
                     })(),
                     "stop" => {
-                        let released = debug
-                            .as_mut()
-                            .map_or(Ok(()), |server| server.release(&mut target));
+                        let released = endpoint.release();
                         reply(&tx, request.id, released.map(|()| json!(true)))?;
                         break;
                     }
@@ -646,16 +706,26 @@ fn run_with_clock(
             clock.sleep(Duration::from_millis(1));
             continue;
         };
-        if held
-            || !current.enabled
-            || debug.as_ref().is_some_and(|server| !server.running())
-            || (!current.graph && !current.sidebar)
-        {
+        if !can_sample {
+            schedule.graph = None;
+            schedule.sidebar = None;
+        }
+        if held || !current.enabled || !can_sample || (!current.graph && !current.sidebar) {
             clock.sleep(Duration::from_millis(1));
             continue;
         }
         let start = clock.now_ms();
         let recipe = schedule.due(current, start);
+        // Coalesce cumulative telemetry, without blocking the acquisition loop.
+        if schedule.missed != schedule.reported && start >= schedule.report_at {
+            let event = protocol::control(
+                &json!({"event":"samplingStats", "generation":current.generation, "missedDeadlines":schedule.missed}),
+            );
+            if tx.try_send(event).is_ok() {
+                schedule.reported = schedule.missed;
+            }
+            schedule.report_at = start + 250.0;
+        }
         if recipe == 0 {
             clock.sleep(schedule.delay(current, start).min(if debugging {
                 Duration::from_millis(1)
@@ -672,7 +742,7 @@ fn run_with_clock(
             clock.sleep(Duration::from_millis(1));
             continue;
         }
-        let data = match read_ranges(&mut core, ranges) {
+        let data = match read_ranges(core, ranges) {
             Ok(data) => data,
             Err(error) if debugging => {
                 tx.send(protocol::control(&json!({
@@ -733,5 +803,17 @@ mod tests {
         assert_eq!(scheduler.due(&plan, 10.0), 1);
         assert_eq!(scheduler.due(&plan, 100.0), 3);
         assert_eq!(scheduler.due(&plan, 100.0), 0);
+        assert_eq!(scheduler.missed, 8);
+        assert_eq!(scheduler.due(&plan, 111.0), 1);
+        assert_eq!(scheduler.due(&plan, 120.0), 1);
+        assert_eq!(scheduler.missed, 8);
+        let unlimited = Plan {
+            unlimited: true,
+            ..plan.clone()
+        };
+        let mut all = Schedule::default();
+        all.due(&unlimited, 0.0);
+        all.due(&unlimited, 1000.0);
+        assert_eq!(all.missed, 0);
     }
 }

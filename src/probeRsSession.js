@@ -13,6 +13,7 @@ const CAPABILITIES = Object.freeze({
     write: false,
     guardedWrite: false,
     peripherals: false,
+    rttBatch: false,
     rtt: false
 });
 const unsupported = () =>
@@ -30,7 +31,7 @@ class ProbeRsSamplingSession {
         this.options = options;
         this.handlers = handlers;
         this.clock = { ...SYSTEM_CLOCK, ...options.clock };
-        /** @type {{read: boolean, runtimeRead: boolean, write: boolean, guardedWrite: boolean, peripherals: boolean, rtt: boolean}} */
+        /** @type {{read: boolean, runtimeRead: boolean, write: boolean, guardedWrite: boolean, peripherals: boolean, rttBatch: boolean, rtt: boolean}} */
         this.capabilities = CAPABILITIES;
         this.mode = options.mode === "debug" ? "debug" : "standalone";
         this.stopped = false;
@@ -53,6 +54,14 @@ class ProbeRsSamplingSession {
             options,
             {
                 onSamples: (message) => this.onSamples(message),
+                onStats: (generation, missed) => {
+                    if (
+                        generation === this.generation &&
+                        Number.isSafeInteger(missed) &&
+                        missed >= this.missedDeadlines
+                    )
+                        this.missedDeadlines = missed;
+                },
                 onSamplingError: (error, generation) => this.samplingFailed(error, generation),
                 onFailure: (error) => this.fail(error)
             },
@@ -67,7 +76,7 @@ class ProbeRsSamplingSession {
         if (this.stopped) throw new Error("Native session already stopped");
         const debug = this.mode === "debug";
         const programming = debug && this.options.native.debug?.images?.length > 0;
-        const method = programming ? "debug.launch" : debug ? "debug.start" : "start";
+        const method = programming ? "debug.launch" : debug ? "debug.start" : "sampling.start";
         const pending = this.client.start(this.options.native, method, programming ? 120000 : 30000);
         this.server.child = this.client.child;
         try {
@@ -95,6 +104,7 @@ class ProbeRsSamplingSession {
                 write: ready.capabilities?.write === true,
                 guardedWrite: ready.capabilities?.guardedWrite === true,
                 peripherals: ready.capabilities?.peripherals === true,
+                rttBatch: ready.capabilities?.rttBatch === true,
                 rtt: ready.capabilities?.rtt === true
             };
             this.linkSpeedKhz = ready.speedKhz;
@@ -162,6 +172,7 @@ class ProbeRsSamplingSession {
     }
     publishPlan(invalidate = true) {
         if (invalidate) this.generation++;
+        this.missedDeadlines = 0;
         this.cancelRuntimeTimer();
         if (!this.ready || this.stopped || this.connectionFailed) return Promise.resolve();
         const { rate, recipes } = this.plan;
@@ -333,7 +344,7 @@ class ProbeRsSamplingSession {
             actualHz: span > 0 ? ((points.length - 1) * 1000) / span : Math.max(runtime.graphHz, runtime.sidebarHz),
             bytesPerSecond: span > 0 ? ((points.at(-1).totalBytes - points[0].totalBytes) * 1000) / span : 0,
             p95DurationMs: durations.length ? durations[Math.ceil(durations.length * 0.95) - 1] : 0,
-            missedDeadlines: 0,
+            missedDeadlines: this.missedDeadlines ?? 0,
             pauseReason: this.pauseReason || (this.stopped ? "stopped" : null),
             consumers: {
                 ...fixed,

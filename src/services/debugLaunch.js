@@ -516,10 +516,16 @@ class DebugLaunch {
             await group.stop();
             this.managedGroup = null;
         }
+        let cleanupError;
         if (server && !group) {
             server.setSamplingEnabled?.(false);
             // Keep the process and lease reachable if exit cannot be confirmed.
-            await server.stop?.();
+            try {
+                await server.stop?.();
+            } catch (error) {
+                if (error.code !== "PROBE_RS_TARGET_CLEANUP_FAILED" || !error.details?.helperExited) throw error;
+                cleanupError = error;
+            }
         }
         if (this.managedServer === server) {
             this.managedServer = null;
@@ -530,6 +536,10 @@ class DebugLaunch {
         }
         if (!group) lease?.release();
         this.host._rtt?.onSessionsChanged();
+        if (cleanupError) {
+            this.host._notices.notify("flash", "mcu-vscode.debug", { level: "error", error: cleanupError });
+            throw cleanupError;
+        }
     }
     armStartupWatchdog(config = undefined) {
         return this.lifecycle.arm(debugStartupTimeoutMs(config), () => this.recoverStartupTimeout());

@@ -13,14 +13,14 @@ async function run() {
     assert(debugTestProvider);
     const native = debugTestProvider._nativeSamplingService;
     const cwd = extension.extensionPath;
-    const executable = native.resolveExecutable({}, cwd);
+    const executable = await native.resolveExecutable({}, cwd);
     const version = await execFile(executable, ["--version"], { timeout: 10000, windowsHide: true });
     assert.match(version.stdout, /protocol=1 probe-rs=0\.32\.0/);
     const manifest = path.join(path.dirname(executable), "manifest.json");
     const valid = await fs.readFile(manifest);
     try {
         await fs.writeFile(manifest, valid.toString().replace(/"sha256"\s*:\s*"[\da-f]+"/, '"sha256":"invalid"'));
-        assert.throws(() => native.resolveExecutable({}, cwd), { code: "PROBE_RS_PACKAGE_INVALID" });
+        await assert.rejects(native.resolveExecutable({}, cwd), { code: "PROBE_RS_PACKAGE_INVALID" });
     } finally {
         await fs.writeFile(manifest, valid);
     }
@@ -28,7 +28,7 @@ async function run() {
     try {
         await fs.rename(executable, absent);
         assert.equal(native.helperIssue({ get: (_key, fallback) => fallback }, cwd), "backend.helperUnavailable");
-        assert.throws(() => native.resolveExecutable({}, cwd), { code: "PROBE_RS_NOT_INSTALLED" });
+        await assert.rejects(native.resolveExecutable({}, cwd), { code: "PROBE_RS_NOT_INSTALLED" });
     } finally {
         await fs.rename(absent, executable);
     }
