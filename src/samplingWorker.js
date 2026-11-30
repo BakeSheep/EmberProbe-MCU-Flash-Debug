@@ -2,6 +2,7 @@
 const { parentPort, workerData, isMainThread } = require("worker_threads");
 const { performance } = require("perf_hooks");
 const { ManagedOpenOcdSession } = require("./liveWatch");
+const { XrDapSamplingSession } = require("./xrdapSession");
 const { serializeError } = require("./services/errorEnvelope");
 const { MAX_COMPOSITE_DEPTH, MAX_COMPOSITE_NODES, MAX_COMPOSITE_BYTES } = require("./dwarf/layoutLimits");
 
@@ -60,12 +61,13 @@ const sampleBytes = (sample) =>
 // Samples are acquired here and queued until the extension host acknowledges a chunk, so a busy host
 // delays delivery instead of slowing the clock. Past the backlog budget the oldest batches are dropped and
 // the host receives one ordered gap marker, so waveforms break instead of bridging the missing interval.
-function run(
-    port,
-    options,
-    makeSession = (config, handlers) => new ManagedOpenOcdSession(config, handlers),
-    now = () => performance.now()
-) {
+function defaultMakeSession(config, handlers) {
+    return config?.backend === "xrdap"
+        ? new XrDapSamplingSession(config, handlers)
+        : new ManagedOpenOcdSession(config, handlers);
+}
+
+function run(port, options, makeSession = defaultMakeSession, now = () => performance.now()) {
     let generation = 0,
         targetInvalidations = 0,
         waiting = false,
@@ -120,6 +122,28 @@ function run(
                 flush();
                 updateHostHold();
             },
+            onSampleFrames(frames, consumers) {
+                if (!Array.isArray(frames) || !frames.length) return;
+                let bytes = 0;
+                for (const frame of frames) {
+                    bytes += 16;
+                    for (const sample of frame.samples || []) bytes += sampleBytes(sample);
+                }
+                const lastT = frames[frames.length - 1].t;
+                queued.push({
+                    frames,
+                    t: lastT,
+                    generation,
+                    preserveSidebarFrames,
+                    consumers: consumers && { graphNames: consumers.graphNames, sidebarNames: consumers.sidebarNames },
+                    bytes,
+                    queuedAt: now()
+                });
+                queuedBytes += bytes;
+                enforceBudget();
+                flush();
+                updateHostHold();
+            },
             onSampleGap(marker) {
                 queued.push({ gap: marker, t: marker.endT, generation, queuedAt: now(), bytes: 128 });
                 queuedBytes += 128;
@@ -139,10 +163,13 @@ function run(
     // The sidebar shows only the latest value of each variable, so a queued sidebar-only tick is replaced
     // by the next one instead of accumulating. Graph ticks are never merged: each one is a waveform point.
     function coalesceSidebar(entry) {
-        if (!sidebarOnly(entry) || entry.preserveSidebarFrames) return;
+        if (!entry.samples || !sidebarOnly(entry) || entry.preserveSidebarFrames) return;
+        for (const previous of queued) {
+            if (previous.frames) return;
+        }
         for (let index = queued.length - 1; index >= 0; index--) {
             const previous = queued[index];
-            if (previous.gap) break;
+            if (previous.gap || !previous.samples) break;
             if (!sidebarOnly(previous) || previous.preserveSidebarFrames || previous.generation !== entry.generation)
                 continue;
             queued.splice(index, 1);
@@ -227,12 +254,19 @@ function run(
             batch.push(
                 entry.gap
                     ? { gap: entry.gap, generation: entry.generation }
-                    : {
-                          samples: entry.samples,
-                          t: entry.t,
-                          generation: entry.generation,
-                          consumers: entry.consumers
-                      }
+                    : entry.frames
+                      ? {
+                            frames: entry.frames,
+                            t: entry.t,
+                            generation: entry.generation,
+                            consumers: entry.consumers
+                        }
+                      : {
+                            samples: entry.samples,
+                            t: entry.t,
+                            generation: entry.generation,
+                            consumers: entry.consumers
+                        }
             );
         }
         waiting = true;

@@ -152,7 +152,9 @@ const TEST_GROUPS = Object.freeze({
         "webview-render-order.test.js",
         "windows-probe-inventory.test.js",
         "write-authorization.test.js",
-        "write-connection.test.js"
+        "write-connection.test.js",
+        "xrdap-plan.test.js",
+        "xrdap-session.test.js"
     ]),
     integration: Object.freeze([
         "adaptive-sampling.test.js",
@@ -269,7 +271,8 @@ const TEST_GROUPS = Object.freeze({
         "write-list-view.test.js",
         "watch-writes.test.js",
         "write-risk-view.test.js",
-        "write-card-display.test.js"
+        "write-card-display.test.js",
+        "xrdap-native-ffi.test.js"
     ]),
     release: Object.freeze(["release-consistency.test.js"])
 });

@@ -51,7 +51,8 @@ const HOST_CONFIRMATION_KEYS = new Set([
     "rtt.logFile.raw",
     "experimental.externalGdb.enabled",
     "experimental.externalGdb.target",
-    "experimental.externalGdb.connectionMode"
+    "experimental.externalGdb.connectionMode",
+    "xrdap.spec"
 ]);
 
 module.exports = { SETTINGS, SETTING_SCHEMAS, HOST_CONFIRMATION_KEYS };

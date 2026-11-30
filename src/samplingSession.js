@@ -15,6 +15,7 @@ class SamplingSession {
         this.deliveryEnabled = this.mode !== "debug";
         this.stopped = false;
         this.generation = 0;
+        this._drainingGeneration = null;
         this._workerTargetEpoch = 0;
         this._targetInvalidations = 0;
         this._workerTargetInvalidations = 0;
@@ -41,10 +42,17 @@ class SamplingSession {
             }
             if (message.event === "samples") {
                 try {
+                    const isXrDapDrain = this.options.backend === "xrdap" && this._drainingGeneration !== null;
                     for (const batch of message.batch) {
-                        if (batch.generation !== this.generation || !this.deliveryEnabled || this.stopping) continue;
+                        const allowDraining = isXrDapDrain && batch.generation === this._drainingGeneration;
+                        if (
+                            !allowDraining &&
+                            (batch.generation !== this.generation || !this.deliveryEnabled || this.stopping)
+                        )
+                            continue;
                         // Backlog drops and connection recovery mark gaps before later samples.
                         if (batch.gap) this.handlers.onSampleGap?.(batch.gap);
+                        else if (batch.frames) this.handlers.onSampleFrames?.(batch.frames, batch.consumers);
                         else this.handlers.onSample?.(batch.samples, batch.t, batch.consumers);
                     }
                 } finally {
@@ -216,19 +224,24 @@ class SamplingSession {
     stop(...args) {
         if (this.exited) return this.confirmChildExit();
         if (!this.stopping) {
+            const discardPending = args[0]?.discardPending === true;
+            this._drainingGeneration = this.options.backend === "xrdap" && !discardPending ? this.generation : null;
             this.samplingEnabled = false;
             this.generation++;
             this.stopping = this.request("stop", args)
                 .then(async (response) => {
+                    this._drainingGeneration = null;
                     if (response.result !== true) return false;
                     await this.worker.terminate();
                     return this.confirmChildExit();
                 })
                 .catch(async (error) => {
+                    this._drainingGeneration = null;
                     if (this.exited) return this.confirmChildExit();
                     throw error;
                 })
                 .finally(() => {
+                    this._drainingGeneration = null;
                     this.stopping = null;
                 });
         }

@@ -3,25 +3,28 @@
 const DEFAULT_FREQUENCY_HZ = 30;
 const MIN_FREQUENCY_HZ = 0.1;
 const MAX_FREQUENCY_HZ = 200;
+const XRDAP_MAX_FREQUENCY_HZ = 5000;
 
-function normalizeFrequencyHz(value, fallback = DEFAULT_FREQUENCY_HZ) {
+function normalizeFrequencyHz(value, fallback = DEFAULT_FREQUENCY_HZ, maxHz = MAX_FREQUENCY_HZ) {
     const number = Number(value);
     if (!Number.isFinite(number)) return fallback;
-    return Math.min(MAX_FREQUENCY_HZ, Math.max(MIN_FREQUENCY_HZ, Math.round(number * 10) / 10));
+    return Math.min(maxHz, Math.max(MIN_FREQUENCY_HZ, Math.round(number * 10) / 10));
 }
 
-function intervalMsFromHz(value) {
-    return 1000 / normalizeFrequencyHz(value);
+function intervalMsFromHz(value, maxHz = MAX_FREQUENCY_HZ) {
+    return 1000 / normalizeFrequencyHz(value, DEFAULT_FREQUENCY_HZ, maxHz);
 }
 
-function clampSamplingIntervalMs(value, fallback) {
+function clampSamplingIntervalMs(value, fallback, minMs = 5) {
     const interval = Number(value);
-    return Number.isFinite(interval) ? Math.min(10000, Math.max(5, interval)) : fallback;
+    return Number.isFinite(interval) ? Math.min(10000, Math.max(minMs, interval)) : fallback;
 }
 
-function frequencyHzFromInterval(intervalMs) {
+function frequencyHzFromInterval(intervalMs, maxHz = MAX_FREQUENCY_HZ) {
     const interval = Number(intervalMs);
-    return Number.isFinite(interval) && interval > 0 ? normalizeFrequencyHz(1000 / interval) : DEFAULT_FREQUENCY_HZ;
+    return Number.isFinite(interval) && interval > 0
+        ? normalizeFrequencyHz(1000 / interval, DEFAULT_FREQUENCY_HZ, maxHz)
+        : DEFAULT_FREQUENCY_HZ;
 }
 
 function configuredFrequencyHz(configuration) {
@@ -32,6 +35,7 @@ module.exports = {
     DEFAULT_FREQUENCY_HZ,
     MIN_FREQUENCY_HZ,
     MAX_FREQUENCY_HZ,
+    XRDAP_MAX_FREQUENCY_HZ,
     normalizeFrequencyHz,
     intervalMsFromHz,
     clampSamplingIntervalMs,
