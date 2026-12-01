@@ -1,5 +1,7 @@
 "use strict";
 
+const { XRDAP_MIN_FREQUENCY_HZ } = require("./samplingFrequency");
+
 const MAX_XRDAP_ITEMS = 32;
 const ALLOWED_SCALAR_SIZES = new Set([1, 2, 4, 8]);
 const DEFAULT_UNLIMITED_PERIOD_US = 200;
@@ -50,7 +52,7 @@ function compileXrDapPlan({
             return { supported: false, reason: "unsupported_size" };
         }
         const addr = Number(item.address);
-        if (!Number.isInteger(addr) || addr < 0 || addr > 0xffffffff) {
+        if (!Number.isInteger(addr) || addr < 0 || addr + size > 0x100000000) {
             return { supported: false, reason: "invalid_address" };
         }
         const align = size === 8 ? 4 : size;
@@ -89,7 +91,8 @@ function compileXrDapPlan({
     if (unlimitedActive) {
         periodUs = clampPeriodUs(unlimitedPeriodUs, DEFAULT_UNLIMITED_PERIOD_US);
     } else if (graphNames.length > 0) {
-        const hz = Math.max(0.1, Number(frequencyHz) || 30);
+        const hz = Number(frequencyHz) || 30;
+        if (hz < XRDAP_MIN_FREQUENCY_HZ) return { supported: false, reason: "frequency_too_low" };
         periodUs = clampPeriodUs(1_000_000 / hz, 33333);
     } else {
         periodUs = MAX_PERIOD_US;
@@ -105,8 +108,7 @@ function compileXrDapPlan({
     };
 }
 
-function isXrDapProbeCandidate(probeInfo = {}, options = {}) {
-    if (typeof options.xrdapSpec === "string" && options.xrdapSpec.trim()) return true;
+function isXrDapProbeCandidate(probeInfo = {}) {
     const vid = String(probeInfo?.vid || "").toLowerCase();
     const pid = String(probeInfo?.pid || "").toLowerCase();
     if (vid === "1d50" && pid === "6199") return true;
@@ -114,29 +116,14 @@ function isXrDapProbeCandidate(probeInfo = {}, options = {}) {
     if (/^XRobot-XRDAP-/i.test(serial)) return true;
     const name = String(probeInfo?.name || "");
     if (/\bXR-DAP\b/i.test(name)) return true;
-    const host = String(options.tcpHost || probeInfo?.host || "");
+    const host = String(probeInfo?.host || "");
     if (/^xrdap-[0-9a-f]+\.local(?::\d+)?$/i.test(host) || /:3241$/.test(host)) return true;
     return false;
-}
-
-function buildXrDapSpecFromProbe(probeInfo = {}, options = {}) {
-    if (typeof options.xrdapSpec === "string" && options.xrdapSpec.trim()) {
-        return options.xrdapSpec.trim();
-    }
-    const serial = String(probeInfo?.serial || "").trim();
-    if (/^XRobot-XRDAP-/i.test(serial)) return `usb:${serial}`;
-    const host = String(options.tcpHost || probeInfo?.host || "").trim();
-    if (host) return `tcp:${host}`;
-    const vid = String(probeInfo?.vid || "").toLowerCase();
-    const pid = String(probeInfo?.pid || "").toLowerCase();
-    if (vid === "1d50" && pid === "6199") return "usb";
-    return "";
 }
 
 module.exports = {
     MAX_XRDAP_ITEMS,
     DEFAULT_UNLIMITED_PERIOD_US,
     compileXrDapPlan,
-    isXrDapProbeCandidate,
-    buildXrDapSpecFromProbe
+    isXrDapProbeCandidate
 };

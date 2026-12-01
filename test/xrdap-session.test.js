@@ -7,6 +7,7 @@ const path = require("path");
 const { EventEmitter } = require("events");
 const { scenario } = require("./helpers/scenario");
 const { FakeClock } = require("./helpers/fake-clock");
+const { waitFor } = require("./helpers/wait");
 const { XrDapSamplingSession } = require("../src/xrdapSession");
 const { run: runWorker } = require("../src/samplingWorker");
 const { SamplingArchive } = require("../src/services/samplingArchive");
@@ -41,7 +42,7 @@ async function testSessionLifecycleAndDrain() {
                 {
                     tick: 0,
                     probeUs: 1000,
-                    hostUnixUs: 1_700_000_000_000n,
+                    hostUnixUs: 1_700_000_000_000_000n,
                     presentBitmap: 3,
                     failBitmap: 0,
                     values: [10, 20]
@@ -49,7 +50,7 @@ async function testSessionLifecycleAndDrain() {
                 {
                     tick: 1,
                     probeUs: 1200,
-                    hostUnixUs: 1_700_000_000_200n,
+                    hostUnixUs: 1_700_000_000_000_200n,
                     presentBitmap: 3,
                     failBitmap: 0,
                     values: [11, 21]
@@ -71,7 +72,7 @@ async function testSessionLifecycleAndDrain() {
                 {
                     tick: 2,
                     probeUs: 1400,
-                    hostUnixUs: 1_700_000_000_100n,
+                    hostUnixUs: 1_700_000_000_000_100n,
                     presentBitmap: 3,
                     failBitmap: 0,
                     values: [12, 22]
@@ -197,6 +198,279 @@ async function testSessionLifecycleAndDrain() {
     assert.strictEqual(calls[calls.length - 1], "close");
 }
 
+function subStartStatusError(command, status) {
+    const text =
+        status === 0x04
+            ? `命令 0x${command.toString(16).toUpperCase()} 返回状态 0x04：没有连接目标（这次会话还没有 DAP_Connect，或读 AP 的 CSW 失败）`
+            : `命令 0x${command.toString(16).toUpperCase()} 返回状态 0x${status.toString(16).toUpperCase()}：当前状态不允许`;
+    return Object.assign(new Error(text), { code: "XRDAP_STATUS", rc: -5, command, status });
+}
+
+function createSubStartNative(handler) {
+    const connects = [];
+    const calls = [];
+    const native = {
+        available: true,
+        async open() {
+            calls.push("open");
+            return { handle: 1 };
+        },
+        async connectSwd(_handle, clockHz) {
+            connects.push(clockHz);
+            calls.push(`connect:${clockHz}`);
+            return 0x2ba01477;
+        },
+        async info() {
+            calls.push("info");
+            return { version: 2, features: 0x7f, maxItems: 32, maxDepth: 8, ringBytes: 4096, packetSize: 1024 };
+        },
+        async readStatic(_handle, items) {
+            calls.push("readStatic");
+            return items.map((item) => ({ id: item.id, status: 0, value: 0 }));
+        },
+        async subStart(handle, periodUs, dropNewOnFull, items) {
+            calls.push("subStart");
+            return handler(handle, periodUs, dropNewOnFull, items);
+        },
+        async subPoll() {
+            calls.push("subPoll");
+            return {
+                writtenFrames: 0,
+                pendingFrames: 0,
+                remainingBytes: 0,
+                dropped: 0,
+                skipped: 0,
+                ringBytes: 4096,
+                suggestedWaitMs: 5,
+                samplingOnProbe: false
+            };
+        },
+        async subStop() {
+            calls.push("subStop");
+        },
+        async close() {
+            calls.push("close");
+        }
+    };
+    return { native, connects, calls };
+}
+
+function createReadFailureHarness(failBitmapForPoll, { sidebarItems = [], stallAfterRestart = false } = {}) {
+    const clock = new FakeClock();
+    let starts = 0;
+    let tick = 0;
+    let items = [];
+    let sampling = false;
+    const { native, connects, calls } = createSubStartNative((_handle, _period, _drop, nextItems) => {
+        items = nextItems;
+        starts++;
+        sampling = true;
+    });
+    const { subPoll, subStop } = native;
+    native.subPoll = async (_handle, outBuf) => {
+        const meta = await subPoll();
+        if (!sampling || (starts > 1 && stallAfterRestart)) return { ...meta, samplingOnProbe: sampling };
+        const probeUs = clock.now() * 1000;
+        const frame = {
+            tick: tick++,
+            probeUs,
+            hostUnixUs: probeUs,
+            presentBitmap: (1 << items.length) - 1,
+            failBitmap: failBitmapForPoll(starts, clock.now()),
+            values: [0, 0]
+        };
+        packTestFrames([frame], items.length).copy(outBuf);
+        return { ...meta, writtenFrames: 1, suggestedWaitMs: 50, samplingOnProbe: true };
+    };
+    native.subStop = async () => {
+        await subStop();
+        sampling = false;
+    };
+    const frames = [];
+    const statuses = [];
+    const errors = [];
+    const session = new XrDapSamplingSession(
+        { clock, native },
+        {
+            onSampleFrames: (batch) => frames.push(...batch),
+            onStatus: (message) => statuses.push({ ...message, ...session.stats() }),
+            onDisconnect: (error) => errors.push(error)
+        }
+    );
+    session.setSamplingPlan({
+        graphItems: [{ name: "uwTick", address: 0x2000274c, size: 4 }],
+        sidebarItems,
+        graphIntervalMs: 5
+    });
+    session.setSamplingEnabled(true);
+    return { session, clock, native, connects, calls, frames, statuses, errors };
+}
+
+async function testReadFailuresRestartSampling() {
+    const { session, clock, connects, calls, frames, statuses, errors } = createReadFailureHarness((starts) =>
+        starts === 1 ? 1 : 0
+    );
+    await session.start();
+    await clock.advance(1000);
+    const failed = session.stats();
+    assert.ok(failed.xrdapFrameHz > 0 && failed.bytesPerSecond > 0);
+    assert.strictEqual(failed.actualHz, 0);
+    assert.strictEqual(failed.consumers.graphHz, 0);
+    assert.ok(failed.xrdapFailedReads > 0);
+    assert.ok(frames.every((frame) => frame.samples[0].bytes === null));
+
+    await clock.advance(1000);
+    const recovered = session.stats();
+    assert.ok(recovered.actualHz > 0);
+    assert.ok(recovered.xrdapFailedReads >= failed.xrdapFailedReads);
+    assert.deepStrictEqual(connects, [4_000_000, 4_000_000]);
+    assert.deepStrictEqual(
+        calls.filter((call) => call !== "subPoll"),
+        [
+            "open",
+            "connect:4000000",
+            "info",
+            "readStatic",
+            "subStart",
+            "subStop",
+            "readStatic",
+            "connect:4000000",
+            "readStatic",
+            "subStart"
+        ]
+    );
+    assert.deepStrictEqual(recovered.xrdapReadRecovery, {
+        state: "recovered",
+        staticRead: [{ name: "uwTick", address: 0x2000274c, status: 0 }]
+    });
+    assert.strictEqual(frames.at(-1).samples[0].bytes.readUInt32LE(), 0, "zero is a valid read");
+    assert.deepStrictEqual(
+        statuses.map(({ key, recoveringSampling }) => [key, recoveringSampling]),
+        [
+            ["live.xrdapReadRecovering", true],
+            ["sb.sampling", false]
+        ]
+    );
+    assert.deepStrictEqual(errors, []);
+    await session.stop();
+}
+
+async function testPartialFailureKeepsOtherConsumerSampling() {
+    const { session, clock, connects, calls } = createReadFailureHarness(() => 2, {
+        sidebarItems: [{ name: "other", address: 0x20000000, size: 4 }]
+    });
+    await session.start();
+    await clock.advance(3500);
+    const stats = session.stats();
+    assert.strictEqual(stats.actualHz, 0);
+    assert.strictEqual(stats.consumers.graphHz, 0);
+    assert.ok(stats.consumers.sidebarHz > 0);
+    assert.ok(stats.xrdapFailedReads > 0);
+    assert.strictEqual(stats.xrdapReadRecovery, null);
+    assert.deepStrictEqual(connects, [4_000_000]);
+    assert.strictEqual(calls.filter((call) => call === "subStart").length, 1);
+    await session.stop();
+}
+
+async function testReadFailureRecoveryIsBounded() {
+    for (const stallAfterRestart of [false, true]) {
+        const { session, clock, calls, errors } = createReadFailureHarness(() => 1, { stallAfterRestart });
+        await session.start();
+        await clock.advance(4000);
+        assert.strictEqual(session.samplingEnabled, false);
+        assert.strictEqual(session.stats().recoveringSampling, false);
+        assert.strictEqual(calls.filter((call) => call === "subStart").length, 2);
+        assert.strictEqual(errors.length, 1);
+        assert.strictEqual(errors[0].code, "XRDAP_SAMPLE_READ_FAILED");
+        assert.strictEqual(errors[0].details.xrdapReadRecovery.state, "failed");
+        assert.ok(errors[0].details.xrdapFailedReads > 0);
+        await session.stop();
+        assert.strictEqual(calls.at(-1), "close");
+    }
+}
+
+async function testStopCancelsReadRecovery() {
+    const { session, clock, native, calls, connects, errors } = createReadFailureHarness(() => 1);
+    const { readStatic } = native;
+    let finishRead;
+    const readPending = new Promise((resolve) => {
+        finishRead = resolve;
+    });
+    native.readStatic = async (...args) => {
+        const results = await readStatic(...args);
+        if (args[1][0].name === "uwTick") await readPending;
+        return results;
+    };
+    await session.start();
+    await clock.advance(1600);
+    assert.strictEqual(calls.at(-1), "readStatic");
+    assert.strictEqual(session.stats().recoveringSampling, true);
+    const stopped = session.stop();
+    finishRead();
+    await stopped;
+    assert.deepStrictEqual(connects, [4_000_000]);
+    assert.strictEqual(session.stats().recoveringSampling, false);
+    assert.strictEqual(calls.at(-1), "close");
+    assert.deepStrictEqual(errors, []);
+}
+
+async function testSubStartFallsBackToSafeClock() {
+    const clock = new FakeClock();
+    let attempts = 0;
+    const { native, connects } = createSubStartNative(async () => {
+        attempts++;
+        if (attempts === 1) throw subStartStatusError(0x83, 0x04);
+    });
+    const statuses = [];
+    const session = new XrDapSamplingSession(
+        { spec: "usb:XRobot-XRDAP-AABB", clockHz: 20_000_000, native, clock },
+        { onStatus: (message) => statuses.push(message) }
+    );
+    session.setSamplingPlan({
+        graphItems: [{ name: "a", address: 0x20000000, size: 4 }],
+        graphIntervalMs: 1
+    });
+    session.setSamplingEnabled(true);
+    await session.start();
+    assert.deepStrictEqual(connects, [20_000_000, 4_000_000]);
+    assert.strictEqual(attempts, 2);
+    assert.strictEqual(session.stats().adapterSpeedKhz, 4000);
+    assert.deepStrictEqual(session.clockFallback, { from: 20000, to: 4000 });
+    assert.deepStrictEqual(statuses, [
+        {
+            key: "live.xrdapClockFallback",
+            params: { from: 20000, to: 4000 },
+            severity: "warning"
+        }
+    ]);
+    await session.stop();
+}
+
+async function testSubStartKeepsClockForOtherFailures() {
+    const clock = new FakeClock();
+    const { native, connects, calls } = createSubStartNative(async () => {
+        throw subStartStatusError(0x83, 0x02);
+    });
+    const statuses = [];
+    const session = new XrDapSamplingSession(
+        { spec: "usb:XRobot-XRDAP-AABB", clockHz: 20_000_000, native, clock },
+        { onStatus: (message) => statuses.push(message) }
+    );
+    session.setSamplingPlan({
+        graphItems: [{ name: "a", address: 0x20000000, size: 4 }],
+        graphIntervalMs: 1
+    });
+    session.setSamplingEnabled(true);
+    await assert.rejects(
+        () => session.start(),
+        (error) => error.code === "XRDAP_STATUS" && error.status === 0x02
+    );
+    assert.deepStrictEqual(connects, [20_000_000]);
+    assert.strictEqual(statuses.length, 0);
+    assert.strictEqual(calls.filter((call) => call === "subStart").length, 1);
+    assert.strictEqual(calls.includes("close"), true);
+}
+
 async function testWorkerBatchingAndArchiveAppendFrames() {
     const outbound = [];
     let sessionHandlers;
@@ -249,6 +523,93 @@ async function testWorkerBatchingAndArchiveAppendFrames() {
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }
+}
+
+async function testWorkerSubscriptionGenerationAndDrain() {
+    const clock = new FakeClock();
+    const outbound = [];
+    const port = new EventEmitter();
+    port.postMessage = (message) => outbound.push(message);
+    const starts = [];
+    let value = 100;
+    const { native } = createSubStartNative((_handle, _period, _drop, items) => starts.push(items[0].name));
+    const poll = native.subPoll;
+    native.subPoll = async (_handle, buffer) => {
+        packTestFrames(
+            [
+                {
+                    tick: value,
+                    probeUs: value,
+                    hostUnixUs: 1_700_000_000_000_000n + BigInt(value),
+                    presentBitmap: 1,
+                    failBitmap: 0,
+                    values: [value++]
+                }
+            ],
+            1
+        ).copy(buffer);
+        return { ...(await poll()), writtenFrames: 1 };
+    };
+    runWorker(port, { backend: "xrdap" }, (_cfg, handlers) => new XrDapSamplingSession({ native, clock }, handlers));
+    const request = async (id, method, args = [], generation = 0) => {
+        port.emit("message", { id, method, args, generation });
+        await waitFor(() => outbound.some((msg) => msg.id === id));
+        return outbound.find((msg) => msg.id === id);
+    };
+    const plan = (name) => ({ graphItems: [{ name, address: 0x20000000, size: 4 }], unlimited: true });
+    await request(1, "setSamplingPlan", [plan("old")], 1);
+    await request(2, "setSamplingEnabled", [true], 2);
+    await request(3, "start");
+    await request(4, "setDeliveryHold", [true]);
+    await request(5, "setSamplingPlan", [plan("new")], 3);
+    await waitFor(() => starts.length === 2);
+    const ack = () => port.emit("message", { ack: true });
+    const stopped = request(6, "stop", [{}], 4);
+    await waitFor(() => outbound.some((msg) => msg.event === "samples" && msg.state.stopped));
+    assert.deepStrictEqual(starts, ["old", "new"]);
+    assert.ok(!outbound.some((msg) => msg.id === 6), "stop must wait for delivery");
+    const delivered = outbound.filter((msg) => msg.event === "samples").flatMap((msg) => msg.batch);
+    assert.deepStrictEqual(
+        delivered.map((b) => [b.generation, b.frames[0].samples[0].name]),
+        [
+            [2, "old"],
+            [3, "new"]
+        ]
+    );
+    ack();
+    assert.strictEqual((await stopped).result, true);
+}
+
+async function testReadOnlyPeripheralWidths() {
+    const { native } = createSubStartNative(() => {});
+    let requests = [];
+    native.readStatic = async (_handle, items) => {
+        requests.push(items);
+        return items.map(() => ({ value: 0x12345678, status: 0 }));
+    };
+    const session = new XrDapSamplingSession({ native, clock: new FakeClock() });
+    await session.start();
+    requests = [];
+    const address = 0x40000000;
+    const reads = [
+        { address, size: 1 },
+        { address: address + 2, size: 2 },
+        { address: address + 4, size: 4 }
+    ];
+    assert.deepStrictEqual((await session.peripheralTransaction({ reads })).reads, [
+        [0x78],
+        [0x78, 0x56],
+        [0x78, 0x56, 0x34, 0x12]
+    ]);
+    assert.deepStrictEqual(
+        requests[0].map(({ size }) => size),
+        [1, 2, 4]
+    );
+    await assert.rejects(session.peripheralTransaction({ writes: [{ ...reads[0], bytes: [1], expected: [0] }] }), {
+        code: "PERIPHERAL_ACCESS_UNSUPPORTED"
+    });
+    assert.strictEqual(requests.length, 1);
+    await session.stop();
 }
 
 function testRateTitleXrDapFormatting() {
@@ -315,7 +676,7 @@ function testRateTitleXrDapFormatting() {
 async function testSessionReadOnce64AndWriteAndVerify() {
     const clock = new FakeClock();
     const memory = new Map([[0x2000_0000, Buffer.from([1, 2, 3, 4, 5, 6, 7, 8])]]);
-    let nextFailStatus = 0;
+    let failingAddress = null;
     const native = {
         available: true,
         async open() {
@@ -339,19 +700,18 @@ async function testSessionReadOnce64AndWriteAndVerify() {
             });
         },
         async writeStatic(_h, items) {
-            if (nextFailStatus !== 0) {
-                return items.map((it) => ({ id: it.id, status: nextFailStatus }));
-            }
-            for (const it of items) {
-                memory.set(it.addr, Buffer.from(it.bytes));
-            }
-            return items.map((it) => ({ id: it.id, status: 0 }));
+            return items.map(({ id, addr, bytes }) => {
+                if (addr === failingAddress) return { id, status: 0x1f };
+                memory.set(addr, Buffer.from(bytes));
+                return { id, status: 0 };
+            });
         },
         async close() {}
     };
 
     const session = new XrDapSamplingSession({ spec: "usb:test", native, clock });
     await session.start();
+    assert.strictEqual(session.stats().canWrite, true);
 
     const read64 = await session.readOnce([{ name: "v64", address: 0x2000_0000, size: 8 }]);
     assert.strictEqual(read64.length, 1);
@@ -375,20 +735,98 @@ async function testSessionReadOnce64AndWriteAndVerify() {
         (err) => err && err.code === "WRITE_TARGET_CHANGED"
     );
 
-    nextFailStatus = 0x1f;
+    failingAddress = 0x2000_0000;
     await assert.rejects(
-        () => session.writeAndVerify([{ name: "v64", address: 0x2000_0000, bytes: newBytes }]),
-        (err) => err && err.code === "XRDAP_WRITE_FAILED"
+        () =>
+            session.writeAndVerify([
+                { name: "v64", address: failingAddress, bytes: newBytes },
+                { name: "other", address: 0x2000_0010, bytes: Buffer.from([42, 0, 0, 0]) }
+            ]),
+        {
+            code: "XRDAP_WRITE_FAILED",
+            retryable: false,
+            details: {
+                status: 0x1f,
+                written: true,
+                writtenItems: 1,
+                totalItems: 2,
+                resultUnknown: true,
+                verified: false
+            }
+        }
     );
+    assert.strictEqual(memory.get(0x2000_0010).readUInt32LE(0), 42);
 
     await session.stop();
 }
 
+async function testWriteRejectsStaleTargetAndMissingCapability() {
+    const { native, calls } = createSubStartNative(() => {});
+    native.writeStatic = async () => {
+        calls.push("writeStatic");
+        return [{ status: 0 }];
+    };
+    const clock = new FakeClock();
+    const session = new XrDapSamplingSession({ native, clock });
+    await session.start();
+    const item = { name: "gain", address: 0x2000_0000, bytes: Buffer.from([1, 0, 0, 0]) };
+    const readStatic = native.readStatic;
+    native.readStatic = async (...args) => {
+        const result = await readStatic(...args);
+        session.invalidateTarget();
+        return result;
+    };
+    await assert.rejects(session.writeAndVerify([item]), {
+        code: "WRITE_TARGET_CHANGED",
+        details: { written: false, writtenItems: 0, totalItems: 1, resultUnknown: false, verified: false }
+    });
+    await session.stop();
+
+    const info = native.info;
+    const readOnly = new XrDapSamplingSession({
+        native: {
+            ...native,
+            readStatic,
+            async info() {
+                const capabilities = await info();
+                return { ...capabilities, features: capabilities.features & ~(1 << 1) };
+            }
+        },
+        clock
+    });
+    await readOnly.start();
+    assert.strictEqual(readOnly.stats().canWrite, false);
+    await assert.rejects(readOnly.writeAndVerify([item]), { code: "XRDAP_WRITE_UNAVAILABLE" });
+    assert.ok(!calls.includes("writeStatic"));
+    await readOnly.stop();
+}
+
 (async () => {
     await scenario("XrDapSamplingSession lifecycle, monotonic clamp, drain on stop", testSessionLifecycleAndDrain);
+    await scenario("XRDAP SUB_START 0x04 retries at 4 MHz", testSubStartFallsBackToSafeClock);
+    await scenario("XRDAP SUB_START keeps the clock for other statuses", testSubStartKeepsClockForOtherFailures);
+    await scenario(
+        "XRDAP reports successful sample rates and restarts after all reads fail",
+        testReadFailuresRestartSampling
+    );
+    await scenario(
+        "XRDAP keeps sampling when another consumer still receives data",
+        testPartialFailureKeepsOtherConsumerSampling
+    );
+    await scenario("XRDAP stops after one recovery attempt without data", testReadFailureRecoveryIsBounded);
+    await scenario("XRDAP does not reconnect if stopped during the recovery read", testStopCancelsReadRecovery);
+    await scenario(
+        "XR-DAP subscription generation and acknowledged stop drain",
+        testWorkerSubscriptionGenerationAndDrain
+    );
+    await scenario("XR-DAP peripheral reads keep widths and reject writes", testReadOnlyPeripheralWidths);
     await scenario(
         "XrDapSamplingSession 8-byte readOnce and online writeAndVerify",
         testSessionReadOnce64AndWriteAndVerify
+    );
+    await scenario(
+        "XR-DAP writes require the current target and write capability",
+        testWriteRejectsStaleTargetAndMissingCapability
     );
     await scenario(
         "samplingWorker multi-frame IPC and SamplingArchive.appendFrames",

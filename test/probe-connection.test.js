@@ -757,6 +757,25 @@ async function main() {
         assert.deepStrictEqual(passed, [[cache, first.cacheKey]]);
     });
 
+    await scenario("An anonymous selected USB attachment cannot be replaced", () => {
+        const config = {
+            probe: "cmsis-dap.cfg",
+            successfulConnection: { version: 3, source: "user", deviceId: "selected", probe: "cmsis-dap.cfg" }
+        };
+        const selected = { id: "selected", family: "cmsis-dap", serial: "", attachmentId: "port-a" };
+        const replacement = { id: "replacement", family: "cmsis-dap", serial: "XRobot-XRDAP-2" };
+        assert.strictEqual(
+            resolveProbeConnection(config, { available: true, devices: [selected] }).deviceId,
+            selected.id
+        );
+        assert.throws(() => resolveProbeConnection(config, { available: true, devices: [replacement] }), {
+            code: "PROBE_SELECTED_NOT_FOUND"
+        });
+        assert.throws(() => resolveProbeConnection(config, { available: true, partial: true, devices: [selected] }), {
+            code: "PROBE_IDENTITY_UNVERIFIED"
+        });
+    });
+
     await scenario("Open HID-only Windows CMSIS-DAP probes through the HID backend", async () => {
         const { createProbeProfile } = require("../skills/_emberprobe/probe-profile");
         const device = (services) => ({

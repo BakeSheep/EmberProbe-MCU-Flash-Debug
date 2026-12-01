@@ -137,6 +137,27 @@ function makeController(host, options = {}) {
 }
 
 (async () => {
+    await scenario("Starting RTT switches an XR-DAP Live Watch host to OpenOCD before attachment", async () => {
+        const { session, calls } = fakeHostSession();
+        const host = fakeHost({
+            _sampling: {
+                running: true,
+                session: {
+                    options: { backend: "xrdap" },
+                    rttControl: () => assert.fail("XR-DAP received an RTT request")
+                },
+                async shareWithRtt() {
+                    this.session = session;
+                }
+            }
+        });
+        const { controller } = makeController(host, { net: { connect: idleSocket } });
+        const started = await controller.start({ origin: "agent" });
+        assert.strictEqual(started.source, "live-watch");
+        assert.ok(calls.some((request) => request.operation === "start"));
+        await controller.stop();
+    });
+
     await scenario(
         "Agent mode overrides reject before probe access and frozen settings cannot add later writes",
         async () => {

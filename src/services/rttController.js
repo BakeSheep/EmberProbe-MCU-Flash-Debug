@@ -221,7 +221,15 @@ class RttController {
             if (this.state === "stop-failed") throw this._exitUnconfirmed();
             if (origin === "auto" && (this.state !== "stopped" || !this._selectHost()?.session)) return this.status();
             const settings = rttStartSettings(this._settings(), origin);
-            const selection = this._selectHost();
+            let selection = this._selectHost();
+            if (
+                !selection &&
+                this.host._sampling?.running &&
+                this.host._sampling.session?.options?.backend === "xrdap"
+            ) {
+                await this.host._sampling.shareWithRtt();
+                selection = this._selectHost();
+            }
             if (selection?.blocked === "multicore")
                 throw rttError("RTT_MULTICORE_UNSUPPORTED", "RTT control is unavailable for multicore debug sessions");
             if (selection?.blocked) throw probeBusy("The debug server is starting; start RTT once it is ready");
@@ -276,6 +284,10 @@ class RttController {
     // queued change that may produce one.
     holdsProbe() {
         return !!this._ownSession || this.state === "running" || this.state === "starting" || this._queued > 0;
+    }
+
+    requiresSharedSampling() {
+        return this.holdsProbe() || this.state === "pending-host" || this._autoStartEnabled();
     }
 
     // A probe operation that will take the connection over (debug start, live watch, flash) asks RTT to release
@@ -391,7 +403,12 @@ class RttController {
                 return { blocked: "debug-starting" };
             return { session: managed, source: "debug-server" };
         }
-        if (this.host._sampling?.running && this.host._sampling.session)
+        if (
+            this.host._sampling?.running &&
+            !this.host._sampling.closing &&
+            this.host._sampling.session &&
+            this.host._sampling.session.options?.backend !== "xrdap"
+        )
             return { session: this.host._sampling.session, source: "live-watch" };
         return null;
     }

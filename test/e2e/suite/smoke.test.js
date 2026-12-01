@@ -70,10 +70,12 @@ async function run() {
     const config = vscode.workspace.getConfiguration("emberprobe");
     assert.strictEqual(config.get("tclPort"), 6666);
     assert.strictEqual(config.get("sampleFrequencyHz"), 30);
+    assert.strictEqual(config.get("xrdap.spec"), "");
+    assert.strictEqual(config.get("xrdap.unlimitedPeriodUs"), 200);
     const settings = extension.packageJSON.contributes.configuration.flatMap((group) =>
         Object.entries(group.properties)
     );
-    assert.strictEqual(settings.length, 36);
+    assert.strictEqual(settings.length, 38);
     for (const [key, setting] of settings)
         assert.deepStrictEqual(
             vscode.workspace.getConfiguration().inspect(key)?.defaultValue,

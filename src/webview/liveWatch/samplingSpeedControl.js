@@ -100,6 +100,8 @@
 
         function resolveAdaptiveDisplayKhz() {
             if (state.adapterSpeedKhz > 0) return state.adapterSpeedKhz;
+            // XR-DAP reports the live clock in every status but has no tuned/fallback adaptive state.
+            if (Number.isFinite(state.effectiveKhz) && state.effectiveKhz > 0) return state.effectiveKhz;
             if (Number.isFinite(state.adaptiveEffectiveKhz) && state.adaptiveEffectiveKhz > 0)
                 return state.adaptiveEffectiveKhz;
             return null;

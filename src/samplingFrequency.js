@@ -3,6 +3,7 @@
 const DEFAULT_FREQUENCY_HZ = 30;
 const MIN_FREQUENCY_HZ = 0.1;
 const MAX_FREQUENCY_HZ = 200;
+const XRDAP_MIN_FREQUENCY_HZ = 20;
 const XRDAP_MAX_FREQUENCY_HZ = 100000;
 
 function normalizeFrequencyHz(value, fallback = DEFAULT_FREQUENCY_HZ, maxHz = MAX_FREQUENCY_HZ) {
@@ -35,6 +36,7 @@ module.exports = {
     DEFAULT_FREQUENCY_HZ,
     MIN_FREQUENCY_HZ,
     MAX_FREQUENCY_HZ,
+    XRDAP_MIN_FREQUENCY_HZ,
     XRDAP_MAX_FREQUENCY_HZ,
     normalizeFrequencyHz,
     intervalMsFromHz,

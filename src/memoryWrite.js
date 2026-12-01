@@ -235,8 +235,7 @@ async function variableWriteTransaction(
     }
 }
 
-// SVD transactions preserve access widths and never halt or retry a write.
-async function peripheralTransaction(session, request, timeoutMs = 5000) {
+function normalizePeripheralTransaction(request) {
     const reads = request?.reads || [];
     const writes = request?.writes || [];
     const endian = request?.endian || "little";
@@ -266,6 +265,12 @@ async function peripheralTransaction(session, request, timeoutMs = 5000) {
         throw Object.assign(new Error("Invalid or unsupported peripheral access width/range"), {
             code: "PERIPHERAL_ACCESS_UNSUPPORTED"
         });
+    return { reads, writes, endian };
+}
+
+// SVD transactions preserve access widths and never halt or retry a write.
+async function peripheralTransaction(session, request, timeoutMs = 5000) {
+    const { reads, writes, endian } = normalizePeripheralTransaction(request);
     // The budget is checked between OpenOCD commands; each command is bounded by the Tcl RPC timeout.
     const budgetMs = Math.min(Math.max(Number(timeoutMs) || 5000, 1), 5000);
     const deadline = session.clock.now() + budgetMs;
@@ -382,4 +387,10 @@ async function peripheralTransaction(session, request, timeoutMs = 5000) {
     }
 }
 
-module.exports = { MemoryWriter, validateManagedWritePlan, peripheralTransaction, variableWriteTransaction };
+module.exports = {
+    MemoryWriter,
+    validateManagedWritePlan,
+    normalizePeripheralTransaction,
+    peripheralTransaction,
+    variableWriteTransaction
+};

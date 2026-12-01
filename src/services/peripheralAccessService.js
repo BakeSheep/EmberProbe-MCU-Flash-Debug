@@ -75,7 +75,12 @@ class PeripheralAccessService {
             mode: standalone ? "standalone" : paused ? "debug-paused" : "debug-running",
             generation: this.generation,
             canRead: !!(supported && !busy && (!paused || debug.capabilities?.read)),
-            canWrite: !!(supported && !busy && (!paused || debug.capabilities?.write)),
+            canWrite: !!(
+                supported &&
+                !busy &&
+                sampling?.options?.backend !== "xrdap" &&
+                (!paused || debug.capabilities?.write)
+            ),
             reason: busy
                 ? "DEBUG_CONTROL_BUSY"
                 : standalone && !sampling

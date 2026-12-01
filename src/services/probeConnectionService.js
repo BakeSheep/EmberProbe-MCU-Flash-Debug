@@ -86,7 +86,10 @@ class ProbeConnectionService {
         const probe = request.probe || request.debugger;
         return (
             !normalizeProbeSerial(request.probeSerial) &&
-            !(selection?.probeSerial && (!probe || selection.probe === probe))
+            !(
+                (selection?.probeSerial || (selection?.source === "user" && selection.deviceId)) &&
+                (!probe || selection.probe === probe)
+            )
         );
     }
 

@@ -81,8 +81,24 @@ jobs:
       - name: Verify VSIX includes native helper bytes
         run: node scripts/verify-driver-helper.js dist/emberprobe.vsix
 
-      - name: Verify VSIX includes Windows sampling timer binary
+      - name: Verify VSIX includes Windows and Linux native sampling dependencies
         run: node scripts/verify-sampling-timer-vsix.js dist/emberprobe.vsix
+
+      - name: Load Linux XR-DAP from an extracted VSIX
+        run: |
+          mkdir "$RUNNER_TEMP/emberprobe-vsix"
+          unzip -q dist/emberprobe.vsix -d "$RUNNER_TEMP/emberprobe-vsix"
+          node - "$RUNNER_TEMP/emberprobe-vsix/extension" <<'NODE'
+          const assert = require("node:assert/strict");
+          const path = require("node:path");
+          const directory = process.argv[2];
+          const koffi = require(path.join(directory, "dist/sampling-timer/node_modules/koffi"));
+          const library = koffi.load(path.join(directory, "resources/xrdap/linux-x64/libxrdap_ffi.so"));
+          const connect = library.func("int32_t xrdap_connect_swd(void *, uint32_t, void *, void *, size_t)");
+          const error = Buffer.alloc(512);
+          assert.equal(connect(null, 4000000, Buffer.alloc(4), error, error.length), -1);
+          assert.notEqual(error[0], 0);
+          NODE
 
       - name: Upload verified VSIX
         uses: actions/upload-artifact@v7

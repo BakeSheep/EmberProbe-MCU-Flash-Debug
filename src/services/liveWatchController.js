@@ -4,6 +4,7 @@ const { withWriteAccessStatus } = require("../writeAccess");
 const {
     DEFAULT_FREQUENCY_HZ,
     MAX_FREQUENCY_HZ,
+    XRDAP_MIN_FREQUENCY_HZ,
     XRDAP_MAX_FREQUENCY_HZ,
     frequencyHzFromInterval,
     intervalMsFromHz,
@@ -11,7 +12,8 @@ const {
     normalizeFrequencyHz
 } = require("../samplingFrequency");
 const {
-    resolveXrDapSessionConfig,
+    selectXrDapSessionConfig,
+    nativeOnlyXrDapSpec,
     hasConnectedXrDapProbe,
     canKeepXrDapSession,
     canUpgradeToXrDapSession,
@@ -19,6 +21,7 @@ const {
 } = require("../xrdapControllerHelper");
 const { writeConnectionIdentity } = require("../writeAuthorization");
 const { serializeError, toUiError } = require("./errorEnvelope");
+const { createStandaloneSamplingSession } = require("./standaloneSamplingSession");
 const { collectRuntimeHistoryLeaves } = require("./liveWatchService");
 const { RuntimeSampleHold } = require("./runtimeSampleHold");
 const { HostLoopDelay } = require("./hostLoopDelay");
@@ -50,6 +53,15 @@ const UNLIMITED_SAMPLING_STATE_KEY = "liveWatch.unlimitedSampling";
 const POINTER_EXPANDED_ONLY_STATE_KEY = "liveWatch.pointerExpandedOnly";
 // Last user-chosen manual SWD clock (kHz) for restoring when toggling adaptive clock off before running.
 const MANUAL_SAMPLING_SPEED_STATE_KEY = "liveWatch.manualSamplingSpeedKhz";
+const XRDAP_FALLBACK_ERRORS = new Set([
+    "XRDAP_NATIVE_UNAVAILABLE",
+    "XRDAP_UNSUPPORTED_FIRMWARE",
+    "XRDAP_IO",
+    "XRDAP_TIMEOUT",
+    "XRDAP_PROTOCOL",
+    "XRDAP_TARGET",
+    "XRDAP_STATUS"
+]);
 // A pending webview batch keeps one sample per name (latest wins), so one message never carries an
 // older and a newer state of the same variable.
 function latestByName(pending, next) {
@@ -539,7 +551,7 @@ class LiveWatchController {
         )
             throw invalid("Provide at least one supported sampling setting");
         const { frequencyHz, unlimited, pointerExpandedOnly, clock } = params;
-        if (frequencyHz !== undefined) assertSamplingFrequency(frequencyHz);
+        if (frequencyHz !== undefined) assertSamplingFrequency(frequencyHz, this._maxFrequencyHz());
         if ([unlimited, pointerExpandedOnly].some((value) => value !== undefined && typeof value !== "boolean"))
             throw invalid("unlimited and pointerExpandedOnly must be booleans");
         if (clock !== undefined) {
@@ -685,22 +697,35 @@ class LiveWatchController {
         if (typeof enabled !== "boolean")
             throw Object.assign(new Error("Unlimited sampling state must be a boolean"), { code: "INVALID_PARAMS" });
         this._unlimitedRequested = enabled;
-        this._unlimitedChanged();
+        const change = this._unlimitedChanged();
+        if (change) await change;
         await this.host._context.workspaceState.update(UNLIMITED_SAMPLING_STATE_KEY, enabled);
         return this.unlimitedEnabled();
     }
     _unlimitedChanged() {
-        // Only the standalone OpenOCD session honours the flag; debug sessions keep their adaptive budget.
+        // Standalone sampling honours the flag; debug sessions keep their adaptive budget.
+        let change;
         if (this.session && !this.host._debugBridge.hasSession) {
             const active = this.activeReadPlan();
-            if (active.length) this.applySamplingPlan(this.session, active);
+            if (active.length) {
+                if (!canKeepXrDapSession(this, active) || canUpgradeToXrDapSession(this, active))
+                    change = this.refreshSamplingPlan();
+                else this.applySamplingPlan(this.session, active);
+            }
         }
         const state = this.unlimitedState();
         for (const entry of this.host._livePanels.values()) entry.post(state);
+        return change;
+    }
+    _maxFrequencyHz() {
+        return this.session?.options?.backend === "xrdap" || hasConnectedXrDapProbe(this)
+            ? XRDAP_MAX_FREQUENCY_HZ
+            : MAX_FREQUENCY_HZ;
     }
     setIntervalMs(intervalMs, frequencyHz) {
-        const isXrDap = this.session?.options?.backend === "xrdap" || hasConnectedXrDapProbe(this);
-        const maxHz = isXrDap ? XRDAP_MAX_FREQUENCY_HZ : MAX_FREQUENCY_HZ;
+        const previousHz = this.frequencyHz;
+        const maxHz = this._maxFrequencyHz();
+        const isXrDap = maxHz === XRDAP_MAX_FREQUENCY_HZ;
         const value = clampSamplingIntervalMs(
             intervalMs,
             intervalMsFromHz(this.frequencyHz, maxHz),
@@ -713,17 +738,29 @@ class LiveWatchController {
                     : frequencyHzFromInterval(value, maxHz)
                 : normalizeFrequencyHz(frequencyHz, DEFAULT_FREQUENCY_HZ, maxHz);
         this.intervalMs = value;
-        if (this.session) this.session.setIntervalMs(value);
+        if (this.session && !this.closing) {
+            const crossedXrDapMinimum =
+                previousHz < XRDAP_MIN_FREQUENCY_HZ !== this.frequencyHz < XRDAP_MIN_FREQUENCY_HZ;
+            if (crossedXrDapMinimum && !this.unlimitedEnabled() && !this._startPromise && isXrDap) {
+                const change = this.refreshSamplingPlan();
+                this._backendChange = change;
+                void change
+                    .catch((error) => this.host._postLive({ type: "liveError", ...toUiError(error) }))
+                    .finally(() => {
+                        if (this._backendChange === change) this._backendChange = null;
+                    });
+            } else this.session.setIntervalMs(value);
+        }
         this.host.debugLaunch.managedServer?.setIntervalMs?.(value);
         this.host._postLive({ type: "liveFrequency", frequencyHz: this.frequencyHz, intervalMs: value });
         return value;
     }
     async saveFrequency(frequencyHz) {
-        const isXrDap = this.session?.options?.backend === "xrdap" || hasConnectedXrDapProbe(this);
-        const maxHz = isXrDap ? XRDAP_MAX_FREQUENCY_HZ : MAX_FREQUENCY_HZ;
+        const maxHz = this._maxFrequencyHz();
         assertSamplingFrequency(frequencyHz, maxHz);
         const value = normalizeFrequencyHz(frequencyHz, DEFAULT_FREQUENCY_HZ, maxHz);
         this.setIntervalMs(intervalMsFromHz(value, maxHz), value);
+        if (this._backendChange) await this._backendChange;
         if (value <= MAX_FREQUENCY_HZ) {
             this.savingFrequency = true;
             try {
@@ -1048,7 +1085,7 @@ class LiveWatchController {
                 canRead: false,
                 canWrite: false,
                 snapshotReady: false,
-                key: "live.samplingReconnecting"
+                key: stats.backend === "xrdap" ? "live.xrdapReadRecovering" : "live.samplingReconnecting"
             });
         status.intervalMs = this.intervalMs;
         status.frequencyHz = this.frequencyHz;
@@ -1075,7 +1112,12 @@ class LiveWatchController {
         if (hasConnectedXrDapProbe(this)) status.xrdapAvailable = true;
         if (stats?.backend === "xrdap" || session?.options?.backend === "xrdap") {
             status.backend = "xrdap";
+            status.canWrite = status.canWrite && stats?.canWrite === true;
             status.targetIntervalMs = stats?.targetIntervalMs ?? this.intervalMs;
+            status.xrdapFrameHz = stats?.xrdapFrameHz ?? 0;
+            status.xrdapFailedReads = stats?.xrdapFailedReads ?? 0;
+            status.xrdapReadRecovery = stats?.xrdapReadRecovery ?? null;
+            status.xrdapClockFallback = stats?.xrdapClockFallback ?? null;
             status.xrdapDroppedFrames = stats?.xrdapDroppedFrames ?? 0;
             status.xrdapSkippedTicks = stats?.xrdapSkippedTicks ?? 0;
             status.xrdapFailedValues = stats?.xrdapFailedValues ?? 0;
@@ -1136,7 +1178,7 @@ class LiveWatchController {
             this.agentChart = { watchKey: CACHE_KEYS.watchList, latestSamples: new Map(), archiveOnly: true };
             this.invalidateConsumerTypes();
         }
-        this._startPromise = this._start(intervalMs, interactive, generation)
+        this._startPromise = this._start(intervalMs, interactive, generation, consumer === "rtt")
             .catch((error) => {
                 if (generation === this._startGeneration && this.intent && !this.session) {
                     this.intent = false;
@@ -1155,7 +1197,16 @@ class LiveWatchController {
         this.host._postProbeOperationStatus();
         return this._startPromise;
     }
-    async _start(intervalMs, interactive, generation) {
+    async shareWithRtt() {
+        if (this.session?.options?.backend !== "xrdap") return;
+        if (this.session.options.nativeOnly)
+            throw Object.assign(new Error("RTT requires an OpenOCD interface bound to the XR-DAP endpoint"), {
+                code: "RTT_XRDAP_UNSUPPORTED"
+            });
+        await this.stop({ preserveIntent: true });
+        if (this.intent) await this.start(undefined, this.intervalMs, "rtt");
+    }
+    async _start(intervalMs, interactive, generation, forRtt) {
         if (this.host._externalDebug?.active && this.host._debugBridge.hasSession) {
             this.lastDisconnect = null;
             this.intent = true;
@@ -1280,131 +1331,111 @@ class LiveWatchController {
         const configuredExecutable = cfg.get("openocdPath", "openocd");
         if (generation !== this._startGeneration) return;
         // RTT yields its own probe hold and re-attaches by borrowing this session once it is running.
-        const rttYielded = this.host._rtt?.yieldForRestart("liveWatch");
+        const sharedWithRtt = forRtt || this.host._rtt?.requiresSharedSampling?.();
+        const rttYielded = forRtt ? null : this.host._rtt?.yieldForRestart("liveWatch");
         if (rttYielded) await rttYielded;
         if (generation !== this._startGeneration) return;
         const startingLease = this.host._probeCoordinator.acquire("liveStart");
         this._startLease = startingLease;
         let session = null;
+        const cancelled = () => startingLease.released || generation !== this._startGeneration;
         try {
-            const xrConfig = await resolveXrDapSessionConfig({
-                controller: this,
-                cfg,
-                debuggerCfg,
-                mcuCore,
-                activeItems,
-                intervalMs: clampSamplingIntervalMs(intervalMs ?? this.intervalMs, this.intervalMs, 0.01)
-            });
-            let sessionConfig = xrConfig;
-            if (!sessionConfig) {
-                const executable = await this.host._resolveOpenOcdPath(configuredExecutable);
-                if (startingLease.released || generation !== this._startGeneration) return;
-                if (!executable)
-                    throw Object.assign(new Error(this.host._t("live.notReady")), { i18nKey: "live.notReady" });
-                const { cwd } = this.host._commandContext();
-                const connection = await this.host._probeConnectionService.prepare(
-                    { executable, probe: debuggerCfg, target: mcuCore, sampling: true },
-                    interactive
-                );
-                if (startingLease.released || generation !== this._startGeneration) return;
-                const port = await this.host._resolveTclPort(cfg);
-                if (startingLease.released || generation !== this._startGeneration) return;
-                sessionConfig = {
-                    executable,
-                    isolated: true,
-                    transport: this._vscode.workspace.getConfiguration("emberprobe").get("transport", "auto"),
-                    probe: debuggerCfg,
-                    target: mcuCore,
-                    ...connection,
-                    adaptiveAdapterSpeed: "sampling",
-                    cwd,
-                    port,
-                    intervalMs: clampSamplingIntervalMs(intervalMs ?? this.intervalMs, this.intervalMs)
-                };
-            }
+            const executable = await this.host._resolveOpenOcdPath(configuredExecutable);
+            if (cancelled()) return;
+            if (!executable)
+                throw Object.assign(new Error(this.host._t("live.notReady")), { i18nKey: "live.notReady" });
+            const { cwd } = this.host._commandContext();
+            const connection = await this.host._probeConnectionService.prepare(
+                { executable, probe: debuggerCfg, target: mcuCore, sampling: true },
+                interactive
+            );
+            if (cancelled()) return;
             this.exitUnconfirmed = false;
-            session = new this._ManagedOpenOcdSession(sessionConfig, {
-                onConnectionConfirmed: () => {
-                    if (!startingLease.released && this.session === session)
-                        void this.host._probeConnectionService.recordSuccess(session.options);
-                    else if (this.running && this.session === session)
-                        void this.host._probeConnectionService.recordSuccess(session.options);
-                },
-                onSample: (samples, t, consumers) => {
-                    if (
-                        this.session === session &&
-                        (!this.closing || session.options?.backend === "xrdap") &&
-                        !this.exitUnconfirmed &&
-                        !session.stopped &&
-                        !session.connectionFailed
-                    )
-                        this.handleRawSamples(samples, t, consumers);
-                },
-                onSampleFrames: (frames, consumers) => {
-                    if (
-                        this.session === session &&
-                        (!this.closing || session.options?.backend === "xrdap") &&
-                        !this.exitUnconfirmed &&
-                        !session.stopped &&
-                        !session.connectionFailed
-                    )
-                        this.handleRawSampleFrames(frames, consumers);
-                },
-                onSampleGap: (gap) => {
-                    if (this.session === session && !this.closing && !session.stopped) this.handleSampleGap(gap);
-                },
-                onStatus: (msg) => {
-                    if (this.session === session && !this.closing && !this.exitUnconfirmed)
-                        this.host._postConsumerStatuses(msg);
-                },
-                onError: (msg) => {
-                    if (this.session === session) this.host._postLive({ type: "liveError", ...toUiError(msg) });
-                },
-                onDisconnect: (err) => {
-                    if (this.session !== session) return;
-                    this.lastDisconnect = serializeError(err);
-                    const stopped = this.stop({ discardPending: true });
-                    const stoppedGeneration = this._startGeneration;
-                    void Promise.resolve(stopped)
-                        .then(() => {
-                            if (this.session || stoppedGeneration !== this._startGeneration) return;
-                            this.host._postConsumerStatuses(
-                                {
-                                    key: err?.i18nKey || "live.connectionClosed",
-                                    params: err?.i18nParams,
-                                    diagnostic: serializeError(err),
-                                    source: "none",
-                                    connectionState: "disconnected"
-                                },
-                                true
-                            );
-                        })
-                        .catch(() => {});
+            const nativeOnly = !!nativeOnlyXrDapSpec(connection, cfg);
+            const xrConfig =
+                !sharedWithRtt &&
+                selectXrDapSessionConfig({
+                    controller: this,
+                    cfg,
+                    connection,
+                    activeItems: this.activeReadPlan(),
+                    intervalMs: this.intervalMs
+                });
+            if (!xrConfig && nativeOnly)
+                throw Object.assign(
+                    new Error("The sampling plan requires an OpenOCD interface for the XR-DAP endpoint"),
+                    {
+                        code: "XRDAP_OPENOCD_UNAVAILABLE"
+                    }
+                );
+            let xrdapStartFailed = false;
+            if (xrConfig) {
+                session = createStandaloneSamplingSession(this, { ...xrConfig, nativeOnly }, startingLease);
+                this.applySamplingPlan(session, this.activeReadPlan());
+                session.setSamplingEnabled(this.intent);
+                try {
+                    await session.start();
+                } catch (error) {
+                    if (cancelled() || nativeOnly || !XRDAP_FALLBACK_ERRORS.has(error.code)) throw error;
+                    if ((await session.stop({ discardPending: true }).catch(() => false)) === false) {
+                        this.exitUnconfirmed = true;
+                        throw error;
+                    }
+                    if (cancelled()) return;
+                    this.session = session = null;
+                    xrdapStartFailed = true;
+                    this.host._postConsumerStatuses({ key: "live.xrdapFallbackOpenocd", severity: "info" });
                 }
-            });
-            this.session = session;
-            this.clearAdaptiveSpeedMemory();
-            this.broadcastSamplingSpeedState();
-            if (generation !== this._startGeneration) return;
-            this.applySamplingPlan(session, this.activeReadPlan());
-            this.session = session;
-            await session.start();
-            if (this.session !== session || startingLease.released || generation !== this._startGeneration) return;
+            }
+            if (!session) {
+                const port = await this.host._resolveTclPort(cfg);
+                if (cancelled()) return;
+                session = createStandaloneSamplingSession(
+                    this,
+                    {
+                        executable,
+                        isolated: true,
+                        probe: debuggerCfg,
+                        target: mcuCore,
+                        ...connection,
+                        // The same exact USB descriptor used by XR-DAP also constrains OpenOCD on Windows.
+                        ...(xrdapStartFailed && connection.selectionIdentity?.kind === "usb"
+                            ? { adapterSerial: connection.selectionIdentity.serial }
+                            : {}),
+                        xrdapStartFailed,
+                        adaptiveAdapterSpeed: "sampling",
+                        cwd,
+                        port,
+                        intervalMs: clampSamplingIntervalMs(intervalMs ?? this.intervalMs, this.intervalMs)
+                    },
+                    startingLease
+                );
+                this.applySamplingPlan(session, this.activeReadPlan());
+                await session.start();
+            }
+            if (this.session !== session || cancelled()) return;
             this.captureAdaptiveSpeed(session);
             this.host._samplingCoordinator.setDeliveryHold(session);
             session.setSamplingEnabled(!!this.intent);
             this._lease = startingLease.transition("liveWatch");
-            this.setIntervalMs(intervalMs ?? this.intervalMs);
             this.host._postConsumerStatuses({ key: this.intent ? "sb.sampling" : "sb.stopped" });
+            const clockFallback = session.stats?.()?.xrdapClockFallback;
+            if (clockFallback)
+                this.host._postConsumerStatuses({
+                    key: "live.xrdapClockFallback",
+                    params: clockFallback,
+                    severity: "warning"
+                });
             this.host._rtt?.onSessionsChanged();
         } catch (error) {
             if (generation === this._startGeneration) {
                 this.intent = false;
                 this.host._samplingCoordinator.setDebugIntent(this.host._debugBridge, false);
             }
-            if (session && this.session === session) {
-                const closed = await session.stop().catch(() => false);
-                if (closed !== false) {
+            if (session && this.session === session && !this.exitUnconfirmed) {
+                const closed = await session.stop({ discardPending: true }).catch(() => false);
+                if (closed === false) this.exitUnconfirmed = true;
+                else {
                     this.session = null;
                     if (this.running) this._lease?.release();
                 }
@@ -1439,13 +1470,11 @@ class LiveWatchController {
         this.consumers.clear();
         if (!preserveIntent) {
             this.intent = false;
-            this.agentChart = null;
-            this.invalidateConsumerTypes();
             this.host._debugBridge.setIntent(false);
             this.host.debugLaunch.managedServer?.setSamplingEnabled(false);
         }
         this.captureAdaptiveSpeed(this.session);
-        this.session?.setSamplingEnabled?.(false);
+        if (this.session?.options?.backend !== "xrdap") this.session?.setSamplingEnabled?.(false);
         this.closing = !!(this._startPromise || this.session);
         this.exitUnconfirmed = false;
         this.host._postConsumerStatuses(
@@ -1458,6 +1487,7 @@ class LiveWatchController {
         if (this.stopPromise) return this.stopPromise;
         const pending = this._startPromise;
         if (!pending && !this.session) {
+            if (!this.intent) this._clearStoppedConsumers();
             this._startLease?.release();
             this._lease?.release();
             return null;
@@ -1465,19 +1495,24 @@ class LiveWatchController {
         this.stopPromise = (async () => {
             if (pending) await pending.catch(() => {});
             const session = this.session;
+            if (session?.options?.backend === "xrdap" && !options.discardPending) this._drainingSession = session;
             if (session && (await session.stop(options)) === false)
                 throw Object.assign(new Error("OpenOCD exit has not been confirmed"), {
                     code: "PROBE_EXIT_UNCONFIRMED",
                     i18nKey: "live.exitUnconfirmed"
                 });
             this.captureAdaptiveSpeed(session);
-            if (session?.options?.backend === "xrdap" && !options.discardPending) {
-                await this.host._historyFeed.flushPending();
-            }
-            await historyFlushed;
+            if (this._drainingSession) this._flushPendingWebviewSamples();
             if (this.session === session) this.session = null;
             this._startLease?.release();
             this._lease?.release();
+            await historyFlushed;
+            if (this._drainingSession) {
+                await Promise.all([this.host._historyFeed.flushPending(), this.host._samplingArchive?.flush?.()]).catch(
+                    (error) => this.host._postLive?.({ type: "liveError", ...toUiError(error) })
+                );
+            }
+            if (!this.intent) this._clearStoppedConsumers();
             this.host._rtt?.onSessionsChanged();
             this.closing = false;
             this.host._postConsumerStatuses(
@@ -1500,12 +1535,17 @@ class LiveWatchController {
                 throw error;
             })
             .finally(() => {
+                this._drainingSession = null;
                 this.closing = false;
                 this.stopPromise = null;
                 this.host._postProbeOperationStatus();
             });
         this.stopPromise.catch((error) => this.host._postLive?.({ type: "liveError", ...toUiError(error) }));
         return this.stopPromise;
+    }
+    _clearStoppedConsumers() {
+        this.agentChart = null;
+        this.invalidateConsumerTypes();
     }
 }
 

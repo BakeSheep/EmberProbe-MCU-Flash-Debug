@@ -2,7 +2,12 @@
 
 const assert = require("assert");
 const { scenario } = require("./helpers/scenario");
-const { createXrDapNative, resolveXrDapLibraryPath, decodePackedFrames } = require("../src/xrdapNative");
+const {
+    createXrDapNative,
+    resolveXrDapLibraryPath,
+    decodePackedFrames,
+    parseVendorStatus
+} = require("../src/xrdapNative");
 
 async function testNativeFfiBinding() {
     const packed = Buffer.alloc(48);
@@ -22,13 +27,24 @@ async function testNativeFfiBinding() {
     assert.strictEqual(decoded[0].values[0].bytes.readBigUInt64LE(0), 0x0123_4567_89ab_cdefn);
     assert.strictEqual(decoded[0].values[1].failed, true);
 
-    if (process.platform !== "win32" || process.arch !== "x64") {
-        console.log("Skipping win32-x64 native DLL test on", process.platform, process.arch);
+    assert.deepStrictEqual(parseVendorStatus("命令 0x83 返回状态 0x04：没有连接目标"), {
+        command: 0x83,
+        status: 0x04
+    });
+    assert.deepStrictEqual(parseVendorStatus("Command 0x85 returned status 0x02: not sampling"), {
+        command: 0x85,
+        status: 0x02
+    });
+    assert.strictEqual(parseVendorStatus("xrdap_sub_start failed"), null);
+    assert.strictEqual(parseVendorStatus(""), null);
+
+    if (!["win32", "linux"].includes(process.platform) || process.arch !== "x64") {
+        console.log("Skipping XR-DAP native library test on", process.platform, process.arch);
         return;
     }
 
     const libPath = resolveXrDapLibraryPath();
-    assert.ok(libPath, "staged xrdap_ffi.dll should exist in resources/xrdap/win32-x64/");
+    assert.ok(libPath, "The XR-DAP library should exist in resources/xrdap for this platform");
     const native = createXrDapNative(libPath);
     assert.strictEqual(native.available, true, native.reason || "native should load");
 

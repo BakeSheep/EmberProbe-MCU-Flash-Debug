@@ -1,9 +1,10 @@
 "use strict";
 
 const { getXrDapNative } = require("./xrdapNative");
-const { compileXrDapPlan, isXrDapProbeCandidate, buildXrDapSpecFromProbe } = require("./xrdapPlan");
+const { compileXrDapPlan, isXrDapProbeCandidate } = require("./xrdapPlan");
 const { collectRuntimeHistoryLeaves, writableRamSectionRanges } = require("./services/liveWatchService");
 const { CACHE_KEYS } = require("./cacheKeys");
+const { probeFamily, trustedSerial } = require("../skills/_emberprobe/probe-connection");
 
 function readActivePlanContext(controller, activeItems) {
     let ramSectionRanges = [];
@@ -19,85 +20,76 @@ function readActivePlanContext(controller, activeItems) {
     return { graphItems, sidebarItems, ramSectionRanges };
 }
 
-function isNonCmsisDebuggerCfg(debuggerCfg) {
-    const lower = String(debuggerCfg || "")
-        .trim()
-        .toLowerCase();
-    return Boolean(lower) && !lower.includes("cmsis-dap");
+function configuredXrDapSpec(cfg) {
+    return String(cfg?.get?.("xrdap.spec", "") || "").trim();
 }
 
-function resolveLiveProbeInfo(controller, debuggerCfg, { connCfg, remembered, xrdapSpec }) {
-    const serial = connCfg.probeSerial || remembered.probeSerial || "";
-    const vid = remembered.vid || "";
-    const pid = remembered.pid || "";
-    const name = typeof debuggerCfg === "string" ? debuggerCfg : "";
-    const baseInfo = { serial, vid, pid, name };
-    if (isXrDapProbeCandidate(baseInfo, { xrdapSpec })) return baseInfo;
-    if (isNonCmsisDebuggerCfg(debuggerCfg)) return baseInfo;
+function allowsXrDapTransport(transport = "auto") {
+    return transport === "swd" || transport === "auto";
+}
 
-    const devices =
-        (controller.host._connectedProbes || controller.host._probes)?.inventory?.()?.latest?.inventory?.devices || [];
-    const matches = devices.filter((device) => {
-        if (!device) return false;
-        if (serial && device.serial !== serial) return false;
-        return isXrDapProbeCandidate({
-            serial: device.serial || "",
-            vid: device.vid || "",
-            pid: device.pid || "",
-            name: device.product || device.name || ""
-        });
-    });
-    if (matches.length === 1 || (serial && matches.length > 0)) {
-        const picked = matches[0];
-        return {
-            serial: picked.serial || serial,
-            vid: picked.vid || vid,
-            pid: picked.pid || pid,
-            name: picked.product || picked.name || name
-        };
+function nativeOnlyXrDapSpec(connection, cfg) {
+    const requested = configuredXrDapSpec(cfg);
+    const explicitEndpoint = /^(?:tcp:|serial:)\S|^COM\d+$|^\/dev\/\S/i.test(requested);
+    return explicitEndpoint &&
+        probeFamily(connection) === "cmsis-dap" &&
+        allowsXrDapTransport(connection.transport) &&
+        connection.selectionIdentity?.kind === "usb" &&
+        connection.selection?.probe === "script-default" &&
+        !connection.probeSerial
+        ? requested
+        : "";
+}
+
+function boundXrDapSpec(connection, requested) {
+    if (probeFamily(connection) !== "cmsis-dap" || !allowsXrDapTransport(connection.transport)) return "";
+    const identity = connection.selectionIdentity;
+    if (identity?.kind === "tcp" && identity.endpoint) {
+        const spec = `tcp:${identity.endpoint}`;
+        if (requested) return requested.toLowerCase() === spec.toLowerCase() ? spec : "";
+        return isXrDapProbeCandidate({ host: identity.endpoint }) ? spec : "";
     }
-    return baseInfo;
+    if (identity?.kind !== "usb" || !identity.serial || connection.adapterBackend === "hid") return "";
+    const device = connection.inventory?.devices?.find((entry) => entry.id === identity.deviceId);
+    const spec = `usb:${identity.serial}`;
+    // Only the preflight-selected USB serial can be opened. A generic "usb" request still uses that serial.
+    if (
+        requested === spec ||
+        ((!requested || requested === "usb") &&
+            isXrDapProbeCandidate({
+                ...device,
+                serial: identity.serial,
+                name: device?.product || device?.name
+            }))
+    )
+        return spec;
+    return "";
 }
 
-function selectXrDapSessionConfig({ controller, cfg, debuggerCfg, mcuCore, activeItems, intervalMs }) {
-    if (controller.host._rtt?.holdsProbe?.()) return null;
-    if (controller.host._debugBridge?.hasSession) return null;
-    const transport = String(cfg?.get?.("transport", "auto") || "auto").toLowerCase();
-    if (transport === "jtag") return null;
-    const native = getXrDapNative();
-    if (!native.available) return null;
-
-    const pcs = controller.host._probeConnectionService;
-    const connCfg = pcs?.getConfig?.() || {};
-    const remembered = pcs?.getSuccessfulConnection?.() || {};
-    const xrdapSpec = String(cfg?.get?.("xrdap.spec", "") || "").trim();
-    const probeInfo = resolveLiveProbeInfo(controller, debuggerCfg, { connCfg, remembered, xrdapSpec });
-    const isCandidate = isXrDapProbeCandidate(probeInfo, { xrdapSpec });
-    if (!isCandidate) return null;
-
+function compileActivePlan(controller, cfg, activeItems) {
     const { graphItems, sidebarItems, ramSectionRanges } = readActivePlanContext(controller, activeItems);
-    const unlimitedPeriodUs = Number(cfg?.get?.("xrdap.unlimitedPeriodUs", 200)) || 200;
-    const compiled = compileXrDapPlan({
+    return compileXrDapPlan({
         graphItems,
         sidebarItems,
         ramSectionRanges,
         frequencyHz: controller.frequencyHz,
         unlimited: controller.unlimitedEnabled(),
-        unlimitedPeriodUs
+        unlimitedPeriodUs: cfg?.get?.("xrdap.unlimitedPeriodUs", 200)
     });
-    if (!compiled.supported) return null;
+}
 
-    const speedKhz =
-        Number(cfg?.get?.("samplingAdapterSpeedKhz", 0)) || Number(cfg?.get?.("adapterSpeedKhz", 0)) || 4000;
+function selectXrDapSessionConfig({ controller, cfg, connection, activeItems, intervalMs }) {
+    if (controller.host._rtt?.requiresSharedSampling?.() || controller.host._debugBridge?.hasSession) return null;
+    const spec = boundXrDapSpec(connection, configuredXrDapSpec(cfg)) || nativeOnlyXrDapSpec(connection, cfg);
+    if (!spec || !compileActivePlan(controller, cfg, activeItems).supported || !getXrDapNative().available) return null;
     return {
+        ...connection,
         backend: "xrdap",
         isolated: true,
-        spec: buildXrDapSpecFromProbe(probeInfo, { xrdapSpec }),
-        clockHz: Math.max(100_000, speedKhz * 1000),
-        target: mcuCore,
-        probe: debuggerCfg,
+        spec,
+        clockHz: Math.min(50000, connection.samplingAdapterSpeedKhz || connection.adapterSpeedKhz || 4000) * 1000,
         frequencyHz: controller.frequencyHz,
-        unlimitedPeriodUs,
+        unlimitedPeriodUs: cfg?.get?.("xrdap.unlimitedPeriodUs", 200),
         intervalMs
     };
 }
@@ -105,62 +97,54 @@ function selectXrDapSessionConfig({ controller, cfg, debuggerCfg, mcuCore, activ
 function canKeepXrDapSession(controller, activeItems) {
     if (!controller.session || controller.session.options?.backend !== "xrdap") return true;
     const cfg = controller._vscode?.workspace?.getConfiguration?.("emberprobe");
-    const { graphItems, sidebarItems, ramSectionRanges } = readActivePlanContext(controller, activeItems);
-    const unlimitedPeriodUs = Number(cfg?.get?.("xrdap.unlimitedPeriodUs", 200)) || 200;
-    return compileXrDapPlan({
-        graphItems,
-        sidebarItems,
-        ramSectionRanges,
-        frequencyHz: controller.frequencyHz,
-        unlimited: controller.unlimitedEnabled(),
-        unlimitedPeriodUs
-    }).supported;
-}
-
-async function resolveXrDapSessionConfig(args) {
-    const direct = selectXrDapSessionConfig(args);
-    if (direct) return direct;
-    const inv = (args?.controller?.host?._connectedProbes || args?.controller?.host?._probes)?.inventory?.();
-    if (
-        inv &&
-        !inv.latest?.inventory?.devices?.length &&
-        typeof inv.scan === "function" &&
-        !isNonCmsisDebuggerCfg(args?.debuggerCfg)
-    ) {
-        try {
-            await inv.scan();
-        } catch {
-            return null;
-        }
-        return selectXrDapSessionConfig(args);
-    }
-    return null;
+    return compileActivePlan(controller, cfg, activeItems).supported;
 }
 
 function hasConnectedXrDapProbe(controller) {
-    const native = getXrDapNative();
-    if (!native.available) return false;
     const cfg = controller?._vscode?.workspace?.getConfiguration?.("emberprobe");
-    const transport = String(cfg?.get?.("transport", "auto") || "auto").toLowerCase();
-    if (transport === "jtag") return false;
+    if (!allowsXrDapTransport(cfg?.get?.("transport", "auto"))) return false;
+    const session = controller?.session;
+    const requested = configuredXrDapSpec(cfg);
+    if (session?.options?.selectionIdentity)
+        return (
+            !session.options.xrdapStartFailed &&
+            !!(boundXrDapSpec(session.options, requested) || nativeOnlyXrDapSpec(session.options, cfg)) &&
+            getXrDapNative().available
+        );
     const pcs = controller?.host?._probeConnectionService;
     const connCfg = pcs?.getConfig?.() || {};
-    const remembered = pcs?.getSuccessfulConnection?.() || {};
-    const xrdapSpec = String(cfg?.get?.("xrdap.spec", "") || "").trim();
-    const debuggerCfg = connCfg.debugger || connCfg.probe || remembered.probe || "";
-    const probeInfo = resolveLiveProbeInfo(controller, debuggerCfg, { connCfg, remembered, xrdapSpec });
-    return isXrDapProbeCandidate(probeInfo, { xrdapSpec });
+    const remembered = pcs?.getSuccessfulConnection?.();
+    const probe = connCfg.debugger || connCfg.probe || remembered?.probe;
+    if (probe && probeFamily({ probe }) !== "cmsis-dap") return false;
+    const pick = remembered?.source === "user" && remembered.probe === probe ? remembered : null;
+    const serial = connCfg.probeSerial || pick?.probeSerial || "";
+    const devices =
+        (controller.host._connectedProbes || controller.host._probes)?.inventory?.()?.latest?.inventory?.devices || [];
+    const matches = devices.filter(
+        (device) =>
+            device.family === "cmsis-dap" &&
+            (!pick?.deviceId || connCfg.probeSerial || device.id === pick.deviceId) &&
+            (!serial || trustedSerial(device, "cmsis-dap") === serial)
+    );
+    const device = matches.length === 1 ? matches[0] : null;
+    const exactSerial = serial || trustedSerial(device, "cmsis-dap");
+    if (!exactSerial || matches.length > 1 || (!device && pick?.deviceId)) return false;
+    const available =
+        requested === `usb:${exactSerial}` ||
+        ((!requested || requested === "usb") &&
+            isXrDapProbeCandidate({ ...device, serial: exactSerial, name: device?.product || device?.name }));
+    return available && getXrDapNative().available;
 }
 
 function canUpgradeToXrDapSession(controller, activeItems) {
-    if (!controller.session || controller.session.options?.backend === "xrdap") return false;
+    const connection = controller.session?.options;
+    if (!connection || connection.backend === "xrdap" || connection.xrdapStartFailed) return false;
     const cfg = controller._vscode?.workspace?.getConfiguration?.("emberprobe");
     return (
         selectXrDapSessionConfig({
             controller,
             cfg,
-            debuggerCfg: controller.session.options?.probe || "",
-            mcuCore: controller.session.options?.target || "",
+            connection,
             activeItems,
             intervalMs: controller.intervalMs
         }) !== null
@@ -275,7 +259,7 @@ function deliverRawSampleFrames(controller, frames, consumers) {
 
 module.exports = {
     selectXrDapSessionConfig,
-    resolveXrDapSessionConfig,
+    nativeOnlyXrDapSpec,
     hasConnectedXrDapProbe,
     canKeepXrDapSession,
     canUpgradeToXrDapSession,

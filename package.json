@@ -400,7 +400,7 @@
           "emberprobe.xrdap.spec": {
             "type": "string",
             "default": "",
-            "description": "可选的 XR-DAP 探针连接规格覆盖（例如 usb、tcp:<host>:<port> 或串口路径）。留空时自动检测已连接的 XR-DAP 探针。 / Optional XR-DAP probe connection spec override (e.g., usb, tcp:<host>:<port>, or serial port). Leave empty to auto-detect connected XR-DAP probes.",
+            "description": "可选的 XR-DAP 连接规格。USB 使用已选择的序列号，TCP 使用与接口脚本一致的端点。没有已选择的物理探针时，可为仅 XR-DAP 支持的连接指定 TCP 或串口。留空时自动识别已选择的探针。 / Optional XR-DAP connection spec. USB uses the selected serial and TCP uses the interface script endpoint. With no selected physical probe, specify TCP or serial for XR-DAP-only connections. Leave empty to detect the selected probe.",
             "order": 5
           },
           "emberprobe.xrdap.unlimitedPeriodUs": {

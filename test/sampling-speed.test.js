@@ -1648,6 +1648,17 @@ function stlinkV3Table(requestedKhz) {
                 assert.strictEqual(slider.value, "12000");
                 assert.strictEqual(value.textContent, "12 MHz");
 
+                // XR-DAP has no tuned/fallback adaptive state; its live clock still fills the readout.
+                view.send({
+                    type: "liveStatus",
+                    running: true,
+                    backend: "xrdap",
+                    adapterSpeedKhz: 4000,
+                    adaptiveSpeed: null
+                });
+                assert.strictEqual(slider.value, "4000");
+                assert.strictEqual(value.textContent, "4 MHz");
+
                 // Runtime fallback or deferred update via chartValues updates the locked slider readout live.
                 view.send({
                     type: "chartValues",

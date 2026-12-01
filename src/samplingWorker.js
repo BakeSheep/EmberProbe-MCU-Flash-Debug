@@ -57,6 +57,12 @@ const sampleBytes = (sample) =>
     (sample.runtimeTree ? estimateRuntimeBytes(sample.runtimeTree) : 0) +
     (sample.diagnostic ? estimateRuntimeBytes(sample.diagnostic) : 0);
 
+function frameBatchBytes(frames) {
+    let bytes = frames.length * 16;
+    for (const frame of frames) for (const sample of frame.samples || []) bytes += sampleBytes(sample);
+    return bytes;
+}
+
 // The socket, command queue, sampling clock and write exclusion all have one owner.
 // Samples are acquired here and queued until the extension host acknowledges a chunk, so a busy host
 // delays delivery instead of slowing the clock. Past the backlog budget the oldest batches are dropped and
@@ -68,6 +74,7 @@ function defaultMakeSession(config, handlers) {
 }
 
 function run(port, options, makeSession = defaultMakeSession, now = () => performance.now()) {
+    const isXrDap = options?.backend === "xrdap";
     let generation = 0,
         targetInvalidations = 0,
         waiting = false,
@@ -77,6 +84,8 @@ function run(port, options, makeSession = defaultMakeSession, now = () => perfor
         gap = null,
         dropNotified = false,
         droppedBatches = 0;
+    let draining = false;
+    let finishDrain = null;
     const backlogStats = () => ({
         backlogBatches: queued.length,
         backlogBytes: queuedBytes,
@@ -116,40 +125,29 @@ function run(port, options, makeSession = defaultMakeSession, now = () => perfor
                     queuedAt: now()
                 };
                 coalesceSidebar(entry);
-                queued.push(entry);
-                queuedBytes += entry.bytes;
-                enforceBudget();
-                flush();
-                updateHostHold();
+                enqueue(entry);
             },
-            onSampleFrames(frames, consumers) {
+            onSampleFrames(frames, consumers, delivery) {
                 if (!Array.isArray(frames) || !frames.length) return;
-                let bytes = 0;
-                for (const frame of frames) {
-                    bytes += 16;
-                    for (const sample of frame.samples || []) bytes += sampleBytes(sample);
-                }
                 const lastT = frames[frames.length - 1].t;
-                queued.push({
+                enqueue({
                     frames,
                     t: lastT,
-                    generation,
-                    preserveSidebarFrames,
+                    generation: delivery?.generation ?? generation,
+                    preserveSidebarFrames: delivery?.preserveSidebarFrames ?? preserveSidebarFrames,
                     consumers: consumers && { graphNames: consumers.graphNames, sidebarNames: consumers.sidebarNames },
-                    bytes,
+                    bytes: frameBatchBytes(frames),
                     queuedAt: now()
                 });
-                queuedBytes += bytes;
-                enforceBudget();
-                flush();
-                updateHostHold();
             },
-            onSampleGap(marker) {
-                queued.push({ gap: marker, t: marker.endT, generation, queuedAt: now(), bytes: 128 });
-                queuedBytes += 128;
-                enforceBudget();
-                flush();
-                updateHostHold();
+            onSampleGap(marker, delivery) {
+                enqueue({
+                    gap: marker,
+                    t: marker.endT,
+                    generation: delivery?.generation ?? generation,
+                    queuedAt: now(),
+                    bytes: 128
+                });
             },
             onStatus: (...args) => event("onStatus", args),
             onConnectionConfirmed: () => event("onConnectionConfirmed", []),
@@ -159,6 +157,13 @@ function run(port, options, makeSession = defaultMakeSession, now = () => perfor
             onDisconnect: (...args) => event("onDisconnect", args)
         }
     );
+    function enqueue(entry) {
+        queued.push(entry);
+        queuedBytes += entry.bytes;
+        enforceBudget();
+        flush();
+        updateHostHold();
+    }
     const sidebarOnly = (entry) => !!entry.consumers && !entry.consumers.graphNames?.length;
     // The sidebar shows only the latest value of each variable, so a queued sidebar-only tick is replaced
     // by the next one instead of accumulating. Graph ticks are never merged: each one is a waveform point.
@@ -277,12 +282,32 @@ function run(port, options, makeSession = defaultMakeSession, now = () => perfor
         queuedBytes = 0;
         gap = null;
     }
+    async function stopXrDap(args) {
+        const discard = args[0]?.discardPending === true;
+        if (discard) clearBacklog();
+        draining = !discard;
+        if (draining) deliveryHold = false;
+        try {
+            return await session.stop(...args);
+        } finally {
+            if (draining) {
+                flush();
+                if (waiting) await new Promise((resolve) => (finishDrain = resolve));
+                draining = false;
+            }
+        }
+    }
     port.on("message", async (message) => {
         if (message.ack) {
             waiting = false;
             // A drained backlog ends the busy episode; the next overflow is reported again.
             if (!queued.length) dropNotified = false;
             flush();
+            if (!waiting && finishDrain) {
+                const finish = finishDrain;
+                finishDrain = null;
+                finish();
+            }
             updateHostHold();
             return;
         }
@@ -309,16 +334,18 @@ function run(port, options, makeSession = defaultMakeSession, now = () => perfor
                 ].includes(method)
             )
                 throw new Error("Unknown sampling operation");
-            if (["setSamplingEnabled", "setSamplingPlan"].includes(method)) generation = message.generation;
+            const setsGeneration =
+                method === "setSamplingEnabled" || method === "setSamplingPlan" || (isXrDap && method === "setWatch");
+            if (setsGeneration) generation = message.generation;
             if (method === "setSamplingPlan") preserveSidebarFrames = args[0]?.preserveSidebarFrames === true;
             if (method === "setWatch") preserveSidebarFrames = false;
             // setSamplingPlan changes the host generation, so its queued old-generation batches are stale.
             // setWatch keeps the generation: retain its queued batches until the host acknowledges them.
-            if (session.unlimitedActive && ["stop", "setSamplingPlan"].includes(method)) clearBacklog();
+            if (!isXrDap && session.unlimitedActive && ["stop", "setSamplingPlan"].includes(method)) clearBacklog();
             let result;
             if (method === "setDeliveryHold") {
                 // The host pauses delivery (for example while its archive drains) without pausing acquisition.
-                deliveryHold = args[0] === true;
+                deliveryHold = !draining && args[0] === true;
                 flush();
             } else if (method === "invalidateTarget") {
                 // The runtime increments synchronously. Publish its epoch and this acknowledgment together,
@@ -327,7 +354,14 @@ function run(port, options, makeSession = defaultMakeSession, now = () => perfor
                 targetInvalidations++;
                 result = await result;
             } else if (method === "stats") result = stats();
-            else result = await session[method](...args);
+            else if (method === "stop" && isXrDap) result = await stopXrDap(args);
+            else if (isXrDap && setsGeneration) {
+                const delivery = { generation, preserveSidebarFrames };
+                result =
+                    method === "setWatch"
+                        ? await session.setWatch(args[0], args[1], delivery)
+                        : await session[method](args[0], delivery);
+            } else result = await session[method](...args);
             updateHostHold();
             port.postMessage({ id, result, state: state() });
         } catch (error) {
@@ -340,8 +374,9 @@ function run(port, options, makeSession = defaultMakeSession, now = () => perfor
     });
     port.on("close", () => {
         clearBacklog();
+        finishDrain?.();
         session.setHostHold?.(false);
-        session.stop();
+        void Promise.resolve(session.stop()).catch(() => {});
     });
 }
 if (!isMainThread && require.main === module) run(parentPort, workerData);

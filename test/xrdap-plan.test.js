@@ -2,12 +2,14 @@
 
 const assert = require("assert");
 const { scenario } = require("./helpers/scenario");
-const { compileXrDapPlan, isXrDapProbeCandidate, buildXrDapSpecFromProbe } = require("../src/xrdapPlan");
-const {
-    selectXrDapSessionConfig,
-    canKeepXrDapSession,
-    canUpgradeToXrDapSession
-} = require("../src/xrdapControllerHelper");
+const { loadModule } = require("./helpers/load-module");
+const { compileXrDapPlan, isXrDapProbeCandidate } = require("../src/xrdapPlan");
+const { selectXrDapSessionConfig, canKeepXrDapSession, canUpgradeToXrDapSession } = loadModule(
+    "src/xrdapControllerHelper.js",
+    {
+        "./xrdapNative": { getXrDapNative: () => ({ available: true }) }
+    }
+);
 
 scenario("compileXrDapPlan accepts aligned 1/2/4/8B static scalars and computes periodUs", () => {
     const plan = compileXrDapPlan({
@@ -55,6 +57,9 @@ scenario("compileXrDapPlan accepts aligned 1/2/4/8B static scalars and computes 
     });
     assert.strictEqual(hundredKhz.supported, true);
     assert.strictEqual(hundredKhz.periodUs, 10);
+    const graphItems = [{ name: "speed", address: 0x20000000, size: 4 }];
+    assert.strictEqual(compileXrDapPlan({ graphItems, frequencyHz: 20 }).periodUs, 50000);
+    assert.strictEqual(compileXrDapPlan({ graphItems, frequencyHz: 19.9 }).reason, "frequency_too_low");
 });
 
 scenario("compileXrDapPlan rejects unsupported types, alignment, ranges, and counts", () => {
@@ -80,6 +85,10 @@ scenario("compileXrDapPlan rejects unsupported types, alignment, ranges, and cou
         "unaligned_address"
     );
     assert.strictEqual(
+        compileXrDapPlan({ graphItems: [{ name: "d3", address: 0xfffffffc, size: 8 }] }).reason,
+        "invalid_address"
+    );
+    assert.strictEqual(
         compileXrDapPlan({ graphItems: [{ name: "u", address: 0x20000002, size: 4 }] }).reason,
         "unaligned_address"
     );
@@ -102,12 +111,8 @@ scenario("isXrDapProbeCandidate and controller routing gates", () => {
     assert.strictEqual(isXrDapProbeCandidate({ vid: "1d50", pid: "6199" }), true);
     assert.strictEqual(isXrDapProbeCandidate({ serial: "XRobot-XRDAP-AABBCCDDEEFF" }), true);
     assert.strictEqual(isXrDapProbeCandidate({ vid: "1366", pid: "0101" }), false);
-    assert.strictEqual(
-        buildXrDapSpecFromProbe({ serial: "XRobot-XRDAP-AABBCCDDEEFF" }),
-        "usb:XRobot-XRDAP-AABBCCDDEEFF"
-    );
 
-    const makeController = ({ rttHolds = false, debug = false, serial = "XRobot-XRDAP-112233" } = {}) => ({
+    const makeController = ({ rttHolds = false, debug = false } = {}) => ({
         frequencyHz: 1000,
         unlimitedEnabled: () => false,
         session: { options: { backend: "xrdap" } },
@@ -116,111 +121,74 @@ scenario("isXrDapProbeCandidate and controller routing gates", () => {
             sidebar: new Map()
         }),
         host: {
-            _rtt: { holdsProbe: () => rttHolds },
+            _rtt: { requiresSharedSampling: () => rttHolds },
             _debugBridge: { hasSession: debug },
-            _probeConnectionService: {
-                getConfig: () => ({ probeSerial: serial }),
-                getSuccessfulConnection: () => ({})
-            },
             readElfSymbols: () => ({ memory: { sections: [] } })
         }
     });
 
     const cfg = {
         get: (key, fallback) => {
-            if (key === "transport") return "auto";
-            if (key === "samplingAdapterSpeedKhz") return 8000;
             return fallback;
         }
     };
     const items = [{ name: "x", address: 0x20000000, size: 4 }];
-    assert.strictEqual(
-        selectXrDapSessionConfig({
-            controller: makeController({ rttHolds: true }),
-            cfg,
-            debuggerCfg: "interface/cmsis-dap.cfg",
-            mcuCore: "target/stm32f4x.cfg",
-            activeItems: items,
-            intervalMs: 1
-        }),
-        null
-    );
-    const ok = selectXrDapSessionConfig({
-        controller: makeController(),
+    const selected = {
+        id: "xr-dap",
+        family: "cmsis-dap",
+        vid: "1d50",
+        pid: "6199",
+        serial: "XRobot-XRDAP-0D75FE6232DC3DB439E339E3"
+    };
+    const other = { id: "other", family: "cmsis-dap", serial: "" };
+    const connection = {
+        probe: "cmsis-dap.cfg",
+        target: "stm32h7x.cfg",
+        transport: "swd",
+        samplingAdapterSpeedKhz: 8000,
+        targetCheck: { checkId: "target-check", expected: { uid: "0050002B3133510232363235" } },
+        selectionIdentity: { kind: "usb", deviceId: selected.id, serial: selected.serial },
+        inventory: { devices: [selected, other] }
+    };
+    const options = {
         cfg,
-        debuggerCfg: "interface/cmsis-dap.cfg",
-        mcuCore: "target/stm32f4x.cfg",
+        connection,
         activeItems: items,
         intervalMs: 1
-    });
+    };
+    assert.strictEqual(selectXrDapSessionConfig({ ...options, controller: makeController({ rttHolds: true }) }), null);
+    assert.strictEqual(selectXrDapSessionConfig({ ...options, controller: makeController({ debug: true }) }), null);
+    const ok = selectXrDapSessionConfig({ ...options, controller: makeController() });
     assert.strictEqual(ok.backend, "xrdap");
     assert.strictEqual(ok.clockHz, 8000000);
+    assert.strictEqual(ok.spec, `usb:${selected.serial}`);
+    assert.strictEqual(ok.targetCheck, connection.targetCheck);
     assert.strictEqual(canKeepXrDapSession(makeController(), items), true);
     assert.strictEqual(
         canKeepXrDapSession(makeController(), [{ name: "x", address: 0x20000000, size: 16, isComposite: true }]),
         false
     );
 
-    const autoInventoryController = {
-        frequencyHz: 1000,
+    const fallbackController = {
+        ...makeController(),
         intervalMs: 1,
-        unlimitedEnabled: () => false,
-        session: { options: { probe: "interface/cmsis-dap.cfg", target: "target/stm32h7x.cfg" } },
-        _vscode: { workspace: { getConfiguration: () => cfg } },
-        consumerTypes: () => ({
-            graphs: new Map([["watch", new Map([["x", "u32"]])]]),
-            sidebar: new Map()
-        }),
-        host: {
-            _rtt: { holdsProbe: () => false },
-            _debugBridge: { hasSession: false },
-            _probeConnectionService: {
-                getConfig: () => ({ probeSerial: "" }),
-                getSuccessfulConnection: () => ({})
-            },
-            _probes: {
-                inventory: () => ({
-                    latest: {
-                        inventory: {
-                            devices: [
-                                {
-                                    family: "cmsis-dap",
-                                    name: "CMSIS-DAP v2",
-                                    product: "XR-DAP-V307 CMSIS-DAP",
-                                    serial: "XRobot-XRDAP-0D75FE6232DC3DB439E339E3",
-                                    vid: "1d50",
-                                    pid: "6199"
-                                }
-                            ]
-                        }
-                    }
-                })
-            },
-            readElfSymbols: () => ({ memory: { sections: [] } })
-        }
+        session: { options: connection },
+        _vscode: { workspace: { getConfiguration: () => cfg } }
     };
-    const autoCfg = selectXrDapSessionConfig({
-        controller: autoInventoryController,
-        cfg,
-        debuggerCfg: "interface/cmsis-dap.cfg",
-        mcuCore: "target/stm32h7x.cfg",
-        activeItems: items,
-        intervalMs: 1
-    });
-    assert.strictEqual(autoCfg.backend, "xrdap");
-    assert.strictEqual(autoCfg.spec, "usb:XRobot-XRDAP-0D75FE6232DC3DB439E339E3");
+    const override = { get: (key, fallback) => (key === "xrdap.spec" ? `usb:${selected.serial}` : fallback) };
     assert.strictEqual(
         selectXrDapSessionConfig({
-            controller: autoInventoryController,
-            cfg,
-            debuggerCfg: "interface/stlink.cfg",
-            mcuCore: "target/stm32h7x.cfg",
-            activeItems: items,
-            intervalMs: 1
+            ...options,
+            controller: fallbackController,
+            cfg: override,
+            connection: { ...connection, selectionIdentity: { kind: "usb", deviceId: other.id, serial: "" } }
         }),
         null
     );
-    assert.strictEqual(canUpgradeToXrDapSession(autoInventoryController, items), true);
+    assert.strictEqual(canUpgradeToXrDapSession(fallbackController, items), true);
+    assert.strictEqual(canUpgradeToXrDapSession({ ...fallbackController, frequencyHz: 1 }, items), false);
+    fallbackController.session.options = { ...connection, xrdapStartFailed: true };
+    assert.strictEqual(canUpgradeToXrDapSession(fallbackController, items), false);
 });
 
 console.log("XRDAP plan tests passed");

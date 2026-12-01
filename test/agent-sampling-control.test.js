@@ -20,7 +20,8 @@ const { FakeClock } = require("./helpers/fake-clock");
 const { createAgentRoutes } = require("../src/services/agentRoutes");
 
 class Session {
-    constructor(_options, handlers) {
+    constructor(options, handlers) {
+        this.options = options;
         this.stopped = false;
         this.handlers = handlers;
     }
@@ -40,7 +41,7 @@ class Session {
     }
 }
 
-function fixture() {
+function fixture(SessionClass = Session) {
     const config = new Map();
     const storage = new Map();
     const vscode = {
@@ -53,7 +54,7 @@ function fixture() {
             })
         }
     };
-    const Provider = loadProvider(vscode, { "./liveWatch": { ManagedOpenOcdSession: Session } });
+    const Provider = loadProvider(vscode, { "./liveWatch": { ManagedOpenOcdSession: SessionClass } });
     const provider = Object.create(Provider.prototype);
     const sidebar = [],
         chart = [];
@@ -97,6 +98,53 @@ function fixture() {
 }
 
 (async () => {
+    await scenario("XR-DAP failure releases the probe before OpenOCD reuses the prepared selection", async () => {
+        const { getXrDapNative } = require("../src/xrdapNative");
+        const native = getXrDapNative();
+        const wasAvailable = native.available;
+        const order = [];
+        const targetCheck = { checkId: "chip", expected: { cpuid: "411FC271" } };
+        const serial = "XRobot-XRDAP-serial";
+        const fixtureSession = class extends Session {
+            async start() {
+                order.push(this.options.backend || "openocd");
+                if (this.options.backend === "xrdap")
+                    throw Object.assign(new Error("missing capability"), { code: "XRDAP_UNSUPPORTED_FIRMWARE" });
+            }
+            async stop() {
+                order.push(`stop:${this.options.backend || "openocd"}`);
+                return super.stop();
+            }
+        };
+        const { provider } = fixture(fixtureSession);
+        const controller = provider._sampling;
+        controller.consumerTypes = () => ({
+            graphs: new Map([["chart", new Map([["tick", "u32"]])]]),
+            sidebar: new Map()
+        });
+        provider._probeConnectionService.prepare = async () => {
+            order.push("prepare");
+            return {
+                probe: "cmsis-dap.cfg",
+                target: "stm32h7x.cfg",
+                targetCheck,
+                selectionIdentity: { kind: "usb", serial },
+                transport: "swd"
+            };
+        };
+        try {
+            native.available = true;
+            await provider._agentOps.controlSampling("start");
+            assert.strictEqual(controller.session.options.targetCheck, targetCheck);
+            assert.strictEqual(controller.session.options.adapterSerial, serial);
+            assert.strictEqual(controller.session.options.xrdapStartFailed, true);
+            assert.deepStrictEqual(order, ["prepare", "xrdap", "stop:xrdap", "openocd"]);
+            await provider._agentOps.controlSampling("stop");
+        } finally {
+            native.available = wasAvailable;
+        }
+    });
+
     for (const invalid of [
         [],
         ["--start", "--stop"],

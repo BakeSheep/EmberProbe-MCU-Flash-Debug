@@ -4,6 +4,7 @@ const esbuild = require("esbuild");
 const fs = require("fs");
 const path = require("path");
 const { isOfficialRelease } = require("./src/buildInfo");
+const { KOFFI_FILES, KOFFI_BINARIES } = require("./scripts/sampling-timer-package");
 
 // All bundles run on the editor's Node.js runtime. VS Code 1.85 uses Node.js 18.
 const editorTarget = "node18";
@@ -87,32 +88,16 @@ const mcpBuild = esbuild.build({
 });
 
 function stageSamplingTimer() {
-    const required = [
-        "koffi/package.json",
-        "koffi/index.cjs",
-        "koffi/LICENSE.txt",
-        "koffi/src/koffi/index.cjs",
-        "koffi/src/koffi/src/static.cjs"
-    ];
-    const windows = [
-        "@koromix/koffi-win32-x64/package.json",
-        "@koromix/koffi-win32-x64/index.js",
-        "@koromix/koffi-win32-x64/win32_x64/koffi.node"
-    ];
     const output = path.join(__dirname, "dist", "sampling-timer", "node_modules");
-    for (const name of required) {
+    for (const name of [...KOFFI_FILES, ...KOFFI_BINARIES]) {
         const source = path.join(__dirname, "node_modules", name);
         const target = path.join(output, name);
+        if (KOFFI_BINARIES.includes(name) && !fs.existsSync(source)) {
+            fs.rmSync(target, { force: true });
+            continue;
+        }
         fs.mkdirSync(path.dirname(target), { recursive: true });
         fs.copyFileSync(source, target);
-    }
-    for (const name of windows) {
-        const source = path.join(__dirname, "node_modules", name);
-        const target = path.join(output, name);
-        if (fs.existsSync(source)) {
-            fs.mkdirSync(path.dirname(target), { recursive: true });
-            fs.copyFileSync(source, target);
-        } else fs.rmSync(target, { force: true });
     }
 }
 

@@ -123,6 +123,7 @@ class SamplingSession {
     setWatch(items, ramSectionRanges = []) {
         if (this.mode === "debug") validateManagedReadPlan(items);
         this._samplingPlan = null;
+        if (this.options?.backend === "xrdap") this.generation++;
         this.notify("setWatch", [items, ramSectionRanges]);
     }
     setSamplingPlan(plan) {

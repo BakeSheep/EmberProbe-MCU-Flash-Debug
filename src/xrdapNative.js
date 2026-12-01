@@ -53,12 +53,32 @@ function readErrorBuffer(errBuf) {
     return errBuf.toString("utf8", 0, nul >= 0 ? nul : errBuf.length).trim();
 }
 
+const VENDOR_STATUS_PATTERN = /(?:命令|Command)\s+0x([0-9a-f]{2})\s+(?:返回状态|returned status)\s+0x([0-9a-f]{2})/i;
+
+// The FFI reports a vendor-command status only inside the localized message. Parse the command
+// and status back out so callers can react to a specific probe status without matching text.
+function parseVendorStatus(message) {
+    const match = VENDOR_STATUS_PATTERN.exec(String(message || ""));
+    if (!match) return null;
+    return { command: Number.parseInt(match[1], 16), status: Number.parseInt(match[2], 16) };
+}
+
 function makeNativeError(rc, errBuf, fallback) {
     const detail = readErrorBuffer(errBuf) || fallback || `xrdap-ffi error ${rc}`;
-    return Object.assign(new Error(detail), {
+    const error = Object.assign(new Error(detail), {
         code: ERROR_CODES[rc] || "XRDAP_NATIVE_ERROR",
-        rc
+        rc,
+        command: undefined,
+        status: undefined
     });
+    if (rc === -5) {
+        const vendor = parseVendorStatus(detail);
+        if (vendor) {
+            error.command = vendor.command;
+            error.status = vendor.status;
+        }
+    }
+    return error;
 }
 
 function callAsync(fn, ...args) {
@@ -129,15 +149,15 @@ function createXrDapNative(libraryPath = resolveXrDapLibraryPath(), loadDep = lo
             reason: `xrdap-ffi binary not found for ${process.platform}-${process.arch}`
         };
     }
-    let koffi;
-    let lib;
     try {
-        koffi = loadDep();
-        lib = koffi.load(libraryPath);
+        return bindXrDapNative(libraryPath, loadDep());
     } catch (error) {
         return { available: false, reason: error.message || String(error) };
     }
+}
 
+function bindXrDapNative(libraryPath, koffi) {
+    const lib = koffi.load(libraryPath);
     const XrProbePtr = koffi.pointer("XrProbe", koffi.opaque());
     const XrVendorInfo = koffi.struct("XrVendorInfo", {
         version: "uint8",
@@ -415,5 +435,6 @@ module.exports = {
     resolveXrDapLibraryPath,
     createXrDapNative,
     getXrDapNative,
-    decodePackedFrames
+    decodePackedFrames,
+    parseVendorStatus
 };

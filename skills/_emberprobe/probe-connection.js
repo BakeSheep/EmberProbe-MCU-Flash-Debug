@@ -184,7 +184,8 @@ function resolveProbeConnection(config, inventory = { devices: [], available: fa
     const profileChanged =
         !remembered &&
         [1, 2, 3].includes(config.successfulConnection?.version) &&
-        !!config.successfulConnection.probeSerial &&
+        (!!config.successfulConnection.probeSerial ||
+            (config.successfulConnection.source === "user" && !!config.successfulConnection.deviceId)) &&
         config.successfulConnection.probe === result.probe;
     result.selection = { probe: "explicit", transport: result.selection.transport };
     if (!enforceable) result.probeSerial = "";
@@ -243,6 +244,30 @@ function resolveProbeConnection(config, inventory = { devices: [], available: fa
     // the reserved J-Link/ST-Link IDs) prove it; Windows aliases leave enforcement to OpenOCD. An inventory
     // that skipped unreadable devices proves nothing absent, so the serial is passed for OpenOCD to enforce.
     const complete = inventory.available && !inventory.partial;
+    const saved = config.successfulConnection;
+    const pickedDeviceId =
+        !config.probeSerial &&
+        !profile?.scriptSerial &&
+        saved?.source === "user" &&
+        saved.probe === result.probe &&
+        !saved.probeSerial
+            ? saved.deviceId
+            : "";
+    if (pickedDeviceId && profileChanged)
+        throw Object.assign(
+            connectionError("PROBE_SELECTION_REQUIRED", `The picked ${label} interface configuration changed`, {
+                rememberedProfileChanged: true,
+                deviceId: pickedDeviceId,
+                devices
+            }),
+            { i18nKey: "probe.rememberedProfileChanged" }
+        );
+    if (pickedDeviceId && (!complete || matches[0]?.id !== pickedDeviceId))
+        throw connectionError(
+            complete ? "PROBE_SELECTED_NOT_FOUND" : "PROBE_IDENTITY_UNVERIFIED",
+            `Cannot verify the picked ${label} USB device`,
+            { remembered: true, deviceId: pickedDeviceId, devices }
+        );
     const provesAbsence = devices.length
         ? devices.every((device) => device.serial && (family === "jlink" || device.serialSource !== "os-instance"))
         : ["jlink", "stlink"].includes(family);
