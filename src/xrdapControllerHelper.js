@@ -19,6 +19,46 @@ function readActivePlanContext(controller, activeItems) {
     return { graphItems, sidebarItems, ramSectionRanges };
 }
 
+function isNonCmsisDebuggerCfg(debuggerCfg) {
+    const lower = String(debuggerCfg || "")
+        .trim()
+        .toLowerCase();
+    return Boolean(lower) && !lower.includes("cmsis-dap");
+}
+
+function resolveLiveProbeInfo(controller, debuggerCfg, { connCfg, remembered, xrdapSpec }) {
+    const serial = connCfg.probeSerial || remembered.probeSerial || "";
+    const vid = remembered.vid || "";
+    const pid = remembered.pid || "";
+    const name = typeof debuggerCfg === "string" ? debuggerCfg : "";
+    const baseInfo = { serial, vid, pid, name };
+    if (isXrDapProbeCandidate(baseInfo, { xrdapSpec })) return baseInfo;
+    if (isNonCmsisDebuggerCfg(debuggerCfg)) return baseInfo;
+
+    const devices =
+        (controller.host._connectedProbes || controller.host._probes)?.inventory?.()?.latest?.inventory?.devices || [];
+    const matches = devices.filter((device) => {
+        if (!device) return false;
+        if (serial && device.serial !== serial) return false;
+        return isXrDapProbeCandidate({
+            serial: device.serial || "",
+            vid: device.vid || "",
+            pid: device.pid || "",
+            name: device.product || device.name || ""
+        });
+    });
+    if (matches.length === 1 || (serial && matches.length > 0)) {
+        const picked = matches[0];
+        return {
+            serial: picked.serial || serial,
+            vid: picked.vid || vid,
+            pid: picked.pid || pid,
+            name: picked.product || picked.name || name
+        };
+    }
+    return baseInfo;
+}
+
 function selectXrDapSessionConfig({ controller, cfg, debuggerCfg, mcuCore, activeItems, intervalMs }) {
     if (controller.host._rtt?.holdsProbe?.()) return null;
     if (controller.host._debugBridge?.hasSession) return null;
@@ -31,12 +71,7 @@ function selectXrDapSessionConfig({ controller, cfg, debuggerCfg, mcuCore, activ
     const connCfg = pcs?.getConfig?.() || {};
     const remembered = pcs?.getSuccessfulConnection?.() || {};
     const xrdapSpec = String(cfg?.get?.("xrdap.spec", "") || "").trim();
-    const probeInfo = {
-        serial: connCfg.probeSerial || remembered.probeSerial || "",
-        vid: remembered.vid || "",
-        pid: remembered.pid || "",
-        name: typeof debuggerCfg === "string" ? debuggerCfg : ""
-    };
+    const probeInfo = resolveLiveProbeInfo(controller, debuggerCfg, { connCfg, remembered, xrdapSpec });
     const isCandidate = isXrDapProbeCandidate(probeInfo, { xrdapSpec });
     if (!isCandidate) return null;
 
@@ -80,6 +115,56 @@ function canKeepXrDapSession(controller, activeItems) {
         unlimited: controller.unlimitedEnabled(),
         unlimitedPeriodUs
     }).supported;
+}
+
+async function resolveXrDapSessionConfig(args) {
+    const direct = selectXrDapSessionConfig(args);
+    if (direct) return direct;
+    const inv = (args?.controller?.host?._connectedProbes || args?.controller?.host?._probes)?.inventory?.();
+    if (
+        inv &&
+        !inv.latest?.inventory?.devices?.length &&
+        typeof inv.scan === "function" &&
+        !isNonCmsisDebuggerCfg(args?.debuggerCfg)
+    ) {
+        try {
+            await inv.scan();
+        } catch {
+            return null;
+        }
+        return selectXrDapSessionConfig(args);
+    }
+    return null;
+}
+
+function hasConnectedXrDapProbe(controller) {
+    const native = getXrDapNative();
+    if (!native.available) return false;
+    const cfg = controller?._vscode?.workspace?.getConfiguration?.("emberprobe");
+    const transport = String(cfg?.get?.("transport", "auto") || "auto").toLowerCase();
+    if (transport === "jtag") return false;
+    const pcs = controller?.host?._probeConnectionService;
+    const connCfg = pcs?.getConfig?.() || {};
+    const remembered = pcs?.getSuccessfulConnection?.() || {};
+    const xrdapSpec = String(cfg?.get?.("xrdap.spec", "") || "").trim();
+    const debuggerCfg = connCfg.debugger || connCfg.probe || remembered.probe || "";
+    const probeInfo = resolveLiveProbeInfo(controller, debuggerCfg, { connCfg, remembered, xrdapSpec });
+    return isXrDapProbeCandidate(probeInfo, { xrdapSpec });
+}
+
+function canUpgradeToXrDapSession(controller, activeItems) {
+    if (!controller.session || controller.session.options?.backend === "xrdap") return false;
+    const cfg = controller._vscode?.workspace?.getConfiguration?.("emberprobe");
+    return (
+        selectXrDapSessionConfig({
+            controller,
+            cfg,
+            debuggerCfg: controller.session.options?.probe || "",
+            mcuCore: controller.session.options?.target || "",
+            activeItems,
+            intervalMs: controller.intervalMs
+        }) !== null
+    );
 }
 
 function deliverRawSampleFrames(controller, frames, consumers) {
@@ -190,6 +275,9 @@ function deliverRawSampleFrames(controller, frames, consumers) {
 
 module.exports = {
     selectXrDapSessionConfig,
+    resolveXrDapSessionConfig,
+    hasConnectedXrDapProbe,
     canKeepXrDapSession,
+    canUpgradeToXrDapSession,
     deliverRawSampleFrames
 };

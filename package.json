@@ -406,9 +406,9 @@
           "emberprobe.xrdap.unlimitedPeriodUs": {
             "type": "integer",
             "default": 200,
-            "minimum": 100,
+            "minimum": 10,
             "maximum": 50000,
-            "description": "开启无限制采样时 XR-DAP 硬件定周期采样的周期（微秒，默认 200 us 即 5 kHz）。 / Hardware-timed XR-DAP sampling period in microseconds when unlimited mode is active (default 200 us = 5 kHz).",
+            "description": "开启无限制采样时 XR-DAP 硬件定周期采样的周期（微秒，默认 200 us 即 5 kHz，最小 10 us 即 100 kHz）。 / Hardware-timed XR-DAP sampling period in microseconds when unlimited mode is active (default 200 us = 5 kHz, minimum 10 us = 100 kHz).",
             "order": 6
           }
         }

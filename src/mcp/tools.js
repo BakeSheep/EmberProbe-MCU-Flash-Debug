@@ -725,7 +725,7 @@ const TOOLS = [
                 clock: object(
                     {
                         adaptive: bool("Use the adaptive sampling SWD clock."),
-                        speedKhz: int("Manual SWD clock in 1000 kHz steps, when adaptive is false.", 1000, 20000, {
+                        speedKhz: int("Manual SWD clock in 1000 kHz steps, when adaptive is false.", 1000, 50000, {
                             multipleOf: 1000
                         })
                     },

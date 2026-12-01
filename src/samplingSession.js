@@ -135,7 +135,7 @@ class SamplingSession {
         this.notify("setSamplingPlan", [plan]);
     }
     setIntervalMs(value) {
-        this.options.intervalMs = clampSamplingIntervalMs(value, 100);
+        this.options.intervalMs = clampSamplingIntervalMs(value, 100, this.options?.backend === "xrdap" ? 0.01 : 5);
         this.notify("setIntervalMs", [this.options.intervalMs]);
     }
     stats() {

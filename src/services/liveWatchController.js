@@ -10,7 +10,13 @@ const {
     clampSamplingIntervalMs,
     normalizeFrequencyHz
 } = require("../samplingFrequency");
-const { selectXrDapSessionConfig, canKeepXrDapSession, deliverRawSampleFrames } = require("../xrdapControllerHelper");
+const {
+    resolveXrDapSessionConfig,
+    hasConnectedXrDapProbe,
+    canKeepXrDapSession,
+    canUpgradeToXrDapSession,
+    deliverRawSampleFrames
+} = require("../xrdapControllerHelper");
 const { writeConnectionIdentity } = require("../writeAuthorization");
 const { serializeError, toUiError } = require("./errorEnvelope");
 const { collectRuntimeHistoryLeaves } = require("./liveWatchService");
@@ -452,6 +458,11 @@ class LiveWatchController {
                 if (this.intent) return this.start(active, this.intervalMs, "refresh");
                 return;
             }
+            if (active.length && canUpgradeToXrDapSession(this, active)) {
+                await this.stop({ preserveIntent: true });
+                if (this.intent) return this.start(active, this.intervalMs, "refresh");
+                return;
+            }
             if (active.length || waiting) {
                 // Closing the last tree keeps the connection, so opening one again need not reconnect.
                 this.applySamplingPlan(this.session, active);
@@ -649,7 +660,7 @@ class LiveWatchController {
         if (!adaptive) {
             if (params.speedKhz !== undefined) {
                 if (!isValidManualSamplingSpeedKhz(params.speedKhz))
-                    throw Object.assign(new Error("Sampling clock must be 1000 to 20000 kHz in 1000 kHz steps"), {
+                    throw Object.assign(new Error("Sampling clock must be 1000 to 50000 kHz in 1000 kHz steps"), {
                         code: "INVALID_PARAMS"
                     });
                 targetKhz = params.speedKhz;
@@ -688,9 +699,13 @@ class LiveWatchController {
         for (const entry of this.host._livePanels.values()) entry.post(state);
     }
     setIntervalMs(intervalMs, frequencyHz) {
-        const isXrDap = this.session?.options?.backend === "xrdap";
+        const isXrDap = this.session?.options?.backend === "xrdap" || hasConnectedXrDapProbe(this);
         const maxHz = isXrDap ? XRDAP_MAX_FREQUENCY_HZ : MAX_FREQUENCY_HZ;
-        const value = clampSamplingIntervalMs(intervalMs, intervalMsFromHz(this.frequencyHz, maxHz), isXrDap ? 0.2 : 5);
+        const value = clampSamplingIntervalMs(
+            intervalMs,
+            intervalMsFromHz(this.frequencyHz, maxHz),
+            isXrDap ? 0.01 : 5
+        );
         this.frequencyHz =
             frequencyHz === undefined
                 ? value === this.intervalMs
@@ -704,7 +719,7 @@ class LiveWatchController {
         return value;
     }
     async saveFrequency(frequencyHz) {
-        const isXrDap = this.session?.options?.backend === "xrdap";
+        const isXrDap = this.session?.options?.backend === "xrdap" || hasConnectedXrDapProbe(this);
         const maxHz = isXrDap ? XRDAP_MAX_FREQUENCY_HZ : MAX_FREQUENCY_HZ;
         assertSamplingFrequency(frequencyHz, maxHz);
         const value = normalizeFrequencyHz(frequencyHz, DEFAULT_FREQUENCY_HZ, maxHz);
@@ -744,7 +759,18 @@ class LiveWatchController {
                         limitedBy: status.limitedBy,
                         adapterSpeedKhz: status.adapterSpeedKhz,
                         adaptiveSpeed: status.adaptiveSpeed,
-                        archive: this.host._samplingArchiveBudget()
+                        archive: this.host._samplingArchiveBudget(),
+                        ...(status.xrdapAvailable ? { xrdapAvailable: true } : {}),
+                        ...(status.backend === "xrdap"
+                            ? {
+                                  backend: status.backend,
+                                  targetIntervalMs: status.targetIntervalMs,
+                                  xrdapDroppedFrames: status.xrdapDroppedFrames,
+                                  xrdapSkippedTicks: status.xrdapSkippedTicks,
+                                  xrdapBacklogBytes: status.xrdapBacklogBytes,
+                                  xrdapRingBytes: status.xrdapRingBytes
+                              }
+                            : {})
                     });
                 if (composites.length)
                     entry.post({
@@ -1045,6 +1071,7 @@ class LiveWatchController {
         status.droppedBatches = stats?.droppedBatches ?? 0;
         status.adapterSpeedKhz = stats?.adapterSpeedKhz ?? null;
         status.adaptiveSpeed = stats?.adaptiveSpeed ?? null;
+        if (hasConnectedXrDapProbe(this)) status.xrdapAvailable = true;
         if (stats?.backend === "xrdap" || session?.options?.backend === "xrdap") {
             status.backend = "xrdap";
             status.targetIntervalMs = stats?.targetIntervalMs ?? this.intervalMs;
@@ -1258,13 +1285,13 @@ class LiveWatchController {
         this._startLease = startingLease;
         let session = null;
         try {
-            const xrConfig = selectXrDapSessionConfig({
+            const xrConfig = await resolveXrDapSessionConfig({
                 controller: this,
                 cfg,
                 debuggerCfg,
                 mcuCore,
                 activeItems,
-                intervalMs: clampSamplingIntervalMs(intervalMs ?? this.intervalMs, this.intervalMs, 0.2)
+                intervalMs: clampSamplingIntervalMs(intervalMs ?? this.intervalMs, this.intervalMs, 0.01)
             });
             let sessionConfig = xrConfig;
             if (!sessionConfig) {

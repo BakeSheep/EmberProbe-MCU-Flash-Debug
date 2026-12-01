@@ -3,7 +3,7 @@
 const MAX_XRDAP_ITEMS = 32;
 const ALLOWED_SCALAR_SIZES = new Set([1, 2, 4]);
 const DEFAULT_UNLIMITED_PERIOD_US = 200;
-const MIN_PERIOD_US = 100;
+const MIN_PERIOD_US = 10;
 const MAX_PERIOD_US = 50000;
 
 function clampPeriodUs(value, fallback = DEFAULT_UNLIMITED_PERIOD_US) {

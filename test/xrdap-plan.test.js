@@ -3,7 +3,11 @@
 const assert = require("assert");
 const { scenario } = require("./helpers/scenario");
 const { compileXrDapPlan, isXrDapProbeCandidate, buildXrDapSpecFromProbe } = require("../src/xrdapPlan");
-const { selectXrDapSessionConfig, canKeepXrDapSession } = require("../src/xrdapControllerHelper");
+const {
+    selectXrDapSessionConfig,
+    canKeepXrDapSession,
+    canUpgradeToXrDapSession
+} = require("../src/xrdapControllerHelper");
 
 scenario("compileXrDapPlan accepts aligned 1/2/4B static scalars and computes periodUs", () => {
     const plan = compileXrDapPlan({
@@ -42,6 +46,14 @@ scenario("compileXrDapPlan accepts aligned 1/2/4B static scalars and computes pe
     assert.strictEqual(sidebarOnly.supported, true);
     assert.strictEqual(sidebarOnly.periodUs, 50000);
     assert.strictEqual(sidebarOnly.unlimitedActive, false);
+
+    const hundredKhz = compileXrDapPlan({
+        graphItems: [{ name: "speed", address: 0x20000000, size: 4 }],
+        frequencyHz: 100000,
+        unlimited: false
+    });
+    assert.strictEqual(hundredKhz.supported, true);
+    assert.strictEqual(hundredKhz.periodUs, 10);
 });
 
 scenario("compileXrDapPlan rejects unsupported types, alignment, ranges, and counts", () => {
@@ -143,6 +155,67 @@ scenario("isXrDapProbeCandidate and controller routing gates", () => {
         canKeepXrDapSession(makeController(), [{ name: "x", address: 0x20000000, size: 16, isComposite: true }]),
         false
     );
+
+    const autoInventoryController = {
+        frequencyHz: 1000,
+        intervalMs: 1,
+        unlimitedEnabled: () => false,
+        session: { options: { probe: "interface/cmsis-dap.cfg", target: "target/stm32h7x.cfg" } },
+        _vscode: { workspace: { getConfiguration: () => cfg } },
+        consumerTypes: () => ({
+            graphs: new Map([["watch", new Map([["x", "u32"]])]]),
+            sidebar: new Map()
+        }),
+        host: {
+            _rtt: { holdsProbe: () => false },
+            _debugBridge: { hasSession: false },
+            _probeConnectionService: {
+                getConfig: () => ({ probeSerial: "" }),
+                getSuccessfulConnection: () => ({})
+            },
+            _probes: {
+                inventory: () => ({
+                    latest: {
+                        inventory: {
+                            devices: [
+                                {
+                                    family: "cmsis-dap",
+                                    name: "CMSIS-DAP v2",
+                                    product: "XR-DAP-V307 CMSIS-DAP",
+                                    serial: "XRobot-XRDAP-0D75FE6232DC3DB439E339E3",
+                                    vid: "1d50",
+                                    pid: "6199"
+                                }
+                            ]
+                        }
+                    }
+                })
+            },
+            readElfSymbols: () => ({ memory: { sections: [] } })
+        }
+    };
+    const autoCfg = selectXrDapSessionConfig({
+        controller: autoInventoryController,
+        cfg,
+        debuggerCfg: "interface/cmsis-dap.cfg",
+        mcuCore: "target/stm32h7x.cfg",
+        activeItems: items,
+        intervalMs: 1
+    });
+    assert.strictEqual(autoCfg.backend, "xrdap");
+    assert.strictEqual(autoCfg.spec, "usb:XRobot-XRDAP-0D75FE6232DC3DB439E339E3");
+    assert.strictEqual(
+        selectXrDapSessionConfig({
+            controller: autoInventoryController,
+            cfg,
+            debuggerCfg: "interface/stlink.cfg",
+            mcuCore: "target/stm32h7x.cfg",
+            activeItems: items,
+            intervalMs: 1
+        }),
+        null
+    );
+    assert.strictEqual(canUpgradeToXrDapSession(autoInventoryController, items), true);
 });
 
 console.log("XRDAP plan tests passed");

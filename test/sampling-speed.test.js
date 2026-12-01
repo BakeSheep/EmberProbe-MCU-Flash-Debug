@@ -260,18 +260,20 @@ function stlinkV3Table(requestedKhz) {
         });
         assert.deepStrictEqual(
             [MIN_MANUAL_SAMPLING_SPEED_KHZ, MAX_MANUAL_SAMPLING_SPEED_KHZ, MANUAL_SAMPLING_SPEED_STEP_KHZ],
-            [1000, 20000, 1000]
+            [1000, 50000, 1000]
         );
         assert.strictEqual(clampManualSamplingSpeedKhz(1800), 2000);
         assert.strictEqual(clampManualSamplingSpeedKhz(500), 1000);
-        assert.strictEqual(clampManualSamplingSpeedKhz(24000), 20000);
+        assert.strictEqual(clampManualSamplingSpeedKhz(24000), 24000);
+        assert.strictEqual(clampManualSamplingSpeedKhz(54000), 50000);
         assert.strictEqual(clampManualSamplingSpeedKhz(null), 2000);
         assert.strictEqual(isValidManualSamplingSpeedKhz(1000), true);
         assert.strictEqual(isValidManualSamplingSpeedKhz(12000), true);
         assert.strictEqual(isValidManualSamplingSpeedKhz(20000), true);
+        assert.strictEqual(isValidManualSamplingSpeedKhz(50000), true);
         assert.strictEqual(isValidManualSamplingSpeedKhz(1500), false);
         assert.strictEqual(isValidManualSamplingSpeedKhz(500), false);
-        assert.strictEqual(isValidManualSamplingSpeedKhz(24000), false);
+        assert.strictEqual(isValidManualSamplingSpeedKhz(51000), false);
         assert.strictEqual(isValidManualSamplingSpeedKhz("1000"), false);
 
         assert.strictEqual(parseAdapterSpeedKhz("adapter speed: 2000 kHz\n"), 2000);
@@ -1559,7 +1561,7 @@ function stlinkV3Table(requestedKhz) {
             for (const bad of [
                 { adaptive: "yes" },
                 { adaptive: false, speedKhz: 1500 },
-                { adaptive: false, speedKhz: 24000 }
+                { adaptive: false, speedKhz: 54000 }
             ]) {
                 const count = cfgUpdates.length;
                 panelMessages.length = 0;
@@ -1620,7 +1622,7 @@ function stlinkV3Table(requestedKhz) {
                 assert.ok(slider.classList.contains("write-slider"));
                 assert.strictEqual(doc.getElementById("chartSettings").nextElementSibling, null);
                 assert.strictEqual(slider.min, "1000");
-                assert.strictEqual(slider.max, "20000");
+                assert.strictEqual(slider.max, "50000");
                 assert.strictEqual(slider.step, "1000");
                 assert.strictEqual(autoSwitch.checked, true);
                 assert.strictEqual(autoSwitch.disabled, false);

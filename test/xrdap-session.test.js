@@ -284,6 +284,18 @@ function testRateTitleXrDapFormatting() {
         ""
     );
     assert.ok(!openocdTitle.includes("XR-DAP"), openocdTitle);
+
+    const freqInput = { max: "200" };
+    const ctrl = speedControl.create({
+        document: { getElementById: (id) => (id === "frequency" ? freqInput : null) },
+        post: () => {},
+        t: (k) => k
+    });
+    ctrl.receiveStatus({ backend: "xrdap", running: true, xrdapDroppedFrames: 0, xrdapSkippedTicks: 0 });
+    assert.strictEqual(freqInput.max, "100000");
+    assert.strictEqual(ctrl.formatRateText(5000, 20000, true), "XR-DAP | 20.0kb/s | 5000.0Hz");
+    ctrl.receiveStatus({ backend: "xrdap", running: true, xrdapDroppedFrames: 1, xrdapSkippedTicks: 5 });
+    assert.strictEqual(ctrl.formatRateText(4900, 19600, true), "XR-DAP | 19.6kb/s | 4900.0Hz | drop:1 skip:5");
 }
 
 (async () => {

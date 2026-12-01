@@ -4,7 +4,7 @@
     else root.EmberProbeSamplingSpeedControl = factory();
 })(globalThis, function () {
     const MIN_KHZ = 1000;
-    const MAX_KHZ = 20000;
+    const MAX_KHZ = 50000;
     const STEP_KHZ = 1000;
     const DEFAULT_MANUAL_KHZ = 2000;
     const ADAPTIVE_STATES = new Set(["tuned", "unchanged", "fallback"]);
@@ -87,7 +87,9 @@
             locked: false,
             previewKhz: null,
             backend: null,
-            maxFrequencyHz: 200
+            maxFrequencyHz: 200,
+            xrdapDropped: 0,
+            xrdapSkipped: 0
         };
 
         function resolveAdaptiveDisplayKhz() {
@@ -105,6 +107,7 @@
 
         function render() {
             if (!option || !autoSwitch || !slider || !valueLabel) return;
+            slider.max = String(MAX_KHZ);
             autoSwitch.checked = state.adaptive;
             autoSwitch.disabled = state.locked;
             slider.disabled = state.locked || state.adaptive;
@@ -214,10 +217,16 @@
                 }
                 if (m.backend === "xrdap") {
                     state.backend = "xrdap";
-                    state.maxFrequencyHz = 5000;
+                    state.maxFrequencyHz = 100000;
+                    if (m.xrdapDroppedFrames !== undefined) state.xrdapDropped = Number(m.xrdapDroppedFrames) || 0;
+                    if (m.xrdapSkippedTicks !== undefined) state.xrdapSkipped = Number(m.xrdapSkippedTicks) || 0;
                 } else if (m.running === false || m.backend !== undefined) {
                     state.backend = m.backend || null;
-                    state.maxFrequencyHz = state.backend === "xrdap" ? 5000 : 200;
+                    state.maxFrequencyHz = m.xrdapAvailable === true ? 100000 : 200;
+                    state.xrdapDropped = 0;
+                    state.xrdapSkipped = 0;
+                } else if (m.xrdapAvailable === true) {
+                    state.maxFrequencyHz = 100000;
                 }
                 const freqInput = document.getElementById("frequency");
                 if (freqInput) freqInput.max = String(state.maxFrequencyHz);
@@ -233,7 +242,11 @@
             formatRateText(hz, bytesPerSecond, running) {
                 const value = (Number.isFinite(hz) ? hz : 0).toFixed(1);
                 const prefix = running && state.backend === "xrdap" ? "XR-DAP | " : "";
-                return prefix + (bytesPerSecond / 1000).toFixed(1) + "kb/s | " + value + "Hz";
+                const counters =
+                    running && state.backend === "xrdap" && (state.xrdapDropped > 0 || state.xrdapSkipped > 0)
+                        ? ` | drop:${state.xrdapDropped} skip:${state.xrdapSkipped}`
+                        : "";
+                return prefix + (bytesPerSecond / 1000).toFixed(1) + "kb/s | " + value + "Hz" + counters;
             },
             setRunning(running, starting) {
                 state.locked = Boolean(running || starting);
