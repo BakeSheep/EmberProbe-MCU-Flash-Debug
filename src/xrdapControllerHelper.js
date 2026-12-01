@@ -87,8 +87,13 @@ function selectXrDapSessionConfig({ controller, cfg, debuggerCfg, mcuCore, activ
     });
     if (!compiled.supported) return null;
 
-    const speedKhz =
-        Number(cfg?.get?.("samplingAdapterSpeedKhz", 0)) || Number(cfg?.get?.("adapterSpeedKhz", 0)) || 4000;
+    const rawSamplingSpeed = Number(cfg?.get?.("samplingAdapterSpeedKhz", 0)) || 0;
+    const rawAdapterSpeed = Number(cfg?.get?.("adapterSpeedKhz", 0)) || 0;
+    const speedKhz = rawSamplingSpeed || rawAdapterSpeed || 4000;
+    const settingsIdentity =
+        typeof pcs?._effectiveSettingsIdentity === "function"
+            ? pcs._effectiveSettingsIdentity(connCfg, remembered)
+            : undefined;
     return {
         backend: "xrdap",
         isolated: true,
@@ -96,6 +101,13 @@ function selectXrDapSessionConfig({ controller, cfg, debuggerCfg, mcuCore, activ
         clockHz: Math.max(100_000, speedKhz * 1000),
         target: mcuCore,
         probe: debuggerCfg,
+        transport,
+        probeSerial: probeInfo.serial || "",
+        adapterSpeedKhz: rawAdapterSpeed || speedKhz,
+        samplingAdapterSpeedKhz: rawSamplingSpeed,
+        cmsisDapQuirk: connCfg.cmsisDapQuirk || "auto",
+        ...(settingsIdentity ? { settingsIdentity } : {}),
+        ...(probeInfo.serial ? { selectionIdentity: { kind: "usb", serial: probeInfo.serial, anonymous: false } } : {}),
         frequencyHz: controller.frequencyHz,
         unlimitedPeriodUs,
         intervalMs

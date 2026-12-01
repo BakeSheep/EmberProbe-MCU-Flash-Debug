@@ -8,6 +8,8 @@ const {
     canKeepXrDapSession,
     canUpgradeToXrDapSession
 } = require("../src/xrdapControllerHelper");
+const { ProbeConnectionService } = require("../src/services/probeConnectionService");
+const { writeConnectionIdentity } = require("../src/writeAuthorization");
 
 scenario("compileXrDapPlan accepts aligned 1/2/4/8B static scalars and computes periodUs", () => {
     const plan = compileXrDapPlan({
@@ -221,6 +223,75 @@ scenario("isXrDapProbeCandidate and controller routing gates", () => {
         null
     );
     assert.strictEqual(canUpgradeToXrDapSession(autoInventoryController, items), true);
+});
+
+scenario("selectXrDapSessionConfig supplies settingsIdentity and writeConnectionIdentity", () => {
+    let connCfg = {
+        probe: "interface/cmsis-dap.cfg",
+        target: "target/stm32h7x.cfg",
+        transport: "auto",
+        probeSerial: "XRobot-XRDAP-AABBCCDDEEFF",
+        adapterSpeedKhz: 4000,
+        samplingAdapterSpeedKhz: 12000,
+        cmsisDapQuirk: "auto"
+    };
+    const pcs = new ProbeConnectionService({
+        getConfig: () => connCfg,
+        getSuccessfulConnection: () => ({})
+    });
+    try {
+        const cfg = {
+            get: (key, fallback) => (key in connCfg ? connCfg[key] : fallback)
+        };
+        const controller = {
+            frequencyHz: 1000,
+            unlimitedEnabled: () => false,
+            consumerTypes: () => ({
+                graphs: new Map([["watch", new Map([["x", "u32"]])]]),
+                sidebar: new Map()
+            }),
+            host: {
+                _rtt: { holdsProbe: () => false },
+                _debugBridge: { hasSession: false },
+                _probeConnectionService: pcs,
+                readElfSymbols: () => ({ memory: { sections: [] } })
+            }
+        };
+        const sessionOptions = selectXrDapSessionConfig({
+            controller,
+            cfg,
+            debuggerCfg: "interface/cmsis-dap.cfg",
+            mcuCore: "target/stm32h7x.cfg",
+            activeItems: [{ name: "x", address: 0x20000000, size: 4 }],
+            intervalMs: 1
+        });
+        assert.ok(sessionOptions);
+        assert.ok(sessionOptions.settingsIdentity);
+        assert.strictEqual(sessionOptions.probeSerial, "XRobot-XRDAP-AABBCCDDEEFF");
+        assert.strictEqual(sessionOptions.transport, "auto");
+        assert.deepStrictEqual(sessionOptions.selectionIdentity, {
+            kind: "usb",
+            serial: "XRobot-XRDAP-AABBCCDDEEFF",
+            anonymous: false
+        });
+
+        const fakeSession = { options: sessionOptions };
+        pcs.markConfigurationChanged([fakeSession]);
+        pcs.assertCurrent(fakeSession);
+        const identity = writeConnectionIdentity(fakeSession.options);
+        assert.strictEqual(identity.kind, "openocd");
+        assert.strictEqual(identity.probe, "interface/cmsis-dap.cfg");
+        assert.strictEqual(identity.target, "target/stm32h7x.cfg");
+
+        connCfg = { ...connCfg, probeSerial: "XRobot-XRDAP-112233445566" };
+        pcs.markConfigurationChanged([fakeSession]);
+        assert.throws(
+            () => pcs.assertCurrent(fakeSession),
+            (err) => err && err.code === "PROBE_SESSION_STALE"
+        );
+    } finally {
+        pcs.dispose();
+    }
 });
 
 console.log("XRDAP plan tests passed");
