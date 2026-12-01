@@ -24,7 +24,6 @@ native/vendor/libwdi/x64/
 native/vendor/libwdi/Win32/
 native/driver-helper/x64/
 resources/driver-helper/
-resources/xrdap/
 .playwright-mcp/
 .playwright-cli/
 test/hil/smoke.local.json
