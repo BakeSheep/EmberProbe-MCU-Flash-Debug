@@ -238,7 +238,7 @@ function createXrDapNative(libraryPath = resolveXrDapLibraryPath(), loadDep = lo
             const ptr = outJson[0];
             if (!ptr) return [];
             try {
-                const text = koffi.decode(ptr, "string");
+                const text = koffi.decode(ptr, "char", -1);
                 return JSON.parse(text);
             } finally {
                 fnFreeString(ptr);

@@ -249,12 +249,50 @@ async function testWorkerBatchingAndArchiveAppendFrames() {
     }
 }
 
+function testRateTitleXrDapFormatting() {
+    const speedControl = require("../src/webview/liveWatch/samplingSpeedControl");
+    const xrTitle = speedControl.rateTitle(
+        {
+            backend: "xrdap",
+            effectiveIntervalMs: 0,
+            targetIntervalMs: 0.2,
+            p95DurationMs: 0,
+            limitedBy: "probe",
+            hostHoldMs: 0,
+            adapterSpeedKhz: 8000,
+            xrdapDroppedFrames: 0,
+            xrdapSkippedTicks: 2,
+            xrdapBacklogBytes: 128,
+            xrdapRingBytes: 4096
+        },
+        30,
+        ""
+    );
+    assert.ok(xrTitle.includes("Backend: XR-DAP"), xrTitle);
+    assert.ok(xrTitle.includes("Period: 200us"), xrTitle);
+    assert.ok(xrTitle.includes("XR-DAP dropped: 0 | skipped: 2"), xrTitle);
+    assert.ok(xrTitle.includes("Ring: 128/4096B"), xrTitle);
+
+    const openocdTitle = speedControl.rateTitle(
+        {
+            effectiveIntervalMs: 10,
+            frequencyHz: 100,
+            p95DurationMs: 2,
+            missedDeadlines: 0
+        },
+        30,
+        ""
+    );
+    assert.ok(!openocdTitle.includes("XR-DAP"), openocdTitle);
+}
+
 (async () => {
     await scenario("XrDapSamplingSession lifecycle, monotonic clamp, drain on stop", testSessionLifecycleAndDrain);
     await scenario(
         "samplingWorker multi-frame IPC and SamplingArchive.appendFrames",
         testWorkerBatchingAndArchiveAppendFrames
     );
+    await scenario("XR-DAP rateTitle includes backend, period, drop/skip, ring stats", testRateTitleXrDapFormatting);
     console.log("XRDAP session tests passed");
 })().catch((err) => {
     console.error(err);

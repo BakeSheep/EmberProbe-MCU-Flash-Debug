@@ -912,6 +912,7 @@ module.exports = Object.freeze({
     "live.samplingReconnecting": "采样超时，正在重新连接同一探针和目标板…",
     "live.needConfig": "请先选择调试器与 MCU 目标",
     "live.needVar": "请先添加要观察的变量",
+    "live.xrdapFallbackOpenocd": "当前监控包含结构体/指针/位域或超出 XR-DAP 静态标量限制，已自动切回 OpenOCD 采样",
     "live.expandToSample": "展开查看列表中的变量后开始采样",
     "live.notReady": "OpenOCD 未就绪：请在命令面板执行 “EmberProbe：检查 OpenOCD 环境” 检查环境或选择可用路径",
     "live.serviceExited": "OpenOCD 服务已退出（代码 {code}）：可能探针被占用、配置错误或端口 {port} 被占用",

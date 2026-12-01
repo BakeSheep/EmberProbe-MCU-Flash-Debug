@@ -447,6 +447,7 @@ class LiveWatchController {
         if (this.session) {
             const waiting = !active.length && this.treesClosed();
             if ((active.length || waiting) && !canKeepXrDapSession(this, active)) {
+                this.host._postConsumerStatuses({ key: "live.xrdapFallbackOpenocd", severity: "info" });
                 await this.stop({ preserveIntent: true });
                 if (this.intent) return this.start(active, this.intervalMs, "refresh");
                 return;
@@ -707,14 +708,16 @@ class LiveWatchController {
         const maxHz = isXrDap ? XRDAP_MAX_FREQUENCY_HZ : MAX_FREQUENCY_HZ;
         assertSamplingFrequency(frequencyHz, maxHz);
         const value = normalizeFrequencyHz(frequencyHz, DEFAULT_FREQUENCY_HZ, maxHz);
-        this.setIntervalMs(intervalMsFromHz(value), value);
-        this.savingFrequency = true;
-        try {
-            await this._vscode.workspace
-                .getConfiguration("emberprobe")
-                .update("sampleFrequencyHz", value, this._vscode.ConfigurationTarget.Workspace);
-        } finally {
-            this.savingFrequency = false;
+        this.setIntervalMs(intervalMsFromHz(value, maxHz), value);
+        if (value <= MAX_FREQUENCY_HZ) {
+            this.savingFrequency = true;
+            try {
+                await this._vscode.workspace
+                    .getConfiguration("emberprobe")
+                    .update("sampleFrequencyHz", value, this._vscode.ConfigurationTarget.Workspace);
+            } finally {
+                this.savingFrequency = false;
+            }
         }
         return value;
     }
@@ -1042,6 +1045,14 @@ class LiveWatchController {
         status.droppedBatches = stats?.droppedBatches ?? 0;
         status.adapterSpeedKhz = stats?.adapterSpeedKhz ?? null;
         status.adaptiveSpeed = stats?.adaptiveSpeed ?? null;
+        if (stats?.backend === "xrdap" || session?.options?.backend === "xrdap") {
+            status.backend = "xrdap";
+            status.targetIntervalMs = stats?.targetIntervalMs ?? this.intervalMs;
+            status.xrdapDroppedFrames = stats?.xrdapDroppedFrames ?? 0;
+            status.xrdapSkippedTicks = stats?.xrdapSkippedTicks ?? 0;
+            status.xrdapBacklogBytes = stats?.xrdapBacklogBytes ?? 0;
+            status.xrdapRingBytes = stats?.xrdapRingBytes ?? 0;
+        }
         if (!this.host._debugBridge?.hasSession && stats) this.captureAdaptiveSpeed(stats);
         // The event-loop monitor wakes the host periodically, so it runs only while sampling is requested.
         if (status.running) status.hostLoopDelayMs = (this._hostLoopDelay ||= new HostLoopDelay()).maxMs();

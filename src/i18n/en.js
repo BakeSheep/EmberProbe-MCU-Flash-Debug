@@ -978,6 +978,8 @@ module.exports = Object.freeze({
     "live.samplingReconnecting": "Sampling timed out. Reconnecting to the same probe and target…",
     "live.needConfig": "Select a debugger and MCU target first",
     "live.needVar": "Add a variable to watch first",
+    "live.xrdapFallbackOpenocd":
+        "Watch list includes items outside XR-DAP static scalar support; switched back to OpenOCD sampling",
     "live.expandToSample": "Sampling starts when a watched variable is expanded",
     "live.notReady":
         'OpenOCD not ready: run "EmberProbe: Check OpenOCD Environment" from the command palette to check the environment or select a usable path',

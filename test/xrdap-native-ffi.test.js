@@ -32,6 +32,9 @@ async function testNativeFfiBinding() {
     const native = createXrDapNative(libPath);
     assert.strictEqual(native.available, true, native.reason || "native should load");
 
+    const discovered = await native.discover(false, 200);
+    assert.ok(Array.isArray(discovered), "discover should return an array");
+
     await assert.rejects(
         () => native.open("tcp:127.0.0.1:1", 100),
         (err) => err && typeof err.message === "string" && err.message.length > 0 && err.rc < 0

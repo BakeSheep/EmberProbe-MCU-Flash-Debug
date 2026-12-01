@@ -125,8 +125,7 @@ function archiveRemainingSeconds() {
 }
 function rateText(hz, bytesPerSecond) {
     if (Number.isFinite(bytesPerSecond)) samplingBytesPerSecond = Math.max(0, bytesPerSecond);
-    var value = (Number.isFinite(hz) ? hz : 0).toFixed(1),
-        text = (samplingBytesPerSecond / 1000).toFixed(1) + "kb/s | " + value + "Hz",
+    var text = samplingSpeedControl.formatRateText(hz, samplingBytesPerSecond, running),
         remaining = archiveRemainingSeconds();
     // Only a nearly full archive is worth the toolbar space.
     if (remaining !== null && remaining < 3600)
@@ -288,7 +287,7 @@ function applyUnlimitedStatus(m) {
 function selectedFrequencyHz() {
     var value = Number($("frequency").value);
     if (!Number.isFinite(value) || value <= 0) value = requestedFrequencyHz;
-    return Math.min(200, Math.max(0.1, Math.round(value * 10) / 10));
+    return Math.min(samplingSpeedControl.maxFrequencyHz(), Math.max(0.1, Math.round(value * 10) / 10));
 }
 var TYPES = window.EmberProbeRuntime.SUPPORTED_TYPES,
     Styles = window.EmberProbeSeriesStyles,

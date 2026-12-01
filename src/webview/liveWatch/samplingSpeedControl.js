@@ -57,6 +57,16 @@
                 );
             if (Number.isFinite(m.adapterSpeedKhz) && m.adapterSpeedKhz > 0)
                 extras.push("SWD: " + m.adapterSpeedKhz + " kHz");
+            if (m.backend === "xrdap") {
+                extras.push("Backend: XR-DAP");
+                if (Number.isFinite(m.targetIntervalMs) && m.targetIntervalMs > 0)
+                    extras.push("Period: " + Math.round(m.targetIntervalMs * 1000) + "us");
+                extras.push(
+                    "XR-DAP dropped: " + (m.xrdapDroppedFrames || 0) + " | skipped: " + (m.xrdapSkippedTicks || 0)
+                );
+                if (Number.isFinite(m.xrdapRingBytes) && m.xrdapRingBytes > 0)
+                    extras.push("Ring: " + (m.xrdapBacklogBytes || 0) + "/" + m.xrdapRingBytes + "B");
+            }
             if (extras.length) title += " | " + extras.join(" | ");
         }
         return title;
@@ -75,7 +85,9 @@
             manualSpeedKhz: DEFAULT_MANUAL_KHZ,
             effectiveKhz: null,
             locked: false,
-            previewKhz: null
+            previewKhz: null,
+            backend: null,
+            maxFrequencyHz: 200
         };
 
         function resolveAdaptiveDisplayKhz() {
@@ -200,8 +212,28 @@
                 } else if (m.running === false) {
                     state.effectiveKhz = null;
                 }
+                if (m.backend === "xrdap") {
+                    state.backend = "xrdap";
+                    state.maxFrequencyHz = 5000;
+                } else if (m.running === false || m.backend !== undefined) {
+                    state.backend = m.backend || null;
+                    state.maxFrequencyHz = state.backend === "xrdap" ? 5000 : 200;
+                }
+                const freqInput = document.getElementById("frequency");
+                if (freqInput) freqInput.max = String(state.maxFrequencyHz);
                 if (state.locked) state.previewKhz = null;
                 render();
+            },
+            maxFrequencyHz() {
+                return state.maxFrequencyHz;
+            },
+            isXrDap() {
+                return state.backend === "xrdap";
+            },
+            formatRateText(hz, bytesPerSecond, running) {
+                const value = (Number.isFinite(hz) ? hz : 0).toFixed(1);
+                const prefix = running && state.backend === "xrdap" ? "XR-DAP | " : "";
+                return prefix + (bytesPerSecond / 1000).toFixed(1) + "kb/s | " + value + "Hz";
             },
             setRunning(running, starting) {
                 state.locked = Boolean(running || starting);
