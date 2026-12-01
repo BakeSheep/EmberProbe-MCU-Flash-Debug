@@ -7,7 +7,7 @@ const { createRequire } = require("module");
 const loadPackagedDependency = createRequire(path.join(__dirname, "sampling-timer", "entry.cjs"));
 const loadDevelopmentDependency = createRequire(__filename);
 
-const XRDAP_FFI_ABI_VERSION = 1;
+const XRDAP_FFI_ABI_VERSION = 2;
 const ERR_BUFFER_BYTES = 512;
 
 const ERROR_CODES = Object.freeze({
@@ -72,7 +72,7 @@ function callAsync(fn, ...args) {
 
 function decodePackedFrames(buf, writtenFrames, items) {
     const itemCount = items.length;
-    const stride = 32 + 4 * itemCount;
+    const stride = 32 + 8 * itemCount;
     const frames = [];
     if (!writtenFrames || !itemCount) return frames;
     const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
@@ -95,7 +95,7 @@ function decodePackedFrames(buf, writtenFrames, items) {
                 values[i] = { name: items[i].name, bytes: null, failed: true };
                 continue;
             }
-            const valOff = off + 32 + i * 4;
+            const valOff = off + 32 + i * 8;
             values[i] = {
                 name: items[i].name,
                 bytes: Buffer.from(buf.subarray(valOff, valOff + items[i].size)),
@@ -105,6 +105,19 @@ function decodePackedFrames(buf, writtenFrames, items) {
         frames.push({ tick, probeUs, hostUnixUs, values });
     }
     return frames;
+}
+
+function packWriteValue64(item) {
+    if (item.bytes !== undefined && item.bytes !== null) {
+        const raw = Buffer.isBuffer(item.bytes) ? item.bytes : Buffer.from(item.bytes);
+        const le = Buffer.alloc(8);
+        raw.copy(le, 0, 0, Math.min(raw.length, 8));
+        return le.readBigUInt64LE(0);
+    }
+    if (typeof item.value64 === "bigint") return BigInt.asUintN(64, item.value64);
+    if (typeof item.value === "bigint") return BigInt.asUintN(64, item.value);
+    const num = Number(item.value ?? 0);
+    return BigInt(Math.trunc(num)) & 0xffffffffffffffffn;
 }
 
 let cachedBinding = null;
@@ -140,6 +153,13 @@ function createXrDapNative(libraryPath = resolveXrDapLibraryPath(), loadDep = lo
         size: "uint8",
         id: "uint16",
         addr: "uint32"
+    });
+    const XrWriteItem = koffi.struct("XrWriteItem", {
+        ap: "uint8",
+        size: "uint8",
+        id: "uint16",
+        addr: "uint32",
+        value: "uint64"
     });
     const XrSubItem = koffi.struct("XrSubItem", {
         ap: "uint8",
@@ -203,7 +223,15 @@ function createXrDapNative(libraryPath = resolveXrDapLibraryPath(), loadDep = lo
         XrProbePtr,
         koffi.pointer(XrReadItem),
         "uint32",
-        koffi.out("uint32 *"),
+        koffi.out("uint64 *"),
+        koffi.out("uint8 *"),
+        "void *",
+        "size_t"
+    ]);
+    const fnWriteStatic = lib.func("xrdap_write_static", "int32", [
+        XrProbePtr,
+        koffi.pointer(XrWriteItem),
+        "uint32",
         koffi.out("uint8 *"),
         "void *",
         "size_t"
@@ -280,7 +308,7 @@ function createXrDapNative(libraryPath = resolveXrDapLibraryPath(), loadDep = lo
         },
         async readStatic(probe, items) {
             const count = items.length;
-            const values = new Uint32Array(count);
+            const values = new BigUint64Array(count);
             const statuses = Buffer.alloc(count);
             const errBuf = Buffer.alloc(ERR_BUFFER_BYTES);
             const cItems = items.map((item, idx) => ({
@@ -294,7 +322,27 @@ function createXrDapNative(libraryPath = resolveXrDapLibraryPath(), loadDep = lo
             return cItems.map((item, i) => ({
                 id: item.id,
                 status: statuses[i],
-                value: values[i] >>> 0
+                value: Number(values[i] & 0xffffffffn) >>> 0,
+                value64: values[i],
+                bytes: statuses[i] === 0 ? Buffer.from(new BigUint64Array([values[i]]).buffer, 0, item.size) : null
+            }));
+        },
+        async writeStatic(probe, items) {
+            const count = items.length;
+            const statuses = Buffer.alloc(count);
+            const errBuf = Buffer.alloc(ERR_BUFFER_BYTES);
+            const cItems = items.map((item, idx) => ({
+                ap: item.ap ?? 0,
+                size: item.size,
+                id: item.id ?? idx,
+                addr: item.addr >>> 0,
+                value: packWriteValue64(item)
+            }));
+            const rc = await callAsync(fnWriteStatic, probe, cItems, count, statuses, errBuf, errBuf.length);
+            if (rc !== 0) throw makeNativeError(rc, errBuf, "xrdap_write_static failed");
+            return cItems.map((item, i) => ({
+                id: item.id,
+                status: statuses[i]
             }));
         },
         async subStart(probe, periodUs, dropNewOnFull, items) {

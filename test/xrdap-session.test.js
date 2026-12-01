@@ -13,7 +13,7 @@ const { SamplingArchive } = require("../src/services/samplingArchive");
 const { decodeRecords } = require("../src/services/samplingArchiveFormat");
 
 function packTestFrames(frames, itemCount) {
-    const stride = 32 + 4 * itemCount;
+    const stride = 32 + 8 * itemCount;
     const buf = Buffer.alloc(frames.length * stride);
     for (let f = 0; f < frames.length; f++) {
         const off = f * stride;
@@ -24,7 +24,7 @@ function packTestFrames(frames, itemCount) {
         buf.writeUInt32LE(frame.presentBitmap >>> 0, off + 24);
         buf.writeUInt32LE(frame.failBitmap >>> 0, off + 28);
         for (let i = 0; i < itemCount; i++) {
-            buf.writeUInt32LE((frame.values[i] ?? 0) >>> 0, off + 32 + i * 4);
+            buf.writeBigUInt64LE(BigInt(frame.values[i] ?? 0), off + 32 + i * 8);
         }
     }
     return buf;
@@ -83,6 +83,7 @@ async function testSessionLifecycleAndDrain() {
                 remainingBytes: 0,
                 dropped: 2,
                 skipped: 3,
+                failedValues: 4,
                 ringBytes: 4096,
                 suggestedWaitMs: 5,
                 samplingOnProbe: false
@@ -190,6 +191,7 @@ async function testSessionLifecycleAndDrain() {
     assert.strictEqual(gaps.length, 1);
     assert.strictEqual(gaps[0].droppedFrames, 2);
     assert.strictEqual(session.stats().missedDeadlines, 3);
+    assert.strictEqual(session.stats().xrdapFailedValues, 4);
     assert.strictEqual(maxInFlight, 1);
     assert.strictEqual(calls.includes("subStop"), true);
     assert.strictEqual(calls[calls.length - 1], "close");
@@ -270,7 +272,7 @@ function testRateTitleXrDapFormatting() {
     );
     assert.ok(xrTitle.includes("Backend: XR-DAP"), xrTitle);
     assert.ok(xrTitle.includes("Period: 200us"), xrTitle);
-    assert.ok(xrTitle.includes("XR-DAP dropped: 0 | skipped: 2"), xrTitle);
+    assert.ok(xrTitle.includes("XR-DAP dropped: 0 | skipped: 2 | fail: 0"), xrTitle);
     assert.ok(xrTitle.includes("Ring: 128/4096B"), xrTitle);
 
     const openocdTitle = speedControl.rateTitle(
@@ -291,20 +293,111 @@ function testRateTitleXrDapFormatting() {
         post: () => {},
         t: (k) => k
     });
-    ctrl.receiveStatus({ backend: "xrdap", running: true, xrdapDroppedFrames: 0, xrdapSkippedTicks: 0 });
+    ctrl.receiveStatus({
+        backend: "xrdap",
+        running: true,
+        xrdapDroppedFrames: 0,
+        xrdapSkippedTicks: 0,
+        xrdapFailedValues: 0
+    });
     assert.strictEqual(freqInput.max, "100000");
     assert.strictEqual(ctrl.formatRateText(5000, 20000, true), "XR-DAP | 20.0kb/s | 5000.0Hz");
-    ctrl.receiveStatus({ backend: "xrdap", running: true, xrdapDroppedFrames: 1, xrdapSkippedTicks: 5 });
-    assert.strictEqual(ctrl.formatRateText(4900, 19600, true), "XR-DAP | 19.6kb/s | 4900.0Hz | drop:1 skip:5");
+    ctrl.receiveStatus({
+        backend: "xrdap",
+        running: true,
+        xrdapDroppedFrames: 1,
+        xrdapSkippedTicks: 5,
+        xrdapFailedValues: 12
+    });
+    assert.strictEqual(ctrl.formatRateText(4900, 19600, true), "XR-DAP | 19.6kb/s | 4900.0Hz | drop:1 skip:5 fail:12");
+}
+
+async function testSessionReadOnce64AndWriteAndVerify() {
+    const clock = new FakeClock();
+    const memory = new Map([[0x2000_0000, Buffer.from([1, 2, 3, 4, 5, 6, 7, 8])]]);
+    let nextFailStatus = 0;
+    const native = {
+        available: true,
+        async open() {
+            return { handle: 1 };
+        },
+        async connectSwd() {
+            return 0x2ba01477;
+        },
+        async info() {
+            return { version: 2, features: 0x7f, maxItems: 32, maxDepth: 8, ringBytes: 4096, packetSize: 1024 };
+        },
+        async readStatic(_h, items) {
+            return items.map((it) => {
+                const buf = memory.get(it.addr) || Buffer.alloc(it.size);
+                return {
+                    id: it.id,
+                    status: 0,
+                    value: buf.readUInt32LE(0),
+                    bytes: Buffer.from(buf.subarray(0, it.size))
+                };
+            });
+        },
+        async writeStatic(_h, items) {
+            if (nextFailStatus !== 0) {
+                return items.map((it) => ({ id: it.id, status: nextFailStatus }));
+            }
+            for (const it of items) {
+                memory.set(it.addr, Buffer.from(it.bytes));
+            }
+            return items.map((it) => ({ id: it.id, status: 0 }));
+        },
+        async close() {}
+    };
+
+    const session = new XrDapSamplingSession({ spec: "usb:test", native, clock });
+    await session.start();
+
+    const read64 = await session.readOnce([{ name: "v64", address: 0x2000_0000, size: 8 }]);
+    assert.strictEqual(read64.length, 1);
+    assert.strictEqual(read64[0].bytes.readBigUInt64LE(0), 0x0807_0605_0403_0201n);
+
+    const newBytes = Buffer.alloc(8);
+    newBytes.writeBigUInt64LE(0x1122_3344_5566_7788n, 0);
+    const tx = await session.writeAndVerify([{ name: "v64", address: 0x2000_0000, bytes: newBytes }]);
+    assert.strictEqual(tx.halted, false);
+    assert.strictEqual(tx.before[0].bytes.readBigUInt64LE(0), 0x0807_0605_0403_0201n);
+    assert.strictEqual(tx.after[0].bytes.readBigUInt64LE(0), 0x1122_3344_5566_7788n);
+
+    await assert.rejects(
+        () => session.writeAndVerify([{ name: "bad", address: 0x2000_0000, bytes: Buffer.from([1, 2, 3]) }]),
+        (err) => err && err.code === "XRDAP_UNSUPPORTED_WRITE_ITEM"
+    );
+
+    session.invalidateTarget();
+    await assert.rejects(
+        () => session.writeAndVerify([{ name: "v64", address: 0x2000_0000, bytes: newBytes }], 5000, [], 0),
+        (err) => err && err.code === "WRITE_TARGET_CHANGED"
+    );
+
+    nextFailStatus = 0x1f;
+    await assert.rejects(
+        () => session.writeAndVerify([{ name: "v64", address: 0x2000_0000, bytes: newBytes }]),
+        (err) => err && err.code === "XRDAP_WRITE_FAILED"
+    );
+
+    await session.stop();
 }
 
 (async () => {
     await scenario("XrDapSamplingSession lifecycle, monotonic clamp, drain on stop", testSessionLifecycleAndDrain);
     await scenario(
+        "XrDapSamplingSession 8-byte readOnce and online writeAndVerify",
+        testSessionReadOnce64AndWriteAndVerify
+    );
+    await scenario(
         "samplingWorker multi-frame IPC and SamplingArchive.appendFrames",
         testWorkerBatchingAndArchiveAppendFrames
     );
-    await scenario("XR-DAP rateTitle includes backend, period, drop/skip, ring stats", testRateTitleXrDapFormatting);
+    await scenario(
+        "XR-DAP rateTitle includes backend, period, drop/skip/fail, ring stats",
+        testRateTitleXrDapFormatting
+    );
     console.log("XRDAP session tests passed");
 })().catch((err) => {
     console.error(err);

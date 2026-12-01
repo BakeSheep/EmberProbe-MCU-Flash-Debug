@@ -62,7 +62,12 @@
                 if (Number.isFinite(m.targetIntervalMs) && m.targetIntervalMs > 0)
                     extras.push("Period: " + Math.round(m.targetIntervalMs * 1000) + "us");
                 extras.push(
-                    "XR-DAP dropped: " + (m.xrdapDroppedFrames || 0) + " | skipped: " + (m.xrdapSkippedTicks || 0)
+                    "XR-DAP dropped: " +
+                        (m.xrdapDroppedFrames || 0) +
+                        " | skipped: " +
+                        (m.xrdapSkippedTicks || 0) +
+                        " | fail: " +
+                        (m.xrdapFailedValues || 0)
                 );
                 if (Number.isFinite(m.xrdapRingBytes) && m.xrdapRingBytes > 0)
                     extras.push("Ring: " + (m.xrdapBacklogBytes || 0) + "/" + m.xrdapRingBytes + "B");
@@ -89,7 +94,8 @@
             backend: null,
             maxFrequencyHz: 200,
             xrdapDropped: 0,
-            xrdapSkipped: 0
+            xrdapSkipped: 0,
+            xrdapFailed: 0
         };
 
         function resolveAdaptiveDisplayKhz() {
@@ -220,11 +226,13 @@
                     state.maxFrequencyHz = 100000;
                     if (m.xrdapDroppedFrames !== undefined) state.xrdapDropped = Number(m.xrdapDroppedFrames) || 0;
                     if (m.xrdapSkippedTicks !== undefined) state.xrdapSkipped = Number(m.xrdapSkippedTicks) || 0;
+                    if (m.xrdapFailedValues !== undefined) state.xrdapFailed = Number(m.xrdapFailedValues) || 0;
                 } else if (m.running === false || m.backend !== undefined) {
                     state.backend = m.backend || null;
                     state.maxFrequencyHz = m.xrdapAvailable === true ? 100000 : 200;
                     state.xrdapDropped = 0;
                     state.xrdapSkipped = 0;
+                    state.xrdapFailed = 0;
                 } else if (m.xrdapAvailable === true) {
                     state.maxFrequencyHz = 100000;
                 }
@@ -242,10 +250,14 @@
             formatRateText(hz, bytesPerSecond, running) {
                 const value = (Number.isFinite(hz) ? hz : 0).toFixed(1);
                 const prefix = running && state.backend === "xrdap" ? "XR-DAP | " : "";
-                const counters =
-                    running && state.backend === "xrdap" && (state.xrdapDropped > 0 || state.xrdapSkipped > 0)
-                        ? ` | drop:${state.xrdapDropped} skip:${state.xrdapSkipped}`
-                        : "";
+                const showCounters =
+                    running &&
+                    state.backend === "xrdap" &&
+                    (state.xrdapDropped > 0 || state.xrdapSkipped > 0 || state.xrdapFailed > 0);
+                const failText = state.xrdapFailed > 0 ? ` fail:${state.xrdapFailed}` : "";
+                const counters = showCounters
+                    ? ` | drop:${state.xrdapDropped} skip:${state.xrdapSkipped}${failText}`
+                    : "";
                 return prefix + (bytesPerSecond / 1000).toFixed(1) + "kb/s | " + value + "Hz" + counters;
             },
             setRunning(running, starting) {

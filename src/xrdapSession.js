@@ -5,6 +5,8 @@ const { getXrDapNative, decodePackedFrames } = require("./xrdapNative");
 const { compileXrDapPlan } = require("./xrdapPlan");
 const { sameTarget, targetMismatchError } = require("./chip/targetIdentity");
 const { CPUID_ADDR, idcodeBaseForTarget, uidBaseForTarget } = require("./chip/rules");
+const { validateWritePreconditions, verifyWritePreconditions } = require("./writePreconditions");
+const { assertSidebarWriteCurrent } = require("./writeAccess");
 
 function identityReads(target) {
     return [
@@ -18,6 +20,53 @@ const CAP_SAMPLE = 1 << 2;
 const POLL_BUFFER_BYTES = 64 * 1024;
 const SIDEBAR_THROTTLE_MS = 50;
 const MAX_DRAIN_ITERATIONS = 128;
+const ALLOWED_SCALAR_BYTES = new Set([1, 2, 4, 8]);
+
+function staticReadBytes(res, size) {
+    if (!res || res.status !== 0) return null;
+    if (res.bytes) return Buffer.from(res.bytes.subarray ? res.bytes.subarray(0, size) : res.bytes);
+    if (typeof res.value64 === "bigint") {
+        const le = Buffer.alloc(8);
+        le.writeBigUInt64LE(BigInt.asUintN(64, res.value64), 0);
+        return le.subarray(0, size);
+    }
+    return Buffer.from(new Uint32Array([res.value >>> 0]).buffer, 0, Math.min(4, size));
+}
+
+function splitAlignedReadChunks(address, size) {
+    const chunks = [];
+    let offset = 0;
+    while (offset < size) {
+        const at = (address + offset) >>> 0;
+        const rem = size - offset;
+        const chunkSize = at % 4 === 0 && rem >= 4 ? 4 : at % 2 === 0 && rem >= 2 ? 2 : 1;
+        chunks.push({ ap: 0, id: chunks.length, size: chunkSize, addr: at });
+        offset += chunkSize;
+    }
+    return chunks;
+}
+
+function validateXrDapWriteItems(items) {
+    return items.map((item, idx) => {
+        const addr = Number(item?.address);
+        const bytes = item?.bytes ? Buffer.from(item.bytes) : null;
+        const size = bytes ? bytes.length : 0;
+        const align = size === 8 ? 4 : size;
+        if (
+            !item?.name ||
+            !Number.isInteger(addr) ||
+            addr < 0 ||
+            addr > 0xffffffff ||
+            !ALLOWED_SCALAR_BYTES.has(size) ||
+            addr % align !== 0
+        ) {
+            throw Object.assign(new Error(`Unsupported XRDAP write item: ${item?.name || idx}`), {
+                code: "XRDAP_UNSUPPORTED_WRITE_ITEM"
+            });
+        }
+        return { name: item.name, ap: 0, id: idx, size, addr: addr >>> 0, bytes };
+    });
+}
 
 function formatIdentityWord(value, words = 1) {
     return (value >>> 0)
@@ -49,6 +98,7 @@ class XrDapSamplingSession {
         this._lastSidebarT = -Infinity;
         this._lastDropped = 0;
         this._lastSkipped = 0;
+        this._lastFailedValues = 0;
         this._lastFrames = 0;
         this._lastWindowStartMs = this.clock.now();
         this._windowFrames = 0;
@@ -183,6 +233,7 @@ class XrDapSamplingSession {
             adaptiveSpeed: null,
             xrdapDroppedFrames: this._lastDropped,
             xrdapSkippedTicks: this._lastSkipped,
+            xrdapFailedValues: this._lastFailedValues,
             xrdapBacklogBytes: this._backlogBytes,
             xrdapRingBytes: this._ringBytes
         };
@@ -272,6 +323,7 @@ class XrDapSamplingSession {
         if (!this._handle || !this._compiled || this.stopped) return;
         this._lastDropped = 0;
         this._lastSkipped = 0;
+        this._lastFailedValues = 0;
         this._lastFrames = 0;
         this._windowFrames = 0;
         this._lastWindowStartMs = this.clock.now();
@@ -315,6 +367,7 @@ class XrDapSamplingSession {
         const frames = decodePackedFrames(this._pollBuffer, meta.writtenFrames, this._compiled.items);
         const dropDelta = meta.dropped > this._lastDropped ? meta.dropped - this._lastDropped : 0;
         this._lastDropped = meta.dropped;
+        this._lastFailedValues = Number(meta.failedValues) || 0;
 
         if (!frames.length && !dropDelta) return;
 
@@ -409,17 +462,77 @@ class XrDapSamplingSession {
             const results = await this.native.readStatic(this._handle, compiled.items);
             return results.map((res, i) => ({
                 name: compiled.items[i].name,
-                bytes:
-                    res.status === 0
-                        ? Buffer.from(new Uint32Array([res.value]).buffer, 0, compiled.items[i].size)
-                        : null
+                bytes: staticReadBytes(res, compiled.items[i].size)
             }));
         });
     }
 
-    async writeAndVerify() {
-        throw Object.assign(new Error("Online write is not supported by XRDAP phase-1 read-only session"), {
-            code: "XRDAP_WRITE_UNSUPPORTED_PHASE1"
+    async writeAndVerify(items = [], _timeoutMs = 5000, preconditions = [], expectedTargetEpoch, sidebarGuard) {
+        if (!Array.isArray(items) || !items.length) return { before: [], after: [], halted: false };
+        validateWritePreconditions(preconditions, items);
+        const requestEpoch = expectedTargetEpoch ?? this.targetEpoch;
+        if (requestEpoch !== this.targetEpoch) {
+            throw Object.assign(new Error("Dynamic write plan belongs to an old target generation"), {
+                code: "WRITE_TARGET_CHANGED",
+                retryable: false,
+                details: { written: false, writtenItems: 0, resultUnknown: false }
+            });
+        }
+        const plan = validateXrDapWriteItems(items);
+        return this._enqueue(async () => {
+            if (!this._handle || this.stopped) throw new Error("XRDAP session is not connected");
+            assertSidebarWriteCurrent(sidebarGuard);
+            if (requestEpoch !== this.targetEpoch) {
+                throw Object.assign(new Error("Dynamic write plan belongs to an old target generation"), {
+                    code: "WRITE_TARGET_CHANGED",
+                    retryable: false,
+                    details: { written: false, writtenItems: 0, resultUnknown: false }
+                });
+            }
+            if (preconditions.length) {
+                await verifyWritePreconditions(preconditions, async (address, size) => {
+                    const chunks = splitAlignedReadChunks(address, size);
+                    const res = await this.native.readStatic(this._handle, chunks);
+                    if (res.some((r) => r.status !== 0)) return null;
+                    return Buffer.concat(res.map((r, i) => staticReadBytes(r, chunks[i].size)));
+                });
+            }
+            const tBefore = this.clock.now();
+            const beforeRes = await this.native.readStatic(this._handle, plan);
+            const before = beforeRes.map((res, i) => ({
+                name: plan[i].name,
+                bytes: staticReadBytes(res, plan[i].size),
+                t: tBefore
+            }));
+            const writeRes = await this.native.writeStatic(this._handle, plan);
+            const failedIdx = writeRes.findIndex((r) => r.status !== 0);
+            if (failedIdx >= 0) {
+                throw Object.assign(
+                    new Error(
+                        `XRDAP write failed for ${plan[failedIdx].name} (status 0x${writeRes[failedIdx].status
+                            .toString(16)
+                            .toUpperCase()})`
+                    ),
+                    {
+                        code: "XRDAP_WRITE_FAILED",
+                        retryable: false,
+                        details: {
+                            written: failedIdx > 0,
+                            writtenItems: failedIdx,
+                            totalItems: plan.length,
+                            status: writeRes[failedIdx].status
+                        }
+                    }
+                );
+            }
+            const tAfter = this.clock.now();
+            const afterRes = await this.native.readStatic(this._handle, plan);
+            const after = afterRes.map((res, i) => ({
+                name: plan[i].name,
+                bytes: staticReadBytes(res, plan[i].size),
+                t: tAfter
+            }));
+            return { before, after, halted: false };
         });
     }
 

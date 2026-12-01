@@ -767,6 +767,7 @@ class LiveWatchController {
                                   targetIntervalMs: status.targetIntervalMs,
                                   xrdapDroppedFrames: status.xrdapDroppedFrames,
                                   xrdapSkippedTicks: status.xrdapSkippedTicks,
+                                  xrdapFailedValues: status.xrdapFailedValues,
                                   xrdapBacklogBytes: status.xrdapBacklogBytes,
                                   xrdapRingBytes: status.xrdapRingBytes
                               }
@@ -1077,6 +1078,7 @@ class LiveWatchController {
             status.targetIntervalMs = stats?.targetIntervalMs ?? this.intervalMs;
             status.xrdapDroppedFrames = stats?.xrdapDroppedFrames ?? 0;
             status.xrdapSkippedTicks = stats?.xrdapSkippedTicks ?? 0;
+            status.xrdapFailedValues = stats?.xrdapFailedValues ?? 0;
             status.xrdapBacklogBytes = stats?.xrdapBacklogBytes ?? 0;
             status.xrdapRingBytes = stats?.xrdapRingBytes ?? 0;
         }

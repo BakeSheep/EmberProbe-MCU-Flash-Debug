@@ -5,21 +5,21 @@ const { scenario } = require("./helpers/scenario");
 const { createXrDapNative, resolveXrDapLibraryPath, decodePackedFrames } = require("../src/xrdapNative");
 
 async function testNativeFfiBinding() {
-    const packed = Buffer.alloc(40);
+    const packed = Buffer.alloc(48);
     packed.writeBigUInt64LE(42n, 0);
     packed.writeBigUInt64LE(1200n, 8);
     packed.writeBigInt64LE(1_700_000_000_000n, 16);
     packed.writeUInt32LE(0b11, 24);
     packed.writeUInt32LE(0b10, 28);
-    packed.writeUInt32LE(0x1234, 32);
-    packed.writeUInt32LE(0, 36);
+    packed.writeBigUInt64LE(0x0123_4567_89ab_cdefn, 32);
+    packed.writeBigUInt64LE(0n, 40);
     const decoded = decodePackedFrames(packed, 1, [
-        { name: "ok", size: 2 },
+        { name: "ok64", size: 8 },
         { name: "err", size: 4 }
     ]);
     assert.strictEqual(decoded.length, 1);
     assert.strictEqual(decoded[0].tick, 42n);
-    assert.strictEqual(decoded[0].values[0].bytes.readUInt16LE(0), 0x1234);
+    assert.strictEqual(decoded[0].values[0].bytes.readBigUInt64LE(0), 0x0123_4567_89ab_cdefn);
     assert.strictEqual(decoded[0].values[1].failed, true);
 
     if (process.platform !== "win32" || process.arch !== "x64") {
@@ -41,6 +41,10 @@ async function testNativeFfiBinding() {
     );
     await assert.rejects(
         () => native.close(null).then(() => native.connectSwd(null, 4_000_000)),
+        (err) => err && err.code === "XRDAP_INVALID_ARG"
+    );
+    await assert.rejects(
+        () => native.writeStatic(null, [{ ap: 0, size: 8, id: 0, addr: 0x2000_0000, value64: 1n }]),
         (err) => err && err.code === "XRDAP_INVALID_ARG"
     );
 }

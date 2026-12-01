@@ -1,7 +1,7 @@
 "use strict";
 
 const MAX_XRDAP_ITEMS = 32;
-const ALLOWED_SCALAR_SIZES = new Set([1, 2, 4]);
+const ALLOWED_SCALAR_SIZES = new Set([1, 2, 4, 8]);
 const DEFAULT_UNLIMITED_PERIOD_US = 200;
 const MIN_PERIOD_US = 10;
 const MAX_PERIOD_US = 50000;
@@ -53,7 +53,8 @@ function compileXrDapPlan({
         if (!Number.isInteger(addr) || addr < 0 || addr > 0xffffffff) {
             return { supported: false, reason: "invalid_address" };
         }
-        if (addr % size !== 0) {
+        const align = size === 8 ? 4 : size;
+        if (addr % align !== 0) {
             return { supported: false, reason: "unaligned_address" };
         }
         if (!addressInRanges(addr, size, ramSectionRanges)) {

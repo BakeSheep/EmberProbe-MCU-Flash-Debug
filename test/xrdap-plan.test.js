@@ -9,11 +9,12 @@ const {
     canUpgradeToXrDapSession
 } = require("../src/xrdapControllerHelper");
 
-scenario("compileXrDapPlan accepts aligned 1/2/4B static scalars and computes periodUs", () => {
+scenario("compileXrDapPlan accepts aligned 1/2/4/8B static scalars and computes periodUs", () => {
     const plan = compileXrDapPlan({
         graphItems: [
             { name: "speed", address: 0x20000000, size: 4 },
-            { name: "mode", address: 0x20000004, size: 1 }
+            { name: "mode", address: 0x20000004, size: 1 },
+            { name: "total64", address: 0x2000000c, size: 8 }
         ],
         sidebarItems: [
             { name: "speed", address: 0x20000000, size: 4 },
@@ -24,10 +25,10 @@ scenario("compileXrDapPlan accepts aligned 1/2/4B static scalars and computes pe
         unlimited: false
     });
     assert.strictEqual(plan.supported, true);
-    assert.strictEqual(plan.items.length, 3);
+    assert.strictEqual(plan.items.length, 4);
     assert.strictEqual(plan.periodUs, 1000);
     assert.strictEqual(plan.unlimitedActive, false);
-    assert.deepStrictEqual(plan.graphNames, ["speed", "mode"]);
+    assert.deepStrictEqual(plan.graphNames, ["speed", "mode", "total64"]);
     assert.deepStrictEqual(plan.sidebarNames, ["speed", "flag"]);
 
     const unlimited = compileXrDapPlan({
@@ -71,8 +72,12 @@ scenario("compileXrDapPlan rejects unsupported types, alignment, ranges, and cou
         "bitfield_not_supported"
     );
     assert.strictEqual(
-        compileXrDapPlan({ graphItems: [{ name: "d", address: 0x20000000, size: 8 }] }).reason,
+        compileXrDapPlan({ graphItems: [{ name: "d", address: 0x20000000, size: 16 }] }).reason,
         "unsupported_size"
+    );
+    assert.strictEqual(
+        compileXrDapPlan({ graphItems: [{ name: "d2", address: 0x20000002, size: 8 }] }).reason,
+        "unaligned_address"
     );
     assert.strictEqual(
         compileXrDapPlan({ graphItems: [{ name: "u", address: 0x20000002, size: 4 }] }).reason,
