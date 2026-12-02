@@ -151,6 +151,7 @@ async function testSessionLifecycleAndDrain() {
             spec: "usb:XRobot-XRDAP-AABB",
             clockHz: 8_000_000,
             target: "target/stm32f4x.cfg",
+            xrdapMemoryAp: 0,
             targetCheck: { checkId: "chk1", expected: { cpuid: "410FC241" } },
             unlimitedPeriodUs: 200,
             native,
@@ -290,7 +291,7 @@ function createReadFailureHarness(failBitmapForPoll, { sidebarItems = [], stallA
     const statuses = [];
     const errors = [];
     const session = new XrDapSamplingSession(
-        { clock, native },
+        { clock, native, xrdapMemoryAp: 0 },
         {
             onSampleFrames: (batch) => frames.push(...batch),
             onStatus: (message) => statuses.push({ ...message, ...session.stats() }),
@@ -423,7 +424,7 @@ async function testSubStartFallsBackToSafeClock() {
     });
     const statuses = [];
     const session = new XrDapSamplingSession(
-        { spec: "usb:XRobot-XRDAP-AABB", clockHz: 20_000_000, native, clock },
+        { spec: "usb:XRobot-XRDAP-AABB", clockHz: 20_000_000, xrdapMemoryAp: 0, native, clock },
         { onStatus: (message) => statuses.push(message) }
     );
     session.setSamplingPlan({
@@ -453,7 +454,7 @@ async function testSubStartKeepsClockForOtherFailures() {
     });
     const statuses = [];
     const session = new XrDapSamplingSession(
-        { spec: "usb:XRobot-XRDAP-AABB", clockHz: 20_000_000, native, clock },
+        { spec: "usb:XRobot-XRDAP-AABB", clockHz: 20_000_000, xrdapMemoryAp: 0, native, clock },
         { onStatus: (message) => statuses.push(message) }
     );
     session.setSamplingPlan({
@@ -550,7 +551,11 @@ async function testWorkerSubscriptionGenerationAndDrain() {
         ).copy(buffer);
         return { ...(await poll()), writtenFrames: 1 };
     };
-    runWorker(port, { backend: "xrdap" }, (_cfg, handlers) => new XrDapSamplingSession({ native, clock }, handlers));
+    runWorker(
+        port,
+        { backend: "xrdap" },
+        (_cfg, handlers) => new XrDapSamplingSession({ native, clock, xrdapMemoryAp: 0 }, handlers)
+    );
     const request = async (id, method, args = [], generation = 0) => {
         port.emit("message", { id, method, args, generation });
         await waitFor(() => outbound.some((msg) => msg.id === id));
@@ -587,7 +592,7 @@ async function testReadOnlyPeripheralWidths() {
         requests.push(items);
         return items.map(() => ({ value: 0x12345678, status: 0 }));
     };
-    const session = new XrDapSamplingSession({ native, clock: new FakeClock() });
+    const session = new XrDapSamplingSession({ native, xrdapMemoryAp: 1, clock: new FakeClock() });
     await session.start();
     requests = [];
     const address = 0x40000000;
@@ -605,6 +610,7 @@ async function testReadOnlyPeripheralWidths() {
         requests[0].map(({ size }) => size),
         [1, 2, 4]
     );
+    assert.ok(requests[0].every(({ ap }) => ap === 1));
     await assert.rejects(session.peripheralTransaction({ writes: [{ ...reads[0], bytes: [1], expected: [0] }] }), {
         code: "PERIPHERAL_ACCESS_UNSUPPORTED"
     });
@@ -709,7 +715,7 @@ async function testSessionReadOnce64AndWriteAndVerify() {
         async close() {}
     };
 
-    const session = new XrDapSamplingSession({ spec: "usb:test", native, clock });
+    const session = new XrDapSamplingSession({ spec: "usb:test", xrdapMemoryAp: 0, native, clock });
     await session.start();
     assert.strictEqual(session.stats().canWrite, true);
 
@@ -767,7 +773,7 @@ async function testWriteRejectsStaleTargetAndMissingCapability() {
         return [{ status: 0 }];
     };
     const clock = new FakeClock();
-    const session = new XrDapSamplingSession({ native, clock });
+    const session = new XrDapSamplingSession({ native, clock, xrdapMemoryAp: 0 });
     await session.start();
     const item = { name: "gain", address: 0x2000_0000, bytes: Buffer.from([1, 0, 0, 0]) };
     const readStatic = native.readStatic;
@@ -784,6 +790,7 @@ async function testWriteRejectsStaleTargetAndMissingCapability() {
 
     const info = native.info;
     const readOnly = new XrDapSamplingSession({
+        xrdapMemoryAp: 0,
         native: {
             ...native,
             readStatic,
@@ -802,6 +809,158 @@ async function testWriteRejectsStaleTargetAndMissingCapability() {
 }
 
 (async () => {
+    await scenario("A clock fallback invalidates queued writes before reconnecting the selected AP", async () => {
+        const clock = new FakeClock();
+        let starts = 0;
+        const { native, connects } = createSubStartNative((_h, _period, _drop, items) => {
+            assert.ok(items.every(({ ap }) => ap === 1));
+            if (++starts === 2) throw subStartStatusError(0x83, 0x04);
+        });
+        const readStatic = native.readStatic;
+        native.readStatic = (handle, items) => {
+            assert.ok(items.every(({ ap }) => ap === 1));
+            return readStatic(handle, items);
+        };
+        const writes = [];
+        native.writeStatic = async (_handle, items) => {
+            writes.push(...items);
+            return items.map(() => ({ status: 0 }));
+        };
+        const session = new XrDapSamplingSession({
+            native,
+            clock,
+            xrdapMemoryAp: 1,
+            clockHz: 8_000_000,
+            target: "stm32wbax.cfg"
+        });
+        const plan = { graphItems: [{ name: "gain", address: 0x20000004, size: 4 }], graphIntervalMs: 1 };
+        session.setSamplingPlan(plan);
+        session.setSamplingEnabled(true);
+        await session.start();
+        const epoch = session.targetEpoch;
+        const connect = native.connectSwd;
+        native.connectSwd = (...args) => {
+            assert.ok(session.targetEpoch > epoch);
+            assert.strictEqual(session.canWrite, false);
+            return connect(...args);
+        };
+        const item = { name: "gain", address: 0x20000004, bytes: [0, 0, 0, 0] };
+        session.setIntervalMs(2);
+        await assert.rejects(session.writeAndVerify([item], 5000, [], epoch), { code: "WRITE_TARGET_CHANGED" });
+        assert.deepStrictEqual(writes, []);
+        assert.deepStrictEqual(connects, [8_000_000, 4_000_000]);
+        assert.strictEqual(session.canWrite, true);
+        await session.writeAndVerify([item], 5000, [{ address: 0x20000000, bytes: [0, 0, 0, 0] }], session.targetEpoch);
+        assert.strictEqual(writes[0].ap, 1);
+        await session.stop();
+        const unknown = new XrDapSamplingSession({ native, clock });
+        await assert.rejects(unknown.start(), { code: "XRDAP_UNSUPPORTED_TARGET" });
+        assert.strictEqual(connects.length, 2);
+    });
+    await scenario("Probe-side stop drains the last frames and disconnects once", async () => {
+        const clock = new FakeClock();
+        const { native, calls } = createSubStartNative(() => {});
+        const poll = native.subPoll;
+        let polls = 0;
+        native.subPoll = async (_handle, buffer) => {
+            const meta = await poll();
+            const pendingFrames = ++polls === 1 ? 1 : 0;
+            packTestFrames(
+                [{ tick: polls, probeUs: polls, hostUnixUs: polls, presentBitmap: 1, failBitmap: 0, values: [polls] }],
+                1
+            ).copy(buffer);
+            return { ...meta, pendingFrames, writtenFrames: 1 };
+        };
+        native.writeStatic = async () => {
+            throw new Error("Unexpected write");
+        };
+        const events = [];
+        const session = new XrDapSamplingSession(
+            { clock, native, xrdapMemoryAp: 0 },
+            {
+                onSampleFrames: (frames) => events.push(frames[0].samples[0].bytes[0]),
+                onDisconnect: (error) => events.push(error.code)
+            }
+        );
+        session.setSamplingPlan({ graphItems: [{ name: "tick", address: 0x20000000, size: 4 }], graphIntervalMs: 1 });
+        session.setSamplingEnabled(true);
+        await session.start();
+        await clock.advance(50);
+        assert.deepStrictEqual(events, [1, 2, "XRDAP_SAMPLING_STOPPED"]);
+        assert.strictEqual(session.connectionFailed, true);
+        assert.strictEqual(session.canWrite, false);
+        assert.strictEqual(session.setSamplingEnabled(true), false);
+        await session.stop();
+        assert.ok(!calls.includes("subStop"));
+    });
+    await scenario(
+        "One-shot reads reassemble aligned batches on the target AP and isolate unavailable items",
+        async () => {
+            const base = 0x20000000;
+            const clock = new FakeClock();
+            const { native } = createSubStartNative(() => {});
+            const info = native.info;
+            native.info = async () => ({ ...(await info()), maxItems: 2 });
+            const requests = [];
+            let failAt;
+            native.readStatic = async (_handle, items) => {
+                assert.ok(items.length <= 2 && items.every(({ ap }) => ap === 1));
+                requests.push(items);
+                return items.map(({ addr, size }) => ({
+                    status: addr === failAt ? 1 : 0,
+                    value: 0,
+                    bytes: Buffer.from(Array.from({ length: size }, (_, i) => (addr + i) & 255))
+                }));
+            };
+            const session = new XrDapSamplingSession({ clock, native, xrdapMemoryAp: 1, target: "stm32wbax.cfg" });
+            await session.start();
+            requests.length = 0;
+            const items = [
+                { name: "descriptor", address: base + 1, size: 12, isComposite: true },
+                { name: "value", address: base + 20, size: 4 }
+            ];
+            const values = await session.readOnce(items);
+            assert.deepStrictEqual(
+                values.map(({ name, bytes }) => [name, [...bytes]]),
+                [
+                    ["descriptor", [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]],
+                    ["value", [20, 21, 22, 23]]
+                ]
+            );
+            assert.ok(requests.length > 1 && requests.flat().every(({ addr, size }) => addr % Math.min(size, 4) === 0));
+            failAt = base + 2;
+            const partial = await session.readOnce(items);
+            assert.strictEqual(partial[0].bytes, null);
+            assert.deepStrictEqual(partial[1].bytes, values[1].bytes);
+            const scalar = { kind: "scalar", byteSize: 4, watchType: "u32", typeName: "uint32_t" };
+            const runtime = {
+                ...items[1],
+                runtimeLayout: { root: 0, types: [scalar] },
+                runtimeRanges: [{ start: base, end: base + 64 }]
+            };
+            assert.strictEqual((await session.readOnce([runtime]))[0].runtimeTree.value, 0x17161514);
+            const unavailable = await session.readOnce([{ ...runtime, runtimeRanges: [] }, items[1]]);
+            assert.strictEqual(unavailable[0].diagnostic.code, "LIVE_ADDRESS_NOT_RAM");
+            assert.deepStrictEqual(unavailable[1].bytes, values[1].bytes);
+            requests.length = 0;
+            await assert.rejects(session.readOnce([{ name: "bad", address: 0xfffffffe, size: 4 }]), {
+                code: "XRDAP_UNSUPPORTED_ITEM"
+            });
+            await assert.rejects(session.readOnce([{ name: "big", address: 0, size: 0x80000000 }]), {
+                code: "LIVE_READ_BUDGET_EXCEEDED"
+            });
+            assert.deepStrictEqual(requests, []);
+            const read = native.readStatic;
+            native.readStatic = async (...args) => {
+                const result = await read(...args);
+                session.invalidateTarget();
+                return result;
+            };
+            await assert.rejects(session.readOnce(items), { code: "DEBUG_STATE_CHANGED" });
+            assert.strictEqual(requests.length, 1);
+            await session.stop();
+        }
+    );
     await scenario("XrDapSamplingSession lifecycle, monotonic clamp, drain on stop", testSessionLifecycleAndDrain);
     await scenario("XRDAP SUB_START 0x04 retries at 4 MHz", testSubStartFallsBackToSafeClock);
     await scenario("XRDAP SUB_START keeps the clock for other statuses", testSubStartKeepsClockForOtherFailures);

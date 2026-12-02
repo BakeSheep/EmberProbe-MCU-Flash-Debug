@@ -12,6 +12,7 @@ const {
     normalizeFrequencyHz
 } = require("../samplingFrequency");
 const {
+    prepareXrDapConnection,
     selectXrDapSessionConfig,
     nativeOnlyXrDapSpec,
     hasConnectedXrDapProbe,
@@ -212,7 +213,7 @@ class LiveWatchController {
         return plan.allowed;
     }
     chartConsumers() {
-        if (!this.intent || !this.agentChart) return this.host._livePanels.values();
+        if ((!this.intent && !this._drainingSession) || !this.agentChart) return this.host._livePanels.values();
         const entries = [...this.host._livePanels.values()];
         if (!entries.some((entry) => entry.watchKey === this.agentChart.watchKey)) entries.push(this.agentChart);
         return entries;
@@ -1345,10 +1346,13 @@ class LiveWatchController {
             if (!executable)
                 throw Object.assign(new Error(this.host._t("live.notReady")), { i18nKey: "live.notReady" });
             const { cwd } = this.host._commandContext();
-            const connection = await this.host._probeConnectionService.prepare(
+            const probes = this.host._probeConnectionService;
+            const prepared = await probes.prepare(
                 { executable, probe: debuggerCfg, target: mcuCore, sampling: true },
                 interactive
             );
+            if (cancelled()) return;
+            const connection = await prepareXrDapConnection(prepared, cfg, probes.runOpenOcd);
             if (cancelled()) return;
             this.exitUnconfirmed = false;
             const nativeOnly = !!nativeOnlyXrDapSpec(connection, cfg);
@@ -1362,12 +1366,9 @@ class LiveWatchController {
                     intervalMs: this.intervalMs
                 });
             if (!xrConfig && nativeOnly)
-                throw Object.assign(
-                    new Error("The sampling plan requires an OpenOCD interface for the XR-DAP endpoint"),
-                    {
-                        code: "XRDAP_OPENOCD_UNAVAILABLE"
-                    }
-                );
+                throw Object.assign(new Error("The XR-DAP endpoint requires a matching OpenOCD interface"), {
+                    code: "XRDAP_OPENOCD_UNAVAILABLE"
+                });
             let xrdapStartFailed = false;
             if (xrConfig) {
                 session = createStandaloneSamplingSession(this, { ...xrConfig, nativeOnly }, startingLease);

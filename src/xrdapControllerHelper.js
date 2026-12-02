@@ -1,8 +1,10 @@
 "use strict";
 
+const { randomUUID } = require("crypto");
 const { getXrDapNative } = require("./xrdapNative");
-const { compileXrDapPlan, isXrDapProbeCandidate } = require("./xrdapPlan");
+const { compileXrDapPlan, isXrDapMemoryAp, isXrDapProbeCandidate } = require("./xrdapPlan");
 const { collectRuntimeHistoryLeaves, writableRamSectionRanges } = require("./services/liveWatchService");
+const { runOpenOcdOnce } = require("./services/openocdExec");
 const { CACHE_KEYS } = require("./cacheKeys");
 const { probeFamily, trustedSerial } = require("../skills/_emberprobe/probe-connection");
 
@@ -49,7 +51,7 @@ function boundXrDapSpec(connection, requested) {
         if (requested) return requested.toLowerCase() === spec.toLowerCase() ? spec : "";
         return isXrDapProbeCandidate({ host: identity.endpoint }) ? spec : "";
     }
-    if (identity?.kind !== "usb" || !identity.serial || connection.adapterBackend === "hid") return "";
+    if (identity?.kind !== "usb" || !identity.serial) return "";
     const device = connection.inventory?.devices?.find((entry) => entry.id === identity.deviceId);
     const spec = `usb:${identity.serial}`;
     // Only the preflight-selected USB serial can be opened. A generic "usb" request still uses that serial.
@@ -66,12 +68,45 @@ function boundXrDapSpec(connection, requested) {
     return "";
 }
 
-function compileActivePlan(controller, cfg, activeItems) {
+function selectedXrDapSpec(connection, cfg) {
+    if (connection.adapterBackend === "hid" || connection.profile?.backend === "hid") return "";
+    return boundXrDapSpec(connection, configuredXrDapSpec(cfg)) || nativeOnlyXrDapSpec(connection, cfg);
+}
+
+// Query the same target and transport that OpenOCD would use, before either backend opens the probe.
+async function prepareXrDapConnection(connection, cfg, run = runOpenOcdOnce) {
+    if (!selectedXrDapSpec(connection, cfg) || !getXrDapNative().available) return connection;
+    try {
+        const result = await run({
+            ...connection,
+            executable: connection.openocd,
+            targetCheck: null, // runOpenOcdOnce would otherwise insert init and read the chip.
+            timeoutMs: 5000,
+            waitForCloseOnTimeout: true,
+            buildCommands: () => [
+                "noinit",
+                "set t [target current]",
+                'if {[transport select] eq "swd" && [llength [dap names]] == 1 && [$t cget -type] eq "cortex_m" ' +
+                    '&& ![catch {$t cget -ap-num} ap]} {echo "EP_XRDAP_AP=$ap"}',
+                "shutdown"
+            ]
+        });
+        const marker = result.openocdTail.find((line) => /^EP_XRDAP_AP=\d+$/.test(line));
+        const ap = marker ? Number(marker.slice("EP_XRDAP_AP=".length)) : null;
+        if (result.exitCode === 0 && isXrDapMemoryAp(ap)) return { ...connection, xrdapMemoryAp: ap };
+    } catch {
+        // A target that requires AP discovery or a different transport stays with OpenOCD.
+    }
+    return connection;
+}
+
+function compileActivePlan(controller, cfg, activeItems, memoryAp) {
     const { graphItems, sidebarItems, ramSectionRanges } = readActivePlanContext(controller, activeItems);
     return compileXrDapPlan({
         graphItems,
         sidebarItems,
         ramSectionRanges,
+        memoryAp,
         frequencyHz: controller.frequencyHz,
         unlimited: controller.unlimitedEnabled(),
         unlimitedPeriodUs: cfg?.get?.("xrdap.unlimitedPeriodUs", 200)
@@ -80,13 +115,37 @@ function compileActivePlan(controller, cfg, activeItems) {
 
 function selectXrDapSessionConfig({ controller, cfg, connection, activeItems, intervalMs }) {
     if (controller.host._rtt?.requiresSharedSampling?.() || controller.host._debugBridge?.hasSession) return null;
-    const spec = boundXrDapSpec(connection, configuredXrDapSpec(cfg)) || nativeOnlyXrDapSpec(connection, cfg);
-    if (!spec || !compileActivePlan(controller, cfg, activeItems).supported || !getXrDapNative().available) return null;
+    const spec = selectedXrDapSpec(connection, cfg);
+    if (
+        !spec ||
+        !isXrDapMemoryAp(connection.xrdapMemoryAp) ||
+        !getXrDapNative().available ||
+        !compileActivePlan(controller, cfg, activeItems, connection.xrdapMemoryAp).supported
+    )
+        return null;
+    const nativeEndpoint = nativeOnlyXrDapSpec(connection, cfg);
+    const tcp = /^tcp:/i.test(nativeEndpoint);
+    const xrdapSessionId = randomUUID();
     return {
         ...connection,
+        ...(nativeEndpoint
+            ? {
+                  backendKind: tcp ? "tcp" : "serial",
+                  selectionIdentity: {
+                      kind: tcp ? "tcp" : "serial",
+                      endpoint: nativeEndpoint.replace(/^(?:tcp|serial):/i, ""),
+                      profile: connection.selectionIdentity.profile,
+                      // A serial port path can be reassigned to another physical device.
+                      anonymous: !tcp,
+                      ...(tcp ? {} : { sessionId: xrdapSessionId })
+                  }
+              }
+            : {}),
         backend: "xrdap",
         isolated: true,
         spec,
+        xrdapSessionId,
+        configuredXrDapSpec: configuredXrDapSpec(cfg),
         clockHz: Math.min(50000, connection.samplingAdapterSpeedKhz || connection.adapterSpeedKhz || 4000) * 1000,
         frequencyHz: controller.frequencyHz,
         unlimitedPeriodUs: cfg?.get?.("xrdap.unlimitedPeriodUs", 200),
@@ -97,7 +156,7 @@ function selectXrDapSessionConfig({ controller, cfg, connection, activeItems, in
 function canKeepXrDapSession(controller, activeItems) {
     if (!controller.session || controller.session.options?.backend !== "xrdap") return true;
     const cfg = controller._vscode?.workspace?.getConfiguration?.("emberprobe");
-    return compileActivePlan(controller, cfg, activeItems).supported;
+    return compileActivePlan(controller, cfg, activeItems, controller.session.options.xrdapMemoryAp).supported;
 }
 
 function hasConnectedXrDapProbe(controller) {
@@ -108,8 +167,8 @@ function hasConnectedXrDapProbe(controller) {
     if (session?.options?.selectionIdentity)
         return (
             !session.options.xrdapStartFailed &&
-            !!(boundXrDapSpec(session.options, requested) || nativeOnlyXrDapSpec(session.options, cfg)) &&
-            getXrDapNative().available
+            isXrDapMemoryAp(session.options.xrdapMemoryAp) &&
+            (session.options.backend === "xrdap" || !!selectedXrDapSpec(session.options, cfg))
         );
     const pcs = controller?.host?._probeConnectionService;
     const connCfg = pcs?.getConfig?.() || {};
@@ -238,9 +297,14 @@ function deliverRawSampleFrames(controller, frames, consumers) {
     }
 
     if (!sidebarNames || sidebarNames.size > 0) {
-        const sidebarRaw = sidebarNames
-            ? lastFrame.samples.filter((sample) => sidebarNames.has(sample.name))
-            : lastFrame.samples;
+        const latest = new Map();
+        for (let i = frames.length - 1; i >= 0 && (!sidebarNames || latest.size < sidebarNames.size); i--) {
+            for (const sample of frames[i].samples) {
+                if ((!sidebarNames || sidebarNames.has(sample.name)) && !latest.has(sample.name))
+                    latest.set(sample.name, { ...sample, t: frames[i].t });
+            }
+        }
+        const sidebarRaw = [...latest.values()];
         if (sidebarRaw.length) {
             const sidebar = controller.host._liveWatchService.decodeConsumerSamples(
                 sidebarRaw,
@@ -258,6 +322,7 @@ function deliverRawSampleFrames(controller, frames, consumers) {
 }
 
 module.exports = {
+    prepareXrDapConnection,
     selectXrDapSessionConfig,
     nativeOnlyXrDapSpec,
     hasConnectedXrDapProbe,

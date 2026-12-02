@@ -916,6 +916,7 @@ module.exports = Object.freeze({
     "live.xrdapClockFallback": "XR-DAP 在 {from} kHz 下无法访问目标，已改用 {to} kHz 重新开始采样",
     "live.xrdapReadRecovering": "XR-DAP 连续读取失败，正在重新连接探针并恢复采样…",
     "live.xrdapReadFailed": "XR-DAP 读取失败，自动恢复未成功，采样已停止。",
+    "live.xrdapProbeStopped": "XR-DAP 探针已停止采样。",
     "live.expandToSample": "展开查看列表中的变量后开始采样",
     "live.notReady": "OpenOCD 未就绪：请在命令面板执行 “EmberProbe：检查 OpenOCD 环境” 检查环境或选择可用路径",
     "live.serviceExited": "OpenOCD 服务已退出（代码 {code}）：可能探针被占用、配置错误或端口 {port} 被占用",

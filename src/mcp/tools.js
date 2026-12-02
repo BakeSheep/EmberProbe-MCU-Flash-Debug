@@ -9,6 +9,7 @@ const { READ_ONLY_METHODS, OBSERVATION_METHODS } = require("../../skills/_emberp
 const { workspaceOutputPath } = require("../../skills/_emberprobe/file-identity");
 const { MAX_SERVER_COMMANDS: MAX_RTT_CHANNELS } = require("../rttControl");
 const { SETTING_SCHEMAS } = require("../workspaceSettings");
+const { MIN_FREQUENCY_HZ, MAX_FREQUENCY_HZ, XRDAP_MAX_FREQUENCY_HZ } = require("../samplingFrequency");
 
 const TOOLSETS = Object.freeze(["core", "debug", "cubemx"]);
 
@@ -716,9 +717,9 @@ const TOOLS = [
             ...object({
                 frequencyHz: {
                     type: "number",
-                    minimum: 0.1,
-                    maximum: 200,
-                    description: "Capped frequency in 0.1 Hz steps."
+                    minimum: MIN_FREQUENCY_HZ,
+                    maximum: XRDAP_MAX_FREQUENCY_HZ,
+                    description: `Capped frequency in 0.1 Hz steps. OpenOCD supports up to ${MAX_FREQUENCY_HZ} Hz. XR-DAP supports up to ${XRDAP_MAX_FREQUENCY_HZ} Hz.`
                 },
                 unlimited: bool("Request unlimited standalone sampling. Set false to return to capped mode."),
                 pointerExpandedOnly: bool("Sample runtime pointer paths only when opened in their waveform panel."),

@@ -217,7 +217,7 @@ class WriteExecution {
         const targetEpoch = Number.isSafeInteger(session?.targetEpoch) ? session.targetEpoch : undefined;
         return bridge?.activeSession || targetEpoch !== undefined
             ? {
-                  sessionId: bridge?.activeSession?.id || null,
+                  sessionId: bridge?.activeSession?.id || session?.options?.xrdapSessionId || null,
                   stopEpoch: bridge?.activeSession ? bridge.stopEpoch : null,
                   ...(targetEpoch !== undefined ? { targetEpoch } : {})
               }
@@ -341,17 +341,15 @@ class WriteExecution {
                 details: { expected: plan.connection, actual: connection }
             });
         const { elfResult, items } = plan;
-        if (plan.runtimeChecks) {
-            validateRuntimeWritePlan(plan);
-            if (
-                this.host.readElfSymbols().elf.sha256 !== elfResult.elf.sha256 ||
-                JSON.stringify(this.runtimeContext(session)) !== JSON.stringify(plan.runtimeContext)
-            )
-                throw Object.assign(new Error("Dynamic write plan belongs to an old ELF or target state"), {
-                    code: "WRITE_TARGET_CHANGED",
-                    details: { written: false, writtenItems: 0 }
-                });
-        }
+        if (plan.runtimeChecks) validateRuntimeWritePlan(plan);
+        const contextChanged = () =>
+            (plan.runtimeChecks || plan.runtimeContext) &&
+            JSON.stringify(this.runtimeContext(session)) !== JSON.stringify(plan.runtimeContext);
+        if (contextChanged() || (plan.runtimeChecks && this.host.readElfSymbols().elf.sha256 !== elfResult.elf.sha256))
+            throw Object.assign(new Error("Write plan belongs to an old ELF or target state"), {
+                code: "WRITE_TARGET_CHANGED",
+                details: { written: false, writtenItems: 0 }
+            });
         const runtimeWrite = session === this.host.debugLaunch.managedServer;
         const debugSession = runtimeWrite ? this.host._debugBridge.activeSession : null;
         const stopEpoch = runtimeWrite ? this.host._debugBridge.stopEpoch : null;
@@ -398,12 +396,12 @@ class WriteExecution {
             });
         }
         let dynamicChanged = false;
-        if (plan.runtimeChecks) {
+        if (plan.runtimeChecks || plan.runtimeContext) {
             try {
                 dynamicChanged =
-                    this.host.readElfSymbols().elf.sha256 !== elfResult.elf.sha256 ||
-                    (plan.sidebarContext && this.sidebarWriteContext() !== plan.sidebarContext) ||
-                    JSON.stringify(this.runtimeContext(session)) !== JSON.stringify(plan.runtimeContext);
+                    contextChanged() ||
+                    (plan.runtimeChecks && this.host.readElfSymbols().elf.sha256 !== elfResult.elf.sha256) ||
+                    (plan.sidebarContext && this.sidebarWriteContext() !== plan.sidebarContext);
             } catch {
                 dynamicChanged = true;
             }
@@ -501,6 +499,9 @@ class WriteExecution {
         if (params.remember !== undefined && typeof params.remember !== "boolean")
             throw Object.assign(new Error("remember must be a boolean"), { code: "INVALID_PARAMS" });
         return this.preparePlan(params.values, null, async (plan, active) => {
+            const samplingSession = this.host._sampling.session;
+            if (samplingSession?.options?.backend === "xrdap")
+                plan.runtimeContext ??= this.runtimeContext(samplingSession);
             plan.connection ||= await this.prepareConnection();
             const consistency = this.firmwareConsistency(plan.elfResult);
             // A remembered write permission never applies while the ELF differs from the last
@@ -645,6 +646,7 @@ class WriteExecution {
             const key = writeUnavailableKey(status) || "sb.writeUnavailable";
             throw Object.assign(new Error(this.host._t(key)), { i18nKey: key });
         }
+        const samplingTarget = session.options?.backend === "xrdap" ? this.runtimeContext(session) : null;
         const values = [{ name, value }];
         let plan;
         if (options.fromWatch) {
@@ -672,6 +674,7 @@ class WriteExecution {
         } else {
             await this.host._elfView.prepareLayouts(values);
             plan = agentPlans.writePlan(values, () => this.host.readElfSymbols());
+            if (samplingTarget) plan.runtimeContext = samplingTarget;
         }
         this.assertUiWatch(name, options);
         const currentStatus = this.host._sampling.status();

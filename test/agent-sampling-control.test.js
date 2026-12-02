@@ -117,6 +117,7 @@ function fixture(SessionClass = Session) {
             }
         };
         const { provider } = fixture(fixtureSession);
+        provider._probeConnectionService.runOpenOcd = async () => ({ exitCode: 0, openocdTail: ["EP_XRDAP_AP=0"] });
         const controller = provider._sampling;
         controller.consumerTypes = () => ({
             graphs: new Map([["chart", new Map([["tick", "u32"]])]]),
@@ -238,6 +239,24 @@ function fixture(SessionClass = Session) {
         assert.strictEqual(restored.unlimited, false);
         assert.strictEqual(restored.clock.adaptive, true);
         assert.strictEqual(restored.clock.samplingAdapterSpeedKhz, 0);
+    });
+
+    await scenario("Agent sampling frequency follows the active backend limit", async () => {
+        const { provider, config } = fixture();
+        const routes = createAgentRoutes(provider);
+        await routes["sampling.start"]();
+        try {
+            await assert.rejects(routes["sampling.configure"]({ frequencyHz: 1000 }), {
+                code: "INVALID_SAMPLE_FREQUENCY"
+            });
+            provider._sampling.session.options.backend = "xrdap";
+            const settings = await routes["sampling.configure"]({ frequencyHz: 1000 });
+            assert.strictEqual(settings.frequencyHz, 1000);
+            assert.strictEqual(provider._sampling.session.intervalMs, 1);
+            assert.strictEqual(config.has("sampleFrequencyHz"), false);
+        } finally {
+            await routes["sampling.stop"]();
+        }
     });
 
     await scenario("Disconnected sampling keeps its diagnostic after cleanup", async () => {
@@ -633,21 +652,40 @@ function fixture(SessionClass = Session) {
                 ["tick"]
             );
             const first = Date.now() + 1;
-            for (const [t, value] of [
-                [first, 7],
-                [first + 20, 9]
-            ]) {
+            const send = (t, value) => {
                 const bytes = Buffer.alloc(4);
                 bytes.writeUInt32LE(value);
-                sampling.handleRawSamples([{ name: item.name, t, bytes }], t);
-            }
+                sampling.session.handlers.onSampleFrames([{ t, samples: [{ name: item.name, bytes }] }], {
+                    graphNames: [item.name],
+                    sidebarNames: []
+                });
+            };
+            send(first, 7);
+            sampling.session.options.backend = "xrdap";
+            sampling.session.stop = async () => {
+                assert.strictEqual(sampling.intent, false);
+                send(first + 20, 9);
+                return true;
+            };
             await host._agentOps.controlSampling("stop");
             assert.strictEqual(archive.status(scope).rows, 2);
             sampling.lastDisconnect = { code: "PROBE_COMMUNICATION_FAILED", message: "lost" };
             assert.strictEqual(sampling.status().lastDisconnect.code, "PROBE_COMMUNICATION_FAILED");
             await host._agentOps.controlSampling("start");
             assert.strictEqual(sampling.status().lastDisconnect, undefined, "new sampling start clears lastDisconnect");
-            await host._agentOps.controlSampling("stop");
+            const interrupted = sampling.session;
+            interrupted.options.backend = "xrdap";
+            interrupted.stop = async ({ discardPending }) => {
+                assert.strictEqual(discardPending, false);
+                send(first + 40, 11);
+                return true;
+            };
+            interrupted.connectionFailed = true;
+            interrupted.handlers.onDisconnect(
+                Object.assign(new Error("Probe stopped"), { code: "XRDAP_SAMPLING_STOPPED" })
+            );
+            await sampling.stopPromise;
+            assert.strictEqual(archive.status(scope).rows, 3);
 
             await archive.flush();
             await history.request("archiveProgress", [{ dataPath: archive.dataPath, bytes: archive.indexedBytes }]);
@@ -658,12 +696,12 @@ function fixture(SessionClass = Session) {
                 const result = await history.request("viewport", [
                     scope,
                     ["tick"],
-                    { min: first, max: first + 20 },
+                    { min: first, max: first + 40 },
                     100
                 ]);
                 assert.deepStrictEqual(
                     decodeViewport(result.series).flatMap(({ arr }) => arr.map(({ v }) => v)),
-                    [7, 9]
+                    [7, 9, 11]
                 );
                 await history.request("remove", [scope]);
                 host._livePanels.delete(1);

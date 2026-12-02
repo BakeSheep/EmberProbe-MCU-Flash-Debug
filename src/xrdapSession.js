@@ -2,7 +2,11 @@
 
 const { SYSTEM_CLOCK } = require("./samplingClock");
 const { getXrDapNative, decodePackedFrames } = require("./xrdapNative");
-const { compileXrDapPlan, MAX_XRDAP_ITEMS } = require("./xrdapPlan");
+const { compileXrDapPlan, isXrDapMemoryAp, MAX_XRDAP_ITEMS } = require("./xrdapPlan");
+const { MAX_COMPOSITE_BYTES } = require("./dwarf/layoutLimits");
+const { MAX_DEBUG_CYCLE_MS } = require("./liveWatchReadPlan");
+const { RuntimeObjectReader } = require("./services/runtimeObjectReader");
+const { SIDEBAR_INTERVAL_MS } = require("./services/multiRatePlan");
 const { normalizePeripheralTransaction } = require("./memoryWrite");
 const { sameTarget, targetMismatchError } = require("./chip/targetIdentity");
 const { CPUID_ADDR, idcodeBaseForTarget, uidBaseForTarget } = require("./chip/rules");
@@ -20,7 +24,6 @@ function identityReads(target) {
 const CAP_WRITE = 1 << 1;
 const CAP_SAMPLE = 1 << 2;
 const POLL_BUFFER_BYTES = 64 * 1024;
-const SIDEBAR_THROTTLE_MS = 50;
 const MAX_DRAIN_ITERATIONS = 128;
 const READ_FAILURE_WINDOW_MS = 1500;
 // SUB_START (0x83) returns 0x04 when the probe cannot read the AP's CSW. A clock above the
@@ -47,20 +50,20 @@ function staticReadBytes(res, size) {
     return le.subarray(0, size);
 }
 
-function splitAlignedReadChunks(address, size) {
-    const chunks = [];
+function* alignedReadChunks(address, size, ap) {
     let offset = 0;
     while (offset < size) {
-        const at = (address + offset) >>> 0;
+        const at = address + offset;
         const rem = size - offset;
-        const chunkSize = at % 4 === 0 && rem >= 4 ? 4 : at % 2 === 0 && rem >= 2 ? 2 : 1;
-        chunks.push({ ap: 0, id: chunks.length, size: chunkSize, addr: at });
+        let chunkSize = 1;
+        if (at % 4 === 0 && rem >= 4) chunkSize = rem >= 8 ? 8 : 4;
+        else if (at % 2 === 0 && rem >= 2) chunkSize = 2;
+        yield { ap, size: chunkSize, addr: at, offset };
         offset += chunkSize;
     }
-    return chunks;
 }
 
-function validateXrDapWriteItems(items) {
+function validateXrDapWriteItems(items, ap) {
     return items.map((item, idx) => {
         const addr = item?.address;
         const bytes = item?.bytes ? Buffer.from(item.bytes) : null;
@@ -78,7 +81,7 @@ function validateXrDapWriteItems(items) {
                 code: "XRDAP_UNSUPPORTED_WRITE_ITEM"
             });
         }
-        return { name: item.name, ap: 0, id: idx, size, addr: addr >>> 0, bytes };
+        return { name: item.name, ap, id: idx, size, addr: addr >>> 0, bytes };
     });
 }
 
@@ -100,6 +103,7 @@ class XrDapSamplingSession {
         this.unlimitedPeriodUs = Number(options.unlimitedPeriodUs) > 0 ? Number(options.unlimitedPeriodUs) : 200;
         this.target = options.target || "";
         this.targetCheck = options.targetCheck || null;
+        this.memoryAp = options.xrdapMemoryAp;
 
         this._handle = null;
         this._closeFailed = false;
@@ -114,7 +118,7 @@ class XrDapSamplingSession {
         this._lastDropped = 0;
         this._lastSkipped = 0;
         this._lastFailedValues = 0;
-        this._rateWindow = { startedAt: this._nowMs(), frames: 0, graphFrames: 0, sidebarFrames: 0 };
+        this._rateWindow = { startedAt: this._nowMs(), frames: 0, graphFrames: 0, sidebarFrames: 0, bytes: 0 };
         this._frameHz = 0;
         this._graphHz = 0;
         this._sidebarHz = 0;
@@ -133,6 +137,7 @@ class XrDapSamplingSession {
         this.clockFallback = null;
         this.server = null;
         this._writeSupported = false;
+        this._reconnecting = false;
         this._pollFailureLocked = false;
         this._targetEpoch = 0;
         this._pauseReason = null;
@@ -154,7 +159,12 @@ class XrDapSamplingSession {
 
     get canWrite() {
         return (
-            this._writeSupported && !!this._handle && !this.stopped && !this.connectionFailed && !this.recoveringReads
+            this._writeSupported &&
+            !!this._handle &&
+            !this.stopped &&
+            !this.connectionFailed &&
+            !this.recoveringReads &&
+            !this._reconnecting
         );
     }
 
@@ -185,6 +195,7 @@ class XrDapSamplingSession {
             sidebarItems: plan?.sidebarItems || [],
             ramSectionRanges: plan?.ramSectionRanges || [],
             frequencyHz,
+            memoryAp: this.memoryAp,
             unlimited: plan?.unlimited === true,
             unlimitedPeriodUs: this.unlimitedPeriodUs
         });
@@ -202,7 +213,7 @@ class XrDapSamplingSession {
 
     setSamplingEnabled(enabled, delivery = this._delivery) {
         this._delivery = delivery;
-        const next = !!enabled && !this.stopped;
+        const next = !!enabled && !this.stopped && !this.connectionFailed;
         if (this.samplingEnabled === next) return this.samplingEnabled;
         this.samplingEnabled = next;
         if (this._handle && !this.stopped) {
@@ -276,6 +287,10 @@ class XrDapSamplingSession {
     }
 
     async start() {
+        if (!isXrDapMemoryAp(this.memoryAp))
+            throw Object.assign(new Error("The target memory access port is unknown"), {
+                code: "XRDAP_UNSUPPORTED_TARGET"
+            });
         if (!this.native?.available) {
             throw Object.assign(new Error(this.native?.reason || "xrdap-ffi native library unavailable"), {
                 code: "XRDAP_NATIVE_UNAVAILABLE"
@@ -319,11 +334,16 @@ class XrDapSamplingSession {
         for (const [field, address, words] of reads) {
             const start = reqItems.length;
             for (let w = 0; w < words; w++) {
-                reqItems.push({ ap: 0, id: reqItems.length, size: 4, addr: (address + w * 4) >>> 0 });
+                reqItems.push({ ap: this.memoryAp, id: reqItems.length, size: 4, addr: (address + w * 4) >>> 0 });
             }
             fieldRanges.push({ field, start, words });
         }
-        const results = await this.native.readStatic(handle, reqItems);
+        const results = [];
+        for (let offset = 0; offset < reqItems.length; offset += this._maxReadItems) {
+            results.push(
+                ...(await this.native.readStatic(handle, reqItems.slice(offset, offset + this._maxReadItems)))
+            );
+        }
         const identity = { cpuid: "", idcode: "", uid: "" };
         for (const { field, start, words } of fieldRanges) {
             const slice = results.slice(start, start + words);
@@ -377,7 +397,7 @@ class XrDapSamplingSession {
         this._lastDropped = 0;
         this._lastSkipped = 0;
         this._lastFailedValues = 0;
-        this._rateWindow = { startedAt: this._nowMs(), frames: 0, graphFrames: 0, sidebarFrames: 0 };
+        this._rateWindow = { startedAt: this._nowMs(), frames: 0, graphFrames: 0, sidebarFrames: 0, bytes: 0 };
         this._frameHz = this._graphHz = this._sidebarHz = this._bytesPerSecond = 0;
         this._allReadsFailedSinceMs = null;
         const startSampling = () => this.native.subStart(this._handle, compiled.periodUs, 0, compiled.items);
@@ -387,10 +407,16 @@ class XrDapSamplingSession {
             const fallbackClockHz = this._subStartFallbackClock(error);
             if (!fallbackClockHz) throw error;
             const fromKhz = Math.round(this.clockHz / 1000);
-            await this.native.connectSwd(this._handle, fallbackClockHz);
-            this.clockHz = fallbackClockHz;
-            await this._checkTargetIdentity(this._handle);
-            await startSampling();
+            this.invalidateTarget();
+            this._reconnecting = true;
+            try {
+                await this.native.connectSwd(this._handle, fallbackClockHz);
+                this.clockHz = fallbackClockHz;
+                await this._checkTargetIdentity(this._handle);
+                await startSampling();
+            } finally {
+                this._reconnecting = false;
+            }
             this.clockFallback = { from: fromKhz, to: Math.round(fallbackClockHz / 1000) };
             this.handlers.onStatus?.({
                 key: "live.xrdapClockFallback",
@@ -403,7 +429,7 @@ class XrDapSamplingSession {
             delivery,
             graphNames: new Set(compiled.graphNames),
             sidebarNames: new Set(compiled.sidebarNames),
-            frameBytes: 10 + compiled.items.reduce((sum, item) => sum + item.size, 0)
+            sidebarOnlyNames: compiled.sidebarNames.filter((name) => !compiled.graphNames.includes(name))
         };
         this._schedulePoll(Math.max(1, Math.min(10, Math.round(compiled.periodUs / 1000))));
     }
@@ -434,7 +460,12 @@ class XrDapSamplingSession {
                 throw this._readFailureError();
             }
         }
-        if (stoppedOnProbe) return;
+        if (stoppedOnProbe)
+            throw Object.assign(new Error("The XR-DAP probe stopped sampling"), {
+                code: "XRDAP_SAMPLING_STOPPED",
+                i18nKey: "live.xrdapProbeStopped",
+                retryable: true
+            });
         if (meta.samplingOnProbe && persistentFailure) {
             if (this._readRecovery && this._readRecovery.state !== "cancelled") throw this._readFailureError();
             await this._restartAfterReadFailuresLocked(subscription.plan);
@@ -491,7 +522,7 @@ class XrDapSamplingSession {
     }
 
     _emitPollResult(meta, subscription) {
-        const { plan, graphNames, sidebarNames, frameBytes, delivery } = subscription;
+        const { plan, graphNames, sidebarNames, sidebarOnlyNames, delivery } = subscription;
         this._ringBytes = meta.ringBytes;
         this._backlogBytes = meta.remainingBytes;
         if (meta.skipped > this._lastSkipped) {
@@ -507,6 +538,8 @@ class XrDapSamplingSession {
         const outFrames = new Array(frames.length);
         let graphFrames = 0;
         let sidebarFrames = 0;
+        let hasSidebarOnly = false;
+        let frameBytes = 10 * frames.length;
         let persistentFailure = false;
         for (let i = 0; i < frames.length; i++) {
             const frame = frames[i];
@@ -514,9 +547,11 @@ class XrDapSamplingSession {
             let failed = 0;
             let graphValid = false;
             let sidebarValid = false;
-            for (const sample of frame.values) {
+            for (const [index, sample] of frame.values.entries()) {
                 if (!sample) continue;
                 samples.push(sample);
+                frameBytes += plan.items[index].size;
+                hasSidebarOnly ||= sidebarNames.has(sample.name) && !graphNames.has(sample.name);
                 if (sample.failed) {
                     failed++;
                 } else {
@@ -555,11 +590,11 @@ class XrDapSamplingSession {
 
         if (outFrames.length) {
             const lastT = outFrames[outFrames.length - 1].t;
-            const includeSidebar = plan.sidebarNames.length > 0 && lastT - this._lastSidebarT >= SIDEBAR_THROTTLE_MS;
+            const includeSidebar = plan.sidebarNames.length > 0 && lastT - this._lastSidebarT >= SIDEBAR_INTERVAL_MS;
             if (includeSidebar) this._lastSidebarT = lastT;
             const consumers = {
                 graphNames: plan.graphNames,
-                sidebarNames: includeSidebar ? plan.sidebarNames : []
+                sidebarNames: includeSidebar ? plan.sidebarNames : hasSidebarOnly ? sidebarOnlyNames : []
             };
             if (typeof this.handlers.onSampleFrames === "function") {
                 this.handlers.onSampleFrames(outFrames, consumers, delivery);
@@ -586,6 +621,7 @@ class XrDapSamplingSession {
         const now = this._nowMs();
         const window = this._rateWindow;
         window.frames += frames;
+        window.bytes += frameBytes;
         window.graphFrames += graphFrames;
         window.sidebarFrames += sidebarFrames;
         const elapsedMs = now - window.startedAt;
@@ -593,9 +629,9 @@ class XrDapSamplingSession {
             this._frameHz = (window.frames * 1000) / elapsedMs;
             this._graphHz = (window.graphFrames * 1000) / elapsedMs;
             this._sidebarHz = (window.sidebarFrames * 1000) / elapsedMs;
-            this._bytesPerSecond = Math.round(this._frameHz * frameBytes);
+            this._bytesPerSecond = Math.round((window.bytes * 1000) / elapsedMs);
             if (elapsedMs >= 1000) {
-                this._rateWindow = { startedAt: now, frames: 0, graphFrames: 0, sidebarFrames: 0 };
+                this._rateWindow = { startedAt: now, frames: 0, graphFrames: 0, sidebarFrames: 0, bytes: 0 };
             }
         }
     }
@@ -630,26 +666,99 @@ class XrDapSamplingSession {
         this.handlers.onDisconnect?.(error);
     }
 
-    async readOnce(items = []) {
-        return this._enqueue(async () => {
-            if (!this._handle || this.stopped) throw new Error("XRDAP session is not connected");
-            const compiled = compileXrDapPlan({ sidebarItems: items });
-            if (!compiled.supported) {
-                throw Object.assign(new Error(`Unsupported XRDAP static read: ${compiled.reason}`), {
-                    code: "XRDAP_UNSUPPORTED_ITEM"
-                });
+    async _readStaticRanges(items, guard) {
+        const samples = items.map(({ name, size }) => ({ name, bytes: Buffer.alloc(size) }));
+        let batch = [];
+        const flush = async () => {
+            guard();
+            const values = await this.native.readStatic(this._handle, batch);
+            guard();
+            for (const [i, { size, offset, itemIndex }] of batch.entries()) {
+                const bytes = staticReadBytes(values[i], size);
+                if (!bytes) samples[itemIndex].bytes = null;
+                else if (samples[itemIndex].bytes) bytes.copy(samples[itemIndex].bytes, offset);
             }
-            const results = await this.native.readStatic(this._handle, compiled.items);
-            return results.map((res, i) => ({
-                name: compiled.items[i].name,
-                bytes: staticReadBytes(res, compiled.items[i].size)
-            }));
+            batch = [];
+        };
+        for (const [itemIndex, { address, size }] of items.entries()) {
+            for (const chunk of alignedReadChunks(address, size, this.memoryAp)) {
+                batch.push({ ...chunk, id: batch.length, itemIndex });
+                if (batch.length === this._maxReadItems) await flush();
+            }
+        }
+        if (batch.length) await flush();
+        return samples;
+    }
+
+    async readOnce(items = [], timeoutMs = 2500) {
+        if (!Array.isArray(items) || !items.length) return [];
+        const epoch = this.targetEpoch;
+        const deadline = this._nowMs() + timeoutMs;
+        const guard = () => {
+            if (!this._handle || this.stopped || this.connectionFailed || this.targetEpoch !== epoch)
+                throw Object.assign(new Error("XR-DAP target changed during the read"), {
+                    code: "DEBUG_STATE_CHANGED"
+                });
+            if (this._nowMs() > deadline)
+                throw Object.assign(new Error("XR-DAP read exceeded its time budget"), {
+                    code: "LIVE_READ_BUDGET_EXCEEDED"
+                });
+        };
+        return this._enqueue(async () => {
+            guard();
+            let total = 0;
+            for (const item of items) {
+                if (
+                    !item?.name ||
+                    !Number.isSafeInteger(item.address) ||
+                    !Number.isSafeInteger(item.size) ||
+                    item.size < 1 ||
+                    item.address < 0 ||
+                    item.address + item.size > 0x100000000
+                )
+                    throw Object.assign(new Error("Invalid XR-DAP read range"), { code: "XRDAP_UNSUPPORTED_ITEM" });
+                total += item.size;
+            }
+            if (total > MAX_COMPOSITE_BYTES)
+                throw Object.assign(new Error("XR-DAP read exceeds the byte budget"), {
+                    code: "LIVE_READ_BUDGET_EXCEEDED"
+                });
+            const t = this.clock.now();
+            const fixed = await this._readStaticRanges(
+                items.filter((item) => !item.runtimeLayout),
+                guard
+            );
+            const read = async (address, size) => (await this._readStaticRanges([{ address, size }], guard))[0].bytes;
+            const budget = { bytes: 0, commands: 0, deadline: t + Math.min(MAX_DEBUG_CYCLE_MS, timeoutMs) };
+            let fixedIndex = 0;
+            const samples = [];
+            for (const item of items) {
+                if (!item.runtimeLayout) {
+                    samples.push({ ...fixed[fixedIndex++], t });
+                    continue;
+                }
+                try {
+                    const reader = new RuntimeObjectReader(item, read, guard, budget, { clock: this.clock });
+                    samples.push({ name: item.name, t, runtimeTree: await reader.sample() });
+                } catch (error) {
+                    guard();
+                    if (!error.code?.startsWith("LIVE_")) throw error;
+                    samples.push({
+                        name: item.name,
+                        bytes: null,
+                        t,
+                        diagnostic: { code: error.code, message: error.message, ...error.details }
+                    });
+                }
+            }
+            guard();
+            return samples;
         });
     }
 
     async writeAndVerify(items = [], timeoutMs = 5000, preconditions = [], expectedTargetEpoch, sidebarGuard) {
         if (!Array.isArray(items) || !items.length) return { before: [], after: [], halted: false };
-        const plan = validateXrDapWriteItems(items);
+        const plan = validateXrDapWriteItems(items, this.memoryAp);
         validateWritePreconditions(preconditions, items);
         const requestEpoch = expectedTargetEpoch ?? this.targetEpoch;
         const deadline = this._nowMs() + timeoutMs;
@@ -677,7 +786,7 @@ class XrDapSamplingSession {
                 await verifyWritePreconditions(
                     preconditions,
                     async (address, size) => {
-                        const chunks = splitAlignedReadChunks(address, size);
+                        const chunks = [...alignedReadChunks(address, size, this.memoryAp)];
                         if (chunks.length > this._maxReadItems)
                             throw Object.assign(new Error("XR-DAP descriptor exceeds the probe read limit"), {
                                 code: "LIVE_WRITE_BUDGET_EXCEEDED"
@@ -771,7 +880,7 @@ class XrDapSamplingSession {
                 const items = reads.slice(offset, offset + this._maxReadItems);
                 const result = await this.native.readStatic(
                     this._handle,
-                    items.map(({ size, address }, id) => ({ size, addr: address, id }))
+                    items.map(({ size, address }, id) => ({ ap: this.memoryAp, size, addr: address, id }))
                 );
                 assertCurrent();
                 for (const [index, { size, address }] of items.entries()) {

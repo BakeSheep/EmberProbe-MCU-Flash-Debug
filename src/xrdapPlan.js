@@ -1,12 +1,17 @@
 "use strict";
 
 const { XRDAP_MIN_FREQUENCY_HZ } = require("./samplingFrequency");
+const { SIDEBAR_INTERVAL_MS } = require("./services/multiRatePlan");
 
 const MAX_XRDAP_ITEMS = 32;
 const ALLOWED_SCALAR_SIZES = new Set([1, 2, 4, 8]);
 const DEFAULT_UNLIMITED_PERIOD_US = 200;
 const MIN_PERIOD_US = 10;
 const MAX_PERIOD_US = 50000;
+
+function isXrDapMemoryAp(ap) {
+    return Number.isInteger(ap) && ap >= 0 && ap <= 255;
+}
 
 function clampPeriodUs(value, fallback = DEFAULT_UNLIMITED_PERIOD_US) {
     const num = Number(value);
@@ -32,6 +37,7 @@ function compileXrDapPlan({
     sidebarItems = [],
     ramSectionRanges = [],
     frequencyHz = 30,
+    memoryAp = null,
     unlimited = false,
     unlimitedPeriodUs = DEFAULT_UNLIMITED_PERIOD_US
 } = {}) {
@@ -68,7 +74,7 @@ function compileXrDapPlan({
         }
         byName.set(item.name, {
             name: item.name,
-            ap: 0,
+            ap: memoryAp,
             id: prev ? prev.id : byName.size,
             size,
             addr: addr >>> 0,
@@ -83,8 +89,10 @@ function compileXrDapPlan({
     if (items.length > MAX_XRDAP_ITEMS) {
         return { supported: false, reason: "too_many_items" };
     }
+    if (!isXrDapMemoryAp(memoryAp)) return { supported: false, reason: "unknown_memory_ap" };
 
-    const graphNames = [...new Set(graphItems.map((item) => item.name))];
+    const graphNameSet = new Set(graphItems.map((item) => item.name));
+    const graphNames = [...graphNameSet];
     const sidebarNames = [...new Set(sidebarItems.map((item) => item.name))];
     const unlimitedActive = unlimited === true && graphNames.length > 0;
     let periodUs;
@@ -97,6 +105,8 @@ function compileXrDapPlan({
     } else {
         periodUs = MAX_PERIOD_US;
     }
+    const sidebarDiv = Math.ceil((SIDEBAR_INTERVAL_MS * 1000) / periodUs);
+    for (const item of items) if (!graphNameSet.has(item.name)) item.div = sidebarDiv;
 
     return {
         supported: true,
@@ -125,5 +135,6 @@ module.exports = {
     MAX_XRDAP_ITEMS,
     DEFAULT_UNLIMITED_PERIOD_US,
     compileXrDapPlan,
+    isXrDapMemoryAp,
     isXrDapProbeCandidate
 };

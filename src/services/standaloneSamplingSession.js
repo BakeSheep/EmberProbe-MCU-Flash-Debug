@@ -7,8 +7,8 @@ function createStandaloneSamplingSession(controller, options, startingLease) {
     const acceptsSamples = () =>
         controller.session === session &&
         !controller.exitUnconfirmed &&
-        !session.connectionFailed &&
-        ((!controller.closing && !session.stopped) || controller._drainingSession === session);
+        ((!controller.closing && !session.stopped && !session.connectionFailed) ||
+            controller._drainingSession === session);
     const session = new controller._ManagedOpenOcdSession(options, {
         onConnectionConfirmed: () => {
             if (controller.session === session && (!startingLease.released || controller.running))
@@ -33,7 +33,7 @@ function createStandaloneSamplingSession(controller, options, startingLease) {
         onDisconnect: (err) => {
             if (controller.session !== session) return;
             controller.lastDisconnect = serializeError(err);
-            const stopped = controller.stop({ discardPending: true });
+            const stopped = controller.stop({ discardPending: err?.code !== "XRDAP_SAMPLING_STOPPED" });
             const stoppedGeneration = controller._startGeneration;
             void Promise.resolve(stopped)
                 .then(() => {

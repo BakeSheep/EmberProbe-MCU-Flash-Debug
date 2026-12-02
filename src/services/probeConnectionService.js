@@ -300,6 +300,8 @@ class ProbeConnectionService {
         const previous = session.options?.settingsIdentity;
         const configured = this.getConfig();
         return (
+            (session.options?.backend === "xrdap" &&
+                session.options.configuredXrDapSpec !== String(configured["xrdap.spec"] || "").trim()) ||
             (!!previous && JSON.stringify(previous) !== JSON.stringify(this._effectiveSettingsIdentity(configured))) ||
             (session.options?.samplingAdapterSpeedKhz !== undefined &&
                 session.options.samplingAdapterSpeedKhz !==

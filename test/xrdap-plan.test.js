@@ -4,12 +4,18 @@ const assert = require("assert");
 const { scenario } = require("./helpers/scenario");
 const { loadModule } = require("./helpers/load-module");
 const { compileXrDapPlan, isXrDapProbeCandidate } = require("../src/xrdapPlan");
-const { selectXrDapSessionConfig, canKeepXrDapSession, canUpgradeToXrDapSession } = loadModule(
-    "src/xrdapControllerHelper.js",
-    {
-        "./xrdapNative": { getXrDapNative: () => ({ available: true }) }
-    }
-);
+const {
+    prepareXrDapConnection,
+    selectXrDapSessionConfig,
+    canKeepXrDapSession,
+    canUpgradeToXrDapSession,
+    deliverRawSampleFrames
+} = loadModule("src/xrdapControllerHelper.js", {
+    "./xrdapNative": { getXrDapNative: () => ({ available: true }) }
+});
+const { ProbeConnectionService } = require("../src/services/probeConnectionService");
+const { writeConnectionIdentity } = require("../src/writeAuthorization");
+const { resolveProbeConnection, canRememberWrite } = require("../skills/_emberprobe/probe-connection");
 
 scenario("compileXrDapPlan accepts aligned 1/2/4/8B static scalars and computes periodUs", () => {
     const plan = compileXrDapPlan({
@@ -24,6 +30,7 @@ scenario("compileXrDapPlan accepts aligned 1/2/4/8B static scalars and computes 
         ],
         ramSectionRanges: [{ start: 0x20000000, end: 0x20010000 }],
         frequencyHz: 1000,
+        memoryAp: 1,
         unlimited: false
     });
     assert.strictEqual(plan.supported, true);
@@ -32,25 +39,41 @@ scenario("compileXrDapPlan accepts aligned 1/2/4/8B static scalars and computes 
     assert.strictEqual(plan.unlimitedActive, false);
     assert.deepStrictEqual(plan.graphNames, ["speed", "mode", "total64"]);
     assert.deepStrictEqual(plan.sidebarNames, ["speed", "flag"]);
+    assert.ok(plan.items.every((item) => item.ap === 1));
+    assert.deepStrictEqual(
+        plan.items.map(({ name, div }) => [name, div]),
+        [
+            ["speed", 1],
+            ["flag", 50],
+            ["mode", 1],
+            ["total64", 1]
+        ]
+    );
 
     const unlimited = compileXrDapPlan({
+        memoryAp: 0,
         graphItems: [{ name: "speed", address: 0x20000000, size: 4 }],
         unlimited: true,
+        sidebarItems: [{ name: "flag", address: 0x20000004, size: 1 }],
         unlimitedPeriodUs: 200
     });
     assert.strictEqual(unlimited.supported, true);
     assert.strictEqual(unlimited.periodUs, 200);
     assert.strictEqual(unlimited.unlimitedActive, true);
+    assert.strictEqual(unlimited.items.find((item) => item.name === "flag").div, 250);
 
     const sidebarOnly = compileXrDapPlan({
+        memoryAp: 0,
         sidebarItems: [{ name: "flag", address: 0x20000006, size: 2 }],
         unlimited: true
     });
     assert.strictEqual(sidebarOnly.supported, true);
     assert.strictEqual(sidebarOnly.periodUs, 50000);
+    assert.strictEqual(sidebarOnly.items[0].div, 1);
     assert.strictEqual(sidebarOnly.unlimitedActive, false);
 
     const hundredKhz = compileXrDapPlan({
+        memoryAp: 0,
         graphItems: [{ name: "speed", address: 0x20000000, size: 4 }],
         frequencyHz: 100000,
         unlimited: false
@@ -58,8 +81,9 @@ scenario("compileXrDapPlan accepts aligned 1/2/4/8B static scalars and computes 
     assert.strictEqual(hundredKhz.supported, true);
     assert.strictEqual(hundredKhz.periodUs, 10);
     const graphItems = [{ name: "speed", address: 0x20000000, size: 4 }];
-    assert.strictEqual(compileXrDapPlan({ graphItems, frequencyHz: 20 }).periodUs, 50000);
-    assert.strictEqual(compileXrDapPlan({ graphItems, frequencyHz: 19.9 }).reason, "frequency_too_low");
+    assert.strictEqual(compileXrDapPlan({ graphItems, memoryAp: 0, frequencyHz: 20 }).periodUs, 50000);
+    assert.strictEqual(compileXrDapPlan({ graphItems, memoryAp: 0, frequencyHz: 19.9 }).reason, "frequency_too_low");
+    assert.strictEqual(compileXrDapPlan({ graphItems }).reason, "unknown_memory_ap");
 });
 
 scenario("compileXrDapPlan rejects unsupported types, alignment, ranges, and counts", () => {
@@ -115,7 +139,7 @@ scenario("isXrDapProbeCandidate and controller routing gates", () => {
     const makeController = ({ rttHolds = false, debug = false } = {}) => ({
         frequencyHz: 1000,
         unlimitedEnabled: () => false,
-        session: { options: { backend: "xrdap" } },
+        session: { options: { backend: "xrdap", xrdapMemoryAp: 0 } },
         consumerTypes: () => ({
             graphs: new Map([["watch", new Map([["x", "u32"]])]]),
             sidebar: new Map()
@@ -144,6 +168,7 @@ scenario("isXrDapProbeCandidate and controller routing gates", () => {
     const connection = {
         probe: "cmsis-dap.cfg",
         target: "stm32h7x.cfg",
+        xrdapMemoryAp: 0,
         transport: "swd",
         samplingAdapterSpeedKhz: 8000,
         targetCheck: { checkId: "target-check", expected: { uid: "0050002B3133510232363235" } },
@@ -163,6 +188,15 @@ scenario("isXrDapProbeCandidate and controller routing gates", () => {
     assert.strictEqual(ok.clockHz, 8000000);
     assert.strictEqual(ok.spec, `usb:${selected.serial}`);
     assert.strictEqual(ok.targetCheck, connection.targetCheck);
+    for (const variant of [{ profile: { backend: "hid" } }, { adapterBackend: "hid" }, { xrdapMemoryAp: null }])
+        assert.strictEqual(
+            selectXrDapSessionConfig({
+                ...options,
+                controller: makeController(),
+                connection: { ...connection, ...variant }
+            }),
+            null
+        );
     assert.strictEqual(canKeepXrDapSession(makeController(), items), true);
     assert.strictEqual(
         canKeepXrDapSession(makeController(), [{ name: "x", address: 0x20000000, size: 16, isComposite: true }]),
@@ -191,4 +225,155 @@ scenario("isXrDapProbeCandidate and controller routing gates", () => {
     assert.strictEqual(canUpgradeToXrDapSession(fallbackController, items), false);
 });
 
-console.log("XRDAP plan tests passed");
+scenario("Sparse sidebar values retain their acquisition time when a poll ends on a waveform tick", () => {
+    let decoded;
+    const controller = {
+        host: {
+            _liveWatchService: {
+                decodeConsumerSamples: (samples) => {
+                    decoded = samples;
+                    return { scalarSamples: [], compositeSamples: [] };
+                }
+            }
+        },
+        cachedConsumerTypes: () => ({ sidebar: new Map() }),
+        chartConsumers: () => [],
+        compositeMap: () => new Map()
+    };
+    const sample = (name, value) => ({ name, bytes: Buffer.from([value]) });
+    deliverRawSampleFrames(
+        controller,
+        [
+            { t: 1000, samples: [sample("shared", 1), sample("sidebar", 5)] },
+            { t: 1001, samples: [sample("shared", 2)] }
+        ],
+        { graphNames: ["shared"], sidebarNames: ["shared", "sidebar"] }
+    );
+    assert.deepStrictEqual(
+        decoded.map(({ name, bytes, t }) => [name, bytes[0], t]),
+        [
+            ["shared", 2, 1001],
+            ["sidebar", 5, 1000]
+        ]
+    );
+});
+
+scenario("selectXrDapSessionConfig supplies settingsIdentity and writeConnectionIdentity", async () => {
+    let connCfg = {
+        probe: "interface/cmsis-dap.cfg",
+        target: "target/stm32h7x.cfg",
+        transport: "auto",
+        probeSerial: "XRobot-XRDAP-AABBCCDDEEFF",
+        adapterSpeedKhz: 4000,
+        samplingAdapterSpeedKhz: 12000,
+        cmsisDapQuirk: "auto"
+    };
+    const pcs = new ProbeConnectionService({
+        getConfig: () => connCfg,
+        prepareConnection: async (request) => resolveProbeConnection(request),
+        getSuccessfulConnection: () => ({})
+    });
+    try {
+        const cfg = {
+            get: (key, fallback) => (key in connCfg ? connCfg[key] : fallback)
+        };
+        const controller = {
+            frequencyHz: 1000,
+            unlimitedEnabled: () => false,
+            consumerTypes: () => ({
+                graphs: new Map([["watch", new Map([["x", "u32"]])]]),
+                sidebar: new Map()
+            }),
+            host: {
+                _rtt: { requiresSharedSampling: () => false },
+                _debugBridge: { hasSession: false },
+                _probeConnectionService: pcs,
+                readElfSymbols: () => ({ memory: { sections: [] } })
+            }
+        };
+        const prepared = await pcs.prepare({ sampling: true });
+        const connection = await prepareXrDapConnection(prepared, cfg, async (request) => {
+            assert.strictEqual(request.targetCheck, null);
+            assert.strictEqual(request.buildCommands()[0], "noinit");
+            return { exitCode: 0, openocdTail: ["EP_XRDAP_AP=0"] };
+        });
+        const sessionOptions = selectXrDapSessionConfig({
+            controller,
+            cfg,
+            connection,
+            activeItems: [{ name: "x", address: 0x20000000, size: 4 }],
+            intervalMs: 1
+        });
+        assert.ok(sessionOptions);
+        assert.ok(sessionOptions.settingsIdentity);
+        assert.strictEqual(sessionOptions.probeSerial, "XRobot-XRDAP-AABBCCDDEEFF");
+        assert.strictEqual(sessionOptions.transport, connection.transport);
+        assert.deepStrictEqual(sessionOptions.selectionIdentity, connection.selectionIdentity);
+        assert.strictEqual(sessionOptions.selectionIdentity.kind, "usb");
+        assert.strictEqual(sessionOptions.selectionIdentity.serial, connCfg.probeSerial);
+        assert.strictEqual(sessionOptions.samplingAdapterSpeedKhz, 12000);
+
+        const fakeSession = { options: sessionOptions };
+        pcs.markConfigurationChanged([fakeSession]);
+        pcs.assertCurrent(fakeSession);
+        const identity = writeConnectionIdentity(fakeSession.options);
+        assert.strictEqual(identity.kind, "openocd");
+        assert.strictEqual(identity.probe, "interface/cmsis-dap.cfg");
+        assert.strictEqual(identity.target, "target/stm32h7x.cfg");
+        assert.strictEqual(identity.memoryAp, 0);
+        assert.deepStrictEqual(writeConnectionIdentity(identity), identity);
+        assert.notDeepStrictEqual(writeConnectionIdentity({ ...sessionOptions, xrdapMemoryAp: 1 }), identity);
+
+        connCfg = { ...connCfg, probeSerial: "XRobot-XRDAP-112233445566" };
+        pcs.markConfigurationChanged([fakeSession]);
+        assert.throws(
+            () => pcs.assertCurrent(fakeSession),
+            (err) => err && err.code === "PROBE_SESSION_STALE"
+        );
+        connCfg = { ...connCfg, probeSerial: "", target: "target/stm32wbax.cfg" };
+        const noUsb = await pcs.prepare({ sampling: true });
+        assert.throws(() => writeConnectionIdentity(noUsb), { code: "PROBE_IDENTITY_UNVERIFIED" });
+        const select = (connection) =>
+            selectXrDapSessionConfig({
+                cfg,
+                controller,
+                connection,
+                activeItems: [{ name: "x", address: 0x20000000, size: 4 }],
+                intervalMs: 1
+            });
+        for (const [spec, kind, endpoint] of [
+            ["tcp:probe.local:3241", "tcp", "probe.local:3241"],
+            ["serial:COM5", "serial", "COM5"],
+            ["/dev/ttyUSB1", "serial", "/dev/ttyUSB1"]
+        ]) {
+            connCfg["xrdap.spec"] = spec;
+            const resolved = await prepareXrDapConnection(noUsb, cfg, async (request) => {
+                assert.strictEqual(request.targetCheck, null, "offline AP lookup must never insert init");
+                return { exitCode: 0, openocdTail: ["EP_XRDAP_AP=1"] };
+            });
+            const options = select(resolved);
+            assert.strictEqual(options.xrdapMemoryAp, 1);
+            const id = writeConnectionIdentity(options);
+            assert.strictEqual(id.selectionIdentity.kind, kind);
+            assert.strictEqual(id.selectionIdentity.endpoint, endpoint);
+            assert.strictEqual(canRememberWrite(options), kind === "tcp");
+            if (kind === "serial") assert.notDeepStrictEqual(writeConnectionIdentity(select(resolved)), id);
+            pcs.assertCurrent({ options });
+            connCfg["xrdap.spec"] = "tcp:other.local:3241";
+            assert.throws(() => pcs.assertCurrent({ options }), { code: "PROBE_SESSION_STALE" });
+        }
+        for (const [exitCode, marker] of [
+            [0, ""],
+            [0, "EP_XRDAP_AP=256"],
+            [1, "EP_XRDAP_AP=1"]
+        ]) {
+            const unresolved = await prepareXrDapConnection(noUsb, cfg, async () => ({
+                exitCode,
+                openocdTail: [marker]
+            }));
+            assert.strictEqual(select(unresolved), null);
+        }
+    } finally {
+        pcs.dispose();
+    }
+}).then(() => console.log("XRDAP plan tests passed"));

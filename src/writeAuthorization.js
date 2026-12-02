@@ -24,7 +24,14 @@ function writeConnectionIdentity(connection) {
         connection.mode !== "debug" && connection.samplingAdapterSpeedKhz
             ? { ...connection, adapterSpeedKhz: connection.samplingAdapterSpeedKhz }
             : connection;
-    return { kind: "openocd", ...resolvedConnectionIdentity(effective), ...normalizeTargetSelection(connection) };
+    // A saved confirmation can be normalized again after the native session options are gone.
+    const memoryAp = connection.backend === "xrdap" ? connection.xrdapMemoryAp : connection.memoryAp;
+    return {
+        kind: "openocd",
+        ...resolvedConnectionIdentity(effective),
+        ...normalizeTargetSelection(connection),
+        ...(memoryAp === undefined ? {} : { memoryAp })
+    };
 }
 
 function connectionFingerprint(plan) {
@@ -50,7 +57,8 @@ function writePlanIdentity(plan) {
     return {
         elf: { path: String(elf.path || ""), sha256: String(elf.sha256 || "") },
         connection: writeConnectionIdentity(plan?.connection),
-        ...(plan?.runtimeChecks ? { runtimeChecks: plan.runtimeChecks, runtimeContext: plan.runtimeContext } : {}),
+        ...(plan?.runtimeChecks ? { runtimeChecks: plan.runtimeChecks } : {}),
+        ...(plan?.runtimeContext ? { runtimeContext: plan.runtimeContext } : {}),
         items: (plan?.items || []).map((item) => ({
             name: item.name,
             address: Number(item.address) >>> 0,
