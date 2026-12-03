@@ -397,26 +397,31 @@ const member = (tree, name) => tree.members.find((entry) => entry.name === name)
         const plans = [];
         const statuses = [];
         let stops = 0;
-        const session = {};
         host._debugBridge = { hasSession: false };
         host._runtimeSampleHold = null;
-        host._sampling.session = session;
         host._sampling.applySamplingPlan = (target, active) => plans.push([target, active.length]);
         host._sampling.stop = () => stops++;
         host._sampling._refreshPointerPeripherals = () => {};
         host._postConsumerStatuses = (status) => statuses.push(status.key);
-        await host._sampling.refreshSamplingPlan();
-        assert.deepStrictEqual(plans.at(-1), [session, 0]);
-        assert.strictEqual(stops, 0);
-        assert.strictEqual(statuses.at(-1), "live.needVar");
-        await host._saveRuntimeExpansions(sidebarKey, { cfg: [""] });
-        assert.strictEqual(plans.at(-1)[1], 1, "opening a tree needs no chart pointer setting");
-        assert.strictEqual(statuses.at(-1), "sb.sampling");
-        assert.strictEqual(host._sampling.consumerTypes().sidebar.has("cfg"), true);
-        watched[sidebarKey] = [];
-        await host._sampling.refreshSamplingPlan();
-        assert.strictEqual(stops, 1, "an empty list still ends the session");
-        assert.strictEqual(host._sampling.treesClosed(), false);
+        for (const options of [{}, { backend: "xrdap", xrdapMemoryAp: 0 }]) {
+            const session = { options };
+            const before = stops;
+            watched[sidebarKey] = [tree];
+            stored.set("liveWatch.runtimeExpansions", { [sidebarKey]: { cfg: [""] } });
+            host._sampling.session = session;
+            await host._saveRuntimeExpansions(sidebarKey, { cfg: [] });
+            assert.deepStrictEqual(plans.at(-1), [session, 0]);
+            assert.strictEqual(stops, before);
+            assert.strictEqual(statuses.at(-1), "live.needVar");
+            await host._saveRuntimeExpansions(sidebarKey, { cfg: [""] });
+            assert.deepStrictEqual(plans.at(-1), [session, 1], "opening a tree resumes the same connection");
+            assert.strictEqual(statuses.at(-1), "sb.sampling");
+            assert.strictEqual(host._sampling.consumerTypes().sidebar.has("cfg"), true);
+            watched[sidebarKey] = [];
+            await host._sampling.refreshSamplingPlan();
+            assert.strictEqual(stops, before + 1, "an empty list still ends the session");
+            assert.strictEqual(host._sampling.treesClosed(), false);
+        }
 
         const view = render(getModernWebviewContent({}, "en"));
         try {

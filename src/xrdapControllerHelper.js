@@ -5,6 +5,7 @@ const { getXrDapNative } = require("./xrdapNative");
 const { compileXrDapPlan, isXrDapMemoryAp, isXrDapProbeCandidate } = require("./xrdapPlan");
 const { collectRuntimeHistoryLeaves, writableRamSectionRanges } = require("./services/liveWatchService");
 const { runOpenOcdOnce } = require("./services/openocdExec");
+const { serializeError } = require("./services/errorEnvelope");
 const { CACHE_KEYS } = require("./cacheKeys");
 const { probeFamily, trustedSerial } = require("../skills/_emberprobe/probe-connection");
 
@@ -116,17 +117,13 @@ function compileActivePlan(controller, cfg, activeItems, memoryAp) {
 function selectXrDapSessionConfig({ controller, cfg, connection, activeItems, intervalMs }) {
     if (controller.host._rtt?.requiresSharedSampling?.() || controller.host._debugBridge?.hasSession) return null;
     const spec = selectedXrDapSpec(connection, cfg);
-    if (
-        !spec ||
-        !isXrDapMemoryAp(connection.xrdapMemoryAp) ||
-        !getXrDapNative().available ||
-        !compileActivePlan(controller, cfg, activeItems, connection.xrdapMemoryAp).supported
-    )
-        return null;
+    if (!spec || !isXrDapMemoryAp(connection.xrdapMemoryAp) || !getXrDapNative().available) return null;
+    const plan = compileActivePlan(controller, cfg, activeItems, connection.xrdapMemoryAp);
+    if (!plan.supported) return { reason: plan.reason };
     const nativeEndpoint = nativeOnlyXrDapSpec(connection, cfg);
     const tcp = /^tcp:/i.test(nativeEndpoint);
     const xrdapSessionId = randomUUID();
-    return {
+    const config = {
         ...connection,
         ...(nativeEndpoint
             ? {
@@ -151,6 +148,7 @@ function selectXrDapSessionConfig({ controller, cfg, connection, activeItems, in
         unlimitedPeriodUs: cfg?.get?.("xrdap.unlimitedPeriodUs", 200),
         intervalMs
     };
+    return { config };
 }
 
 function canKeepXrDapSession(controller, activeItems) {
@@ -199,15 +197,27 @@ function canUpgradeToXrDapSession(controller, activeItems) {
     const connection = controller.session?.options;
     if (!connection || connection.backend === "xrdap" || connection.xrdapStartFailed) return false;
     const cfg = controller._vscode?.workspace?.getConfiguration?.("emberprobe");
-    return (
-        selectXrDapSessionConfig({
-            controller,
-            cfg,
-            connection,
-            activeItems,
-            intervalMs: controller.intervalMs
-        }) !== null
-    );
+    return !!selectXrDapSessionConfig({
+        controller,
+        cfg,
+        connection,
+        activeItems,
+        intervalMs: controller.intervalMs
+    })?.config;
+}
+
+function xrdapFallbackStatus(reason, startError) {
+    if (!reason && !startError) return null;
+    const error = startError || {
+        message: "XR-DAP rejected the sampling plan",
+        code: "XRDAP_UNSUPPORTED_PLAN",
+        details: { reason }
+    };
+    return {
+        key: reason === "too_many_items" ? "live.xrdapTooManyReadItems" : "live.xrdapFallbackOpenocd",
+        severity: "info",
+        diagnostic: serializeError(error)
+    };
 }
 
 function deliverRawSampleFrames(controller, frames, consumers) {
@@ -328,5 +338,6 @@ module.exports = {
     hasConnectedXrDapProbe,
     canKeepXrDapSession,
     canUpgradeToXrDapSession,
+    xrdapFallbackStatus,
     deliverRawSampleFrames
 };

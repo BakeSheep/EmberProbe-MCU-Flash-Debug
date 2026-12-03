@@ -2,7 +2,7 @@
 
 const { SYSTEM_CLOCK } = require("./samplingClock");
 const { getXrDapNative, decodePackedFrames } = require("./xrdapNative");
-const { compileXrDapPlan, isXrDapMemoryAp, MAX_XRDAP_ITEMS } = require("./xrdapPlan");
+const { alignedReadChunks, compileXrDapPlan, isXrDapMemoryAp, MAX_XRDAP_ITEMS } = require("./xrdapPlan");
 const { MAX_COMPOSITE_BYTES } = require("./dwarf/layoutLimits");
 const { MAX_DEBUG_CYCLE_MS } = require("./liveWatchReadPlan");
 const { RuntimeObjectReader } = require("./services/runtimeObjectReader");
@@ -50,17 +50,26 @@ function staticReadBytes(res, size) {
     return le.subarray(0, size);
 }
 
-function* alignedReadChunks(address, size, ap) {
-    let offset = 0;
-    while (offset < size) {
-        const at = address + offset;
-        const rem = size - offset;
-        let chunkSize = 1;
-        if (at % 4 === 0 && rem >= 4) chunkSize = rem >= 8 ? 8 : 4;
-        else if (at % 2 === 0 && rem >= 2) chunkSize = 2;
-        yield { ap, size: chunkSize, addr: at, offset };
-        offset += chunkSize;
+function reassembleFrameSamples(values, compositeSpans) {
+    if (!compositeSpans.length) return values;
+    const samples = values.slice();
+    for (const { name, size, first, end } of compositeSpans) {
+        const chunks = values.slice(first, end);
+        if (!chunks.some(Boolean)) continue; // A sidebar-only object may not be due on this tick.
+        const failed = !chunks.every((chunk) => chunk?.bytes);
+        samples[first] = {
+            name,
+            bytes: failed
+                ? null
+                : Buffer.concat(
+                      chunks.map((chunk) => chunk.bytes),
+                      size
+                  ),
+            failed
+        };
+        samples.fill(null, first + 1, end);
     }
+    return samples;
 }
 
 function validateXrDapWriteItems(items, ap) {
@@ -543,18 +552,23 @@ class XrDapSamplingSession {
         let persistentFailure = false;
         for (let i = 0; i < frames.length; i++) {
             const frame = frames[i];
+            const frameSamples = reassembleFrameSamples(frame.values, plan.compositeSpans);
             const samples = [];
+            let reads = 0;
             let failed = 0;
             let graphValid = false;
             let sidebarValid = false;
-            for (const [index, sample] of frame.values.entries()) {
+            for (const [index, read] of frame.values.entries()) {
+                if (read) {
+                    reads++;
+                    frameBytes += plan.items[index].size;
+                    if (read.failed) failed++;
+                }
+                const sample = frameSamples[index];
                 if (!sample) continue;
                 samples.push(sample);
-                frameBytes += plan.items[index].size;
                 hasSidebarOnly ||= sidebarNames.has(sample.name) && !graphNames.has(sample.name);
-                if (sample.failed) {
-                    failed++;
-                } else {
+                if (!sample.failed) {
                     graphValid ||= graphNames.has(sample.name);
                     sidebarValid ||= sidebarNames.has(sample.name);
                 }
@@ -562,10 +576,7 @@ class XrDapSamplingSession {
             graphFrames += Number(graphValid);
             sidebarFrames += Number(sidebarValid);
             this._failedReads += failed;
-            persistentFailure = this._trackReadFailures(
-                Number(frame.probeUs) / 1000,
-                failed > 0 && failed === samples.length
-            );
+            persistentFailure = this._trackReadFailures(Number(frame.probeUs) / 1000, failed > 0 && failed === reads);
 
             const rawUs = frame.hostUnixUs;
             const deliveredUs = this._lastDeliveredUs;

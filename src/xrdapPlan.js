@@ -32,6 +32,19 @@ function addressInRanges(address, size, ramSectionRanges) {
     );
 }
 
+function* alignedReadChunks(address, size, ap) {
+    let offset = 0;
+    while (offset < size) {
+        const at = address + offset;
+        const remaining = size - offset;
+        let chunkSize = 1;
+        if (at % 4 === 0 && remaining >= 4) chunkSize = remaining >= 8 ? 8 : 4;
+        else if (at % 2 === 0 && remaining >= 2) chunkSize = 2;
+        yield { ap, size: chunkSize, addr: at, offset };
+        offset += chunkSize;
+    }
+}
+
 function compileXrDapPlan({
     graphItems = [],
     sidebarItems = [],
@@ -44,17 +57,15 @@ function compileXrDapPlan({
     const byName = new Map();
     for (const item of [...sidebarItems, ...graphItems]) {
         if (!item?.name) return { supported: false, reason: "invalid_item" };
-        if (item.isComposite || item.compositeLayout) {
-            return { supported: false, reason: "composite_not_supported" };
-        }
         if (item.runtimeLayout || item.runtimeExpanded || item.runtimeSeparateRead) {
             return { supported: false, reason: "runtime_object_not_supported" };
         }
         if (Number.isInteger(item.bitSize)) {
             return { supported: false, reason: "bitfield_not_supported" };
         }
+        const composite = item.isComposite || item.compositeLayout;
         const size = Number(item.size);
-        if (!ALLOWED_SCALAR_SIZES.has(size)) {
+        if (!Number.isSafeInteger(size) || size <= 0 || (!composite && !ALLOWED_SCALAR_SIZES.has(size))) {
             return { supported: false, reason: "unsupported_size" };
         }
         const addr = Number(item.address);
@@ -62,7 +73,7 @@ function compileXrDapPlan({
             return { supported: false, reason: "invalid_address" };
         }
         const align = size === 8 ? 4 : size;
-        if (addr % align !== 0) {
+        if (!composite && addr % align !== 0) {
             return { supported: false, reason: "unaligned_address" };
         }
         if (!addressInRanges(addr, size, ramSectionRanges)) {
@@ -72,22 +83,28 @@ function compileXrDapPlan({
         if (prev && prev.addr !== addr) {
             return { supported: false, reason: "conflicting_address" };
         }
-        byName.set(item.name, {
-            name: item.name,
-            ap: memoryAp,
-            id: prev ? prev.id : byName.size,
-            size,
-            addr: addr >>> 0,
-            div: 1,
-            phase: 0,
-            hasPhase: 1
-        });
+        byName.set(item.name, { name: item.name, addr, size });
     }
 
-    const items = [...byName.values()];
-    if (!items.length) return { supported: false, reason: "empty_plan" };
-    if (items.length > MAX_XRDAP_ITEMS) {
-        return { supported: false, reason: "too_many_items" };
+    if (!byName.size) return { supported: false, reason: "empty_plan" };
+    const items = [];
+    const compositeSpans = [];
+    for (const { name, addr, size } of byName.values()) {
+        const first = items.length;
+        for (const chunk of alignedReadChunks(addr, size, memoryAp)) {
+            if (items.length === MAX_XRDAP_ITEMS) return { supported: false, reason: "too_many_items" };
+            items.push({
+                name,
+                ap: chunk.ap,
+                id: items.length,
+                size: chunk.size,
+                addr: chunk.addr,
+                div: 1,
+                phase: 0,
+                hasPhase: 1
+            });
+        }
+        if (items.length > first + 1) compositeSpans.push({ name, size, first, end: items.length });
     }
     if (!isXrDapMemoryAp(memoryAp)) return { supported: false, reason: "unknown_memory_ap" };
 
@@ -111,6 +128,7 @@ function compileXrDapPlan({
     return {
         supported: true,
         items,
+        compositeSpans,
         graphNames,
         sidebarNames,
         periodUs,
@@ -134,6 +152,7 @@ function isXrDapProbeCandidate(probeInfo = {}) {
 module.exports = {
     MAX_XRDAP_ITEMS,
     DEFAULT_UNLIMITED_PERIOD_US,
+    alignedReadChunks,
     compileXrDapPlan,
     isXrDapMemoryAp,
     isXrDapProbeCandidate

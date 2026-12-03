@@ -18,6 +18,7 @@ const {
     hasConnectedXrDapProbe,
     canKeepXrDapSession,
     canUpgradeToXrDapSession,
+    xrdapFallbackStatus,
     deliverRawSampleFrames
 } = require("../xrdapControllerHelper");
 const { writeConnectionIdentity } = require("../writeAuthorization");
@@ -465,13 +466,7 @@ class LiveWatchController {
         }
         if (this.session) {
             const waiting = !active.length && this.treesClosed();
-            if ((active.length || waiting) && !canKeepXrDapSession(this, active)) {
-                this.host._postConsumerStatuses({ key: "live.xrdapFallbackOpenocd", severity: "info" });
-                await this.stop({ preserveIntent: true });
-                if (this.intent) return this.start(active, this.intervalMs, "refresh");
-                return;
-            }
-            if (active.length && canUpgradeToXrDapSession(this, active)) {
+            if (active.length && (!canKeepXrDapSession(this, active) || canUpgradeToXrDapSession(this, active))) {
                 await this.stop({ preserveIntent: true });
                 if (this.intent) return this.start(active, this.intervalMs, "refresh");
                 return;
@@ -1356,23 +1351,27 @@ class LiveWatchController {
             if (cancelled()) return;
             this.exitUnconfirmed = false;
             const nativeOnly = !!nativeOnlyXrDapSpec(connection, cfg);
-            const xrConfig =
-                !sharedWithRtt &&
-                selectXrDapSessionConfig({
-                    controller: this,
-                    cfg,
-                    connection,
-                    activeItems: this.activeReadPlan(),
-                    intervalMs: this.intervalMs
-                });
+            const readPlan = this.activeReadPlan();
+            const xrSelection = sharedWithRtt
+                ? null
+                : selectXrDapSessionConfig({
+                      controller: this,
+                      cfg,
+                      connection,
+                      activeItems: readPlan,
+                      intervalMs: this.intervalMs
+                  });
+            const xrConfig = xrSelection?.config;
+            const reason = xrSelection?.reason;
             if (!xrConfig && nativeOnly)
                 throw Object.assign(new Error("The XR-DAP endpoint requires a matching OpenOCD interface"), {
-                    code: "XRDAP_OPENOCD_UNAVAILABLE"
+                    code: "XRDAP_OPENOCD_UNAVAILABLE",
+                    ...(reason ? { details: { reason } } : {})
                 });
-            let xrdapStartFailed = false;
+            let xrdapStartError = null;
             if (xrConfig) {
                 session = createStandaloneSamplingSession(this, { ...xrConfig, nativeOnly }, startingLease);
-                this.applySamplingPlan(session, this.activeReadPlan());
+                this.applySamplingPlan(session, readPlan);
                 session.setSamplingEnabled(this.intent);
                 try {
                     await session.start();
@@ -1384,8 +1383,7 @@ class LiveWatchController {
                     }
                     if (cancelled()) return;
                     this.session = session = null;
-                    xrdapStartFailed = true;
-                    this.host._postConsumerStatuses({ key: "live.xrdapFallbackOpenocd", severity: "info" });
+                    xrdapStartError = error;
                 }
             }
             if (!session) {
@@ -1400,10 +1398,10 @@ class LiveWatchController {
                         target: mcuCore,
                         ...connection,
                         // The same exact USB descriptor used by XR-DAP also constrains OpenOCD on Windows.
-                        ...(xrdapStartFailed && connection.selectionIdentity?.kind === "usb"
+                        ...(xrdapStartError && connection.selectionIdentity?.kind === "usb"
                             ? { adapterSerial: connection.selectionIdentity.serial }
                             : {}),
-                        xrdapStartFailed,
+                        xrdapStartFailed: !!xrdapStartError,
                         adaptiveAdapterSpeed: "sampling",
                         cwd,
                         port,
@@ -1419,7 +1417,8 @@ class LiveWatchController {
             this.host._samplingCoordinator.setDeliveryHold(session);
             session.setSamplingEnabled(!!this.intent);
             this._lease = startingLease.transition("liveWatch");
-            this.host._postConsumerStatuses({ key: this.intent ? "sb.sampling" : "sb.stopped" });
+            const fallbackStatus = this.intent && xrdapFallbackStatus(reason, xrdapStartError);
+            this.host._postConsumerStatuses(fallbackStatus || { key: this.intent ? "sb.sampling" : "sb.stopped" });
             const clockFallback = session.stats?.()?.xrdapClockFallback;
             if (clockFallback)
                 this.host._postConsumerStatuses({

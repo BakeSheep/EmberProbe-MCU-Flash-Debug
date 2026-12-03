@@ -146,6 +146,49 @@ function fixture(SessionClass = Session) {
         }
     });
 
+    await scenario(
+        "Changing a composite across the XR-DAP read limit switches backends with the plan reason",
+        async () => {
+            const { getXrDapNative } = require("../src/xrdapNative");
+            const native = getXrDapNative();
+            const wasAvailable = native.available;
+            const { provider, sidebar } = fixture();
+            const controller = provider._sampling;
+            let size = 256;
+            controller.activeReadPlan = () => [{ name: "table", address: 0x20000000, size, isComposite: true }];
+            controller.consumerTypes = () => ({ graphs: new Map(), sidebar: new Map([["table", {}]]) });
+            provider._probeConnectionService.runOpenOcd = async () => ({ exitCode: 0, openocdTail: ["EP_XRDAP_AP=0"] });
+            provider._probeConnectionService.prepare = async () => ({
+                probe: "cmsis-dap.cfg",
+                target: "stm32h7x.cfg",
+                selectionIdentity: { kind: "usb", serial: "XRobot-XRDAP-serial" },
+                transport: "swd"
+            });
+            try {
+                native.available = true;
+                await controller.start(undefined, undefined, "sidebar");
+                const originalSession = controller.session;
+                assert.strictEqual(originalSession.options.backend, "xrdap");
+
+                size = 257;
+                await controller.refreshSamplingPlan();
+                assert.strictEqual(originalSession.stopped, true);
+                assert.strictEqual(controller.session.options.backend, undefined);
+                assert.strictEqual(controller.session.options.xrdapStartFailed, false);
+                const status = sidebar.findLast(({ type }) => type === "liveStatus");
+                assert.strictEqual(status.key, "live.xrdapTooManyReadItems");
+                assert.strictEqual(status.diagnostic.details.reason, "too_many_items");
+
+                size = 256;
+                await controller.refreshSamplingPlan();
+                assert.strictEqual(controller.session.options.backend, "xrdap");
+            } finally {
+                native.available = wasAvailable;
+                await controller.stop();
+            }
+        }
+    );
+
     for (const invalid of [
         [],
         ["--start", "--stop"],

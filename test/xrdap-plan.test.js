@@ -4,6 +4,8 @@ const assert = require("assert");
 const { scenario } = require("./helpers/scenario");
 const { loadModule } = require("./helpers/load-module");
 const { compileXrDapPlan, isXrDapProbeCandidate } = require("../src/xrdapPlan");
+const elfSymbols = require("../src/elfSymbols");
+const { buildActiveReadPlan } = require("../src/services/liveWatchService");
 const {
     prepareXrDapConnection,
     selectXrDapSessionConfig,
@@ -89,11 +91,13 @@ scenario("compileXrDapPlan accepts aligned 1/2/4/8B static scalars and computes 
 scenario("compileXrDapPlan rejects unsupported types, alignment, ranges, and counts", () => {
     assert.deepStrictEqual(compileXrDapPlan({}), { supported: false, reason: "empty_plan" });
     assert.strictEqual(
-        compileXrDapPlan({ graphItems: [{ name: "s", address: 0x20000000, size: 12, isComposite: true }] }).reason,
-        "composite_not_supported"
+        compileXrDapPlan({ graphItems: [{ name: "s", address: 0x20000000, size: 0, isComposite: true }] }).reason,
+        "unsupported_size"
     );
     assert.strictEqual(
-        compileXrDapPlan({ graphItems: [{ name: "p", address: 0x20000000, size: 4, runtimeLayout: {} }] }).reason,
+        compileXrDapPlan({
+            graphItems: [{ name: "p", address: 0x20000000, size: 4, isComposite: true, runtimeLayout: {} }]
+        }).reason,
         "runtime_object_not_supported"
     );
     assert.strictEqual(
@@ -129,6 +133,89 @@ scenario("compileXrDapPlan rejects unsupported types, alignment, ranges, and cou
         size: 4
     }));
     assert.strictEqual(compileXrDapPlan({ graphItems: tooMany }).reason, "too_many_items");
+});
+
+scenario("Static composite ranges use aligned reads at their logical variable's cadence", () => {
+    const base = 0x20000000;
+    const records = {
+        name: "records",
+        address: base,
+        size: 16,
+        isComposite: true,
+        compositeLayout: {
+            kind: "array",
+            totalElements: 2,
+            elementType: {
+                kind: "class",
+                byteSize: 8,
+                compositeLayout: {
+                    kind: "class",
+                    members: [
+                        { name: "x", offset: 0, byteSize: 4, watchType: "u32" },
+                        { name: "y", offset: 4, byteSize: 4, watchType: "u32" }
+                    ]
+                }
+            }
+        }
+    };
+    const graphItems = buildActiveReadPlan([[records]], elfSymbols);
+    assert.deepStrictEqual(graphItems, [{ name: "records", address: base, size: 16, isComposite: true }]);
+    const packed = { name: "packed", address: base + 33, size: 16, isComposite: true };
+    const plan = compileXrDapPlan({
+        graphItems,
+        sidebarItems: [packed, ...graphItems],
+        memoryAp: 1,
+        frequencyHz: 1000,
+        ramSectionRanges: [{ start: base, end: base + 49 }]
+    });
+    assert.strictEqual(plan.supported, true);
+    assert.deepStrictEqual(plan.graphNames, ["records"]);
+    assert.deepStrictEqual(plan.sidebarNames, ["packed", "records"]);
+    assert.deepStrictEqual(
+        plan.items.map(({ addr, size, div }) => [addr - base, size, div]),
+        [
+            [33, 1, 50],
+            [34, 2, 50],
+            [36, 8, 50],
+            [44, 4, 50],
+            [48, 1, 50],
+            [0, 8, 1],
+            [8, 8, 1]
+        ]
+    );
+    assert.ok(plan.items.every(({ ap, phase, id }, index) => ap === 1 && phase === 0 && id === index));
+    assert.deepStrictEqual(plan.compositeSpans, [
+        { name: "packed", size: 16, first: 0, end: 5 },
+        { name: "records", size: 16, first: 5, end: 7 }
+    ]);
+    assert.strictEqual(
+        compileXrDapPlan({
+            graphItems: [packed],
+            memoryAp: 1,
+            ramSectionRanges: [{ start: base, end: base + 48 }]
+        }).reason,
+        "outside_ram_sections"
+    );
+});
+
+scenario("The subscription limit counts native reads across scalars and composites", () => {
+    const large = { name: "large", address: 0x20000000, size: 256, isComposite: true };
+    const scalar = { name: "scalar", address: 0x20000108, size: 4 };
+    const full = compileXrDapPlan({ graphItems: [large], memoryAp: 0 });
+    assert.strictEqual(full.supported, true);
+    assert.strictEqual(full.items.length, 32);
+    assert.strictEqual(full.items.at(-1).id, 31);
+    assert.strictEqual(
+        compileXrDapPlan({ graphItems: [{ ...large, size: 257 }], memoryAp: 0 }).reason,
+        "too_many_items"
+    );
+    assert.strictEqual(
+        compileXrDapPlan({ graphItems: [large], sidebarItems: [scalar], memoryAp: 0 }).reason,
+        "too_many_items"
+    );
+    const mixed = compileXrDapPlan({ graphItems: [{ ...large, size: 248 }], sidebarItems: [scalar], memoryAp: 0 });
+    assert.strictEqual(mixed.supported, true);
+    assert.strictEqual(mixed.items.length, 32);
 });
 
 scenario("isXrDapProbeCandidate and controller routing gates", () => {
@@ -183,7 +270,7 @@ scenario("isXrDapProbeCandidate and controller routing gates", () => {
     };
     assert.strictEqual(selectXrDapSessionConfig({ ...options, controller: makeController({ rttHolds: true }) }), null);
     assert.strictEqual(selectXrDapSessionConfig({ ...options, controller: makeController({ debug: true }) }), null);
-    const ok = selectXrDapSessionConfig({ ...options, controller: makeController() });
+    const { config: ok } = selectXrDapSessionConfig({ ...options, controller: makeController() });
     assert.strictEqual(ok.backend, "xrdap");
     assert.strictEqual(ok.clockHz, 8000000);
     assert.strictEqual(ok.spec, `usb:${selected.serial}`);
@@ -198,9 +285,16 @@ scenario("isXrDapProbeCandidate and controller routing gates", () => {
             null
         );
     assert.strictEqual(canKeepXrDapSession(makeController(), items), true);
-    assert.strictEqual(
-        canKeepXrDapSession(makeController(), [{ name: "x", address: 0x20000000, size: 16, isComposite: true }]),
-        false
+    const composite = { ...items[0], size: 16, isComposite: true };
+    assert.strictEqual(canKeepXrDapSession(makeController(), [composite]), true);
+    assert.strictEqual(canKeepXrDapSession(makeController(), [{ ...composite, size: 257 }]), false);
+    assert.deepStrictEqual(
+        selectXrDapSessionConfig({
+            ...options,
+            controller: makeController(),
+            activeItems: [{ ...composite, size: 257 }]
+        }),
+        { reason: "too_many_items" }
     );
 
     const fallbackController = {
@@ -297,7 +391,7 @@ scenario("selectXrDapSessionConfig supplies settingsIdentity and writeConnection
             assert.strictEqual(request.buildCommands()[0], "noinit");
             return { exitCode: 0, openocdTail: ["EP_XRDAP_AP=0"] };
         });
-        const sessionOptions = selectXrDapSessionConfig({
+        const { config: sessionOptions } = selectXrDapSessionConfig({
             controller,
             cfg,
             connection,
@@ -340,7 +434,7 @@ scenario("selectXrDapSessionConfig supplies settingsIdentity and writeConnection
                 connection,
                 activeItems: [{ name: "x", address: 0x20000000, size: 4 }],
                 intervalMs: 1
-            });
+            })?.config ?? null;
         for (const [spec, kind, endpoint] of [
             ["tcp:probe.local:3241", "tcp", "probe.local:3241"],
             ["serial:COM5", "serial", "COM5"],

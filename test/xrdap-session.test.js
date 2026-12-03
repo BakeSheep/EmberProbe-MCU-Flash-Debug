@@ -10,6 +10,8 @@ const { FakeClock } = require("./helpers/fake-clock");
 const { waitFor } = require("./helpers/wait");
 const { XrDapSamplingSession } = require("../src/xrdapSession");
 const { run: runWorker } = require("../src/samplingWorker");
+const elfSymbols = require("../src/elfSymbols");
+const { buildChartHistoryItems, LiveWatchService } = require("../src/services/liveWatchService");
 const { SamplingArchive } = require("../src/services/samplingArchive");
 const { decodeRecords } = require("../src/services/samplingArchiveFormat");
 
@@ -254,6 +256,117 @@ function createSubStartNative(handler) {
         }
     };
     return { native, connects, calls };
+}
+
+async function testCompositeFrameSampling() {
+    const clock = new FakeClock();
+    const batches = [];
+    const composite = { name: "pair", address: 0x20000000, size: 16, isComposite: true };
+    const counter = { name: "counter", address: 0x20000010, size: 4 };
+    const { native } = createSubStartNative((_handle, _period, _drop, items) => {
+        assert.deepStrictEqual(
+            items.map(({ name, size, div }) => [name, size, div]),
+            [
+                ["pair", 8, 50],
+                ["pair", 8, 50],
+                ["counter", 4, 1]
+            ]
+        );
+    });
+    const poll = native.subPoll;
+    native.subPoll = async (_handle, buffer) => {
+        const frames = [
+            { presentBitmap: 0b111, failBitmap: 0, values: [0x0807060504030201n, 0x100f0e0d0c0b0a09n, 20] },
+            { presentBitmap: 0b100, failBitmap: 0, values: [0, 0, 21] },
+            { presentBitmap: 0b110, failBitmap: 0, values: [0, 101, 22] },
+            { presentBitmap: 0b101, failBitmap: 0, values: [102, 0, 23] },
+            { presentBitmap: 0b111, failBitmap: 0b010, values: [103, 104, 24] },
+            { presentBitmap: 0b111, failBitmap: 0, values: [105, 106, 25] }
+        ].map((frame, tick) => ({
+            ...frame,
+            tick,
+            probeUs: tick * 1000,
+            hostUnixUs: 1_700_000_000_000_000 + tick * 1000
+        }));
+        packTestFrames(frames, 3).copy(buffer);
+        return { ...(await poll()), writtenFrames: frames.length, samplingOnProbe: true };
+    };
+    const session = new XrDapSamplingSession(
+        { native, clock, xrdapMemoryAp: 0 },
+        { onSampleFrames: (frames, consumers) => batches.push({ frames, consumers }) }
+    );
+    session.setSamplingPlan({ graphItems: [counter], sidebarItems: [composite], graphIntervalMs: 1 });
+    session.setSamplingEnabled(true);
+    await session.start();
+    await clock.advance(1);
+    assert.strictEqual(batches.length, 1);
+    const [{ frames, consumers }] = batches;
+    assert.deepStrictEqual(consumers, { graphNames: ["counter"], sidebarNames: ["pair"] });
+    assert.deepStrictEqual(
+        frames.map(({ samples }) => samples.find(({ name }) => name === "counter").bytes.readUInt32LE(0)),
+        [20, 21, 22, 23, 24, 25]
+    );
+    assert.deepStrictEqual(
+        frames.map(({ samples }) =>
+            samples.filter(({ name }) => name === "pair").map(({ bytes }) => bytes?.toString("hex") ?? null)
+        ),
+        [["0102030405060708090a0b0c0d0e0f10"], [], [null], [null], [null], ["69000000000000006a00000000000000"]]
+    );
+    assert.ok(frames.slice(2, 5).every(({ samples }) => samples[0].failed));
+    assert.strictEqual(session.stats().xrdapFailedReads, 1, "only the failed native read counts in probe statistics");
+
+    const layout = {
+        kind: "struct",
+        byteSize: 16,
+        members: [
+            { name: "x", offset: 0, byteSize: 4, watchType: "u32" },
+            { name: "y", offset: 8, byteSize: 4, watchType: "u32" }
+        ]
+    };
+    const historyItems = buildChartHistoryItems([{ ...composite, compositeLayout: layout }], elfSymbols);
+    const service = new LiveWatchService(elfSymbols);
+    const [{ samples, t }] = frames;
+    const decoded = service.decodeConsumerSamples(samples, t, null, new Map([["pair", { ...composite, layout }]]));
+    assert.deepStrictEqual(
+        decoded.compositeSamples[0].tree.members.map(({ value }) => value),
+        [0x04030201, 0x0c0b0a09]
+    );
+    assert.deepStrictEqual(
+        service.decodeHistorySamples(samples, t, historyItems).map(({ name, value }) => [name, value]),
+        [
+            ["pair.x", 0x04030201],
+            ["pair.y", 0x0c0b0a09]
+        ]
+    );
+    await session.stop({ discardPending: true });
+}
+
+async function testEmptyPlanKeepsConnection() {
+    const { native, calls } = createSubStartNative(() => {});
+    const clock = new FakeClock();
+    const session = new XrDapSamplingSession({ native, clock, xrdapMemoryAp: 0 });
+    const plan = { sidebarItems: [{ name: "pair", address: 0x20000000, size: 16, isComposite: true }] };
+    session.setSamplingPlan(plan);
+    session.setSamplingEnabled(true);
+    await session.start();
+
+    const epoch = session.targetEpoch;
+    session.setSamplingPlan({ sidebarItems: [] });
+    await session.waitForIdle();
+    assert.ok(calls.includes("subStop"));
+    const afterDrain = calls.length;
+    await clock.advance(100);
+    assert.strictEqual(calls.length, afterDrain);
+    assert.strictEqual(session.stopped, false);
+
+    session.setSamplingPlan(plan);
+    await session.waitForIdle();
+    assert.deepStrictEqual(
+        calls.filter((call) => ["open", "subStart", "subStop", "close"].includes(call)),
+        ["open", "subStart", "subStop", "subStart"]
+    );
+    assert.strictEqual(session.targetEpoch, epoch);
+    await session.stop({ discardPending: true });
 }
 
 function createReadFailureHarness(failBitmapForPoll, { sidebarItems = [], stallAfterRestart = false } = {}) {
@@ -533,7 +646,11 @@ async function testWorkerSubscriptionGenerationAndDrain() {
     port.postMessage = (message) => outbound.push(message);
     const starts = [];
     let value = 100;
-    const { native } = createSubStartNative((_handle, _period, _drop, items) => starts.push(items[0].name));
+    let itemCount;
+    const { native } = createSubStartNative((_handle, _period, _drop, items) => {
+        starts.push(items[0].name);
+        itemCount = items.length;
+    });
     const poll = native.subPoll;
     native.subPoll = async (_handle, buffer) => {
         packTestFrames(
@@ -542,13 +659,14 @@ async function testWorkerSubscriptionGenerationAndDrain() {
                     tick: value,
                     probeUs: value,
                     hostUnixUs: 1_700_000_000_000_000n + BigInt(value),
-                    presentBitmap: 1,
+                    presentBitmap: 2 ** itemCount - 1,
                     failBitmap: 0,
-                    values: [value++]
+                    values: Array.from({ length: itemCount }, (_, index) => value + index)
                 }
             ],
-            1
+            itemCount
         ).copy(buffer);
+        value++;
         return { ...(await poll()), writtenFrames: 1 };
     };
     runWorker(
@@ -561,12 +679,12 @@ async function testWorkerSubscriptionGenerationAndDrain() {
         await waitFor(() => outbound.some((msg) => msg.id === id));
         return outbound.find((msg) => msg.id === id);
     };
-    const plan = (name) => ({ graphItems: [{ name, address: 0x20000000, size: 4 }], unlimited: true });
-    await request(1, "setSamplingPlan", [plan("old")], 1);
+    const plan = (item) => ({ graphItems: [{ address: 0x20000000, ...item }], unlimited: true });
+    await request(1, "setSamplingPlan", [plan({ name: "old", size: 256, isComposite: true })], 1);
     await request(2, "setSamplingEnabled", [true], 2);
     await request(3, "start");
     await request(4, "setDeliveryHold", [true]);
-    await request(5, "setSamplingPlan", [plan("new")], 3);
+    await request(5, "setSamplingPlan", [plan({ name: "new", size: 4 })], 3);
     await waitFor(() => starts.length === 2);
     const ack = () => port.emit("message", { ack: true });
     const stopped = request(6, "stop", [{}], 4);
@@ -575,12 +693,18 @@ async function testWorkerSubscriptionGenerationAndDrain() {
     assert.ok(!outbound.some((msg) => msg.id === 6), "stop must wait for delivery");
     const delivered = outbound.filter((msg) => msg.event === "samples").flatMap((msg) => msg.batch);
     assert.deepStrictEqual(
-        delivered.map((b) => [b.generation, b.frames[0].samples[0].name]),
+        delivered.map((b) => [b.generation, b.frames[0].samples.map(({ name, bytes }) => [name, bytes.length])]),
         [
-            [2, "old"],
-            [3, "new"]
+            [2, [["old", 256]]],
+            [3, [["new", 4]]]
         ]
     );
+    const oldBytes = delivered[0].frames[0].samples[0].bytes;
+    assert.deepStrictEqual(
+        Array.from({ length: 32 }, (_, index) => oldBytes.readBigUInt64LE(index * 8)),
+        Array.from({ length: 32 }, (_, index) => BigInt(100 + index))
+    );
+    assert.strictEqual(delivered[1].frames[0].samples[0].bytes.readUInt32LE(0), 101);
     ack();
     assert.strictEqual((await stopped).result, true);
 }
@@ -960,6 +1084,11 @@ async function testWriteRejectsStaleTargetAndMissingCapability() {
             assert.strictEqual(requests.length, 1);
             await session.stop();
         }
+    );
+    await scenario("XR-DAP emits a composite only from one frame's bytes", testCompositeFrameSampling);
+    await scenario(
+        "An empty XR-DAP plan pauses the subscription and reuses the connection",
+        testEmptyPlanKeepsConnection
     );
     await scenario("XrDapSamplingSession lifecycle, monotonic clamp, drain on stop", testSessionLifecycleAndDrain);
     await scenario("XRDAP SUB_START 0x04 retries at 4 MHz", testSubStartFallsBackToSafeClock);
