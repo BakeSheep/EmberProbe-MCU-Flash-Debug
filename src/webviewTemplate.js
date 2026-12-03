@@ -34,6 +34,7 @@ const SHARED_PRELUDE = [
 const PAGE_PRELUDE = {
     sidebar: [
         "chipView.js",
+        "probeCard.js",
         "memoryView.js",
         "openocdCard.js",
         "peripherals.js",

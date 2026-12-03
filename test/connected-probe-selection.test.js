@@ -91,6 +91,62 @@ async function main() {
         }
     });
 
+    await scenario("Probe aliases use reliable serials and global storage without another scan", async () => {
+        const connected = provider._connectedProbes;
+        const global = new Map();
+        const storage = {
+            get: (key, fallback) => global.get(key) ?? fallback,
+            update: async (key, value) => (value === undefined ? global.delete(key) : global.set(key, value))
+        };
+        const duplicate = { ...first, id: second.id, serial: "00001234" };
+        const windowsAlias = { ...anonymous, serial: "ATK_20190528", serialSource: "os-instance" };
+        const otherFamily = dap("USB\\VID_C251&PID_F001\\1234", "1234");
+        provider._context.globalState = storage;
+        try {
+            inventory = { available: true, devices: [first, duplicate, windowsAlias, otherFamily] };
+            await connected.refresh();
+            assert.deepStrictEqual(
+                shown().devices.map((device) => device.canEditAlias),
+                [false, false, false, true]
+            );
+            await assert.rejects(connected.editAlias(first.id), { i18nKey: "probe.aliasUnavailable" });
+            await assert.rejects(connected.editAlias(windowsAlias.id), { i18nKey: "probe.aliasUnavailable" });
+            inventory.devices = [first, otherFamily];
+            await connected.refresh();
+            const answer = (value) => {
+                connected._vscode.window.showInputBox = async (options) => {
+                    assert.strictEqual(options.validateInput("x".repeat(81)), "probe.aliasTooLong");
+                    return value;
+                };
+            };
+            answer("  Bench\t  A\n<img> ");
+            const scans = connected.inventory().started;
+            await connected.editAlias(first.id);
+            assert.strictEqual(connected.inventory().started, scans);
+            assert.deepStrictEqual(
+                shown().devices.map((device) => device.alias),
+                ["Bench A <img>", undefined]
+            );
+            assert.strictEqual(state.has(SELECTED_PROBE_KEY), false);
+            const otherWindow = new connected.constructor(
+                { ...provider, _context: { globalState: storage, workspaceState: new Map() } },
+                { vscode: connected._vscode, listProbes: async () => inventory }
+            );
+            assert.strictEqual(otherWindow.view(inventory).devices[0].alias, "Bench A <img>");
+            answer(undefined);
+            await connected.editAlias(first.id);
+            assert.strictEqual(global.size, 1);
+            answer(" \n ");
+            await connected.editAlias(first.id);
+            assert.strictEqual(global.size, 0);
+            assert.strictEqual(shown().devices[0].alias, undefined);
+        } finally {
+            inventory = { available: true, devices: [first, second, anonymous] };
+            delete provider._context.globalState;
+            delete connected._vscode.window.showInputBox;
+        }
+    });
+
     // Several J-Links: nothing is chosen until the user picks one, which is remembered for the workspace.
     await provider._connectedProbes.refresh();
     assert.deepStrictEqual([shown().state, shown().debugger, selectedId()], ["ambiguous", "jlink.cfg", ""]);
