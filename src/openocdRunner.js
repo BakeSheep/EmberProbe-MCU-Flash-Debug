@@ -1,6 +1,6 @@
 "use strict";
 const { spawn } = require("child_process");
-const { createLineDecoder } = require("../skills/_emberprobe/tool-output");
+const { createLineDecoder } = require("./toolOutput");
 const { buildOpenOcdConfigArgs, isSafeCfgPath, openOcdEnvironment, resolveOpenOcdLaunch } = require("./openocdScripts");
 const {
     buildFlashProgramCommand,
@@ -11,7 +11,7 @@ const {
     flashTimeoutMs,
     effectiveFlashDiagnosticLines,
     isTentativeFlashPhase
-} = require("../skills/_emberprobe/openocd-flash");
+} = require("./hardware/openocdFlash");
 const { withTargetCheck, targetCheckMonitor } = require("./chip/targetIdentity");
 const { imageRanges } = require("./services/flashImageBounds");
 
@@ -167,7 +167,7 @@ const {
     hintForErrors,
     parseTargetVoltage,
     connectionDetails
-} = require("../skills/_emberprobe/openocd-diagnostics");
+} = require("./hardware/openocdDiagnostics");
 
 // Reuse one terminal so downloads do not stack up new terminals
 let sharedTerminal = null;

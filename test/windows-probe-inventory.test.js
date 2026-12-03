@@ -1,8 +1,8 @@
 "use strict";
 const assert = require("assert");
-const { listWindowsProbeRows } = require("../skills/_emberprobe/windows-probe-inventory");
-const { listProbes, parseWindowsInventory } = require("../skills/_emberprobe/probe-inventory");
-const { trustedSerial } = require("../skills/_emberprobe/probe-connection");
+const { listWindowsProbeRows } = require("../src/hardware/windowsProbeInventory");
+const { listProbes, parseWindowsInventory } = require("../src/hardware/probeInventory");
+const { trustedSerial } = require("../src/hardware/probeConnection");
 
 const root = "USB\\VID_C251&PID_F001\\0001A0000000";
 const usb = "USB\\VID_C251&PID_F001&MI_02\\location";

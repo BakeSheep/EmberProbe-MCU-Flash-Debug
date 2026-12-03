@@ -2,7 +2,7 @@
 
 const crypto = require("crypto");
 const { ConfirmationStore } = require("./confirmationStore");
-const { normalizeFileIdentity } = require("../skills/_emberprobe/file-identity");
+const { normalizeFileIdentity } = require("./fileIdentity");
 const { normalizeTransport } = require("./openocdScripts");
 const {
     normalizeProbeSerial,
@@ -10,7 +10,7 @@ const {
     probeFamily,
     assertWriteIdentity,
     canRememberWrite
-} = require("../skills/_emberprobe/probe-connection");
+} = require("./hardware/probeConnection");
 
 const DEFAULT_TTL_MS = 5 * 60 * 1000;
 // Workspace authorization for programming binds the ELF path and connection, not the ELF contents, so rebuilt firmware

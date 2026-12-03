@@ -1,5 +1,5 @@
 "use strict";
-// EmberProbe MCP server (stdio). Like the skill scripts it is only an Agent Bridge client: it validates schemas, maps
+// EmberProbe MCP server (stdio). It is an Agent Bridge client: it validates schemas, maps
 // confirmation interactions and converts results and diagnostics. Authentication, confirmation ID checks, input
 // validation and hardware locking stay in the extension process.
 const fs = require("fs");
@@ -17,8 +17,8 @@ const {
     McpError
 } = require("@modelcontextprotocol/sdk/types.js");
 const { AjvJsonSchemaValidator } = require("@modelcontextprotocol/sdk/validation/ajv-provider.js");
-const { callVia } = require("../../skills/_emberprobe/agent-client");
-const flashCommon = require("../../skills/_emberprobe/flash-common");
+const { callVia } = require("../agent/client");
+const flashCommon = require("../hardware/flashCommon");
 const tools = require("./tools");
 const results = require("./results");
 const confirm = require("./confirm");
@@ -57,7 +57,7 @@ function rootPath(uri) {
 }
 
 /**
- * @param {{ env?: NodeJS.ProcessEnv, cwd?: string, call?: typeof callVia, progressIntervalMs?: number }} [options]
+ * @param {{ env?: NodeJS.ProcessEnv, cwd?: string, call?: typeof callVia, progressIntervalMs?: number, registryDir?: string }} [options]
  */
 function createServer(options = {}) {
     const env = options.env || process.env;
@@ -78,7 +78,8 @@ function createServer(options = {}) {
         return {
             name: "mcp",
             client: client ? `${client.name}/${client.version}` : "",
-            instance: env.EMBERPROBE_BRIDGE_INSTANCE || undefined
+            instance: env.EMBERPROBE_BRIDGE_INSTANCE || undefined,
+            ...(options.registryDir ? { registryDir: options.registryDir } : {})
         };
     }
 
@@ -279,11 +280,11 @@ function createServer(options = {}) {
     return server;
 }
 
-async function main() {
+async function main(registryDir) {
     // stdout carries only the MCP protocol; any unexpected log goes to stderr.
     console.log = console.error;
     console.info = console.error;
-    const server = createServer();
+    const server = createServer({ registryDir });
     await server.connect(new StdioServerTransport());
 }
 

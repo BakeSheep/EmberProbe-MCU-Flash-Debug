@@ -57,7 +57,6 @@ let availableTypesReady = true,
     variableErrorKey = "",
     variableErrorParams = null,
     variableWarnings = [],
-    lastSkill = { state: "checking" },
     lastAgentAccess = null,
     uiState = api && api.getState ? api.getState() || {} : {};
 // Watch and write lists, ELF symbols, readings and view expansion; the value tree reads them too.
@@ -211,7 +210,7 @@ const rtosView = window.EmberProbeRtosView?.create({ api, t, uiState });
 const rttView = window.EmberProbeRttView?.create({ api, t, uiState, setNotice, clearNotice });
 const openocdCard = window.EmberProbeOpenocdCard?.create({ api, uiState, setNotice, clearNotice });
 const memoryView = window.EmberProbeMemoryView?.create({ api, t, uiState });
-const agentControls = EmberProbeAgentControls.create({ document, api, state, uiState, setNotice, clearNotice, t });
+const agentControls = EmberProbeAgentControls.create({ document, api, state, setNotice, t });
 const easterEgg = window.EmberProbeSidebarEasterEgg?.create({ document, version: window.__APP_VERSION__, t });
 const mcuConfigSection = document.getElementById("mcuConfigSection");
 for (const id of [
@@ -616,7 +615,6 @@ function rerenderDynamic() {
     writes.render();
     renderAvailable();
     applyFolds();
-    renderSkillStatus(lastSkill);
     renderAgentAccess(lastAgentAccess);
     liveStatus(lastLive);
     rttView?.render();
@@ -1160,10 +1158,6 @@ function liveStatus(m) {
     liveLabel.textContent = (!m.error && msgText(m)) || (liveRunning ? t("sb.sampling") : t("sb.stopped"));
     liveLabel.title = t("sb.samplingRate", { hz: Number(m.actualHz || 0).toFixed(1) });
 }
-function renderSkillStatus(m) {
-    lastSkill = m || lastSkill;
-    agentControls.renderSkills(lastSkill);
-}
 function renderAgentAccess(m) {
     lastAgentAccess = m || lastAgentAccess;
     agentControls.renderAccess(lastAgentAccess);
@@ -1422,7 +1416,6 @@ window.EmberProbeMessages.connect(window, {
     ...dataBreakpoints.routes,
     memoryAnalysis: (m) => memoryView?.receive(m),
     initSuccess: () => setStat("ready", "sb.ready"),
-    skillStatus: (m) => renderSkillStatus(m),
     ...agentControls.routes,
     agentAccess: (m) => renderAgentAccess(m),
     ...openocdCard?.routes,
@@ -1650,7 +1643,6 @@ window.EmberProbeMessages.connect(window, {
 updateLangToggle();
 if (window.__FIRMWARE_NOTICE__) setNotice("firmware", "cubemx-firmware", window.__FIRMWARE_NOTICE__);
 if (uiState.sidebarStatus?.openocd) openocdCard?.onStatus(uiState.sidebarStatus.openocd);
-renderSkillStatus(uiState.sidebarStatus?.skill || lastSkill);
 if (langToggle) langToggle.onclick = () => setLang(LANG === "zh" ? "en" : "zh", true);
 if (api) api.postMessage({ type: "initCheck" });
 else setStat("error", "sb.apiUnavailable");

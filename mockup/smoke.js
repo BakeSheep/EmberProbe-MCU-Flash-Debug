@@ -111,7 +111,8 @@ async function testSidebar() {
 
     const send = (message) => push(window, message);
     send({ type: "openocdStatus", state: "ready", key: "oc.readyVer", params: { version: "0.12.0" } });
-    send({ type: "skillStatus", state: "installed", busy: false, scopes: { workspace: { state: "installed" } } });
+    send({ type: "agentAccess", enabled: true });
+    send({ type: "agentPermissions", available: true, fullAccess: false });
     send({ type: "availableVariablesReset", version: sidebarData.VERSION, warnings: [] });
     send({ type: "availableVariablesChunk", version: sidebarData.VERSION, symbols: sidebarData.SYMBOLS });
     send({ type: "availableVariablesDone", version: sidebarData.VERSION, total: sidebarData.SYMBOLS.length });
@@ -162,7 +163,7 @@ async function testSidebar() {
     check("MCP clients listed", doc.querySelectorAll("#mcpClientList .mcp-client").length === 5);
     check("MCP outdated row offers upgrade", !!doc.querySelector(".mcp-client-outdated [data-action='upgrade']"));
     check("MCP built-in client has no action", !doc.querySelector(".mcp-client-builtin button"));
-    check("skill toggle enabled", doc.getElementById("skillStatus").disabled === false);
+    check("workspace Agent access available", doc.getElementById("agentWorkspaceAccess").disabled === false);
     check("variable browser rows", doc.querySelectorAll("#availableVars .available-row").length >= 25);
     check("watch list rows", doc.querySelectorAll("#liveValues .value-row").length === 4);
     check("write list rows", doc.querySelectorAll("#writeValues .write-row").length === 2);

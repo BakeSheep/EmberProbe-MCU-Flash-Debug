@@ -6,6 +6,11 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 ## [Unreleased]
 
+### Agent 与 MCP / Agent and MCP
+
+- Agent 接入统一使用 MCP。扩展内置六个 MCP 工作流提示词，停止分发和安装工作区 Agent Skills。发现旧版 EmberProbe Skills 时，提供删除按钮，确认后移除清单中的条目。
+- Use MCP for Agent access with six bundled workflow prompts. The extension retires workspace Agent Skills and offers to remove detected EmberProbe copies after confirmation.
+
 ## [0.9.5] - 2026-11-29
 
 ### 烧录、探针与采样时钟 / Flashing, probes, and sampling clocks

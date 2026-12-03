@@ -60,7 +60,7 @@ function initCheck({ host, post }) {
     post({ type: "openocdStatus", ...host._openOcdStatusService.status });
     host._postBackendStatus?.(post);
     host.refreshOpenOcdStatus(false);
-    host.refreshSkillStatus().catch((error) => console.error("Agent Skills status check failed:", error.message));
+    if (host._lastAgentAccess) post({ type: "agentAccess", ...host._lastAgentAccess });
 }
 
 // Requests of the peripheral view, each answered with its result message.

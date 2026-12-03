@@ -1,7 +1,7 @@
 "use strict";
 const fs = require("fs/promises");
-const { detectProbe } = require("../skills/_emberprobe/probe-detection");
-const targets = require("../skills/_emberprobe/target-detection");
+const { detectProbe } = require("./hardware/probeDetection");
+const targets = require("./hardware/targetDetection");
 const elfFormat = require("./elfFormat");
 
 const MAX_ELF_CANDIDATES = 2000;

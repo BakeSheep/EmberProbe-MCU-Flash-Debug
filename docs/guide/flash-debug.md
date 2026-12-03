@@ -10,7 +10,7 @@
 
 - **下载**：在侧栏点击下载，或在资源管理器中右键 ELF。
 - **调试**：启动 `launch` 配置时自动下载固件，再停在入口处。
-- **Agent**：通过 `mcu-flash` skill 或 MCP 工具烧录，需要在对话中确认，见 [Agent 权限](agent.md#agent-权限)。
+- **Agent**：通过 MCP 的 `flash_program` 工具烧录，需要在对话中确认，见 [Agent 权限](agent.md#agent-权限)。
 
 ### 下载行为
 

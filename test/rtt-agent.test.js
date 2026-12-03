@@ -9,8 +9,7 @@ const { RttController } = require("../src/services/rttController");
 const { RttTerminalService } = require("../src/services/rttTerminalService");
 const { RttBuffer } = require("../src/rttBuffer");
 const { TOOLS } = require("../src/mcp/tools");
-const client = require("../skills/_emberprobe/agent-client");
-const { args } = require("../skills/mcu-rtt/scripts/rtt");
+const client = require("../src/agent/client");
 
 function fixture() {
     const controller = new RttController({});
@@ -351,7 +350,7 @@ function writeFixture() {
         assert.strictEqual(stops, 2);
     });
 
-    await scenario("RTT input is exposed through one confirmed route, tool and skill option", () => {
+    await scenario("RTT input is exposed through one confirmed Bridge route and MCP tool", () => {
         const routes = Object.keys(createAgentRoutes({})).filter((method) => method.startsWith("rtt."));
         assert.deepStrictEqual(routes, [
             "rtt.status",
@@ -374,40 +373,6 @@ function writeFixture() {
             method: "rtt.write",
             params: { text: "help" }
         });
-        for (const method of ["status", "read", "start", "stop"])
-            assert.strictEqual(args([`--${method}`]).method, `rtt.${method}`);
-        assert.deepStrictEqual(args(["--write", "--text", "--help", "--channel", "1"]), {
-            workspace: process.cwd(),
-            method: "rtt.write",
-            params: { text: "--help", channel: 1 }
-        });
-        assert.deepStrictEqual(args(["--write", "--data-base64", "AQI=", "--confirm", "id", "--remember"]).params, {
-            dataBase64: "AQI=",
-            confirmationId: "id",
-            remember: true
-        });
-        assert.deepStrictEqual(args(["--reset-permission"]), {
-            workspace: process.cwd(),
-            method: "rtt.input.permission",
-            params: { action: "reset" }
-        });
-        for (const argv of [
-            ["--write", "x"],
-            ["--read", "--data", "x"],
-            ["--start", "--input", "x"]
-        ])
-            assert.throws(() => args(argv), /Unknown argument/);
-        for (const argv of [
-            ["--write"],
-            ["--write", "--text", "a", "--data-base64", "AQ=="],
-            ["--write", "--data-base64", "AQ==", "--line-ending", "lf"],
-            ["--write", "--text", "a", "--remember"],
-            ["--write", "--text", "a", "--line-ending", "LF"],
-            ["--read", "--text", "a"],
-            ["--write", "--text", "a", "--cursor", "1"],
-            ["--status", "--text", "a"]
-        ])
-            assert.throws(() => args(argv), Error, JSON.stringify(argv));
         for (const set of [client.READ_ONLY_METHODS, client.OBSERVATION_METHODS, client.DRIVER_SETUP_METHODS])
             assert.strictEqual(set.has("rtt.write"), false, "RTT input is state-changing and never retried");
         assert.strictEqual(client.OBSERVATION_METHODS.has("rtt.input.permission"), true);

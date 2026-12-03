@@ -6,26 +6,26 @@ const {
     PRINT_PROFILE,
     parseProfileEvents,
     normalizeInventoryQuery
-} = require("../skills/_emberprobe/probe-profile");
+} = require("../src/hardware/probeProfile");
 const {
     resolveProbeConnection,
     assertWriteIdentity,
     normalizeProbeSerial
-} = require("../skills/_emberprobe/probe-connection");
-const { prepareProbeConnection, checkAdapterCapability } = require("../skills/_emberprobe/probe-preflight");
+} = require("../src/hardware/probeConnection");
+const { prepareProbeConnection, checkAdapterCapability } = require("../src/hardware/probePreflight");
 const {
     parseWindowsInventory,
     parseMacInventory,
     attachMacRegistryIds,
     listLinuxUsbRows,
     listProbes
-} = require("../skills/_emberprobe/probe-inventory");
-const { buildOpenOcdConfigArgs } = require("../skills/_emberprobe/openocd-launch");
+} = require("../src/hardware/probeInventory");
+const { buildOpenOcdConfigArgs } = require("../src/hardware/openocdLaunch");
 const { ProbeConnectionService } = require("../src/services/probeConnectionService");
 const { reportTargetIdentity } = require("../src/chip/targetIdentity");
 const { FlashAuthorization } = require("../src/flashAuthorization");
 const { WriteAuthorization } = require("../src/writeAuthorization");
-const { detectProbe } = require("../skills/_emberprobe/probe-detection");
+const { detectProbe } = require("../src/hardware/probeDetection");
 
 const launch = {
     executable: "mock",

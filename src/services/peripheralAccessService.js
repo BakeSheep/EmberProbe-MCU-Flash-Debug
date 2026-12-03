@@ -1,7 +1,7 @@
 "use strict";
 
 const { SYSTEM_CLOCK } = require("../samplingClock");
-const { connectionIdentity, normalizeAdapterSpeed } = require("../../skills/_emberprobe/probe-connection");
+const { connectionIdentity, normalizeAdapterSpeed } = require("../hardware/probeConnection");
 
 // ELF, CubeMX discovery and display/sampling frequency do not change SVD register addressing.
 function peripheralConfigurationKey(config, workspace, selected) {

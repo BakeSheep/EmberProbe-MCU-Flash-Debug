@@ -1,12 +1,8 @@
 "use strict";
 const crypto = require("crypto");
 const { ConfirmationStore } = require("./confirmationStore");
-const {
-    resolvedConnectionIdentity,
-    assertWriteIdentity,
-    canRememberWrite
-} = require("../skills/_emberprobe/probe-connection");
-const { normalizeTargetSelection } = require("../skills/_emberprobe/openocd-launch");
+const { resolvedConnectionIdentity, assertWriteIdentity, canRememberWrite } = require("./hardware/probeConnection");
+const { normalizeTargetSelection } = require("./hardware/openocdLaunch");
 const { normalizeConnectionIdentity, hasConnectionTarget } = require("./backends/contract");
 
 function writeConnectionIdentity(connection) {

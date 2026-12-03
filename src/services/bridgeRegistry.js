@@ -2,12 +2,7 @@
 const crypto = require("crypto");
 const fs = require("fs/promises");
 const path = require("path");
-const {
-    BRIDGE_PROTOCOL,
-    MIN_CLIENT_PROTOCOL,
-    REGISTRY_DIR,
-    isAlive
-} = require("../../skills/_emberprobe/bridge-locator");
+const { BRIDGE_PROTOCOL, MIN_CLIENT_PROTOCOL, REGISTRY_DIR, isAlive } = require("../agent/bridgeLocator");
 
 // Each extension window registers one record at <globalStorage>/agent-bridges/<instanceId>.json. instanceId is created
 // when the window activates and survives Bridge restarts, so the EMBERPROBE_BRIDGE_INSTANCE VS Code injects stays

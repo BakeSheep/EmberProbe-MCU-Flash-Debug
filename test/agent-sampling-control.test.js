@@ -15,7 +15,6 @@ const { SamplingArchive } = require("../src/services/samplingArchive");
 const elfSymbols = require("../src/elfSymbols");
 const { decodeViewport } = require("../src/webview/liveWatch/chartTransport");
 const { SamplingCoordinator } = require("../src/services/samplingCoordinator");
-const { args } = require("../skills/mcu-variables/scripts/sampling");
 const { FakeClock } = require("./helpers/fake-clock");
 const { createAgentRoutes } = require("../src/services/agentRoutes");
 
@@ -97,22 +96,6 @@ function fixture() {
 }
 
 (async () => {
-    for (const invalid of [
-        [],
-        ["--start", "--stop"],
-        ["--start", "--start"],
-        ["--status", "--interval", "100"],
-        ["--start", "--interval", "4"],
-        ["--start", "--interval", "10001"],
-        ["--start", "--interval", "5.5"],
-        ["--start", "--interval", "NaN"],
-        ["--workspace"],
-        ["--unknown"]
-    ])
-        assert.throws(() => args(invalid));
-    assert.deepStrictEqual(args(["--start", "--interval", "5"]).params, { intervalMs: 5 });
-    assert.deepStrictEqual(args(["--start", "--interval", "250"]).params, { intervalMs: 250 });
-
     const { provider: p, sidebar, chart } = fixture();
     assert.strictEqual((await p._agentOps.controlSampling("status")).running, false);
     assert.strictEqual(sidebar.length, 0, "status queries must not mutate UI state");

@@ -2,8 +2,8 @@
 const fs = require("fs/promises");
 const os = require("os");
 const path = require("path");
-const { inspectElf } = require("../../skills/_emberprobe/elf-file");
-const { assertWriteIdentity } = require("../../skills/_emberprobe/probe-connection");
+const { inspectElf } = require("../elfFile");
+const { assertWriteIdentity } = require("../hardware/probeConnection");
 
 class FlashService {
     constructor(runner) {

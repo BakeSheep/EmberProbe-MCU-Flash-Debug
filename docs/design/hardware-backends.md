@@ -26,7 +26,7 @@ flowchart TD
         SB["Sidebar Webview\n(openocdCard / chipView)"]
         LW["Live Watch Webview\n(samplingSpeedControl / runtime)"]
         RTTUI["RTT Terminal Webview"]
-        AGENT["Agent Bridge / MCP / Skills"]
+        AGENT["Agent Bridge / MCP"]
     end
 
     subgraph HOST["宿主编排与安全层（backend-agnostic）"]

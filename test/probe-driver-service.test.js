@@ -2,7 +2,7 @@
 
 const assert = require("assert");
 const { ProbeDriverService, classifyJlinkDriver, JLINK_PIDS } = require("../src/services/probeDriverService");
-const { prepareProbeConnection } = require("../skills/_emberprobe/probe-preflight");
+const { prepareProbeConnection } = require("../src/hardware/probePreflight");
 
 const id = "USB\\VID_1366&PID_0101\\000020781318";
 function connection({

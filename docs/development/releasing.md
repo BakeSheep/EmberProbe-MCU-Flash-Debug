@@ -8,7 +8,9 @@ Windows J-Link 驱动功能在本版随未签名的 helper 与 libwdi DLL 发布
 
 ## 发布稳定版本
 
-先将功能改动合入 `master`，按[发布说明](#发布说明)的内容要求在 `CHANGELOG.md` 的 `## [Unreleased]` 下记录用户可见变化。该节必须非空。以下示例发布 `0.8.1`，执行时替换版本号与日期：
+先将功能改动合入 `master`，按[发布说明](#发布说明)的内容要求在 `CHANGELOG.md` 的 `## [Unreleased]` 下记录用户可见变化。首次发布只通过 MCP 提供 Agent 功能的版本时，同步更新中英文 README 中的 Agent 接入说明。
+
+`Unreleased` 必须非空。以下命令演示如何准备 `0.8.1`，执行时替换版本号与日期。
 
 ```powershell
 node scripts/release.js 0.8.1 --date 2026-10-04

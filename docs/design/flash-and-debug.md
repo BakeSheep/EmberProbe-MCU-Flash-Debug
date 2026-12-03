@@ -4,7 +4,7 @@
 
 ## 烧录命令
 
-侧边栏下载与 Agent `flash.execute` 共用 `skills/_emberprobe/openocd-flash.js` 生成的 OpenOCD 命令。整体仍由 OpenOCD 自带的 `program <elf> verify reset exit` 执行，target 复位事件、work-area 备份、最终校验与复位运行保持不变，在其 `flash write_image erase` 前后控制烧录时钟。
+侧边栏下载与 Agent `flash.execute` 共用 `src/hardware/openocdFlash.js` 生成的 OpenOCD 命令。整体由 OpenOCD 自带的 `program <elf> verify reset exit` 执行，在 `flash write_image erase` 前后控制烧录时钟。
 
 每次下载都正常执行擦除、写入、校验和复位运行，即使镜像与目标 Flash 完全一致也会重新烧录。烧录前不再通过 CRC 比较跳过擦写，Agent 结果为 `programming.unchanged: false`。
 

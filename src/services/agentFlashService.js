@@ -1,22 +1,22 @@
 "use strict";
 
 const fs = require("fs/promises");
-const { inspectElf } = require("../../skills/_emberprobe/elf-file");
+const { inspectElf } = require("../elfFile");
 const os = require("os");
 const path = require("path");
-const { matchesOpenOcdExecutable, resolveExecutablePath } = require("../../skills/_emberprobe/openocd-launch");
+const { matchesOpenOcdExecutable, resolveExecutablePath } = require("../hardware/openocdLaunch");
 const { quoteTclWord } = require("../openocdRunner");
 const { resolveOpenOcdLaunch } = require("../openocdScripts");
 const { runOpenOcdOnce } = require("./openocdExec");
-const { probeOpenOcdCompatibility } = require("../../skills/_emberprobe/flash-common");
-const { prepareProbeConnection } = require("../../skills/_emberprobe/probe-preflight");
+const { probeOpenOcdCompatibility } = require("../hardware/flashCommon");
+const { prepareProbeConnection } = require("../hardware/probePreflight");
 const {
     buildFlashProgramCommand,
     requiresFlashBounds,
     flashClockTracker,
     flashSpeedKhz,
     flashTimeoutMs
-} = require("../../skills/_emberprobe/openocd-flash");
+} = require("../hardware/openocdFlash");
 const { imageRanges } = require("./flashImageBounds");
 
 class AgentFlashService {
@@ -55,7 +55,7 @@ class AgentFlashService {
                 code: "OPENOCD_NOT_FOUND"
             });
         for (const key of ["openocd", "executable"]) {
-            // Installed older skills may send the configured default name as a placeholder.
+            // The configured default name can act as a placeholder for the resolved executable.
             if (params[key] !== undefined && !matchesOpenOcdExecutable(params[key], configured.openocdPath, executable))
                 throw Object.assign(new Error("Agent OpenOCD must match the configured executable"), {
                     code: "OPENOCD_EXECUTABLE_MISMATCH"

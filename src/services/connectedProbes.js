@@ -3,7 +3,7 @@ const validation = require("../validation");
 const { resolveJlinkDriverTarget } = require("./jlinkDriverChoice");
 const { ProbeSelectionStore } = require("./probeSelectionStore");
 const { ProbeInventoryService } = require("./probeInventoryService");
-const { probeFamily } = require("../../skills/_emberprobe/probe-connection");
+const { probeFamily } = require("../hardware/probeConnection");
 const {
     describeTargetIdentity,
     describeTargetCore,

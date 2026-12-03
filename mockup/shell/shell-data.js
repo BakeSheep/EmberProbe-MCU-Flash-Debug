@@ -724,12 +724,6 @@
             action: "toast:OpenOCD 0.12.0 可用（J-Link · SWD 4000 kHz）"
         },
         {
-            id: "mcu-vscode.manageAgentSkills",
-            title: "管理 Agent Skills",
-            category: "EmberProbe",
-            action: "toast:Agent Skill 已安装到当前工作区"
-        },
-        {
             id: "mcu-vscode.downloadOfficialSvd",
             title: "下载/配置官方 SVD",
             category: "EmberProbe",

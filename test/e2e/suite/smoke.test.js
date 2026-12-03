@@ -6,6 +6,8 @@ const vscode = require("vscode");
 const { scenario } = require("../../helpers/scenario");
 const { checkMcpConnection } = require("../../../src/services/mcpConnectivity");
 const { createLivePanelHandler } = require("../../../src/controllers/livePanelRoutes");
+const { Client } = require("@modelcontextprotocol/sdk/client/index.js");
+const { StdioClientTransport } = require("@modelcontextprotocol/sdk/client/stdio.js");
 
 async function waitFor(ready, label) {
     const deadline = Date.now() + 10000;
@@ -42,11 +44,13 @@ async function run() {
         "mcu-vscode.rttClearTerminal",
         "mcu-vscode.checkOpenOcd",
         "mcu-vscode.installMcpServer",
+        "mcu-vscode.removeLegacySkills",
         "mcu-vscode.enableAgentAccess",
         "mcu-vscode.disableAgentAccess"
     ]) {
         assert.ok(commands.has(command), `Expected command ${command}`);
     }
+    assert.ok(!commands.has("mcu-vscode.manageAgentSkills"));
     console.log("✓ activates and registers public commands");
 
     // Hosts with the MCP API register the provider; older versions skip it quietly (unit tests cover the skip path).
@@ -65,6 +69,24 @@ async function run() {
         "Editor runtime can start and initialize the bundled MCP server"
     );
     assert.ok(mcpConnection.toolCount > 0);
+    const client = new Client({ name: "emberprobe-extension-host-test", version: "1.0.0" });
+    try {
+        await client.connect(
+            new StdioClientTransport({
+                command: process.execPath,
+                args: [mcpServer],
+                env: { ELECTRON_RUN_AS_NODE: "1" }
+            })
+        );
+        const { prompts } = await client.listPrompts();
+        assert.strictEqual(prompts.length, 6);
+        for (const { name } of prompts) {
+            const result = await client.getPrompt({ name });
+            assert.match(result.messages[0].content.text, /Use the EmberProbe MCP tools/);
+        }
+    } finally {
+        await client.close();
+    }
     console.log(`✓ MCP server definition provider ${mcpSupported ? "registered" : "skipped on this host"}`);
 
     const config = vscode.workspace.getConfiguration("emberprobe");
@@ -274,7 +296,7 @@ async function run() {
     console.log(`✓ connected-probe list scanned read-only (${probes.state}, ${probes.devices.length} device(s))`);
     assert.ok(
         !fs.existsSync(path.join(workspace, ".emberprobe")),
-        "opening the EmberProbe view without workspace Skills must not create .emberprobe"
+        "opening the EmberProbe view must not create .emberprobe"
     );
     await vscode.commands.executeCommand("mcu-vscode.openLiveWatch");
     await waitFor(() => extension.exports.viewState().graph, "graph renderer");
@@ -380,7 +402,7 @@ async function run() {
     console.log("✓ hidden waveform tabs reserve numbers and restored copies keep independent identities");
     assert.ok(
         !fs.existsSync(path.join(workspace, ".emberprobe")),
-        "ordinary EmberProbe commands without workspace Skills must not create .emberprobe"
+        "ordinary EmberProbe commands must not create .emberprobe"
     );
     await vscode.commands.executeCommand("workbench.action.closeActiveEditor");
     console.log("✓ renders secured sidebar and live-watch Webviews");

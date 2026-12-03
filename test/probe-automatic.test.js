@@ -3,9 +3,9 @@
 const { scenario } = require("./helpers/scenario");
 
 const assert = require("assert");
-const { resolveProbeConnection } = require("../skills/_emberprobe/probe-connection");
-const { resolveInterfaceTransport, prepareProbeConnection } = require("../skills/_emberprobe/probe-preflight");
-const { detectProbe } = require("../skills/_emberprobe/probe-detection");
+const { resolveProbeConnection } = require("../src/hardware/probeConnection");
+const { resolveInterfaceTransport, prepareProbeConnection } = require("../src/hardware/probePreflight");
+const { detectProbe } = require("../src/hardware/probeDetection");
 const { ManagedOpenOcdSession } = require("../src/liveWatch");
 
 async function main() {
@@ -185,7 +185,7 @@ async function main() {
 
     await scenario("Reuse sysfs discovery and preserve ambiguity across adapter families", async () => {
         const path = require("path");
-        const { listProbes } = require("../skills/_emberprobe/probe-inventory");
+        const { listProbes } = require("../src/hardware/probeInventory");
         function sysfs(devices, entries = Object.keys(devices)) {
             const reads = [];
             return {
@@ -227,7 +227,7 @@ async function main() {
     });
 
     await scenario("Use platform inventory fallbacks only when primary enumeration fails", async () => {
-        const { usbInventory } = require("../skills/_emberprobe/probe-detection");
+        const { usbInventory } = require("../src/hardware/probeDetection");
         const fallback = await usbInventory({
             platform: "linux",
             readdir: async () => {

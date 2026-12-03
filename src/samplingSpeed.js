@@ -1,6 +1,6 @@
 "use strict";
 
-const { normalizeAdapterSpeed } = require("../skills/_emberprobe/probe-connection");
+const { normalizeAdapterSpeed } = require("./hardware/probeConnection");
 const {
     SAMPLING_SPEED_LADDERS_KHZ,
     DEFAULT_SPEED_LADDER_KHZ,
@@ -12,8 +12,8 @@ const {
     detectCmsisDapBackendFromLog,
     resolveSamplingSpeedLadder,
     allowMidpointRefinement
-} = require("../skills/_emberprobe/probe-speed-policy");
-const { isOpenOcdErrorLine } = require("../skills/_emberprobe/openocd-diagnostics");
+} = require("./hardware/probeSpeedPolicy");
+const { isOpenOcdErrorLine } = require("./hardware/openocdDiagnostics");
 const { SYSTEM_CLOCK, STANDALONE_READ_BUDGET_RATIO } = require("./samplingClock");
 const { parseMemoryElements } = require("./liveWatchReadPlan");
 

@@ -1,6 +1,6 @@
 "use strict";
-const { listProbes } = require("../../skills/_emberprobe/probe-inventory");
-const { normalizeInventoryQuery } = require("../../skills/_emberprobe/probe-profile");
+const { listProbes } = require("../hardware/probeInventory");
+const { normalizeInventoryQuery } = require("../hardware/probeProfile");
 const { AgentDebugInspection } = require("./agentDebugInspection");
 const { RttAgentService } = require("./rttAgentService");
 const { AgentDataBreakpoints } = require("./agentDataBreakpoints");

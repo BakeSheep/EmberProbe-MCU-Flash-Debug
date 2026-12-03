@@ -1,6 +1,6 @@
 "use strict";
 
-const { resolveProbeConnection } = require("../../skills/_emberprobe/probe-connection");
+const { resolveProbeConnection } = require("../hardware/probeConnection");
 const { classifyJlinkDriver } = require("./probeDriverService");
 
 function selectionError(i18nKey, message, i18nParams = {}) {

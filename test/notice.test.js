@@ -324,7 +324,7 @@ for (const initialLang of ["en", "zh"]) {
     service.clear("flash", "download-busy");
     assert.deepStrictEqual(posted.at(-1), { type: "noticeClear", area: "flash", id: "download-busy" });
     assert.strictEqual(commandArea("mcu-vscode.selectElf"), "config");
-    assert.strictEqual(commandArea("mcu-vscode.manageAgentSkills"), "global");
+    assert.strictEqual(commandArea("mcu-vscode.removeLegacySkills"), "global");
 }
 {
     const hiddenPopups = [];

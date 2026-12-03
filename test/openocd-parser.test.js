@@ -129,7 +129,7 @@ assert.strictEqual(portBusy.code, "TCL_PORT_IN_USE");
 assert.strictEqual(portBusy.details.port, 6666);
 
 scenario("Diagnose Linux USB permission failures with udev guidance", () => {
-    const { diagnoseOpenOcdFailure } = require("../skills/_emberprobe/openocd-diagnostics");
+    const { diagnoseOpenOcdFailure } = require("../src/hardware/openocdDiagnostics");
     const denied = diagnoseOpenOcdFailure(["Error: libusb_open() failed with LIBUSB_ERROR_ACCESS"], {
         platform: "linux"
     });
@@ -138,7 +138,7 @@ scenario("Diagnose Linux USB permission failures with udev guidance", () => {
 });
 
 scenario("Diagnose STM32C5 HLA refusal and missing stldr loaders", () => {
-    const { diagnoseOpenOcdFailure } = require("../skills/_emberprobe/openocd-diagnostics");
+    const { diagnoseOpenOcdFailure } = require("../src/hardware/openocdDiagnostics");
     const hla = diagnoseOpenOcdFailure(["Error : The selected adapter does not support debugging this device"]);
     assert.strictEqual(hla.code, "TARGET_ADAPTER_UNSUPPORTED");
     assert.strictEqual(hla.retryable, false);
@@ -250,7 +250,7 @@ scenario("Tcl scope errors retain their first exception before the programming s
         ["*** buffer overflow detected ***", "OPENOCD_NATIVE_CRASH"]
     ])
         assert.strictEqual(diagnoseOpenOcdFailure([...lines, line]).code, code);
-    const { isProbeCommunicationFailure } = require("../skills/_emberprobe/openocd-diagnostics");
+    const { isProbeCommunicationFailure } = require("../src/hardware/openocdDiagnostics");
     assert.strictEqual(isProbeCommunicationFailure("Error: CMSIS-DAP command CMD_DAP_SWJ_CLOCK failed."), false);
     assert.strictEqual(
         isProbeCommunicationFailure(
@@ -267,7 +267,7 @@ scenario("Tcl scope errors retain their first exception before the programming s
 });
 
 scenario("CMSIS-DAP mismatch diagnostics surface quirk and clock tips plus connection metadata", () => {
-    const { connectionDetails, diagnoseOpenOcdFailure } = require("../skills/_emberprobe/openocd-diagnostics");
+    const { connectionDetails, diagnoseOpenOcdFailure } = require("../src/hardware/openocdDiagnostics");
     for (const line of [
         "Error: CMSIS-DAP command mismatch. Expected 0x6 received 0x5",
         "Error: CMSIS-DAP transfer count mismatch: expected 22, got 0"

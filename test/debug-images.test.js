@@ -9,8 +9,8 @@ const { normalizeDebugImages, DebugImages, HOOKS, address } = require("../src/se
 const { validateDebugConfiguration } = require("../src/services/debugConfiguration");
 const { EmberDebugSession } = require("../src/debug/session");
 const { quote } = require("../src/debug/mi");
-const { buildDownloadBoostCommand, DOWNLOAD_CLOCK_RESTORE } = require("../skills/_emberprobe/openocd-flash");
-const { MAX_ELF_BYTES } = require("../skills/_emberprobe/elf-file");
+const { buildDownloadBoostCommand, DOWNLOAD_CLOCK_RESTORE } = require("../src/hardware/openocdFlash");
+const { MAX_ELF_BYTES } = require("../src/elfFile");
 const { scenario } = require("./helpers/scenario");
 const { buildElf32 } = require("./helpers/elf-fixture");
 

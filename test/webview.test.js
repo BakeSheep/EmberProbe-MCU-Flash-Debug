@@ -35,7 +35,6 @@ try {
         "noticeChip",
         "noticeLive",
         "noticeWrite",
-        "skillStatus",
         "availableVars",
         "chipRead",
         "chipBody",

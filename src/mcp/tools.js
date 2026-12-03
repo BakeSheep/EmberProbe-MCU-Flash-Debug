@@ -5,8 +5,8 @@
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
-const { READ_ONLY_METHODS, OBSERVATION_METHODS } = require("../../skills/_emberprobe/agent-client");
-const { workspaceOutputPath } = require("../../skills/_emberprobe/file-identity");
+const { READ_ONLY_METHODS, OBSERVATION_METHODS } = require("../agent/client");
+const { workspaceOutputPath } = require("../fileIdentity");
 const { MAX_SERVER_COMMANDS: MAX_RTT_CHANNELS } = require("../rttControl");
 const { SETTING_SCHEMAS } = require("../workspaceSettings");
 
@@ -122,7 +122,7 @@ function workspacePath(context, file) {
     return context?.workspace ? path.resolve(context.workspace, file) : path.resolve(file);
 }
 
-// The same rule as the skill's --output: relative, inside the workspace, also through symlinks.
+// Output stays inside the workspace after resolving symlinks.
 function csvOutputPath(context, file) {
     return workspaceOutputPath(context?.workspace || process.cwd(), file, "outputPath");
 }

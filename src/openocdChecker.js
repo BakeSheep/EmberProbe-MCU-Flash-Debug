@@ -8,16 +8,11 @@
 const { resolveExecutablePath } = require("./openocdScripts");
 const fs = require("fs");
 const { spawn } = require("child_process");
-const { decodeLine } = require("../skills/_emberprobe/tool-output");
+const { decodeLine } = require("./toolOutput");
 const installer = require("./openocdInstaller");
 const i18n = require("./i18n");
 
-const {
-    MIN_OPENOCD_VERSION,
-    parseVersion,
-    compareVersions,
-    checkCompatibility
-} = require("../skills/_emberprobe/openocd-policy");
+const { MIN_OPENOCD_VERSION, parseVersion, compareVersions, checkCompatibility } = require("./hardware/openocdPolicy");
 
 // In-memory probe result cache
 let _cachedResult = null;

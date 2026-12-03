@@ -22,7 +22,7 @@ const { AnsiStripper, createRttFormatter } = require("../rttLineFormatter");
 const { RttLogWriter } = require("./rttLogWriter");
 const { MAX_SERVER_COMMANDS: MAX_CHANNELS } = require("../rttControl");
 const { rttStartSettings } = require("../rttControlBlock");
-const { leavesDirectory, workspaceOutputPath } = require("../../skills/_emberprobe/file-identity");
+const { leavesDirectory, workspaceOutputPath } = require("../fileIdentity");
 
 // Terminal responsiveness versus host wakeups; every read is a plain buffer access, so this stays cheap.
 const POLL_INTERVAL_MS = 50;

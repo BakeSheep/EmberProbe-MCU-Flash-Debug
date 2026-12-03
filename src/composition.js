@@ -2,7 +2,6 @@
 const path = require("path");
 const fs = require("fs");
 const crypto = require("crypto");
-const skillInstaller = require("./skillInstaller");
 const openocdRunner = require("./openocdRunner");
 const openocdChecker = require("./openocdChecker");
 const elfSymbols = require("./elfSymbols");
@@ -18,7 +17,7 @@ const { FlashAuthorization } = require("./flashAuthorization");
 const { RttInputAuthorization } = require("./rttInputAuthorization");
 const { ProbeCoordinator } = require("./probeCoordinator");
 const { CACHE_KEYS } = require("./cacheKeys");
-const { inspectElf } = require("../skills/_emberprobe/elf-file");
+const { inspectElf } = require("./elfFile");
 const { ExternalDebugService } = require("./services/externalDebugService");
 const { CubeMxService } = require("./services/cubemxService");
 const { CubeMxConfiguration } = require("./services/cubemxConfiguration");
@@ -33,7 +32,7 @@ const { AgentPermissions } = require("./services/agentPermissions");
 const { createAgentRoutes } = require("./services/agentRoutes");
 const { ElfService } = require("./services/elfService");
 const { OpenOcdStatusService } = require("./services/openocdStatusService");
-const { SkillStatusService } = require("./services/skillStatusService");
+const { LegacySkillsCleanup } = require("./services/legacySkillsCleanup");
 const { BridgeRegistry, cleanupStaleEntries } = require("./services/bridgeRegistry");
 const { McpRegistration } = require("./services/mcpRegistration");
 const { ChipInfoService } = require("./services/chipInfoService");
@@ -49,7 +48,7 @@ const { SamplingCoordinator } = require("./services/samplingCoordinator");
 const { DebugSessionBridge } = require("./services/debugSessionBridge");
 const { SvdManager } = require("./services/svdManager");
 const { PeripheralAccessService, peripheralConfigurationKey } = require("./services/peripheralAccessService");
-const { assertWriteIdentity } = require("../skills/_emberprobe/probe-connection");
+const { assertWriteIdentity } = require("./hardware/probeConnection");
 const { observedTargetIdentity } = require("./chip/targetIdentity");
 const { SvdPeripheralService } = require("./services/svdPeripheralService");
 const { PeripheralViewService } = require("./services/peripheralViewService");
@@ -324,7 +323,7 @@ function createSamplingServices(host, context, vscode) {
     return { liveWatchService, watchLists, debugBridge, samplingArchive, chartHistory };
 }
 
-// Workspace configuration, CubeMX, ELF, SVD, and the OpenOCD and Agent skill status cards.
+// Workspace configuration, CubeMX, ELF, SVD, and OpenOCD status.
 function createWorkspaceServices(host, context, vscode, fullAccess) {
     const configurationStore = new ConfigurationStore({
         vscode,
@@ -388,15 +387,6 @@ function createWorkspaceServices(host, context, vscode, fullAccess) {
         getLang: () => host._lang,
         onStatus: (status) => host._webviewView?.webview.postMessage({ type: "openocdStatus", ...status })
     });
-    const skillStatusService = new SkillStatusService({
-        vscode,
-        context,
-        installer: skillInstaller,
-        getLang: () => host._lang,
-        t: (key, params) => host._t(key, params),
-        notify: (notice) => host._notices.notify("global", "mcu-vscode.manageAgentSkills", notice),
-        onStatus: (status) => host._webviewView?.webview.postMessage({ type: "skillStatus", ...status })
-    });
     const svdManager = new SvdManager({
         workerPath: path.join(__dirname, "svdWorker.js"),
         vscode,
@@ -423,7 +413,6 @@ function createWorkspaceServices(host, context, vscode, fullAccess) {
         cubemxService,
         elfService,
         openOcdStatusService,
-        skillStatusService,
         svdManager
     };
 }
@@ -460,11 +449,7 @@ function createAgentServices(host, context, vscode, { probeCoordinator, flashAut
         isTrusted: () => vscode.workspace.isTrusted,
         workspaceProvider: () => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath,
         workspaceFoldersProvider: () => (vscode.workspace.workspaceFolders || []).map((folder) => folder.uri.fsPath),
-        // The Bridge descriptor (with token) goes to globalStorage and the workspace keeps only a pointer, so the
-        // token cannot leak through git or cloud sync
-        storageDirProvider: () => host._context.globalStorageUri.fsPath,
         registry: bridgeRegistry,
-        onCall: (_method, _params, meta) => host._warnIfSkillsModified(meta),
         onAudit: (entry) => host._auditAgentCall(entry),
         handlers: createAgentRoutes(host)
     });
@@ -473,13 +458,17 @@ function createAgentServices(host, context, vscode, { probeCoordinator, flashAut
         context,
         t: (key, params) => host._t(key, params),
         isAvailable: () => host._mcpAvailable(),
-        isEnabled: () => host._mcpAvailable() && host._agentAccessDecision(host._skillStatusService.lastStatus).enabled,
+        isEnabled: () => host._mcpAvailable() && host._agentAccessDecision().enabled,
         instanceId: () => host._agentService.instanceId(),
         onResolve: () => host._requestMcpBridge(),
-        onConfigured: () => host._markMcpConfigured(),
         post: (message) => host._webviewView?.webview.postMessage(message)
     });
-    return { agentFlashService, bridgeRegistry, agentService, mcpRegistration };
+    const legacySkillsCleanup = new LegacySkillsCleanup({
+        vscode,
+        t: (key, params) => host._t(key, params),
+        notices: () => host._notices
+    });
+    return { agentFlashService, bridgeRegistry, agentService, mcpRegistration, legacySkillsCleanup };
 }
 
 // The composition root: builds the services the MainViewProvider owns and connects their callbacks to it. host is the
@@ -494,7 +483,7 @@ function createServices(host, context, { vscode }) {
     const agentPermissions = new AgentPermissions({
         storage: context.workspaceState,
         available: () => !!vscode.workspace.isTrusted && !!vscode.workspace.workspaceFolders?.length,
-        channelEnabled: () => host._agentAccessDecision(host._skillStatusService.lastStatus).enabled,
+        channelEnabled: () => host._agentAccessDecision().enabled,
         enableChannel: () => host.setAgentAccess("enabled")
     });
     const fullAccess = agentPermissions.isAllowed;

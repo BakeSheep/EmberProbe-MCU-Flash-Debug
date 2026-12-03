@@ -9,8 +9,8 @@ const {
 const { OpenOcdRttTransport } = require("./rttTransport");
 const { CACHE_KEYS } = require("../../cacheKeys");
 const { writeConnectionIdentity } = require("../../writeAuthorization");
-const { flashSpeedKhz, requiresFlashBounds } = require("../../../skills/_emberprobe/openocd-flash");
-const { isTcpBackend } = require("../../../skills/_emberprobe/probe-speed-policy");
+const { flashSpeedKhz, requiresFlashBounds } = require("../../hardware/openocdFlash");
+const { isTcpBackend } = require("../../hardware/probeSpeedPolicy");
 const { clampSamplingIntervalMs } = require("../../samplingFrequency");
 const openocdScripts = require("../../openocdScripts");
 

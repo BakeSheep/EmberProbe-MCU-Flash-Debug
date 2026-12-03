@@ -1,18 +1,10 @@
 "use strict";
 const assert = require("assert");
-const fs = require("fs");
-const os = require("os");
-const path = require("path");
-const { execFile } = require("child_process");
-const { promisify } = require("util");
-const { AgentBridge } = require("../src/agentBridge");
-const { AgentService } = require("../src/services/agentService");
 const { createAgentRoutes } = require("../src/services/agentRoutes");
 const { AgentDebugInspection } = require("../src/services/agentDebugInspection");
 const { DebugSessionBridge } = require("../src/services/debugSessionBridge");
 const { RtosViewService } = require("../src/services/rtosViewService");
-const cli = require("../skills/_emberprobe/debug-inspection-client");
-const { diagnosticForError } = require("../skills/_emberprobe/agent-client");
+const { diagnosticForError } = require("../src/agent/client");
 
 (async () => {
     for (const method of ["debug.inspect", "rtos.status", "rtos.snapshot"]) {
@@ -151,65 +143,7 @@ const { diagnosticForError } = require("../skills/_emberprobe/agent-client");
     assert.strictEqual((await routes["rtos.snapshot"]({ includeStackUsage: false })).partial, true);
     assert.strictEqual(calls.at(-1).params.includeStackUsage, false);
 
-    for (const argv of [
-        [],
-        ["--threads", "--stack"],
-        ["--stack"],
-        ["--scopes"],
-        ["--variables"],
-        ["--threads", "--thread", "7"],
-        ["--stack", "--thread", "-1"],
-        ["--variables", "--reference", "x", "--count", "101"],
-        ["--variables", "--reference", "x", "--filter", "all"],
-        ["--status", "--no-stack-usage"],
-        ["--snapshot", "--workspace"],
-        ["--evaluate", "reset()"]
-    ])
-        assert.throws(() => cli.args(argv, true));
-
-    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-inspection-"));
-    const agent = new AgentService({ handlers: routes });
-    const server = new AgentBridge(workspace, (method, params) => agent.call(method, params));
-    const exec = promisify(execFile);
-    const run = async (script, argv) =>
-        JSON.parse(
-            (
-                await exec(process.execPath, [
-                    path.resolve(__dirname, "..", "skills", script),
-                    "--workspace",
-                    workspace,
-                    ...argv
-                ])
-            ).stdout
-        );
-    try {
-        await server.start();
-        const result = await run("mcu-debug-control/scripts/inspect.js", ["--stack", "--thread", "7"]);
-        const scopeResult = await run("mcu-debug-control/scripts/inspect.js", [
-            "--scopes",
-            "--frame",
-            result.stackFrames[0].frame
-        ]);
-        const object = await run("mcu-rtos/scripts/rtos.js", [
-            "--variables",
-            "--reference",
-            scopeResult.scopes[0].reference
-        ]);
-        assert.strictEqual(object.variables[0].type, "std::vector<int>");
-        const snapshot = await run("mcu-rtos/scripts/rtos.js", ["--snapshot", "--no-stack-usage"]);
-        assert.strictEqual(snapshot.tasks[0].threadId, undefined, "TCB is never converted into a thread ID");
-        assert.deepStrictEqual(snapshot.diagnostics, ["stack bounds unavailable"]);
-        assert.strictEqual((await run("mcu-rtos/scripts/rtos.js", ["--status"])).supported, true);
-        bridge.paused = false;
-        await assert.rejects(run("mcu-rtos/scripts/rtos.js", ["--snapshot"]), (error) => {
-            assert.strictEqual(JSON.parse(error.stderr).error.code, "TARGET_NOT_PAUSED");
-            return true;
-        });
-    } finally {
-        await server.stop();
-        bridge.dispose();
-        fs.rmSync(workspace, { recursive: true, force: true });
-    }
+    bridge.dispose();
     {
         // Evaluate and raw memory reads share the paused-context checks and the handle table.
         const requests = [];
@@ -297,7 +231,7 @@ const { diagnosticForError } = require("../skills/_emberprobe/agent-client");
         await assert.rejects(evaluation.evaluate({ expression: "x" }), { code: "TARGET_NOT_PAUSED" });
         evaluationBridge.dispose();
     }
-    console.log("Agent C++/RTOS inspection, pagination, stale contexts and CLI bridge tests passed");
+    console.log("Agent C++/RTOS inspection, pagination and stale context tests passed");
 })().catch((error) => {
     console.error(error);
     process.exitCode = 1;

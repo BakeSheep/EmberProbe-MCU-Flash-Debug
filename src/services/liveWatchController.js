@@ -31,7 +31,7 @@ const {
     runtimeWritableRanges,
     writableRamSectionRanges
 } = require("./liveWatchService");
-const { normalizeAdapterSpeed } = require("../../skills/_emberprobe/probe-connection");
+const { normalizeAdapterSpeed } = require("../hardware/probeConnection");
 const { clampManualSamplingSpeedKhz, isValidManualSamplingSpeedKhz } = require("../samplingSpeed");
 const { CACHE_KEYS } = require("../cacheKeys");
 const { SYSTEM_CLOCK } = require("../samplingClock");

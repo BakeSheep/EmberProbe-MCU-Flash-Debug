@@ -1,6 +1,6 @@
 "use strict";
 const { serializeError } = require("./errorEnvelope");
-const { resolvedConnectionIdentity, assertWriteIdentity } = require("../../skills/_emberprobe/probe-connection");
+const { resolvedConnectionIdentity, assertWriteIdentity } = require("../hardware/probeConnection");
 const { backendConnectionIdentity } = require("../backends/contract");
 
 class ChipInfoService {

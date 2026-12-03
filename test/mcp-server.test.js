@@ -23,9 +23,9 @@ const {
 const { AgentService } = require("../src/services/agentService");
 const { AgentBridge } = require("../src/agentBridge");
 const { BridgeRegistry } = require("../src/services/bridgeRegistry");
-const { REGISTRY_DIR } = require("../skills/_emberprobe/bridge-locator");
-const flashCommon = require("../skills/_emberprobe/flash-common");
-const { normalizeFileIdentity } = require("../skills/_emberprobe/file-identity");
+const { REGISTRY_DIR } = require("../src/agent/bridgeLocator");
+const flashCommon = require("../src/hardware/flashCommon");
+const { normalizeFileIdentity } = require("../src/fileIdentity");
 const { createServer } = require("../src/mcp/server");
 const confirm = require("../src/mcp/confirm");
 const { configSnippet, launcherSource } = require("../src/services/mcpRegistration");
@@ -80,12 +80,11 @@ async function startBridge(workspace, handlers) {
     const service = new AgentService({
         Bridge: AgentBridge,
         workspaceProvider: () => workspace,
-        storageDirProvider: () => storageDir,
         registry: new BridgeRegistry({ storageDir, hostApp: "Test Host" }),
-        onCall: (_method, _params, meta) => metas.push(meta),
+        onAudit: ({ channel, client }) => metas.push({ channel, client }),
         handlers: wrapped
     });
-    await service.start({ legacyPointer: false });
+    await service.start();
     return { service, calls, metas };
 }
 
@@ -914,7 +913,7 @@ const inspection = new AgentDebugInspection(debugBridge);
             await client.close();
         });
 
-        await scenario("Serve workflow prompts built from the bundled skills", async () => {
+        await scenario("Serve workflow prompts for the MCP tool catalog", async () => {
             const { client } = await connect({ env: { EMBERPROBE_WORKSPACE: workspace } });
             const { prompts } = await client.listPrompts();
             assert.deepStrictEqual(
@@ -924,7 +923,7 @@ const inspection = new AgentDebugInspection(debugBridge);
             const flashPrompt = await client.getPrompt({ name: "flash", arguments: { goal: "Flash build/app.elf" } });
             const text = flashPrompt.messages[0].content.text;
             assert.ok(text.startsWith("Task: Flash build/app.elf"));
-            assert.ok(text.includes("`scripts/program.js` → flash_program") && text.includes("# MCU Flash"));
+            assert.ok(text.includes("`flash_program`") && text.includes("`flash_verify`"));
             assert.ok(
                 (await client.getPrompt({ name: "cubemx_generate" })).messages[0].content.text.includes(
                     "cubemx_execute"

@@ -8,7 +8,7 @@ const { spawnSync } = require("child_process");
 const { parseElfSections, parseElfSymbols } = require("../src/elfSymbols");
 const { writableRamSectionRanges } = require("../src/services/liveWatchService");
 const { resolveOpenOcdLaunch } = require("../src/openocdScripts");
-const { normalizeAdapterSpeed, normalizeProbeSerial, probeFamily } = require("../skills/_emberprobe/probe-connection");
+const { normalizeAdapterSpeed, normalizeProbeSerial, probeFamily } = require("../src/hardware/probeConnection");
 
 function optionsFromArgs(argv) {
     const options = {};

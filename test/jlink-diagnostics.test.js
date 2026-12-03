@@ -4,11 +4,7 @@ const { MessageChannel } = require("worker_threads");
 const { once } = require("events");
 const { run } = require("../src/samplingWorker");
 const { deserializeError, serializeError } = require("../src/services/errorEnvelope");
-const {
-    diagnoseOpenOcdFailure,
-    parseTargetVoltage,
-    connectionDetails
-} = require("../skills/_emberprobe/openocd-diagnostics");
+const { diagnoseOpenOcdFailure, parseTargetVoltage, connectionDetails } = require("../src/hardware/openocdDiagnostics");
 const { parseLine } = require("../src/openocdRunner");
 const { createChipParser } = require("../src/chip/parser");
 

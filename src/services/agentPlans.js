@@ -6,7 +6,7 @@ const { requiresRuntimePath } = require("../webview/runtime");
 // One Agent write batch is shown for confirmation and, off word boundaries, runs while halted.
 const MAX_WRITE_VARIABLES = 64;
 
-// One failed variable of a batch agent read keeps its error code, message and details so the skill can map it to a
+// One failed variable of a batch Agent read keeps its error code, message and details for a
 // structured diagnostic.
 function variableErrorEntry({ requestedName, error }) {
     return {
