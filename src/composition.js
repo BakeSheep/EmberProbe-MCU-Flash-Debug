@@ -61,6 +61,29 @@ const { compactSamplingArchive } = require("./services/samplingArchiveCompaction
 const { ChartHistoryService } = require("./services/chartHistoryService");
 const { RttController } = require("./services/rttController");
 const { RttTerminalService } = require("./services/rttTerminalService");
+const { createDefaultBackendRegistry, BackendRouter } = require("./backends");
+
+function activeOperationNames(host, probeCoordinator, debugBridge) {
+    const active = [];
+    const snapshot = probeCoordinator?.snapshot?.() || {};
+    for (const [name, busy] of Object.entries(snapshot)) {
+        if (busy) active.push(name);
+    }
+    if (
+        debugBridge?.hasAnySession ||
+        host._debugLaunchController?.managedServer ||
+        host._debugLaunchController?.commandPending
+    ) {
+        if (!active.includes("debug")) active.push("debug");
+    }
+    if (host._rttController?.requiresSharedSampling?.()) {
+        if (!active.includes("rtt")) active.push("rtt");
+    }
+    if (host._agentOperations?.readSession) {
+        if (!active.includes("agentRead")) active.push("agentRead");
+    }
+    return active;
+}
 
 function createRttController(host, vscode, ManagedOpenOcdSession) {
     return new RttController(host, {
@@ -172,7 +195,8 @@ function createProbeServices(host, context, vscode) {
         onPost: (message) => host._webviewView?.webview.postMessage(message),
         onDiagnostics: (diag, info) => host._writeChipDiagnostics(diag, info),
         isDebugActive: () => !!host.debugLaunch.liveSession(),
-        yieldRtt: (operation) => host._rtt?.yieldOwnSession(operation)
+        yieldRtt: (operation) => host._rtt?.yieldOwnSession(operation),
+        getBackendRouter: () => host._backendRouter
     });
     return { probeCoordinator, externalDebug, probeDriverService, probeConnectionService, chipInfoService };
 }
@@ -417,7 +441,8 @@ function createAgentServices(host, context, vscode, { probeCoordinator, flashAut
         isDebugActive: () => host._debugBridge.hasAnySession || !!host.debugLaunch.liveSession(),
         yieldRtt: (operation) => host._rtt?.yieldForRestart(operation),
         yieldOwnRtt: (operation) => host._rtt?.yieldOwnSession(operation),
-        notifyRtt: () => host._rtt?.onSessionsChanged()
+        notifyRtt: () => host._rtt?.onSessionsChanged(),
+        getBackendRouter: () => host._backendRouter
     });
     let bridgeRegistry = null;
     const storageDir = context.globalStorageUri?.fsPath;
@@ -535,17 +560,35 @@ function createServices(host, context, { vscode }) {
         authorization: peripheralWriteAuthorization
     });
     const firmwareRecord = new FirmwareRecord(context.workspaceState);
+    const writeAuthorization = new WriteAuthorization(context.workspaceState, { fullAccess });
+    const rttInputAuthorization = new RttInputAuthorization(context.workspaceState, { fullAccess });
+    const backendRegistry = createDefaultBackendRegistry(host, { vscode });
+    const backendRouter = new BackendRouter({
+        registry: backendRegistry,
+        getConfig: () => vscode.workspace.getConfiguration("emberprobe"),
+        isBusy: () => !!(probe.probeCoordinator.anyActive() || debugBridge.hasAnySession),
+        getActiveOperations: () => activeOperationNames(host, probe.probeCoordinator, debugBridge),
+        onGenerationChanged: () => {
+            writeAuthorization.confirmations.clear();
+            peripheralWriteAuthorization.confirmations.clear();
+            rttInputAuthorization.confirmations.clear();
+            flashAuthorization.confirmations.clear();
+        },
+        t: (key, params) => host._t(key, params)
+    });
     return {
         ...probe,
         ...sampling,
         ...createWorkspaceServices(host, context, vscode, fullAccess),
         ...createAgentServices(host, context, vscode, { probeCoordinator: probe.probeCoordinator, flashAuthorization }),
+        backendRegistry,
+        backendRouter,
         runtimeSampleHold: new RuntimeSampleHold(),
         samplingCoordinator: new SamplingCoordinator(),
         rtosViewService: new RtosViewService(debugBridge),
         agentPermissions,
-        writeAuthorization: new WriteAuthorization(context.workspaceState, { fullAccess }),
-        rttInputAuthorization: new RttInputAuthorization(context.workspaceState, { fullAccess }),
+        writeAuthorization,
+        rttInputAuthorization,
         peripheralWriteAuthorization,
         flashAuthorization,
         firmwareRecord,

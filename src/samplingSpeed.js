@@ -69,21 +69,27 @@ function samplingSpeedLadder(options = {}, observedCmsisDapBackend = null) {
     return resolveSamplingSpeedLadder(options, observedCmsisDapBackend);
 }
 
-function clampManualSamplingSpeedKhz(value, fallback = DEFAULT_MANUAL_SAMPLING_SPEED_KHZ) {
+function clampManualSamplingSpeedKhz(value, fallback = DEFAULT_MANUAL_SAMPLING_SPEED_KHZ, limits = null) {
     const num = Number(value);
     if (!Number.isFinite(num) || num <= 0) return fallback;
-    const clamped = Math.min(MAX_MANUAL_SAMPLING_SPEED_KHZ, Math.max(MIN_MANUAL_SAMPLING_SPEED_KHZ, num));
-    return Math.round(clamped / MANUAL_SAMPLING_SPEED_STEP_KHZ) * MANUAL_SAMPLING_SPEED_STEP_KHZ;
+    const min = Number.isFinite(limits?.minClockKhz) ? limits.minClockKhz : MIN_MANUAL_SAMPLING_SPEED_KHZ;
+    const max = Number.isFinite(limits?.maxClockKhz) ? limits.maxClockKhz : MAX_MANUAL_SAMPLING_SPEED_KHZ;
+    const step =
+        Number.isFinite(limits?.clockStepKhz) && limits.clockStepKhz > 0
+            ? limits.clockStepKhz
+            : MANUAL_SAMPLING_SPEED_STEP_KHZ;
+    const clamped = Math.min(max, Math.max(min, num));
+    return Math.round(clamped / step) * step;
 }
 
-function isValidManualSamplingSpeedKhz(value) {
-    return (
-        typeof value === "number" &&
-        Number.isInteger(value) &&
-        value >= MIN_MANUAL_SAMPLING_SPEED_KHZ &&
-        value <= MAX_MANUAL_SAMPLING_SPEED_KHZ &&
-        value % MANUAL_SAMPLING_SPEED_STEP_KHZ === 0
-    );
+function isValidManualSamplingSpeedKhz(value, limits = null) {
+    const min = Number.isFinite(limits?.minClockKhz) ? limits.minClockKhz : MIN_MANUAL_SAMPLING_SPEED_KHZ;
+    const max = Number.isFinite(limits?.maxClockKhz) ? limits.maxClockKhz : MAX_MANUAL_SAMPLING_SPEED_KHZ;
+    const step =
+        Number.isFinite(limits?.clockStepKhz) && limits.clockStepKhz > 0
+            ? limits.clockStepKhz
+            : MANUAL_SAMPLING_SPEED_STEP_KHZ;
+    return typeof value === "number" && Number.isInteger(value) && value >= min && value <= max && value % step === 0;
 }
 
 function parseAdapterSpeedKhz(text) {

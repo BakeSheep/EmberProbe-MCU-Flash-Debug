@@ -58,6 +58,7 @@ function initCheck({ host, post }) {
     host._postPeripheralDebugStatus(post);
     host._rttTerminals.postStatus(post);
     post({ type: "openocdStatus", ...host._openOcdStatusService.status });
+    host._postBackendStatus?.(post);
     host.refreshOpenOcdStatus(false);
     host.refreshSkillStatus().catch((error) => console.error("Agent Skills status check failed:", error.message));
 }
@@ -276,6 +277,20 @@ const SIDEBAR_ROUTES = {
             await host._handleOpenOcdAction(message.action);
         } catch (error) {
             host._postOpenOcdStatus({
+                state: "error",
+                key: error.i18nKey,
+                params: error.i18nParams,
+                message: error.message || String(error)
+            });
+        }
+    },
+    backendHealthAction: async ({ host, post }, message) => {
+        try {
+            await host._handleBackendHealthAction(message.backendId, message.action);
+        } catch (error) {
+            post({
+                type: "backendHealthStatus",
+                backendId: message.backendId,
                 state: "error",
                 key: error.i18nKey,
                 params: error.i18nParams,

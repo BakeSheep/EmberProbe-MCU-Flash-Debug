@@ -288,7 +288,7 @@ function applyUnlimitedStatus(m) {
 function selectedFrequencyHz() {
     var value = Number($("frequency").value);
     if (!Number.isFinite(value) || value <= 0) value = requestedFrequencyHz;
-    return Math.min(200, Math.max(0.1, Math.round(value * 10) / 10));
+    return samplingSpeedControl.clampFrequencyHz(value);
 }
 var TYPES = window.EmberProbeRuntime.SUPPORTED_TYPES,
     Styles = window.EmberProbeSeriesStyles,

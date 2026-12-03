@@ -1278,5 +1278,12 @@ module.exports = Object.freeze({
     "egg.v095.creditsTitle": "特别感谢",
     "egg.v095.githubCredits": "GitHub Issue & PR",
     "egg.v095.communityCredits": "QQ Issue",
-    "egg.v095.footnote": "以及屏幕前的你"
+    "egg.v095.footnote": "以及屏幕前的你",
+    "backend.switchPending": "后端切换待生效，请先停止当前探针会话。",
+    "backend.externalUnsupported": "外部 GDB 服务器不支持此操作。",
+    "backend.externalDisabled": "请先在设置中启用 emberprobe.experimental.externalGdb.enabled。",
+    "err.BACKEND_UNSUPPORTED": "当前硬件后端不支持此操作。",
+    "err.BACKEND_BLOCKED": "当前硬件后端尚未就绪，暂不能执行此操作。",
+    "err.BACKEND_NOT_FOUND": "未找到请求的硬件后端。",
+    "err.ENDPOINT_INVALID": "调试器端点地址无效。"
 });

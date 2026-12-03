@@ -581,7 +581,8 @@ class AgentOperations {
                               return samples;
                           }
                       };
-                source = "debug-running-openocd";
+                const managedBackend = managed.options?.backendId || "openocd";
+                source = managedBackend === "openocd" ? "debug-running-openocd" : `debug-running-${managedBackend}`;
             }
         }
         if (!session && options.peripheralAccess)
@@ -589,6 +590,8 @@ class AgentOperations {
                 code: "PERIPHERAL_SAMPLING_REQUIRED"
             });
         if (!session) {
+            const router = this.host._backendRouter;
+            const resolved = router?.requireOperation("sampling", { allowOverlay: false });
             if (this.readRunning)
                 throw Object.assign(new Error("Another Agent variable read is in progress"), {
                     code: "AGENT_READ_BUSY"
@@ -625,60 +628,80 @@ class AgentOperations {
                     });
             };
             try {
-                const debuggerCfg =
-                    this.host._context.workspaceState.get(CACHE_KEYS.debugger) ||
-                    (await this.host._probeConnectionService.resolveProbe());
-                const mcuCore = this.host._context.workspaceState.get(CACHE_KEYS.mcuCore);
-                assertActive();
-                if (!debuggerCfg || !mcuCore) {
-                    throw Object.assign(new Error(this.host._t("live.needConfig")), {
-                        code: "CONFIG_INCOMPLETE",
-                        i18nKey: "live.needConfig"
+                const sessionHandlers = {
+                    onConnectionConfirmed: () => {
+                        if (!operationLease.released && this.readSession === session)
+                            void this.host._probeConnectionService.recordSuccess(session.options);
+                    }
+                };
+                if (resolved) {
+                    router.assertOperationCurrent(resolved, "sampling", { allowOverlay: false });
+                    const preparedOptions = await resolved.facet.prepareOptions({
+                        host: this.host,
+                        interactive: false,
+                        adaptiveAdapterSpeed: total > 1 ? "agent" : false,
+                        intervalMs: 10000,
+                        fallbackIntervalMs: 10000,
+                        assertActive
                     });
-                }
-                const cfg = this._vscode.workspace.getConfiguration("emberprobe");
-                const executable = await this.host._resolveOpenOcdPath(cfg.get("openocdPath", "openocd"));
-                assertActive();
-                if (!executable) {
-                    throw Object.assign(new Error(this.host._t("live.notReady")), {
-                        code: "OPENOCD_NOT_READY",
-                        i18nKey: "live.notReady"
-                    });
-                }
-                if (operationLease.released || this.readCancelled)
-                    throw Object.assign(new Error("Agent variable read was cancelled"), {
-                        code: "AGENT_READ_CANCELLED"
-                    });
-                const { cwd } = this.host._commandContext();
-                const connection = await this.host._probeConnectionService.prepare({
-                    executable,
-                    probe: debuggerCfg,
-                    target: mcuCore,
-                    sampling: true
-                });
-                assertActive();
-                const port = await this.host._resolveTclPort(cfg);
-                assertActive();
-                session = new this._ManagedOpenOcdSession(
-                    {
+                    assertActive();
+                    router.assertOperationCurrent(resolved, "sampling", { allowOverlay: false });
+                    session = resolved.facet.createSession(
+                        { ...preparedOptions, backendId: resolved.backend.id },
+                        sessionHandlers,
+                        this._ManagedOpenOcdSession
+                    );
+                } else {
+                    const debuggerCfg =
+                        this.host._context.workspaceState.get(CACHE_KEYS.debugger) ||
+                        (await this.host._probeConnectionService.resolveProbe());
+                    const mcuCore = this.host._context.workspaceState.get(CACHE_KEYS.mcuCore);
+                    assertActive();
+                    if (!debuggerCfg || !mcuCore) {
+                        throw Object.assign(new Error(this.host._t("live.needConfig")), {
+                            code: "CONFIG_INCOMPLETE",
+                            i18nKey: "live.needConfig"
+                        });
+                    }
+                    const cfg = this._vscode.workspace.getConfiguration("emberprobe");
+                    const executable = await this.host._resolveOpenOcdPath(cfg.get("openocdPath", "openocd"));
+                    assertActive();
+                    if (!executable) {
+                        throw Object.assign(new Error(this.host._t("live.notReady")), {
+                            code: "OPENOCD_NOT_READY",
+                            i18nKey: "live.notReady"
+                        });
+                    }
+                    if (operationLease.released || this.readCancelled)
+                        throw Object.assign(new Error("Agent variable read was cancelled"), {
+                            code: "AGENT_READ_CANCELLED"
+                        });
+                    const { cwd } = this.host._commandContext();
+                    const connection = await this.host._probeConnectionService.prepare({
                         executable,
-                        isolated: true,
-                        transport: this._vscode.workspace.getConfiguration("emberprobe").get("transport", "auto"),
                         probe: debuggerCfg,
                         target: mcuCore,
-                        ...connection,
-                        adaptiveAdapterSpeed: total > 1 ? "agent" : false,
-                        cwd,
-                        port,
-                        intervalMs: 10000
-                    },
-                    {
-                        onConnectionConfirmed: () => {
-                            if (!operationLease.released && this.readSession === session)
-                                void this.host._probeConnectionService.recordSuccess(session.options);
-                        }
-                    }
-                );
+                        sampling: true
+                    });
+                    assertActive();
+                    const port = await this.host._resolveTclPort(cfg);
+                    assertActive();
+                    session = new this._ManagedOpenOcdSession(
+                        {
+                            executable,
+                            isolated: true,
+                            transport: this._vscode.workspace.getConfiguration("emberprobe").get("transport", "auto"),
+                            probe: debuggerCfg,
+                            target: mcuCore,
+                            ...connection,
+                            adaptiveAdapterSpeed: total > 1 ? "agent" : false,
+                            cwd,
+                            port,
+                            intervalMs: 10000
+                        },
+                        sessionHandlers
+                    );
+                }
                 if (operationLease.released)
                     throw Object.assign(new Error("Agent variable read was cancelled"), {
                         code: "AGENT_READ_CANCELLED"
@@ -756,12 +779,26 @@ class AgentOperations {
         const busy = (key, code) => {
             throw Object.assign(new Error(this.host._t(key)), { i18nKey: key, code });
         };
+        const router = this.host._backendRouter;
+        const faultResolved = router?.requireOperation("faultRead");
         if (this.host._chipInfoRunning) busy("chip.reading", "CHIP_READ_RUNNING");
         if (this.host._downloadRunning) busy("chip.busyDownload", "PROBE_BUSY");
         if (this.host._sampling.running) busy("chip.busyLive", "PROBE_BUSY");
         if (this.readRunning) busy("chip.busyAgent", "PROBE_BUSY");
         if (this.host.debugLaunch.starting || this.host.debugLaunch.liveSession()) busy("chip.busyDebug", "PROBE_BUSY");
         const elfLoad = this.host._elfService.load().catch(() => null);
+        if (faultResolved && faultResolved.backend.id !== "openocd") {
+            await this.host._rtt?.yieldOwnSession("chipInfo");
+            this.host._chipInfoLease = this.host._probeCoordinator.acquire("chipInfo");
+            try {
+                const { cwd } = this.host._commandContext();
+                await elfLoad;
+                router.assertOperationCurrent(faultResolved, "faultRead");
+                return await faultResolved.facet.read({ cwd }, () => this.host.readElfSymbols().functions || []);
+            } finally {
+                this.host._chipInfoLease?.release();
+            }
+        }
         const debuggerCfg =
             this.host._context.workspaceState.get(CACHE_KEYS.debugger) ||
             (await this.host._probeConnectionService.resolveProbe());
@@ -776,17 +813,20 @@ class AgentOperations {
             if (!executable) busy("chip.notReady", "OPENOCD_NOT_READY");
             const { cwd } = this.host._commandContext();
             await elfLoad;
+            router?.assertOperationCurrent(faultResolved, "faultRead");
+            const connection = await this.host._probeConnectionService.prepare({
+                executable,
+                probe: debuggerCfg,
+                target: mcuCore
+            });
+            router?.assertOperationCurrent(faultResolved, "faultRead");
             return await this.host._faultService.read(
                 {
                     executable,
                     transport: this._vscode.workspace.getConfiguration("emberprobe").get("transport", "auto"),
                     probe: debuggerCfg,
                     target: mcuCore,
-                    ...(await this.host._probeConnectionService.prepare({
-                        executable,
-                        probe: debuggerCfg,
-                        target: mcuCore
-                    })),
+                    ...connection,
                     cwd
                 },
                 () => this.host.readElfSymbols().functions || []

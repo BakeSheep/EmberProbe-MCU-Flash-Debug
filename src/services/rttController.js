@@ -13,12 +13,13 @@
 
 const net = require("net");
 const { SYSTEM_CLOCK } = require("../samplingClock");
-const { rttStartSettings, resolveControlBlock, scanSlices } = require("../rttControlBlock");
+const { rttStartSettings, resolveControlBlock } = require("../rttControlBlock");
 const { RttBuffer } = require("../rttBuffer");
 const { MAX_SERVER_COMMANDS } = require("../rttControl");
 const { findFreePort } = require("../liveWatch");
 const { CACHE_KEYS } = require("../cacheKeys");
 const { serializeError } = require("./errorEnvelope");
+const { OpenOcdRttTransport } = require("../backends/openocd/rttTransport");
 
 // The firmware may need several rounds after reset before the control block and its channels appear.
 const START_FIRST_DELAY_MS = 200;
@@ -29,11 +30,6 @@ const START_MAX_ATTEMPTS = 12;
 // a debug launch stops at its entry point after the startup code cleared the control block. An exact block is cheap
 // to ask for, so it waits about five minutes for the user to resume; a scan keeps the short ladder.
 const HALTED_START_MAX_ATTEMPTS = 150;
-// OpenOCD binds the RTT TCP ports when `rtt server start` runs; connections retry until then.
-const CONNECT_FIRST_DELAY_MS = 25;
-const CONNECT_BACKOFF_FACTOR = 2;
-const CONNECT_MAX_DELAY_MS = 400;
-const CONNECT_MAX_ATTEMPTS = 20;
 // Sessions are replaced with short gaps (an operation stops the old one before it reserves the probe; live watch
 // restores 350 ms after a debug server stops). A pending controller decides only after the probe stayed quiet this long.
 const PENDING_SETTLE_MS = 1000;
@@ -41,8 +37,6 @@ const PENDING_SETTLE_MS = 1000;
 const TRANSIENT_ELF_ERRORS = ["ELF_LOADING", "ELF_CHANGED"];
 // A shared host can be busy for one transaction; the retry ladder outlasts that.
 const TRANSIENT_HOST_ERRORS = ["LIVE_READ_CANCELLED", "PROBE_CONNECTION_BUSY_TIMEOUT"];
-// One terminal line per write; the target's down buffer is small and OpenOCD drops what does not fit.
-const MAX_WRITE_BYTES = 1024;
 const METRICS_INTERVAL_MS = 1000;
 const MODE_CONNECT_TIMEOUT_MS = 10000;
 // A shared host can hold its lock past a mode write's budget. Nothing reached the target then, so the write repeats
@@ -100,9 +94,8 @@ class RttController {
         this._lease = null;
         this._buffers = new Map(); // up channel index -> RttBuffer
         this._bufferGeneration = 0;
-        this._sockets = new Map(); // up channel index -> net.Socket
-        this._pendingSockets = new Set();
-        this._connectTimers = new Map();
+        this._injectedTransport = options.transport || null;
+        this._transport = options.transport || null;
         this._recoveredChannels = new Set(); // Channels re-attached for a lost data port that have not connected since.
         this._stallWatch = new Map(); // up channel index -> { readOffset, received, since, samples } while data waits
         this._stallRecovered = false; // Restarted for a stalled stream and no byte has arrived since.
@@ -117,6 +110,7 @@ class RttController {
         // Yielding keeps the user's intent: a controller that owned its session restores it once no borrowed session
         // remains, however many operations it yielded to in between.
         this._ownSessionIntent = false;
+        this.switchingSamplingHost = false;
         this._yieldOperation = null;
         this._queue = Promise.resolve();
         this._queued = 0;
@@ -132,6 +126,36 @@ class RttController {
         this.targetTelemetry = { available: false, reason: "RTT_NOT_RUNNING", sampledAt: null, channels: [] };
     }
 
+    _resolveTransport(session) {
+        if (this._injectedTransport) return this._injectedTransport;
+        const operation = this.host._backendRouter?.requireOperation("rtt", { session });
+        if (operation) {
+            return operation.facet.createTransport({
+                clock: this.clock,
+                net: this.net,
+                findFreePort: this._findFreePort,
+                host: this.host,
+                session
+            });
+        }
+        return new OpenOcdRttTransport({
+            clock: this.clock,
+            net: this.net,
+            findFreePort: this._findFreePort
+        });
+    }
+
+    // True when RTT is actively running/starting or waiting to share a live-watch/debug host, so incompatible
+    // sampling overlays (which do not support RTT) yield to the primary backend.
+    requiresSharedSampling() {
+        return (
+            this.switchingSamplingHost ||
+            this.state === "running" ||
+            this.state === "starting" ||
+            (this.state === "pending-host" && (!this._ownSessionIntent || this._yieldOperation === "liveWatch"))
+        );
+    }
+
     status() {
         const targetEpoch = this._hostSession?.targetEpoch;
         if (
@@ -140,6 +164,9 @@ class RttController {
             this.targetTelemetry.targetEpoch !== targetEpoch
         )
             this.targetTelemetry = { available: false, reason: "LIVE_READ_CANCELLED", sampledAt: null, channels: [] };
+        const servers = this._transport?.servers
+            ? this._transport.servers()
+            : this._servers.map((server) => ({ ...server }));
         return {
             state: this.state,
             source: this.source,
@@ -157,17 +184,14 @@ class RttController {
             targetDroppedBytes: null,
             targetTelemetry: this.targetTelemetry,
             recovery: this.recovery,
-            servers: this._servers.map((server) => ({ ...server })),
-            buffers: [...this._buffers.entries()].map(([channel, buffer]) => {
-                const socket = this._sockets.get(channel);
-                return {
-                    channel,
-                    connected: !!socket && !socket.destroyed,
-                    ...buffer.stats(),
-                    receivedBytes: buffer.end,
-                    rateBytesPerSecond: this._rates.get(channel)?.rate ?? null
-                };
-            }),
+            servers,
+            buffers: [...this._buffers.entries()].map(([channel, buffer]) => ({
+                channel,
+                connected: this._transport?.isChannelConnected ? this._transport.isChannelConnected(channel) : false,
+                ...buffer.stats(),
+                receivedBytes: buffer.end,
+                rateBytesPerSecond: this._rates.get(channel)?.rate ?? null
+            })),
             error: this.error
         };
     }
@@ -181,29 +205,19 @@ class RttController {
         return buffer.read(request);
     }
 
-    // Writes to a down channel through the same channel's RTT TCP port: OpenOCD's rtt server copies client input
-    // into the down buffer of the channel it serves. Returns the bytes accepted.
+    // Writes to a down channel through the active RTT transport. Returns the bytes accepted.
     write(channel, data) {
         if (this.state !== "running")
             throw rttError("RTT_NOT_RUNNING", `RTT is ${this.state || "stopped"}`, { state: this.state });
         const down = this.channels?.up?.find((entry) => entry.index === channel)?.downChannel ?? channel;
-        const socket = this._sockets.get(down);
-        if (!socket || socket.destroyed)
+        const hasDownBuffer = !!this.channels?.down?.some((entry) => entry.index === down && entry.size > 0);
+        if (!this._transport?.write)
             throw rttError("RTT_CHANNEL_DISCONNECTED", `RTT channel ${down} has no data connection`, { channel });
-        if (!this.channels?.down?.some((entry) => entry.index === down && entry.size > 0))
-            throw rttError("RTT_INPUT_UNAVAILABLE", `RTT channel ${down} has no down buffer`, { channel });
-        if (socket.writableNeedDrain)
-            throw rttError("RTT_INPUT_BUSY", `RTT channel ${channel} is still sending input`, { channel });
-        const bytes = Buffer.isBuffer(data) ? data : Buffer.from(String(data ?? ""), "utf8");
-        if (bytes.length > MAX_WRITE_BYTES)
-            throw rttError("RTT_WRITE_TOO_LARGE", `RTT input is limited to ${MAX_WRITE_BYTES} bytes per line`, {
-                channel,
-                bytes: bytes.length,
-                maxBytes: MAX_WRITE_BYTES
-            });
-        if (!bytes.length) return 0;
-        socket.write(bytes);
-        return bytes.length;
+        return this._transport.write(down, data, {
+            displayChannel: channel,
+            hasDownBuffer,
+            session: this._hostSession
+        });
     }
 
     // Manual start. Resolves once the attachment is launched; the retry ladder finishes in the background and
@@ -220,8 +234,36 @@ class RttController {
             if (this.state === "running" || this.state === "starting") return this.status();
             if (this.state === "stop-failed") throw this._exitUnconfirmed();
             if (origin === "auto" && (this.state !== "stopped" || !this._selectHost()?.session)) return this.status();
+            const interrupts = this._interrupts;
+            let selection = this._selectHost();
+            this.host._backendRouter?.assertAvailable("rtt", { session: selection?.session });
             const settings = rttStartSettings(this._settings(), origin);
-            const selection = this._selectHost();
+            if (selection?.blocked === "sampling-incompatible") {
+                const router = this.host._backendRouter;
+                const sampling = this.host._sampling;
+                const currentId = sampling.session.options?.backendId || sampling.session.backendId;
+                if (router?.getBackend(currentId)?.activationMode !== "auto-overlay")
+                    throw rttError("BACKEND_UNSUPPORTED", "The active sampling session cannot share RTT");
+                router.assertAvailable("rtt", { allowOverlay: false });
+                router.assertAvailable("sampling", {
+                    allowOverlay: false,
+                    host: this.host,
+                    activeItems: sampling.activeReadPlan()
+                });
+                this.switchingSamplingHost = true;
+                try {
+                    await sampling.refreshSamplingPlan();
+                } finally {
+                    this.switchingSamplingHost = false;
+                }
+                selection = this._selectHost();
+                if (interrupts !== this._interrupts) {
+                    this._autoHost = selection?.session;
+                    return this.status();
+                }
+                if (!selection?.session)
+                    throw rttError("BACKEND_UNSUPPORTED", "No compatible sampling session is available for RTT");
+            }
             if (selection?.blocked === "multicore")
                 throw rttError("RTT_MULTICORE_UNSUPPORTED", "RTT control is unavailable for multicore debug sessions");
             if (selection?.blocked) throw probeBusy("The debug server is starting; start RTT once it is ready");
@@ -244,7 +286,6 @@ class RttController {
             this._stallRecovered = false;
             this.recovery = null;
             this.error = null;
-            const interrupts = this._interrupts;
             if (!selection) {
                 try {
                     await this._startOwnSession();
@@ -282,6 +323,9 @@ class RttController {
     // everything first. The user's intent is kept: the controller re-attaches when the next session appears.
     // Returns null when nothing is held, so callers stay synchronous in the common case.
     yieldForRestart(operation) {
+        // A manual RTT start is waiting on this very sampling restart in the RTT queue.
+        if (operation === "liveWatch" && this.switchingSamplingHost && !this._ownSession && !this._hostSession)
+            return null;
         if (!this.holdsProbe()) return null;
         return this._yield(operation, false);
     }
@@ -391,8 +435,11 @@ class RttController {
                 return { blocked: "debug-starting" };
             return { session: managed, source: "debug-server" };
         }
-        if (this.host._sampling?.running && this.host._sampling.session)
-            return { session: this.host._sampling.session, source: "live-watch" };
+        if (this.host._sampling?.running && this.host._sampling.session) {
+            const session = this.host._sampling.session;
+            if (session.capabilities?.rtt === false) return { blocked: "sampling-incompatible" };
+            return { session, source: "live-watch" };
+        }
         return null;
     }
 
@@ -464,6 +511,7 @@ class RttController {
     // (session changes) must not produce unhandled rejections.
     _attach(interrupts = this._interrupts) {
         const run = ++this._attachRun;
+        this._transport = null;
         this.state = "starting";
         this.reason = null;
         this._yieldOperation = null;
@@ -477,9 +525,10 @@ class RttController {
     // `rtt start` searches once, so a miss repeats it; once found, an empty listing only polls the listing.
     async _attemptStart(run, fullStart, interrupts = this._interrupts) {
         try {
+            this._transport ||= this._resolveTransport(this._hostSession);
             const result = fullStart
                 ? await this._startRtt(interrupts)
-                : await this._session().rttControl({ operation: "channels" });
+                : await this._transport.listChannels(this._session());
             if (!result) return null;
             this.channels = result.channels;
             if (result.channels?.up?.length)
@@ -527,23 +576,11 @@ class RttController {
                 );
             this._assertModeIdentity();
         }
-        let failure = null;
-        for (const block of scanSlices(this._block)) {
-            if (this._interrupts !== interrupts) return null;
-            const request = { operation: "start", block, pollingIntervalMs: settings.pollingIntervalMs };
-            try {
-                return await this._session().rttControl(request);
-            } catch (error) {
-                if (error?.code === "OPENOCD_RPC_TIMEOUT" && !block.exact)
-                    throw rttError("RTT_SCAN_TIMEOUT", `RTT control block search stalled: ${error.message}`, {
-                        address: `0x${block.address.toString(16)}`,
-                        size: block.size
-                    });
-                if (!error?.retryable) throw error;
-                failure = error;
-            }
-        }
-        throw failure;
+        return this._transport.startBlock(this._session(), {
+            block: this._block,
+            pollingIntervalMs: settings.pollingIntervalMs,
+            isInterrupted: () => this._interrupts !== interrupts
+        });
     }
 
     // Backoff ladder over _attemptStart. timeoutCode names what the exhausted ladder failed on.
@@ -578,7 +615,7 @@ class RttController {
         const selected = this._runSettings?.channels;
         if (selected === undefined) {
             this.missingChannels = [];
-            return channels.up.slice(0, MAX_SERVER_COMMANDS);
+            return channels.up.slice(0, this._transport?.maxChannels || MAX_SERVER_COMMANDS);
         }
         const indices = selected.map((entry) => entry.index);
         const available = new Set(channels.up.map((channel) => channel.index));
@@ -602,77 +639,78 @@ class RttController {
                 };
             })
         };
-        const servers = [];
-        for (const entry of this._serverPlan()) {
-            const port = await this._findFreePort();
-            if (!port) throw rttError("RTT_PORT_UNAVAILABLE", "No free local port for an RTT server");
-            servers.push({ port, ...entry });
-        }
-        try {
-            await this._session().rttControl({ operation: "serverStart", servers });
-        } catch (error) {
-            // A failed batch leaves the servers before it running on a host that outlives this attachment.
-            const started = servers.slice(0, error?.details?.executed ?? 0);
-            if (started.length)
-                await this._session()
-                    .rttControl({ operation: "serverStop", ports: started.map((server) => server.port) })
-                    .catch(() => {});
-            throw error;
-        }
-        this._servers = servers;
-        const generation = ++this._bufferGeneration;
-        this._buffers = new Map(up.map((channel) => [channel.index, new RttBuffer({ generation })]));
-        this._rates = new Map(
-            up.map((channel) => [channel.index, { bytes: 0, time: this.clock.monotonicMs(), rate: null }])
-        );
-        this._stallWatch.clear();
-        this.targetTelemetry = {
-            available: false,
-            reason: this._block.exact ? "RTT_TELEMETRY_PENDING" : "RTT_EXACT_ADDRESS_REQUIRED",
-            sampledAt: null,
-            channels: []
-        };
-        this.state = "running";
-        this.error = null;
-        this._retry = null;
-        this._postStatus();
-        if (this._modeOverrides().length) {
-            this._modeConnectTimer = this.clock.schedule(() => {
-                this._modeConnectTimer = null;
-                void this._enqueue(async () => {
-                    if (
-                        run !== this._attachRun ||
-                        !this.channels?.up.some((channel) => channel.modeState === "pending")
-                    )
-                        return;
-                    await this._fail(
-                        rttError(
-                            "RTT_CHANNEL_DISCONNECTED",
-                            "RTT receiver connections did not become ready before the mode deadline"
+        let opened = false;
+        const onOpened = ({ servers = [] } = {}) => {
+            if (opened || run !== this._attachRun || this.state !== "starting") return;
+            opened = true;
+            this._servers = servers;
+            const generation = ++this._bufferGeneration;
+            this._buffers = new Map(up.map((channel) => [channel.index, new RttBuffer({ generation })]));
+            this._rates = new Map(
+                up.map((channel) => [channel.index, { bytes: 0, time: this.clock.monotonicMs(), rate: null }])
+            );
+            this._stallWatch.clear();
+            this.targetTelemetry = {
+                available: false,
+                reason: this._block.exact ? "RTT_TELEMETRY_PENDING" : "RTT_EXACT_ADDRESS_REQUIRED",
+                sampledAt: null,
+                channels: []
+            };
+            this.state = "running";
+            this.error = null;
+            this._retry = null;
+            this._postStatus();
+            if (this._modeOverrides().length) {
+                this._modeConnectTimer = this.clock.schedule(() => {
+                    this._modeConnectTimer = null;
+                    void this._enqueue(async () => {
+                        if (
+                            run !== this._attachRun ||
+                            !this.channels?.up.some((channel) => channel.modeState === "pending")
                         )
-                    );
-                });
-            }, MODE_CONNECT_TIMEOUT_MS);
-        }
-        for (const server of servers) this._connectChannel(run, server);
-        this._scheduleMetrics(run);
-    }
-
-    // `rtt server start` couples a port to one channel number in both directions, so input for a differently numbered
-    // down channel needs a server of its own. Its up data, if that channel has any, is read and dropped.
-    _serverPlan() {
-        const { up, down = [] } = this.channels;
-        const inputs = new Set(up.map((channel) => channel.downChannel));
-        for (const channel of up) inputs.delete(channel.index);
-        const plan = [
-            ...up.map((channel) => ({ channel: channel.index })),
-            ...[...inputs]
-                .filter((index) => down.some((channel) => channel.index === index && channel.size > 0))
-                .map((channel) => ({ channel, inputOnly: true }))
-        ];
-        if (plan.length > MAX_SERVER_COMMANDS)
-            throw rttError("RTT_INVALID_CHANNELS", `RTT uses at most ${MAX_SERVER_COMMANDS} channel servers`);
-        return plan;
+                            return;
+                        await this._fail(
+                            rttError(
+                                "RTT_CHANNEL_DISCONNECTED",
+                                "RTT receiver connections did not become ready before the mode deadline"
+                            )
+                        );
+                    });
+                }, MODE_CONNECT_TIMEOUT_MS);
+            }
+            this._scheduleMetrics(run);
+        };
+        const result = await this._transport.openChannels(this._session(), {
+            up: this.channels.up,
+            down: this.channels.down || [],
+            onOpened,
+            isActive: () => run === this._attachRun && this.state === "running",
+            onConnected: (channel) => {
+                if (run !== this._attachRun || this.state !== "running") return;
+                this._recoveredChannels.delete(channel);
+                this._postStatus();
+                if (this._modeOverrides().length) {
+                    const interrupts = this._interrupts;
+                    void this._enqueue(() => this._applyModes(run, interrupts));
+                }
+            },
+            onData: (channel, chunk) => {
+                if (!opened || run !== this._attachRun || this.state !== "running") return;
+                const buffer = this._buffers.get(channel);
+                if (!buffer) return;
+                buffer.append(chunk);
+                this._stallRecovered = false;
+                try {
+                    this.onData(channel);
+                } catch {
+                    /* A data consumer must not break the transport. */
+                }
+            },
+            onChannelLost: (channel) => {
+                void this._enqueue(() => this._recoverChannel(run, channel));
+            }
+        });
+        if (!opened) onOpened(result || {});
     }
 
     _modeOverrides() {
@@ -707,10 +745,7 @@ class RttController {
     }
 
     _receiversReady() {
-        return this._servers.every((server) => {
-            const socket = this._sockets.get(server.channel);
-            return socket && !socket.destroyed;
-        });
+        return this._transport?.allReceiversReady ? this._transport.allReceiversReady() : true;
     }
 
     async _applyModes(run, interrupts) {
@@ -719,11 +754,13 @@ class RttController {
         if (!pending.length || !this._receiversReady()) return;
         const completed = [];
         try {
+            if (typeof this._transport?.setMode !== "function") {
+                throw rttError("BACKEND_UNSUPPORTED", "Active RTT transport does not support channel mode overrides");
+            }
             for (const channel of pending) {
                 if (run !== this._attachRun || interrupts !== this._interrupts || !this._receiversReady()) return;
                 this._assertModeIdentity();
-                const result = await this._session().rttControl({
-                    operation: "setMode",
+                const result = await this._transport.setMode(this._session(), {
                     block: this._block,
                     channel: channel.index,
                     mode: channel.desiredMode
@@ -786,11 +823,19 @@ class RttController {
     async _sampleTarget(run) {
         const session = this._hostSession;
         if (!this._block?.exact) return;
+        if (typeof this._transport?.readTelemetry !== "function") {
+            this.targetTelemetry = {
+                available: false,
+                reason: "RTT_TELEMETRY_UNSUPPORTED",
+                sampledAt: null,
+                channels: []
+            };
+            return;
+        }
         // A pending sample may outlive a timer cycle; stop showing a previous sample as current while it waits.
         this.targetTelemetry = { available: false, reason: "RTT_TELEMETRY_PENDING", sampledAt: null, channels: [] };
         try {
-            const { snapshot } = await session.rttControl({
-                operation: "snapshot",
+            const { snapshot } = await this._transport.readTelemetry(session, {
                 block: this._block,
                 channels: this.channels.up.map((channel) => channel.index)
             });
@@ -811,7 +856,7 @@ class RttController {
                               ? "applied"
                               : "mismatch";
             }
-            this._watchStall(run, snapshot.channels);
+            if (this._transport?.supportsStallWatchdog !== false) this._watchStall(run, snapshot.channels);
         } catch (error) {
             if (run !== this._attachRun || session !== this._hostSession || this.state !== "running") return;
             this.targetTelemetry = {
@@ -875,70 +920,8 @@ class RttController {
         await this._attach();
     }
 
-    // Connects one up channel's data port. OpenOCD may need a moment to bind it, so failures retry with backoff;
-    // once connected, data flows into the channel buffer without further host polling.
-    _connectChannel(run, server) {
-        let attempts = 0;
-        const attempt = () => {
-            if (run !== this._attachRun) return;
-            const buffer = this._buffers.get(server.channel);
-            if (!buffer && !server.inputOnly) return;
-            const socket = this.net.connect({ host: "127.0.0.1", port: server.port });
-            this._pendingSockets.add(socket);
-            socket.setNoDelay?.(true);
-            socket.on("connect", () => {
-                this._pendingSockets.delete(socket);
-                if (run !== this._attachRun) {
-                    socket.destroy();
-                    return;
-                }
-                attempts = 0;
-                this._recoveredChannels.delete(server.channel);
-                this._sockets.set(server.channel, socket);
-                this._postStatus();
-                if (this._modeOverrides().length) {
-                    const interrupts = this._interrupts;
-                    void this._enqueue(() => this._applyModes(run, interrupts));
-                }
-            });
-            socket.on("data", (chunk) => {
-                if (!buffer) return;
-                buffer.append(chunk);
-                this._stallRecovered = false;
-                try {
-                    this.onData(server.channel);
-                } catch {
-                    /* A data consumer must not break the socket. */
-                }
-            });
-            socket.on("error", () => {});
-            socket.on("close", () => {
-                this._pendingSockets.delete(socket);
-                if (this._sockets.get(server.channel) === socket) this._sockets.delete(server.channel);
-                if (run !== this._attachRun || this.state !== "running") return;
-                attempts++;
-                if (attempts > CONNECT_MAX_ATTEMPTS) {
-                    void this._enqueue(() => this._recoverChannel(run, server.channel));
-                    return;
-                }
-                const delayMs = Math.min(
-                    CONNECT_FIRST_DELAY_MS * CONNECT_BACKOFF_FACTOR ** (attempts - 1),
-                    CONNECT_MAX_DELAY_MS
-                );
-                this._connectTimers.set(
-                    server.channel,
-                    this.clock.schedule(() => {
-                        this._connectTimers.delete(server.channel);
-                        attempt();
-                    }, delayMs)
-                );
-            });
-        };
-        attempt();
-    }
-
-    // A data port that stays closed means OpenOCD no longer serves the channel. One fresh attachment restarts RTT and
-    // its servers; a channel that still cannot connect after that ends the run instead of leaving it running dead.
+    // A data port that stays closed means the transport no longer serves the channel. One fresh attachment restarts
+    // RTT and its channels; a channel that still cannot connect after that ends the run instead of leaving it dead.
     async _recoverChannel(run, channel) {
         if (run !== this._attachRun || this.state !== "running") return;
         if (this._recoveredChannels.has(channel)) {
@@ -954,6 +937,13 @@ class RttController {
 
     // Starts the lightweight standalone session RTT owns when no other session holds the probe.
     async _startOwnSession() {
+        const resolved = this.host._backendRouter?.requireOperation("rtt");
+        if (
+            resolved &&
+            (typeof resolved.facet.prepareOwnSessionOptions !== "function" ||
+                typeof resolved.facet.createOwnSession !== "function")
+        )
+            throw rttError("BACKEND_UNSUPPORTED", `Backend ${resolved.backend.id} requires a running host for RTT`);
         if (
             this.host._downloadRunning ||
             this.host._chipInfoRunning ||
@@ -964,49 +954,61 @@ class RttController {
         const lease = this.host._probeCoordinator.acquire("rtt");
         this._lease = lease;
         try {
-            const debuggerCfg =
-                this.host._context.workspaceState.get(CACHE_KEYS.debugger) ||
-                (await this.host._probeConnectionService.resolveProbe());
-            const mcuCore = this.host._context.workspaceState.get(CACHE_KEYS.mcuCore);
-            if (!debuggerCfg || !mcuCore)
-                throw rttError("CONFIG_INCOMPLETE", "Select the probe and target before starting RTT");
-            const configuration = this._vscode.workspace.getConfiguration("emberprobe");
-            const executable = await this.host._resolveOpenOcdPath(configuration.get("openocdPath", "openocd"));
-            if (!executable) throw rttError("OPENOCD_NOT_READY", "OpenOCD is not available");
-            const { cwd } = this.host._commandContext();
-            const connection = await this.host._probeConnectionService.prepare({
-                executable,
-                probe: debuggerCfg,
-                target: mcuCore,
-                sampling: true
-            });
-            const port = await this.host._resolveTclPort(configuration);
-            const session = new this._ManagedOpenOcdSession(
-                {
+            let session;
+            const handlers = {
+                onConnectionConfirmed: () => {
+                    if (!lease.released && this._hostSession === session)
+                        void this.host._probeConnectionService.recordSuccess(session.options);
+                },
+                onDisconnect: () => {
+                    void this._enqueue(async () => {
+                        if (this._ownSession === session && this.state !== "stop-failed")
+                            await this._stopInternal("host-lost");
+                    });
+                }
+            };
+            if (resolved) {
+                const options = await resolved.facet.prepareOwnSessionOptions({ host: this.host });
+                this.host._backendRouter.assertOperationCurrent(resolved, "rtt");
+                session = resolved.facet.createOwnSession(
+                    { ...options, backendId: resolved.backend.id },
+                    handlers,
+                    this._ManagedOpenOcdSession
+                );
+            } else {
+                const debuggerCfg =
+                    this.host._context.workspaceState.get(CACHE_KEYS.debugger) ||
+                    (await this.host._probeConnectionService.resolveProbe());
+                const mcuCore = this.host._context.workspaceState.get(CACHE_KEYS.mcuCore);
+                if (!debuggerCfg || !mcuCore)
+                    throw rttError("CONFIG_INCOMPLETE", "Select the probe and target before starting RTT");
+                const configuration = this._vscode.workspace.getConfiguration("emberprobe");
+                const executable = await this.host._resolveOpenOcdPath(configuration.get("openocdPath", "openocd"));
+                if (!executable) throw rttError("OPENOCD_NOT_READY", "OpenOCD is not available");
+                const { cwd } = this.host._commandContext();
+                const connection = await this.host._probeConnectionService.prepare({
                     executable,
-                    isolated: true,
-                    transport: configuration.get("transport", "auto"),
                     probe: debuggerCfg,
                     target: mcuCore,
-                    ...connection,
-                    adaptiveAdapterSpeed: false,
-                    cwd,
-                    port,
-                    intervalMs: 10000
-                },
-                {
-                    onConnectionConfirmed: () => {
-                        if (!lease.released && this._hostSession === session)
-                            void this.host._probeConnectionService.recordSuccess(session.options);
+                    sampling: true
+                });
+                const port = await this.host._resolveTclPort(configuration);
+                session = new this._ManagedOpenOcdSession(
+                    {
+                        executable,
+                        isolated: true,
+                        transport: configuration.get("transport", "auto"),
+                        probe: debuggerCfg,
+                        target: mcuCore,
+                        ...connection,
+                        adaptiveAdapterSpeed: false,
+                        cwd,
+                        port,
+                        intervalMs: 10000
                     },
-                    onDisconnect: () => {
-                        void this._enqueue(async () => {
-                            if (this._ownSession === session && this.state !== "stop-failed")
-                                await this._stopInternal("host-lost");
-                        });
-                    }
-                }
-            );
+                    handlers
+                );
+            }
             this._ownSession = session;
             await session.start();
             if (lease.released) throw rttError("RTT_CANCELLED", "The RTT session was cancelled");
@@ -1098,20 +1100,8 @@ class RttController {
 
     // The attachment without its host: a restart keeps the session and its lease.
     async _detachRtt() {
-        for (const socket of this._sockets.values()) socket.destroy();
-        for (const socket of this._pendingSockets) socket.destroy();
-        this._pendingSockets.clear();
-        this._sockets.clear();
-        const session = this._hostSession;
-        if (session?.rttControl) {
-            if (this._servers.length)
-                await session
-                    .rttControl({
-                        operation: "serverStop",
-                        ports: this._servers.map((server) => server.port)
-                    })
-                    .catch(() => {});
-            await session.rttControl({ operation: "stop" }).catch(() => {});
+        if (this._transport?.close) {
+            await this._transport.close(this._hostSession);
         }
         this._buffers.clear();
         this._rates.clear();
@@ -1153,8 +1143,7 @@ class RttController {
             this.clock.cancel(this._retryTimer);
             this._retryTimer = null;
         }
-        for (const timer of this._connectTimers.values()) this.clock.cancel(timer);
-        this._connectTimers.clear();
+        this._transport?.cancelTimers?.();
     }
 
     _session() {

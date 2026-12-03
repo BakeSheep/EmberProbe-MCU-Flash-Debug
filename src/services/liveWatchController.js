@@ -10,6 +10,7 @@ const {
 } = require("../samplingFrequency");
 const { writeConnectionIdentity } = require("../writeAuthorization");
 const { serializeError, toUiError } = require("./errorEnvelope");
+const { startStandaloneSamplingSession, stopSamplingSession, exitUnconfirmed } = require("./samplingSessionLauncher");
 const { collectRuntimeHistoryLeaves } = require("./liveWatchService");
 const { RuntimeSampleHold } = require("./runtimeSampleHold");
 const { HostLoopDelay } = require("./hostLoopDelay");
@@ -34,6 +35,7 @@ const { normalizeAdapterSpeed } = require("../../skills/_emberprobe/probe-connec
 const { clampManualSamplingSpeedKhz, isValidManualSamplingSpeedKhz } = require("../samplingSpeed");
 const { CACHE_KEYS } = require("../cacheKeys");
 const { SYSTEM_CLOCK } = require("../samplingClock");
+const { DEFAULT_SAMPLING_LIMITS, normalizeTelemetryMetrics } = require("../backends/contract");
 
 // Waveform sampling without a rate cap (the slider's "Max rate" notch), remembered per workspace.
 const UNLIMITED_SAMPLING_STATE_KEY = "liveWatch.unlimitedSampling";
@@ -47,15 +49,17 @@ function latestByName(pending, next) {
     return [...new Map([...(pending || []), ...(next || [])].map((sample) => [sample.name, sample])).values()];
 }
 
-function assertSamplingFrequency(frequencyHz) {
+function assertSamplingFrequency(frequencyHz, limits = DEFAULT_SAMPLING_LIMITS) {
+    const minHz = limits?.minFrequencyHz ?? DEFAULT_SAMPLING_LIMITS.minFrequencyHz;
+    const maxHz = limits?.maxFrequencyHz ?? DEFAULT_SAMPLING_LIMITS.maxFrequencyHz;
     if (
         typeof frequencyHz !== "number" ||
         !Number.isFinite(frequencyHz) ||
-        frequencyHz < 0.1 ||
-        frequencyHz > 200 ||
+        frequencyHz < minHz ||
+        frequencyHz > maxHz ||
         Math.abs(frequencyHz * 10 - Math.round(frequencyHz * 10)) > 1e-8
     )
-        throw Object.assign(new Error("Sampling frequency must be 0.1 to 200 Hz in 0.1 Hz steps"), {
+        throw Object.assign(new Error(`Sampling frequency must be ${minHz} to ${maxHz} Hz in 0.1 Hz steps`), {
             code: "INVALID_SAMPLE_FREQUENCY"
         });
 }
@@ -191,7 +195,7 @@ class LiveWatchController {
         return plan.allowed;
     }
     chartConsumers() {
-        if (!this.intent || !this.agentChart) return this.host._livePanels.values();
+        if ((!this.intent && !this._drainingSession) || !this.agentChart) return this.host._livePanels.values();
         const entries = [...this.host._livePanels.values()];
         if (!entries.some((entry) => entry.watchKey === this.agentChart.watchKey)) entries.push(this.agentChart);
         return entries;
@@ -365,6 +369,7 @@ class LiveWatchController {
         return map;
     }
     async refreshSamplingPlan() {
+        if (this.closing || this.exitUnconfirmed) return;
         this._refreshPointerPeripherals();
         const active = this.activeReadPlan();
         // A changed plan (watch list, opened paths) gives runtime trees a new shape; keep no old ones.
@@ -405,7 +410,7 @@ class LiveWatchController {
                             : allowed.length
                               ? "live.debugTclDegraded"
                               : "live.needVar",
-                        source: "openocd",
+                        source: this.host.debugLaunch.managedServer.options?.backendId || "openocd",
                         canRead: enabled,
                         canWrite: enabled,
                         snapshotReady: enabled,
@@ -421,7 +426,7 @@ class LiveWatchController {
                                 error.code === "LIVE_READ_BUDGET_EXCEEDED"
                                     ? "live.runtimeBudgetExceeded"
                                     : "live.runtimeAddressRejected",
-                            source: "openocd",
+                            source: this.host.debugLaunch.managedServer.options?.backendId || "openocd",
                             canRead: false,
                             canWrite: false,
                             snapshotReady: false,
@@ -444,6 +449,19 @@ class LiveWatchController {
         if (this.session) {
             const waiting = !active.length && this.treesClosed();
             if (active.length || waiting) {
+                const router = this.host._backendRouter;
+                if (
+                    router &&
+                    active.length &&
+                    (this.host._rtt?.switchingSamplingHost ||
+                        !router.canKeepSamplingSession(this.session, { host: this.host }, active) ||
+                        router.shouldUpgradeSamplingSession(this.session, { host: this.host }, active))
+                ) {
+                    const stopped = this.stop({ preserveIntent: true });
+                    if (stopped) await stopped;
+                    if (this.intent) await this.start(undefined, this.intervalMs, "refresh");
+                    return;
+                }
                 // Closing the last tree keeps the connection, so opening one again need not reconnect.
                 this.applySamplingPlan(this.session, active);
                 if (waiting) this.host._postConsumerStatuses({ key: "live.needVar" });
@@ -509,6 +527,9 @@ class LiveWatchController {
             clock
         };
     }
+    _samplingLimits() {
+        return this.host?._backendRouter?.samplingLimits?.() || DEFAULT_SAMPLING_LIMITS;
+    }
     async configure(params) {
         const invalid = (message) => Object.assign(new Error(message), { code: "INVALID_PARAMS" });
         if (!params || typeof params !== "object" || Array.isArray(params)) throw invalid("Expected sampling settings");
@@ -519,7 +540,7 @@ class LiveWatchController {
         )
             throw invalid("Provide at least one supported sampling setting");
         const { frequencyHz, unlimited, pointerExpandedOnly, clock } = params;
-        if (frequencyHz !== undefined) assertSamplingFrequency(frequencyHz);
+        if (frequencyHz !== undefined) assertSamplingFrequency(frequencyHz, this._samplingLimits());
         if ([unlimited, pointerExpandedOnly].some((value) => value !== undefined && typeof value !== "boolean"))
             throw invalid("unlimited and pointerExpandedOnly must be booleans");
         if (clock !== undefined) {
@@ -605,6 +626,7 @@ class LiveWatchController {
                   ? adaptiveStats.effectiveKhz
                   : this.lastAdaptiveSpeedKhz
             : null;
+        const limits = this.host?._backendRouter ? this._samplingLimits() : null;
         return {
             type: "samplingSpeedConfig",
             adaptive,
@@ -615,7 +637,8 @@ class LiveWatchController {
             adaptiveState: adaptiveStats?.state ?? null,
             adaptiveReason: adaptiveStats?.reason ?? null,
             manualSpeedKhz: this.lastManualSpeedKhz,
-            locked: this._isSamplingSpeedLocked()
+            locked: this._isSamplingSpeedLocked(),
+            ...(limits ? { limits } : {})
         };
     }
     broadcastSamplingSpeedState() {
@@ -635,17 +658,25 @@ class LiveWatchController {
                 code: "PROBE_CONFIGURATION_BUSY",
                 i18nKey: "lw.samplingClockLocked"
             });
+        const limits = this._samplingLimits();
         const adaptive = params.adaptive;
         let targetKhz = 0;
         if (!adaptive) {
             if (params.speedKhz !== undefined) {
-                if (!isValidManualSamplingSpeedKhz(params.speedKhz))
-                    throw Object.assign(new Error("Sampling clock must be 1000 to 20000 kHz in 1000 kHz steps"), {
-                        code: "INVALID_PARAMS"
-                    });
+                if (!isValidManualSamplingSpeedKhz(params.speedKhz, limits))
+                    throw Object.assign(
+                        new Error(
+                            `Sampling clock must be ${limits.minClockKhz} to ${limits.maxClockKhz} kHz in ${limits.clockStepKhz} kHz steps`
+                        ),
+                        { code: "INVALID_PARAMS" }
+                    );
                 targetKhz = params.speedKhz;
             } else {
-                targetKhz = clampManualSamplingSpeedKhz(this.lastAdaptiveSpeedKhz ?? this.lastManualSpeedKhz, 2000);
+                targetKhz = clampManualSamplingSpeedKhz(
+                    this.lastAdaptiveSpeedKhz ?? this.lastManualSpeedKhz,
+                    2000,
+                    limits
+                );
             }
             this.lastManualSpeedKhz = targetKhz;
             await this.host._context.workspaceState.update(MANUAL_SAMPLING_SPEED_STATE_KEY, targetKhz);
@@ -670,7 +701,7 @@ class LiveWatchController {
         return this.unlimitedEnabled();
     }
     _unlimitedChanged() {
-        // Only the standalone OpenOCD session honours the flag; debug sessions keep their adaptive budget.
+        // Only the standalone session honours the flag; debug sessions keep their adaptive budget.
         if (this.session && !this.host._debugBridge.hasSession) {
             const active = this.activeReadPlan();
             if (active.length) this.applySamplingPlan(this.session, active);
@@ -679,13 +710,19 @@ class LiveWatchController {
         for (const entry of this.host._livePanels.values()) entry.post(state);
     }
     setIntervalMs(intervalMs, frequencyHz) {
-        const value = clampSamplingIntervalMs(intervalMs, intervalMsFromHz(this.frequencyHz));
+        const limits = this._samplingLimits();
+        const value = clampSamplingIntervalMs(
+            intervalMs,
+            intervalMsFromHz(this.frequencyHz, limits.maxFrequencyHz, limits.minFrequencyHz),
+            limits.minIntervalMs,
+            limits.maxIntervalMs
+        );
         this.frequencyHz =
             frequencyHz === undefined
                 ? value === this.intervalMs
                     ? this.frequencyHz
-                    : frequencyHzFromInterval(value)
-                : normalizeFrequencyHz(frequencyHz);
+                    : frequencyHzFromInterval(value, limits.maxFrequencyHz, limits.minFrequencyHz)
+                : normalizeFrequencyHz(frequencyHz, DEFAULT_FREQUENCY_HZ, limits.maxFrequencyHz, limits.minFrequencyHz);
         this.intervalMs = value;
         if (this.session) this.session.setIntervalMs(value);
         this.host.debugLaunch.managedServer?.setIntervalMs?.(value);
@@ -693,9 +730,15 @@ class LiveWatchController {
         return value;
     }
     async saveFrequency(frequencyHz) {
-        assertSamplingFrequency(frequencyHz);
-        const value = normalizeFrequencyHz(frequencyHz);
-        this.setIntervalMs(intervalMsFromHz(value), value);
+        const limits = this._samplingLimits();
+        assertSamplingFrequency(frequencyHz, limits);
+        const value = normalizeFrequencyHz(
+            frequencyHz,
+            DEFAULT_FREQUENCY_HZ,
+            limits.maxFrequencyHz,
+            limits.minFrequencyHz
+        );
+        this.setIntervalMs(intervalMsFromHz(value, limits.maxFrequencyHz, limits.minFrequencyHz), value);
         this.savingFrequency = true;
         try {
             await this._vscode.workspace
@@ -729,6 +772,8 @@ class LiveWatchController {
                         limitedBy: status.limitedBy,
                         adapterSpeedKhz: status.adapterSpeedKhz,
                         adaptiveSpeed: status.adaptiveSpeed,
+                        ...(status.activeBackend ? { activeBackend: status.activeBackend } : {}),
+                        ...(status.telemetryMetrics ? { telemetryMetrics: status.telemetryMetrics } : {}),
                         archive: this.host._samplingArchiveBudget()
                     });
                 if (composites.length)
@@ -823,6 +868,13 @@ class LiveWatchController {
             }
         }
         this.flushSidebarSamples();
+    }
+    handleRawSampleFrames(frames, consumers) {
+        if (!Array.isArray(frames) || !frames.length) return;
+        for (const frame of frames) {
+            if (!frame || !Array.isArray(frame.samples)) continue;
+            this.handleRawSamples(frame.samples, frame.t ?? Date.now(), consumers);
+        }
     }
     handleRawSamples(samples, t, consumers) {
         // Every source (managed sampling, worker, paused DAP reads) passes the same hold, so a runtime
@@ -963,10 +1015,16 @@ class LiveWatchController {
         this.host._postConsumerStatuses(this.status());
     }
     status() {
+        const standaloneBackendId =
+            this.session?.options?.backendId ||
+            this.session?.backendId ||
+            this.host._backendRouter?.activeBackend?.().id ||
+            "openocd";
         const status = this.host._samplingCoordinator.status({
             intent: this.intent,
             bridge: this.host._debugBridge,
             standaloneRunning: this.running,
+            standaloneBackendId,
             managedServer: this.host.debugLaunch.managedServer,
             agentStatus: this.host._agentOps._samplingStatus
         });
@@ -981,14 +1039,24 @@ class LiveWatchController {
             });
         }
         const session = this.host.debugLaunch.managedServer || this.session;
-        if (session?.options?.settingsIdentity) {
+        const sessionBackend = session?.options?.backendId || session?.backendId;
+        const customSession = sessionBackend && sessionBackend !== "openocd";
+        if (
+            customSession &&
+            !this.host._debugBridge?.paused &&
+            (session.capabilities?.write === false || typeof session.writeAndVerify !== "function")
+        )
+            status.canWrite = false;
+        if (session?.options?.settingsIdentity || (customSession && this.host._writes)) {
             try {
-                this.host._probeConnectionService.assertCurrent(session);
+                if (!customSession) this.host._probeConnectionService.assertCurrent(session);
                 status.connection = this.host.debugLaunch.managedGroup
                     ? this.host._debugBridge.activeSession
                         ? this.host._writes.sessionConnection(this.host._debugBridge)
                         : undefined
-                    : writeConnectionIdentity(session.options);
+                    : customSession
+                      ? this.host._writes.sessionConnection(session)
+                      : writeConnectionIdentity(session.options);
             } catch (error) {
                 status.canWrite = false;
                 status.connectionStale = true;
@@ -1027,6 +1095,16 @@ class LiveWatchController {
         status.droppedBatches = stats?.droppedBatches ?? 0;
         status.adapterSpeedKhz = stats?.adapterSpeedKhz ?? null;
         status.adaptiveSpeed = stats?.adaptiveSpeed ?? null;
+        const activeBackendId = session?.options?.backendId || session?.backendId || standaloneBackendId;
+        if (this.host._backendRouter) {
+            const backend = this.host._backendRouter.getBackend(activeBackendId);
+            status.backendId = activeBackendId;
+            status.activeBackend = { id: activeBackendId, label: backend?.displayName || activeBackendId };
+            status.limits = this._samplingLimits();
+        }
+        if (Array.isArray(stats?.telemetryMetrics) && stats.telemetryMetrics.length) {
+            status.telemetryMetrics = normalizeTelemetryMetrics(stats.telemetryMetrics);
+        }
         if (!this.host._debugBridge?.hasSession && stats) this.captureAdaptiveSpeed(stats);
         // The event-loop monitor wakes the host periodically, so it runs only while sampling is requested.
         if (status.running) status.hostLoopDelayMs = (this._hostLoopDelay ||= new HostLoopDelay()).maxMs();
@@ -1071,6 +1149,7 @@ class LiveWatchController {
         for (const n of map.keys()) if (!names.has(n)) map.delete(n);
     }
     start(items, intervalMs, consumer = "graph", interactive = ["graph", "sidebar"].includes(consumer)) {
+        if (this.exitUnconfirmed) return Promise.reject(exitUnconfirmed());
         if ((consumer === "refresh" || consumer === "restore") && !this.intent) return Promise.resolve();
         if (this.stopPromise || this._startPromise)
             return Promise.reject(Object.assign(new Error(this.host._t("live.starting")), { code: "PROBE_BUSY" }));
@@ -1141,12 +1220,16 @@ class LiveWatchController {
         if (this.host._agentOps.readRunning)
             throw Object.assign(new Error(this.host._t("live.agentReading")), { i18nKey: "live.agentReading" });
         if (this.starting) throw Object.assign(new Error(this.host._t("live.starting")), { i18nKey: "live.starting" });
-        const debuggerCfg =
-            this.host._context.workspaceState.get(CACHE_KEYS.debugger) ||
-            (await this.host._probeConnectionService.resolveProbe());
-        const mcuCore = this.host._context.workspaceState.get(CACHE_KEYS.mcuCore);
-        if (!debuggerCfg || !mcuCore)
-            throw Object.assign(new Error(this.host._t("live.needConfig")), { i18nKey: "live.needConfig" });
+        let debuggerCfg = null;
+        let mcuCore = null;
+        if (!this.host._backendRouter) {
+            debuggerCfg =
+                this.host._context.workspaceState.get(CACHE_KEYS.debugger) ||
+                (await this.host._probeConnectionService.resolveProbe());
+            mcuCore = this.host._context.workspaceState.get(CACHE_KEYS.mcuCore);
+            if (!debuggerCfg || !mcuCore)
+                throw Object.assign(new Error(this.host._t("live.needConfig")), { i18nKey: "live.needConfig" });
+        }
         if (this.host._elfService?.workerPath && this.host._context.workspaceState.get(CACHE_KEYS.elfPath)) {
             await this.host._elfService.ready();
             await this.host._elfView.rebindPromise;
@@ -1181,7 +1264,7 @@ class LiveWatchController {
                 ? {
                       mode: "debug-running-connecting",
                       key: "live.debugSharedConnecting",
-                      source: "openocd",
+                      source: this.host.debugLaunch.managedServer.options?.backendId || "openocd",
                       canRead: false,
                       canWrite: false,
                       snapshotReady: false,
@@ -1211,6 +1294,7 @@ class LiveWatchController {
             this.host._postConsumerStatuses({ key: "live.needVar" });
             return;
         }
+        this.host._backendRouter?.assertAvailable("sampling", { host: this.host, activeItems, interactive });
         {
             this.consumers.add("graph");
             this.consumers.add("sidebar");
@@ -1221,8 +1305,6 @@ class LiveWatchController {
             this.host._postConsumerStatuses({ key: "sb.sampling" });
             return;
         }
-        const cfg = this._vscode.workspace.getConfiguration("emberprobe");
-        const configuredExecutable = cfg.get("openocdPath", "openocd");
         if (generation !== this._startGeneration) return;
         // RTT yields its own probe hold and re-attaches by borrowing this session once it is running.
         const rttYielded = this.host._rtt?.yieldForRestart("liveWatch");
@@ -1230,92 +1312,18 @@ class LiveWatchController {
         if (generation !== this._startGeneration) return;
         const startingLease = this.host._probeCoordinator.acquire("liveStart");
         this._startLease = startingLease;
-        let session = null;
         try {
-            const executable = await this.host._resolveOpenOcdPath(configuredExecutable);
-            if (startingLease.released || generation !== this._startGeneration) return;
-            if (!executable)
-                throw Object.assign(new Error(this.host._t("live.notReady")), { i18nKey: "live.notReady" });
-            const { cwd } = this.host._commandContext();
-            const connection = await this.host._probeConnectionService.prepare(
-                { executable, probe: debuggerCfg, target: mcuCore, sampling: true },
-                interactive
-            );
-            if (startingLease.released || generation !== this._startGeneration) return;
-            const port = await this.host._resolveTclPort(cfg);
-            if (startingLease.released || generation !== this._startGeneration) return;
-            this.exitUnconfirmed = false;
-            session = new this._ManagedOpenOcdSession(
-                {
-                    executable,
-                    isolated: true,
-                    transport: this._vscode.workspace.getConfiguration("emberprobe").get("transport", "auto"),
-                    probe: debuggerCfg,
-                    target: mcuCore,
-                    ...connection,
-                    adaptiveAdapterSpeed: "sampling",
-                    cwd,
-                    port,
-                    intervalMs: clampSamplingIntervalMs(intervalMs ?? this.intervalMs, this.intervalMs)
-                },
-                {
-                    onConnectionConfirmed: () => {
-                        if (!startingLease.released && this.session === session)
-                            void this.host._probeConnectionService.recordSuccess(session.options);
-                        else if (this.running && this.session === session)
-                            void this.host._probeConnectionService.recordSuccess(session.options);
-                    },
-                    onSample: (samples, t, consumers) => {
-                        if (
-                            this.session === session &&
-                            !this.closing &&
-                            !this.exitUnconfirmed &&
-                            !session.stopped &&
-                            !session.connectionFailed
-                        )
-                            this.handleRawSamples(samples, t, consumers);
-                    },
-                    onSampleGap: (gap) => {
-                        if (this.session === session && !this.closing && !session.stopped) this.handleSampleGap(gap);
-                    },
-                    onStatus: (msg) => {
-                        if (this.session === session && !this.closing && !this.exitUnconfirmed)
-                            this.host._postConsumerStatuses(msg);
-                    },
-                    onError: (msg) => {
-                        if (this.session === session) this.host._postLive({ type: "liveError", ...toUiError(msg) });
-                    },
-                    onDisconnect: (err) => {
-                        if (this.session !== session) return;
-                        this.lastDisconnect = serializeError(err);
-                        const stopped = this.stop({ discardPending: true });
-                        const stoppedGeneration = this._startGeneration;
-                        void Promise.resolve(stopped)
-                            .then(() => {
-                                if (this.session || stoppedGeneration !== this._startGeneration) return;
-                                this.host._postConsumerStatuses(
-                                    {
-                                        key: err?.i18nKey || "live.connectionClosed",
-                                        params: err?.i18nParams,
-                                        diagnostic: serializeError(err),
-                                        source: "none",
-                                        connectionState: "disconnected"
-                                    },
-                                    true
-                                );
-                            })
-                            .catch(() => {});
-                    }
-                }
-            );
-            this.session = session;
-            this.clearAdaptiveSpeedMemory();
-            this.broadcastSamplingSpeedState();
-            if (generation !== this._startGeneration) return;
-            this.applySamplingPlan(session, this.activeReadPlan());
-            this.session = session;
-            await session.start();
-            if (this.session !== session || startingLease.released || generation !== this._startGeneration) return;
+            const session = await startStandaloneSamplingSession(this, {
+                activeItems,
+                intervalMs,
+                interactive,
+                generation,
+                startingLease,
+                debuggerCfg,
+                mcuCore
+            });
+            if (!session || this.session !== session || startingLease.released || generation !== this._startGeneration)
+                return;
             this.captureAdaptiveSpeed(session);
             this.host._samplingCoordinator.setDeliveryHold(session);
             session.setSamplingEnabled(!!this.intent);
@@ -1328,11 +1336,17 @@ class LiveWatchController {
                 this.intent = false;
                 this.host._samplingCoordinator.setDebugIntent(this.host._debugBridge, false);
             }
-            if (session && this.session === session) {
-                const closed = await session.stop().catch(() => false);
-                if (closed !== false) {
+            // The launcher publishes the session before start() settles. This lease owns that session
+            // even when creation succeeded and a later startup step rejected.
+            if (this.session && !this.exitUnconfirmed && !this.closing) {
+                this.exitUnconfirmed = true;
+                try {
+                    await stopSamplingSession(this.session, true);
                     this.session = null;
-                    if (this.running) this._lease?.release();
+                    this._lease?.release();
+                    this.exitUnconfirmed = false;
+                } catch (cleanupError) {
+                    error = cleanupError;
                 }
             }
             this.consumers.clear();
@@ -1347,33 +1361,47 @@ class LiveWatchController {
             );
             throw error;
         } finally {
-            if (!session || this.session !== session) startingLease.release();
+            if (!this.session) startingLease.release();
         }
     }
     stop(options = {}) {
         this._startGeneration = (this._startGeneration || 0) + 1;
         if (options.discardPending) {
+            this._drainingSession = null;
             for (const entry of this.host._livePanels?.values() || []) {
                 entry._pendingScalars = [];
                 entry._pendingComposites = [];
             }
             this.flushSidebarSamples(true);
+        } else if (
+            !this.stopPromise &&
+            this.running &&
+            !this.exitUnconfirmed &&
+            this.session?.capabilities?.drainOnStop
+        ) {
+            this._drainingSession = this.session;
         }
-        const historyFlushed = this.host._historyFeed.flushPending();
-        this._flushPendingWebviewSamples();
         const preserveIntent = !!options.preserveIntent;
-        this.consumers.clear();
         if (!preserveIntent) {
             this.intent = false;
-            this.agentChart = null;
-            this.invalidateConsumerTypes();
             this.host._debugBridge.setIntent(false);
             this.host.debugLaunch.managedServer?.setSamplingEnabled(false);
         }
+        const finishDelivery = () => {
+            this._drainingSession = null;
+            this.consumers.clear();
+            if (!this.intent) {
+                this.agentChart = null;
+                this.invalidateConsumerTypes();
+            }
+            this._flushPendingWebviewSamples();
+        };
+        if (this.stopPromise) return this.stopPromise;
+        const draining = !!this._drainingSession;
+        if (!draining) finishDelivery();
         this.captureAdaptiveSpeed(this.session);
-        this.session?.setSamplingEnabled?.(false);
+        if (!draining) this.session?.setSamplingEnabled?.(false);
         this.closing = !!(this._startPromise || this.session);
-        this.exitUnconfirmed = false;
         this.host._postConsumerStatuses(
             preserveIntent && this.host._debugBridge.hasSession
                 ? this.host._debugBridge.status()
@@ -1381,46 +1409,61 @@ class LiveWatchController {
                       key: this.closing ? "live.disconnecting" : preserveIntent ? "live.restoring" : "sb.stopped"
                   }
         );
-        if (this.stopPromise) return this.stopPromise;
         const pending = this._startPromise;
         if (!pending && !this.session) {
             this._startLease?.release();
             this._lease?.release();
+            Promise.resolve(this.host._historyFeed.flushPending()).catch((error) =>
+                this.host._postLive?.({ type: "liveError", ...toUiError(error) })
+            );
             return null;
         }
-        this.stopPromise = (async () => {
-            if (pending) await pending.catch(() => {});
-            const session = this.session;
-            if (session && (await session.stop()) === false)
-                throw Object.assign(new Error("OpenOCD exit has not been confirmed"), {
-                    code: "PROBE_EXIT_UNCONFIRMED",
-                    i18nKey: "live.exitUnconfirmed"
-                });
-            this.captureAdaptiveSpeed(session);
-            await historyFlushed;
-            if (this.session === session) this.session = null;
-            this._startLease?.release();
-            this._lease?.release();
-            this.host._rtt?.onSessionsChanged();
-            this.closing = false;
-            this.host._postConsumerStatuses(
-                preserveIntent && this.host._debugBridge.hasSession
-                    ? this.host._debugBridge.status()
-                    : {
-                          key: preserveIntent ? "live.restoring" : "sb.stopped",
-                          source: "none",
-                          connectionState: "disconnected"
-                      }
-            );
-            return true;
-        })()
-            .catch((error) => {
-                this.exitUnconfirmed = true;
-                this.host._postConsumerStatuses(
-                    { key: "live.exitUnconfirmed", diagnostic: serializeError(error) },
-                    true
-                );
-                throw error;
+        this.stopPromise = Promise.resolve()
+            .then(async () => {
+                if (pending) await pending.catch(() => {});
+                const session = this.session;
+                let exitError;
+                try {
+                    if (session)
+                        await stopSamplingSession(
+                            session,
+                            options.discardPending || (draining && !this._drainingSession)
+                        );
+                } catch (error) {
+                    this.exitUnconfirmed = true;
+                    this.host._postConsumerStatuses(
+                        { key: "live.exitUnconfirmed", diagnostic: serializeError(error) },
+                        true
+                    );
+                    exitError = error;
+                }
+                try {
+                    if (draining) finishDelivery();
+                    await this.host._historyFeed.flushPending();
+                } catch (error) {
+                    throw exitError || error;
+                } finally {
+                    if (!exitError) {
+                        if (this.session === session) this.session = null;
+                        this.exitUnconfirmed = false;
+                        this._startLease?.release();
+                        this._lease?.release();
+                        this.closing = false;
+                        this.captureAdaptiveSpeed(session);
+                        this.host._rtt?.onSessionsChanged();
+                        this.host._postConsumerStatuses(
+                            preserveIntent && this.host._debugBridge.hasSession
+                                ? this.host._debugBridge.status()
+                                : {
+                                      key: preserveIntent ? "live.restoring" : "sb.stopped",
+                                      source: "none",
+                                      connectionState: "disconnected"
+                                  }
+                        );
+                    }
+                }
+                if (exitError) throw exitError;
+                return true;
             })
             .finally(() => {
                 this.closing = false;

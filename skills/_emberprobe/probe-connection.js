@@ -86,8 +86,8 @@ function resolvedConnectionIdentity(connection = {}) {
 }
 
 function assertWriteIdentity(connection = {}) {
-    const identity = connection?.selectionIdentity;
-    if (identity?.kind === "usb" && identity.anonymous && !identity.attachmentId)
+    const identity = connection?.selectionIdentity || connection;
+    if ((identity?.kind === "usb" || identity?.transportKind === "usb") && identity.anonymous && !identity.attachmentId)
         throw connectionError(
             "PROBE_IDENTITY_UNVERIFIED",
             "Cannot verify this probe attachment before writing; configure an exact serial number",
@@ -96,7 +96,7 @@ function assertWriteIdentity(connection = {}) {
 }
 
 function canRememberWrite(connection = {}) {
-    return !connection?.selectionIdentity?.anonymous;
+    return !connection?.anonymous && !connection?.selectionIdentity?.anonymous;
 }
 
 function connectionIdentity(config = {}) {

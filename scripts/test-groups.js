@@ -71,6 +71,7 @@ const TEST_GROUPS = Object.freeze({
         "flash-speed.test.js",
         "flash-workspace-permission.test.js",
         "gdb-warmup.test.js",
+        "hardware-backends.test.js",
         "hil-runner.test.js",
         "hil-smoke-profile.test.js",
         "i18n-keys.test.js",

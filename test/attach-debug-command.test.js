@@ -148,6 +148,27 @@ const { scenario } = require("./helpers/scenario");
     assert.strictEqual(failedWarmup.request, "attach", "a failed optimization does not prevent normal startup");
     assert.strictEqual(failedWarmup.__emberprobeStartupTrace.gdbWarmup.state, "failed");
     await host.debugLaunch.stopManagedServer();
+    await scenario("F5 uses the effective request on an attach-only backend", async () => {
+        const { BackendRegistry } = require("../src/backends/registry");
+        const { BackendRouter } = require("../src/backends/router");
+        const registry = new BackendRegistry();
+        registry.register({
+            id: "attach-only",
+            displayName: "Attach",
+            activationMode: "workspace-selected",
+            transportKinds: ["virtual"],
+            facets: { debug: { createServer() {} } },
+            resolveCapabilities: () => ({ debug: { state: "unsupported" } })
+        });
+        host._backendRouter = new BackendRouter({ registry });
+        const config = await host.debugLaunch.start(undefined, { request: "attach" });
+        assert.strictEqual(config.request, "attach");
+        assert.strictEqual(serverRequests.at(-1), "attach");
+        await host.debugLaunch.stopManagedServer();
+        await assert.rejects(host.debugLaunch.start(undefined, { request: "launch" }, true, { attach: true }), {
+            code: "BACKEND_UNSUPPORTED"
+        });
+    });
     console.log("attach-debug-command tests passed");
 })().catch((error) => {
     console.error(error);

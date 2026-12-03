@@ -179,6 +179,63 @@ function testRuntimeAccounting() {
 }
 (async () => {
     await scenario(
+        "A rejected built-in startup terminates its isolated Worker before releasing liveStart",
+        async () => {
+            const { createProvider } = require("./helpers/load-provider");
+            const { CACHE_KEYS } = require("../src/cacheKeys");
+            const fixture = createProvider();
+            const { provider, context } = fixture;
+            let session;
+            try {
+                await context.workspaceState.update(CACHE_KEYS.debugger, "cmsis-dap.cfg");
+                await context.workspaceState.update(CACHE_KEYS.mcuCore, "gd32vf103.cfg");
+                provider._probeConnectionService.prepare = async () => ({});
+                provider._resolveOpenOcdPath = async () => "unused";
+                provider._resolveTclPort = async () => 6666;
+                provider._sampling.activeReadPlan = () => [{ name: "tick", address: 0x20000000, size: 4 }];
+                provider._sampling._ManagedOpenOcdSession = class {
+                    constructor(options, handlers) {
+                        session = new ManagedOpenOcdSession(options, handlers);
+                        return session;
+                    }
+                };
+                await assert.rejects(provider._sampling.start(), { code: "LIVE_MEMORY_UNSUPPORTED" });
+                assert.strictEqual(session.exited, true);
+                assert.strictEqual(provider._sampling.session, null);
+                assert.strictEqual(provider._probeCoordinator.anyActive(), false);
+            } finally {
+                if (session && !session.exited) await session.stop();
+                await fixture.dispose();
+            }
+        }
+    );
+
+    await scenario("Worker stop drains only the last enabled plan and forwards explicit discard", async () => {
+        for (const discardPending of [false, true]) {
+            const frames = [];
+            const session = new SamplingSession(
+                { backendId: "test-drain" },
+                {
+                    onSampleFrames: (batch) => frames.push(...batch.map((frame) => frame.t))
+                },
+                path.join(__dirname, "helpers/sampling-worker-fixture.js")
+            );
+            try {
+                await session.start();
+                session.setSamplingPlan({});
+                session.setSamplingEnabled(true);
+                session.setDeliveryHold(true);
+                session.setSamplingPlan({});
+                await session.request("stats");
+                assert.strictEqual(await session.stop({ discardPending }), true);
+                assert.deepStrictEqual(frames, discardPending ? [] : [2]);
+            } finally {
+                if (!session.exited) await session.stop({ discardPending: true });
+            }
+        }
+    });
+
+    await scenario(
         "target epochs survive delayed snapshots, stale state and concurrent invalidations",
         testTargetEpochDelivery
     );

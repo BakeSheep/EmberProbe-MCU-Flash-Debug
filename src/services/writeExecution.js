@@ -10,6 +10,7 @@ const elfSymbols = require("../elfSymbols");
 const { writeUnavailableKey } = require("../webview/runtime");
 const { watchWriteBinding } = require("../webview/sidebar/watchWrites");
 const { writeConnectionIdentity } = require("../writeAuthorization");
+const { backendConnectionIdentity, backendError } = require("../backends/contract");
 const { FirmwareRecord } = require("./firmwareRecord");
 const agentPlans = require("./agentPlans");
 const { assertWriteIdentity } = require("../../skills/_emberprobe/probe-connection");
@@ -118,6 +119,10 @@ class WriteExecution {
                 Atomics.store(request.guard, 0, WRITE_GUARD.cancelled);
         }
     }
+    _managedRuntimeSource() {
+        const id = this.host.debugLaunch?.managedServer?.options?.backendId || "openocd";
+        return id === "openocd" ? "debug-running-openocd" : `debug-running-${id}`;
+    }
     assertSessionCurrent(session) {
         if (session === this.host._debugBridge && this.host._debugBridge.replBusy)
             throw Object.assign(new Error("Wait for the GDB console command before writing"), {
@@ -128,23 +133,41 @@ class WriteExecution {
                 ? this.host.debugLaunch.managedServer || this.host._debugBridge.activeSession
                 : session;
         if (!physical) throw Object.assign(new Error("No active write session"), { code: "PROBE_SESSION_MISSING" });
+        const backendId = physical?.options?.backendId || physical?.backendId;
+        const customBackend =
+            backendId && backendId !== "openocd" ? this.host._backendRouter?.getBackend?.(backendId) : null;
+        if (typeof customBackend?.isConnectionCurrent === "function") {
+            if (!customBackend.isConnectionCurrent(physical)) {
+                throw Object.assign(new Error("Backend connection settings changed; reconnect before writing"), {
+                    code: "PROBE_CONFIGURATION_CHANGED"
+                });
+            }
+            return;
+        }
         this.host._probeConnectionService.assertCurrent(physical);
         assertWriteIdentity(physical.options);
     }
     sessionConnection(session) {
         this.assertSessionCurrent(session);
+        const physical = session === this.host._debugBridge ? this.host.debugLaunch.managedServer : session;
+        const options = physical?.options;
+        const backendId = options?.backendId || physical?.backendId;
+        const custom = backendId && backendId !== "openocd";
+        let identity;
+        if (custom) {
+            const backend = this.host._backendRouter?.getBackend(backendId);
+            if (!backend) throw Object.assign(new Error(`Unknown backend ${backendId}`), { code: "BACKEND_NOT_FOUND" });
+            identity = backendConnectionIdentity(backend, options);
+            assertWriteIdentity(identity);
+        }
         if (session === this.host._debugBridge) {
-            if (
-                this.host.debugLaunch.managedServer?.options &&
-                !this.host.debugLaunch.managedGroup &&
-                !this.host._externalDebug?.active
-            )
-                return writeConnectionIdentity(this.host.debugLaunch.managedServer.options);
+            if (options && !this.host.debugLaunch.managedGroup && !this.host._externalDebug?.active)
+                return identity || writeConnectionIdentity(options);
             const active = this.host._debugBridge.activeSession;
             if (!active) this.host._debugBridge.assertUniqueSession();
             return writeConnectionIdentity({
                 kind: "dap",
-                selectionIdentity: this.host.debugLaunch.managedServer?.options?.selectionIdentity,
+                selectionIdentity: identity || options?.selectionIdentity,
                 sessionId: active.id,
                 workspace: active.workspaceFolder?.uri?.fsPath || "",
                 ...(active.configuration?.servertype === "external"
@@ -152,9 +175,9 @@ class WriteExecution {
                     : {})
             });
         }
-        return writeConnectionIdentity(session.options);
+        return identity || writeConnectionIdentity(options);
     }
-    async prepareConnection() {
+    async prepareConnection({ allowTemporary = true } = {}) {
         this.assertGroupedReadElf();
         if (this.host._sampling.running && this.host._sampling.session)
             return this.sessionConnection(this.host._sampling.session);
@@ -166,6 +189,10 @@ class WriteExecution {
         // a second standalone OpenOCD identity, which would be rejected at execution.
         if (this.host.debugLaunch.managedServer) return this.sessionConnection(this.host._debugBridge);
         if (this.host._debugBridge.canWrite) return this.sessionConnection(this.host._debugBridge);
+        if (this.host._backendRouter && this.host._backendRouter.activeBackend().id !== "openocd") {
+            if (!allowTemporary) return null;
+            return this.host._agentOps.withProbe(({ session }) => this.sessionConnection(session));
+        }
         const config = this.host._configurationStore.snapshot();
         const executable = await this.host._resolveOpenOcdPath(config.openocdPath);
         return writeConnectionIdentity(
@@ -322,7 +349,7 @@ class WriteExecution {
                 throw Object.assign(new Error("Pause the selected core before reading multicore memory"), {
                     code: "DEBUG_RUNTIME_READ_UNSUPPORTED"
                 });
-            return resolve(this.host.debugLaunch.managedServer, "debug-running-openocd");
+            return resolve(this.host.debugLaunch.managedServer, this._managedRuntimeSource());
         }
         if (this.host._sampling.running && this.host._sampling.session)
             return resolve(this.host._sampling.session, "active-sampling");
@@ -334,6 +361,8 @@ class WriteExecution {
     // Core of a write inside a session: read before, write, read back and verify. Shared by agent and sidebar UI
     // writes.
     async execute(session, source, plan) {
+        if (session?.capabilities?.write === false || typeof session?.writeAndVerify !== "function")
+            throw backendError("BACKEND_UNSUPPORTED", "The selected session does not support variable writes");
         const connection = this.sessionConnection(session);
         if (!plan.connection || JSON.stringify(connection) !== JSON.stringify(writeConnectionIdentity(plan.connection)))
             throw Object.assign(new Error("The active connection changed after write confirmation"), {
@@ -523,7 +552,11 @@ class WriteExecution {
                 return { ...result, ...consistency, permission: await this.permissionGrant(authorization, plan) };
             }
             if (this.host.debugLaunch.managedServer && this.host._debugBridge.agentStatus().state === "running") {
-                const result = await this.execute(this.host.debugLaunch.managedServer, "debug-running-openocd", plan);
+                const result = await this.execute(
+                    this.host.debugLaunch.managedServer,
+                    this._managedRuntimeSource(),
+                    plan
+                );
                 return { ...result, ...consistency, permission: await this.permissionGrant(authorization, plan) };
             }
             if (active?.session) {
@@ -694,7 +727,7 @@ class WriteExecution {
         // posting a "writing" status here would disable the write controls mid-drag.
         return await this.execute(
             session,
-            dapSession ? "debug-dap" : runtimeSession ? "debug-running-openocd" : "active-sampling",
+            dapSession ? "debug-dap" : runtimeSession ? this._managedRuntimeSource() : "active-sampling",
             plan
         );
     }
@@ -705,7 +738,7 @@ class WriteExecution {
                 await this.host._elfService.ready();
                 return this.host._writeAuthorization.status({
                     elfResult: this.host.readElfSymbols(),
-                    connection: await this.prepareConnection()
+                    connection: await this.prepareConnection({ allowTemporary: false })
                 });
             } catch {
                 return this.host._writeAuthorization.status();

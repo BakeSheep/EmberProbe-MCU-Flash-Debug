@@ -2,6 +2,9 @@
 const assert = require("assert");
 const { WriteAuthorization, fingerprintWritePlan } = require("../src/writeAuthorization");
 const { FlashAuthorization } = require("../src/flashAuthorization");
+const { scenario } = require("./helpers/scenario");
+const { WriteExecution } = require("../src/services/writeExecution");
+const { normalizeConnectionIdentity } = require("../src/backends/contract");
 
 function makePlan(overrides = {}) {
     return {
@@ -38,6 +41,103 @@ function makePlan(overrides = {}) {
         ttlMs: 5000
     });
     const plan = makePlan();
+
+    await scenario(
+        "Backend writes bind the endpoint, device, target and managed DAP connection to the same plan",
+        async () => {
+            const backend = {
+                id: "wifi",
+                isConnectionCurrent: () => true,
+                connectionIdentity: normalizeConnectionIdentity
+            };
+            let writes = 0;
+            const session = {
+                options: { backendId: backend.id, target: "chip", endpoint: "tcp:lab:3333", transportKind: "tcp" },
+                writeAndVerify: async (items) => {
+                    writes++;
+                    return { before: [], after: items };
+                }
+            };
+            const host = {
+                _backendRouter: { getBackend: () => backend },
+                _debugBridge: {},
+                debugLaunch: {},
+                _sampling: { running: true, session }
+            };
+            const execution = new WriteExecution(host, {});
+            const target = makePlan({ connection: await execution.prepareConnection() });
+            assert.strictEqual(target.connection.anonymous, true);
+            const grants = new WriteAuthorization(storage, { fullAccess: () => true });
+            assert.deepStrictEqual(
+                grants.authorize(makePlan({ connection: { ...session.options, anonymous: false } })).response.choices,
+                ["once"]
+            );
+            const usb = { backendId: "usb-backend", transportKind: "usb", target: "chip", probe: "probe.cfg" };
+            assert.throws(() => grants.authorize(makePlan({ connection: usb })), { code: "PROBE_IDENTITY_UNVERIFIED" });
+            assert.deepStrictEqual(
+                grants.authorize(makePlan({ connection: { ...usb, attachmentId: "this-attachment" } })).response
+                    .choices,
+                ["once"]
+            );
+            const request = grants.authorize(target).response;
+            assert.deepStrictEqual(request.choices, ["once"]);
+            assert.deepStrictEqual(request.connection, target.connection);
+            assert.throws(() => grants.authorize(target, { remember: true, confirmationId: request.confirmationId }), {
+                code: "WRITE_CONFIRMATION_INVALID"
+            });
+            assert.strictEqual(grants.authorize(target, { confirmationId: request.confirmationId }).authorized, true);
+            assert.strictEqual((await execution.execute(session, "active-sampling", target)).results[0].verified, true);
+            for (const [field, value] of [
+                ["endpoint", "tcp:other:3333"],
+                ["target", "other"],
+                ["deviceId", "board"]
+            ]) {
+                const original = session.options[field];
+                session.options[field] = value;
+                await assert.rejects(execution.execute(session, "active-sampling", target), {
+                    code: "WRITE_CONNECTION_CHANGED"
+                });
+                session.options[field] = original;
+            }
+            assert.strictEqual(writes, 1);
+            session.capabilities = { write: false };
+            await assert.rejects(execution.execute(session, "active-sampling", target), {
+                code: "BACKEND_UNSUPPORTED"
+            });
+            assert.strictEqual(writes, 1);
+            delete session.capabilities;
+            host._sampling.running = false;
+            host._backendRouter.activeBackend = () => backend;
+            let temporarySessions = 0;
+            host._agentOps = {
+                withProbe: (callback) => {
+                    temporarySessions++;
+                    return callback({ session });
+                }
+            };
+            host._elfService = { ready: async () => {} };
+            host.readElfSymbols = () => target.elfResult;
+            host._writeAuthorization = grants;
+            assert.strictEqual((await execution.agentPermission({ action: "status" })).trusted, false);
+            assert.strictEqual(temporarySessions, 0);
+            assert.deepStrictEqual(await execution.prepareConnection(), target.connection);
+            assert.strictEqual(temporarySessions, 1);
+            const id = grants.authorize(target).response.confirmationId;
+            session.options.endpoint = "tcp:other:3333";
+            const changed = makePlan({ connection: execution.sessionConnection(session) });
+            assert.throws(() => grants.authorize(changed, { confirmationId: id }), {
+                code: "WRITE_CONFIRMATION_INVALID"
+            });
+            host.debugLaunch.managedServer = session;
+            assert.deepStrictEqual(execution.sessionConnection(host._debugBridge), changed.connection);
+            host.debugLaunch.managedGroup = {};
+            host._debugBridge.activeSession = { id: "core1" };
+            assert.deepStrictEqual(
+                execution.sessionConnection(host._debugBridge).selectionIdentity,
+                changed.connection
+            );
+        }
+    );
 
     const requested = auth.authorize(plan);
     assert.strictEqual(requested.authorized, false);

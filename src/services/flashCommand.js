@@ -29,6 +29,14 @@ async function runDownload(host, vscode, resource) {
     if (host._agentOps.readRunning) return warn("msg.agentReadBusy");
     if (host._chipInfoRunning) return warn("msg.chipBusyForDownload");
     if (host._sampling.starting) return warn("msg.liveBusyForDownload");
+    const router = host._backendRouter;
+    let flashResolved;
+    try {
+        flashResolved = router?.requireOperation("flash");
+    } catch (error) {
+        notify({ level: "error", titleKey: COMMAND_FAILURE_TITLES[cmd], error });
+        throw error;
+    }
     // Refuse before RTT and live watch are interrupted: a download that cannot reserve the probe changes nothing.
     try {
         host._probeCoordinator.assertAvailable("download", ["rtt", "liveWatch"]);
@@ -51,7 +59,33 @@ async function runDownload(host, vscode, resource) {
     let downloaded = false;
     // OpenOCD progress lines, kept for the failure's diagnostic panel.
     const progressLog = [];
+    const onProgress = (event) => {
+        const text = event.key ? host._t(event.key, event.params) : event.message || "";
+        if (text) progressLog.push(text);
+        if (progressLog.length > 12) progressLog.shift();
+        // Errors along the way end in the failure notice; the box shows the current step.
+        if (event.level !== "error" && text)
+            notify({ level: "info", busy: true, key: event.key, params: event.params, message: text });
+    };
     try {
+        if (flashResolved) router.assertOperationCurrent(flashResolved, "flash");
+        if (flashResolved && flashResolved.backend.id !== "openocd") {
+            const elfPath = host._context.workspaceState.get(CACHE_KEYS.elfPath);
+            if (!elfPath) return warn("msg.configIncomplete");
+            const cleanElfPath = cleanWindowsPath(elfPath);
+            const { cwd } = host._commandContext(resource);
+            await flashResolved.facet.download(
+                {
+                    elf: cleanElfPath,
+                    cwd,
+                    onDownloaded: (image) => host._firmwareRecord.record(image)
+                },
+                onProgress
+            );
+            downloaded = true;
+            notify({ level: "success", key: "msg.downloadSuccess" });
+            return true;
+        }
         const configuredExecutable = vscode.workspace.getConfiguration("emberprobe").get("openocdPath", "openocd");
         const executable = await host._resolveOpenOcdPath(configuredExecutable);
         if (!executable) return warn("notice.openocdRequired");
@@ -73,10 +107,12 @@ async function runDownload(host, vscode, resource) {
                 probe: debuggerCfg,
                 target: mcuCore,
                 prepare: async () => {
+                    router?.assertOperationCurrent(flashResolved, "flash");
                     connection = await host._probeConnectionService.prepare(
                         { executable, probe: debuggerCfg, target: mcuCore },
                         true
                     );
+                    router?.assertOperationCurrent(flashResolved, "flash");
                     return connection;
                 },
                 onDownloaded: (image) =>
@@ -86,14 +122,7 @@ async function runDownload(host, vscode, resource) {
                     }),
                 cwd
             },
-            (event) => {
-                const text = event.key ? host._t(event.key, event.params) : event.message || "";
-                if (text) progressLog.push(text);
-                if (progressLog.length > 12) progressLog.shift();
-                // Errors along the way end in the failure notice; the box shows the current step.
-                if (event.level !== "error" && text)
-                    notify({ level: "info", busy: true, key: event.key, params: event.params, message: text });
-            }
+            onProgress
         );
         if (connection && !host._downloadLease?.released) await host._probeConnectionService.recordSuccess(connection);
         downloaded = true;

@@ -1242,7 +1242,8 @@ function renderChip(info) {
         t,
         icon: CHIP_ICON,
         states: CHIP_STATE_TEXT,
-        moreOpen: chipMoreOpen
+        moreOpen: chipMoreOpen,
+        canControlTarget: openocdCard?.canControlTarget?.() !== false
     });
     const more = document.getElementById("chipMore");
     if (more)
@@ -1424,7 +1425,7 @@ window.EmberProbeMessages.connect(window, {
     skillStatus: (m) => renderSkillStatus(m),
     ...agentControls.routes,
     agentAccess: (m) => renderAgentAccess(m),
-    openocdStatus: (m) => openocdCard?.onStatus(m),
+    ...openocdCard?.routes,
     notice: function (m) {
         setNotice(m.area, m.id, window.EmberProbeNotice.hostNotice(m.notice));
         if (m.area === "rtt" && (m.notice?.level === "error" || m.notice?.level === "warning")) rttView?.reveal();
@@ -1432,12 +1433,8 @@ window.EmberProbeMessages.connect(window, {
     noticeClear: function (m) {
         clearNotice(m.area, m.id);
     },
-    connectedProbes: function (m) {
-        renderConnectedProbes(m);
-    },
-    revealConnectedProbes: function () {
-        revealConnectedProbes();
-    },
+    connectedProbes: (m) => renderConnectedProbes(m),
+    revealConnectedProbes: () => revealConnectedProbes(),
     debuggerConfig: function (m) {
         showDebuggerConfig(m.debugger || "");
     },

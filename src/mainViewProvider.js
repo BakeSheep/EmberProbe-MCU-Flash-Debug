@@ -180,6 +180,8 @@ class MainViewProvider {
             manualSamplingSpeedKhz: context.workspaceState.get(MANUAL_SAMPLING_SPEED_STATE_KEY)
         });
         const services = createServices(this, context, { vscode });
+        this._backendRegistry = services.backendRegistry;
+        this._backendRouter = services.backendRouter;
         this._probeCoordinator = services.probeCoordinator;
         this._externalDebug = services.externalDebug;
         this._runtimeSampleHold = services.runtimeSampleHold;
@@ -317,6 +319,21 @@ class MainViewProvider {
         if (action === "select") assertEditable();
         return this._openOcdStatusService.handleAction(action, assertEditable);
     }
+    _postBackendStatus(post = (message) => this._webviewView?.webview.postMessage(message)) {
+        if (!this._backendRouter) return;
+        const status = this._backendRouter.status();
+        post(status);
+        if (status.backend !== "openocd") {
+            const health = this._backendRouter.healthStatus(status.backend);
+            if (health) post({ type: "backendHealthStatus", ...health });
+        }
+    }
+    async _handleBackendHealthAction(backendId, action) {
+        if (!this._backendRouter) return this._handleOpenOcdAction(action);
+        const result = await this._backendRouter.handleHealthAction(backendId, action);
+        this._postBackendStatus();
+        return result;
+    }
     // Resolves a usable OpenOCD path before programming, debugging or live watch; a missing OpenOCD is only reported to
     // the sidebar.
     async _resolveOpenOcdPath(executable, reveal = true) {
@@ -449,7 +466,7 @@ class MainViewProvider {
         return snapshot;
     }
     _assertConnectionEditable(values) {
-        const keys = [
+        const keys = new Set([
             "debugger",
             "mcu",
             "openocdPath",
@@ -457,18 +474,26 @@ class MainViewProvider {
             "probeSerial",
             "adapterSpeedKhz",
             "cmsisDapQuirk",
-            "samplingAdapterSpeedKhz"
-        ];
-        if (keys.some((key) => Object.hasOwn(values, key))) {
-            this._connectedProbes.assertDriverIdle();
+            "samplingAdapterSpeedKhz",
+            ...(this._backendRegistry?.allSettingKeys?.() || [])
+        ]);
+        const changed = Object.keys(values || {});
+        const touchesConnection = changed.some((key) => keys.has(key));
+        const releasingExternalHold =
+            changed.length === 1 &&
+            values["experimental.externalGdb.enabled"] === false &&
+            this._externalDebug?.canReleaseHold &&
+            this._probeCoordinator?.isActive("externalDebug");
+        if (touchesConnection) {
+            this._connectedProbes.assertDriverIdle({ releasingExternalHold });
         }
         if (
-            keys.some((key) => Object.hasOwn(values, key)) &&
+            touchesConnection &&
             (this._sampling.session ||
                 this.debugLaunch.managedServer ||
                 this._agentOps.readSession ||
                 (this._probeCoordinator?.anyActive
-                    ? this._probeCoordinator.anyActive()
+                    ? !releasingExternalHold && this._probeCoordinator.anyActive()
                     : this._probeCoordinator?.isActive?.("rtt")) ||
                 this._debugBridge.hasAnySession)
         )
@@ -477,6 +502,8 @@ class MainViewProvider {
             });
     }
     connectionConfigurationChanged(samplingSpeedChanged = false, samplingSpeedOnly = false) {
+        this._backendRouter?.observeConfiguration();
+        this._postBackendStatus();
         this._probeConnectionService?.markConfigurationChanged?.(
             samplingSpeedOnly
                 ? [this._sampling.session, this._agentOps.readSession].filter(Boolean)
@@ -1067,8 +1094,10 @@ class MainViewProvider {
     }
     samplingFrequencyConfigurationChanged() {
         if (this._sampling.savingFrequency) return;
-        const value = configuredFrequencyHz(vscode.workspace.getConfiguration("emberprobe"));
-        if (value !== this._sampling.frequencyHz) this._sampling.setIntervalMs(intervalMsFromHz(value), value);
+        const limits = this._backendRouter?.samplingLimits?.();
+        const value = configuredFrequencyHz(vscode.workspace.getConfiguration("emberprobe"), limits?.maxFrequencyHz);
+        if (value !== this._sampling.frequencyHz)
+            this._sampling.setIntervalMs(intervalMsFromHz(value, limits?.maxFrequencyHz), value);
     }
     // The archive lives only for this extension session, so the limit applies immediately instead of on reload.
     samplingArchiveConfigurationChanged() {
@@ -1130,11 +1159,13 @@ class MainViewProvider {
         };
     }
     _postProbeOperationStatus() {
+        const backend = this._backendRouter?.status();
         this._webviewView?.webview.postMessage({
             type: "probeOperationStatus",
             operations: this._probeCoordinator?.snapshot(),
             debugSessionActive: !!this._debugBridge?.hasAnySession,
-            debugPending: !!this.debugLaunch.commandPending
+            debugPending: !!this.debugLaunch.commandPending,
+            ...(backend ? { backend } : {})
         });
     }
     disposeDebugBridge() {
@@ -1297,6 +1328,7 @@ class MainViewProvider {
             this._connectedProbes.startMonitor();
             // Retained documents do not initialize again. Replay environment changes missed while hidden.
             sidebarWebview.postMessage({ type: "openocdStatus", ...this._openOcdStatusService.status });
+            this._postBackendStatus((message) => sidebarWebview.postMessage(message));
             if (this._skillStatusService.lastStatus)
                 sidebarWebview.postMessage({
                     type: "skillStatus",

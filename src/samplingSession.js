@@ -11,10 +11,14 @@ class SamplingSession {
         this.options = options;
         this.handlers = handlers;
         this.mode = options.mode === "debug" ? "debug" : "standalone";
+        this.backendId = options.backendId || options.samplingBackend || options.backend || "openocd";
+        this.capabilities = options.capabilities || null;
+        this.limits = options.limits || null;
         this.samplingEnabled = false;
         this.deliveryEnabled = this.mode !== "debug";
         this.stopped = false;
         this.generation = 0;
+        this._drainingGeneration = null;
         this._workerTargetEpoch = 0;
         this._targetInvalidations = 0;
         this._workerTargetInvalidations = 0;
@@ -36,16 +40,31 @@ class SamplingSession {
                 if (childPid === null || Number.isSafeInteger(childPid)) this.childPid = childPid;
                 this.stopped = message.state.stopped;
                 this.pollingFailed = message.state.pollingFailed === true;
+                if (message.state.capabilities) this.capabilities = message.state.capabilities;
+                if (message.state.limits) this.limits = message.state.limits;
                 if (message.state.stats) this._latestStats = message.state.stats;
                 if (message.state.generation === this.generation) this.samplingEnabled = message.state.samplingEnabled;
             }
             if (message.event === "samples") {
                 try {
+                    const drains = this.capabilities?.drainOnStop === true && this._drainingGeneration !== null;
                     for (const batch of message.batch) {
-                        if (batch.generation !== this.generation || !this.deliveryEnabled || this.stopping) continue;
+                        const allowDraining = drains && batch.generation === this._drainingGeneration;
+                        if (
+                            !allowDraining &&
+                            (batch.generation !== this.generation || !this.deliveryEnabled || this.stopping)
+                        )
+                            continue;
                         // Backlog drops and connection recovery mark gaps before later samples.
                         if (batch.gap) this.handlers.onSampleGap?.(batch.gap);
-                        else this.handlers.onSample?.(batch.samples, batch.t, batch.consumers);
+                        else if (batch.frames) {
+                            if (typeof this.handlers.onSampleFrames === "function") {
+                                this.handlers.onSampleFrames(batch.frames, batch.consumers);
+                            } else {
+                                for (const frame of batch.frames)
+                                    this.handlers.onSample?.(frame.samples, frame.t, batch.consumers);
+                            }
+                        } else this.handlers.onSample?.(batch.samples, batch.t, batch.consumers);
                     }
                 } finally {
                     this.worker.postMessage({ ack: true });
@@ -115,6 +134,7 @@ class SamplingSession {
     setWatch(items, ramSectionRanges = []) {
         if (this.mode === "debug") validateManagedReadPlan(items);
         this._samplingPlan = null;
+        if (this.capabilities?.drainOnStop === true) this.generation++;
         this.notify("setWatch", [items, ramSectionRanges]);
     }
     setSamplingPlan(plan) {
@@ -127,7 +147,9 @@ class SamplingSession {
         this.notify("setSamplingPlan", [plan]);
     }
     setIntervalMs(value) {
-        this.options.intervalMs = clampSamplingIntervalMs(value, 100);
+        const minMs = this.limits?.minIntervalMs ?? 5;
+        const maxMs = this.limits?.maxIntervalMs ?? 10000;
+        this.options.intervalMs = clampSamplingIntervalMs(value, 100, minMs, maxMs);
         this.notify("setIntervalMs", [this.options.intervalMs]);
     }
     stats() {
@@ -203,6 +225,9 @@ class SamplingSession {
     async rttControl(...args) {
         return (await this.request("rttControl", args)).result;
     }
+    async readChip(...args) {
+        return (await this.request("readChip", args)).result;
+    }
     async writeAndVerify(...args) {
         if (this.mode === "debug" && Array.isArray(args[0]) && args[0].length) validateManagedWritePlan(args[0]);
         return (await this.request("writeAndVerify", args)).result;
@@ -215,20 +240,28 @@ class SamplingSession {
     }
     stop(...args) {
         if (this.exited) return this.confirmChildExit();
+        const discardPending = args[0]?.discardPending === true;
+        if (discardPending) this._drainingGeneration = null;
         if (!this.stopping) {
+            const drains = this.capabilities?.drainOnStop === true;
+            this._drainingGeneration = drains && !discardPending && this.deliveryEnabled ? this.generation : null;
             this.samplingEnabled = false;
+            this.deliveryEnabled = false;
             this.generation++;
-            this.stopping = this.request("stop", args)
+            this.stopping = this.request("stop", !drains && typeof args[0] === "object" ? [] : args)
                 .then(async (response) => {
+                    this._drainingGeneration = null;
                     if (response.result !== true) return false;
                     await this.worker.terminate();
                     return this.confirmChildExit();
                 })
                 .catch(async (error) => {
+                    this._drainingGeneration = null;
                     if (this.exited) return this.confirmChildExit();
                     throw error;
                 })
                 .finally(() => {
+                    this._drainingGeneration = null;
                     this.stopping = null;
                 });
         }

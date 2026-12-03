@@ -1353,5 +1353,12 @@ module.exports = Object.freeze({
     "egg.v095.creditsTitle": "Special Thanks",
     "egg.v095.githubCredits": "GitHub Issues & PRs",
     "egg.v095.communityCredits": "QQ Issues",
-    "egg.v095.footnote": "And you, right in front of the screen"
+    "egg.v095.footnote": "And you, right in front of the screen",
+    "backend.switchPending": "Backend change is pending; stop the active probe session to apply it.",
+    "backend.externalUnsupported": "This operation is not supported by an external GDB server.",
+    "backend.externalDisabled": "Enable emberprobe.experimental.externalGdb.enabled in Settings first.",
+    "err.BACKEND_UNSUPPORTED": "The active hardware backend does not support this operation.",
+    "err.BACKEND_BLOCKED": "The active hardware backend is not ready for this operation.",
+    "err.BACKEND_NOT_FOUND": "The requested hardware backend is not available.",
+    "err.ENDPOINT_INVALID": "The debug probe endpoint address is invalid."
 });

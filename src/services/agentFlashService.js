@@ -35,6 +35,7 @@ class AgentFlashService {
         this.yieldRtt = options.yieldRtt || null;
         this.yieldOwnRtt = options.yieldOwnRtt || null;
         this.notifyRtt = options.notifyRtt || null;
+        this.getBackendRouter = options.getBackendRouter || (() => null);
     }
 
     async resolveOpenOcd(configured = this.getConfig().openocdPath) {
@@ -72,17 +73,23 @@ class AgentFlashService {
     }
 
     async authorize(params = {}) {
+        const feature = params.operation === "flash.verify" ? "flashVerify" : "flash";
+        const router = this.getBackendRouter();
+        const operation = router?.requireOperation(feature, { agent: true });
         // Probe preflight participates in admission even before flash confirmation.
         const rttYielded = this.yieldOwnRtt?.("agentRead");
         if (rttYielded) await rttYielded;
         const lease = this.coordinator.acquire("agentRead");
         try {
+            router?.assertOperationCurrent(operation, feature, { agent: true });
             const request = await this.request(params);
             const elf = await inspectElf(params.elf);
             this.assertDigest(elf.sha256, params.elfSha256);
             await this.request(request);
+            router?.assertOperationCurrent(operation, feature, { agent: true });
             const connection = await this.prepare(request);
             await this.request(request);
+            router?.assertOperationCurrent(operation, feature, { agent: true });
             return this.authorization.authorize(
                 { ...this.identity(request, connection), elf, operation: params.operation || "flash.execute" },
                 params.confirmationId
@@ -121,11 +128,15 @@ class AgentFlashService {
     }
 
     async execute(params = {}, verify = false) {
+        const feature = verify ? "flashVerify" : "flash";
+        const router = this.getBackendRouter();
+        const operation = router?.requireOperation(feature, { agent: true });
         const request = await this.request(params);
         if (this.isDebugActive()) throw Object.assign(new Error("The debug probe is busy"), { code: "PROBE_BUSY" });
         // RTT releases its probe hold for the flash and re-attaches once a session is available again; a flash that
         // another operation blocks anyway must not interrupt it.
         if (this.yieldRtt) {
+            router?.assertOperationCurrent(operation, feature, { agent: true });
             this.coordinator.assertAvailable("download", ["rtt"]);
             const rttYielded = this.yieldRtt("agentDownload");
             if (rttYielded) await rttYielded;
@@ -133,6 +144,7 @@ class AgentFlashService {
         const lease = this.coordinator.acquire("download");
         let temporary;
         try {
+            router?.assertOperationCurrent(operation, feature, { agent: true });
             // Plans come from flash.authorize; execution never issues a confirmation itself. Without an ID,
             // a workspace permission or the explicit full-access grant must apply to the current connection.
             const remember = !verify && !!params.remember;
@@ -146,8 +158,10 @@ class AgentFlashService {
             const launch = this.resolveLaunch(request.executable, request.probe, request.target, request.transport);
             const compatible = await this.check(launch.executable);
             if (!compatible.compatible) throw new Error(`Incompatible OpenOCD ${compatible.version}`);
+            router?.assertOperationCurrent(operation, feature, { agent: true });
             const connection = await this.prepare(request, { resolveLaunch: () => launch });
             await this.request(request);
+            router?.assertOperationCurrent(operation, feature, { agent: true });
             if (lease.released || this.isDebugActive())
                 throw Object.assign(new Error("The debug probe is busy"), { code: "PROBE_BUSY" });
             const plan = {
