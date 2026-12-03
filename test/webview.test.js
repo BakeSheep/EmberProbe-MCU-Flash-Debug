@@ -280,6 +280,16 @@ try {
         devices: [segger, winusb, dap],
         ...fields
     });
+    jlinkSidebar.send(
+        list({ devices: [{ ...segger, canEditAlias: true, alias: "<img src=x> & Bench A" }, winusb, dap] })
+    );
+    assert(cardFor(segger).textContent.includes("备注：<img src=x> & Bench A"));
+    assert.strictEqual(cardFor(segger).querySelector("img"), null);
+    const aliasButton = (device) => cardFor(device).querySelector("button.probe-alias-edit");
+    assert.strictEqual(aliasButton(dap).disabled, true);
+    assert(aliasButton(dap).title.includes("可靠的 USB 序列号"));
+    aliasButton(segger).click();
+    assert.deepStrictEqual(jlinkSidebar.messages.at(-1), { type: "editProbeAlias", deviceId: segger.id });
     jlinkSidebar.send(list({}));
     assert.deepStrictEqual(cardTexts(), [
         "J-Link | 1234",

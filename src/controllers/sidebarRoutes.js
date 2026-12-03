@@ -236,6 +236,14 @@ const SIDEBAR_ROUTES = {
     initCheck,
     ...Object.fromEntries(Object.keys(PERIPHERAL_REQUESTS).map((type) => [type, peripheralRequest])),
     ...Object.fromEntries(Object.keys(PROBE_ACTIONS).map((type) => [type, probeAction])),
+    editProbeAlias: async ({ host }, message) => {
+        try {
+            await host._connectedProbes.editAlias(message.deviceId);
+            host._notices.clear("config", "probe-alias");
+        } catch (error) {
+            host._notices.notify("config", "probe-alias", { level: "error", error });
+        }
+    },
     writeVariable,
     cancelSidebarWrite: (page, message) =>
         page.host._writes.cancelUiWrite(String(message.name || "").trim(), message.seq, page),
