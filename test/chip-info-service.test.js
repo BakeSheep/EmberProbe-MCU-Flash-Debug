@@ -1,5 +1,6 @@
 "use strict";
 const assert = require("assert");
+const { scenario } = require("./helpers/scenario");
 const { ChipInfoService } = require("../src/services/chipInfoService");
 const { createFixture } = require("./helpers/service-fixture");
 const { ProbeConnectionService } = require("../src/services/probeConnectionService");
@@ -9,6 +10,33 @@ const { resolveProbeConnection } = require("../skills/_emberprobe/probe-connecti
     const fixture = createFixture();
     const { temp, state, cacheKeys, context, vscode } = fixture;
     try {
+        await scenario("chip reads discard a result from the previous MCU configuration", async () => {
+            for (const reuseSession of [false, true]) {
+                let chip = "STM32F407VG";
+                const coordinator = new ProbeCoordinator();
+                const posts = [];
+                let finish;
+                const read = () => new Promise((resolve) => (finish = resolve));
+                const session = reuseSession ? { readChip: read } : undefined;
+                const service = new ChipInfoService({
+                    nativeBackend: () => true,
+                    nativeSettings: () => chip,
+                    nativeSession: () => session,
+                    nativeSessionCurrent: () => chip === "STM32F407VG",
+                    nativeRead: read,
+                    commandContext: () => ({ cwd: temp }),
+                    coordinator,
+                    onPost: (post) => posts.push(post),
+                    t: (key) => key
+                });
+                const pending = service.read(true);
+                chip = "STM32H750VB";
+                finish({ targetName: "STM32F407VG" });
+                await assert.rejects(pending, { code: "PROBE_CONFIGURATION_CHANGED" });
+                assert.ok(!posts.some((post) => post.type === "chipInfo" || post.state === "ready"));
+                assert.equal(coordinator.anyActive(), false);
+            }
+        });
         const active = new Set();
         const chipPosts = [];
         let chipDiagnostics = null;

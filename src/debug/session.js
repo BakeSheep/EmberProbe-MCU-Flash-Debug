@@ -1354,6 +1354,11 @@ class EmberDebugSession extends DebugSession {
             case "evaluate":
                 return this.evaluate(args);
             case "emberprobe.rtosSnapshot":
+                if (this.mode === "probe-rs" || this.config?.__emberprobeNativeDebug)
+                    throw Object.assign(new Error("RTOS task inspection is unavailable with probe-rs"), {
+                        code: "BACKEND_UNSUPPORTED",
+                        i18nKey: "backend.rtos"
+                    });
                 return new FreeRtosSnapshot(this).snapshot(args);
             case "emberprobe.setLanguage":
                 this.lang = adapterLanguage(args.lang);

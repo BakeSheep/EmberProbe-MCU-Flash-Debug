@@ -247,11 +247,20 @@ async function run() {
                 assert.equal(status.canRead, false);
                 assert.equal(status.lastStartError.i18nKey, "backend.selectUsb");
                 assert.equal(provider._probeCoordinator.anyActive(), false);
-                assert.throws(() => provider.commandHandlers["mcu-vscode.download"](), { code: "BACKEND_UNSUPPORTED" });
+                provider._samplingConfiguration.assertAvailable("flash");
+                await config.update("probeRsChip", "APM32E030F4", vscode.ConfigurationTarget.Workspace);
+                await assert.rejects(
+                    vscode.commands.executeCommand("mcu-vscode.folderDownload", vscode.Uri.file(workspace))
+                );
+                assert.equal(
+                    provider._notices.get("flash", "mcu-vscode.download").error.diagnostic.code,
+                    "BACKEND_UNSUPPORTED"
+                );
                 await config.update("probeRsChip", "STM32H750VB", vscode.ConfigurationTarget.Workspace);
                 provider._samplingConfiguration.assertAvailable("flash");
                 provider._samplingConfiguration.assertAvailable("debug");
             } finally {
+                provider._notices.clear("flash", "mcu-vscode.download");
                 provider._sampling.activeReadPlan = activeReadPlan;
                 provider._nativeSamplingService.selection = selection;
                 provider._nativeSamplingService.helperIssue = helperIssue;
@@ -302,6 +311,41 @@ async function run() {
         }
     });
     console.log("✓ discovers CubeMX2 projects and displays pack requirements");
+    await scenario("Auto-detect probe-rs chips from both CubeMX formats through the sidebar command", async () => {
+        const project = path.join(workspace, "emberprobe-probe-rs.ioc");
+        const project2 = path.join(workspace, "emberprobe-probe-rs.ioc2");
+        const config = vscode.workspace.getConfiguration("emberprobe");
+        const previousBackend = config.inspect("backend").workspaceValue;
+        const previousChip = config.inspect("probeRsChip").workspaceValue;
+        const previousProject = provider._context.workspaceState.get("mcu.iocPath");
+        const listChips = provider._nativeSamplingService.listChips;
+        fs.writeFileSync(project, "Mcu.CPN=STM32H750VBT6\n");
+        fs.copyFileSync(path.resolve(__dirname, "../../fixtures/cubemx2/c593.ioc2"), project2);
+        try {
+            await config.update("backend", "probe-rs", vscode.ConfigurationTarget.Workspace);
+            await config.update("probeRsChip", undefined, vscode.ConfigurationTarget.Workspace);
+            provider._nativeSamplingService.listChips = async () => [
+                { name: "STM32H750VB", packageVariants: ["STM32H750VBTx"] },
+                { name: "STM32C593RET6" }
+            ];
+            for (const [file, chip] of [
+                [project, "STM32H750VB"],
+                [project2, "STM32C593RET6"]
+            ]) {
+                await provider._context.workspaceState.update("mcu.iocPath", await fs.promises.realpath(file));
+                assert.strictEqual(await provider.commandHandlers["mcu-vscode.autoDetect"](), true);
+                assert.strictEqual(vscode.workspace.getConfiguration("emberprobe").get("probeRsChip"), chip);
+                assert.ok(provider.getModernWebviewContent().includes(chip));
+            }
+        } finally {
+            provider._nativeSamplingService.listChips = listChips;
+            await config.update("probeRsChip", previousChip, vscode.ConfigurationTarget.Workspace);
+            await config.update("backend", previousBackend, vscode.ConfigurationTarget.Workspace);
+            await provider._context.workspaceState.update("mcu.iocPath", previousProject);
+            fs.unlinkSync(project);
+            fs.unlinkSync(project2);
+        }
+    });
     const oldAgentAccess = extension.exports.debugTestProvider._context.workspaceState.get("emberprobe.agentAccess");
     try {
         assert.strictEqual(provider._agentPermissions.status().fullAccess, false);

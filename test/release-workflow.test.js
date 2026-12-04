@@ -35,7 +35,10 @@ assert.ok(
         (s) => s.run === "cargo test --locked --manifest-path native/probe-rs/Cargo.toml"
     )
 );
-assert.ok(release.jobs.build.steps.some((s) => s.run === "node scripts/verify-probe-rs.js --release"));
+const linuxNative = ci.jobs["native-probe-rs"].steps.find((step) => step.if === "runner.os == 'Linux'");
+assert.match(linuxNative.run, /docker run[\s\S]*almalinux:8[\s\S]*node scripts\/build-probe-rs\.js/);
+assert.match(linuxNative.run, /node scripts\/verify-probe-rs\.js --linux-abi/);
+assert.ok(release.jobs.build.steps.some((s) => s.run === "node scripts/verify-probe-rs.js --release --linux-abi"));
 assert.ok(
     release.jobs.build.steps.some((s) => s.run === "node scripts/verify-probe-rs.js dist/emberprobe.vsix --release")
 );

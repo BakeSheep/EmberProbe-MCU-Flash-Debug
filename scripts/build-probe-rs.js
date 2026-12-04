@@ -4,8 +4,15 @@ const path = require("path");
 const crypto = require("crypto");
 const { spawnSync } = require("child_process");
 const { notices } = require("./probe-rs-notices");
+const { prepare } = require("./prepare-probe-rs");
 
-function build({ root = path.resolve(__dirname, ".."), cargo = process.env.CARGO || "cargo", run = spawnSync } = {}) {
+function build({
+    root = path.resolve(__dirname, ".."),
+    cargo = process.env.CARGO || "cargo",
+    run = spawnSync,
+    prepareSource = prepare
+} = {}) {
+    prepareSource({ root, cargo });
     const manifest = path.join(root, "native", "probe-rs", "Cargo.toml");
     const result = run(cargo, ["build", "--release", "--locked", "--manifest-path", manifest], {
         cwd: root,
@@ -15,7 +22,8 @@ function build({ root = path.resolve(__dirname, ".."), cargo = process.env.CARGO
     if (result.error) throw result.error;
     if (result.status !== 0) throw new Error(`Native sampler build failed (${result.status})`);
     const name = "emberprobe-probe-rs" + (process.platform === "win32" ? ".exe" : "");
-    const source = path.join(root, "native", "probe-rs", "target", "release", name);
+    const targetDir = path.resolve(root, process.env.CARGO_TARGET_DIR || "native/probe-rs/target");
+    const source = path.join(targetDir, "release", name);
     const output = path.join(root, "resources", "probe-rs", `${process.platform}-${process.arch}`);
     fs.mkdirSync(output, { recursive: true });
     fs.copyFileSync(source, path.join(output, name));
@@ -35,7 +43,13 @@ function build({ root = path.resolve(__dirname, ".."), cargo = process.env.CARGO
         windowsHide: true
     });
     if (metadata.error || metadata.status !== 0) throw metadata.error || new Error("Cargo license metadata failed");
-    fs.writeFileSync(path.join(output, "THIRD_PARTY_NOTICES.txt"), notices(JSON.parse(metadata.stdout)));
+    const c5License = fs.readFileSync(path.join(root, "resources", "probe-rs-targets", "STM32C5-LICENSE.md"), "utf8");
+    fs.writeFileSync(
+        path.join(output, "THIRD_PARTY_NOTICES.txt"),
+        notices(JSON.parse(metadata.stdout)) +
+            "\nSTM32C5 target definitions and Flash algorithms, STMicroelectronics STM32C5 DFP 2.1.0\n" +
+            c5License
+    );
     console.log(`Native sampler staged: ${output}`);
     return output;
 }

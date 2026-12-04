@@ -13,6 +13,7 @@ pub struct Range {
 pub struct Elf {
     pub bytes: Vec<u8>,
     pub ram: Vec<(u64, u64)>,
+    pub heap_stack: Option<(u64, u64)>,
     pub flash: Vec<(u64, usize, usize)>,
 }
 fn word(data: &[u8], at: usize) -> Result<u32> {
@@ -25,30 +26,144 @@ fn half(data: &[u8], at: usize) -> Result<u16> {
         data.get(at..at + 2).context("Truncated ELF")?.try_into()?,
     ))
 }
-pub fn parse_elf(bytes: Vec<u8>) -> Result<Elf> {
-    let flash = elf_load_segments(&bytes)?;
-    let sections = word(&bytes, 32)? as usize;
-    let stride = half(&bytes, 46)? as usize;
-    let count = half(&bytes, 48)? as usize;
-    ensure!(
-        stride >= 40 && count > 0 && count <= 16384 && sections + stride * count <= bytes.len(),
-        "ELF section budget"
-    );
-    let mut ram = Vec::new();
+fn conventional_ram(start: u64, end: u64) -> bool {
+    (start >= 0x20000000 && end <= 0x40000000) || (start >= 0x10000000 && end <= 0x10080000)
+}
+// Newlib `_sbrk` allocates from `_end`/`end` up to `_estack`, beyond `._user_heap_stack`.
+// Mirror `src/elfSymbols.js` `linkerHeapStackRange` and bind it to physical target RAM later.
+fn linker_heap_stack_range(
+    bytes: &[u8],
+    sections: usize,
+    stride: usize,
+    count: usize,
+    allocated: &[(u64, u64, u32)],
+) -> Result<Option<(u64, u64)>> {
+    let mut symtab = None;
     for index in 0..count {
         let at = sections + index * stride;
+        if word(bytes, at + 4)? == 2 {
+            symtab = Some((
+                word(bytes, at + 16)? as usize,
+                word(bytes, at + 20)? as usize,
+                word(bytes, at + 24)? as usize,
+                word(bytes, at + 36)? as usize,
+            ));
+            break;
+        }
+    }
+    let Some((sym_off, sym_size, link, raw_entsize)) = symtab else {
+        return Ok(None);
+    };
+    if link >= count {
+        return Ok(None);
+    }
+    let str_at = sections + link * stride;
+    let str_off = word(bytes, str_at + 16)? as usize;
+    let str_size = word(bytes, str_at + 20)? as usize;
+    if sym_off
+        .checked_add(sym_size)
+        .is_none_or(|end| end > bytes.len())
+        || str_off
+            .checked_add(str_size)
+            .is_none_or(|end| end > bytes.len())
+    {
+        return Ok(None);
+    }
+    let entsize = if raw_entsize == 0 { 16 } else { raw_entsize };
+    if entsize < 16 {
+        return Ok(None);
+    }
+    let sym_count = (sym_size / entsize).min(200_000);
+    let mut end_sym = None;
+    let mut alt_end_sym = None;
+    let mut estack_sym = None;
+    for index in 0..sym_count {
+        if end_sym.is_some() && alt_end_sym.is_some() && estack_sym.is_some() {
+            break;
+        }
+        let off = sym_off + index * entsize;
+        if half(bytes, off + 14)? == 0 {
+            continue;
+        }
+        let name_rel = word(bytes, off)? as usize;
+        if name_rel >= str_size {
+            continue;
+        }
+        let name_start = str_off + name_rel;
+        let name_limit = (str_off + str_size).min(name_start + 9);
+        let slice = &bytes[name_start..name_limit];
+        let Some(nul) = slice.iter().position(|&b| b == 0) else {
+            continue;
+        };
+        match &slice[..nul] {
+            b"_end" if end_sym.is_none() => end_sym = Some(word(bytes, off + 4)? as u64),
+            b"end" if alt_end_sym.is_none() => alt_end_sym = Some(word(bytes, off + 4)? as u64),
+            b"_estack" if estack_sym.is_none() => estack_sym = Some(word(bytes, off + 4)? as u64),
+            _ => {}
+        }
+    }
+    let (Some(start), Some(end)) = (end_sym.or(alt_end_sym), estack_sym) else {
+        return Ok(None);
+    };
+    if end <= start || end - start > 0x100_0000 || !conventional_ram(start, end) {
+        return Ok(None);
+    }
+    let anchored = allocated
+        .iter()
+        .any(|&(s, e, flags)| (flags & 3) == 3 && start >= s && start <= e);
+    let overlaps_readonly = allocated
+        .iter()
+        .any(|&(s, e, flags)| (flags & 1) == 0 && s < end && e > start);
+    if !anchored || overlaps_readonly {
+        return Ok(None);
+    }
+    Ok(Some((start, end)))
+}
+pub fn parse_elf(bytes: Vec<u8>) -> Result<Elf> {
+    let flash = elf_load_segments(&bytes)?;
+    let (sections, stride, count) = elf_sections(&bytes)?;
+    ensure!(count > 0, "ELF has no sections");
+    let mut ram = Vec::new();
+    let mut allocated = Vec::new();
+    for index in 0..count {
+        let at = sections + index * stride;
+        let flags = word(&bytes, at + 8)?;
         let address = word(&bytes, at + 12)? as u64;
         let size = word(&bytes, at + 20)? as u64;
         let end = address + size;
-        let conventional = (address >= 0x20000000 && end <= 0x40000000)
-            || (address >= 0x10000000 && end <= 0x10080000);
-        if word(&bytes, at + 8)? & 3 == 3 && size > 0 && conventional {
+        if flags & 2 != 0 && size > 0 {
+            allocated.push((address, end, flags));
+        }
+        if flags & 3 == 3 && size > 0 && conventional_ram(address, end) {
             ram.push((address, end));
         }
     }
     ensure!(!ram.is_empty(), "No writable allocated SRAM sections");
-    Ok(Elf { bytes, ram, flash })
+    let heap_stack = linker_heap_stack_range(&bytes, sections, stride, count, &allocated)?;
+    Ok(Elf {
+        bytes,
+        ram,
+        heap_stack,
+        flash,
+    })
 }
+fn elf_sections(bytes: &[u8]) -> Result<(usize, usize, usize)> {
+    let offset = word(bytes, 32)? as usize;
+    let stride = half(bytes, 46)? as usize;
+    let count = half(bytes, 48)? as usize;
+    ensure!(
+        (count == 0 && offset == 0)
+            || (offset >= 52
+                && stride >= 40
+                && (1..=16384).contains(&count)
+                && offset
+                    .checked_add(stride * count)
+                    .is_some_and(|end| end <= bytes.len())),
+        "ELF section budget"
+    );
+    Ok((offset, stride, count))
+}
+
 pub(crate) fn elf_load_segments(bytes: &[u8]) -> Result<Vec<(u64, usize, usize)>> {
     ensure!(
         (52..=64 * 1024 * 1024).contains(&bytes.len()),
@@ -66,6 +181,7 @@ pub(crate) fn elf_load_segments(bytes: &[u8]) -> Result<Vec<(u64, usize, usize)>
         "ELF segment budget"
     );
     let mut flash = Vec::new();
+    let mut mappings = Vec::new();
     for index in 0..count {
         let at = header + index * stride;
         if word(bytes, at)? != 1 {
@@ -82,6 +198,31 @@ pub(crate) fn elf_load_segments(bytes: &[u8]) -> Result<Vec<(u64, usize, usize)>
         );
         if size > 0 {
             flash.push((address, offset, size));
+            mappings.push((word(bytes, at + 8)? as u64, offset, size));
+        }
+    }
+    // A file-backed allocated section outside its load mapping has no verified LMA.
+    // Such a section may still be loaded by GDB.
+    let (sections, stride, count) = elf_sections(bytes)?;
+    for index in 0..count {
+        let at = sections + index * stride;
+        let size = word(bytes, at + 20)? as usize;
+        if size == 0 || word(bytes, at + 8)? & 2 == 0 || word(bytes, at + 4)? == 8 {
+            continue;
+        }
+        let address = word(bytes, at + 12)? as u64;
+        let offset = word(bytes, at + 16)? as usize;
+        let covered = mappings.iter().any(|&(base, start, len)| {
+            offset.checked_sub(start).is_some_and(|delta| {
+                delta <= len && size <= len - delta && address == base + delta as u64
+            })
+        });
+        if !covered {
+            return Err(crate::flash::FlashError(
+                "PROBE_RS_FLASH_ELF_UNMAPPED",
+                format!("ELF section {index} at {address:#010x} is outside its PT_LOAD mapping"),
+            )
+            .into());
         }
     }
     Ok(flash)
@@ -90,6 +231,9 @@ pub(crate) fn elf_load_segments(bytes: &[u8]) -> Result<Vec<(u64, usize, usize)>
 pub fn bind_regions(elf: &mut Elf, ram: &[(u64, u64)], flash: &[(u64, u64)]) -> Result<()> {
     elf.ram
         .retain(|(start, end)| ram.iter().any(|(a, b)| start >= a && end <= b));
+    elf.heap_stack = elf
+        .heap_stack
+        .filter(|(start, end)| ram.iter().any(|(a, b)| start >= a && end <= b));
     ensure!(
         !elf.ram.is_empty(),
         "ELF SRAM is outside the selected target"
@@ -436,11 +580,16 @@ mod tests {
         let mut elf = Elf {
             bytes: vec![],
             ram: vec![(0x20000000, 0x20000004), (0x30000000, 0x30000004)],
+            heap_stack: Some((0x20000004, 0x20001000)),
             flash: vec![(0, 0, 4), (0x40000000, 0, 4)],
         };
         assert!(bind_regions(&mut elf, &[(0x20000000, 0x20001000)], &[(0, 1024)]).is_ok());
         assert_eq!(elf.ram, vec![(0x20000000, 0x20000004)]);
+        assert_eq!(elf.heap_stack, Some((0x20000004, 0x20001000)));
         assert_eq!(elf.flash, vec![(0, 0, 4)]);
+        elf.heap_stack = Some((0x20000004, 0x20002000));
+        assert!(bind_regions(&mut elf, &[(0x20000000, 0x20001000)], &[(0, 1024)]).is_ok());
+        assert_eq!(elf.heap_stack, None);
         assert!(bind_regions(&mut elf, &[(0x20000000, 0x20001000)], &[]).is_err());
     }
     #[test]
@@ -450,6 +599,7 @@ mod tests {
         let make = || Elf {
             bytes: vec![0; 199],
             ram: ram.to_vec(),
+            heap_stack: None,
             flash: vec![(start, 7, 128), (start + 256, 135, 64)],
         };
         let banks = [(start + 64, start + 512), (start - 128, start + 64)];
@@ -517,5 +667,113 @@ mod tests {
             .is_err()
         );
         assert!(parse_elf(Vec::new()).is_err());
+    }
+    #[test]
+    fn rejects_file_backed_allocated_sections_without_a_load_mapping() {
+        let mut bytes = vec![0u8; 512];
+        bytes[..6].copy_from_slice(b"\x7fELF\x01\x01");
+        bytes[18..20].copy_from_slice(&40u16.to_le_bytes());
+        let put_word = |bytes: &mut [u8], at: usize, value: u32| {
+            bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        };
+        let flash = 0x0800_0000;
+        put_word(&mut bytes, 28, 52);
+        put_word(&mut bytes, 32, 128);
+        bytes[42..50].copy_from_slice(&[32, 0, 1, 0, 40, 0, 3, 0]);
+        let segment = 52;
+        for (index, value) in [1, 256, flash, flash, 4, 4].into_iter().enumerate() {
+            put_word(&mut bytes, segment + index * 4, value);
+        }
+        let text = 128 + 40;
+        for (index, value) in [1, 6, flash, 256, 4].into_iter().enumerate() {
+            put_word(&mut bytes, text + 4 + index * 4, value);
+        }
+        let calibration = text + 40;
+        put_word(&mut bytes, calibration + 8, 2);
+        put_word(&mut bytes, calibration + 16, 260);
+        put_word(&mut bytes, calibration + 20, 4);
+        put_word(&mut bytes, calibration + 4, 1);
+        for address in [flash + 0x1000, flash + 0x20_000, flash + 4] {
+            put_word(&mut bytes, calibration + 12, address);
+            assert_eq!(
+                elf_load_segments(&bytes)
+                    .unwrap_err()
+                    .downcast_ref::<crate::flash::FlashError>()
+                    .unwrap()
+                    .0,
+                "PROBE_RS_FLASH_ELF_UNMAPPED"
+            );
+        }
+        put_word(&mut bytes, segment + 16, 8);
+        put_word(&mut bytes, segment + 20, 8);
+        assert_eq!(
+            elf_load_segments(&bytes).unwrap(),
+            [(u64::from(flash), 256, 8)]
+        );
+        // Initialized RAM can have different virtual and physical load addresses.
+        let ram = 0x2000_0000;
+        put_word(&mut bytes, segment + 8, ram);
+        put_word(&mut bytes, text + 12, ram);
+        put_word(&mut bytes, calibration + 12, ram + 4);
+        assert_eq!(
+            elf_load_segments(&bytes).unwrap(),
+            [(u64::from(flash), 256, 8)]
+        );
+    }
+    #[test]
+    fn extracts_linker_heap_stack_range_from_elf_symtab() {
+        let mut bytes = vec![0u8; 512];
+        bytes[..6].copy_from_slice(b"\x7fELF\x01\x01");
+        bytes[18..20].copy_from_slice(&40u16.to_le_bytes()); // EM_ARM
+        let shoff = 64usize;
+        bytes[32..36].copy_from_slice(&(shoff as u32).to_le_bytes());
+        bytes[42..44].copy_from_slice(&32u16.to_le_bytes());
+        bytes[46..48].copy_from_slice(&40u16.to_le_bytes());
+        bytes[48..50].copy_from_slice(&4u16.to_le_bytes());
+        let put_sh = |buf: &mut [u8],
+                      idx: usize,
+                      ty: u32,
+                      flags: u32,
+                      addr: u32,
+                      off: u32,
+                      size: u32,
+                      link: u32,
+                      entsize: u32| {
+            let at = shoff + idx * 40;
+            buf[at + 4..at + 8].copy_from_slice(&ty.to_le_bytes());
+            buf[at + 8..at + 12].copy_from_slice(&flags.to_le_bytes());
+            buf[at + 12..at + 16].copy_from_slice(&addr.to_le_bytes());
+            buf[at + 16..at + 20].copy_from_slice(&off.to_le_bytes());
+            buf[at + 20..at + 24].copy_from_slice(&size.to_le_bytes());
+            buf[at + 24..at + 28].copy_from_slice(&link.to_le_bytes());
+            buf[at + 36..at + 40].copy_from_slice(&entsize.to_le_bytes());
+        };
+        let str_off = 256usize;
+        let strtab = b"\0_end\0_estack\0";
+        bytes[str_off..str_off + strtab.len()].copy_from_slice(strtab);
+        let sym_off = 300usize;
+        let put_sym = |buf: &mut [u8], idx: usize, name: u32, value: u32, shndx: u16| {
+            let at = sym_off + idx * 16;
+            buf[at..at + 4].copy_from_slice(&name.to_le_bytes());
+            buf[at + 4..at + 8].copy_from_slice(&value.to_le_bytes());
+            buf[at + 14..at + 16].copy_from_slice(&shndx.to_le_bytes());
+        };
+        put_sym(&mut bytes, 1, 1, 0x2000_f878, 1);
+        put_sym(&mut bytes, 2, 6, 0x2002_0000, 1);
+        put_sh(&mut bytes, 1, 8, 3, 0x2000_0000, 0, 0xf878, 0, 0);
+        put_sh(&mut bytes, 2, 2, 0, 0, sym_off as u32, 48, 3, 16);
+        put_sh(
+            &mut bytes,
+            3,
+            3,
+            0,
+            0,
+            str_off as u32,
+            strtab.len() as u32,
+            0,
+            0,
+        );
+        let elf = parse_elf(bytes).unwrap();
+        assert_eq!(elf.heap_stack, Some((0x2000_f878, 0x2002_0000)));
     }
 }

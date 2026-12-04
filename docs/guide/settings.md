@@ -24,8 +24,8 @@ MCP 的 `config_get` 读取全部设置，`config_set` 接受表中的设置键�
 | | `samplingAdapterSpeedKhz` | 独立采样的链路时钟 |
 | | `backend` | 工作区硬件后端，可选 OpenOCD 或 probe-rs |
 | | `probeRsChip` | probe-rs 使用的确切 MCU 型号 |
-| | `probeRsTargetDescription` | 可选的 probe-rs 目标 YAML 文件 |
-| | `probeRsNativePath` | 可选的 probe-rs 程序路径，留空使用内置程序 |
+| | `probeRsTargetDescription` | 供采样和附加调试使用的目标 YAML 文件。留空使用内置目标 |
+| | `probeRsNativePath` | 在用户设置中指定 probe-rs 程序的绝对路径，留空使用随附程序 |
 | | `chartHistoryMaxMiB` | 波形历史的内存预算 |
 | | `samplingArchiveMaxMiB` | 采样归档的磁盘上限 |
 | RTT 日志 | `rtt.channels` | 读取的 up 通道及其模式、格式、编码、down 通道 |
@@ -48,6 +48,9 @@ MCP 的 `config_get` 读取全部设置，`config_set` 接受表中的设置键�
 | | `experimental.externalGdb.connectionMode` | 外部 GDB 连接模式 |
 
 探针不在设置中选择，而是在侧栏“已连接调试器”一行点选，见[探针连接](getting-started.md#探针连接)。
+
+使用 probe-rs 时，可在侧栏 **MCU 配置 → 自动检测配置** 从 `.ioc` 或 `.ioc2` 填写 MCU 型号。
+工作区有多个 CubeMX 工程时，优先使用已选工程。无法确定唯一型号时，点击配置提示卡上的 **选择型号**。
 
 ## 已移除的设置
 

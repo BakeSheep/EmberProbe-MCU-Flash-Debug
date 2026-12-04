@@ -6,6 +6,11 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 ## [Unreleased]
 
+- probe-rs 变量读写绑定到会话已验证的 ELF，切换后端会取消尚未占用探针的调试启动。原生采样启动失败保留诊断，侧栏显示缺少型号或程序的提示。
+- Bind probe-rs variable access to the ELF verified by the session. Changing backends cancels debug startup before it takes the probe. Preserve sampling startup errors and show missing chip or helper settings in the sidebar.
+- probe-rs 程序路径改为用户设置中的绝对路径。Windows CMSIS-DAP 接口查询有时间上限，枚举未完成时仍显示已识别探针。构建复核缓存源码，Linux 包校验 glibc 2.28 基线。
+- Require an absolute probe-rs helper path in User settings. Bound Windows CMSIS-DAP interface lookups and retain discovered probes when enumeration is incomplete. Verify cached sources during builds and enforce the Linux glibc 2.28 baseline.
+
 ### 采样与波形 / Sampling and waveforms
 
 - probe-rs 独立采样、RTT 和芯片识别保留目标运行状态及硬件断点。修复跨 Flash Bank 校验、相邻 RAM section 的采样和错过采样周期统计。多通道 RTT 共用一次轮询，随附 helper 的完整性校验改为异步。
@@ -43,6 +48,9 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 - 修复 probe-rs 的 HEX 记录数量限制、无关设置误判探针会话已过期，以及写前拒绝被标记为写入结果不明的问题。
 - Fix the probe-rs HEX record limit, stale probe sessions caused by unrelated settings, and write outcomes reported as unknown after a confirmed pre-write rejection.
+
+- probe-rs 内置 STM32C5、APM32、GD32 和 CH32F103C8U6 目标，已核对的型号提供实验性烧录。选用 probe-rs 后，下载、F5 和 Agent 烧录及校验均使用该后端。
+- Bundle STM32C5, APM32, GD32 and CH32F103C8U6 targets for probe-rs, with experimental programming on documented layouts. Download, F5 and Agent Flash operations use the selected backend.
 
 ## [0.9.5] - 2026-11-29
 

@@ -165,13 +165,22 @@ function findFile(project, pattern) {
     return [...project.files.keys()].filter((file) => pattern.test(file)).sort();
 }
 
+function projectChipModels(project) {
+    const models = new Set();
+    for (const file of findFile(project, /(^|\/)\.settings\/hw-composition\.store\.json$/)) {
+        const boards = json(project, file)?.boards;
+        if (!Array.isArray(boards)) continue;
+        for (const board of boards) {
+            const model = typeof board?.mcuUID === "string" && board.mcuUID.split("::").pop()?.trim();
+            if (model) models.add(model);
+        }
+    }
+    return [...models];
+}
+
 // Settings read without starting CubeMX2: chip, project name, export configuration, enabled peripherals and pins.
 function summarize(project, iocPath) {
-    let chip = "";
-    for (const file of findFile(project, /(^|\/)\.settings\/hw-composition\.store\.json$/)) {
-        for (const board of json(project, file)?.boards || [])
-            if (typeof board?.mcuUID === "string" && !chip) chip = board.mcuUID.split("::").pop() || "";
-    }
+    const [chip = ""] = projectChipModels(project);
     const exportSettings = json(project, ".settings/export-settings.store.json")?.export || {};
     const format = typeof exportSettings.lastUsedFormat === "string" ? exportSettings.lastUsedFormat : "";
     const configuration = (format && exportSettings.configurations?.[format]) || {};
@@ -352,6 +361,7 @@ module.exports = {
     USER_GROUPS,
     EXPORTED_FILES,
     parseIoc2,
+    projectChipModels,
     summarize,
     changes,
     categorize,

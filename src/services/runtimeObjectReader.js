@@ -1209,17 +1209,22 @@ class RuntimeObjectReader {
         if (!this.readMany || !spans.length) return null;
         this.guard();
         if (this.now() > this.budget.deadline) throw deadlineFailure();
-        const actual = await this.readMany(spans.map(({ address, size }) => ({ address, size })));
-        this.guard();
-        if (!actual) return null;
-        // The verification bytes and reads were reserved while the descriptors were read.
-        for (const span of spans) {
-            this.verificationBudget.bytes -= span.size;
-            this.verificationBudget.commands--;
-            this.budget.bytes += span.size;
-            this.budget.commands++;
+        let actual;
+        try {
+            actual = await this.readMany(spans.map(({ address, size }) => ({ address, size })));
+        } finally {
+            // A failed request may still have spent its reserved verification budget.
+            if (actual !== null) {
+                for (const span of spans) {
+                    this.verificationBudget.bytes -= span.size;
+                    this.verificationBudget.commands--;
+                    this.budget.bytes += span.size;
+                    this.budget.commands++;
+                }
+            }
         }
-        return spans.flatMap((span, index) => this.changedInSpan(span, actual[index]));
+        this.guard();
+        return actual && spans.flatMap((span, index) => this.changedInSpan(span, actual[index]));
     }
     // A descriptor that changed while the tree was read only withholds the nodes it shaped: each is
     // marked "changing" (consumers may show its last consistent value). One the root or its member

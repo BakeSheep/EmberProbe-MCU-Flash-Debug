@@ -6,21 +6,27 @@ const { unwrapResponse } = require("./debugSessionBridge");
 const WRITE_WAIT_MS = 2000;
 
 class RtosViewService {
-    constructor(bridge) {
+    constructor(bridge, options = {}) {
         this.bridge = bridge;
+        this.isBackendUnsupported = options.isBackendUnsupported || (() => false);
         this.pending = null;
+    }
+    unsupportedByBackend(session = this.bridge.activeSession) {
+        return session ? session.configuration?.__emberprobeNativeDebug === true : !!this.isBackendUnsupported();
     }
     status() {
         const status = this.bridge.agentStatus();
+        const backendUnsupported = this.unsupportedByBackend();
         return {
             type: "rtosDebugStatus",
             state: status.state,
             stopEpoch: status.epoch,
             inspectionEpoch: this.bridge.inspectionEpoch || 0,
             sessionId: status.session?.id || "",
-            supported: this.bridge.activeSession?.type === "emberprobe",
+            supported: !backendUnsupported && this.bridge.activeSession?.type === "emberprobe",
+            backendUnsupported,
             busy: !!this.bridge.replBusy,
-            sessions: status.sessions || []
+            sessions: backendUnsupported ? [] : status.sessions || []
         };
     }
     async _writeIdle() {
@@ -28,12 +34,22 @@ class RtosViewService {
         while (this.bridge.writing && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
     }
     async refresh(includeStackUsage = true) {
+        if (this.unsupportedByBackend())
+            throw Object.assign(new Error("RTOS task inspection is unavailable with probe-rs"), {
+                code: "BACKEND_UNSUPPORTED",
+                i18nKey: "backend.rtos"
+            });
         if (this.bridge.writing) await this._writeIdle();
         if (this.bridge.replBusy)
             throw Object.assign(new Error("Wait for the GDB console command before refreshing RTOS tasks"), {
                 code: "DEBUG_CONTROL_BUSY"
             });
         const session = this.bridge.assertUniqueSession();
+        if (this.unsupportedByBackend(session))
+            throw Object.assign(new Error("RTOS task inspection is unavailable with probe-rs"), {
+                code: "BACKEND_UNSUPPORTED",
+                i18nKey: "backend.rtos"
+            });
         const epoch = this.bridge.stopEpoch;
         const inspectionEpoch = this.bridge.inspectionEpoch || 0;
         if (session.type !== "emberprobe")

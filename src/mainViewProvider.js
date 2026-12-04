@@ -290,7 +290,9 @@ class MainViewProvider {
     _postPeripheralDebugStatus(post = (message) => this._webviewView?.webview.postMessage(message)) {
         this._postProbeOperationStatus();
         if (!this._debugBridge) return;
-        this._rtosViewService ||= new RtosViewService(this._debugBridge);
+        this._rtosViewService ||= new RtosViewService(this._debugBridge, {
+            isBackendUnsupported: () => this._samplingConfiguration?.status().backend === "probe-rs"
+        });
         post(this._rtosViewService.status());
         const status = this._debugBridge.agentStatus();
         post({
@@ -309,6 +311,10 @@ class MainViewProvider {
         this._openOcdStatusService.post(status);
     }
     async refreshOpenOcdStatus(showChecking = true) {
+        if (this._samplingConfiguration?.status().backend === "probe-rs") {
+            this._openOcdStatusService.suppress?.();
+            return null;
+        }
         return this._openOcdStatusService.refresh(showChecking);
     }
     // Refreshes both CubeMX installation paths at startup and when their machine settings change.
@@ -1311,7 +1317,12 @@ class MainViewProvider {
             }
             this._connectedProbes.startMonitor();
             // Retained documents do not initialize again. Replay environment changes missed while hidden.
-            sidebarWebview.postMessage({ type: "openocdStatus", ...this._openOcdStatusService.status });
+            const nativeBackend = this._samplingConfiguration?.status().backend === "probe-rs";
+            sidebarWebview.postMessage(
+                nativeBackend
+                    ? { type: "openocdStatus", state: "hidden" }
+                    : { type: "openocdStatus", ...this._openOcdStatusService.status }
+            );
             if (this._skillStatusService.lastStatus)
                 sidebarWebview.postMessage({
                     type: "skillStatus",
@@ -1319,7 +1330,7 @@ class MainViewProvider {
                     busy: !!this._skillStatusService.busy
                 });
             if (this._lastAgentAccess) sidebarWebview.postMessage({ type: "agentAccess", ...this._lastAgentAccess });
-            if (this._samplingConfiguration?.status().backend !== "probe-rs") this.refreshOpenOcdStatus(false);
+            if (!nativeBackend) this.refreshOpenOcdStatus(false);
             this.refreshSkillStatus().catch((error) =>
                 console.error("Agent Skills status check failed:", error.message)
             );
@@ -1337,10 +1348,13 @@ class MainViewProvider {
         this.updateView().catch(console.error);
         // Auto-detect only when the configuration is incomplete, so expanding the view does not rescan the whole
         // workspace every time
+        const backend = this._samplingConfiguration?.status();
         const configured =
-            this._context.workspaceState.get(CACHE_KEYS.elfPath) &&
-            this._context.workspaceState.get(CACHE_KEYS.debugger) &&
-            this._context.workspaceState.get(CACHE_KEYS.mcuCore);
+            backend?.backend === "probe-rs"
+                ? backend.chip
+                : this._context.workspaceState.get(CACHE_KEYS.elfPath) &&
+                  this._context.workspaceState.get(CACHE_KEYS.debugger) &&
+                  this._context.workspaceState.get(CACHE_KEYS.mcuCore);
         if (!configured)
             setTimeout(
                 () =>
@@ -1349,14 +1363,16 @@ class MainViewProvider {
                         this._notices.notify("config", "mcu-vscode.autoDetect", {
                             level: "error",
                             titleKey: COMMAND_FAILURE_TITLES["mcu-vscode.autoDetect"],
-                            error
+                            error,
+                            quiet: backend?.backend === "probe-rs"
                         });
                     }),
                 0
             );
     }
     async runAutoDetect(force) {
-        if (!force && this._samplingConfiguration?.status().backend === "probe-rs") return false;
+        const backend = this._samplingConfiguration?.status();
+        if (backend?.backend === "probe-rs") return this._samplingConfiguration.detectChip(!!force);
         if (force) this._assertConnectionEditable({ debugger: true, mcu: true });
         const detectedIoc = await this._cubemxConfiguration.detectIoc({ interactive: !!force });
         const currentElf = this._context.workspaceState.get(CACHE_KEYS.elfPath);

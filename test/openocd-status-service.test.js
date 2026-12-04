@@ -146,6 +146,17 @@ const { createAgentRoutes } = require("../src/services/agentRoutes");
                 ["/usr/bin/openocd", "/custom/openocd"],
                 "a failed preparation does not fall back to the system package"
             );
+
+            const suppressed = [];
+            const hideService = new OpenOcdStatusService({
+                checker,
+                context: {},
+                vscode: { workspace: { getConfiguration: () => ({ get: () => "openocd" }) } },
+                onStatus: (next) => suppressed.push(next)
+            });
+            hideService.suppress();
+            assert.strictEqual(hideService.status.state, "hidden");
+            assert.strictEqual(suppressed.at(-1).state, "hidden");
         }
     );
 })().catch((error) => {

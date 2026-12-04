@@ -17,6 +17,12 @@ class OpenOcdStatusService {
         this.onStatus(this.status);
     }
 
+    suppress() {
+        ++this.operation;
+        this.status = { state: "hidden", key: "" };
+        this.onStatus(this.status);
+    }
+
     reporter(operation) {
         return (status) => {
             if (operation === this.operation) this.post(status);

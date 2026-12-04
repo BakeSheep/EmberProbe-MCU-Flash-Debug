@@ -58,8 +58,12 @@ function initCheck({ host, post }) {
     host._svdManager.syncStatus().catch((error) => console.error("SVD status check failed:", error.message));
     host._postPeripheralDebugStatus(post);
     host._rttTerminals.postStatus(post);
-    post({ type: "openocdStatus", ...host._openOcdStatusService.status });
-    if (host._samplingConfiguration?.status().backend !== "probe-rs") host.refreshOpenOcdStatus(false);
+    if (host._samplingConfiguration?.status().backend === "probe-rs") {
+        post({ type: "openocdStatus", state: "hidden" });
+    } else {
+        post({ type: "openocdStatus", ...host._openOcdStatusService.status });
+        host.refreshOpenOcdStatus(false);
+    }
     host.refreshSkillStatus().catch((error) => console.error("Agent Skills status check failed:", error.message));
 }
 
@@ -263,7 +267,9 @@ const SIDEBAR_ROUTES = {
         }
     },
     rtosRefresh: async ({ host, post }, message) => {
-        host._rtosViewService ||= new RtosViewService(host._debugBridge);
+        host._rtosViewService ||= new RtosViewService(host._debugBridge, {
+            isBackendUnsupported: () => host._samplingConfiguration?.status().backend === "probe-rs"
+        });
         const identity = host._rtosViewService.status();
         try {
             host._samplingConfiguration?.assertAvailable("rtos");

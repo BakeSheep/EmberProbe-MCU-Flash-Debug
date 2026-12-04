@@ -11,9 +11,18 @@ const { CACHE_KEYS } = require("../src/cacheKeys");
     await scenario("native standalone sampling avoids OpenOCD and preserves its lease", async () => {
         const { provider, vscode, context, dispose } = createProvider();
         const sampling = provider._sampling;
+        const statuses = [];
+        provider._postConsumerStatuses = (status) => statuses.push(status);
         let nativeFailure = false;
         let exitConfirmed = true;
+        const elfSha256 = "verified-elf";
+        const fixtureConnection = {
+            samplingBackend: "probe-rs",
+            nativeExecutable: "native-fixture",
+            native: { elfSha256 }
+        };
         try {
+            provider._elfService.cache = { elf: { sha256: elfSha256 } };
             vscode.workspace.getConfiguration = () => ({
                 get: (key, fallback) => ({ backend: "probe-rs", probeRsChip: "STM32H750VB" })[key] ?? fallback
             });
@@ -27,24 +36,35 @@ const { CACHE_KEYS } = require("../src/cacheKeys");
             provider._nativeSamplingService.prepareStandalone = async () => {
                 assert.equal(provider._probeCoordinator.anyActive(), true);
                 prepared++;
-                return { samplingBackend: "probe-rs", nativeExecutable: "native-fixture" };
+                return fixtureConnection;
             };
             sampling.activeReadPlan = () => [{ name: "counter", address: 0x20000000, size: 4 }];
             sampling.applySamplingPlan = () => {};
             sampling._ManagedOpenOcdSession = class {
-                constructor(options) {
+                constructor(options, handlers) {
                     this.options = options;
+                    this.handlers = handlers;
                     this.capabilities = { write: false, peripherals: false, rtt: false };
                 }
                 async start() {
-                    if (nativeFailure) throw new Error("native startup failed");
+                    if (nativeFailure) {
+                        this.handlers.onDisconnect(
+                            Object.assign(new Error("native startup failed"), { code: "PROBE_RS_CONNECTION_FAILED" })
+                        );
+                        throw new Error("start request rejected");
+                    }
                 }
                 stats() {
-                    return { linkSpeedKhz: 1000 };
+                    return {
+                        linkSpeedKhz: 8000,
+                        adapterSpeedKhz: 8000,
+                        adaptiveSpeed: { state: "tuned", reason: "plateau", baselineKhz: 1000, effectiveKhz: 8000 }
+                    };
                 }
                 setIntervalMs() {}
                 setSamplingEnabled(enabled) {
                     this.samplingEnabled = enabled;
+                    return enabled;
                 }
                 async stop() {
                     return exitConfirmed;
@@ -57,10 +77,36 @@ const { CACHE_KEYS } = require("../src/cacheKeys");
             assert.equal(sampling.status().canRead, true);
             assert.equal(sampling.status().canWrite, false);
             assert.equal(sampling.status().haltWrite, false);
-            assert.equal(sampling.status().linkSpeedKhz, 1000);
-            assert.equal(sampling.samplingSpeedState().fixedClock, true);
-            assert.equal(sampling.samplingSpeedState().adaptive, false);
-            await assert.rejects(sampling.setSamplingSpeed({ adaptive: true }), { code: "BACKEND_UNSUPPORTED" });
+            assert.equal(sampling.status().linkSpeedKhz, 8000);
+            assert.equal(sampling.status().adapterSpeedKhz, 8000);
+            assert.equal(sampling.samplingSpeedState().fixedClock, false);
+            assert.equal(sampling.samplingSpeedState().adaptive, true);
+            assert.equal(sampling.samplingSpeedState().adaptiveEffectiveKhz, 8000);
+            const originalSession = sampling.session;
+            sampling._sidebarFrames.push({ scalars: [{ name: "counter", value: 42 }], composites: [] });
+            provider._elfService.cache = { elf: { sha256: "rebuilt" } };
+            sampling.invalidateRuntimeRam();
+            await sampling.refreshSamplingPlan();
+            assert.equal(sampling.session, originalSession);
+            assert.equal(originalSession.samplingEnabled, false);
+            assert.deepEqual(sampling._sidebarFrames, []);
+            assert.equal(statuses.at(-1).key, "live.nativeElfMismatch");
+            assert.equal(statuses.at(-1).snapshotReady, false);
+            await assert.rejects(
+                provider._agentOps.withProbe(() => assert.fail("must not read with a different ELF"), {
+                    elf: provider._elfService.cache.elf
+                }),
+                { code: "DEBUG_ELF_SESSION_MISMATCH" }
+            );
+            provider._elfService.cache = { elf: { sha256: elfSha256 } };
+            await sampling.refreshSamplingPlan();
+            assert.equal(originalSession.samplingEnabled, true);
+            assert.equal(statuses.at(-1).key, "sb.sampling");
+            assert.equal(
+                await provider._agentOps.withProbe(({ session }) => session, { elf: provider._elfService.cache.elf }),
+                originalSession
+            );
+            await assert.rejects(sampling.setSamplingSpeed({ adaptive: true }), { code: "PROBE_CONFIGURATION_BUSY" });
             const applyPlan = sampling.applySamplingPlan;
             sampling.applySamplingPlan = () => {
                 throw new Error("invalid updated plan");
@@ -84,10 +130,12 @@ const { CACHE_KEYS } = require("../src/cacheKeys");
             assert.equal(sampling.status().running, false, "a failed start must turn the shared sampling switch off");
             assert.equal(sampling.status().intentEnabled, false);
             assert.match(sampling.status().lastStartError.message, /native preflight failed/);
-            provider._nativeSamplingService.prepareStandalone = async () => ({ samplingBackend: "probe-rs" });
+            provider._nativeSamplingService.prepareStandalone = async () => fixtureConnection;
             nativeFailure = true;
             exitConfirmed = false;
-            await assert.rejects(sampling.start(), /native startup failed/);
+            await assert.rejects(sampling.start(), { code: "PROBE_RS_CONNECTION_FAILED" });
+            assert.equal(sampling.status().lastStartError?.code, "PROBE_RS_CONNECTION_FAILED");
+            assert.equal(sampling.status().lastDisconnect, undefined);
             assert.equal(sampling.status().running, false);
             assert.equal(sampling.status().canRead, false);
             assert.equal(sampling.status().mode, "exit-unconfirmed");
@@ -101,6 +149,39 @@ const { CACHE_KEYS } = require("../src/cacheKeys");
             await sampling.stop();
         } finally {
             exitConfirmed = true;
+            await dispose();
+        }
+    });
+    await scenario("A native paused snapshot is rebound when the verified ELF is selected again", async () => {
+        const { provider, dispose } = createProvider();
+        const bridge = provider._debugBridge;
+        const sampling = provider._sampling;
+        const elf = { sha256: "verified-elf" };
+        const snapshots = [];
+        try {
+            provider.debugLaunch.managedServer = {
+                options: { samplingBackend: "probe-rs", native: { elfSha256: elf.sha256 } },
+                setSamplingEnabled() {},
+                async stop() {
+                    return true;
+                }
+            };
+            bridge.sessions.set("debug-fixture", { id: "debug-fixture" });
+            bridge.paused = true;
+            sampling.intent = true;
+            provider._postConsumerStatuses = () => {};
+            sampling.sidebarSampledList = () => [{ name: "counter", address: 0x20000000, size: 4 }];
+            bridge.refreshSnapshot = () => snapshots.push(sampling.activeReadPlan().map((item) => item.name));
+            provider._elfService.cache = { elf };
+            await sampling.refreshSamplingPlan();
+            provider._elfService.cache = null;
+            sampling.invalidateRuntimeRam();
+            await sampling.refreshSamplingPlan();
+            provider._elfService.cache = { elf };
+            await sampling.refreshSamplingPlan();
+            assert.deepEqual(snapshots, [["counter"], [], ["counter"]]);
+        } finally {
+            bridge.sessions.clear();
             await dispose();
         }
     });

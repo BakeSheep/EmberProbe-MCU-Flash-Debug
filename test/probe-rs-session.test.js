@@ -5,11 +5,136 @@ const { FakeClock } = require("./helpers/fake-clock");
 const { nativeSamplerFixture } = require("./helpers/native-sampler-fixture");
 const { ProbeRsProcess } = require("../src/probeRsProcess");
 const { ProbeRsSamplingSession } = require("../src/probeRsSession");
+const { readRuntimeObjects } = require("../src/probeRsRuntimeRead");
 const ram = [{ start: 0x20000000, end: 0x20001000 }];
 const item = { name: "counter", address: 0x20000000, size: 4 };
 const input = { graphItems: [item], sidebarItems: [item], graphIntervalMs: 10, unlimited: true, ramSectionRanges: ram };
 
 async function main() {
+    await scenario("native runtime retries keep already consumed bytes and read slots", async () => {
+        const descriptor = Buffer.alloc(4);
+        descriptor.writeUInt32LE(item.address + 8);
+        const pointer = {
+            ...item,
+            runtimeRanges: ram,
+            runtimeLayout: {
+                root: 0,
+                types: [
+                    { kind: "pointer", byteSize: 4, target: 1 },
+                    { kind: "scalar", byteSize: 4, watchType: "u32" }
+                ]
+            },
+            runtimeSegments: [{ kind: "dereference" }],
+            runtimeLeaf: true
+        };
+        const reads = [];
+        const session = {
+            clock: new FakeClock(),
+            capabilities: { runtimeRead: true },
+            _runtimePlans: new WeakMap([
+                [
+                    pointer,
+                    [
+                        { address: item.address, size: 4, descriptor: true },
+                        { address: item.address + 4, size: 4 }
+                    ]
+                ]
+            ]),
+            async readRuntimeRanges(ranges) {
+                reads.push(...ranges);
+                return ranges.map(({ address, size }) => (address === item.address ? descriptor : Buffer.alloc(size)));
+            }
+        };
+        const budget = { bytes: 0, commands: 0, maxBytes: 12, maxReads: 3, deadline: 2000 };
+        const [sample] = await readRuntimeObjects([pointer], 1000, () => {}, budget, session);
+        assert.equal(sample.diagnostic.code, "LIVE_READ_BUDGET_EXCEEDED");
+        assert.equal(
+            reads.reduce((sum, { size }) => sum + size, 0),
+            budget.bytes
+        );
+        assert.equal(reads.length, budget.commands);
+        assert.ok(budget.bytes <= budget.maxBytes);
+        assert.ok(budget.commands <= budget.maxReads);
+    });
+    await scenario("only guarded dynamic writes use the helper's verified heap range", async () => {
+        const heap = { start: ram[0].end, end: ram[0].end + 0x100 };
+        const flash = { start: 0x08000000, end: 0x08001000 };
+        const previous = [7, 0, 0, 0];
+        const fixture = nativeSamplerFixture({
+            onRequest(request, respond) {
+                if (request.method === "sampling.start")
+                    respond(request.id, {
+                        protocol: 1,
+                        elfSha256: "digest",
+                        ramRanges: ram,
+                        runtimeRanges: [...ram, heap, flash],
+                        runtimeWriteRanges: [...ram, heap],
+                        capabilities: { write: true, guardedWrite: true, runtimeRead: true }
+                    });
+                else if (request.method === "readRuntime") {
+                    assert.deepEqual(request.params, [{ address: heap.start, count: 4 }]);
+                    respond(request.id, { t: 1000, bytes: previous });
+                } else if (request.method === "writeEpoch") respond(request.id, 3);
+                else if (request.method === "writeGuarded") {
+                    assert.equal(request.params.address, heap.start);
+                    assert.equal(request.params.epoch, 3);
+                    assert.deepEqual(request.params.expected, previous);
+                    respond(request.id, { written: true, readback: request.params.bytes });
+                } else return;
+                return false;
+            }
+        });
+        const session = new ProbeRsSamplingSession({ native: { elfSha256: "digest" } }, {}, { spawn: fixture.spawn });
+        try {
+            await session.start();
+            const value = { name: "heap value", address: heap.start, bytes: [8, 0, 0, 0] };
+            await assert.rejects(session.writeAndVerify([value]), { code: "LIVE_ADDRESS_NOT_RAM" });
+            await assert.rejects(session.writeAndVerify([{ ...value, address: flash.start, runtimeWrite: true }]), {
+                code: "LIVE_ADDRESS_NOT_RAM"
+            });
+            const result = await session.writeAndVerify([{ ...value, runtimeWrite: true }]);
+            assert.deepEqual([...result.before[0].bytes], previous);
+            assert.deepEqual([...result.after[0].bytes], value.bytes);
+            assert.equal(fixture.requests.filter(({ method }) => method === "writeGuarded").length, 1);
+        } finally {
+            await session.stop();
+        }
+    });
+    await scenario("native Flash reports old helpers consistently during download and F5", async () => {
+        for (const [method, error] of [
+            ["flash.plan", { code: "PROBE_RS_FLASH_UNSUPPORTED", message: "Native Flash is unavailable for this MCU" }],
+            [
+                "debug.launch",
+                { code: "PROBE_RS_CONNECTION_FAILED", message: "First request must initialize the session" }
+            ],
+            [
+                "debug.launch",
+                {
+                    code: "PROBE_RS_REQUEST_FAILED",
+                    message: "The requested chip 'STM32C593RGT6' was not found in the list of known targets.",
+                    details: { flashPhase: "preflight" }
+                }
+            ]
+        ]) {
+            const fixture = nativeSamplerFixture({
+                onRequest(request, respond) {
+                    if (request.method !== method) return;
+                    respond(request.id, null, error);
+                    return false;
+                }
+            });
+            const helper = new ProbeRsProcess({}, {}, { spawn: fixture.spawn });
+            try {
+                await assert.rejects(helper.start({}, method), {
+                    code: "PROBE_RS_FLASH_HELPER_OLD",
+                    i18nKey: "backend.flashHelperOld",
+                    details: { flashPhase: "preflight", resultUnknown: false }
+                });
+            } finally {
+                assert.equal(await helper.stop(), true);
+            }
+        }
+    });
     await scenario("native managed debug starts its shared helper with sampling disabled", async () => {
         const fixture = nativeSamplerFixture({
             onRequest(request, respond) {
@@ -214,6 +339,8 @@ async function main() {
         await session.start();
         assert.equal(session.ready, true);
         assert.equal(session.stats().linkSpeedKhz, 1000, "report the helper's acknowledged link speed");
+        assert.equal(session.stats().adapterSpeedKhz, 1000, "expose acknowledged link speed to sampling UI");
+        assert.equal(session.stats().adaptiveSpeed, null);
         assert.equal(session.capabilities.write, false);
         const message = (generation, t = 1000) => ({
             generation,
@@ -697,6 +824,86 @@ async function main() {
         assert.equal(bad.failed.code, "PROBE_RS_PROTOCOL_ERROR");
         await bad.stop();
     });
+    await scenario(
+        "standalone readRanges allow verified Flash constants and runtime reads reuse scatter plans",
+        async () => {
+            const clock = new FakeClock();
+            const flash = { start: 0x08000000, end: 0x08001000 };
+            const heap = { start: 0x20001000, end: 0x20020000 };
+            const runtimeRanges = [...ram, heap, flash];
+            const readRanges = [...ram, flash];
+            let runtimeReadCalls = 0;
+            const descriptor = Buffer.alloc(4);
+            descriptor.writeUInt32LE(heap.start + 0x100);
+            const heapVal = Buffer.alloc(4);
+            heapVal.writeUInt32LE(0x12345678);
+            const fixture = nativeSamplerFixture({
+                clock,
+                onRequest(request, respond) {
+                    if (request.method === "sampling.start") {
+                        respond(request.id, {
+                            protocol: 1,
+                            elfSha256: "digest",
+                            ramRanges: ram,
+                            readRanges,
+                            runtimeRanges,
+                            capabilities: { runtimeRead: true }
+                        });
+                        return false;
+                    }
+                    if (request.method === "read") {
+                        respond(request.id, { bytes: [42, 0, 0, 0], t: clock.now() });
+                        return false;
+                    }
+                    if (request.method === "readRuntime") {
+                        runtimeReadCalls++;
+                        const out = [];
+                        for (const range of request.params) {
+                            const buf = range.address === ram[0].start ? descriptor : heapVal;
+                            out.push(...buf.subarray(0, range.count));
+                        }
+                        respond(request.id, { bytes: out, t: clock.now() });
+                        return false;
+                    }
+                }
+            });
+            const session = new ProbeRsSamplingSession(
+                { clock, native: { elfSha256: "digest" } },
+                {},
+                { spawn: fixture.spawn }
+            );
+            try {
+                await session.start();
+                const flashConst = { name: "g_flashMode", address: flash.start + 0x10, size: 4 };
+                const [flashSample] = await session.readOnce([flashConst]);
+                assert.deepEqual(flashSample.bytes, [42, 0, 0, 0]);
+                const ptrItem = {
+                    name: "heapPtr",
+                    address: ram[0].start,
+                    size: 4,
+                    runtimeRanges,
+                    runtimeLayout: {
+                        root: 0,
+                        types: [
+                            { kind: "pointer", byteSize: 4, target: 1 },
+                            { kind: "scalar", byteSize: 4, watchType: "u32", typeName: "uint32_t" }
+                        ]
+                    },
+                    runtimeExpanded: [""]
+                };
+                const first = await session.readOnce([ptrItem]);
+                assert.equal(first[0].runtimeTree.pointerValue, heap.start + 0x100);
+                assert.equal(first[0].runtimeTree.members[0].value, 0x12345678);
+                const callsAfterFirst = runtimeReadCalls;
+                const second = await session.readOnce([ptrItem]);
+                assert.equal(second[0].runtimeTree.members[0].value, 0x12345678);
+                // Second read prefetches both blocks in 1 readRuntime call + 1 descriptor verify call (2 <= callsAfterFirst).
+                assert.ok(runtimeReadCalls - callsAfterFirst <= 2);
+            } finally {
+                await session.stop();
+            }
+        }
+    );
 }
 main()
     .then(() => console.log("probe-rs session tests passed"))

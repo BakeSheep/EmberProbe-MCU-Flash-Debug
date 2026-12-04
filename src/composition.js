@@ -166,7 +166,8 @@ function createProbeServices(host, context, vscode) {
         cacheKeys: CACHE_KEYS,
         chipInfo,
         nativeBackend: () => host._samplingConfiguration?.status().backend === "probe-rs",
-        nativeGeneration: () => host._samplingConfiguration.currentGeneration(),
+        nativeSettings: () => JSON.stringify(host._samplingConfiguration.chipChoiceSettings()),
+        nativeSessionCurrent: (session) => host._nativeSamplingService.isCurrent(session.options),
         nativeSession: () =>
             [host.debugLaunch.managedServer, host._sampling.session, host._rtt?.currentNativeSession()].find(
                 (session) => session?.options?.samplingBackend === "probe-rs" && !session.stopped
@@ -250,7 +251,8 @@ function createSamplingServices(host, context, vscode) {
             host._syncDebugSampleContext();
             host._sidebarDataBreakpoints?.changed();
             host._postProbeOperationStatus();
-            host._postConsumerStatuses(status, !!status.error);
+            const sampling = host._sampling;
+            host._postConsumerStatuses(sampling.nativeElfMatches() ? status : sampling.status(), !!status.error);
             host._postPeripheralDebugStatus();
         },
         onError: (error) => host._postLive({ type: "liveError", ...toUiError(error) }),
@@ -372,7 +374,14 @@ function createWorkspaceServices(host, context, vscode, fullAccess) {
         context,
         checker: openocdChecker,
         getLang: () => host._lang,
-        onStatus: (status) => host._webviewView?.webview.postMessage({ type: "openocdStatus", ...status })
+        onStatus: (status) => {
+            if (host._samplingConfiguration?.status().backend === "probe-rs") {
+                if (status?.state === "hidden")
+                    host._webviewView?.webview.postMessage({ type: "openocdStatus", state: "hidden" });
+                return;
+            }
+            host._webviewView?.webview.postMessage({ type: "openocdStatus", ...status });
+        }
     });
     const skillStatusService = new SkillStatusService({
         vscode,
@@ -572,7 +581,9 @@ function createServices(host, context, { vscode }) {
         }),
         runtimeSampleHold: new RuntimeSampleHold(),
         samplingCoordinator: new SamplingCoordinator(),
-        rtosViewService: new RtosViewService(debugBridge),
+        rtosViewService: new RtosViewService(debugBridge, {
+            isBackendUnsupported: () => host._samplingConfiguration?.status().backend === "probe-rs"
+        }),
         agentPermissions,
         writeAuthorization: new WriteAuthorization(context.workspaceState, { fullAccess }),
         rttInputAuthorization: new RttInputAuthorization(context.workspaceState, { fullAccess }),

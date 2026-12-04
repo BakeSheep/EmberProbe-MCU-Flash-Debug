@@ -541,6 +541,69 @@ function serviceFixture() {
             view.close();
         }
     });
+    await scenario("probe-rs greys out Data Breakpoints without a notice or debugger requests", async () => {
+        const view = render(getModernWebviewContent({}, "en"));
+        try {
+            view.send({ type: "sidebarWatchList", items: [{ name: "counter", type: "u32" }] });
+            await Promise.resolve();
+            view.send({
+                type: "sidebarDataBreakpoints",
+                sessionId: "one",
+                epoch: 1,
+                available: true,
+                paused: true,
+                entries: []
+            });
+            const row = view.document.querySelector('[data-breakpoint-path="counter"]');
+            const open = () => row.dispatchEvent(new view.window.MouseEvent("contextmenu", { bubbles: true }));
+            const card = () => view.document.querySelector('[role="menu"] [aria-label="Data Breakpoints"]');
+            const requests = () => view.messages.filter((message) => message.type === "sidebarDataBreakpoint");
+            open();
+            const query = requests().at(-1);
+            assert.strictEqual(query.action, "info");
+            view.send({
+                type: "probeOperationStatus",
+                operations: {},
+                backend: {
+                    backend: "probe-rs",
+                    capabilities: {
+                        dataBreakpoints: { state: "unsupported", reason: "backend.dataBreakpoints" }
+                    }
+                }
+            });
+            view.send({
+                type: "sidebarDataBreakpointError",
+                requestId: query.requestId,
+                message: "Data breakpoints are unavailable with probe-rs."
+            });
+            assert.strictEqual(
+                card().querySelector("button").disabled,
+                true,
+                "the open menu updates on backend change"
+            );
+            assert.strictEqual(view.document.getElementById("noticeLive").hidden, true);
+            const count = requests().length;
+            open();
+            const disabled = card().querySelector('button[role="menuitem"]');
+            assert.strictEqual(disabled.textContent, "Data Breakpoints");
+            assert.strictEqual(disabled.disabled, true);
+            assert.strictEqual(card().querySelector(".data-breakpoint-note"), null);
+            assert.ok(view.document.querySelector('[role="menu"] .watch-write-action'));
+            disabled.click();
+            assert.strictEqual(requests().length, count);
+            view.send({ type: "backendStatus", backend: "openocd" });
+            assert.strictEqual(card().querySelectorAll('[role="menuitemradio"]').length, 3);
+            assert.deepStrictEqual(
+                requests()
+                    .slice(count)
+                    .map((message) => message.action),
+                ["list", "info"]
+            );
+            view.assertHealthy();
+        } finally {
+            view.close();
+        }
+    });
     console.log("sidebar data breakpoint tests passed");
 })().catch((error) => {
     console.error(error);

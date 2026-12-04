@@ -1,8 +1,11 @@
 "use strict";
 const fs = require("fs/promises");
+const path = require("path");
 const { detectProbe } = require("../skills/_emberprobe/probe-detection");
 const targets = require("../skills/_emberprobe/target-detection");
 const elfFormat = require("./elfFormat");
+const { parseProperties } = require("./services/javaProperties");
+const { MAX_IOC2_BYTES, parseIoc2, projectChipModels } = require("./services/cubemx2Project");
 
 const MAX_ELF_CANDIDATES = 2000;
 const ELF_HEADER_BYTES = 52;
@@ -16,6 +19,39 @@ async function readAt(handle, offset, length) {
     const buffer = Buffer.alloc(length);
     const { bytesRead } = await handle.read(buffer, 0, length, offset);
     return buffer.subarray(0, bytesRead);
+}
+
+async function cubeMxChipModels(file) {
+    const extension = path.extname(file).toLowerCase();
+    if (extension !== ".ioc" && extension !== ".ioc2") return [];
+    const limit = extension === ".ioc2" ? MAX_IOC2_BYTES : targets.MAX_PROJECT_FILE_BYTES;
+    const handle = await fs.open(file, "r");
+    try {
+        const stat = await handle.stat();
+        if (!stat.isFile() || stat.size > limit) return [];
+        const bytes = await readAt(handle, 0, stat.size + 1);
+        if (bytes.length !== stat.size || bytes.includes(0)) return [];
+        const text = bytes.toString("utf8");
+        if (extension === ".ioc2")
+            return [...new Set(projectChipModels(parseIoc2(text)).map((model) => model.toUpperCase()))];
+        const properties = parseProperties(text);
+        for (const key of ["Mcu.CPN", "Mcu.UserName", "ProjectManager.DeviceId", "Mcu.Name"]) {
+            const model = properties[key]?.trim();
+            if (model) return [model.toUpperCase()];
+        }
+        return [];
+    } finally {
+        await handle.close();
+    }
+}
+
+/** Match the actual catalog names and package patterns. A short prefix cannot establish the target. */
+function matchingProbeRsChips(model, chips) {
+    if (!/^[A-Z0-9_.+-]{1,128}$/.test(model)) return [];
+    const matches = (pattern) =>
+        pattern.length === model.length &&
+        [...pattern].every((character, index) => character === "x" || character.toUpperCase() === model[index]);
+    return chips.filter((chip) => matches(chip.name) || chip.packageVariants?.some(matches));
 }
 
 // Reads only the section header table and section name table. Returns undefined when the
@@ -155,4 +191,4 @@ async function detectWorkspace(vscode, options = {}) {
     };
 }
 
-module.exports = { detectWorkspace, elfImages };
+module.exports = { detectWorkspace, elfImages, cubeMxChipModels, matchingProbeRsChips };

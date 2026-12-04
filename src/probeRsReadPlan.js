@@ -69,7 +69,7 @@ function nativePlan(plan) {
         sidebarItems: runtimeItems(sidebarItems),
         graphIntervalMs: Math.max(graphIntervalMs, SIDEBAR_INTERVAL_MS)
     });
-    const ranges = plan.ramSectionRanges || [];
+    const ranges = plan.readSectionRanges || plan.ramSectionRanges || [];
     const byName = new Map(rate.items.map((item) => [item.name, item]));
     const select = (items) => [...new Set(items.map((item) => item.name))].map((name) => byName.get(name));
     const recipes = [

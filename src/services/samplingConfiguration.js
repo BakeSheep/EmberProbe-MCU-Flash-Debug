@@ -1,10 +1,21 @@
 "use strict";
 
-const { configuredBackend, NATIVE_LIMITS, nativeFlashLimit, HARDWARE_FEATURES } = require("./hardwareBackend");
+const path = require("path");
+const { CACHE_KEYS } = require("../cacheKeys");
+const { cubeMxChipModels, matchingProbeRsChips } = require("../autoDetect");
+const {
+    configuredBackend,
+    configuredNativeHelper,
+    NATIVE_LIMITS,
+    nativeFlashLimit,
+    HARDWARE_FEATURES
+} = require("./hardwareBackend");
 
+const AUTO_DETECT_COMMAND = "mcu-vscode.autoDetect";
 const reasonAction = {
     "native.chipRequired": "selectChip",
     "backend.flashSwd": "configureTransport",
+    "backend.helperAbsolutePath": "configureHelper",
     "backend.helperUnavailable": "installHelper",
     "backend.helperPackageInvalid": "installHelper"
 };
@@ -25,6 +36,7 @@ class SamplingConfiguration {
         this.host._peripheralWriteAuthorization?.confirmations.clear();
         this.host._rttInputAuthorization?.confirmations.clear();
         this.host._flashAuthorization?.confirmations.clear();
+        this.host._notices?.clear("config", AUTO_DETECT_COMMAND);
     }
     currentGeneration() {
         this.observeBackend(configuredBackend(this.vscode.workspace.getConfiguration("emberprobe")));
@@ -42,7 +54,9 @@ class SamplingConfiguration {
         const capabilities = Object.fromEntries(
             HARDWARE_FEATURES.map((feature) => {
                 const reason = pending ? "backend.switchPending" : reasons[feature];
-                const action = pending ? "stopProbeSession" : reason && (reasonAction[reason] || "switchToOpenOcd");
+                const action = pending
+                    ? "stopProbeSession"
+                    : reason && (reasonAction[reason] || (feature === "flash" ? null : "switchToOpenOcd"));
                 const state = pending || reasonAction[reason] ? "blocked" : reason ? "unsupported" : "available";
                 return [feature, { state, backend, reason: reason || null, action: action || null }];
             })
@@ -61,11 +75,12 @@ class SamplingConfiguration {
     }
     nativeReasons(config) {
         const chip = config.get("probeRsChip", "");
-        const flash =
-            chip === "STM32C593RGT6"
-                ? "backend.c593Flash"
-                : nativeFlashLimit(chip, config.get("probeRsTargetDescription", ""), config.get("transport", "auto"));
-        const helper = this.host._nativeSamplingService?.helperIssue?.(config, this.host._commandContext().cwd);
+        const flash = nativeFlashLimit(
+            chip,
+            config.get("probeRsTargetDescription", ""),
+            config.get("transport", "auto")
+        );
+        const helper = this.host._nativeSamplingService?.helperIssue?.(config);
         const connection = !chip ? "native.chipRequired" : helper;
         return {
             ...NATIVE_LIMITS,
@@ -127,20 +142,96 @@ class SamplingConfiguration {
         await this.host.updateView();
         return true;
     }
-    async selectChip() {
-        this.host._assertConnectionEditable({ mcu: true });
+    chipChoiceSettings(config = this.vscode.workspace.getConfiguration("emberprobe")) {
+        return {
+            generation: this.currentGeneration(),
+            chip: config.get("probeRsChip", ""),
+            description: config.get("probeRsTargetDescription", ""),
+            helper: configuredNativeHelper(config),
+            cwd: this.host._commandContext().cwd
+        };
+    }
+    isCurrentChipChoice(settings) {
+        const current = this.chipChoiceSettings();
+        return Object.keys(settings).every((key) => settings[key] === current[key]);
+    }
+    async saveChip(config, chip) {
+        await config.update("probeRsChip", chip, this.vscode.ConfigurationTarget.Workspace);
+        if (configuredBackend(config) === "probe-rs") this.host._notices?.clear("config", AUTO_DETECT_COMMAND);
+        await this.host.updateView();
+    }
+    canEditChip(interactive) {
+        try {
+            this.host._assertConnectionEditable({ mcu: true });
+            return true;
+        } catch (error) {
+            if (interactive) throw error;
+            return false;
+        }
+    }
+    async detectChip(interactive) {
         const config = this.vscode.workspace.getConfiguration("emberprobe");
-        const generation = this.currentGeneration();
-        const current = config.get("probeRsChip", "");
-        const description = config.get("probeRsTargetDescription", "");
-        const helper = config.get("probeRsNativePath", "");
-        const chips = await this.host._nativeSamplingService.listChips(this.host._commandContext().cwd);
-        this.host._assertConnectionEditable({ mcu: true });
-        const options = chips.map((chip) => ({
+        const settings = this.chipChoiceSettings(config);
+        if ((!interactive && settings.chip) || !this.canEditChip(interactive)) return null;
+        const workspaceState = this.host._context.workspaceState;
+        const ioc = await this.host._cubemxConfiguration.detectIoc({ interactive, preferSelected: true });
+        const selectedProject = workspaceState.get(CACHE_KEYS.iocPath, "");
+        const models = ioc ? await cubeMxChipModels(ioc).catch(() => []) : [];
+        const model = models.length === 1 && models[0].length <= 128 ? models[0] : "";
+        if (!this.isCurrentChipChoice(settings)) return null;
+        const chips = model ? await this.host._nativeSamplingService.listChips(settings.cwd) : [];
+        const matches = matchingProbeRsChips(model, chips);
+        const [match] = matches;
+        // The saved canonical name must also resolve to one catalog entry.
+        const unique = matches.length === 1 && matchingProbeRsChips(match.name.toUpperCase(), chips).length === 1;
+        if (
+            selectedProject !== workspaceState.get(CACHE_KEYS.iocPath, "") ||
+            !this.isCurrentChipChoice(settings) ||
+            !this.canEditChip(interactive)
+        )
+            return null;
+        if (!unique) {
+            if (interactive) this.reportChipDetectionFallback(ioc, model, models.length > 1 || matches.length > 0);
+            return null;
+        }
+        const chip = match.name;
+        if (settings.chip !== chip) await this.saveChip(config, chip);
+        if (interactive)
+            this.host._notices.notify("config", AUTO_DETECT_COMMAND, {
+                level: "success",
+                key: "native.detectedChip",
+                params: { chip, project: path.basename(ioc) }
+            });
+        return true;
+    }
+    reportChipDetectionFallback(ioc, model, ambiguous) {
+        const key = !ioc
+            ? "native.detectNoProject"
+            : ambiguous
+              ? "native.detectAmbiguousChip"
+              : model
+                ? "native.detectNoMatch"
+                : "native.detectNoModel";
+        this.host._notices.notify("config", AUTO_DETECT_COMMAND, {
+            level: "warning",
+            key,
+            params: { model, project: ioc ? path.basename(ioc) : "" },
+            actions: [{ label: { key: "native.pickChip" }, command: "mcu-vscode.selectProbeRsChip", primary: true }],
+            quiet: true
+        });
+    }
+    async selectChip() {
+        this.canEditChip(true);
+        const config = this.vscode.workspace.getConfiguration("emberprobe");
+        const settings = this.chipChoiceSettings(config);
+        const chips = await this.host._nativeSamplingService.listChips(settings.cwd);
+        this.canEditChip(true);
+        const unique = new Map(chips.map((chip) => [chip.name, chip]));
+        const options = [...unique.values()].map((chip) => ({
             label: chip.name,
             description: chip.family,
             detail: chip.core,
-            picked: chip.name === current
+            picked: chip.name === settings.chip
         }));
         // Keep the current target at the top without guessing a model from an OpenOCD family script.
         options.sort((a, b) => Number(b.picked) - Number(a.picked) || a.label.localeCompare(b.label));
@@ -150,17 +241,9 @@ class SamplingConfiguration {
             matchOnDetail: true
         });
         if (!selected) return null;
-        this.host._assertConnectionEditable({ mcu: true });
-        const latest = this.vscode.workspace.getConfiguration("emberprobe");
-        if (
-            generation !== this.currentGeneration() ||
-            latest.get("probeRsChip", "") !== current ||
-            latest.get("probeRsTargetDescription", "") !== description ||
-            latest.get("probeRsNativePath", "") !== helper
-        )
-            return null;
-        await config.update("probeRsChip", selected.label, this.vscode.ConfigurationTarget.Workspace);
-        await this.host.updateView();
+        this.canEditChip(true);
+        if (!this.isCurrentChipChoice(settings)) return null;
+        await this.saveChip(config, selected.label);
         return true;
     }
 }

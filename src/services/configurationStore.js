@@ -11,7 +11,7 @@ const { SETTINGS, SETTING_SCHEMAS, HOST_CONFIRMATION_KEYS } = require("../worksp
 const { normalizeRttSettings, resolveControlBlock } = require("../rttControlBlock");
 const { resolvePrettyPrinting } = require("./prettyPrinting");
 const { normalizeExternalTarget } = require("./externalDebugService");
-const { configuredBackend } = require("./hardwareBackend");
+const { configuredBackend, configuredNativeHelper } = require("./hardwareBackend");
 
 const STATE_KEYS = { elf: "elfPath", svd: "svdPath", mcu: "mcuCore", debugger: "debugger", iocPath: "iocPath" };
 const AGENT_FORBIDDEN_KEYS = new Set([
@@ -88,6 +88,7 @@ class ConfigurationStore {
             svd: this.context.workspaceState.get(this.cacheKeys.svdPath) || "",
             probeSerial: "",
             backend: configuredBackend(cfg),
+            probeRsNativePath: configuredNativeHelper(cfg),
             iocPath: this.context.workspaceState.get("mcu.iocPath") || "",
             sampleFrequencyHz: configuredFrequencyHz(cfg)
         };

@@ -25,7 +25,7 @@ use gdbstub::{
         },
     },
 };
-use probe_rs::{Core, CoreStatus, HaltReason, MemoryInterface};
+use probe_rs::{Core, CoreStatus, HaltReason, MemoryInterface, VectorCatchCondition};
 use std::{
     collections::BTreeSet,
     io::{self, BufRead, BufReader, ErrorKind},
@@ -35,7 +35,25 @@ use std::{
 
 const HALT_TIMEOUT: Duration = Duration::from_secs(1);
 const PACKET_BYTES: usize = 8192;
-const INPUT_BYTES_PER_TURN: usize = 256;
+const INPUT_BYTES_PER_TURN: usize = 4096;
+
+pub(crate) fn reset_and_halt_for_launch(core: &mut Core<'_>) -> Result<()> {
+    if let Err(error) = core.reset_and_halt(HALT_TIMEOUT) {
+        // Flash programming can leave the PC in the RAM algorithm. Restart from
+        // the reset vector when recovering from a partially completed reset.
+        core.disable_vector_catch(VectorCatchCondition::CoreReset)
+            .and_then(|_| core.reset())
+            .and_then(|_| {
+                if core.core_halted()? {
+                    core.run()?;
+                }
+                Ok(())
+            })
+            .with_context(|| format!("Unable to restore the target after reset failed: {error}"))?;
+        return Err(error.into());
+    }
+    Ok(())
+}
 
 pub(crate) enum CortexM {}
 
@@ -76,8 +94,8 @@ impl<'a> DebugCore<'a> {
         Ok(target)
     }
     pub(crate) fn reset_for_launch(&mut self) -> Result<()> {
+        reset_and_halt_for_launch(&mut self.core)?;
         self.resume_on_stop = true;
-        self.core.reset_and_halt(HALT_TIMEOUT)?;
         Ok(())
     }
     fn stopped(&mut self) -> Result<Option<SingleThreadStopReason<u32>>> {
@@ -363,6 +381,27 @@ impl Server<'_> {
 struct GdbConnection(BufReader<TcpStream>);
 
 impl GdbConnection {
+    fn wait_readable(&mut self, timeout: Duration) -> io::Result<()> {
+        if !self.0.buffer().is_empty() {
+            return Ok(());
+        }
+        self.0.get_ref().set_read_timeout(Some(timeout))?;
+        let result = self.0.fill_buf().map(|_| ());
+        let _ = self.0.get_ref().set_read_timeout(None);
+        match result {
+            Ok(()) => Ok(()),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+                ) =>
+            {
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     fn next_byte(&mut self) -> io::Result<Option<u8>> {
         if self.0.buffer().is_empty() {
             self.0.get_ref().set_nonblocking(true)?;
@@ -432,6 +471,22 @@ fn peer_closed(error: &anyhow::Error) -> bool {
 impl<'a> Server<'a> {
     pub(crate) fn running(&self) -> bool {
         matches!(self.state, Some(GdbStubStateMachine::Running(_)))
+    }
+
+    pub(crate) fn is_idle(&self) -> bool {
+        matches!(self.state, Some(GdbStubStateMachine::Idle(_)))
+    }
+
+    pub(crate) fn wait_idle(&mut self, timeout: Duration) -> Result<()> {
+        if let Some(GdbStubStateMachine::Idle(idle)) = &mut self.state
+            && let Err(error) = idle.borrow_conn().wait_readable(timeout)
+        {
+            let error = anyhow::Error::from(error);
+            if !peer_closed(&error) {
+                return Err(error);
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn process(&mut self, target: &mut DebugCore<'a>, now: f64) -> Result<()> {

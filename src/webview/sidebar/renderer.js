@@ -22,7 +22,9 @@ const NOTICE_SLOTS = {
     chip: "noticeChip",
     live: "noticeLive",
     write: "noticeWrite",
-    rtt: "noticeRtt"
+    rtt: "noticeRtt",
+    peripherals: "noticePeripherals",
+    rtos: "noticeRtos"
 };
 const notices = Object.create(null);
 function noticeArea(area) {
@@ -207,14 +209,26 @@ const chipRead = document.getElementById("chipRead"),
     probeDriverHome = document.getElementById("probeDriverHome"),
     otherConfig = document.getElementById("otherConfig");
 const peripheralView = window.EmberProbePeripheralView?.create({ api, t, uiState });
-const rtosView = window.EmberProbeRtosView?.create({ api, t, uiState });
+const rtosView = window.EmberProbeRtosView?.create({ api, t, uiState, initialBackend: window.__BACKEND__ });
 const rttView = window.EmberProbeRttView?.create({ api, t, uiState, setNotice, clearNotice });
-const openocdCard = window.EmberProbeOpenocdCard?.create({ api, uiState, setNotice, clearNotice });
+const openocdCard = window.EmberProbeOpenocdCard?.create({
+    api,
+    uiState,
+    setNotice,
+    clearNotice,
+    initialBackend: window.__BACKEND__
+});
 const memoryView = window.EmberProbeMemoryView?.create({ api, t, uiState });
 const agentControls = EmberProbeAgentControls.create({ document, api, state, uiState, setNotice, clearNotice, t });
 const easterEgg = window.EmberProbeSidebarEasterEgg?.create({ document, version: window.__APP_VERSION__, t });
 const mcuConfigSection = document.getElementById("mcuConfigSection");
-const configuration = window.EmberProbeSidebarConfiguration.create({ document, t, api });
+const configuration = window.EmberProbeSidebarConfiguration.create({ document, t, setNotice, clearNotice });
+function renderBackendStatus(backend) {
+    configuration.renderBackend(backend, state.probeOperationActive);
+    dataBreakpoints.renderBackend(backend);
+    openocdCard?.onBackend?.(backend);
+    rtosView?.onBackend?.(backend);
+}
 for (const id of [
     "mcuConfigSection",
     "agentConfigSection",
@@ -272,7 +286,7 @@ function setProbeDriverBusy(busy) {
     if (jlinkDriverBusy) jlinkDriverBusy.hidden = !busy;
     if (chipRead) chipRead.disabled = busy || lastChip.state === "reading";
     chipBody?.querySelectorAll(".chip-control").forEach((button) => {
-        button.disabled = busy || lastChip.state === "reading";
+        button.disabled = lastChipInfo?.backend === "probe-rs" || busy || lastChip.state === "reading";
     });
     liveToggle.disabled = busy;
     rttView?.setBusy(busy);
@@ -585,7 +599,6 @@ function setLang(l, notify) {
     if (api && api.setState) api.setState(uiState);
     applyI18n();
     rerenderDynamic();
-    configuration.renderBackend();
     updateLangToggle();
     if (notify && api) api.postMessage({ type: "setLang", lang: LANG });
 }
@@ -1138,7 +1151,7 @@ function chipStatus(m) {
         setNotice("chip", "chip", window.EmberProbeNotice.hostNotice({ error: m }));
     else if (st !== "error") clearNotice("chip", "chip");
     chipBody.querySelectorAll(".chip-control").forEach((button) => {
-        button.disabled = probeDriverBusy || st === "reading";
+        button.disabled = lastChipInfo?.backend === "probe-rs" || probeDriverBusy || st === "reading";
     });
     // The header owns action errors; keep any previously read chip details without repeating the message.
     if (st === "error" && !chipHasData) chipBody.textContent = "";
@@ -1187,6 +1200,7 @@ function renderChip(info) {
     info = info || {};
     lastChipInfo = info;
     chipHasData = true;
+    clearNotice("chip", "native-chip-controls");
     chipBody.innerHTML = window.EmberProbeChipView.render(info, {
         t,
         icon: CHIP_ICON,
@@ -1565,9 +1579,9 @@ window.EmberProbeMessages.connect(window, {
         probeTargetScan = !!m.operations?.targetScan;
         state.probeOperationActive = !!m.debugSessionActive || Object.values(m.operations || {}).some(Boolean);
         setProbeDriverBusy(probeDriverBusy);
-        configuration.renderBackend(m.backend, state.probeOperationActive);
+        renderBackendStatus(m.backend);
     },
-    backendStatus: (m) => configuration.renderBackend(m, state.probeOperationActive),
+    backendStatus: renderBackendStatus,
     rtosSnapshot: function (m) {
         rtosView?.onSnapshot(m);
     },
@@ -1603,7 +1617,8 @@ window.EmberProbeMessages.connect(window, {
 });
 updateLangToggle();
 if (window.__FIRMWARE_NOTICE__) setNotice("firmware", "cubemx-firmware", window.__FIRMWARE_NOTICE__);
-if (uiState.sidebarStatus?.openocd) openocdCard?.onStatus(uiState.sidebarStatus.openocd);
+if (window.__BACKEND__ !== "probe-rs" && uiState.sidebarStatus?.openocd)
+    openocdCard?.onStatus(uiState.sidebarStatus.openocd);
 renderSkillStatus(uiState.sidebarStatus?.skill || lastSkill);
 if (langToggle) langToggle.onclick = () => setLang(LANG === "zh" ? "en" : "zh", true);
 if (api) api.postMessage({ type: "initCheck" });

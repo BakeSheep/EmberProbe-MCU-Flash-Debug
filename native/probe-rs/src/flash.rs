@@ -1,14 +1,16 @@
 use crate::{
-    engine::{Probe, compare_flash_chunk, reply, verify_flash_range},
+    engine::{Probe, compare_flash_chunk, reply, verify_flash_range, verify_flash_range_progress},
     flash_images::{self, Image},
+    flash_targets::Chip,
+    gdb::reset_and_halt_for_launch,
     memory::Elf,
-    protocol::Request,
+    protocol::{self, Request},
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use probe_rs::{
-    Core, MemoryInterface, Permissions, Session,
+    MemoryInterface, Permissions, Session,
     config::{Registry, Target},
-    flashing::{DownloadOptions, FlashLoader},
+    flashing::{DownloadOptions, FlashLoader, FlashProgress, ProgressEvent, ProgressOperation},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -16,49 +18,8 @@ use sha2::{Digest, Sha256};
 use std::{
     fmt,
     sync::mpsc::{Receiver, SyncSender},
+    time::{Duration, Instant},
 };
-
-const FLASH_START: u64 = 0x0800_0000;
-
-struct Chip {
-    name: &'static str,
-    algorithm: &'static str,
-    id_address: u64,
-    id: u32,
-    size_address: u64,
-    size_kib: u16,
-    uid_address: u64,
-}
-
-fn chip(name: &str) -> Result<Chip> {
-    Ok(match name {
-        "STM32H750VB" | "STM32H750VBTx" => Chip {
-            name: "STM32H750VB",
-            algorithm: "stm32h7x_2048",
-            id_address: 0x5c00_1000,
-            id: 0x450,
-            size_address: 0x1ff1_e880,
-            size_kib: 128,
-            uid_address: 0x1ff1_e800,
-        },
-        "STM32F407VG" | "STM32F407VGTx" => Chip {
-            name: "STM32F407VG",
-            algorithm: "stm32f4xx_1024",
-            id_address: 0xe004_2000,
-            id: 0x413,
-            size_address: 0x1fff_7a22,
-            size_kib: 1024,
-            uid_address: 0x1fff_7a10,
-        },
-        _ => {
-            return Err(FlashError(
-                "PROBE_RS_FLASH_UNSUPPORTED",
-                "No supported internal Flash geometry for this MCU".into(),
-            )
-            .into());
-        }
-    })
-}
 
 #[derive(Debug)]
 pub(crate) struct FlashError(pub(crate) &'static str, pub(crate) String);
@@ -122,35 +83,10 @@ pub(crate) fn observe_chip(
     core: &mut dyn MemoryInterface,
     name: &str,
 ) -> Result<Option<(u32, u16)>> {
-    let Ok(chip) = chip(name) else {
+    let Ok(chip) = Chip::find(name) else {
         return Ok(None);
     };
-    Ok(Some((
-        core.read_word_32(chip.id_address)? & 0xfff,
-        core.read_word_16(chip.size_address)?,
-    )))
-}
-
-fn identify(core: &mut Core<'_>, chip: &Chip) -> Result<String> {
-    let id = core.read_word_32(chip.id_address)? & 0xfff;
-    let size = core.read_word_16(chip.size_address)?;
-    if id != chip.id || size != chip.size_kib {
-        return Err(FlashError(
-            "PROBE_TARGET_MISMATCH",
-            format!(
-                "Expected {} device ID 0x{:03x} with {} KiB Flash, read 0x{id:03x} with {size} KiB",
-                chip.name, chip.id, chip.size_kib
-            ),
-        )
-        .into());
-    }
-    let mut uid = [0u32; 3];
-    core.read_32(chip.uid_address, &mut uid)?;
-    ensure!(
-        uid != [0; 3] && uid != [u32::MAX; 3],
-        "MCU unique ID is unavailable"
-    );
-    Ok(format!("{:08x}{:08x}{:08x}", uid[0], uid[1], uid[2]))
+    chip.observe(core).map(Some)
 }
 
 fn plan_elf(params: Prepare) -> Result<(FlashPlan, Probe)> {
@@ -169,41 +105,18 @@ fn plan_elf(params: Prepare) -> Result<(FlashPlan, Probe)> {
 }
 
 pub(crate) fn plan_images(chip_name: &str, images: &[Image]) -> Result<FlashPlan> {
-    let chip = chip(chip_name)?;
-    let limit = FLASH_START + u64::from(chip.size_kib) * 1024;
-    let data = flash_images::read(images, FLASH_START..limit)?;
-    let registry = Registry::from_builtin_families();
-    let target = registry.get_target_by_name(chip.name)?;
-    ensure!(target.cores.len() == 1, "Native Flash requires one core");
-    ensure!(
-        target.memory_map.iter().any(|region| region
-            .as_nvm_region()
-            .is_some_and(|bank| bank.range == (FLASH_START..limit))),
-        "Built-in target has a different internal Flash bank"
-    );
-    let raw = target
-        .flash_algorithms
-        .iter()
-        .find(|algorithm| algorithm.name == chip.algorithm)
-        .context("Missing built-in Flash algorithm")?;
-    let props = &raw.flash_properties;
-    ensure!(
-        props.address_range.start == FLASH_START
-            && props.address_range.end >= limit
-            && props.page_size > 0
-            && limit.is_multiple_of(u64::from(props.page_size)),
-        "Built-in algorithm does not cover the Flash bank"
-    );
-    let last = props
-        .sectors
-        .iter()
-        .rev()
-        .find(|sector| sector.address < limit - FLASH_START)
-        .context("Missing erase geometry for the Flash bank")?;
-    ensure!(
-        last.size > 0 && (limit - FLASH_START - last.address).is_multiple_of(last.size),
-        "An erase sector crosses the Flash bank boundary"
-    );
+    plan_images_with_registry(chip_name, images, Registry::from_builtin_families())
+}
+
+pub(crate) fn plan_images_with_registry(
+    chip_name: &str,
+    images: &[Image],
+    registry: Registry,
+) -> Result<FlashPlan> {
+    let chip = Chip::find(chip_name)?;
+    let data = flash_images::read(images, chip.range())?;
+    let target = chip.target(&registry)?;
+    let raw = chip.flash_algorithm(&target)?;
     let algorithm_sha256 = format!("{:x}", Sha256::digest(serde_json::to_vec(raw)?));
     let mut loader = target.flash_loader();
     let mut image_bytes = 0;
@@ -225,7 +138,7 @@ pub(crate) fn plan_images(chip_name: &str, images: &[Image]) -> Result<FlashPlan
 impl FlashPlan {
     fn identity(&self) -> Value {
         json!({
-            "chip": self.chip.name, "algorithm": self.chip.algorithm,
+            "chip": self.chip.name, "algorithm": self.chip.algorithm(),
             "algorithmSha256": self.algorithm_sha256, "imageBytes": self.image_bytes
         })
     }
@@ -238,7 +151,7 @@ impl FlashPlan {
             Permissions::default(),
             &self.registry,
         )?;
-        let uid = identify(&mut session.core(0)?, &self.chip)?;
+        let uid = self.chip.identify(&mut session.core(0)?)?;
         Ok(Prepared {
             plan: self,
             uid,
@@ -288,6 +201,138 @@ fn check_elf_overlay(
     Ok(())
 }
 
+fn emit_progress(tx: Option<&SyncSender<Vec<u8>>>, body: Value) {
+    if let Some(tx) = tx {
+        let _ = tx.try_send(protocol::control(&body));
+    }
+}
+
+fn operation_index(operation: ProgressOperation) -> usize {
+    match operation {
+        ProgressOperation::Fill => 0,
+        ProgressOperation::Erase => 1,
+        ProgressOperation::Program => 2,
+        ProgressOperation::Verify => 3,
+    }
+}
+
+fn operation_phase(operation: ProgressOperation) -> &'static str {
+    match operation {
+        ProgressOperation::Fill => "fill",
+        ProgressOperation::Erase => "erase",
+        ProgressOperation::Program => "program",
+        ProgressOperation::Verify => "verify",
+    }
+}
+
+struct ProgressTracker<'a> {
+    tx: Option<&'a SyncSender<Vec<u8>>>,
+    totals: [u64; 4],
+    done: [u64; 4],
+    elapsed: [Duration; 4],
+    started_at: [Option<Instant>; 4],
+    last_emit: Option<Instant>,
+}
+
+impl<'a> ProgressTracker<'a> {
+    fn new(tx: Option<&'a SyncSender<Vec<u8>>>) -> Self {
+        Self {
+            tx,
+            totals: [0; 4],
+            done: [0; 4],
+            elapsed: [Duration::ZERO; 4],
+            started_at: [None; 4],
+            last_emit: None,
+        }
+    }
+
+    fn handle(&mut self, event: ProgressEvent) {
+        match event {
+            ProgressEvent::AddProgressBar {
+                operation,
+                total: Some(total),
+            } => {
+                self.totals[operation_index(operation)] =
+                    self.totals[operation_index(operation)].saturating_add(total);
+            }
+            ProgressEvent::Started(operation) => {
+                let idx = operation_index(operation);
+                self.started_at[idx] = Some(Instant::now());
+                self.last_emit = None;
+                emit_progress(
+                    self.tx,
+                    json!({
+                        "event": "flashProgress",
+                        "phase": operation_phase(operation),
+                        "state": "start",
+                        "done": self.done[idx],
+                        "total": self.totals[idx]
+                    }),
+                );
+            }
+            ProgressEvent::Progress {
+                operation,
+                size,
+                time,
+            } => {
+                let idx = operation_index(operation);
+                self.done[idx] = self.done[idx].saturating_add(size);
+                self.elapsed[idx] += time;
+                let now = Instant::now();
+                let total = self.totals[idx];
+                let should_emit = self.last_emit.is_none_or(|prev| {
+                    now.saturating_duration_since(prev) >= Duration::from_millis(100)
+                }) || (total > 0 && self.done[idx] >= total);
+                if should_emit {
+                    self.last_emit = Some(now);
+                    emit_progress(
+                        self.tx,
+                        json!({
+                            "event": "flashProgress",
+                            "phase": operation_phase(operation),
+                            "state": "progress",
+                            "done": self.done[idx],
+                            "total": total
+                        }),
+                    );
+                }
+            }
+            ProgressEvent::Finished(operation) => {
+                let idx = operation_index(operation);
+                let elapsed_ms = self.phase_ms(idx);
+                let total = self.totals[idx].max(self.done[idx]);
+                emit_progress(
+                    self.tx,
+                    json!({
+                        "event": "flashProgress",
+                        "phase": operation_phase(operation),
+                        "state": "done",
+                        "done": self.done[idx],
+                        "total": total,
+                        "elapsedMs": elapsed_ms
+                    }),
+                );
+            }
+            _ => {}
+        }
+    }
+
+    fn phase_ms(&self, idx: usize) -> u64 {
+        let reported = self.elapsed[idx].as_millis() as u64;
+        if reported > 0 {
+            reported
+        } else {
+            self.started_at[idx]
+                .map(|started| started.elapsed().as_millis() as u64)
+                .unwrap_or(0)
+        }
+    }
+
+    fn durations_ms(&self) -> (u64, u64, u64) {
+        (self.phase_ms(0), self.phase_ms(1), self.phase_ms(2))
+    }
+}
+
 impl Prepared {
     pub(crate) fn verify_debug_elf(&mut self, elf: &Elf) -> Result<()> {
         let mut core = self.session.core(0)?;
@@ -296,7 +341,13 @@ impl Prepared {
         })
     }
 
-    pub(crate) fn perform(&mut self, program: bool, halt_after: bool) -> Result<Value> {
+    pub(crate) fn perform(
+        &mut self,
+        program: bool,
+        halt_after: bool,
+        progress_tx: Option<&SyncSender<Vec<u8>>>,
+    ) -> Result<Value> {
+        let overall_start = Instant::now();
         let count = self.plan.images.len();
         let fail = |code, phase, message, verified, verified_bytes, unknown| FlashFailure {
             error: FlashError(code, message),
@@ -307,7 +358,7 @@ impl Prepared {
             .session
             .core(0)
             .map_err(anyhow::Error::from)
-            .and_then(|mut core| identify(&mut core, &self.plan.chip));
+            .and_then(|mut core| self.plan.chip.identify(&mut core));
         match confirmed {
             Ok(uid) if uid == self.uid => (),
             Ok(_) => {
@@ -333,25 +384,33 @@ impl Prepared {
                 .into());
             }
         }
+        let mut fill_ms = 0u64;
+        let mut erase_ms = 0u64;
+        let mut program_ms = 0u64;
         if program {
-            let mut options = DownloadOptions::new();
-            options.keep_unwritten_bytes = true;
-            options
-                .preferred_algos
-                .push(self.plan.chip.algorithm.to_owned());
-            self.plan
-                .loader
-                .commit(&mut self.session, options)
-                .map_err(|error| {
-                    fail(
-                        "PROBE_RS_FLASH_RESULT_UNKNOWN",
-                        "program",
-                        format!("Flash programming did not complete: {error:#}"),
-                        0,
-                        0,
-                        true,
-                    )
-                })?;
+            let mut tracker = ProgressTracker::new(progress_tx);
+            {
+                let mut options = DownloadOptions::new();
+                options.keep_unwritten_bytes = true;
+                options
+                    .preferred_algos
+                    .push(self.plan.chip.algorithm().to_owned());
+                options.progress = FlashProgress::new(|event| tracker.handle(event));
+                self.plan
+                    .loader
+                    .commit(&mut self.session, options)
+                    .map_err(|error| {
+                        fail(
+                            "PROBE_RS_FLASH_RESULT_UNKNOWN",
+                            "program",
+                            format!("Flash programming did not complete: {error:#}"),
+                            0,
+                            0,
+                            true,
+                        )
+                    })?;
+            }
+            (fill_ms, erase_ms, program_ms) = tracker.durations_ms();
         }
         let verify_code = if program {
             "PROBE_RS_FLASH_RESULT_UNKNOWN"
@@ -368,10 +427,46 @@ impl Prepared {
                 true,
             )
         })?;
-        let mut verified_bytes = 0;
+        let verify_start = Instant::now();
+        let verify_total = self.plan.image_bytes as u64;
+        emit_progress(
+            progress_tx,
+            json!({
+                "event": "flashProgress",
+                "phase": "verify",
+                "state": "start",
+                "done": 0,
+                "total": verify_total
+            }),
+        );
+        let mut verified_bytes = 0usize;
+        let mut verify_last_emit: Option<Instant> = None;
         for (index, image) in self.plan.images.iter().enumerate() {
             for (address, data) in image {
-                verify_flash_range(&mut core, *address, data).map_err(|error| {
+                let base_verified = verified_bytes;
+                let mut chunk_verified = 0usize;
+                verify_flash_range_progress(&mut core, *address, data, |chunk| {
+                    chunk_verified += chunk;
+                    let done = (base_verified + chunk_verified) as u64;
+                    let now = Instant::now();
+                    if verify_last_emit.is_none_or(|prev| {
+                        now.saturating_duration_since(prev) >= Duration::from_millis(100)
+                    }) || done >= verify_total
+                    {
+                        verify_last_emit = Some(now);
+                        emit_progress(
+                            progress_tx,
+                            json!({
+                                "event": "flashProgress",
+                                "phase": "verify",
+                                "state": "progress",
+                                "done": done,
+                                "total": verify_total
+                            }),
+                        );
+                    }
+                })
+                .map_err(|error| {
                     fail(
                         verify_code,
                         "verify",
@@ -384,12 +479,31 @@ impl Prepared {
                 verified_bytes += data.len();
             }
         }
+        let verify_ms = verify_start.elapsed().as_millis() as u64;
+        emit_progress(
+            progress_tx,
+            json!({
+                "event": "flashProgress",
+                "phase": "verify",
+                "state": "done",
+                "done": verified_bytes as u64,
+                "total": verify_total,
+                "elapsedMs": verify_ms
+            }),
+        );
         if program {
+            emit_progress(
+                progress_tx,
+                json!({
+                    "event": "flashProgress",
+                    "phase": "reset",
+                    "state": "start"
+                }),
+            );
             let reset = if halt_after {
-                core.reset_and_halt(std::time::Duration::from_secs(1))
-                    .map(|_| ())
+                reset_and_halt_for_launch(&mut core)
             } else {
-                core.reset()
+                core.reset().map_err(anyhow::Error::from)
             };
             reset.map_err(|error| {
                 fail(
@@ -401,9 +515,25 @@ impl Prepared {
                     false,
                 )
             })?;
+            emit_progress(
+                progress_tx,
+                json!({
+                    "event": "flashProgress",
+                    "phase": "reset",
+                    "state": "done"
+                }),
+            );
         }
-        Ok(json!({"verifiedBytes": verified_bytes, "reset": program,
-            "imageResults": image_results(count, count, false)}))
+        Ok(json!({
+            "verifiedBytes": verified_bytes,
+            "reset": program,
+            "imageResults": image_results(count, count, false),
+            "elapsedMs": overall_start.elapsed().as_millis() as u64,
+            "fillMs": fill_ms,
+            "eraseMs": erase_ms,
+            "programMs": program_ms,
+            "verifyMs": verify_ms
+        }))
     }
 }
 
@@ -444,8 +574,8 @@ pub(crate) fn run(
     if let Ok(request) = rx.recv() {
         let request = request?;
         let result = match (request.method.as_str(), request.params.is_null()) {
-            ("flash.program", true) => prepared.perform(true, false),
-            ("flash.verify", true) => prepared.perform(false, false),
+            ("flash.program", true) => prepared.perform(true, false, Some(&tx)),
+            ("flash.verify", true) => prepared.perform(false, false, Some(&tx)),
             ("stop", true) => Ok(Value::Null),
             _ => Err(anyhow::anyhow!("Invalid Flash operation")),
         };
@@ -474,8 +604,8 @@ mod tests {
 
     #[test]
     fn flash_is_limited_to_the_builtin_chips() {
-        assert!(chip("STM32C593RGT6").is_err());
-        assert!(chip("STM32H750VB").is_ok());
+        assert!(Chip::find("STM32F407ZG").is_err());
+        assert!(Chip::find("STM32H750VB").is_ok());
     }
 
     #[test]
@@ -483,6 +613,7 @@ mod tests {
         let elf = Elf {
             bytes: (1..=9).collect(),
             ram: vec![],
+            heap_stack: None,
             flash: vec![(0x100, 0, 9)],
         };
         let blocks: &[(u64, &[u8])] = &[(0xff, &[0, 1, 2]), (0x104, &[5, 6]), (0x108, &[9, 10])];
@@ -498,5 +629,40 @@ mod tests {
         let error =
             check_elf_overlay(&elf, blocks, |_, _| anyhow::bail!("target mismatch")).unwrap_err();
         assert_eq!(error.to_string(), "target mismatch");
+    }
+
+    #[test]
+    fn progress_tracker_emits_start_progress_and_done_events_with_durations() {
+        let (tx, rx) = std::sync::mpsc::sync_channel(16);
+        let mut tracker = ProgressTracker::new(Some(&tx));
+        tracker.handle(ProgressEvent::AddProgressBar {
+            operation: ProgressOperation::Program,
+            total: Some(4096),
+        });
+        tracker.handle(ProgressEvent::Started(ProgressOperation::Program));
+        tracker.handle(ProgressEvent::Progress {
+            operation: ProgressOperation::Program,
+            size: 2048,
+            time: Duration::from_millis(120),
+        });
+        tracker.handle(ProgressEvent::Progress {
+            operation: ProgressOperation::Program,
+            size: 2048,
+            time: Duration::from_millis(130),
+        });
+        tracker.handle(ProgressEvent::Finished(ProgressOperation::Program));
+        assert_eq!(tracker.durations_ms(), (0, 0, 250));
+        let frames: Vec<Value> = rx
+            .try_iter()
+            .map(|frame| serde_json::from_slice(&frame[5..]).unwrap())
+            .collect();
+        assert_eq!(frames.len(), 4);
+        assert_eq!(frames[0]["phase"], "program");
+        assert_eq!(frames[0]["state"], "start");
+        assert_eq!(frames[1]["state"], "progress");
+        assert_eq!(frames[1]["done"], 2048);
+        assert_eq!(frames[2]["done"], 4096);
+        assert_eq!(frames[3]["state"], "done");
+        assert_eq!(frames[3]["elapsedMs"], 250);
     }
 }

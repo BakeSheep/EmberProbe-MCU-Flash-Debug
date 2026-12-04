@@ -111,6 +111,7 @@ class ProbeRsProcess {
         if (message.type === "samples") return this.handlers.onSamples?.(message);
         const value = message.value;
         if (value.event === "failure") return this.fail(this.error(value.error));
+        if (value.event === "flashProgress") return this.handlers.onFlashProgress?.(value);
         if (value.event === "samplingStats") return this.handlers.onStats?.(value.generation, value.missedDeadlines);
         if (value.event === "samplingError")
             return this.handlers.onSamplingError?.(this.error(value.error), value.generation);
@@ -136,12 +137,36 @@ class ProbeRsProcess {
                 i18nKey: "backend.passiveHelperOld",
                 retryable: false
             });
+        const preflight = error?.details?.flashPhase === "preflight";
+        if (
+            ["flash.plan", "debug.launch"].includes(this.startMethod) &&
+            (code === "PROBE_RS_FLASH_UNSUPPORTED" ||
+                (code === "PROBE_RS_CONNECTION_FAILED" &&
+                    error?.message === "First request must initialize the session") ||
+                (preflight &&
+                    code === "PROBE_RS_REQUEST_FAILED" &&
+                    /^The requested chip '[\w.+-]+' was not found in the list of known targets\.$/.test(
+                        error?.message
+                    )))
+        )
+            return Object.assign(new Error("Update the probe-rs helper to use Flash with this MCU"), {
+                code: "PROBE_RS_FLASH_HELPER_OLD",
+                i18nKey: "backend.flashHelperOld",
+                retryable: false,
+                details: { flashPhase: "preflight", resultUnknown: false }
+            });
         const key =
             code === "PROBE_RS_PROBE_NOT_FOUND"
                 ? "backend.nativeProbeMissing"
                 : code === "PROBE_RS_PROBE_AMBIGUOUS"
                   ? "backend.nativeProbeAmbiguous"
-                  : undefined;
+                  : code === "PROBE_RS_PROBE_INVENTORY_INCOMPLETE"
+                    ? "backend.nativeProbeInventoryIncomplete"
+                    : code === "PROBE_RS_FLASH_RANGE"
+                      ? "backend.flashRange"
+                      : code === "PROBE_RS_FLASH_ELF_UNMAPPED"
+                        ? "backend.flashElfUnmapped"
+                        : undefined;
         return Object.assign(new Error(String(error?.message || "Native sampling failed")), {
             code,
             ...(key ? { i18nKey: key } : {}),
@@ -164,6 +189,17 @@ class ProbeRsProcess {
         this.failed = error;
         this.rejectPending(error);
         if (!this.stopRequested) this.handlers.onFailure?.(error);
+    }
+    abort(error) {
+        this.stopRequested = true;
+        this.fail(error);
+        if (this.child && !this.exited) {
+            try {
+                this.child.kill();
+            } catch {
+                // stop still owns exit confirmation.
+            }
+        }
     }
     waitForExit(timeoutMs = 1200) {
         if (!this.child || this.exited) return Promise.resolve(true);

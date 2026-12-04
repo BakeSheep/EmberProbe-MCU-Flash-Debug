@@ -2,7 +2,38 @@
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
+const { execFileSync } = require("child_process");
 const DEFAULT_ROOT = path.resolve(__dirname, "../resources/probe-rs");
+
+function assertLinuxGlibc(versionInfo) {
+    const needs = versionInfo.split(/^Version needs section /m)[1] || "";
+    const versions = [...needs.matchAll(/\bName:\s+(GLIBC_\S+)/g)].map((match) => match[1]);
+    if (!versions.length) throw new Error("The Linux helper has no readable glibc version requirements");
+    for (const version of versions) {
+        const parts = /^GLIBC_(\d+)\.(\d+)(?:\.(\d+))?$/.exec(version);
+        if (
+            !parts ||
+            Number(parts[1]) !== 2 ||
+            Number(parts[2]) > 28 ||
+            (Number(parts[2]) === 28 && Number(parts[3] || 0) > 0)
+        )
+            throw new Error(`The Linux helper requires ${version}, exceeding the glibc 2.28 baseline`);
+    }
+}
+
+function verifyLinuxAbi(root, platforms) {
+    const linux = platforms.filter((platform) => platform.startsWith("linux-"));
+    if (!linux.length) throw new Error("No Linux native sampler packages");
+    for (const platform of linux) {
+        const executable = path.join(root, platform, "emberprobe-probe-rs");
+        assertLinuxGlibc(
+            execFileSync("readelf", ["--version-info", "--wide", executable], {
+                encoding: "utf8",
+                env: { ...process.env, LC_ALL: "C" }
+            })
+        );
+    }
+}
 
 function verify(root = DEFAULT_ROOT, release = false) {
     const platforms = fs.readdirSync(root);
@@ -81,11 +112,14 @@ async function verifyVsix(file, root = DEFAULT_ROOT, release = false) {
 if (require.main === module) {
     (async () => {
         const vsix = process.argv.slice(2).find((arg) => !arg.startsWith("--"));
-        if (vsix) await verifyVsix(vsix, DEFAULT_ROOT, process.argv.includes("--release"));
-        console.log("Verified native samplers: " + verify(undefined, process.argv.includes("--release")).join(", "));
+        const release = process.argv.includes("--release");
+        const platforms = verify(DEFAULT_ROOT, release);
+        if (process.argv.includes("--linux-abi")) verifyLinuxAbi(DEFAULT_ROOT, platforms);
+        if (vsix) await verifyVsix(vsix, DEFAULT_ROOT, release);
+        console.log("Verified native samplers: " + platforms.join(", "));
     })().catch((error) => {
         console.error(error.message);
         process.exitCode = 1;
     });
 }
-module.exports = { verify, verifyVsix };
+module.exports = { verify, verifyVsix, assertLinuxGlibc };

@@ -66,6 +66,11 @@ function activate(context) {
             const backendChanged = event.affectsConfiguration("emberprobe.backend");
             if (backendChanged) {
                 provider._samplingConfiguration.currentGeneration();
+                if (provider._samplingConfiguration.status().backend === "probe-rs") {
+                    provider._openOcdStatusService?.suppress?.();
+                } else {
+                    provider.refreshOpenOcdStatus(false);
+                }
                 provider._postPeripheralDebugStatus();
                 provider._sampling.broadcastSamplingSpeedState();
             } else if (connectionChanged || samplingSpeedChanged) {
@@ -77,7 +82,7 @@ function activate(context) {
             if (["cubemxPath", "cubemx2Path"].some(key => event.affectsConfiguration("emberprobe." + key))) provider.refreshCubeMxStatus().catch(console.error);
             if (event.affectsConfiguration("emberprobe.openocdPath")) {
                 openocdChecker.resetCache();
-                provider.refreshOpenOcdStatus(true);
+                if (provider._samplingConfiguration?.status().backend !== "probe-rs") provider.refreshOpenOcdStatus(true);
             }
         }),
         vscode.workspace.onDidChangeWorkspaceFolders(async () => {
@@ -152,7 +157,7 @@ function activate(context) {
         })
     );
 
-    provider.refreshOpenOcdStatus(false);
+    if (provider._samplingConfiguration?.status().backend !== "probe-rs") provider.refreshOpenOcdStatus(false);
     provider.debugLaunch.scheduleGdbWarmup();
     provider.refreshCubeMxStatus().catch(console.error);
     provider.refreshSkillStatus(true).catch(console.error);

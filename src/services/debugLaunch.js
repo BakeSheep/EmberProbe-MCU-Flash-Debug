@@ -96,9 +96,14 @@ class DebugLaunch {
             this.startupFailureCleanedUp = false;
             const startup = configuration?.performanceTrace ? startupTrace() : null;
             const serverOptions = normalizeDebugServerOptions(configuration || {});
-            const native = this.host._samplingConfiguration?.status?.()?.backend === "probe-rs";
+            const backend = this.host._samplingConfiguration;
+            const native = backend?.status?.()?.backend === "probe-rs";
+            const backendGeneration = backend?.currentGeneration?.();
+            const assertBackend = () => {
+                if (backendGeneration !== undefined) backend.assertGeneration(backendGeneration, "debug");
+            };
             const request = configuration?.request || (startOptions?.attach ? "attach" : "launch");
-            this.host._samplingConfiguration?.assertAvailable("debug");
+            backend?.assertAvailable("debug");
             let elfPath = configuration?.executable || this.host._context.workspaceState.get(CACHE_KEYS.elfPath);
             const debuggerCfg =
                 this.host._context.workspaceState.get(CACHE_KEYS.debugger) ||
@@ -156,6 +161,7 @@ class DebugLaunch {
             await warming;
             startup?.phase("warmup");
             if (this.host._shutdownPromise || this._vscode.workspace.isTrusted === false) return false;
+            assertBackend();
             const svdPath = cleanWindowsPath(resolvedSvdPath);
             if (!native) this._modules.openocdScripts.resolveOpenOcdLaunch(openocdPath, debuggerCfg, mcuCore);
             if (serverOptions.serverGroup) {
@@ -168,6 +174,7 @@ class DebugLaunch {
                     interactive,
                     rtos,
                     serverOptions,
+                    assertBackend,
                     debugConfig: {
                         ...configuration,
                         ...serverOptions,
@@ -188,6 +195,7 @@ class DebugLaunch {
             await this.prepareProbe(workspaceFolder);
             startup?.phase("prepare");
             probePrepared = true;
+            assertBackend();
             this.startLease = this.host._probeCoordinator.acquire("debugStart");
             const cwd = configuration?.cwd || workspaceFolder.uri.fsPath;
             const managed = native
@@ -536,10 +544,8 @@ class DebugLaunch {
         }
         if (!group) lease?.release();
         this.host._rtt?.onSessionsChanged();
-        if (cleanupError) {
+        if (cleanupError)
             this.host._notices.notify("flash", "mcu-vscode.debug", { level: "error", error: cleanupError });
-            throw cleanupError;
-        }
     }
     armStartupWatchdog(config = undefined) {
         return this.lifecycle.arm(debugStartupTimeoutMs(config), () => this.recoverStartupTimeout());
@@ -562,6 +568,7 @@ class DebugLaunch {
         interactive,
         rtos,
         serverOptions,
+        assertBackend = () => {},
         debugConfig
     }) {
         const workspace = folder.uri.toString();
@@ -569,8 +576,9 @@ class DebugLaunch {
         const created = !group;
         if (!group) {
             await this.prepareProbe(folder);
-            this.startLease = this.host._probeCoordinator.acquire("debugStart");
             try {
+                assertBackend();
+                this.startLease = this.host._probeCoordinator.acquire("debugStart");
                 const connection = await this.startManagedServer(executable, probe, target, cfg, interactive, rtos, {
                     ...serverOptions,
                     request: debugConfig.request || "launch"
@@ -887,9 +895,10 @@ class DebugLaunch {
                     {
                         mode: "debug-running-degraded",
                         key:
-                            error.code === "LIVE_READ_BUDGET_EXCEEDED"
+                            error.i18nKey ||
+                            (error.code === "LIVE_READ_BUDGET_EXCEEDED"
                                 ? "live.runtimeBudgetExceeded"
-                                : "live.runtimeAddressRejected",
+                                : "live.runtimeAddressRejected"),
                         source,
                         canRead: false,
                         canWrite: false,

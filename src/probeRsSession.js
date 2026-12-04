@@ -97,7 +97,11 @@ class ProbeRsSamplingSession {
             }
             if (this.stopped) throw new Error("Native startup cancelled");
             this.ramRanges = ready.ramRanges;
+            this.readRanges = Array.isArray(ready.readRanges) ? ready.readRanges : ready.ramRanges;
             this.runtimeRanges = ready.runtimeRanges;
+            this.runtimeWriteRanges = Array.isArray(ready.runtimeWriteRanges)
+                ? ready.runtimeWriteRanges
+                : this.ramRanges;
             this.capabilities = {
                 ...CAPABILITIES,
                 runtimeRead: ready.capabilities?.runtimeRead === true && Array.isArray(this.runtimeRanges),
@@ -108,6 +112,8 @@ class ProbeRsSamplingSession {
                 rtt: ready.capabilities?.rtt === true
             };
             this.linkSpeedKhz = ready.speedKhz;
+            this.adaptiveSpeed =
+                ready.adaptiveSpeed && typeof ready.adaptiveSpeed === "object" ? ready.adaptiveSpeed : null;
             this.ready = true;
             await this.publishPlan();
             this.handlers.onConnectionConfirmed?.();
@@ -329,6 +335,8 @@ class ProbeRsSamplingSession {
         return {
             backend: "probe-rs",
             linkSpeedKhz: this.linkSpeedKhz,
+            adapterSpeedKhz: this.linkSpeedKhz,
+            adaptiveSpeed: this.adaptiveSpeed || null,
             unlimited: this.planInput.unlimited === true,
             unlimitedActive: this.unlimitedActive,
             unlimitedSuppressedReason:
@@ -410,7 +418,7 @@ class ProbeRsSamplingSession {
         const deadline = this.clock.now() + timeoutMs;
         const fixed = items.filter((item) => !item.runtimeLayout);
         const runtime = items.filter((item) => item.runtimeLayout);
-        const recipe = nativeRecipe(fixed, this.ramRanges || this.plan.ranges);
+        const recipe = nativeRecipe(fixed, this.readRanges || this.ramRanges || this.plan.ranges);
         const ranges = recipe.groups.map(({ address, count }) => ({ address, count }));
         const data = fixed.length ? await this.transferRead("read", ranges, deadline) : null;
         guard();
@@ -451,16 +459,16 @@ class ProbeRsSamplingSession {
         )
             throw Object.assign(new Error("Invalid native variable write width"), { code: "INVALID_WRITE_PLAN" });
         validateWritePreconditions(preconditions, items);
+        const contains = (ranges, item) =>
+            ranges?.some(({ start, end }) => item.address >= start && item.address + item.bytes.length <= end);
         for (const item of items) {
-            if (
-                !this.ramRanges?.some(
-                    ({ start, end }) => item.address >= start && item.address + item.bytes.length <= end
-                )
-            )
+            const writable = item.runtimeWrite ? this.runtimeWriteRanges : this.ramRanges;
+            if (!contains(writable, item))
                 throw Object.assign(new Error("Native writes require verified ELF RAM"), {
                     code: "LIVE_ADDRESS_NOT_RAM"
                 });
         }
+        const needsRuntimeRead = items.some((item) => !contains(this.ramRanges, item));
         const deadline = this.clock.now() + Math.min(5000, Math.max(1, Number(timeoutMs) || 5000));
         const assertCurrent = () => {
             if (requestEpoch !== this.targetEpoch || !this.ready || this.stopped || this.connectionFailed)
@@ -476,7 +484,13 @@ class ProbeRsSamplingSession {
             },
             _assertReadGuard: assertCurrent,
             _readMemoryBytes: (address, size) => this.readDescriptor(address, size),
-            _readItems: async (readItems) => ({ samples: await this.readOnce(readItems) }),
+            _readItems: async (readItems) => {
+                if (!needsRuntimeRead) return { samples: await this.readOnce(readItems) };
+                assertCurrent();
+                const blocks = await this.readRuntimeRanges(readItems, deadline);
+                assertCurrent();
+                return { samples: readItems.map(({ name }, index) => ({ name, bytes: blocks[index] })) };
+            },
             writer: {
                 ...(this.capabilities.guardedWrite
                     ? {

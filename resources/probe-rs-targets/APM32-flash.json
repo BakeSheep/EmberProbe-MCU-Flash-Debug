@@ -1,0 +1,150 @@
+[
+  {
+    "name": "apm32_f0_1k",
+    "description": "EmberProbe APM32 main Flash",
+    "default": true,
+    "instructions": "ASIQtQVLBkwhaAgAEEARQgPQATsAK/fRASAQvQAJPQAMIAJADEsQtRtoACKbslwePywO2JFCDNCAJCQFoEII04AkpAIbGZsCg0IC2Rsai0JSQRAAEL3ARsz3/x8Qtf/3z/8AKAfRgCIDSwEwGmAbaBsG2w9YQBC9ECACQBC1//e//wAoAdABIBC9C0sbaFsH+dGAIwlKEWgZQgPRNCIISxpg8ecHSQhMDGAITAxgEmgaQvPQ5+fARhwgAkAQIAJADCACQAQgAkAjAWdFq4nvzYAjELUbBZhCAdABIBC9ASH/96D/ACj40P/3iv8AKPTRA0sYaAcjGEBDHphB7ufARhwgAkAQtf/3qf8QvYAjELUbBQQAmEIB0gEgEL2DBfvRgCHJAP/3fv8AKPXQ//em/wAo8dECIgpLGmAKShRgQiIaYP/3Xf8AKObRB0scaP/3hf8UIxxAIENDHphB3efARhAgAkAUIAJADCACQAMA97UBJAtDBwANABYAI0IB0AEg/r2AI1sAmUL52P/3S/8AKPXQ//dz/wAo8dEUSxxgNACjG51CAtgAIwGTF+BieCN4EgITQw5Kk0IB0QI08Oe6GxIZE4D/9xz/ACjY0RQiCUsbaBpAAZIUIhNC7tD/9z7/AZsDQxgAQx6YQcnnECACQP//AAAMIAJA",
+    "pc_init": 209,
+    "pc_uninit": 261,
+    "pc_erase_sector": 269,
+    "pc_program_page": 365,
+    "data_section_offset": 0,
+    "stack_size": 256,
+    "flash_properties": {
+      "address_range": {
+        "start": 134217728,
+        "end": 134283264
+      },
+      "page_size": 256,
+      "erased_byte_value": 255,
+      "program_page_timeout": 1000,
+      "erase_sector_timeout": 3000,
+      "sectors": [
+        {
+          "address": 0,
+          "size": 1024
+        }
+      ]
+    }
+  },
+  {
+    "name": "apm32_f0_2k",
+    "description": "EmberProbe APM32 main Flash",
+    "default": true,
+    "instructions": "ASIQtQVLBkwhaAgAEEARQgPQATsAK/fRASAQvQAJPQAMIAJADEsQtRtoACKbslwe/ywO2JFCDNCAJCQFoEII04AkpAIbGZsCg0IC2Rsai0JSQRAAEL3ARsz3/x8Qtf/3z/8AKAfRgCIDSwEwGmAbaBsG2w9YQBC9ECACQBC1//e//wAoAdABIBC9C0sbaFsH+dGAIwlKEWgZQgPRNCIISxpg8ecHSQhMDGAITAxgEmgaQvPQ5+fARhwgAkAQIAJADCACQAQgAkAjAWdFq4nvzYAjELUbBZhCAdABIBC9ASH/96D/ACj40P/3iv8AKPTRA0sYaAcjGEBDHphB7ufARhwgAkAQtf/3qf8QvYAjELUbBQQAmEIB0gEgEL1DBfvRgCEJAf/3fv8AKPXQ//em/wAo8dECIgpLGmAKShRgQiIaYP/3Xf8AKObRB0scaP/3hf8UIxxAIENDHphB3efARhAgAkAUIAJADCACQAMA97UBJAtDBwANABYAI0IB0AEg/r2AI1sAmUL52P/3S/8AKPXQ//dz/wAo8dEUSxxgNACjG51CAtgAIwGTF+BieCN4EgITQw5Kk0IB0QI08Oe6GxIZE4D/9xz/ACjY0RQiCUsbaBpAAZIUIhNC7tD/9z7/AZsDQxgAQx6YQcnnECACQP//AAAMIAJA",
+    "pc_init": 209,
+    "pc_uninit": 261,
+    "pc_erase_sector": 269,
+    "pc_program_page": 365,
+    "data_section_offset": 0,
+    "stack_size": 256,
+    "flash_properties": {
+      "address_range": {
+        "start": 134217728,
+        "end": 134479872
+      },
+      "page_size": 256,
+      "erased_byte_value": 255,
+      "program_page_timeout": 1000,
+      "erase_sector_timeout": 3000,
+      "sectors": [
+        {
+          "address": 0,
+          "size": 2048
+        }
+      ]
+    }
+  },
+  {
+    "name": "apm32_f1_1k",
+    "description": "EmberProbe APM32 main Flash",
+    "default": true,
+    "instructions": "ASIQtQVLBkwhaAgAEEARQgPQATsAK/fRASAQvQAJPQAMIAJADEsQtRtoACKbslwefywO2JFCDNCAJCQFoEII04AkpAIbGZsCg0IC2Rsai0JSQRAAEL3ARuD3/x8Qtf/3z/8AKAfRgCIDSwEwGmAbaBsG2w9YQBC9ECACQBC1//e//wAoAdABIBC9C0sbaJsH+dGAIwlKEWgZQgPRNCIISxpg8ecHSQhMDGAITAxgEmgaQvPQ5+fARhwgAkAQIAJADCACQAQgAkAjAWdFq4nvzYAjELUbBZhCAdABIBC9ASH/96D/ACj40P/3iv8AKPTRA0sYaAMjGEBDHphB7ufARhwgAkAQtf/3qf8QvYAjELUbBQQAmEIB0gEgEL2DBfvRgCHJAP/3fv8AKPXQ//em/wAo8dECIgpLGmAKShRgQiIaYP/3Xf8AKObRB0scaP/3hf8UIxxAIENDHphB3efARhAgAkAUIAJADCACQAMA97UBJAtDBwANABYAI0IB0AEg/r2AI1sAmUL52P/3S/8AKPXQ//dz/wAo8dEUSxxgNACjG51CAtgAIwGTF+BieCN4EgITQw5Kk0IB0QI08Oe6GxIZE4D/9xz/ACjY0RQiCUsbaBpAAZIUIhNC7tD/9z7/AZsDQxgAQx6YQcnnECACQP//AAAMIAJA",
+    "pc_init": 209,
+    "pc_uninit": 261,
+    "pc_erase_sector": 269,
+    "pc_program_page": 365,
+    "data_section_offset": 0,
+    "stack_size": 256,
+    "flash_properties": {
+      "address_range": {
+        "start": 134217728,
+        "end": 134348800
+      },
+      "page_size": 256,
+      "erased_byte_value": 255,
+      "program_page_timeout": 1000,
+      "erase_sector_timeout": 3000,
+      "sectors": [
+        {
+          "address": 0,
+          "size": 1024
+        }
+      ]
+    }
+  },
+  {
+    "name": "apm32_f1_2k",
+    "description": "EmberProbe APM32 main Flash",
+    "default": true,
+    "instructions": "ASIQtQVLBkwhaAgAEEARQgPQATsAK/fRASAQvQAJPQAMIAJAMLWAJAxLACIbaKQAm7JdHqVCDtKRQgzQgCQkBaBCCNOAJKQCGxmbAoNCAtkbGotCUkEQADC9wEbg9/8fELX/983/ACgH0YAiA0sBMBpgG2gbBtsPWEAQvRAgAkAQtf/3vf8AKAHQASAQvQtLG2ibB/nRgCMJShFoGUID0TQiCEsaYPHnB0kITAxgCEwMYBJoGkLz0OfnwEYcIAJAECACQAwgAkAEIAJAIwFnRauJ782AIxC1GwWYQgHQASAQvQEh//ee/wAo+ND/94j/ACj00QNLGGgDIxhAQx6YQe7nwEYcIAJAELX/96n/EL2AIxC1GwUEAJhCAdIBIBC9QwX70YAhCQH/93z/ACj10P/3pv8AKPHRAiIKSxpgCkoUYEIiGmD/91v/ACjm0QdLHGj/94X/FCMcQCBDQx6YQd3nwEYQIAJAFCACQAwgAkADAPe1ASQLQwcADQAWACNCAdABIP69gCNbAJlC+dj/90n/ACj10P/3c/8AKPHRFEscYDQAoxudQgLYACMBkxfgYngjeBICE0MOSpNCAdECNPDnuhsSGROA//ca/wAo2NEUIglLG2gaQAGSFCITQu7Q//c+/wGbA0MYAEMemEHJ5xAgAkD//wAADCACQA==",
+    "pc_init": 213,
+    "pc_uninit": 265,
+    "pc_erase_sector": 273,
+    "pc_program_page": 369,
+    "data_section_offset": 0,
+    "stack_size": 256,
+    "flash_properties": {
+      "address_range": {
+        "start": 134217728,
+        "end": 134742016
+      },
+      "page_size": 256,
+      "erased_byte_value": 255,
+      "program_page_timeout": 1000,
+      "erase_sector_timeout": 3000,
+      "sectors": [
+        {
+          "address": 0,
+          "size": 2048
+        }
+      ]
+    }
+  },
+  {
+    "name": "apm32_f4_sector",
+    "description": "EmberProbe APM32 main Flash",
+    "default": true,
+    "instructions": "gCIQtQZLB0xSAiFoCAAQQBFCA9ABOwAr99EBIBC9wEYACT0ADDwCQDC1gCQMSwAiG2jkABsMXR6lQg7SkUIM0IAkJAWgQgjTgCSkAhsZmwKDQgLZGxqLQlJBEAAwvcBGIHr/HxC1//fL/wAoBtGAIgNLEgYaYBhowEPADxC9wEYQPAJAELX/97v/ACgB0AEgEL3/IgxLEgIbaBNAqiISApNC9NEJSxpogkID2/MiCEsaYO3nB0oISRFgCEkRYBtoACvz2uPnwEYUPAJAEDwCQAw8AkAEPAJAIwFnRauJ782AIxC1GwWYQgHQASAQvQEh//ea/wAo+ND/94L/ACj00QRLGGj/IxsCGEADS8AYQx6YQevnFDwCQABW//8Qtf/3of8QvYAjELUbBZhCAdIBIBC9+COAIRsGwxhJAotCI9KAIZwLyQFKHhNC8NH/92z/ACjs0P/3lv8AKOjRAiMPSuQAI0MTYA5LI0MTYP/3SP8AKNzRC0scaP/3dP/yIxxAIENDHphB0+eAIgQkkgKTQtnTXAwRAAQ01efARhA8AkACAAEADDwCQIAj97VbAAYADAABkplCAdkBIP69//c0/wAo+dD/917/ACj10QEiNQDyJxBLGmCjGQCTAJudQgHRACQR4AGbmxtbXf8rAdEBNfPnK3D/9wT/ACjd0QZLG2gcADxAO0Ly0P/3LP8gQ0MemEHS5xA8AkAMPAJA",
+    "pc_init": 225,
+    "pc_uninit": 285,
+    "pc_erase_sector": 293,
+    "pc_program_page": 425,
+    "data_section_offset": 0,
+    "stack_size": 256,
+    "flash_properties": {
+      "address_range": {
+        "start": 134217728,
+        "end": 135266304
+      },
+      "page_size": 256,
+      "erased_byte_value": 255,
+      "program_page_timeout": 1000,
+      "erase_sector_timeout": 3000,
+      "sectors": [
+        {
+          "address": 0,
+          "size": 16384
+        },
+        {
+          "address": 65536,
+          "size": 65536
+        },
+        {
+          "address": 131072,
+          "size": 131072
+        }
+      ]
+    }
+  }
+]

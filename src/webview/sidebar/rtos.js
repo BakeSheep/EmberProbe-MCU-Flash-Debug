@@ -3,7 +3,7 @@
     if (typeof module === "object" && module.exports) module.exports = factory();
     else root.EmberProbeRtosView = factory();
 })(globalThis, function () {
-    function create({ api, t, uiState }) {
+    function create({ api, t, uiState, initialBackend = "openocd" }) {
         const section = document.getElementById("rtosSection"),
             body = document.getElementById("rtosTasks"),
             filter = document.getElementById("rtosFilter"),
@@ -19,7 +19,8 @@
         else section.append(status);
         const state = {
             debug: { state: "none", sessionId: "", stopEpoch: 0, supported: false },
-            snapshot: uiState.rtosSnapshot || null,
+            backendUnsupported: initialBackend === "probe-rs",
+            snapshot: initialBackend === "probe-rs" ? null : uiState.rtosSnapshot || null,
             requested: "",
             pending: false,
             error: ""
@@ -35,8 +36,16 @@
         section.open = !!uiState.rtosExpanded;
         const key = (message) => `${message.sessionId}:${message.stopEpoch}:${message.inspectionEpoch || 0}`;
         const current = (message) => key(message) === key(state.debug);
-        const canRead = () => state.debug.supported && state.debug.state === "paused" && !state.debug.busy;
+        const canRead = () =>
+            !state.backendUnsupported && state.debug.supported && state.debug.state === "paused" && !state.debug.busy;
         let refreshTimer;
+        function clearSnapshot() {
+            state.snapshot = null;
+            if (uiState.rtosSnapshot) {
+                delete uiState.rtosSnapshot;
+                api?.setState?.(uiState);
+            }
+        }
         function deferRefresh() {
             clearTimeout(refreshTimer);
             if (!section.open || !canRead()) return;
@@ -56,6 +65,20 @@
             render();
         }
         function render() {
+            if (state.backendUnsupported) {
+                clearTimeout(refreshTimer);
+                if (sessionPicker) {
+                    sessionPicker.hidden = true;
+                    sessionPicker.replaceChildren();
+                }
+                refresh.disabled = true;
+                refresh.title = t("rtos.refresh");
+                body.title = "";
+                body.replaceChildren();
+                notices.clear("status");
+                section.classList.remove("rtos-stale");
+                return;
+            }
             if (sessionPicker) {
                 const sessions = state.debug.sessions || [];
                 sessionPicker.hidden = sessions.length < 2;
@@ -211,14 +234,39 @@
         return {
             render,
             state,
+            onBackend(message) {
+                if (!message) return;
+                const unsupported =
+                    message.backend === "probe-rs" || message.capabilities?.rtos?.reason === "backend.rtos";
+                if (unsupported) {
+                    clearTimeout(refreshTimer);
+                    state.backendUnsupported = true;
+                    state.pending = false;
+                    state.error = "";
+                    clearSnapshot();
+                } else {
+                    state.backendUnsupported = false;
+                }
+                render();
+                if (!state.backendUnsupported) deferRefresh();
+            },
             onDebug(message) {
+                if (typeof message.backendUnsupported === "boolean")
+                    state.backendUnsupported = message.backendUnsupported;
+                if (state.backendUnsupported) {
+                    clearTimeout(refreshTimer);
+                    state.debug = message;
+                    state.pending = false;
+                    state.error = "";
+                    clearSnapshot();
+                    render();
+                    return;
+                }
                 if (key(message) !== key(state.debug) || message.state !== state.debug.state) {
                     state.pending = false;
                     state.error = "";
                     if (message.sessionId && state.snapshot && message.sessionId !== state.snapshot.sessionId) {
-                        state.snapshot = null;
-                        delete uiState.rtosSnapshot;
-                        api?.setState?.(uiState);
+                        clearSnapshot();
                     }
                 }
                 state.debug = message;

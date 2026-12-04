@@ -1,10 +1,10 @@
-use crate::clock::{Clock, SystemClock};
+use crate::clock::{Clock, SystemClock, TimerResolutionGuard};
 use crate::{
     flash,
     flash_images::Image,
     gdb::{DebugCore, Server},
     memory::{self, Elf, Range},
-    passive::{LiveMemory, PassiveMemory, PassivePort},
+    passive::{self, LiveMemory, PassiveMemory, PassivePort, ProbeKind},
     protocol::{self, Batch, Request},
     rtt,
 };
@@ -13,8 +13,8 @@ use probe_rs::{
     CoreStatus, MemoryInterface, Permissions,
     config::Registry,
     probe::{
-        DebugProbeInfo, WireProtocol, cmsisdap::CmsisDapFactory, jlink::JLinkFactory, list::Lister,
-        stlink::StLinkFactory,
+        DebugProbeError, DebugProbeInfo, DebugProbeSelector, ProbeFactory, WireProtocol,
+        cmsisdap::CmsisDapFactory, jlink::JLinkFactory, stlink::StLinkFactory,
     },
 };
 use serde::Deserialize;
@@ -48,14 +48,65 @@ fn usb_family(info: &DebugProbeInfo) -> Option<&'static str> {
     }
 }
 
-pub(crate) fn probe_catalog() -> Value {
-    let devices: Vec<_> = Lister::new().list_all().iter().filter_map(|info| {
+fn list_supported_probes(selector: Option<&DebugProbeSelector>) -> (Vec<DebugProbeInfo>, bool) {
+    match selector {
+        Some(selector) if selector.vendor_id == 0x1366 => (
+            JLinkFactory
+                .list_probes()
+                .into_iter()
+                .map(|probe| probe.info)
+                .collect(),
+            false,
+        ),
+        Some(selector) if selector.vendor_id == 0x0483 => {
+            let stlink: Vec<_> = StLinkFactory
+                .list_probes()
+                .into_iter()
+                .map(|probe| probe.info)
+                .collect();
+            if !stlink.is_empty() {
+                return (stlink, false);
+            }
+            let (cmsis_dap, partial) = CmsisDapFactory.list_probes_bounded(Some(selector));
+            (
+                cmsis_dap.into_iter().map(|probe| probe.info).collect(),
+                partial,
+            )
+        }
+        Some(selector) => {
+            let (cmsis_dap, partial) = CmsisDapFactory.list_probes_bounded(Some(selector));
+            (
+                cmsis_dap.into_iter().map(|probe| probe.info).collect(),
+                partial,
+            )
+        }
+        None => {
+            let (cmsis_dap, partial) = CmsisDapFactory.list_probes_bounded(None);
+            let probes = StLinkFactory
+                .list_probes()
+                .into_iter()
+                .chain(JLinkFactory.list_probes())
+                .chain(cmsis_dap)
+                .map(|probe| probe.info)
+                .collect();
+            (probes, partial)
+        }
+    }
+}
+
+fn catalog_from_probes(probes: &[DebugProbeInfo], partial: bool) -> Value {
+    let devices: Vec<_> = probes.iter().filter_map(|info| {
         let family = usb_family(info)?;
         let serial = info.serial_number.as_deref().filter(|value| !value.is_empty() && value.len() <= 256)?;
         Some(json!({"family": family, "serial": serial, "vid": format!("{:04x}", info.vendor_id),
             "pid": format!("{:04x}", info.product_id), "name": info.identifier.chars().take(256).collect::<String>()}))
     }).take(257).collect();
-    json!({"protocol": 1, "devices": devices})
+    json!({"protocol": 1, "partial": partial, "devices": devices})
+}
+
+pub(crate) fn probe_catalog() -> Value {
+    let (probes, partial) = list_supported_probes(None);
+    catalog_from_probes(&probes, partial)
 }
 
 #[derive(Deserialize)]
@@ -115,6 +166,8 @@ struct Init {
     product_id: u16,
     serial: String,
     speed_khz: u32,
+    #[serde(default)]
+    adaptive_speed: bool,
     protocol: String,
     debug: Option<DebugInit>,
 }
@@ -138,6 +191,13 @@ pub(crate) struct Probe {
 
 impl Probe {
     pub(crate) fn open(&self) -> Result<(probe_rs::probe::Probe, String, u32)> {
+        let (probe, label, speed, _) = self.open_with_kind()?;
+        Ok((probe, label, speed))
+    }
+
+    pub(crate) fn open_with_kind(
+        &self,
+    ) -> Result<(probe_rs::probe::Probe, String, u32, ProbeKind)> {
         ensure!(
             !self.serial.is_empty() && self.serial.len() <= 256,
             "Exact probe serial required"
@@ -146,7 +206,15 @@ impl Probe {
             (1..=50000).contains(&self.speed_khz),
             "Invalid SWD/JTAG speed"
         );
-        let infos = Lister::new().list_all();
+        // Do not spend the descriptor budget on unrelated CMSIS-DAP identities when opening.
+        // J-Link serial normalization is applied below to both the selector and discovered identity.
+        let selector = DebugProbeSelector {
+            vendor_id: self.vendor_id,
+            product_id: self.product_id,
+            serial_number: (self.vendor_id != 0x1366).then(|| self.serial.clone()),
+            interface: None,
+        };
+        let (infos, partial) = list_supported_probes(Some(&selector));
         let matched: Vec<_> = infos
             .iter()
             .filter(|info| {
@@ -161,33 +229,79 @@ impl Probe {
                     )
             })
             .collect();
-        let [selected] = matched.as_slice() else {
-            return Err(ProbeSelectionError {
-                ambiguous: !matched.is_empty(),
-            }
-            .into());
-        };
+        let selected = unique_probe(&matched, partial)?;
+        let family = usb_family(selected).unwrap_or("cmsis-dap");
         let mut probe = selected.open()?;
+        let kind = match family {
+            "stlink" => ProbeKind::StLink,
+            "jlink" => ProbeKind::JLink,
+            _ => {
+                if probe.get_name().starts_with("CMSIS-DAP V2") {
+                    ProbeKind::CmsisDapV2
+                } else {
+                    ProbeKind::CmsisDapV1
+                }
+            }
+        };
         probe.select_protocol(match self.protocol.as_str() {
             "swd" => WireProtocol::Swd,
             "jtag" => WireProtocol::Jtag,
             _ => bail!("Invalid transport"),
         })?;
-        let speed = probe.set_speed(self.speed_khz)?;
-        Ok((probe, selected.to_string(), speed))
+        let speed = set_probe_speed(&mut probe, self.speed_khz)?;
+        Ok((probe, selected.to_string(), speed, kind))
+    }
+}
+
+fn set_probe_speed(probe: &mut probe_rs::probe::Probe, requested_khz: u32) -> Result<u32> {
+    match probe.set_speed(requested_khz) {
+        Ok(speed) => Ok(speed),
+        Err(DebugProbeError::UnsupportedSpeed(_)) => {
+            for candidate in [8000, 4000, 2000, 1000] {
+                if candidate >= requested_khz {
+                    continue;
+                }
+                if let Ok(speed) = probe.set_speed(candidate) {
+                    return Ok(speed);
+                }
+            }
+            Err(DebugProbeError::UnsupportedSpeed(requested_khz).into())
+        }
+        Err(error) => Err(error.into()),
     }
 }
 
 #[derive(Debug)]
-struct ProbeSelectionError {
-    ambiguous: bool,
+enum ProbeSelectionError {
+    Ambiguous,
+    Incomplete,
+    NotFound,
+}
+
+fn unique_probe<'a>(matched: &[&'a DebugProbeInfo], partial: bool) -> Result<&'a DebugProbeInfo> {
+    match matched {
+        [_, _, ..] => Err(ProbeSelectionError::Ambiguous.into()),
+        _ if partial => Err(ProbeSelectionError::Incomplete.into()),
+        [selected] => Ok(*selected),
+        [] => Err(ProbeSelectionError::NotFound.into()),
+    }
+}
+
+impl ProbeSelectionError {
+    fn code(&self) -> &'static str {
+        match self {
+            Self::Ambiguous => "PROBE_RS_PROBE_AMBIGUOUS",
+            Self::Incomplete => "PROBE_RS_PROBE_INVENTORY_INCOMPLETE",
+            Self::NotFound => "PROBE_RS_PROBE_NOT_FOUND",
+        }
+    }
 }
 impl std::fmt::Display for ProbeSelectionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(if self.ambiguous {
-            "More than one USB probe matches the selected identity"
-        } else {
-            "The selected USB probe was not found by probe-rs"
+        f.write_str(match self {
+            Self::Ambiguous => "More than one USB probe matches the selected identity",
+            Self::Incomplete => "USB enumeration could not confirm the selected probe",
+            Self::NotFound => "The selected USB probe was not found by probe-rs",
         })
     }
 }
@@ -204,7 +318,7 @@ struct Plan {
     enabled: bool,
 }
 impl Plan {
-    fn validate(&self, elf: &Elf) -> Result<()> {
+    fn validate(&self, allowed: &[(u64, u64)]) -> Result<()> {
         ensure!(
             self.generation > 0 && self.recipes.len() == 4,
             "Invalid plan generation/recipes"
@@ -214,7 +328,7 @@ impl Plan {
             "Invalid interval"
         );
         for recipe in &self.recipes {
-            memory::validate_ranges(recipe, &elf.ram)?;
+            memory::validate_ranges(recipe, allowed)?;
         }
         Ok(())
     }
@@ -291,8 +405,7 @@ fn reply_with_details(
         Ok(result) => json!({"id": id, "ok": true, "result": result}),
         Err(error) => {
             let code = match error.downcast_ref::<ProbeSelectionError>() {
-                Some(selection) if selection.ambiguous => "PROBE_RS_PROBE_AMBIGUOUS",
-                Some(_) => "PROBE_RS_PROBE_NOT_FOUND",
+                Some(selection) => selection.code(),
                 None => error
                     .downcast_ref::<crate::flash::FlashError>()
                     .map(|error| error.0)
@@ -326,6 +439,15 @@ pub(crate) fn verify_flash_range(
     address: u64,
     expected: &[u8],
 ) -> Result<()> {
+    verify_flash_range_progress(core, address, expected, |_| {})
+}
+
+pub(crate) fn verify_flash_range_progress(
+    core: &mut dyn MemoryInterface,
+    address: u64,
+    expected: &[u8],
+    mut on_chunk: impl FnMut(usize),
+) -> Result<()> {
     let mut actual = [0; memory::MAX_BYTES];
     for (index, expected) in expected.chunks(actual.len()).enumerate() {
         let address = address + (index * actual.len()) as u64;
@@ -339,6 +461,7 @@ pub(crate) fn verify_flash_range(
             actual,
         )?;
         compare_flash_chunk(address, expected, actual)?;
+        on_chunk(expected.len());
     }
     Ok(())
 }
@@ -467,6 +590,7 @@ fn run_with_clock(
             target.cores.len() == 1 && (!debugging || target.cores[0].core_type.is_cortex_m()),
             "Native debug requires a single Cortex-M core"
         );
+        let adaptive_sampling = init.adaptive_speed && !debugging && init.protocol == "swd";
         let usb = Probe {
             vendor_id: init.vendor_id,
             product_id: init.product_id,
@@ -474,9 +598,9 @@ fn run_with_clock(
             speed_khz: init.speed_khz,
             protocol: init.protocol,
         };
-        let (connection, description, speed);
+        let (connection, description, speed, probe_kind);
         let mut programmed = None;
-        let mut reset = false;
+        let reset = !programming && init.debug.as_ref().is_some_and(|debug| debug.launch);
         if let Some(debug) = &init.debug
             && !debug.images.is_empty()
         {
@@ -484,18 +608,19 @@ fn run_with_clock(
                 debug.launch && init.target_description.is_none(),
                 "Native debug programming requires a built-in target"
             );
-            let plan = flash::plan_images(&init.chip, &debug.images)?;
+            let plan = flash::plan_images_with_registry(&init.chip, &debug.images, registry)?;
             plan.check_elf(&elf, |_, _| Ok(()))
                 .map_err(debug_elf_error)?;
             let mut prepared = plan.attach(&usb)?;
             prepared.verify_debug_elf(&elf).map_err(debug_elf_error)?;
             may_have_programmed = true;
-            programmed = Some(prepared.perform(true, true)?);
+            programmed = Some(prepared.perform(true, true, None)?);
             speed = prepared.speed_khz;
             connection = Connection::Debug(prepared.session);
             description = prepared.probe_label;
+            probe_kind = ProbeKind::CmsisDapV1;
         } else {
-            let (probe, label, link_speed) = usb.open()?;
+            let (probe, label, link_speed, kind) = usb.open_with_kind()?;
             connection = if debugging {
                 Connection::Debug(probe.attach_with_registry(
                     target,
@@ -507,35 +632,54 @@ fn run_with_clock(
             };
             description = label;
             speed = link_speed;
-            reset = init.debug.as_ref().is_some_and(|debug| debug.launch);
+            probe_kind = kind;
         }
         Ok((
             connection,
             elf,
+            digest,
             description,
             speed,
+            probe_kind,
+            adaptive_sampling,
             ram,
             reset,
             programmed,
             init.chip,
         ))
     })();
-    let (mut connection, elf, description, speed, ram, reset, programmed, session_chip) =
-        match initialized {
-            Ok(value) => value,
-            Err(error) => {
-                let details = if programming && !may_have_programmed {
-                    json!({"flashPhase": "preflight"})
-                } else {
-                    Value::Null
-                };
-                return reply_with_details(&tx, first.id, Err(error), details);
-            }
-        };
+    let (
+        mut connection,
+        elf,
+        digest,
+        description,
+        mut speed,
+        probe_kind,
+        adaptive_sampling,
+        ram,
+        reset,
+        programmed,
+        session_chip,
+    ) = match initialized {
+        Ok(value) => value,
+        Err(error) => {
+            let details = if programming && !may_have_programmed {
+                json!({"flashPhase": "preflight"})
+            } else {
+                Value::Null
+            };
+            return reply_with_details(&tx, first.id, Err(error), details);
+        }
+    };
+    let _timer_guard = TimerResolutionGuard::acquire();
+    let mut adaptive_speed = Value::Null;
     let (mut endpoint, gdb_target) = match &mut connection {
         Connection::Sampling(port) => {
-            let mut memory = port.memory()?;
-            if !matches!(memory.status()?, CoreStatus::Running | CoreStatus::Sleeping) {
+            let running = {
+                let mut memory = port.memory()?;
+                matches!(memory.status()?, CoreStatus::Running | CoreStatus::Sleeping)
+            };
+            if !running {
                 return reply(
                     &tx,
                     first.id,
@@ -544,7 +688,16 @@ fn run_with_clock(
                     )),
                 );
             }
-            (Endpoint::Sampling(memory), None)
+            if adaptive_sampling {
+                match passive::tune_sampling_speed(port, probe_kind, speed, &elf.ram) {
+                    Ok((tuned_khz, report)) => {
+                        speed = tuned_khz;
+                        adaptive_speed = report;
+                    }
+                    Err(error) => return reply(&tx, first.id, Err(error)),
+                }
+            }
+            (Endpoint::Sampling(port.memory()?), None)
         }
         Connection::Debug(session) => {
             let target = DebugCore::new(session.core(0)?, ram, programmed.is_some())?;
@@ -552,10 +705,11 @@ fn run_with_clock(
             (Endpoint::Debug(target, server), Some(address.to_string()))
         }
     };
+    // Even bytes preserved by the Flash loader can change during a sector erase and refill.
     let compared = match verify_flash(endpoint.memory(), &elf) {
         Ok(count) => count,
         Err(error) if debugging => {
-            let details = programmed.clone().map_or(Value::Null, |outcome| json!({
+            let details = programmed.as_ref().map_or(Value::Null, |outcome| json!({
                 "flashPhase": "debugElf", "verifiedBytes": outcome["verifiedBytes"], "reset": outcome["reset"],
                 "imageResults": outcome["imageResults"], "resultUnknown": false
             }));
@@ -564,9 +718,21 @@ fn run_with_clock(
         Err(error) => return reply(&tx, first.id, Err(error)),
     };
     if reset && let Endpoint::Debug(target, _) = &mut endpoint {
-        target.reset_for_launch()?;
+        if let Err(error) = target.reset_for_launch() {
+            return reply(&tx, first.id, Err(error));
+        }
     }
-    let mut runtime_ranges = elf.ram.clone();
+    let mut static_read_ranges = elf.ram.clone();
+    static_read_ranges.extend(
+        elf.flash
+            .iter()
+            .map(|(start, _, size)| (*start, *start + *size as u64)),
+    );
+    let mut runtime_write_ranges = elf.ram.clone();
+    if let Some(heap_stack) = elf.heap_stack {
+        runtime_write_ranges.push(heap_stack);
+    }
+    let mut runtime_ranges = runtime_write_ranges.clone();
     runtime_ranges.extend(
         elf.flash
             .iter()
@@ -577,9 +743,11 @@ fn run_with_clock(
         first.id,
         Ok(
             json!({"protocol": 1, "library": "probe-rs 0.32.0", "probe": description,
-        "speedKhz": speed, "elfSha256": format!("{:x}", Sha256::digest(&elf.bytes)), "verifiedBytes": compared,
+        "speedKhz": speed, "adaptiveSpeed": adaptive_speed, "elfSha256": digest, "verifiedBytes": compared,
         "ramRanges": elf.ram.iter().map(|(start, end)| json!({"start": start, "end": end})).collect::<Vec<_>>(),
+        "readRanges": static_read_ranges.iter().map(|(start, end)| json!({"start": start, "end": end})).collect::<Vec<_>>(),
         "runtimeRanges": runtime_ranges.iter().map(|(start, end)| json!({"start": start, "end": end})).collect::<Vec<_>>(),
+        "runtimeWriteRanges": runtime_write_ranges.iter().map(|(start, end)| json!({"start": start, "end": end})).collect::<Vec<_>>(),
         "gdbTarget": gdb_target, "programmed": programmed,
         "capabilities": {"read": true, "runtimeRead": true, "write": true, "guardedWrite": true, "peripherals": true, "rtt": true, "rttBatch": true}}),
         ),
@@ -592,6 +760,7 @@ fn run_with_clock(
     let mut batch: Option<Batch> = None;
     let mut batch_started = clock.now_ms();
     let mut pending: Option<Vec<u8>> = None;
+    let mut queued: Option<Result<Request>> = None;
     loop {
         let (write_epoch, can_sample) = match &mut endpoint {
             Endpoint::Debug(target, server) => {
@@ -601,7 +770,11 @@ fn run_with_clock(
             Endpoint::Sampling(_) => (0, true),
         };
         let core = endpoint.memory();
-        match rx.try_recv() {
+        let incoming = match queued.take() {
+            Some(request) => Ok(request),
+            None => rx.try_recv(),
+        };
+        match incoming {
             Ok(request) => {
                 let request = request?;
                 let result = match request.method.as_str() {
@@ -612,7 +785,7 @@ fn run_with_clock(
                             pending = None;
                         }
                         let next: Plan = serde_json::from_value(request.params)?;
-                        next.validate(&elf)?;
+                        next.validate(&static_read_ranges)?;
                         plan = Some(next);
                         schedule = Schedule::default();
                         batch = None;
@@ -634,7 +807,7 @@ fn run_with_clock(
                         let allowed = if request.method == "readRuntime" {
                             &runtime_ranges
                         } else {
-                            &elf.ram
+                            &static_read_ranges
                         };
                         memory::validate_ranges(&ranges, allowed)?;
                         let start = clock.now_ms();
@@ -644,7 +817,13 @@ fn run_with_clock(
                     "writeEpoch" => Ok(json!(write_epoch)),
                     "writeGuarded" => (|| -> Result<Value> {
                         let write: memory::GuardedWrite = serde_json::from_value(request.params)?;
-                        memory::write_guarded(core, &elf.ram, &runtime_ranges, write, write_epoch)
+                        memory::write_guarded(
+                            core,
+                            &runtime_write_ranges,
+                            &runtime_ranges,
+                            write,
+                            write_epoch,
+                        )
                     })(),
                     "writeWord" => (|| -> Result<Value> {
                         ensure!(!debugging, "Native debug writes use the paused GDB session");
@@ -692,7 +871,7 @@ fn run_with_clock(
                 Ok(()) => {}
                 Err(TrySendError::Full(frame)) => {
                     pending = Some(frame);
-                    clock.sleep(Duration::from_millis(1));
+                    clock.sleep(Duration::from_micros(500));
                     continue;
                 }
                 Err(TrySendError::Disconnected(_)) => break,
@@ -702,8 +881,31 @@ fn run_with_clock(
             pending = Some(batch.take().unwrap().finish());
             continue;
         }
+        let wait_idle =
+            |endpoint: &mut Endpoint<'_>, queued: &mut Option<Result<Request>>| -> Result<bool> {
+                match endpoint {
+                    Endpoint::Debug(_, server) if server.is_idle() => {
+                        server.wait_idle(Duration::from_millis(2))?;
+                        Ok(false)
+                    }
+                    Endpoint::Debug(_, _) => {
+                        clock.sleep(Duration::from_millis(1));
+                        Ok(false)
+                    }
+                    Endpoint::Sampling(_) => match rx.recv_timeout(Duration::from_millis(10)) {
+                        Ok(request) => {
+                            *queued = Some(request);
+                            Ok(false)
+                        }
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Ok(false),
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Ok(true),
+                    },
+                }
+            };
         let Some(current) = &plan else {
-            clock.sleep(Duration::from_millis(1));
+            if wait_idle(&mut endpoint, &mut queued)? {
+                break;
+            }
             continue;
         };
         if !can_sample {
@@ -711,7 +913,9 @@ fn run_with_clock(
             schedule.sidebar = None;
         }
         if held || !current.enabled || !can_sample || (!current.graph && !current.sidebar) {
-            clock.sleep(Duration::from_millis(1));
+            if wait_idle(&mut endpoint, &mut queued)? {
+                break;
+            }
             continue;
         }
         let start = clock.now_ms();
@@ -727,11 +931,35 @@ fn run_with_clock(
             schedule.report_at = start + 250.0;
         }
         if recipe == 0 {
-            clock.sleep(schedule.delay(current, start).min(if debugging {
+            // Timed sampling uses Windows high-resolution waitable timer + short tail yield so 200 Hz
+            // (5 ms period) is never quantized onto Windows' 15.6 ms timer tick (~64-70 Hz).
+            let delay = schedule.delay(current, start).min(if debugging {
                 Duration::from_millis(1)
             } else {
                 Duration::from_millis(10)
-            }));
+            });
+            let deadline = start + delay.as_secs_f64() * 1000.0;
+            loop {
+                match rx.try_recv() {
+                    Ok(request) => {
+                        queued = Some(request);
+                        break;
+                    }
+                    Err(TryRecvError::Disconnected) => return Ok(()),
+                    Err(TryRecvError::Empty) => {}
+                }
+                let remaining_ms = deadline - clock.now_ms();
+                if remaining_ms <= 0.0 {
+                    break;
+                }
+                if remaining_ms > 0.6 {
+                    clock.sleep(Duration::from_secs_f64(
+                        ((remaining_ms - 0.4) / 1000.0).min(0.002).max(0.0002),
+                    ));
+                } else {
+                    std::thread::yield_now();
+                }
+            }
             continue;
         }
         if batch.as_ref().is_some_and(|entry| entry.recipe != recipe) {
@@ -777,6 +1005,38 @@ fn run_with_clock(
 mod tests {
     use super::*;
     #[test]
+    fn partial_catalog_keeps_discovered_probes_but_cannot_prove_uniqueness() {
+        let probe = DebugProbeInfo::new(
+            "CMSIS-DAP",
+            0x1a86,
+            0x8012,
+            Some("fixture".into()),
+            &CmsisDapFactory,
+            Some(0),
+            false,
+        );
+        let catalog = catalog_from_probes(std::slice::from_ref(&probe), true);
+        assert_eq!(catalog["partial"], true);
+        assert_eq!(catalog["devices"][0]["serial"], "fixture");
+        assert_eq!(
+            unique_probe(&[&probe], false).unwrap().identifier,
+            "CMSIS-DAP"
+        );
+        for matched in [&[&probe][..], &[]] {
+            assert!(matches!(
+                unique_probe(matched, true).unwrap_err().downcast_ref(),
+                Some(ProbeSelectionError::Incomplete)
+            ));
+        }
+        assert!(matches!(
+            unique_probe(&[&probe, &probe], true)
+                .unwrap_err()
+                .downcast_ref(),
+            Some(ProbeSelectionError::Ambiguous)
+        ));
+    }
+
+    #[test]
     fn flash_mismatch_reports_the_exact_address_and_bounded_bytes() {
         assert!(compare_flash_chunk(0x08000000, &[1, 2], &[1, 2]).is_ok());
         let error = compare_flash_chunk(0x08001000, &[1, 2, 3], &[1, 9, 3])
@@ -786,6 +1046,26 @@ mod tests {
         assert!(error.contains("ELF [02, 03], target [09, 03]"));
         assert!(compare_flash_chunk(0, &[1], &[]).is_err());
     }
+    #[test]
+    fn debug_elf_readback_checks_bytes_preserved_by_partial_programming() -> Result<()> {
+        use probe_rs::probe::fake_probe::FakeProbe;
+        let mut session = FakeProbe::with_mocked_core()
+            .into_probe()
+            .attach("nrf51822_xxAC", Permissions::default())?;
+        let mut core = session.core(0)?;
+        let mut elf = Elf {
+            bytes: vec![0; 8],
+            flash: vec![(0x100, 0, 4), (0x200, 4, 4)],
+            ram: vec![],
+            heap_stack: None,
+        };
+        assert_eq!(verify_flash(&mut core, &elf)?, 8);
+        elf.bytes[4] = 0x5a;
+        let error = verify_flash(&mut core, &elf).unwrap_err();
+        assert!(error.to_string().contains("0x00000200"));
+        Ok(())
+    }
+
     #[test]
     fn independent_deadlines_skip_missed_ticks() {
         let plan = Plan {

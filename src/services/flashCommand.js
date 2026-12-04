@@ -15,6 +15,16 @@ async function runDownload(host, vscode, resource) {
         notify({ level: "warning", key, params });
         return false;
     };
+    const fail = (error, detail = "") => {
+        console.error("Programming failed:", error.message);
+        notify({ level: "error", titleKey: COMMAND_FAILURE_TITLES[cmd], error, detail });
+        throw error;
+    };
+    try {
+        host._samplingConfiguration?.assertAvailable("flash");
+    } catch (error) {
+        return fail(error);
+    }
     // A second click while flashing must not replace the running download's progress.
     if (host._downloadRunning) {
         host._notices.notify("flash", "download-busy", { level: "warning", key: "msg.downloadBusy" });
@@ -112,15 +122,8 @@ async function runDownload(host, vscode, resource) {
         downloaded = true;
         notify({ level: "success", key: "msg.downloadSuccess" });
         return true;
-    } catch (err) {
-        console.error("Programming failed:", err.message);
-        notify({
-            level: "error",
-            titleKey: COMMAND_FAILURE_TITLES[cmd],
-            error: err,
-            detail: progressLog.join("\n")
-        });
-        throw err; // Reported above; callers outside the sidebar still see the failure.
+    } catch (error) {
+        return fail(error, progressLog.join("\n"));
     } finally {
         let refreshed = false;
         try {

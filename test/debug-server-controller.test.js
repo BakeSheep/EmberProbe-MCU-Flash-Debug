@@ -264,7 +264,7 @@ function fixture(options = {}, overrides = {}) {
                 throw error;
             }
         };
-        await assert.rejects(host.debugLaunch.stopManagedServer(), (actual) => actual === error);
+        await host.debugLaunch.stopManagedServer();
         assert.strictEqual(host.debugLaunch.managedServer, null);
         assert.strictEqual(host._probeCoordinator.anyActive(), false);
         assert.strictEqual(notices[0][2].error, error);

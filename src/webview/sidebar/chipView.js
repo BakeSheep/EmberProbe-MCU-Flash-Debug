@@ -65,9 +65,7 @@
         function controlButton(action, label) {
             const name = chipEsc(label);
             return (
-                '<button type="button" class="chip-control" ' +
-                (info.backend === "probe-rs" ? 'disabled aria-describedby="native-chip-controls" ' : "") +
-                'data-chip-action="' +
+                '<button type="button" class="chip-control" data-chip-action="' +
                 action +
                 '" aria-label="' +
                 name +
@@ -78,30 +76,29 @@
                 "</svg></button>"
             );
         }
+        const isProbeRs = info.backend === "probe-rs";
         const toggle =
             info.targetState === "running"
                 ? controlButton("pause", t("chip.pause"))
                 : info.targetState === "halted"
                   ? controlButton("continue", t("chip.continue"))
                   : "";
-        const stateCard =
-            '<div class="chip-stat chip-state-stat"><span class="chip-k">' +
-            chipEsc(t("chip.targetState")) +
-            '</span><span class="chip-v" title="' +
-            chipEsc(stt) +
-            '">' +
-            chipEsc(stt) +
-            '</span><span class="chip-controls">' +
-            toggle +
-            controlButton("reset", t("chip.reset")) +
-            "</span></div>";
+        const stateCard = isProbeRs
+            ? ""
+            : '<div class="chip-stat chip-state-stat"><span class="chip-k">' +
+              chipEsc(t("chip.targetState")) +
+              '</span><span class="chip-v" title="' +
+              chipEsc(stt) +
+              '">' +
+              chipEsc(stt) +
+              '</span><span class="chip-controls">' +
+              toggle +
+              controlButton("reset", t("chip.reset")) +
+              "</span></div>";
         const grid = [
             chipStat(t("chip.adapterClock"), info.clock),
             chipStat(t("chip.designer"), info.designer),
             stateCard,
-            info.backend === "probe-rs"
-                ? '<div id="native-chip-controls" class="backend-hint">' + chipEsc(t("backend.chip")) + "</div>"
-                : "",
             chipStat(t("chip.debugProbe"), chipProbe(info))
         ].join("");
         const en = info.endian
@@ -140,20 +137,22 @@
             }),
             chipRow(t(info.backend === "probe-rs" ? "chip.configuredModel" : "chip.target"), info.targetName)
         ].join("");
-        let g3;
-        if (info.targetState === "halted") {
-            g3 = [
-                chipRow(t("chip.targetState"), stt, { always: true }),
-                chipRow(t("chip.haltReason"), info.haltReason),
-                chipRow("PC", info.pc),
-                chipRow("SP", info.sp),
-                chipRow("LR", info.lr)
-            ].join("");
-        } else {
-            g3 = [
-                chipRow(t("chip.targetState"), stt, { always: true }),
-                chipRow(t("chip.regInfo"), t("chip.regHint"), { always: true, muted: true })
-            ].join("");
+        let g3 = "";
+        if (!isProbeRs) {
+            if (info.targetState === "halted") {
+                g3 = [
+                    chipRow(t("chip.targetState"), stt, { always: true }),
+                    chipRow(t("chip.haltReason"), info.haltReason),
+                    chipRow("PC", info.pc),
+                    chipRow("SP", info.sp),
+                    chipRow("LR", info.lr)
+                ].join("");
+            } else {
+                g3 = [
+                    chipRow(t("chip.targetState"), stt, { always: true }),
+                    chipRow(t("chip.regInfo"), t("chip.regHint"), { always: true, muted: true })
+                ].join("");
+            }
         }
         g3 += chipRow(t("chip.readAt"), info.readAt ? new Date(info.readAt).toLocaleString() : "");
         g3 += chipRow(t("chip.stateError"), info.stateError);
@@ -166,11 +165,14 @@
             t("chip.groupDebug") +
             '</div><div class="chip-rows">' +
             g2 +
-            '</div></div><div class="chip-group"><div class="chip-group-title">' +
-            t("chip.groupRun") +
-            '</div><div class="chip-rows">' +
-            g3 +
-            "</div></div>";
+            "</div></div>" +
+            (g3
+                ? '<div class="chip-group"><div class="chip-group-title">' +
+                  t("chip.groupRun") +
+                  '</div><div class="chip-rows">' +
+                  g3 +
+                  "</div></div>"
+                : "");
         return (
             '<div class="chip-hero">' +
             CHIP_ICON +

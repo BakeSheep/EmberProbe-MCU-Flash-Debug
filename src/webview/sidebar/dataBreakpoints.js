@@ -22,6 +22,7 @@
             sessionId: null,
             epoch: null,
             available: false,
+            backendAvailable: true,
             paused: false,
             sequence: 0,
             pending: new Map(),
@@ -41,6 +42,7 @@
                 .join(" · ");
         function send(action, args = {}, context = null) {
             const s = get();
+            if (!s.backendAvailable) return;
             const requestId = ++s.sequence;
             s.pending.set(requestId, { action, context, sessionId: s.sessionId, epoch: s.epoch });
             post({
@@ -247,7 +249,12 @@
             if (action.key) card.appendChild(element("div", "data-breakpoint-note watch-write-note", t(action.key)));
         }
         function drawBreakpointCard(menu, s) {
-            const card = menuCard(menu, t("sb.dataMenu"));
+            const title = t("sb.dataMenu");
+            const card = menuCard(menu, title, s.backendAvailable);
+            if (!s.backendAvailable) {
+                button(card, title, "", {}, { disabled: true });
+                return;
+            }
             if (!s.available) {
                 card.appendChild(element("div", "data-breakpoint-note", t("sb.dataNoSession")));
                 return;
@@ -298,6 +305,21 @@
             menu.style.top =
                 Math.max(MENU_INSET, Math.min(position.y, visibleHeight - menu.offsetHeight - MENU_INSET)) + "px";
             (menu.querySelector("button:not(:disabled)") || menu).focus();
+        }
+        function renderBackend(backend) {
+            if (!backend) return;
+            const s = get();
+            const capability = backend.capabilities?.dataBreakpoints?.state ?? "available";
+            const available = !backend.pending && backend.backend !== "probe-rs" && capability === "available";
+            if (s.backendAvailable === available) return;
+            s.backendAvailable = available;
+            s.pending.clear();
+            s.info = null;
+            draw();
+            if (available && s.available) {
+                send("list");
+                if (s.target && s.paused) send("info", { name: s.target.name }, s.target);
+            }
         }
         function open(name, anchor, event) {
             close();
@@ -425,7 +447,7 @@
             if (s.menu.dataset.writeState !== JSON.stringify([action.selected, action.key])) draw();
         }
         const routes = { sidebarDataBreakpoints: receive, sidebarDataBreakpointError: receive };
-        return { decorate, refreshMarks, receive, close, routes, refreshWrite };
+        return { decorate, refreshMarks, receive, close, routes, refreshWrite, renderBackend };
     }
     return { create };
 });

@@ -12,7 +12,8 @@ class ChipInfoService {
         this.nativeBackend = options.nativeBackend;
         this.nativeSession = options.nativeSession;
         this.nativeRead = options.nativeRead;
-        this.nativeGeneration = options.nativeGeneration;
+        this.nativeSettings = options.nativeSettings;
+        this.nativeSessionCurrent = options.nativeSessionCurrent;
         this.coordinator = options.coordinator;
         this.t = options.t;
         this.resolveExecutable = options.resolveExecutable;
@@ -53,19 +54,27 @@ class ChipInfoService {
 
     async readNative(forAgent) {
         if (this.running) return this.rejectBusy("chip.reading", "CHIP_READ_RUNNING", forAgent);
-        const generation = this.nativeGeneration();
+        const settings = this.nativeSettings();
         const session = this.nativeSession();
         let lease;
         this.readingNative = true;
         try {
+            const assertCurrent = () => {
+                if (
+                    settings !== this.nativeSettings() ||
+                    session !== this.nativeSession() ||
+                    (session && !this.nativeSessionCurrent(session))
+                )
+                    throw Object.assign(new Error(this.t("backend.configurationChanged")), {
+                        code: "PROBE_CONFIGURATION_CHANGED",
+                        i18nKey: "backend.configurationChanged"
+                    });
+            };
+            assertCurrent();
             if (!session) lease = this.coordinator.acquire("chipInfo");
             this.post({ state: "reading", key: "chip.reading" });
             const observed = await (session ? session.readChip() : this.nativeRead(this.commandContext().cwd));
-            if (this.nativeGeneration() !== generation || (session && session !== this.nativeSession()))
-                throw Object.assign(new Error(this.t("backend.configurationChanged")), {
-                    code: "PROBE_CONFIGURATION_CHANGED",
-                    i18nKey: "backend.configurationChanged"
-                });
+            assertCurrent();
             const decoded = decodeCpuid(observed.cpuid);
             const info = {
                 ...observed,

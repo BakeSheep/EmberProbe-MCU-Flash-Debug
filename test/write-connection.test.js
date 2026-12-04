@@ -100,7 +100,7 @@ const { writePlan } = require("../src/services/agentPlans");
     const nativeSession = {
         options: {
             samplingBackend: "probe-rs",
-            native: { vendorId: 1, productId: 2, serial: "serial", chip: "chip" },
+            native: { vendorId: 1, productId: 2, serial: "serial", chip: "chip", elfSha256: "verify" },
             nativeConnectionId: "native-live"
         },
         capabilities: { write: true },
@@ -115,9 +115,10 @@ const { writePlan } = require("../src/services/agentPlans");
     nativeProvider._probeConnectionService = { assertCurrent() {} };
     nativeProvider._resolveOpenOcdPath = async () => assert.fail("Native write resolved OpenOCD");
     nativeProvider._writeAuthorization = auth;
+    let selectedElf = verifyPlan.elfResult;
     nativeProvider._writes.preparePlan = async (_values, selected, execute) => {
         assert.equal(selected, nativeSession);
-        return execute({ elfResult: verifyPlan.elfResult, items: [verifyItem] }, null);
+        return execute({ elfResult: selectedElf, items: [verifyItem] }, null);
     };
     const nativeRequest = { values: [{ name: "value", value: 42 }] };
     await assert.rejects(nativeProvider._writes.writeAgentVariables(nativeRequest), { code: "PROBE_SESSION_MISSING" });
@@ -132,6 +133,37 @@ const { writePlan } = require("../src/services/agentPlans");
     assert.equal(nativeWrites, 1);
     assert.equal(nativeResult.source, "probe-rs");
     assert.equal(nativeResult.results[0].verified, true);
+    await scenario("reject a rebuilt ELF before confirming or dispatching running probe-rs writes", async () => {
+        const approved = await nativeProvider._writes.writeAgentVariables(nativeRequest);
+        const connection = nativeProvider._writes.sessionConnection(nativeSession);
+        selectedElf = { elf: { sha256: "rebuilt" } };
+        const mismatch = { code: "DEBUG_ELF_SESSION_MISMATCH" };
+        try {
+            await assert.rejects(nativeProvider._writes.writeAgentVariables(nativeRequest), mismatch);
+            await assert.rejects(
+                nativeProvider._writes.writeAgentVariables({
+                    ...nativeRequest,
+                    confirmationId: approved.confirmationId
+                }),
+                mismatch
+            );
+            nativeProvider.debugLaunch.managedServer = nativeSession;
+            nativeProvider._debugBridge.agentStatus = () => ({ state: "running" });
+            await assert.rejects(nativeProvider._writes.writeAgentVariables(nativeRequest), mismatch);
+            await assert.rejects(
+                nativeProvider._writes.execute(nativeSession, "probe-rs", {
+                    ...verifyPlan,
+                    connection,
+                    elfResult: selectedElf
+                }),
+                mismatch
+            );
+            assert.equal(nativeWrites, 1);
+        } finally {
+            nativeProvider.debugLaunch.managedServer = null;
+            selectedElf = verifyPlan.elfResult;
+        }
+    });
     await scenario(
         "paused probe-rs writes bind to the DAP stop and allow a narrow write without sampling",
         async () => {

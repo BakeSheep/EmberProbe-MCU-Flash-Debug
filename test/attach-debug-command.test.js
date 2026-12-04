@@ -4,6 +4,7 @@ const assert = require("assert");
 const { loadProvider } = require("./helpers/load-provider");
 const { RttController } = require("../src/services/rttController");
 const { ProbeCoordinator } = require("../src/probeCoordinator");
+const { SamplingConfiguration } = require("../src/services/samplingConfiguration");
 const { validateNativeDebug, withDebugImages } = require("../src/services/nativeDebug");
 const { STARTUP_PHASES } = require("../src/services/debugConfiguration");
 const { scenario } = require("./helpers/scenario");
@@ -156,6 +157,42 @@ const fs = require("fs");
     assert.strictEqual(failedWarmup.request, "attach", "a failed optimization does not prevent normal startup");
     assert.strictEqual(failedWarmup.__emberprobeStartupTrace.gdbWarmup.state, "failed");
     await host.debugLaunch.stopManagedServer();
+    await scenario("F5 abandons a launch if the backend changes before probe admission", async () => {
+        const originalConfig = vscode.workspace.getConfiguration;
+        let backend = "openocd";
+        vscode.workspace.getConfiguration = () => ({
+            get: (key, fallback) => (key === "backend" ? backend : fallback)
+        });
+        host._samplingConfiguration = new SamplingConfiguration({ host, vscode });
+        try {
+            for (const phase of ["tools", "prepare"]) {
+                backend = "openocd";
+                let enter;
+                let resume;
+                const entered = new Promise((resolve) => (enter = resolve));
+                const gate = new Promise((resolve) => (resume = resolve));
+                function stall() {
+                    enter();
+                    return gate;
+                }
+                host.debugLaunch.gdbWarmup = { warm: phase === "tools" ? stall : async () => true };
+                host.debugLaunch.prepareProbe = phase === "prepare" ? stall : async () => {};
+                const requests = serverRequests.length;
+                const pending = host.debugLaunch.start(undefined, { request: "launch" });
+                await entered;
+                assert.strictEqual(host._probeCoordinator.anyActive(), false);
+                backend = "probe-rs";
+                assert.strictEqual(host._samplingConfiguration.status().backend, "probe-rs");
+                resume();
+                await assert.rejects(pending, { code: "PROBE_CONFIGURATION_CHANGED" });
+                assert.strictEqual(serverRequests.length, requests);
+                assert.strictEqual(host._probeCoordinator.anyActive(), false);
+            }
+        } finally {
+            vscode.workspace.getConfiguration = originalConfig;
+            delete host._samplingConfiguration;
+        }
+    });
     await scenario("native debug keeps validated image offsets and removes snapshots on failure", async () => {
         const fixture = createFixture();
         try {
@@ -318,6 +355,12 @@ const fs = require("fs");
                 assert.equal(forgotten, 4);
                 startupFailure = Object.assign(new Error("Old helper"), { code: "PROBE_RS_DEBUG_HELPER_OLD" });
                 await assert.rejects(startWithoutDap(), { code: "PROBE_RS_DEBUG_HELPER_OLD" });
+                startupFailure = Object.assign(new Error("Old Flash helper"), {
+                    code: "PROBE_RS_FLASH_HELPER_OLD",
+                    i18nKey: "backend.flashHelperOld",
+                    details: { flashPhase: "preflight" }
+                });
+                await assert.rejects(startWithoutDap(), { code: "PROBE_RS_FLASH_HELPER_OLD" });
                 assert.equal(forgotten, 4);
             } finally {
                 await host.debugLaunch.stopManagedServer();

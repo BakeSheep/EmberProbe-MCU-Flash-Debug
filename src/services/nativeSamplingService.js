@@ -3,12 +3,14 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const { ProbeRsProcess } = require("../probeRsProcess");
+const { configuredNativeHelper } = require("./hardwareBackend");
 const { inspectElf } = require("../../skills/_emberprobe/elf-file");
 const {
     trustedSerial,
     normalizeProbeSerial,
     normalizeAdapterSpeed
 } = require("../../skills/_emberprobe/probe-connection");
+const { nativeFlashSpeed } = require("../../skills/_emberprobe/native-flash-options");
 
 function nativeSamplingIdentity(config) {
     return {
@@ -32,6 +34,17 @@ function nativeProbeSelection(selection) {
     };
 }
 const failure = (code, message) => Object.assign(new Error(message), { code, retryable: false });
+function nativeElfMatches(session, elf) {
+    const options = session?.options;
+    return options?.samplingBackend !== "probe-rs" || (!!elf?.sha256 && elf.sha256 === options.native?.elfSha256);
+}
+
+function assertNativeElf(session, elf) {
+    if (!nativeElfMatches(session, elf))
+        throw Object.assign(failure("DEBUG_ELF_SESSION_MISMATCH", "Select the ELF verified by the probe-rs session"), {
+            i18nKey: "live.nativeElfMismatch"
+        });
+}
 function catalogSerial(value, family) {
     try {
         return normalizeProbeSerial(value, family);
@@ -46,19 +59,26 @@ class NativeSamplingService {
         this.selection = options.selection;
         this.inventory = options.inventory;
         this.verifications = new Map();
+        this.verifiedDigests = new Map();
         this.inspect = options.inspectElf || inspectElf;
         this.getBackendGeneration = options.getBackendGeneration || (() => 0);
         this.runCatalog = options.runCatalog || require("util").promisify(require("child_process").execFile);
     }
     async listProbes(cwd, system = {}) {
-        const executable = await this.resolveExecutable(this.snapshot(), cwd);
-        const { stdout } = await this.runCatalog(executable, ["--list-probes"], {
-            cwd,
-            windowsHide: true,
-            timeout: 5000,
-            maxBuffer: 512 * 1024,
-            encoding: "utf8"
-        });
+        return this.listProbesWithSystem(cwd, Promise.resolve(system));
+    }
+    async listProbesWithSystem(cwd, systemPromise) {
+        const executable = await this.resolveExecutable(this.snapshot());
+        const [{ stdout }, system = {}] = await Promise.all([
+            this.runCatalog(executable, ["--list-probes"], {
+                cwd,
+                windowsHide: true,
+                timeout: 5000,
+                maxBuffer: 512 * 1024,
+                encoding: "utf8"
+            }),
+            Promise.resolve(systemPromise)
+        ]);
         const catalog = JSON.parse(stdout);
         const valid = (device) =>
             device &&
@@ -72,7 +92,8 @@ class NativeSamplingService {
             typeof device.name === "string" &&
             device.name.length <= 512;
         if (
-            catalog.protocol !== 1 ||
+            catalog?.protocol !== 1 ||
+            (catalog.partial !== undefined && typeof catalog.partial !== "boolean") ||
             !Array.isArray(catalog.devices) ||
             catalog.devices.length > 256 ||
             !catalog.devices.every(valid)
@@ -103,7 +124,12 @@ class NativeSamplingService {
                 serial: native.serial
             });
         }
-        return { ...system, available: true, devices: [...devices.values()] };
+        return {
+            ...system,
+            available: true,
+            partial: !!system.partial || catalog.partial === true,
+            devices: [...devices.values()]
+        };
     }
     async prepareStandalone(cwd, forFlash = false, debugElf = undefined, identify = false) {
         const config = this.snapshot();
@@ -138,24 +164,31 @@ class NativeSamplingService {
             generation
         });
     }
-    executablePath(config, cwd) {
+    executablePath(config) {
         const binary = "emberprobe-probe-rs" + (process.platform === "win32" ? ".exe" : "");
         const configured = String(config.probeRsNativePath || "").trim();
-        return configured
-            ? path.resolve(cwd, configured)
-            : path.join(this.root, "resources", "probe-rs", `${process.platform}-${process.arch}`, binary);
+        if (!configured)
+            return path.join(this.root, "resources", "probe-rs", `${process.platform}-${process.arch}`, binary);
+        if (!path.isAbsolute(configured) || (process.platform === "win32" && path.parse(configured).root.length === 1))
+            throw Object.assign(failure("PROBE_RS_HELPER_PATH_INVALID", "The probe-rs helper needs an absolute path"), {
+                i18nKey: "backend.helperAbsolutePath"
+            });
+        return configured;
     }
-    helperIssue(config, cwd) {
-        const executable = this.executablePath({ probeRsNativePath: config.get("probeRsNativePath", "") }, cwd);
+    helperIssue(config) {
+        const probeRsNativePath = configuredNativeHelper(config);
+        let executable;
+        try {
+            executable = this.executablePath({ probeRsNativePath });
+        } catch (error) {
+            return error.i18nKey;
+        }
         if (!fs.existsSync(executable)) return "backend.helperUnavailable";
-        if (
-            !config.get("probeRsNativePath", "").trim() &&
-            !fs.existsSync(path.join(path.dirname(executable), "manifest.json"))
-        )
+        if (!probeRsNativePath && !fs.existsSync(path.join(path.dirname(executable), "manifest.json")))
             return "backend.helperPackageInvalid";
     }
-    async resolveExecutable(config, cwd) {
-        const executable = this.executablePath(config, cwd);
+    async resolveExecutable(config) {
+        const executable = this.executablePath(config);
         const bundled = !String(config.probeRsNativePath || "").trim();
         if (bundled && this.verifications.has(executable)) return this.verifications.get(executable);
         const pending = this.verifyExecutable(executable, bundled);
@@ -194,19 +227,21 @@ class NativeSamplingService {
             length += bytes.length;
             hash.update(bytes);
         }
+        const digest = hash.digest("hex");
         if (
             length !== stat.size ||
             manifest.protocol !== 1 ||
             manifest.file !== path.basename(executable) ||
-            manifest.sha256 !== hash.digest("hex")
+            manifest.sha256 !== digest
         )
             throw failure("PROBE_RS_PACKAGE_INVALID", "Bundled native sampler failed its integrity check");
+        this.verifiedDigests.set(executable, digest);
         return executable;
     }
     async listChips(cwd) {
         const config = this.snapshot();
-        const executable = await this.resolveExecutable(config, cwd);
-        const descriptions = [path.join(this.root, "resources", "probe-rs-targets", "STM32C593RGT6.yaml")];
+        const executable = await this.resolveExecutable(config);
+        const descriptions = [];
         if (config.probeRsTargetDescription) descriptions.push(path.resolve(cwd, config.probeRsTargetDescription));
         const { stdout } = await this.runCatalog(executable, ["--list-chips", ...new Set(descriptions)], {
             cwd,
@@ -216,6 +251,7 @@ class NativeSamplingService {
             encoding: "utf8"
         });
         const catalog = JSON.parse(stdout);
+        const targetName = /^[A-Za-z0-9_.+-]{1,128}$/;
         if (
             catalog.protocol !== 1 ||
             !Array.isArray(catalog.chips) ||
@@ -224,10 +260,16 @@ class NativeSamplingService {
                 (chip) =>
                     !chip ||
                     typeof chip.name !== "string" ||
-                    !/^[A-Za-z0-9_.+-]{1,128}$/.test(chip.name) ||
+                    !targetName.test(chip.name) ||
                     typeof chip.family !== "string" ||
                     chip.family.length > 256 ||
-                    typeof chip.core !== "string"
+                    typeof chip.core !== "string" ||
+                    (chip.packageVariants !== undefined &&
+                        (!Array.isArray(chip.packageVariants) ||
+                            chip.packageVariants.length > 256 ||
+                            chip.packageVariants.some(
+                                (variant) => typeof variant !== "string" || !targetName.test(variant)
+                            )))
             )
         )
             throw failure("PROBE_RS_CATALOG_INVALID", "Native sampler returned an invalid chip catalog");
@@ -240,6 +282,11 @@ class NativeSamplingService {
         if (selected?.source !== "user" || !selected.probeSerial || selected.probe !== options.probe)
             throw failure("PROBE_SELECTION_REQUIRED", "Pick a USB probe in the sidebar before using native sampling");
         const device = options.inventory?.devices?.find((entry) => entry.id === options.deviceId);
+        if (!device && options.inventory?.partial)
+            throw Object.assign(
+                failure("PROBE_RS_PROBE_INVENTORY_INCOMPLETE", "USB enumeration did not confirm the selected probe"),
+                { i18nKey: "backend.nativeProbeInventoryIncomplete" }
+            );
         const serial = device?.descriptorSerial || trustedSerial(device, device?.family);
         if (device?.nativeAmbiguous)
             throw Object.assign(
@@ -264,11 +311,9 @@ class NativeSamplingService {
                 failure("PROBE_RS_CHIP_REQUIRED", "Select the exact probe-rs MCU model under MCU Configuration"),
                 { i18nKey: "native.chipRequired" }
             );
-        const executable = await this.resolveExecutable(config, options.cwd);
+        const executable = await this.resolveExecutable(config);
         if (options.forFlash) return this.flashConnection(options, config, selected, device, serial, chip, executable);
         let description = String(config.probeRsTargetDescription || "").trim();
-        if (!description && chip === "STM32C593RGT6")
-            description = path.join(this.root, "resources", "probe-rs-targets", "STM32C593RGT6.yaml");
         if (description) {
             description = path.resolve(options.cwd, description);
             const stat = fs.statSync(description);
@@ -304,6 +349,13 @@ class NativeSamplingService {
             JSON.stringify(selected) !== JSON.stringify(this.selection())
         )
             throw failure("PROBE_CONFIGURATION_CHANGED", "Native sampling configuration changed during preparation");
+        const protocol = String(options.transport || "").replace(/^hla_/, "") === "jtag" ? "jtag" : "swd";
+        const manualSpeedKhz = options.debugElf
+            ? 0
+            : normalizeAdapterSpeed(config.samplingAdapterSpeedKhz) ||
+              normalizeAdapterSpeed(options.adapterSpeedKhz) ||
+              0;
+        const adaptiveSpeed = !options.debugElf && manualSpeedKhz === 0 && protocol === "swd";
         return {
             samplingBackend: "probe-rs",
             nativeExecutable: executable,
@@ -319,11 +371,11 @@ class NativeSamplingService {
                 vendorId: parseInt(device.vid, 16),
                 productId: parseInt(device.pid, 16),
                 serial,
-                speedKhz:
-                    (!options.debugElf && normalizeAdapterSpeed(config.samplingAdapterSpeedKhz)) ||
-                    normalizeAdapterSpeed(options.adapterSpeedKhz) ||
-                    1000,
-                protocol: String(options.transport || "").replace(/^hla_/, "") === "jtag" ? "jtag" : "swd"
+                speedKhz: options.debugElf
+                    ? nativeFlashSpeed({ adapterSpeedKhz: options.adapterSpeedKhz }, device.family)
+                    : manualSpeedKhz || 1000,
+                ...(adaptiveSpeed ? { adaptiveSpeed: true } : {}),
+                protocol
             }
         };
     }
@@ -333,11 +385,14 @@ class NativeSamplingService {
         if (!("native" in request) || !this.isCurrent(request))
             throw failure("PROBE_CONFIGURATION_CHANGED", "Probe settings changed");
         const helper = new ProbeRsProcess({ cwd, nativeExecutable: request.nativeExecutable });
+        let observed;
         try {
-            return { ...(await helper.start(request.native, "chip.readPassive")), targetName: request.native.chip };
+            observed = await helper.start(request.native, "chip.readPassive");
         } finally {
             if (!(await helper.stop())) await helper.exitPromise;
         }
+        if (!this.isCurrent(request)) throw failure("PROBE_CONFIGURATION_CHANGED", "Probe settings changed");
+        return { ...observed, targetName: request.native.chip };
     }
     isCurrent(connection) {
         return (
@@ -349,13 +404,15 @@ class NativeSamplingService {
 
     flashConnection(options, config, selected, device, serial, chip, executable) {
         const identity = nativeSamplingIdentity(config);
+        const executableSha256 = this.verifiedDigests.get(executable);
         return {
             nativeExecutable: executable,
+            ...(executableSha256 ? { executableSha256 } : {}),
             probe: selected.probe,
             probeSerial: serial,
             deviceId: options.deviceId,
             transport: "swd",
-            adapterSpeedKhz: normalizeAdapterSpeed(config.adapterSpeedKhz) || 1000,
+            adapterSpeedKhz: nativeFlashSpeed(config, device.family),
             chip,
             selectionIdentity: {
                 kind: "usb",
@@ -376,4 +433,10 @@ class NativeSamplingService {
         };
     }
 }
-module.exports = { NativeSamplingService, nativeSamplingIdentity, nativeProbeSelection };
+module.exports = {
+    NativeSamplingService,
+    nativeSamplingIdentity,
+    nativeProbeSelection,
+    nativeElfMatches,
+    assertNativeElf
+};

@@ -128,7 +128,7 @@ scenario("List all installed CubeMX2 pack versions and warn only for incompatibl
     }
 });
 
-scenario("MCU configuration exposes both target formats and a native backend choice", () => {
+scenario("MCU configuration puts hardware backend first under manual config with unique Codicon icons", () => {
     const view = render(
         getModernWebviewContent({ ...configured, backend: "probe-rs", probeRsChip: "STM32C593RGT6" }, "zh")
     );
@@ -136,9 +136,20 @@ scenario("MCU configuration exposes both target formats and a native backend cho
         view.assertHealthy();
         const row = (command) =>
             view.document.querySelector(`#mcuConfigSection [data-command="mcu-vscode.${command}"]`);
+        const treeChildren = Array.from(view.document.querySelector("#mcuConfigSection > .tree").children);
+        assert.equal(treeChildren[0].dataset.command, "mcu-vscode.autoDetect");
+        assert.ok(treeChildren[1].classList.contains("tree-divider"));
+        assert.equal(treeChildren[2].dataset.command, "mcu-vscode.selectBackend");
+        const mcuIcons = Array.from(
+            view.document.querySelectorAll("#mcuConfigSection svg.codicon-svg"),
+            (icon) => icon.innerHTML
+        );
+        assert.equal(mcuIcons.length, 9);
+        assert.equal(new Set(mcuIcons).size, 9, "Every MCU configuration item must use a distinct Codicon");
         assert.equal(row("selectBackend").querySelector("small").textContent, "probe-rs");
         assert.equal(row("selectProbeRsChip").querySelector("small").textContent, "STM32C593RGT6");
-        assert.equal(row("selectMcuCore").querySelector("small").textContent, "stm32f4x.cfg");
+        assert.equal(row("selectProbeRsChip").hidden, false);
+        assert.equal(row("selectMcuCore").hidden, true);
         assert.equal(view.document.getElementById("mcuConfigSummary").textContent, "STM32C593RGT6 · ST-Link");
         row("selectProbeRsChip").click();
         assert.ok(view.messages.some((message) => message.cmd === "mcu-vscode.selectProbeRsChip"));
@@ -146,8 +157,27 @@ scenario("MCU configuration exposes both target formats and a native backend cho
         assert.ok(view.messages.some((message) => message.cmd === "mcu-vscode.selectBackend"));
         view.send({ type: "setLang", lang: "en" });
         assert.ok(row("selectProbeRsChip").textContent.includes("probe-rs MCU model"));
+        // OpenOCD notices must not appear while probe-rs is selected.
+        view.send({ type: "openocdStatus", state: "missing", key: "oc.errNotFoundPath" });
+        assert.equal(view.document.getElementById("noticeGlobal").hidden, true);
     } finally {
         view.close();
+    }
+    const openocd = render(getModernWebviewContent({ ...configured, backend: "openocd" }, "en"));
+    try {
+        openocd.assertHealthy();
+        const row = (command) =>
+            openocd.document.querySelector(`#mcuConfigSection [data-command="mcu-vscode.${command}"]`);
+        assert.equal(row("selectMcuCore").hidden, false);
+        assert.equal(row("selectProbeRsChip").hidden, true);
+        openocd.send({ type: "openocdStatus", state: "missing", key: "oc.errNotFoundPath" });
+        assert.equal(openocd.document.getElementById("noticeGlobal").hidden, false);
+        openocd.send({ type: "backendStatus", backend: "probe-rs", chip: "STM32H750VB" });
+        assert.equal(row("selectMcuCore").hidden, true);
+        assert.equal(row("selectProbeRsChip").hidden, false);
+        assert.equal(openocd.document.getElementById("noticeGlobal").hidden, true);
+    } finally {
+        openocd.close();
     }
     const missing = render(getModernWebviewContent({ ...configured, backend: "probe-rs" }, "en"));
     try {
@@ -189,20 +219,131 @@ scenario("Explain unavailable hardware actions and offer a switch when the probe
         };
         page.send(status);
         const download = page.document.querySelector('[data-command="mcu-vscode.download"]');
-        const hint = page.document.getElementById(download.getAttribute("aria-describedby"));
-        assert.match(hint.textContent, /暂不支持烧录/);
+        const noticeId = download.getAttribute("aria-describedby");
+        const card = () => page.document.getElementById(noticeId);
+        assert.match(card().textContent, /暂不支持烧录/);
+        assert.equal(card().parentElement.id, "noticeFlash");
+        assert.ok(card().matches(".notice"));
         const messageCount = page.messages.length;
         download.click();
         assert.equal(page.messages.length, messageCount);
-        hint.querySelector("button").click();
+        card().querySelector(".notice-action").click();
         assert.equal(page.messages.at(-1).cmd, "mcu-vscode.switchToOpenOcd");
         page.send({ type: "probeOperationStatus", operations: { liveWatch: true }, backend: status });
-        assert.equal(hint.querySelector("button").disabled, true);
+        assert.equal(card().querySelector(".notice-action").disabled, true);
         page.send({ type: "setLang", lang: "en" });
-        assert.match(hint.textContent, /Flashing is unavailable/);
+        assert.match(card().textContent, /Flashing is unavailable/);
         page.send({ type: "backendStatus", backend: "openocd", unavailable: {} });
-        assert.equal(hint.hidden, true);
+        assert.equal(card(), null);
         assert.equal(download.hasAttribute("aria-disabled"), false);
+        page.assertHealthy();
+    } finally {
+        page.close();
+    }
+});
+
+scenario("Explain blocked sampling in the sidebar and keep its stop control available during a backend switch", () => {
+    const page = render(getModernWebviewContent(configured, "en"));
+    try {
+        const toggle = page.document.getElementById("liveToggle");
+        const status = { type: "backendStatus", backend: "probe-rs" };
+        for (const [reason, action] of [
+            ["native.chipRequired", "selectChip"],
+            ["backend.helperUnavailable", "installHelper"]
+        ]) {
+            page.send({ ...status, capabilities: { sampling: { state: "blocked", reason, action } } });
+            const card = page.document.getElementById(toggle.getAttribute("aria-describedby"));
+            assert.ok(card?.matches("#noticeConfig .notice"));
+            const before = page.messages.length;
+            toggle.click();
+            assert.equal(page.messages.length, before);
+        }
+        page.send({
+            ...status,
+            pending: true,
+            capabilities: {
+                sampling: { state: "blocked", reason: "backend.switchPending", action: "stopProbeSession" }
+            }
+        });
+        assert.equal(toggle.hasAttribute("aria-disabled"), false);
+        toggle.click();
+        assert.equal(page.messages.at(-1).type, "liveToggle");
+        page.send({ ...status, pending: false, capabilities: { sampling: { state: "available" } } });
+        assert.equal(page.document.getElementById("noticeConfig").hidden, true);
+        page.assertHealthy();
+    } finally {
+        page.close();
+    }
+});
+
+scenario("Keep probe-rs detection available and consolidate capability cards in their feature sections", () => {
+    const page = render(getModernWebviewContent(configured, "en"));
+    try {
+        const blocked = { state: "blocked", reason: "native.chipRequired", action: "selectChip" };
+        const autoDetect = page.document.querySelector(".auto-row");
+        page.send({
+            type: "backendStatus",
+            backend: "probe-rs",
+            capabilities: {
+                autoDetect: { state: "available" },
+                flash: blocked,
+                debug: blocked,
+                chip: blocked,
+                sampling: blocked,
+                peripherals: blocked,
+                rtt: blocked,
+                rtos: { state: "unsupported", reason: "backend.rtos", action: "switchToOpenOcd" },
+                dataBreakpoints: { state: "unsupported", reason: "backend.dataBreakpoints", action: "switchToOpenOcd" }
+            }
+        });
+        assert.equal(autoDetect.getAttribute("aria-disabled"), null);
+        assert.match(autoDetect.textContent, /CubeMX project/);
+        autoDetect.click();
+        assert.equal(page.messages.at(-1).cmd, "mcu-vscode.autoDetect");
+        assert.equal(page.document.querySelector(".backend-hint"), null);
+        assert.equal(page.document.querySelectorAll("#noticeConfig > .notice").length, 1);
+        assert.match(page.document.querySelector("#noticeRtos > .notice").textContent, /RTOS task inspection/);
+        assert.equal(page.document.getElementById("noticeLive").hidden, true);
+        page.send({
+            type: "notice",
+            area: "config",
+            id: "mcu-vscode.autoDetect",
+            notice: {
+                level: "warning",
+                key: "native.detectNoMatch",
+                params: { model: "STM32C593RET6", project: "example.ioc2" },
+                actions: [{ label: { key: "native.pickChip" }, command: "mcu-vscode.selectProbeRsChip" }]
+            }
+        });
+        const result = page.document.querySelector("#noticeConfig .notice--warning");
+        assert.match(result.textContent, /STM32C593RET6 in example\.ioc2/);
+        result.querySelector(".notice-action").click();
+        assert.equal(page.messages.at(-1).cmd, "mcu-vscode.selectProbeRsChip");
+
+        // probe-rs hides the RTOS pause hint and omits target-state controls/banner in chip info.
+        assert.equal(page.document.getElementById("rtosStatus").textContent.trim(), "");
+        page.send({
+            type: "rtosDebugStatus",
+            state: "paused",
+            sessionId: "native",
+            stopEpoch: 1,
+            supported: false,
+            backendUnsupported: true
+        });
+        assert.equal(
+            page.messages.some((message) => message.type === "rtosRefresh"),
+            false
+        );
+
+        page.send({ type: "chipInfo", info: { backend: "probe-rs", core: "Cortex-M7", targetState: "running" } });
+        assert.equal(page.document.querySelector(".chip-state-stat"), null);
+        assert.equal(page.document.querySelector('[data-chip-action="pause"]'), null);
+        assert.equal(page.document.getElementById("native-chip-controls"), null);
+        assert.equal(page.document.querySelector(".backend-hint"), null);
+        page.send({ type: "chipInfo", info: { core: "Cortex-M7", targetState: "running" } });
+        assert.ok(page.document.querySelector(".chip-state-stat"));
+        assert.ok(page.document.querySelector('[data-chip-action="pause"]'));
+        assert.equal(page.document.getElementById("native-chip-controls"), null);
         page.assertHealthy();
     } finally {
         page.close();

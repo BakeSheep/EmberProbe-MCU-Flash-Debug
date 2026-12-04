@@ -9,27 +9,21 @@ const FEATURES = {
     "flash.authorize": "flash",
     "flash.execute": "flash",
     "flash.verify": "flash",
-    "flash.permission": "flash",
     "rtt.start": "rtt",
     "rtt.write": "rtt",
-    "rtt.input.permission": "rtt",
     "variables.write": "variables",
     "variables.read": "variables",
     "variables.sample": "sampling",
-    "variables.write.permission": "variables",
     "target.control": "targetControl",
     "fault.read": "fault",
     "peripherals.read": "peripherals",
     "peripherals.write": "peripherals",
-    "rtos.snapshot": "rtos",
-    "debug.start": "debug",
-    "debug.inspect": "debug",
-    "debug.evaluate": "debug",
-    "memory.read": "debug"
+    "debug.start": "debug"
 };
 
 function createAgentRoutes(host, probes = listProbes) {
     const listProbes = probes;
+    const externalDebug = () => host._debugBridge?.activeSession?.configuration?.servertype === "external";
     let inspection;
     const rtt = new RttAgentService(host);
     // One instance keeps the handle table shared by inspect, evaluate and memory reads.
@@ -185,14 +179,18 @@ function createAgentRoutes(host, probes = listProbes) {
         // Data breakpoints are the sidebar's watchpoint group in the built-in debugger, not VS Code breakpoints.
         "debug.breakpoints.update": (params) => {
             if (params?.type !== "data") return host._debugControlService.updateBreakpoints(params || {});
-            host._samplingConfiguration?.assertAvailable("dataBreakpoints");
+            if (!externalDebug()) host._samplingConfiguration?.assertAvailable("dataBreakpoints");
             return dataBreakpoints().update(params);
         }
     };
     for (const [method, feature] of Object.entries(FEATURES)) {
         const handle = routes[method];
         routes[method] = (...args) => {
-            host._samplingConfiguration?.assertAvailable(feature);
+            const usesExternalDap =
+                (feature === "variables" || feature === "sampling" || feature === "peripherals") &&
+                externalDebug() &&
+                host._debugBridge.paused;
+            if (!usesExternalDap) host._samplingConfiguration?.assertAvailable(feature);
             return handle(...args);
         };
     }

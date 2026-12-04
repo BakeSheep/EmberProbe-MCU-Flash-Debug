@@ -6,11 +6,28 @@
     // The OpenOCD environment banner in the sidebar's global notice area: checking and preparing show progress,
     // anything but ready stays as an actionable notice. The renderer owns the notice areas, so the card only
     // renders the state and caches the visible fields for a rebuilt view.
-    function create({ api, uiState, setNotice, clearNotice }) {
-        let last = uiState.sidebarStatus?.openocd || null;
+    function create({ api, uiState, setNotice, clearNotice, initialBackend = "openocd" }) {
+        let backend = initialBackend === "probe-rs" ? "probe-rs" : "openocd";
+        let last = backend === "probe-rs" ? null : uiState.sidebarStatus?.openocd || null;
+        function clearStored() {
+            if (uiState.sidebarStatus && "openocd" in uiState.sidebarStatus) {
+                delete uiState.sidebarStatus.openocd;
+                api?.setState?.(uiState);
+            }
+        }
         function render(message) {
+            if (backend === "probe-rs") {
+                last = null;
+                clearStored();
+                return clearNotice("global", "openocd");
+            }
             const m = message || last;
             if (!m) return;
+            if (m.state === "hidden") {
+                last = null;
+                clearStored();
+                return clearNotice("global", "openocd");
+            }
             last = m;
             uiState.sidebarStatus ||= {};
             const { state, key, params, message: text } = m;
@@ -39,6 +56,17 @@
             },
             onStatus(message) {
                 render(message || {});
+            },
+            onBackend(message) {
+                if (!message) return;
+                backend = message.backend === "probe-rs" ? "probe-rs" : "openocd";
+                if (backend === "probe-rs") {
+                    last = null;
+                    clearStored();
+                    clearNotice("global", "openocd");
+                } else if (last) {
+                    render(last);
+                }
             }
         };
     }

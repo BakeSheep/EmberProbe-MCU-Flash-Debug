@@ -2,7 +2,8 @@
 const fs = require("fs");
 const crypto = require("crypto");
 const { ProbeRsProcess } = require("../probeRsProcess");
-const { FLASH_CHIPS, nativeFlashLimit } = require("./hardwareBackend");
+const { FLASH_CHIPS, FLASH_LAYOUTS } = require("../../skills/_emberprobe/native-flash-options");
+const { nativeFlashLimit } = require("./hardwareBackend");
 
 const SHA256 = /^[a-f0-9]{64}$/;
 
@@ -27,7 +28,7 @@ class NativeFlashService {
         prepareConnection,
         getConfig,
         forgetFirmware,
-        createProcess = (options) => new ProbeRsProcess(options)
+        createProcess = (options, handlers) => new ProbeRsProcess(options, handlers)
     }) {
         this.prepareConnection = prepareConnection;
         this.getConfig = getConfig;
@@ -35,7 +36,8 @@ class NativeFlashService {
         this.createProcess = createProcess;
     }
 
-    async withPlan({ cwd, elf, elfSha256, assertActive }, use) {
+    async withPlan({ cwd, elf, elfSha256, assertActive, onProgress, signal }, use) {
+        signal?.throwIfAborted();
         const config = this.getConfig();
         const key = nativeFlashLimit(config.probeRsChip, config.probeRsTargetDescription, config.transport);
         if (config.backend !== "probe-rs" || key)
@@ -46,55 +48,49 @@ class NativeFlashService {
         const chip = FLASH_CHIPS.get(connection.chip);
         if (!chip || connection.chip !== config.probeRsChip)
             throw failure("PROBE_CONFIGURATION_CHANGED", "The selected MCU changed during Flash preparation");
-        const executableSha256 = await executableDigest(connection.nativeExecutable);
-        const helper = this.createProcess({ cwd, nativeExecutable: connection.nativeExecutable });
+        const layout = FLASH_LAYOUTS.get(chip);
+        const executableSha256 = SHA256.test(connection.executableSha256)
+            ? connection.executableSha256
+            : await executableDigest(connection.nativeExecutable);
+        const helper = this.createProcess(
+            { cwd, nativeExecutable: connection.nativeExecutable },
+            onProgress ? { onFlashProgress: onProgress } : {}
+        );
         const { vendorId, productId, serial } = connection.selectionIdentity;
-        try {
+        const current = () => {
+            signal?.throwIfAborted();
             connection.assertCurrent();
             assertActive?.();
-            const plan = await helper
-                .start(
-                    {
-                        chip,
-                        elf,
-                        elfSha256,
-                        probe: {
-                            vendorId,
-                            productId,
-                            serial,
-                            speedKhz: connection.adapterSpeedKhz,
-                            protocol: connection.transport
-                        }
-                    },
-                    "flash.plan",
-                    10000
-                )
-                .catch((error) => {
-                    if (
-                        error.code === "PROBE_RS_CONNECTION_FAILED" &&
-                        error.message.includes("First request must initialize")
-                    )
-                        throw failure(
-                            "PROBE_RS_FLASH_HELPER_OLD",
-                            "Update the probe-rs helper to use Flash",
-                            "backend.flashHelperOld"
-                        );
-                    if (error.code === "PROBE_RS_FLASH_RANGE") error.i18nKey = "backend.flashRange";
-                    throw error;
-                });
+        };
+        const cancel = () => helper.abort(signal.reason);
+        signal?.addEventListener("abort", cancel, { once: true });
+        try {
+            current();
+            const plan = await helper.start(
+                {
+                    chip,
+                    elf,
+                    elfSha256,
+                    probe: {
+                        vendorId,
+                        productId,
+                        serial,
+                        speedKhz: connection.adapterSpeedKhz,
+                        protocol: connection.transport
+                    }
+                },
+                "flash.plan",
+                10000
+            );
             if (
                 plan?.chip !== chip ||
-                !/^[a-z0-9_]+$/.test(plan.algorithm) ||
+                plan.algorithm !== layout.algorithm ||
                 !SHA256.test(plan.algorithmSha256) ||
                 !Number.isInteger(plan.imageBytes) ||
                 plan.imageBytes <= 0 ||
-                plan.imageBytes > 1024 * 1024
+                plan.imageBytes > layout.capacity
             )
                 throw failure("PROBE_RS_PROTOCOL_ERROR", "Invalid native Flash plan");
-            const current = () => {
-                connection.assertCurrent();
-                assertActive?.();
-            };
             current();
             const identity = {
                 backend: "probe-rs",
@@ -140,6 +136,7 @@ class NativeFlashService {
             };
             return await use(identity, attach);
         } finally {
+            signal?.removeEventListener("abort", cancel);
             // Keep the caller's lease even on timeout until the OS confirms that the process released the probe.
             if (!(await helper.stop())) await helper.exitPromise;
         }

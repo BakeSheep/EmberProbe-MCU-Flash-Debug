@@ -43,11 +43,22 @@ class ConnectedProbes {
         return this.inventoryService;
     }
     async scan() {
-        const { inventory } = await this.inventory().scan();
-        if (this.host._samplingConfiguration?.status().backend !== "probe-rs") return inventory;
+        if (this.host._samplingConfiguration?.status().backend !== "probe-rs")
+            return (await this.inventory().scan()).inventory;
+        const systemPromise = this.inventory().scan();
         try {
-            return await this.host._nativeSamplingService.listProbes(this.host._commandContext().cwd, inventory);
+            const cwd = this.host._commandContext().cwd;
+            const listProbes = this.host._nativeSamplingService.listProbes;
+            if (typeof this.host._nativeSamplingService.listProbesWithSystem === "function") {
+                return await this.host._nativeSamplingService.listProbesWithSystem(
+                    cwd,
+                    systemPromise.then(({ inventory }) => inventory)
+                );
+            }
+            const { inventory } = await systemPromise;
+            return await listProbes.call(this.host._nativeSamplingService, cwd, inventory);
         } catch (error) {
+            const { inventory } = await systemPromise.catch(() => ({ inventory: {} }));
             if (error.code !== "PROBE_RS_NOT_INSTALLED") console.error("probe-rs inventory:", error.message);
             return { ...inventory, available: false, devices: [] };
         }

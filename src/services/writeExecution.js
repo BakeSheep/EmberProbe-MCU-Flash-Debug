@@ -16,6 +16,7 @@ const { assertWriteIdentity } = require("../../skills/_emberprobe/probe-connecti
 const { CACHE_KEYS } = require("../cacheKeys");
 const { SYSTEM_CLOCK } = require("../samplingClock");
 const { runtimeWriteRequests, resolveRuntimeWriteTargets, validateRuntimeWritePlan } = require("./runtimeWritePlan");
+const { assertNativeElf } = require("./nativeSamplingService");
 
 function nativeWriteUnavailable(key, message, code = "BACKEND_UNSUPPORTED") {
     return Object.assign(new Error(message), { code, i18nKey: key, retryable: false });
@@ -285,6 +286,7 @@ class WriteExecution {
     async preparePlan(values, selectedSession = null, onResolved = null) {
         await this.host._elfView.prepareLayouts(values);
         const elfResult = this.host.readElfSymbols();
+        if (selectedSession) this.assertNativeSessionElf(selectedSession, elfResult);
         const requests = runtimeWriteRequests(values, elfResult);
         if (!requests.length) {
             const plan = agentPlans.writePlan(values, () => this.host.readElfSymbols());
@@ -314,6 +316,7 @@ class WriteExecution {
             if (error?.code !== "NEEDS_RUNTIME_READ") throw error;
         }
         const resolve = async (session, source = null) => {
+            this.assertNativeSessionElf(session, elfResult);
             const connection = this.sessionConnection(session);
             const runtimeContext = this.runtimeContext(session);
             const guard = () => {
@@ -374,13 +377,9 @@ class WriteExecution {
             return resolve(this.host._sampling.session, "active-sampling");
         return this.host._agentOps.withProbe(({ session, source }) => resolve(session, source));
     }
-    assertNativeDebugElf(session, plan) {
-        if (session !== this.host._debugBridge) return;
-        const options = this.host.debugLaunch.managedServer?.options;
-        if (options?.samplingBackend === "probe-rs" && plan.elfResult?.elf?.sha256 !== options.native?.elfSha256)
-            throw Object.assign(new Error("Select the ELF verified by the active probe-rs debug session"), {
-                code: "DEBUG_ELF_SESSION_MISMATCH"
-            });
+    assertNativeSessionElf(session, elfResult) {
+        const physical = session === this.host._debugBridge ? this.host.debugLaunch.managedServer : session;
+        assertNativeElf(physical, elfResult.elf);
     }
 
     // Parses a write request: only scalar symbols and single scalar leaf paths of composites are allowed, and the
@@ -397,7 +396,7 @@ class WriteExecution {
             });
         const { elfResult, items } = plan;
         assertNativeWritePlan(connection, plan, session);
-        this.assertNativeDebugElf(session, plan);
+        this.assertNativeSessionElf(session, elfResult);
         if (plan.runtimeChecks) {
             validateRuntimeWritePlan(plan);
             if (
@@ -563,14 +562,16 @@ class WriteExecution {
         const generation = this.host._samplingConfiguration?.currentGeneration?.();
         const bridge = this.host._debugBridge;
         const paused = bridge?.activeSession && bridge.agentStatus().state === "paused";
+        const externalDap = paused && bridge.activeSession.configuration?.servertype === "external";
         const nativeSampling = !paused && this.host._samplingConfiguration?.status().backend === "probe-rs";
         const nativeConnection = nativeSampling ? await this.prepareConnection() : null;
         const nativeSession = nativeSampling ? this.nativeWriteSession() : null;
         return this.preparePlan(params.values, nativeSession, async (plan, active) => {
             plan.connection ||= nativeConnection || (await this.prepareConnection());
-            if (generation !== undefined) this.host._samplingConfiguration.assertGeneration(generation, "variables");
+            if (generation !== undefined)
+                this.host._samplingConfiguration.assertGeneration(generation, externalDap ? "" : "variables");
             assertNativeWritePlan(plan.connection, plan, nativeSession);
-            if (paused) this.assertNativeDebugElf(bridge, plan);
+            if (paused || nativeSession) this.assertNativeSessionElf(paused ? bridge : nativeSession, plan.elfResult);
             const consistency = this.firmwareConsistency(plan.elfResult);
             // A remembered write permission never applies while the ELF differs from the last
             // EmberProbe-programmed image: the addresses may target different data on the device.

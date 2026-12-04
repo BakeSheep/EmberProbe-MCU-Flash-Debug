@@ -3,9 +3,10 @@
 The optional native sampling helper directly links probe-rs 0.32.0 (MIT OR Apache-2.0), including its USB and Rust
 runtime dependencies. Each platform package under resources/probe-rs/ retains a generated THIRD_PARTY_NOTICES.txt
 with dependency versions, license declarations and the license/notice files from the locked Cargo packages.
-The Cargo lockfile and the helper's complete source are included under native/probe-rs/. The STM32C593RGT6
-read-only target description records device metadata from STMicroelectronics STM32C5 DFP 2.1.0 and contains no
-Flash programming algorithm.
+The Cargo lockfile and helper source are included under native/probe-rs/. The helper uses STM32C5 target
+definitions and Flash algorithms from STMicroelectronics STM32C5 DFP 2.1.0. The BSD 3-Clause license
+and STMicroelectronics copyright notice are provided in resources/probe-rs-targets/STM32C5-LICENSE.md
+and in each native helper's THIRD_PARTY_NOTICES.txt.
 
 The bundled extension includes the following npm runtime packages:
 
@@ -18,6 +19,8 @@ The bundled extension includes the following npm runtime packages:
 - `yaml` 2.9.1 — ISC License, Copyright Eemeli Aro <eemeli@gmail.com>
 - `toml-eslint-parser` 1.0.3 — MIT License, Copyright (c) 2021 Yosuke Ota
 - `eslint-visitor-keys` 5.0.1 — Apache License 2.0, reproduced below
+
+Sidebar MCU configuration icons include SVG path data from Microsoft's `@vscode/codicons` (`microsoft/vscode-codicons`) under the MIT License (Copyright (c) Microsoft Corporation).
 
 The MCP server (`dist/mcp-server.js`) bundles:
 

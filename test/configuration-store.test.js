@@ -62,6 +62,7 @@ scenario("Native sampling remains opt-in", () => {
     ).properties;
     assert.strictEqual(sampling["emberprobe.backend"].default, "openocd");
     assert.deepStrictEqual(sampling["emberprobe.backend"].enum, ["openocd", "probe-rs"]);
+    assert.strictEqual(sampling["emberprobe.probeRsNativePath"].scope, "machine");
 });
 
 (async () => {
@@ -77,6 +78,24 @@ scenario("Native sampling remains opt-in", () => {
             "probeRsTargetDescription"
         ])
             await assert.rejects(store.update({ [key]: "untrusted" }), { code: "CONFIG_KEY_FORBIDDEN" });
+        await scenario("Resolve the executable from User settings even when workspace settings also specify it", () => {
+            const original = fixture.vscode.workspace.getConfiguration;
+            const userPath = path.join(temp, "user-helper");
+            const workspacePath = path.join(temp, "workspace-helper");
+            let globalValue;
+            fixture.vscode.workspace.getConfiguration = (...args) => ({
+                ...original(...args),
+                get: (key, fallback) => (key === "probeRsNativePath" ? workspacePath : fallback),
+                inspect: () => ({ workspaceValue: workspacePath, globalValue })
+            });
+            try {
+                assert.equal(store.snapshot().probeRsNativePath, "");
+                globalValue = userPath;
+                assert.equal(store.snapshot().probeRsNativePath, userPath);
+            } finally {
+                fixture.vscode.workspace.getConfiguration = original;
+            }
+        });
         const snapshot = await store.update({
             elf: "firmware.elf",
             debugger: "cmsis-dap.cfg",

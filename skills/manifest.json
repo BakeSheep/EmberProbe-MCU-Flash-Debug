@@ -14,6 +14,7 @@
     "openocd-policy.js",
     "jlink-driver.js",
     "native-flash-options.js",
+    "native-flash-targets.json",
     "probe-detection.js",
     "target-detection.js",
     "probe-connection.js",
@@ -106,11 +107,7 @@
       "name": "mcu-rtt",
       "version": "1.0.0",
       "runtime": true,
-      "required": [
-        "SKILL.md",
-        "scripts/rtt.js",
-        "agents/openai.yaml"
-      ]
+      "required": ["SKILL.md", "scripts/rtt.js", "agents/openai.yaml"]
     },
     {
       "name": "mcu-cubemx",

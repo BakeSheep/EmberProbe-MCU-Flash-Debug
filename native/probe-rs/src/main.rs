@@ -3,6 +3,7 @@ mod clock;
 mod engine;
 mod flash;
 mod flash_images;
+mod flash_targets;
 mod gdb;
 mod gdb_registers;
 mod identity;
@@ -50,7 +51,7 @@ fn main() {
             }
         }
     });
-    let (output_tx, output_rx) = mpsc::sync_channel::<Vec<u8>>(16);
+    let (output_tx, output_rx) = mpsc::sync_channel::<Vec<u8>>(64);
     let writer = thread::spawn(move || {
         let mut output = io::stdout().lock();
         for bytes in output_rx {

@@ -15,6 +15,7 @@ const { SamplingArchive } = require("../src/services/samplingArchive");
 const elfSymbols = require("../src/elfSymbols");
 const { decodeViewport } = require("../src/webview/liveWatch/chartTransport");
 const { SamplingCoordinator } = require("../src/services/samplingCoordinator");
+const { SamplingConfiguration } = require("../src/services/samplingConfiguration");
 const { args } = require("../skills/mcu-variables/scripts/sampling");
 const { FakeClock } = require("./helpers/fake-clock");
 const { createAgentRoutes } = require("../src/services/agentRoutes");
@@ -93,7 +94,7 @@ function fixture() {
         activeReadPlan: () => [{ name: "tick", address: 0x20000000, size: 4 }],
         treesClosed: () => false
     });
-    return { provider, sidebar, chart, config };
+    return { provider, sidebar, chart, config, vscode };
 }
 
 (async () => {
@@ -156,6 +157,25 @@ function fixture() {
         chart.at(-1).intentEnabled
     );
     await p._agentOps.controlSampling("stop");
+
+    await scenario("Live Watch stops stale startup after ELF or RTT waits", async () => {
+        for (const waitFor of ["elf", "rtt"]) {
+            const { provider, config, vscode } = fixture();
+            provider._samplingConfiguration = new SamplingConfiguration({ host: provider, vscode });
+            let resume;
+            const pending = new Promise((resolve) => (resume = resolve));
+            if (waitFor === "elf") provider._elfService = { workerPath: "fixture", ready: () => pending };
+            else Object.defineProperty(provider, "_rtt", { value: { yieldForRestart: () => pending } });
+            provider._resolveOpenOcdPath = () => assert.fail("Stale backend must not resolve OpenOCD");
+            const startup = provider._sampling.start(undefined, 100, "sidebar");
+            config.set("backend", "probe-rs");
+            resume();
+            await assert.rejects(startup, { code: "PROBE_CONFIGURATION_CHANGED" });
+            assert.equal(provider._sampling.session, null);
+            assert.equal(provider._sampling.intent, false);
+            assert.equal(provider._probeCoordinator.anyActive(), false);
+        }
+    });
 
     await scenario("Agent sampling settings use the Live Watch services and respect the clock lock", async () => {
         const { provider, chart, config } = fixture();

@@ -123,6 +123,25 @@ function track(promise) {
         assert.strictEqual(restored(), 1);
     });
 
+    await scenario("confirmed native helper exit restores sampling even if target cleanup failed", async () => {
+        const { p, coordinator, service, session, vscodeDebug, finishStop, restored } = setup();
+        const notices = [];
+        p._noticeService = { notify: (...args) => notices.push(args) };
+        const stopping = service.control({ action: "stop" });
+        await ticks();
+        const error = Object.assign(new Error("Core could not resume"), {
+            code: "PROBE_RS_TARGET_CLEANUP_FAILED",
+            details: { helperExited: true }
+        });
+        finishStop().reject(error);
+        assert.equal((await stopping).status.state, "none");
+        await vscodeDebug.terminating;
+        assert.equal(coordinator.anyActive(), false);
+        assert.equal(restored(), 1);
+        assert.equal(p.debugLaunch.sessionReleased(session), undefined);
+        assert.equal(notices[0][2].error, error);
+    });
+
     await scenario("debug.stop reports an unconfirmed OpenOCD exit and keeps the lease", async () => {
         const { p, coordinator, server, service, vscodeDebug, finishStop, restored } = setup();
         const stopping = service.control({ action: "stop" });

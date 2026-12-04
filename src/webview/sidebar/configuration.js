@@ -1,91 +1,98 @@
 "use strict";
 window.EmberProbeSidebarConfiguration = (() => {
     const FEATURE_CONTROLS = [
-        ["flash", ".primary-actions", '[data-command="mcu-vscode.download"]'],
-        ["debug", ".primary-actions", '[data-command="mcu-vscode.debug"], [data-command="mcu-vscode.attachDebug"]'],
-        ["autoDetect", ".auto-row", '[data-command="mcu-vscode.autoDetect"]'],
-        ["chip", "#noticeChip", "#chipRead"],
-        ["sampling", "#liveCard", "#liveToggle"],
-        ["rtt", "#noticeRtt", "#rttToggle"],
-        ["peripherals", "#peripheralStatus", "#peripheralRefresh"],
-        ["rtos", "#rtosSection .peripheral-controls", "#rtosRefresh"],
-        ["dataBreakpoints", "#liveValues", ""]
+        ["flash", "flash", '[data-command="mcu-vscode.download"]'],
+        ["debug", "flash", '[data-command="mcu-vscode.debug"], [data-command="mcu-vscode.attachDebug"]'],
+        ["autoDetect", "config", '[data-command="mcu-vscode.autoDetect"]'],
+        ["chip", "chip", "#chipRead"],
+        ["sampling", "live", "#liveToggle"],
+        ["rtt", "rtt", "#rttToggle"],
+        ["peripherals", "peripherals", "#peripheralRefresh"],
+        ["rtos", "rtos", "#rtosRefresh"]
     ];
-    function create({ document, t, api }) {
+    const CONFIG_REASONS = new Set([
+        "native.chipRequired",
+        "backend.helperAbsolutePath",
+        "backend.helperUnavailable",
+        "backend.helperPackageInvalid",
+        "backend.switchPending"
+    ]);
+    const NOTICE_ACTIONS = {
+        selectChip: { label: { key: "native.pickChip" }, command: "mcu-vscode.selectProbeRsChip" },
+        switchToOpenOcd: { label: { key: "backend.switchToOpenOcd" }, command: "mcu-vscode.switchToOpenOcd" }
+    };
+    const BLOCKED_CONTROL = '[aria-disabled="true"][aria-describedby^="backend-notice-"]';
+    function create({ document, t, setNotice, clearNotice }) {
         const mcuConfigSection = document.getElementById("mcuConfigSection");
         const backendRow = '[data-command="mcu-vscode.selectBackend"]';
-        const state = { backend: null, busy: false };
-        function renderHint(id, anchor, key, action, selector = "") {
-            let hint = document.getElementById(id);
-            if (!hint && key && anchor) {
-                hint = document.createElement("div");
-                hint.id = id;
-                hint.className = "backend-hint";
-                hint.setAttribute("role", "status");
-                anchor.after(hint);
-            }
-            if (!hint) return;
-            hint.hidden = !key;
-            hint.textContent = key ? t(key) : "";
-            if (key && (action === "switchToOpenOcd" || action === "selectChip")) {
-                const button = document.createElement("button");
-                button.type = "button";
-                button.className = "mini";
-                const selectChip = action === "selectChip";
-                button.textContent = t(selectChip ? "native.chooseChip" : "backend.switchToOpenOcd");
-                button.disabled = state.busy;
-                button.addEventListener("click", () =>
-                    api?.postMessage({
-                        type: "executeCommand",
-                        cmd: selectChip ? "mcu-vscode.selectProbeRsChip" : "mcu-vscode.switchToOpenOcd"
-                    })
-                );
-                hint.append(button);
-            }
+        const state = { busy: false, notices: new Map() };
+        function describeControls(selector, id) {
             if (!selector) return;
             for (const control of document.querySelectorAll(selector)) {
-                if (key) {
+                if (id) {
                     control.setAttribute("aria-disabled", "true");
                     control.setAttribute("aria-describedby", id);
-                } else if (control.getAttribute("aria-describedby") === id) {
+                } else if (control.matches(BLOCKED_CONTROL)) {
                     control.removeAttribute("aria-disabled");
                     control.removeAttribute("aria-describedby");
                 }
             }
         }
-        function renderBackend(message = state.backend, busy = state.busy) {
+        function renderBackend(message, busy = state.busy) {
             if (!message) return;
-            state.backend = message;
-            state.busy = busy;
             const backendValue = mcuConfigSection?.querySelector(`${backendRow} small`);
-            if (backendValue) backendValue.textContent = message.backend === "probe-rs" ? "probe-rs" : "OpenOCD";
+            const native = message.backend === "probe-rs";
+            if (backendValue) backendValue.textContent = native ? "probe-rs" : "OpenOCD";
+            const openocdTargetRow = mcuConfigSection?.querySelector('[data-command="mcu-vscode.selectMcuCore"]');
+            if (openocdTargetRow) openocdTargetRow.hidden = native;
+            const probeRsChipRow = mcuConfigSection?.querySelector('[data-command="mcu-vscode.selectProbeRsChip"]');
+            if (probeRsChipRow) probeRsChipRow.hidden = !native;
+            const autoDetect = mcuConfigSection?.querySelector(".auto-row small");
+            if (autoDetect) {
+                autoDetect.dataset.i18n = native ? "sb.autoDetectProbeRsDesc" : "sb.autoDetectDesc";
+                autoDetect.textContent = t(autoDetect.dataset.i18n);
+            }
             if (message.chip !== undefined)
                 showConfigValue('[data-command="mcu-vscode.selectProbeRsChip"]', message.chip);
-            for (const [feature, anchor, selector] of FEATURE_CONTROLS) {
+            const next = new Map();
+            const addNotice = (area, reason, action) => {
+                const id = `backend-notice-${area}-${reason}`;
+                next.set(id, { area, reason, action });
+                return id;
+            };
+            for (const [feature, featureArea, selector] of FEATURE_CONTROLS) {
                 const capability = message.capabilities?.[feature];
-                // RTT must be stoppable while waiting for a backend change.
-                const selectorToDisable =
-                    (feature === "rtt" || feature === "sampling") && message.pending ? "" : selector;
-                renderHint(
-                    `backendHint-${feature}`,
-                    document.querySelector(anchor),
-                    capability?.reason,
-                    capability?.action,
-                    selectorToDisable
-                );
+                const reason = capability?.reason;
+                const area = CONFIG_REASONS.has(reason) ? "config" : featureArea;
+                const id = reason && addNotice(area, reason, capability.action);
+                const canStop = message.pending && (feature === "rtt" || feature === "sampling");
+                describeControls(selector, canStop ? "" : id);
             }
-            renderHint(
-                "backendHint-config",
-                mcuConfigSection?.querySelector(backendRow),
-                message.pending ? "backend.switchPending" : message.legacy ? "backend.legacy" : "",
-                null
-            );
+            if (message.pending) addNotice("config", "backend.switchPending");
+            else if (message.legacy) addNotice("config", "backend.legacy");
+            for (const [id, { area }] of state.notices) if (!next.has(id)) clearNotice(area, id);
+            for (const [id, { area, reason, action }] of next) {
+                if (state.notices.has(id) && state.notices.get(id).action === action && state.busy === busy) continue;
+                const button = NOTICE_ACTIONS[action];
+                setNotice(area, id, {
+                    level: "info",
+                    text: { key: reason },
+                    actions: button ? [{ ...button, disabled: busy }] : [],
+                    dismissible: false,
+                    decorate: (card) => (card.id = id)
+                });
+            }
+            state.notices = next;
+            state.busy = busy;
             renderConfigSummary();
         }
         document.addEventListener(
             "click",
             (event) => {
-                if (!event.target.closest?.('[aria-disabled="true"][aria-describedby^="backendHint-"]')) return;
+                const control = event.target.closest?.(BLOCKED_CONTROL);
+                if (!control) return;
+                if (mcuConfigSection && control.getAttribute("aria-describedby").startsWith("backend-notice-config-"))
+                    mcuConfigSection.open = true;
                 event.preventDefault();
                 event.stopImmediatePropagation();
             },

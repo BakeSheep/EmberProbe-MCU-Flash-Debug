@@ -9,6 +9,10 @@ const { NativeFlashService } = require("../src/services/nativeFlashService");
 const { AgentFlashService } = require("../src/services/agentFlashService");
 const { FlashAuthorization } = require("../src/flashAuthorization");
 const { ProbeCoordinator } = require("../src/probeCoordinator");
+const { ProbeRsProcess } = require("../src/probeRsProcess");
+const { acquireTerminal } = require("../src/openocdRunner");
+const { nativeSamplerFixture } = require("./helpers/native-sampler-fixture");
+const { EventEmitter } = require("events");
 const { inspectElf } = require("../skills/_emberprobe/elf-file");
 const fs = require("fs");
 const { minimalElf } = require("./helpers/elf-fixture");
@@ -104,6 +108,90 @@ const { createFixture } = require("./helpers/service-fixture");
         }
     });
 
+    await scenario("Native download checks the selected algorithm and chip capacity before attaching", async () => {
+        const fixture = createFixture();
+        try {
+            fs.writeFileSync(fixture.elf, minimalElf());
+            const config = {
+                backend: "probe-rs",
+                probeRsChip: "CH32F103C8U6",
+                probeRsTargetDescription: "",
+                transport: "swd",
+                openocdPath: "missing-openocd"
+            };
+            const plan = {
+                chip: "CH32F103C8T6",
+                algorithm: "ch32-v1-usr",
+                algorithmSha256: "a".repeat(64),
+                imageBytes: 65536
+            };
+            let attaches = 0;
+            let stopped = 0;
+            let programmed = 0;
+            const native = new NativeFlashService({
+                getConfig: () => config,
+                prepareConnection: async () => ({
+                    chip: config.probeRsChip,
+                    nativeExecutable: fixture.elf,
+                    selectionIdentity: { vendorId: 1, productId: 2, serial: "ABC" },
+                    adapterSpeedKhz: 1000,
+                    transport: "swd",
+                    assertCurrent() {}
+                }),
+                createProcess: () => ({
+                    async start(params, method) {
+                        assert.equal(method, "flash.plan");
+                        assert.equal(params.chip, plan.chip);
+                        return plan;
+                    },
+                    async request(method) {
+                        if (method === "flash.attach") {
+                            attaches++;
+                            return { uid: "1".repeat(24), speedKhz: 1000 };
+                        }
+                        assert.equal(method, "flash.program");
+                        programmed++;
+                        return { verifiedBytes: plan.imageBytes, reset: true };
+                    },
+                    async stop() {
+                        stopped++;
+                        return true;
+                    }
+                })
+            });
+            const flash = new FlashService(
+                { runOpenOcd: () => assert.fail("Native download must use probe-rs") },
+                native
+            );
+            const download = () =>
+                flash.download(
+                    {},
+                    {
+                        backend: config.backend,
+                        cwd: fixture.temp,
+                        elf: fixture.elf,
+                        prepare: () => assert.fail("Native download must skip OpenOCD preflight")
+                    }
+                );
+            assert.equal((await download()).verifiedBytes, 65536);
+            plan.algorithm = "ch32-v1-opt";
+            await assert.rejects(download(), { code: "PROBE_RS_PROTOCOL_ERROR" });
+            plan.algorithm = "ch32-v1-usr";
+            plan.imageBytes++;
+            await assert.rejects(download(), { code: "PROBE_RS_PROTOCOL_ERROR" });
+            config.probeRsChip = "GD32F303RIT6";
+            plan.chip = "GD32F303RI";
+            plan.algorithm = "gd32f303_dual";
+            plan.imageBytes = 2 * 1024 * 1024;
+            assert.equal((await download()).verifiedBytes, plan.imageBytes);
+            assert.equal(attaches, 2);
+            assert.equal(programmed, 2);
+            assert.equal(stopped, 4);
+        } finally {
+            fixture.dispose();
+        }
+    });
+
     await scenario(
         "Native Flash plans offline and rechecks the remembered physical target before programming",
         async () => {
@@ -132,7 +220,7 @@ const { createFixture } = require("./helpers/service-fixture");
                     probeSerial: "ABC",
                     selectionIdentity: { family: "cmsis-dap", vendorId: 1, productId: 2, serial: "ABC" },
                     transport: "swd",
-                    adapterSpeedKhz: 1000,
+                    adapterSpeedKhz: 4000,
                     assertCurrent() {}
                 };
                 const commands = [];
@@ -156,7 +244,7 @@ const { createFixture } = require("./helpers/service-fixture");
                                 vendorId: 1,
                                 productId: 2,
                                 serial: "ABC",
-                                speedKhz: 1000,
+                                speedKhz: 4000,
                                 protocol: "swd"
                             });
                             const { uid: _uid, speedKhz: _speedKhz, ...plan } = reported;
@@ -284,12 +372,12 @@ const { createFixture } = require("./helpers/service-fixture");
                     probeSerial: "ABC",
                     selectionIdentity: { vendorId: 1, productId: 2, serial: "ABC" },
                     transport: "swd",
-                    adapterSpeedKhz: 1000,
+                    adapterSpeedKhz: 4000,
                     assertCurrent() {}
                 };
                 const plan = {
                     chip: config.probeRsChip,
-                    algorithm: "stm32f4",
+                    algorithm: "stm32f4xx_1024",
                     algorithmSha256: "a".repeat(64),
                     imageBytes: 16
                 };
@@ -327,6 +415,7 @@ const { createFixture } = require("./helpers/service-fixture");
                 for (const data of [
                     { chip: "" },
                     { algorithm: "invalid algorithm" },
+                    { algorithm: "stm32f4xx_512" },
                     { algorithmSha256: "" },
                     { imageBytes: 0 },
                     { imageBytes: 1048577 }
@@ -334,10 +423,6 @@ const { createFixture } = require("./helpers/service-fixture");
                     response = { ...plan, ...data };
                     await assert.rejects(native.withPlan(request, assert.fail), { code: "PROBE_RS_PROTOCOL_ERROR" });
                 }
-                response = Object.assign(new Error("First request must initialize"), {
-                    code: "PROBE_RS_CONNECTION_FAILED"
-                });
-                await assert.rejects(native.withPlan(request, assert.fail), { code: "PROBE_RS_FLASH_HELPER_OLD" });
                 response = plan;
                 link = { ...link, speedKhz: 50001 };
                 await native.withPlan(request, async (_identity, attach) => {
@@ -369,6 +454,202 @@ const { createFixture } = require("./helpers/service-fixture");
             }
         }
     );
+
+    await scenario("closing the shared download terminal cancels native Flash and awaits helper exit", async () => {
+        const fixture = createFixture();
+        try {
+            fs.writeFileSync(fixture.elf, minimalElf());
+            const coordinator = new ProbeCoordinator();
+            const lease = coordinator.acquire("download");
+            const chip = "STM32F407VG";
+            const child = nativeSamplerFixture({
+                exitOnStop: false,
+                onRequest({ id, method }, respond) {
+                    if (method === "flash.plan")
+                        respond(id, {
+                            chip,
+                            algorithm: "stm32f4xx_1024",
+                            algorithmSha256: "a".repeat(64),
+                            imageBytes: 4
+                        });
+                    else if (method === "flash.attach") respond(id, { uid: "1".repeat(24), speedKhz: 1000 });
+                    else assert.equal(method, "flash.program");
+                    return false;
+                }
+            });
+            let close;
+            let forgotten = 0;
+            const native = new NativeFlashService({
+                getConfig: () => ({ backend: "probe-rs", probeRsChip: chip, transport: "swd" }),
+                prepareConnection: async () => ({
+                    chip,
+                    transport: "swd",
+                    nativeExecutable: "fake",
+                    executableSha256: "b".repeat(64),
+                    selectionIdentity: { vendorId: 1, productId: 2, serial: "ABC" },
+                    assertCurrent() {}
+                }),
+                forgetFirmware: () => forgotten++,
+                createProcess: (options, handlers) => new ProbeRsProcess(options, handlers, { spawn: child.spawn })
+            });
+            const vscode = {
+                EventEmitter: class extends EventEmitter {
+                    fire() {}
+                },
+                window: {
+                    createTerminal({ pty }) {
+                        close = pty.close;
+                        return { show() {} };
+                    }
+                }
+            };
+            const flash = new FlashService({ acquireTerminal }, native);
+            const download = flash
+                .download(vscode, { backend: "probe-rs", elf: fixture.elf, onDownloaded: () => assert.fail() })
+                .finally(() => lease.release());
+            const failed = assert.rejects(download, {
+                code: "PROBE_RS_FLASH_RESULT_UNKNOWN",
+                details: { resultUnknown: true }
+            });
+            await waitFor(() => child.requests.some(({ method }) => method === "flash.program"));
+            close();
+            assert.equal(child.child.killed, true);
+            assert.equal(coordinator.isActive("download"), true);
+            child.close();
+            await failed;
+            assert.equal(forgotten, 1);
+            assert.equal(coordinator.anyActive(), false);
+        } finally {
+            fixture.dispose();
+        }
+    });
+
+    await scenario("Native download streams live progress and summary to the EmberProbe terminal", async () => {
+        const fixture = createFixture();
+        try {
+            fs.writeFileSync(fixture.elf, minimalElf());
+            const chunks = [];
+            let shown = 0;
+            const fakeVscode = { window: { createTerminal() {} } };
+            const fakeRunner = {
+                acquireTerminal() {
+                    return {
+                        created: true,
+                        terminal: { show: () => shown++ },
+                        writeEmitter: { fire: (chunk) => chunks.push(chunk) }
+                    };
+                },
+                runOpenOcd: () => assert.fail("Native download must not call runOpenOcd")
+            };
+            let failPerform = false;
+            const native = new NativeFlashService({
+                getConfig: () => ({
+                    backend: "probe-rs",
+                    probeRsChip: "STM32H750VB",
+                    probeRsTargetDescription: "",
+                    transport: "swd"
+                }),
+                prepareConnection: async () => ({
+                    chip: "STM32H750VB",
+                    probe: "interface/stlink.cfg",
+                    probeSerial: "ST1234",
+                    nativeExecutable: fixture.elf,
+                    executableSha256: "b".repeat(64),
+                    selectionIdentity: { vendorId: 0x0483, productId: 0x3748, serial: "ST1234" },
+                    adapterSpeedKhz: 8000,
+                    transport: "swd",
+                    assertCurrent() {}
+                }),
+                createProcess: (_options, handlers) => ({
+                    async start() {
+                        return {
+                            chip: "STM32H750VB",
+                            algorithm: "stm32h7x_2048",
+                            algorithmSha256: "a".repeat(64),
+                            imageBytes: 65536
+                        };
+                    },
+                    async request(method) {
+                        if (method === "flash.attach") return { uid: "2".repeat(24), speedKhz: 4000 };
+                        handlers?.onFlashProgress?.({ phase: "erase", state: "start", done: 0, total: 131072 });
+                        handlers?.onFlashProgress?.({
+                            phase: "erase",
+                            state: "done",
+                            done: 131072,
+                            total: 131072,
+                            elapsedMs: 420
+                        });
+                        handlers?.onFlashProgress?.({ phase: "program", state: "start", done: 0, total: 65536 });
+                        handlers?.onFlashProgress?.({ phase: "program", state: "progress", done: 32768, total: 65536 });
+                        if (failPerform) throw new Error("SWD write timeout");
+                        handlers?.onFlashProgress?.({
+                            phase: "program",
+                            state: "done",
+                            done: 65536,
+                            total: 65536,
+                            elapsedMs: 800
+                        });
+                        handlers?.onFlashProgress?.({ phase: "verify", state: "start", done: 0, total: 65536 });
+                        handlers?.onFlashProgress?.({
+                            phase: "verify",
+                            state: "done",
+                            done: 65536,
+                            total: 65536,
+                            elapsedMs: 300
+                        });
+                        handlers?.onFlashProgress?.({ phase: "reset", state: "start" });
+                        handlers?.onFlashProgress?.({ phase: "reset", state: "done" });
+                        return {
+                            verifiedBytes: 65536,
+                            reset: true,
+                            elapsedMs: 1600,
+                            eraseMs: 420,
+                            programMs: 800,
+                            verifyMs: 300
+                        };
+                    },
+                    async stop() {
+                        return true;
+                    }
+                })
+            });
+            const flash = new FlashService(fakeRunner, native);
+            const events = [];
+            await flash.download(fakeVscode, { backend: "probe-rs", cwd: fixture.temp, elf: fixture.elf }, (event) =>
+                events.push(event)
+            );
+            assert.equal(shown, 1);
+            const output = chunks.join("");
+            assert.ok(output.includes("EmberProbe 固件下载"));
+            assert.ok(output.includes("STM32H750VB"));
+            assert.ok(output.includes("4000 kHz"));
+            assert.ok(output.includes("50%"));
+            assert.ok(output.includes("固件下载并校验成功"));
+            assert.ok(output.includes("KiB/s"));
+            assert.deepStrictEqual(
+                events.map((event) => event.key),
+                [
+                    "backend.flashWorking",
+                    "run.flashClock",
+                    "run.programStart",
+                    "run.verifyStart",
+                    "run.verifyOk",
+                    "run.resetTarget",
+                    "run.downloadSuccess"
+                ]
+            );
+            chunks.length = 0;
+            failPerform = true;
+            await assert.rejects(
+                flash.download(fakeVscode, { backend: "probe-rs", cwd: fixture.temp, elf: fixture.elf }),
+                { code: "PROBE_RS_FLASH_RESULT_UNKNOWN" }
+            );
+            assert.ok(chunks.join("").includes("下载失败"));
+            assert.ok(chunks.join("").includes("SWD write timeout"));
+        } finally {
+            fixture.dispose();
+        }
+    });
 })().catch((error) => {
     console.error(error);
     process.exitCode = 1;
