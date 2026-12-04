@@ -1,5 +1,6 @@
 "use strict";
 const { serializeError } = require("./errorEnvelope");
+const { decodeCpuid } = require("../chip/rules");
 const { resolvedConnectionIdentity, assertWriteIdentity } = require("../hardware/probeConnection");
 const { backendConnectionIdentity } = require("../backends/contract");
 
@@ -9,6 +10,11 @@ class ChipInfoService {
         this.context = options.context;
         this.cacheKeys = options.cacheKeys;
         this.chipInfo = options.chipInfo;
+        this.nativeBackend = options.nativeBackend;
+        this.nativeSession = options.nativeSession;
+        this.nativeRead = options.nativeRead;
+        this.nativeSettings = options.nativeSettings;
+        this.nativeSessionCurrent = options.nativeSessionCurrent;
         this.coordinator = options.coordinator;
         this.t = options.t;
         this.resolveExecutable = options.resolveExecutable;
@@ -27,7 +33,7 @@ class ChipInfoService {
     }
 
     get running() {
-        return this.coordinator.isActive("chipInfo");
+        return this.readingNative || this.coordinator.isActive("chipInfo");
     }
 
     post(status, info) {
@@ -49,6 +55,56 @@ class ChipInfoService {
         return null;
     }
 
+    async readNative(forAgent) {
+        if (this.running) return this.rejectBusy("chip.reading", "CHIP_READ_RUNNING", forAgent);
+        const settings = this.nativeSettings();
+        const session = this.nativeSession();
+        let lease;
+        this.readingNative = true;
+        try {
+            const assertCurrent = () => {
+                if (
+                    settings !== this.nativeSettings() ||
+                    session !== this.nativeSession() ||
+                    (session && !this.nativeSessionCurrent(session))
+                )
+                    throw Object.assign(new Error(this.t("backend.configurationChanged")), {
+                        code: "PROBE_CONFIGURATION_CHANGED",
+                        i18nKey: "backend.configurationChanged"
+                    });
+            };
+            assertCurrent();
+            if (!session) lease = this.coordinator.acquire("chipInfo");
+            this.post({ state: "reading", key: "chip.reading" });
+            const observed = await (session ? session.readChip() : this.nativeRead(this.commandContext().cwd));
+            assertCurrent();
+            const decoded = decodeCpuid(observed.cpuid);
+            const info = {
+                ...observed,
+                backend: "probe-rs",
+                cpuid: decoded?.raw,
+                core: decoded?.core,
+                coreRevision: decoded?.revision,
+                readAt: new Date().toISOString()
+            };
+            this.info = info;
+            this.infoConnection = null;
+            this.post({ state: "ready", key: "chip.done" }, info);
+            return info;
+        } catch (error) {
+            this.post({
+                state: "error",
+                key: error.i18nKey,
+                message: error.message,
+                diagnostic: serializeError(error)
+            });
+            if (forAgent) throw error;
+            return null;
+        } finally {
+            this.readingNative = false;
+            lease?.release();
+        }
+    }
     async customOptions(backend, interactive) {
         const options = {
             cwd: this.commandContext().cwd,
@@ -69,6 +125,7 @@ class ChipInfoService {
     }
 
     async read(forAgent = false) {
+        if (this.nativeBackend?.()) return this.readNative(forAgent);
         const startedAt = Date.now();
         if (this.running) return this.rejectBusy("chip.reading", "CHIP_READ_RUNNING", forAgent);
         if (this.coordinator.isActive("download")) return this.rejectBusy("chip.busyDownload", "PROBE_BUSY", forAgent);

@@ -367,6 +367,35 @@
             "description": "波形窗口目标采样频率（Hz），默认 30，范围 0.1–200。侧栏目标固定为 20 Hz；实际速率受探针吞吐能力限制。 / Target waveform sampling frequency (Hz), default 30, range 0.1–200. The sidebar targets a fixed 20 Hz; actual rates depend on probe throughput.",
             "order": 1
           },
+          "emberprobe.backend": {
+            "type": "string",
+            "enum": [
+              "openocd",
+              "probe-rs"
+            ],
+            "default": "openocd",
+            "description": "工作区硬件后端。probe-rs 支持变量采样和读写、外设访问、RTT，以及兼容目标的烧录和单核调试。探针空闲后应用新设置。 / Workspace hardware backend. probe-rs supports variable sampling and access, peripherals, RTT, and Flash and single-core debugging on compatible targets. Changes take effect when the probe is idle.",
+            "order": 0
+          },
+          "emberprobe.probeRsChip": {
+            "type": "string",
+            "default": "",
+            "description": "使用 probe-rs 时选择准确的 MCU 型号，例如 STM32C593RGT6。 / Exact MCU model for the probe-rs backend, such as STM32C593RGT6.",
+            "order": 20
+          },
+          "emberprobe.probeRsTargetDescription": {
+            "type": "string",
+            "default": "",
+            "description": "可选的 probe-rs 采样与附加调试目标 YAML 路径。留空使用内置目标。 / Optional probe-rs target YAML for sampling and attach. Leave empty to use the built-in target.",
+            "order": 21
+          },
+          "emberprobe.probeRsNativePath": {
+            "type": "string",
+            "scope": "machine",
+            "default": "",
+            "description": "可在用户设置中指定 emberprobe-probe-rs 的绝对路径。留空使用随附程序。 / Optional absolute path to emberprobe-probe-rs in User settings. Leave empty to use the bundled helper.",
+            "order": 22
+          },
           "emberprobe.samplingAdapterSpeedKhz": {
             "type": "integer",
             "minimum": 0,
@@ -498,7 +527,7 @@
             "default": 10,
             "minimum": 0,
             "maximum": 60000,
-            "markdownDescription": "OpenOCD 轮询 RTT 环形缓冲的间隔（毫秒），默认 10 ms。显式设置 0 使用原有 100 ms 间隔。更短间隔可能增加探针负载；手动重新启动 RTT 生效。 / How often OpenOCD polls RTT ring buffers (ms), 10 ms by default. Explicit 0 selects the former 100 ms interval. Shorter intervals can increase probe load. Manually restart RTT to apply changes.",
+            "markdownDescription": "RTT 轮询间隔，默认 10 ms。设置为 0 时使用 100 ms。缩短间隔会增加探针负载。重新启动 RTT 后生效。 / RTT polling interval. The default is 10 ms. Set it to 0 for 100 ms. Shorter intervals increase probe load. Restart RTT to apply changes.",
             "order": 5
           },
           "emberprobe.rtt.encoding": {
@@ -1260,12 +1289,26 @@
     "dist/elfWorker.js",
     "src/webview/**/*",
     "resources/**/*.tar.gz",
+    "resources/probe-rs/**/*",
+    "resources/probe-rs-targets/*.yaml",
+    "resources/probe-rs-targets/*.json",
+    "resources/probe-rs-targets/*.md",
+    "native/probe-rs/Cargo.toml",
+    "native/probe-rs/Cargo.lock",
+    "native/probe-rs/0001-cmsis-dap-read-interface-string.patch",
+    "native/probe-rs/apm32-flash.c",
+    "native/probe-rs/src/*.rs",
+    "native/probe-rs/src/*.xml",
+    "scripts/build-apm32-flash.js",
+    "scripts/prepare-probe-rs.js",
+    "scripts/probe-rs-targets.js",
     "resources/driver-helper/win32-x64/*",
     "media/**/*",
     "README.md",
     "README_EN.md",
     "docs/guide/*.md",
     "docs/design/openocd-build.md",
+    "docs/design/native-sampling.md",
     "CHANGELOG.md",
     "LICENSE",
     "THIRD_PARTY_NOTICES.md",
@@ -1303,6 +1346,8 @@
     "test:hil:mcp": "node test/hil/run-mcp-baseline.js",
     "release:prepare": "node scripts/release.js",
     "bundle": "node esbuild.js",
+    "build:probe-rs": "node scripts/build-probe-rs.js",
+    "test:probe-rs": "node scripts/prepare-probe-rs.js && cargo test --locked --manifest-path native/probe-rs/Cargo.toml",
     "vscode:prepublish": "npm run bundle",
     "package": "npx --yes @vscode/vsce@4.1.1 package --allow-unused-files-pattern --out dist/emberprobe.vsix",
     "mockup": "node mockup/build.js",

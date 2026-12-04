@@ -38,7 +38,7 @@ function createSessionHandlers(controller, getSession, startingLease) {
     return {
         onConnectionConfirmed: () => {
             const session = getSession();
-            if (!isCurrent() || controller.closing) return;
+            if (!isCurrent() || controller.closing || session.options?.samplingBackend === "probe-rs") return;
             if (!startingLease.released || controller.running)
                 void controller.host._probeConnectionService.recordSuccess(session.options);
         },
@@ -64,6 +64,10 @@ function createSessionHandlers(controller, getSession, startingLease) {
         onDisconnect: (err) => {
             const session = getSession();
             if (!session || controller.session !== session) return;
+            if (session.options?.samplingBackend === "probe-rs" && !controller.running) {
+                session.startupDisconnect ??= err;
+                return;
+            }
             controller.lastDisconnect = serializeError(err);
             const stopped = controller.stop({ discardPending: true });
             const stoppedGeneration = controller._startGeneration;
@@ -181,7 +185,9 @@ async function startStandaloneSamplingSession(controller, params) {
         controller.applySamplingPlan(session, controller.activeReadPlan());
         try {
             await session.start();
+            if (session.startupDisconnect) throw session.startupDisconnect;
         } catch (error) {
+            if (session.startupDisconnect) throw session.startupDisconnect;
             if (
                 resolved.isOverlay &&
                 resolved.fallbackBackend &&

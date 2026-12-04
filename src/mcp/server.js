@@ -153,22 +153,9 @@ function createServer(options = {}) {
         );
         // Preflight not ready: report diagnostics and notes directly without asking for confirmation.
         if (!plan.ready) return results.rejected({ ok: false, type: "preflight", ...plan });
-        if (
-            !fs.existsSync(plan.elf) ||
-            !flashCommon.isSafeCfgPath(plan.target) ||
-            !flashCommon.isSafeCfgPath(plan.probe)
-        )
+        if (!fs.existsSync(plan.elf) || !flashCommon.safeFlashPlan(plan))
             return results.rejected({ ok: false, type: "preflight", ...plan, notes: [...plan.notes, "Unsafe plan"] });
-        const identity = {
-            elf: plan.elf,
-            elfSha256: plan.elfSha256,
-            target: plan.target,
-            probe: plan.probe,
-            openocd: plan.openocd,
-            transport: plan.transport,
-            probeSerial: flashCommon.probeSerialOverride(plan),
-            adapterSpeedKhz: plan.adapterSpeedKhz
-        };
+        const identity = flashCommon.flashRequest(plan);
         const execute = async (approval) => {
             const executed = await call(
                 tool.operation,

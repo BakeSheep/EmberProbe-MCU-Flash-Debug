@@ -11,8 +11,16 @@ const { SETTINGS, SETTING_SCHEMAS, HOST_CONFIRMATION_KEYS } = require("../worksp
 const { normalizeRttSettings, resolveControlBlock } = require("../rttControlBlock");
 const { resolvePrettyPrinting } = require("./prettyPrinting");
 const { normalizeExternalTarget } = require("./externalDebugService");
+const { configuredBackend, configuredNativeHelper } = require("./hardwareBackend");
 
 const STATE_KEYS = { elf: "elfPath", svd: "svdPath", mcu: "mcuCore", debugger: "debugger", iocPath: "iocPath" };
+const AGENT_FORBIDDEN_KEYS = new Set([
+    "backend",
+    "samplingBackend",
+    "probeRsChip",
+    "probeRsNativePath",
+    "probeRsTargetDescription"
+]);
 let validateSettings;
 
 function normalizeSetting(key, value) {
@@ -79,6 +87,8 @@ class ConfigurationStore {
             mcu: this.context.workspaceState.get(this.cacheKeys.mcuCore) || "",
             svd: this.context.workspaceState.get(this.cacheKeys.svdPath) || "",
             probeSerial: "",
+            backend: configuredBackend(cfg),
+            probeRsNativePath: configuredNativeHelper(cfg),
             iocPath: this.context.workspaceState.get("mcu.iocPath") || "",
             sampleFrequencyHz: configuredFrequencyHz(cfg)
         };
@@ -196,6 +206,14 @@ class ConfigurationStore {
         };
         const settings = {};
         for (const [key, value] of Object.entries(values)) {
+            if (AGENT_FORBIDDEN_KEYS.has(key))
+                throw Object.assign(
+                    new Error(`Configuration key cannot be modified through the Agent Bridge: ${key}`),
+                    {
+                        code: "CONFIG_KEY_FORBIDDEN",
+                        retryable: false
+                    }
+                );
             if (Object.hasOwn(SETTINGS, key)) settings[key] = normalizeSetting(key, value);
             else if (!Object.hasOwn(STATE_KEYS, key))
                 throw Object.assign(new Error("Unsupported configuration key: " + key), { code: "UNSUPPORTED_CONFIG" });

@@ -1,0 +1,22 @@
+[package]
+name = "emberprobe-probe-rs"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1.0"
+gdbstub = "=0.7.8"
+probe-rs = { version = "=0.32.0", default-features = false, features = ["builtin-targets", "cmsisdap_v1"] }
+probe-rs-target = "=0.32.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+
+[patch.crates-io]
+probe-rs = { path = "target/patched-probe-rs" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

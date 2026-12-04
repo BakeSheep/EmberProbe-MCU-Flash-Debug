@@ -91,6 +91,7 @@
         const frequencyInput = document.getElementById("frequency");
         const state = {
             adaptive: true,
+            fixedClock: false,
             samplingAdapterSpeedKhz: 0,
             adapterSpeedKhz: 0,
             adaptiveEffectiveKhz: null,
@@ -145,6 +146,7 @@
 
         function resolveManualDisplayKhz() {
             if (state.previewKhz !== null) return state.previewKhz;
+            if (state.fixedClock && state.locked && state.effectiveKhz > 0) return state.effectiveKhz;
             if (state.samplingAdapterSpeedKhz > 0) return state.samplingAdapterSpeedKhz;
             return state.manualSpeedKhz || DEFAULT_MANUAL_KHZ;
         }
@@ -225,6 +227,7 @@
                 if (!m || typeof m !== "object") return;
                 if (m.limits) applyLimits(m.limits);
                 if (typeof m.adaptive === "boolean") state.adaptive = m.adaptive;
+                if (typeof m.fixedClock === "boolean") state.fixedClock = m.fixedClock;
                 if (Number.isFinite(m.samplingAdapterSpeedKhz) && m.samplingAdapterSpeedKhz >= 0)
                     state.samplingAdapterSpeedKhz = m.samplingAdapterSpeedKhz;
                 if (Number.isFinite(m.adapterSpeedKhz) && m.adapterSpeedKhz >= 0)
@@ -261,8 +264,9 @@
                         state.adaptiveEffectiveKhz = null;
                     }
                 }
-                if (Number.isFinite(m.adapterSpeedKhz) && m.adapterSpeedKhz > 0) {
-                    state.effectiveKhz = m.adapterSpeedKhz;
+                const linkKhz = state.fixedClock ? m.linkSpeedKhz : m.adapterSpeedKhz;
+                if (Number.isFinite(linkKhz) && linkKhz > 0) {
+                    state.effectiveKhz = linkKhz;
                 } else if (m.running === false) {
                     state.effectiveKhz = null;
                 }

@@ -66,13 +66,26 @@ function activate(context) {
             const connectionChanged = backendKeys.some(key => event.affectsConfiguration("emberprobe." + key));
             const samplingSpeedChanged = event.affectsConfiguration("emberprobe.samplingAdapterSpeedKhz");
             if (connectionChanged || samplingSpeedChanged) provider.connectionConfigurationChanged(samplingSpeedChanged, !connectionChanged);
+            const backendChanged = event.affectsConfiguration("emberprobe.backend");
+            if (backendChanged) {
+                provider._samplingConfiguration.currentGeneration();
+                if (provider._samplingConfiguration.status().backend === "probe-rs") {
+                    provider._openOcdStatusService?.suppress?.();
+                } else {
+                    provider.refreshOpenOcdStatus(false);
+                }
+                provider._postPeripheralDebugStatus();
+                provider._sampling.broadcastSamplingSpeedState();
+            } else if (connectionChanged || samplingSpeedChanged) {
+                provider._postProbeOperationStatus();
+            }
             if (event.affectsConfiguration("emberprobe.sampleFrequencyHz")) provider.samplingFrequencyConfigurationChanged();
             if (event.affectsConfiguration("emberprobe.samplingArchiveMaxMiB")) provider.samplingArchiveConfigurationChanged();
             if (event.affectsConfiguration("emberprobe.rtt")) provider.rttConfigurationChanged();
             if (["cubemxPath", "cubemx2Path"].some(key => event.affectsConfiguration("emberprobe." + key))) provider.refreshCubeMxStatus().catch(console.error);
             if (event.affectsConfiguration("emberprobe.openocdPath")) {
                 openocdChecker.resetCache();
-                provider.refreshOpenOcdStatus(true);
+                if (provider._samplingConfiguration?.status().backend !== "probe-rs") provider.refreshOpenOcdStatus(true);
             }
         }),
         vscode.workspace.onDidChangeWorkspaceFolders(async () => {
@@ -106,6 +119,9 @@ function activate(context) {
                 if (resolved && typeof resolved === "object") resolved.__emberprobeLanguage = provider.language;
                 return resolved || undefined;
             }
+        }),
+        vscode.debug.registerDebugAdapterDescriptorFactory("emberprobe", {
+            createDebugAdapterDescriptor: (session, executable) => provider.debugLaunch.adapterDescriptor(session, executable)
         }),
         vscode.debug.registerDebugAdapterTrackerFactory("emberprobe", {
             createDebugAdapterTracker(session) {
@@ -146,7 +162,7 @@ function activate(context) {
         })
     );
 
-    provider.refreshOpenOcdStatus(false);
+    if (provider._samplingConfiguration?.status().backend !== "probe-rs") provider.refreshOpenOcdStatus(false);
     provider.debugLaunch.scheduleGdbWarmup();
     provider.refreshCubeMxStatus().catch(console.error);
     provider._syncAgentBridge().catch(console.error);

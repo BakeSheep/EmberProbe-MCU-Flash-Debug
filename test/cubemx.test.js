@@ -385,6 +385,8 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
             assert.strictEqual(prompts, 0);
             v.workspace.findFiles = async () => [{ fsPath: ioc }, { fsPath: project2 }];
             assert.strictEqual(await ui.detectIoc({ interactive: false }), project2, "keep a valid selection");
+            assert.strictEqual(await ui.detectIoc({ preferSelected: true }), project2);
+            assert.strictEqual(prompts, 0);
             await state.update("mcu.iocPath", "");
             assert.strictEqual(await ui.detectIoc({ interactive: false }), "", "ambiguous projects need a user choice");
             assert.strictEqual(prompts, 0);

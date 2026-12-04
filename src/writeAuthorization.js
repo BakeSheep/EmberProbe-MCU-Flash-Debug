@@ -8,6 +8,16 @@ const { normalizeConnectionIdentity, hasConnectionTarget } = require("./backends
 function writeConnectionIdentity(connection) {
     if (!connection) return null;
     assertWriteIdentity(connection);
+    if (connection.samplingBackend === "probe-rs" || connection.kind === "probe-rs") {
+        return {
+            kind: "probe-rs",
+            probe: connection.native
+                ? `${connection.native.vendorId}:${connection.native.productId}:${connection.native.serial}`
+                : connection.probe,
+            target: connection.native?.chip || connection.target,
+            sessionId: connection.nativeConnectionId || connection.sessionId
+        };
+    }
     if (connection.backendId && connection.backendId !== "openocd") {
         const identity = normalizeConnectionIdentity(connection);
         assertWriteIdentity(identity);

@@ -58,16 +58,15 @@ async function run() {
             };
             return { gdbTarget: "127.0.0.1:3333" };
         });
-        disposables.push(
-            vscode.debug.registerDebugAdapterDescriptorFactory("emberprobe", {
-                createDebugAdapterDescriptor() {
-                    return new vscode.DebugAdapterExecutable(
-                        process.execPath,
-                        [path.join(extension.extensionPath, "test/fixtures/fake-debug-adapter.js")],
-                        { env: { ELECTRON_RUN_AS_NODE: "1" } }
-                    );
-                }
-            })
+        replace(
+            provider.debugLaunch,
+            "adapterDescriptor",
+            () =>
+                new vscode.DebugAdapterExecutable(
+                    process.execPath,
+                    [path.join(extension.extensionPath, "test/fixtures/fake-debug-adapter.js")],
+                    { env: { ELECTRON_RUN_AS_NODE: "1" } }
+                )
         );
         disposables.push(
             vscode.debug.registerDebugAdapterTrackerFactory("emberprobe", {

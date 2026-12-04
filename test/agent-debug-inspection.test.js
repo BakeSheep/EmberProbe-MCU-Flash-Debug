@@ -1,5 +1,6 @@
 "use strict";
 const assert = require("assert");
+const { scenario } = require("./helpers/scenario");
 const { createAgentRoutes } = require("../src/services/agentRoutes");
 const { AgentDebugInspection } = require("../src/services/agentDebugInspection");
 const { DebugSessionBridge } = require("../src/services/debugSessionBridge");
@@ -138,7 +139,21 @@ const { diagnosticForError } = require("../src/agent/client");
     bridge.sessions.set(session.id, session);
     await assert.rejects(inspection.inspect({ action: "threads" }), { code: "DEBUG_SESSION_CONFLICT" });
     bridge.sessions.delete(replacement.id);
-    const routes = createAgentRoutes({ _debugBridge: bridge, _rtosViewService: new RtosViewService(bridge) });
+    const routes = createAgentRoutes({
+        _debugBridge: bridge,
+        _rtosViewService: new RtosViewService(bridge, { isBackendUnsupported: () => true }),
+        _samplingConfiguration: {
+            assertAvailable() {
+                throw Object.assign(new Error("Local probe-rs MCU is missing"), { code: "BACKEND_BLOCKED" });
+            }
+        }
+    });
+    await scenario("paused external GDB inspection uses DAP with an unconfigured local backend", async () => {
+        session.configuration = { servertype: "external" };
+        const result = await routes["debug.inspect"]({ action: "threads" });
+        assert.equal(result.threads[0].id, threadId);
+        assert.equal((await routes["rtos.snapshot"]({ includeStackUsage: false })).partial, true);
+    });
     assert.throws(() => routes["rtos.snapshot"]({ includeStackUsage: "false" }), { code: "DEBUG_INSPECTION_INVALID" });
     assert.strictEqual((await routes["rtos.snapshot"]({ includeStackUsage: false })).partial, true);
     assert.strictEqual(calls.at(-1).params.includeStackUsage, false);

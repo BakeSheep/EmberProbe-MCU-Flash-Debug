@@ -10,6 +10,8 @@ const PLAN_FIELDS = [
     ["elf", "ELF"],
     ["elfSha256", "ELF SHA-256"],
     ["target", "Target"],
+    ["backend", "Hardware backend"],
+    ["native", "Native Flash"],
     ["probe", "Probe"],
     ["probeSerial", "Probe serial"],
     ["transport", "Transport"],
@@ -53,6 +55,10 @@ function fieldText(value) {
     if (typeof value.executable === "string")
         return clip(value.version ? `${value.executable} (${value.version})` : value.executable);
     if (value.kind === "dap") return `debugger session ${value.sessionId || "(unknown)"}`;
+    if (value.algorithm)
+        return clip(
+            value.targetUid ? `${value.algorithm}, MCU UID ${value.targetUid}, ${value.speedKhz} kHz` : value.algorithm
+        );
     if (value.kind === "openocd")
         return clip(
             [value.target, value.probe && `via ${value.probe}`, value.probeSerial && `serial ${value.probeSerial}`]

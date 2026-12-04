@@ -47,6 +47,7 @@ function initCheck({ host, post }) {
     host._sidebarDataBreakpoints?.changed();
     // Acknowledge the webview's init check directly
     post({ type: "initSuccess" });
+    if (host._samplingConfiguration) post(host._samplingConfiguration.status());
     if (host._connectedProbes.driverSwitching) post({ type: "probeDriverSwitch", busy: true });
     host._connectedProbes.lastMessage = "";
     host._connectedProbes.startMonitor();
@@ -103,6 +104,8 @@ async function peripheralRequest({ host, post: send }, message) {
     // Polls run at 20 Hz; state changes already reach the view from the sampling status.
     if (host._peripheralAccessService && message.poll !== true) host._postPeripheralDebugStatus(send);
     try {
+        if (["peripheralReadRequest", "peripheralWriteRequest"].includes(operation))
+            host._samplingConfiguration?.assertAvailable("peripherals");
         const svdPath = await host._svdManager.currentPath();
         if (!svdPath) throw new Error(host._t("peripheral.configureSvdFirst"));
         if (
@@ -118,7 +121,7 @@ async function peripheralRequest({ host, post: send }, message) {
             operation,
             target: operation === "peripheralWriteRequest" ? message.target : undefined,
             code: error.code,
-            message: error.message || String(error),
+            message: error.i18nKey ? host._t(error.i18nKey, error.i18nParams) : error.message || String(error),
             ...(operation === "peripheralWriteRequest"
                 ? {
                       writeAcknowledged: error.details?.writeAcknowledged === true,
@@ -144,7 +147,11 @@ const PROBE_ACTIONS = {
     refreshConnectedProbes: async (host) => {
         host._connectedProbes.inventory().resetBackoff();
         await host._connectedProbes.refresh();
-        if (await host._connectedProbes.readTargets("user")) await host._connectedProbes.refresh();
+        if (
+            host._samplingConfiguration?.status().backend !== "probe-rs" &&
+            (await host._connectedProbes.readTargets("user"))
+        )
+            await host._connectedProbes.refresh();
     }
 };
 
@@ -183,6 +190,7 @@ async function writeVariable(page, message) {
     const name = String(message.name || "").trim();
     const seq = message.seq;
     try {
+        host._samplingConfiguration?.assertAvailable("variables");
         const result = await host._writes.queueUiWrite(name, message.value, {
             requestedAt: Date.now(),
             ...(message.fromWatch === true
@@ -256,9 +264,12 @@ const SIDEBAR_ROUTES = {
         }
     },
     rtosRefresh: async ({ host, post }, message) => {
-        host._rtosViewService ||= new RtosViewService(host._debugBridge);
+        host._rtosViewService ||= new RtosViewService(host._debugBridge, {
+            isBackendUnsupported: () => host._samplingConfiguration?.status().backend === "probe-rs"
+        });
         const identity = host._rtosViewService.status();
         try {
+            host._samplingConfiguration?.assertAvailable("rtos");
             post(await host._rtosViewService.refresh(message.includeStackUsage !== false));
         } catch (error) {
             post({ ...identity, type: "rtosError", message: error.message });
@@ -307,6 +318,7 @@ const SIDEBAR_ROUTES = {
     },
     sidebarDataBreakpoint: async ({ host, post }, message) => {
         try {
+            host._samplingConfiguration?.assertAvailable("dataBreakpoints");
             await host._sidebarDataBreakpoints.request(message);
         } catch (error) {
             post({ type: "sidebarDataBreakpointError", requestId: message.requestId, message: error.message });
@@ -352,6 +364,7 @@ const SIDEBAR_ROUTES = {
     },
     chipControl: async ({ host }, message) => {
         try {
+            host._samplingConfiguration?.assertAvailable("targetControl");
             await host._chipInfoService.control(message.action);
         } catch (error) {
             host._postChipInfo({ state: "error", ...toUiError(error) });

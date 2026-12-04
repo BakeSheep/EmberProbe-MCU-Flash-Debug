@@ -167,7 +167,7 @@ class RttAgentService {
         if (params.confirmationId !== undefined && typeof params.confirmationId !== "string")
             invalid("confirmationId must be a string");
         const mode = authorization.authorize(plan, params.confirmationId, params.remember === true);
-        const result = this.host._rttTerminals.writeAgentInput(plan.channel, plan.bytes, { echo: plan.echo });
+        const result = await this.host._rttTerminals.writeAgentInput(plan.channel, plan.bytes, { echo: plan.echo });
         if (mode === "workspace" && params.remember === true) await authorization.remember(plan);
         return {
             written: true,
@@ -268,6 +268,8 @@ class RttAgentService {
 
     // The firmware identity a remembered grant is bound to; null when the ELF digest is unknown.
     _trust(channel) {
+        const native = this.host._rtt.nativeInputIdentity?.();
+        if (native) return { channel, ...native };
         const state = this.host._context?.workspaceState;
         let sha256 = "";
         try {

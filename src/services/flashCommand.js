@@ -15,6 +15,16 @@ async function runDownload(host, vscode, resource) {
         notify({ level: "warning", key, params });
         return false;
     };
+    const fail = (error, detail = "") => {
+        console.error("Programming failed:", error.message);
+        notify({ level: "error", titleKey: COMMAND_FAILURE_TITLES[cmd], error, detail });
+        throw error;
+    };
+    try {
+        host._samplingConfiguration?.assertAvailable("flash");
+    } catch (error) {
+        return fail(error);
+    }
     // A second click while flashing must not replace the running download's progress.
     if (host._downloadRunning) {
         host._notices.notify("flash", "download-busy", { level: "warning", key: "msg.downloadBusy" });
@@ -30,6 +40,8 @@ async function runDownload(host, vscode, resource) {
     if (host._chipInfoRunning) return warn("msg.chipBusyForDownload");
     if (host._sampling.starting) return warn("msg.liveBusyForDownload");
     const router = host._backendRouter;
+    const backend = host._samplingConfiguration?.status?.()?.backend || "openocd";
+    const config = vscode.workspace.getConfiguration("emberprobe");
     let flashResolved;
     try {
         flashResolved = router?.requireOperation("flash");
@@ -69,19 +81,30 @@ async function runDownload(host, vscode, resource) {
     };
     try {
         if (flashResolved) router.assertOperationCurrent(flashResolved, "flash");
-        if (flashResolved && flashResolved.backend.id !== "openocd") {
+        if ((flashResolved?.backend.id || backend) !== "openocd") {
             const elfPath = host._context.workspaceState.get(CACHE_KEYS.elfPath);
             if (!elfPath) return warn("msg.configIncomplete");
-            const cleanElfPath = cleanWindowsPath(elfPath);
             const { cwd } = host._commandContext(resource);
-            await flashResolved.facet.download(
-                {
-                    elf: cleanElfPath,
-                    cwd,
-                    onDownloaded: (image) => host._firmwareRecord.record(image)
-                },
-                onProgress
-            );
+            const options = {
+                backend,
+                elf: cleanWindowsPath(elfPath),
+                cwd,
+                onDownloaded: (image) => host._firmwareRecord.record(image),
+                assertActive: () => {
+                    if (flashResolved) router.assertOperationCurrent(flashResolved, "flash");
+                    host._samplingConfiguration?.assertAvailable("flash");
+                    if (
+                        downloadLease.released ||
+                        host._debugBridge.hasAnySession ||
+                        host._context.workspaceState.get(CACHE_KEYS.elfPath) !== elfPath
+                    )
+                        throw Object.assign(new Error("The Flash configuration changed"), {
+                            code: "PROBE_CONFIGURATION_CHANGED"
+                        });
+                }
+            };
+            if (flashResolved) await flashResolved.facet.download(options, onProgress);
+            else await host._flashService.download(vscode, options, onProgress);
             downloaded = true;
             notify({ level: "success", key: "msg.downloadSuccess" });
             return true;
@@ -89,7 +112,7 @@ async function runDownload(host, vscode, resource) {
         const configuredExecutable = vscode.workspace.getConfiguration("emberprobe").get("openocdPath", "openocd");
         const executable = await host._resolveOpenOcdPath(configuredExecutable);
         if (!executable) return warn("notice.openocdRequired");
-        let elfPath = host._context.workspaceState.get(CACHE_KEYS.elfPath);
+        const elfPath = host._context.workspaceState.get(CACHE_KEYS.elfPath);
         const debuggerCfg =
             host._context.workspaceState.get(CACHE_KEYS.debugger) ||
             (await host._probeConnectionService.resolveProbe());
@@ -102,8 +125,9 @@ async function runDownload(host, vscode, resource) {
             vscode,
             {
                 executable,
+                backend,
                 elf: cleanElfPath,
-                transport: vscode.workspace.getConfiguration("emberprobe").get("transport", "auto"),
+                transport: config.get("transport", "auto"),
                 probe: debuggerCfg,
                 target: mcuCore,
                 prepare: async () => {
@@ -118,8 +142,17 @@ async function runDownload(host, vscode, resource) {
                 onDownloaded: (image) =>
                     host._firmwareRecord.record({
                         ...image,
-                        connection: { ...connection, probe: debuggerCfg, target: mcuCore }
+                        connection: image.connection || { ...connection, probe: debuggerCfg, target: mcuCore }
                     }),
+                assertActive: () => {
+                    host._samplingConfiguration?.assertAvailable("flash");
+                    if (downloadLease.released || host._debugBridge.hasAnySession)
+                        throw Object.assign(new Error("The debug probe is busy"), { code: "PROBE_BUSY" });
+                    if (host._context.workspaceState.get(CACHE_KEYS.elfPath) !== elfPath)
+                        throw Object.assign(new Error("The selected ELF changed"), {
+                            code: "PROBE_CONFIGURATION_CHANGED"
+                        });
+                },
                 cwd
             },
             onProgress
@@ -128,15 +161,8 @@ async function runDownload(host, vscode, resource) {
         downloaded = true;
         notify({ level: "success", key: "msg.downloadSuccess" });
         return true;
-    } catch (err) {
-        console.error("Programming failed:", err.message);
-        notify({
-            level: "error",
-            titleKey: COMMAND_FAILURE_TITLES[cmd],
-            error: err,
-            detail: progressLog.join("\n")
-        });
-        throw err; // Reported above; callers outside the sidebar still see the failure.
+    } catch (error) {
+        return fail(error, progressLog.join("\n"));
     } finally {
         let refreshed = false;
         try {

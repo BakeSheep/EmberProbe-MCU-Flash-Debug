@@ -200,6 +200,7 @@ class BackendRouter {
                 context.session.options?.backendId ||
                 context.session.backendId ||
                 context.session.options?.backend ||
+                context.session.options?.samplingBackend ||
                 this.activeBackend().id;
             const backend = this.getBackend(id);
             if (!backend) throw backendError("BACKEND_NOT_FOUND", `Session backend ${id} is not registered`);
@@ -211,8 +212,11 @@ class BackendRouter {
         if (!declarations.has(backend)) declarations.set(backend, backend.resolveCapabilities?.(context) || {});
         const raw = declarations.get(backend)[feature];
         let supported = spec ? spec.slice(1).every((method) => typeof facet?.[method] === "function") : !!raw;
-        // Agent flash consumes an authorized private ELF snapshot through the built-in OpenOCD executor.
-        if ((feature === "flashVerify" || (feature === "flash" && context.agent)) && backend.id !== "openocd")
+        // Agent flash only supports the built-in executors that verify an authorized ELF snapshot.
+        if (
+            (feature === "flashVerify" || (feature === "flash" && context.agent)) &&
+            !["openocd", "probe-rs"].includes(backend.id)
+        )
             supported = false;
         if (
             feature === "targetControl" &&

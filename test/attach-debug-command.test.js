@@ -2,9 +2,18 @@
 
 const assert = require("assert");
 const { loadProvider } = require("./helpers/load-provider");
+const { RttController } = require("../src/services/rttController");
 const { ProbeCoordinator } = require("../src/probeCoordinator");
+const { SamplingConfiguration } = require("../src/services/samplingConfiguration");
+const { validateNativeDebug, withDebugImages } = require("../src/services/nativeDebug");
 const { STARTUP_PHASES } = require("../src/services/debugConfiguration");
 const { scenario } = require("./helpers/scenario");
+const { FakeClock } = require("./helpers/fake-clock");
+const { DebugLifecycle } = require("../src/services/debugLifecycle");
+const { createFixture } = require("./helpers/service-fixture");
+const { minimalElf } = require("./helpers/elf-fixture");
+const { inspectElf } = require("../src/elfFile");
+const fs = require("fs");
 
 // The "debug without reset" entry must reuse the managed OpenOCD path but issue a DAP attach,
 // so the adapter only halts the core (no reset, no download) and the current state survives.
@@ -148,6 +157,42 @@ const { scenario } = require("./helpers/scenario");
     assert.strictEqual(failedWarmup.request, "attach", "a failed optimization does not prevent normal startup");
     assert.strictEqual(failedWarmup.__emberprobeStartupTrace.gdbWarmup.state, "failed");
     await host.debugLaunch.stopManagedServer();
+    await scenario("F5 abandons a launch if the backend changes before probe admission", async () => {
+        const originalConfig = vscode.workspace.getConfiguration;
+        let backend = "openocd";
+        vscode.workspace.getConfiguration = () => ({
+            get: (key, fallback) => (key === "backend" ? backend : fallback)
+        });
+        host._samplingConfiguration = new SamplingConfiguration({ host, vscode });
+        try {
+            for (const phase of ["tools", "prepare"]) {
+                backend = "openocd";
+                let enter;
+                let resume;
+                const entered = new Promise((resolve) => (enter = resolve));
+                const gate = new Promise((resolve) => (resume = resolve));
+                function stall() {
+                    enter();
+                    return gate;
+                }
+                host.debugLaunch.gdbWarmup = { warm: phase === "tools" ? stall : async () => true };
+                host.debugLaunch.prepareProbe = phase === "prepare" ? stall : async () => {};
+                const requests = serverRequests.length;
+                const pending = host.debugLaunch.start(undefined, { request: "launch" });
+                await entered;
+                assert.strictEqual(host._probeCoordinator.anyActive(), false);
+                backend = "probe-rs";
+                assert.strictEqual(host._samplingConfiguration.status().backend, "probe-rs");
+                resume();
+                await assert.rejects(pending, { code: "PROBE_CONFIGURATION_CHANGED" });
+                assert.strictEqual(serverRequests.length, requests);
+                assert.strictEqual(host._probeCoordinator.anyActive(), false);
+            }
+        } finally {
+            vscode.workspace.getConfiguration = originalConfig;
+            delete host._samplingConfiguration;
+        }
+    });
     await scenario("F5 uses the effective request on an attach-only backend", async () => {
         const { BackendRegistry } = require("../src/backends/registry");
         const { BackendRouter } = require("../src/backends/router");
@@ -168,6 +213,184 @@ const { scenario } = require("./helpers/scenario");
         await assert.rejects(host.debugLaunch.start(undefined, { request: "launch" }, true, { attach: true }), {
             code: "BACKEND_UNSUPPORTED"
         });
+        delete host._backendRouter;
+    });
+    await scenario("native debug keeps validated image offsets and removes snapshots on failure", async () => {
+        const fixture = createFixture();
+        try {
+            fs.writeFileSync(fixture.elf, minimalElf());
+            const { sha256 } = await inspectElf(fixture.elf);
+            const base = { cwd: fixture.temp, elf: fixture.elf, request: "launch", elfSha256: sha256 };
+            const images = [
+                { file: fixture.elf, format: "hex", offset: "-16" },
+                { file: fixture.elf, format: "bin", address: "0x08000400" }
+            ];
+            let snapshots;
+            await assert.rejects(
+                withDebugImages({ ...base, loadFiles: images }, async (inputs) => {
+                    snapshots = inputs;
+                    assert.deepEqual(
+                        inputs.map(({ format, address, offset }) => ({ format, address, offset })),
+                        [
+                            { format: "hex", address: undefined, offset: -16 },
+                            { format: "bin", address: 0x08000400, offset: undefined }
+                        ]
+                    );
+                    assert.ok(inputs.every((input) => fs.existsSync(input.file) && input.sha256 === sha256));
+                    throw new Error("startup failed after snapshot");
+                }),
+                /startup failed after snapshot/
+            );
+            assert.ok(snapshots.every((input) => !fs.existsSync(input.file)));
+            await assert.rejects(withDebugImages({ ...base, elfSha256: "wrong" }, assert.fail), /ELF changed/);
+            assert.throws(() => validateNativeDebug({}, { serverpath: "openocd" }, "", "attach"), {
+                i18nKey: "backend.debugOpenOcdOption"
+            });
+            assert.throws(() => validateNativeDebug({}, {}, "FreeRTOS", "attach"), { i18nKey: "backend.rtos" });
+            assert.throws(() => validateNativeDebug({ preLaunchCommands: ["monitor reset"] }, {}, "", "launch"), {
+                i18nKey: "backend.debugOpenOcdOption"
+            });
+            assert.throws(() => validateNativeDebug({ preLaunchCommands: ["print sample"] }, {}, "", "launch"), {
+                i18nKey: "backend.debugPreLaunch"
+            });
+        } finally {
+            fixture.dispose();
+        }
+    });
+    await scenario("native commands prepare a single session without resolving OpenOCD", async () => {
+        const fixture = createFixture();
+        try {
+            fs.writeFileSync(fixture.elf, minimalElf());
+            const { sha256 } = await inspectElf(fixture.elf);
+            const operations = [];
+            const records = [];
+            let startupFailure;
+            let forgotten = 0;
+            host._resolveOpenOcdPath = () => assert.fail("Native debug resolved OpenOCD");
+            host._samplingConfiguration = { status: () => ({ backend: "probe-rs" }), assertAvailable() {} };
+            host._configurationStore = { snapshot: () => ({ debugger: "cmsis-dap.cfg" }) };
+            host._nativeSamplingService = {
+                async prepareStandalone(_cwd, forFlash, elf) {
+                    assert.strictEqual(forFlash, false);
+                    assert.strictEqual(elf, fixture.elf);
+                    return { native: { chip: "STM32H750VB", elfSha256: sha256, serial: "ABC" } };
+                },
+                isCurrent: () => true
+            };
+            host._samplingController = { intervalMs: 33, resetRuntimeNotices() {} };
+            host._firmwareRecord = {
+                record: async (image) => records.push(image),
+                forget: async () => forgotten++
+            };
+            let automaticRttStarts = 0;
+            host._rttController = new RttController(host, {
+                autoStart: () => true,
+                onAutoStart: () => automaticRttStarts++
+            });
+            const launch = host.debugLaunch;
+            const launchMethods = Object.getPrototypeOf(launch);
+            launch.stopManagedServer = launchMethods.stopManagedServer;
+            launch.armStartupWatchdog = launchMethods.armStartupWatchdog;
+            launch.clearStartupWatchdog = launchMethods.clearStartupWatchdog;
+            launch.lifecycle = new DebugLifecycle(new FakeClock());
+            host._debugBridge = { handleMessage() {} };
+            host._probeConnectionService = { recordSuccess() {} };
+            host.debugLaunch._modules.NativeDebugSession = class {
+                constructor(options) {
+                    this.options = options;
+                }
+                async start() {
+                    const debug = this.options.native.debug;
+                    operations.push(debug);
+                    if (startupFailure) throw startupFailure;
+                    for (const image of debug.images) {
+                        assert.notEqual(image.file, fixture.elf);
+                        assert.equal((await inspectElf(image.file)).sha256, sha256);
+                    }
+                    this.ready = true;
+                    return {
+                        gdbTarget: "127.0.0.1:4444",
+                        elfSha256: sha256,
+                        programmed: debug.images.length ? { reset: true } : null
+                    };
+                }
+                async stop() {}
+            };
+            for (const options of [
+                { request: "attach" },
+                { request: "launch", loadFiles: [] },
+                { request: "launch" }
+            ]) {
+                const resolved = await host.commandHandlers["mcu-vscode.debug"](undefined, {
+                    executable: fixture.elf,
+                    ...options
+                });
+                assert.strictEqual(resolved.__emberprobeNativeDebug, true);
+                assert.strictEqual(resolved.__emberprobeNativeElfSha256, sha256);
+                assert.strictEqual(host._probeCoordinator.isActive("debugServer"), true);
+                const session = { id: `native-${operations.length}`, configuration: resolved };
+                assert.equal(automaticRttStarts, operations.length - 1, "RTT waits for the adapter");
+                launch.handleAdapterMessage(session, { type: "event", event: "initialized" });
+                assert.equal(automaticRttStarts, operations.length - 1, "RTT also waits for the launch response");
+                launch.handleAdapterMessage(session, { type: "response", command: options.request, success: true });
+                assert.equal(automaticRttStarts, operations.length);
+                await host.debugLaunch.stopManagedServer();
+                assert.strictEqual(host._probeCoordinator.anyActive(), false);
+            }
+            assert.deepEqual(
+                operations.map((operation) => [operation.launch, operation.images.length]),
+                [
+                    [false, 0],
+                    [true, 0],
+                    [true, 1]
+                ]
+            );
+            assert.equal(records.length, 1);
+            assert.equal(records[0].sha256, sha256);
+            assert.equal(fs.existsSync(operations[2].images[0].file), false);
+            const startWithoutDap = () =>
+                host.debugLaunch.startNativeServer({
+                    cwd: fixture.temp,
+                    executable: fixture.elf,
+                    request: "launch"
+                });
+            host.debugLaunch.startLease = host._probeCoordinator.acquire("debugStart");
+            try {
+                startupFailure = Object.assign(new Error("Mismatch before the first erase"), {
+                    code: "PROBE_RS_DEBUG_ELF_MISMATCH",
+                    details: { flashPhase: "preflight" }
+                });
+                await assert.rejects(startWithoutDap(), { code: "PROBE_RS_DEBUG_ELF_MISMATCH" });
+                assert.equal(forgotten, 0);
+                for (const code of [
+                    "PROBE_RS_CONNECTION_FAILED",
+                    "PROBE_RS_EXITED",
+                    "PROBE_RS_PROTOCOL_ERROR",
+                    "PROBE_RS_DEBUG_ELF_MISMATCH"
+                ]) {
+                    startupFailure = Object.assign(new Error("Could not confirm startup"), { code });
+                    await assert.rejects(startWithoutDap(), {
+                        code: "PROBE_RS_FLASH_RESULT_UNKNOWN",
+                        details: { nativeCode: code, resultUnknown: true }
+                    });
+                }
+                assert.equal(forgotten, 4);
+                startupFailure = Object.assign(new Error("Old helper"), { code: "PROBE_RS_DEBUG_HELPER_OLD" });
+                await assert.rejects(startWithoutDap(), { code: "PROBE_RS_DEBUG_HELPER_OLD" });
+                startupFailure = Object.assign(new Error("Old Flash helper"), {
+                    code: "PROBE_RS_FLASH_HELPER_OLD",
+                    i18nKey: "backend.flashHelperOld",
+                    details: { flashPhase: "preflight" }
+                });
+                await assert.rejects(startWithoutDap(), { code: "PROBE_RS_FLASH_HELPER_OLD" });
+                assert.equal(forgotten, 4);
+            } finally {
+                await host.debugLaunch.stopManagedServer();
+                host.debugLaunch.startLease?.release();
+            }
+        } finally {
+            fixture.dispose();
+        }
     });
     console.log("attach-debug-command tests passed");
 })().catch((error) => {

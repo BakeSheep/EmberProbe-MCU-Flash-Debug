@@ -95,7 +95,10 @@ async function run() {
     const settings = extension.packageJSON.contributes.configuration.flatMap((group) =>
         Object.entries(group.properties)
     );
-    assert.strictEqual(settings.length, 36);
+    assert.strictEqual(settings.length, 40);
+    assert.strictEqual(config.get("backend"), "openocd");
+    assert.strictEqual(config.get("probeRsChip"), "");
+    assert.strictEqual(config.get("probeRsNativePath"), "");
     for (const [key, setting] of settings)
         assert.deepStrictEqual(
             vscode.workspace.getConfiguration().inspect(key)?.defaultValue,
@@ -122,25 +125,30 @@ async function run() {
     console.log("✓ contributes bounded live-watch defaults");
 
     const { Worker } = require("worker_threads");
-    const worker = new Worker(path.join(extension.extensionPath, "dist", "samplingWorker.js"), { workerData: {} });
-    try {
-        const result = await new Promise((resolve, reject) => {
-            const timer = setTimeout(() => reject(new Error("Packaged sampling worker did not respond")), 5000);
-            worker.once("error", (error) => {
-                clearTimeout(timer);
-                reject(error);
-            });
-            worker.once("message", (message) => {
-                clearTimeout(timer);
-                resolve(message);
-            });
-            worker.postMessage({ id: 1, method: "waitForIdle", args: [100] });
+    for (const backend of ["openocd", "probe-rs"]) {
+        const worker = new Worker(path.join(extension.extensionPath, "dist", "samplingWorker.js"), {
+            workerData: { samplingBackend: backend }
         });
-        assert.equal(result.id, 1);
-        assert.equal(result.result, true);
-        console.log("✓ packaged sampling worker starts independently without hardware");
-    } finally {
-        await worker.terminate();
+        try {
+            const result = await new Promise((resolve, reject) => {
+                const timer = setTimeout(() => reject(new Error("Packaged sampling worker did not respond")), 5000);
+                worker.once("error", (error) => {
+                    clearTimeout(timer);
+                    reject(error);
+                });
+                worker.once("message", (message) => {
+                    clearTimeout(timer);
+                    resolve(message);
+                });
+                worker.postMessage({ id: 1, method: "waitForIdle", args: [100] });
+            });
+            assert.equal(result.id, 1);
+            assert.equal(result.result, true);
+            if (backend === "probe-rs") assert.equal(result.state.capabilities.write, false);
+            console.log(`✓ packaged ${backend} sampling worker starts independently without hardware`);
+        } finally {
+            await worker.terminate();
+        }
     }
 
     const svdWorker = new Worker(path.join(extension.extensionPath, "dist", "svdWorker.js"), {
@@ -215,6 +223,79 @@ async function run() {
             await retained.update(key, previous, vscode.ConfigurationTarget.Global);
         }
     });
+    await scenario("Failed sampling startup switches off intent and retains its diagnostic", async () => {
+        const connection = provider._probeConnectionService;
+        const resolveProbe = connection.resolveProbe;
+        const activeReadPlan = provider._sampling.activeReadPlan;
+        try {
+            connection.resolveProbe = async () => "";
+            provider._sampling.activeReadPlan = () => [{ name: "counter", address: 0x20000000, size: 4 }];
+            await assert.rejects(provider._sampling.start(), { i18nKey: "live.needConfig" });
+            const status = provider._sampling.status();
+            assert.equal(status.intentEnabled, false);
+            assert.equal(status.running, false);
+            assert.equal(status.canRead, false);
+            assert.equal(status.lastStartError.i18nKey, "live.needConfig");
+            assert.equal(provider._probeCoordinator.anyActive(), false);
+        } finally {
+            connection.resolveProbe = resolveProbe;
+            provider._sampling.activeReadPlan = activeReadPlan;
+        }
+    });
+    await scenario(
+        "A native startup without a selected probe preserves its diagnostic and avoids OpenOCD",
+        async () => {
+            const previous = config.inspect("backend")?.workspaceValue;
+            const previousChip = config.inspect("probeRsChip")?.workspaceValue;
+            const activeReadPlan = provider._sampling.activeReadPlan;
+            const selection = provider._nativeSamplingService.selection;
+            const helperIssue = provider._nativeSamplingService.helperIssue;
+            const resolveOpenOcdPath = provider._resolveOpenOcdPath;
+            const postPeripheral = provider._postPeripheralDebugStatus;
+            const observedBackends = [];
+            provider._postPeripheralDebugStatus = function (...args) {
+                observedBackends.push(provider._samplingConfiguration.status().backend);
+                return postPeripheral.apply(this, args);
+            };
+            try {
+                await config.update("backend", "probe-rs", vscode.ConfigurationTarget.Workspace);
+                await waitFor(() => observedBackends.includes("probe-rs"), "backend-dependent sidebar status refresh");
+                await config.update("probeRsChip", "STM32C593RGT6", vscode.ConfigurationTarget.Workspace);
+                provider._nativeSamplingService.helperIssue = () => undefined;
+                provider._sampling.activeReadPlan = () => [{ name: "counter", address: 0x20000000, size: 4 }];
+                provider._nativeSamplingService.selection = () => null;
+                provider._resolveOpenOcdPath = async () => assert.fail("native sampling resolved OpenOCD");
+                await assert.rejects(provider._sampling.start(), { i18nKey: "backend.selectUsb" });
+                const status = provider._sampling.status();
+                assert.equal(status.intentEnabled, false);
+                assert.equal(status.running, false);
+                assert.equal(status.canRead, false);
+                assert.equal(status.lastStartError.i18nKey, "backend.selectUsb");
+                assert.equal(provider._probeCoordinator.anyActive(), false);
+                provider._samplingConfiguration.assertAvailable("flash");
+                await config.update("probeRsChip", "APM32E030F4", vscode.ConfigurationTarget.Workspace);
+                await assert.rejects(
+                    vscode.commands.executeCommand("mcu-vscode.folderDownload", vscode.Uri.file(workspace))
+                );
+                assert.equal(
+                    provider._notices.get("flash", "mcu-vscode.download").error.diagnostic.code,
+                    "BACKEND_UNSUPPORTED"
+                );
+                await config.update("probeRsChip", "STM32H750VB", vscode.ConfigurationTarget.Workspace);
+                provider._samplingConfiguration.assertAvailable("flash");
+                provider._samplingConfiguration.assertAvailable("debug");
+            } finally {
+                provider._notices.clear("flash", "mcu-vscode.download");
+                provider._sampling.activeReadPlan = activeReadPlan;
+                provider._nativeSamplingService.selection = selection;
+                provider._nativeSamplingService.helperIssue = helperIssue;
+                provider._resolveOpenOcdPath = resolveOpenOcdPath;
+                provider._postPeripheralDebugStatus = postPeripheral;
+                await config.update("probeRsChip", previousChip, vscode.ConfigurationTarget.Workspace);
+                await config.update("backend", previous, vscode.ConfigurationTarget.Workspace);
+            }
+        }
+    );
     await scenario("Discover and persist a CubeMX2 project through the real workspace search", async () => {
         const project = path.join(workspace, "emberprobe-e2e.ioc2");
         const previous = provider._context.workspaceState.get("mcu.iocPath");
@@ -255,6 +336,41 @@ async function run() {
         }
     });
     console.log("✓ discovers CubeMX2 projects and displays pack requirements");
+    await scenario("Auto-detect probe-rs chips from both CubeMX formats through the sidebar command", async () => {
+        const project = path.join(workspace, "emberprobe-probe-rs.ioc");
+        const project2 = path.join(workspace, "emberprobe-probe-rs.ioc2");
+        const config = vscode.workspace.getConfiguration("emberprobe");
+        const previousBackend = config.inspect("backend").workspaceValue;
+        const previousChip = config.inspect("probeRsChip").workspaceValue;
+        const previousProject = provider._context.workspaceState.get("mcu.iocPath");
+        const listChips = provider._nativeSamplingService.listChips;
+        fs.writeFileSync(project, "Mcu.CPN=STM32H750VBT6\n");
+        fs.copyFileSync(path.resolve(__dirname, "../../fixtures/cubemx2/c593.ioc2"), project2);
+        try {
+            await config.update("backend", "probe-rs", vscode.ConfigurationTarget.Workspace);
+            await config.update("probeRsChip", undefined, vscode.ConfigurationTarget.Workspace);
+            provider._nativeSamplingService.listChips = async () => [
+                { name: "STM32H750VB", packageVariants: ["STM32H750VBTx"] },
+                { name: "STM32C593RET6" }
+            ];
+            for (const [file, chip] of [
+                [project, "STM32H750VB"],
+                [project2, "STM32C593RET6"]
+            ]) {
+                await provider._context.workspaceState.update("mcu.iocPath", await fs.promises.realpath(file));
+                assert.strictEqual(await provider.commandHandlers["mcu-vscode.autoDetect"](), true);
+                assert.strictEqual(vscode.workspace.getConfiguration("emberprobe").get("probeRsChip"), chip);
+                assert.ok(provider.getModernWebviewContent().includes(chip));
+            }
+        } finally {
+            provider._nativeSamplingService.listChips = listChips;
+            await config.update("probeRsChip", previousChip, vscode.ConfigurationTarget.Workspace);
+            await config.update("backend", previousBackend, vscode.ConfigurationTarget.Workspace);
+            await provider._context.workspaceState.update("mcu.iocPath", previousProject);
+            fs.unlinkSync(project);
+            fs.unlinkSync(project2);
+        }
+    });
     const oldAgentAccess = extension.exports.debugTestProvider._context.workspaceState.get("emberprobe.agentAccess");
     try {
         assert.strictEqual(provider._agentPermissions.status().fullAccess, false);
@@ -286,6 +402,10 @@ async function run() {
     // The connected-probe row lists whatever the read-only USB inventory finds, including nothing.
     const sidebarHtml = provider.getModernWebviewContent();
     assert.ok(sidebarHtml.includes('id="connectedProbeList"'));
+    for (const command of ["mcu-vscode.selectBackend", "mcu-vscode.selectProbeRsChip"]) {
+        assert.ok(sidebarHtml.includes(`data-command="${command}"`), command);
+        assert.equal(typeof provider.commandHandlers[command], "function");
+    }
     // The bundled extension serves src/webview as is: every prelude module is evaluated once.
     const preludeModules = [...sidebarHtml.matchAll(/root\.(Ember\w+) = /g)].map((match) => match[1]);
     assert.ok(preludeModules.length >= 5);

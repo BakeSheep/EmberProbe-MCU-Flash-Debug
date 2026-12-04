@@ -58,6 +58,7 @@ class SamplingCoordinator {
                     canRead,
                     canWrite:
                         canRead &&
+                        managedServer.capabilities?.write !== false &&
                         typeof managedServer.writeAndVerify === "function" &&
                         managedServer.ready !== false &&
                         !managedServer.stopped &&

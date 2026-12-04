@@ -33,15 +33,13 @@ async function run() {
             throw new Error("External attach entered the OpenOCD path");
         };
     }
-    const descriptor = vscode.debug.registerDebugAdapterDescriptorFactory("emberprobe", {
-        createDebugAdapterDescriptor() {
-            return new vscode.DebugAdapterExecutable(
-                process.execPath,
-                [path.join(extension.extensionPath, "test/fixtures/fake-debug-adapter.js")],
-                { env: { ELECTRON_RUN_AS_NODE: "1" } }
-            );
-        }
-    });
+    originals.push([provider.debugLaunch, "adapterDescriptor", provider.debugLaunch.adapterDescriptor]);
+    provider.debugLaunch.adapterDescriptor = () =>
+        new vscode.DebugAdapterExecutable(
+            process.execPath,
+            [path.join(extension.extensionPath, "test/fixtures/fake-debug-adapter.js")],
+            { env: { ELECTRON_RUN_AS_NODE: "1" } }
+        );
     const wait = async (predicate) => {
         const deadline = Date.now() + 15000;
         while (!predicate()) {
@@ -95,7 +93,6 @@ async function run() {
             const settingsDir = path.dirname(settingsFile);
             if (fs.existsSync(settingsDir) && !fs.readdirSync(settingsDir).length) fs.rmdirSync(settingsDir);
         }
-        descriptor.dispose();
         for (const [owner, name, value] of originals) owner[name] = value;
         fs.rmSync(temp, { recursive: true, force: true });
     }

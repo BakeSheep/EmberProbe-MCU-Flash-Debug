@@ -15,7 +15,11 @@ function runtimeWriteDisabledError() {
 
 function withWriteAccessStatus(status) {
     const canWrite = status.canWrite === true;
-    return { ...status, canWrite, haltWrite: canWrite && status.mode !== "debug-running-sampling" };
+    return {
+        ...status,
+        canWrite,
+        haltWrite: canWrite && status.mode !== "debug-running-sampling" && status.source !== "probe-rs"
+    };
 }
 
 const WRITE_GUARD = Object.freeze({ cancelled: 1, targetChanged: 2 });

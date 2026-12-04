@@ -30,6 +30,7 @@ const {
 } = require("./services/liveWatchController");
 const { ElfViewController } = require("./services/elfViewController");
 const { DebugLaunch } = require("./services/debugLaunch");
+const { COMMAND_FEATURES } = require("./services/hardwareBackend");
 const { WriteExecution } = require("./services/writeExecution");
 const { AgentOperations } = require("./services/agentOperations");
 const { ConnectedProbes } = require("./services/connectedProbes");
@@ -199,6 +200,8 @@ class MainViewProvider {
         this._configurationStore = services.configurationStore;
         this._probeDriverService = services.probeDriverService;
         this._probeConnectionService = services.probeConnectionService;
+        this._nativeSamplingService = services.nativeSamplingService;
+        this._samplingConfiguration = services.samplingConfiguration;
         this._cubemxFirmware = services.cubemxFirmware;
         this._cubemxConfiguration = services.cubemxConfiguration;
         this._cubemxService = services.cubemxService;
@@ -290,7 +293,9 @@ class MainViewProvider {
     _postPeripheralDebugStatus(post = (message) => this._webviewView?.webview.postMessage(message)) {
         this._postProbeOperationStatus();
         if (!this._debugBridge) return;
-        this._rtosViewService ||= new RtosViewService(this._debugBridge);
+        this._rtosViewService ||= new RtosViewService(this._debugBridge, {
+            isBackendUnsupported: () => this._samplingConfiguration?.status().backend === "probe-rs"
+        });
         post(this._rtosViewService.status());
         const status = this._debugBridge.agentStatus();
         post({
@@ -309,6 +314,10 @@ class MainViewProvider {
         this._openOcdStatusService.post(status);
     }
     async refreshOpenOcdStatus(showChecking = true) {
+        if (this._samplingConfiguration?.status().backend === "probe-rs") {
+            this._openOcdStatusService.suppress?.();
+            return null;
+        }
         return this._openOcdStatusService.refresh(showChecking);
     }
     // Refreshes both CubeMX installation paths at startup and when their machine settings change.
@@ -322,7 +331,7 @@ class MainViewProvider {
     }
     _postBackendStatus(post = (message) => this._webviewView?.webview.postMessage(message)) {
         if (!this._backendRouter) return;
-        const status = this._backendRouter.status();
+        const status = this._samplingConfiguration.status();
         post(status);
         if (status.backend !== "openocd") {
             const health = this._backendRouter.healthStatus(status.backend);
@@ -417,6 +426,9 @@ class MainViewProvider {
             return true;
         };
         // Select MCU target
+        this.commandHandlers["mcu-vscode.selectBackend"] = () => this._samplingConfiguration.selectBackend();
+        this.commandHandlers["mcu-vscode.switchToOpenOcd"] = () => this._samplingConfiguration.selectBackend("openocd");
+        this.commandHandlers["mcu-vscode.selectProbeRsChip"] = () => this._samplingConfiguration.selectChip();
         this.commandHandlers["mcu-vscode.selectMcuCore"] = async () => {
             this._assertConnectionEditable({ mcu: true });
             const configured = vscode.workspace.getConfiguration("emberprobe").get("openocdPath", "openocd");
@@ -453,6 +465,13 @@ class MainViewProvider {
         this.commandHandlers["mcu-vscode.rttSaveLog"] = () => this._rttTerminals.saveLog();
         this.commandHandlers["mcu-vscode.rttToggleTimestamps"] = () => this._rttTerminals.toggleTimestamps();
         this.commandHandlers["mcu-vscode.rttSelectChannels"] = () => this._rttTerminals.selectChannels();
+        for (const [command, feature] of Object.entries(COMMAND_FEATURES)) {
+            const handle = this.commandHandlers[command];
+            this.commandHandlers[command] = (...args) => {
+                this._samplingConfiguration?.assertAvailable(feature);
+                return handle(...args);
+            };
+        }
     }
     async _configurationSnapshot() {
         const snapshot = this._configurationStore.snapshot();
@@ -1097,7 +1116,7 @@ class MainViewProvider {
         };
     }
     _postProbeOperationStatus() {
-        const backend = this._backendRouter?.status();
+        const backend = this._samplingConfiguration?.status();
         this._webviewView?.webview.postMessage({
             type: "probeOperationStatus",
             operations: this._probeCoordinator?.snapshot(),
@@ -1185,6 +1204,7 @@ class MainViewProvider {
     // Reads basic chip information with a one-shot OpenOCD run; exclusive with programming, live watch and debugging
     // (one process owns the probe at a time)
     async readChipInfoAction(forAgent = false) {
+        this._samplingConfiguration?.assertAvailable("chip");
         return this._chipInfoService.read(forAgent);
     }
     // Writes the raw OpenOCD commands and output of a chip read to the output panel for diagnosis (ID/UID/flash read
@@ -1284,10 +1304,13 @@ class MainViewProvider {
         this.updateView().catch(console.error);
         // Auto-detect only when the configuration is incomplete, so expanding the view does not rescan the whole
         // workspace every time
+        const backend = this._samplingConfiguration?.status();
         const configured =
-            this._context.workspaceState.get(CACHE_KEYS.elfPath) &&
-            this._context.workspaceState.get(CACHE_KEYS.debugger) &&
-            this._context.workspaceState.get(CACHE_KEYS.mcuCore);
+            backend?.backend === "probe-rs"
+                ? backend.chip
+                : this._context.workspaceState.get(CACHE_KEYS.elfPath) &&
+                  this._context.workspaceState.get(CACHE_KEYS.debugger) &&
+                  this._context.workspaceState.get(CACHE_KEYS.mcuCore);
         if (!configured)
             setTimeout(
                 () =>
@@ -1296,13 +1319,16 @@ class MainViewProvider {
                         this._notices.notify("config", "mcu-vscode.autoDetect", {
                             level: "error",
                             titleKey: COMMAND_FAILURE_TITLES["mcu-vscode.autoDetect"],
-                            error
+                            error,
+                            quiet: backend?.backend === "probe-rs"
                         });
                     }),
                 0
             );
     }
     async runAutoDetect(force) {
+        const backend = this._samplingConfiguration?.status();
+        if (backend?.backend === "probe-rs") return this._samplingConfiguration.detectChip(!!force);
         if (force) this._assertConnectionEditable({ debugger: true, mcu: true });
         const detectedIoc = await this._cubemxConfiguration.detectIoc({ interactive: !!force });
         const currentElf = this._context.workspaceState.get(CACHE_KEYS.elfPath);
@@ -1405,7 +1431,9 @@ class MainViewProvider {
                 cubemxFirmware: this._cubemxFirmware?.result,
                 cubemxFirmwareError: this._cubemxFirmware?.error,
                 debugger: this._context.workspaceState.get(CACHE_KEYS.debugger) || "",
-                mcu: this._context.workspaceState.get(CACHE_KEYS.mcuCore) || ""
+                mcu: this._context.workspaceState.get(CACHE_KEYS.mcuCore) || "",
+                backend: this._samplingConfiguration?.status().backend,
+                probeRsChip: vscode.workspace.getConfiguration("emberprobe").get("probeRsChip", "")
             },
             this._lang
         );

@@ -20,6 +20,7 @@ const { isTcpBackend } = require("./probeSpeedPolicy");
 const { flashBridgeTimeoutMs } = require("./openocdFlash");
 const { listProbes } = require("./probeInventory");
 const targets = require("./targetDetection");
+const { FLASH_CHIPS, nativeFlashOptionsMatch, nativeFlashSpeed } = require("./native-flash-options");
 
 // Reads the EmberProbe configuration. A failed config.get is not swallowed: it returns a structured diagnostic so the
 // preflight records why it degraded, with the original error code and details; callers can still fall back to explicit
@@ -35,6 +36,86 @@ async function getEmberProbeConfig(workspace, bridgeCall = call) {
 // The Bridge resolves automatic selections against the current workspace binding.
 function probeSerialOverride(result) {
     return ["explicit", "config"].includes(result.sources?.probeSerial) ? result.probeSerial : undefined;
+}
+
+function flashRequest(result) {
+    return {
+        ...(result.backend ? { backend: result.backend } : {}),
+        elf: result.elf,
+        elfSha256: result.elfSha256,
+        target: result.target,
+        probe: result.probe,
+        openocd: result.openocd,
+        transport: result.transport,
+        probeSerial: probeSerialOverride(result),
+        adapterSpeedKhz: result.adapterSpeedKhz
+    };
+}
+
+function safeFlashPlan(result) {
+    return result.backend === "probe-rs" || (isSafeCfgPath(result.target) && isSafeCfgPath(result.probe));
+}
+
+async function nativePreflight(root, config, options) {
+    const notes = [];
+    const diagnostics = [];
+    const target = FLASH_CHIPS.get(config.probeRsChip);
+    const probe = config.debugger;
+    const selection = config.selectedProbe;
+    if (config.flashUnavailable) {
+        notes.push(config.flashUnavailable.message);
+        diagnostics.push(
+            diagnosticForError(Object.assign(new Error(config.flashUnavailable.message), config.flashUnavailable), {
+                operation: "flash.authorize"
+            })
+        );
+    }
+    const overrideSerial = options["probe-serial"];
+    const speed = options["adapter-speed-khz"];
+    try {
+        if (
+            !nativeFlashOptionsMatch(config, {
+                ...options,
+                adapterSpeedKhz: speed === undefined ? undefined : normalizeAdapterSpeed(speed)
+            })
+        )
+            notes.push("Use the workspace's selected MCU, USB probe, SWD transport and speed for probe-rs Flash.");
+        if (!selection?.probeSerial || selection.source !== "user" || selection.probe !== probe)
+            notes.push("Select the configured USB probe with a verified serial in EmberProbe.");
+        else if (
+            overrideSerial !== undefined &&
+            normalizeProbeSerial(overrideSerial, selection.family) !==
+                normalizeProbeSerial(selection.probeSerial, selection.family)
+        )
+            notes.push("Use the USB serial selected in EmberProbe for probe-rs Flash.");
+    } catch (error) {
+        notes.push(error.message);
+    }
+    let inspected;
+    const file = options.elf || config.elf;
+    try {
+        if (!file) throw new Error("Select an ELF in EmberProbe or pass --elf.");
+        inspected = await inspectElf(path.resolve(root, file));
+    } catch (error) {
+        diagnostics.push(diagnosticForError(error, { operation: "elf.read" }));
+        notes.push(error.message);
+    }
+    return {
+        workspace: root,
+        backend: "probe-rs",
+        target,
+        probe,
+        elf: inspected?.path,
+        elfSha256: inspected?.sha256,
+        elfMtimeUtc: inspected ? new Date(inspected.mtimeMs).toISOString() : "",
+        transport: "swd",
+        probeSerial: overrideSerial ?? selection?.probeSerial,
+        adapterSpeedKhz: nativeFlashSpeed(config),
+        ready: !!(target && probe && inspected && !notes.length),
+        sources: { probeSerial: options["probe-serial"] === undefined ? "config" : "explicit" },
+        notes,
+        diagnostics
+    };
 }
 
 // Depth-first walk of workspace files, skipping ignored and unreadable directories. Extensions are compared in lower
@@ -189,6 +270,7 @@ async function preflight(options, deps = {}) {
     const bridgeCall = deps.call || call;
     const root = fs.realpathSync(path.resolve(options.workspace));
     const { config, diagnostic } = await getEmberProbeConfig(root, bridgeCall);
+    if (config?.backend === "probe-rs") return nativePreflight(root, config, options);
     // diagnostics keeps the original config.get failure (code and details) even when degrading; sources records where
     // each field came from, so agents can tell explicit arguments, EmberProbe configuration and detection apart.
     const diagnostics = diagnostic ? [diagnostic] : [];
@@ -397,6 +479,8 @@ module.exports = {
     getEmberProbeConfig,
     probeSerialOverride,
     flashBridgeTimeoutMs,
+    flashRequest,
+    safeFlashPlan,
     findNewestElf,
     inferTargetDetails,
     detectProbe,

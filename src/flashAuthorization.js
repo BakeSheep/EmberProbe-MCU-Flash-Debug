@@ -35,7 +35,8 @@ function flashIdentity(plan) {
         adapterSpeedKhz: normalizeAdapterSpeed(plan?.adapterSpeedKhz),
         target: String(plan?.target || ""),
         probe: String(plan?.probe || ""),
-        openocd: String(plan?.openocd || "")
+        openocd: String(plan?.openocd || ""),
+        ...(plan?.backend === "probe-rs" ? { backend: plan.backend, native: plan.native } : {})
     };
 }
 
@@ -59,12 +60,33 @@ function trustFingerprint(plan) {
         .digest("hex");
 }
 
+function nativeAttachmentFingerprint(plan) {
+    const { targetUid: _targetUid, speedKhz: _speedKhz, ...native } = plan.native;
+    return trustFingerprint({ ...plan, native });
+}
+
 function invalid(message) {
     return Object.assign(new Error(message), {
         code: "FLASH_CONFIRMATION_INVALID",
         category: "user_decision",
         retryable: false
     });
+}
+
+function flashQuestion(identity, rememberable) {
+    if (identity.backend === "probe-rs") {
+        const action =
+            identity.operation === "flash.verify"
+                ? "Attach the selected USB probe and verify Flash once?"
+                : rememberable
+                  ? "Attach the selected USB probe and erase and program Flash once, or remember this ELF path and the attached MCU for 24 hours?"
+                  : "Attach the selected USB probe and erase and program Flash once?";
+        return action + " Attaching can clear hardware breakpoints and change MCU debug settings.";
+    }
+    if (identity.operation === "flash.verify")
+        return "Allow this one-time Flash verification? It temporarily halts the target and restores its prior state.";
+    if (!rememberable) return "Allow this one-time MCU flash erase and firmware download?";
+    return "Allow this MCU flash erase and firmware download once, or allow programming this ELF path through this probe, target and OpenOCD in this workspace for 24 hours? Rebuilding the same ELF path keeps the permission; changing the path, target, probe or OpenOCD requires confirmation again.";
 }
 
 class FlashAuthorization {
@@ -101,7 +123,9 @@ class FlashAuthorization {
         if (!this.canRemember(plan)) return false;
         const saved = this._saved();
         const age = this.now() - (saved?.trustedAt ?? NaN);
-        return !!saved && age >= 0 && age < this.trustTtlMs && saved.identity === trustFingerprint(plan);
+        if (!saved || age < 0 || age >= this.trustTtlMs) return false;
+        const key = plan.backend === "probe-rs" && !plan.native?.targetUid ? "attachmentIdentity" : "identity";
+        return saved[key] === trustFingerprint(plan);
     }
 
     status(plan = null) {
@@ -148,12 +172,7 @@ class FlashAuthorization {
                 confirmationId: nextId,
                 expiresAt,
                 choices: rememberable ? ["once", "workspace", "deny"] : ["once", "deny"],
-                question:
-                    identity.operation === "flash.verify"
-                        ? "Allow this one-time Flash verification? It temporarily halts the target and restores its prior state."
-                        : rememberable
-                          ? "Allow this MCU flash erase and firmware download once, or allow programming this ELF path through this probe, target and OpenOCD in this workspace for 24 hours? Rebuilding the same ELF path keeps the permission; changing the path, target, probe or OpenOCD requires confirmation again."
-                          : "Allow this one-time MCU flash erase and firmware download?",
+                question: flashQuestion(identity, rememberable),
                 ...identity
             };
         }
@@ -161,7 +180,7 @@ class FlashAuthorization {
         this.pending.delete(id);
         if (!pending || pending.expiresAt <= this.now()) throw invalid("Flash confirmation is invalid or expired");
         if (pending.fingerprint !== fingerprint(plan)) {
-            throw invalid("The ELF, target, probe, or OpenOCD executable changed after confirmation was requested");
+            throw invalid("The ELF or hardware connection changed after confirmation was requested");
         }
         return { authorized: true, mode: remember ? "workspace" : "once", remember, ...flashIdentity(plan) };
     }
@@ -169,12 +188,20 @@ class FlashAuthorization {
     async remember(plan) {
         if (!this.canRemember(plan)) throw invalid("This Flash operation or probe supports one-time permission only");
         const identity = flashTrustIdentity(plan);
+        const native = plan.backend === "probe-rs";
+        if (native && (!plan.native?.targetUid || !plan.native.speedKhz))
+            throw invalid("Native Flash permission requires a verified MCU and link");
         await this.storage.update(this.storageKey, {
             trustedAt: this.now(),
             identity: trustFingerprint(plan),
+            ...(native ? { attachmentIdentity: nativeAttachmentFingerprint(plan) } : {}),
             target: { elfPath: identity.elfPath, target: identity.target, probe: identity.probe }
         });
         return this.status(plan);
+    }
+
+    async revokeTrust(plan) {
+        if (this.isTrusted(plan)) await this.storage.update(this.storageKey, undefined);
     }
 
     async reset() {

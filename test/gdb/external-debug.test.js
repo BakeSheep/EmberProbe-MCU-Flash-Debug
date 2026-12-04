@@ -6,6 +6,7 @@ const fs = require("fs");
 const path = require("path");
 const { execFileSync } = require("child_process");
 const { EmberDebugSession } = require("../../src/debug/session");
+const { inspectElf } = require("../../src/elfFile");
 const { RspMemory } = require("./rsp-memory");
 
 (async () => {
@@ -86,6 +87,34 @@ const { RspMemory } = require("./rsp-memory");
             }
         }
         console.log("Real ARM GDB external remote/extended-remote attach, memory, disconnect and reconnect passed");
+        for (const request of ["attach", "launch"]) {
+            const session = new EmberDebugSession({ mode: "probe-rs" });
+            session.setRunAsServer(true);
+            const events = [];
+            session.sendEvent = (event) => events.push(event);
+            assert.strictEqual((await session.handle("initialize", {})).supportsDataBreakpoints, false);
+            const before = target.packets.length;
+            try {
+                await session.handle(request, {
+                    request,
+                    executable,
+                    gdbTarget,
+                    gdbPath: process.env.IMAGE_GDB || "arm-none-eabi-gdb",
+                    __emberprobeNativeDebug: true,
+                    __emberprobeNativeElfSha256: (await inspectElf(executable)).sha256,
+                    runToEntryPoint: "",
+                    prettyPrintingMode: "raw"
+                });
+                await session.handle("configurationDone", {});
+                assert(!events.some((event) => event.event === "capabilities"));
+                assert.strictEqual((await session.handle("threads", {})).threads.length, 1);
+                assert(!target.packets.slice(before).some((packet) => /^(?:qRcmd,|vFlash|X|M)/.test(packet)));
+                await session.handle("disconnect", {});
+            } finally {
+                await session.close();
+            }
+        }
+        console.log("Real ARM GDB native-mode attach and launch avoid OpenOCD controls and duplicate programming");
     } finally {
         await target.stop();
     }

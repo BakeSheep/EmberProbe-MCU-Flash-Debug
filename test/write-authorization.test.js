@@ -177,6 +177,16 @@ function makePlan(overrides = {}) {
     assert.notStrictEqual(fingerprintWritePlan(core0), fingerprintWritePlan(core1));
     assert.throws(() => auth.authorize(core1, { confirmationId: changedCore }), { code: "WRITE_CONFIRMATION_INVALID" });
 
+    const native = makePlan({
+        connection: { kind: "probe-rs", probe: "usb-probe", target: "registered-chip", sessionId: "first" }
+    });
+    const reconnected = makePlan({ connection: { ...native.connection, sessionId: "second" } });
+    const nativeConfirmation = auth.authorize(native).response.confirmationId;
+    assert.notStrictEqual(fingerprintWritePlan(native), fingerprintWritePlan(reconnected));
+    assert.throws(() => auth.authorize(reconnected, { confirmationId: nativeConfirmation }), {
+        code: "WRITE_CONFIRMATION_INVALID"
+    });
+
     const expired = auth.authorize(plan).response.confirmationId;
     now += 5001;
     assert.throws(

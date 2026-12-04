@@ -10,7 +10,8 @@ const { loadModule } = require("./helpers/load-module");
 const { createFixture } = require("./helpers/service-fixture");
 const { scenario } = require("./helpers/scenario");
 const { prepareProbeConnection } = require("../src/hardware/probePreflight");
-const { checkOpenOcdVersion, parseOpenOcdVersion } = require("../src/hardware/flashCommon");
+const flashCommon = require("../src/hardware/flashCommon");
+const { checkOpenOcdVersion, parseOpenOcdVersion } = flashCommon;
 
 function simulatedOpenOcd(executable) {
     const launch = { executable };
@@ -119,6 +120,47 @@ function simulatedOpenOcd(executable) {
             );
             assert.strictEqual(result.ready, false);
             assert.strictEqual(result.diagnostics[0].error.code, "BRIDGE_UNAVAILABLE");
+        } finally {
+            fixture.dispose();
+        }
+    });
+
+    await scenario("Use the selected MCU and USB probe for MCP native Flash preflight", async () => {
+        const fixture = createFixture();
+        try {
+            fs.writeFileSync(fixture.elf, buildElf32());
+            const nativeConfig = {
+                backend: "probe-rs",
+                probeRsChip: "STM32H750VB",
+                debugger: "cmsis-dap.cfg",
+                transport: "swd",
+                openocdPath: "missing-openocd",
+                adapterSpeedKhz: 4000,
+                selectedProbe: { source: "user", probe: "cmsis-dap.cfg", family: "cmsis-dap", probeSerial: "ABC" }
+            };
+            const options = { workspace: fixture.temp, elf: fixture.elf };
+            const nativePreflight = (overrides = {}) =>
+                flashCommon.preflight(options, {
+                    call: async (_workspace, method) => {
+                        assert.equal(method, "config.get", "Native preflight must avoid OpenOCD and probe detection");
+                        return { ...nativeConfig, ...overrides };
+                    }
+                });
+            const nativePlan = await nativePreflight();
+            assert.equal(nativePlan.ready, true);
+            assert.equal(flashCommon.safeFlashPlan(nativePlan), true);
+            const nativeRequest = flashCommon.flashRequest(nativePlan);
+            assert.equal(nativeRequest.backend, "probe-rs");
+            assert.equal(nativeRequest.openocd, undefined);
+            assert.equal(nativeRequest.target, "STM32H750VB");
+            assert.equal(nativeRequest.probeSerial, "ABC");
+            assert.equal(nativeRequest.adapterSpeedKhz, 4000);
+            const unsupported = await nativePreflight({
+                probeRsChip: "STM32C593RGT6",
+                flashUnavailable: { code: "BACKEND_UNSUPPORTED", message: "Flash unavailable" }
+            });
+            assert.equal(unsupported.ready, false);
+            assert.equal(unsupported.diagnostics[0].error.code, "BACKEND_UNSUPPORTED");
         } finally {
             fixture.dispose();
         }

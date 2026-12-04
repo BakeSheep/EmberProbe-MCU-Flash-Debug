@@ -5,7 +5,41 @@ const { resolveProbeConnection } = require("../src/hardware/probeConnection");
 const i18n = require("../src/i18n");
 const { reportTargetIdentity } = require("../src/chip/targetIdentity");
 
+const { scenario } = require("./helpers/scenario");
+const { nativeSamplingIdentity, nativeProbeSelection } = require("../src/services/nativeSamplingService");
+
 async function main() {
+    await scenario(
+        "an unrelated setting preserves a native session and changing the selected USB identity invalidates it",
+        () => {
+            const config = { backend: "probe-rs", probeRsChip: "STM32F407VG" };
+            let selected = {
+                source: "user",
+                probe: "cmsis-dap.cfg",
+                family: "cmsis-dap",
+                deviceId: "usb-A",
+                probeSerial: "A"
+            };
+            const service = new ProbeConnectionService({
+                getConfig: () => config,
+                getSuccessfulConnection: () => selected
+            });
+            const session = {
+                options: {
+                    nativeIdentity: nativeSamplingIdentity(config),
+                    nativeSelection: nativeProbeSelection(selected)
+                }
+            };
+            config.openocdPath = "unused.exe";
+            selected = { ...selected, chip: { cpuid: "updated display metadata" } };
+            service.markConfigurationChanged([session]);
+            assert.doesNotThrow(() => service.assertCurrent(session));
+            selected = { ...selected, deviceId: "usb-B", probeSerial: "B" };
+            assert.throws(() => service.assertCurrent(session), { code: "PROBE_SESSION_STALE" });
+            selected = { ...selected, deviceId: "usb-A", probeSerial: "A" };
+            assert.throws(() => service.assertCurrent(session), { code: "PROBE_SESSION_STALE" });
+        }
+    );
     let config = { transport: "auto", probeSerial: "", adapterSpeedKhz: 0 };
     let devices = [{ family: "jlink", serial: "1234", id: "usb-1" }];
     let saved = null,

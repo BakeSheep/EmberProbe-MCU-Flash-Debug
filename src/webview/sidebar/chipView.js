@@ -57,7 +57,7 @@
                   ? t("chip.authGenuine")
                   : "";
         const sub =
-            (info.chip || info.series || info.targetName || "—") +
+            (info.chip || info.series || (info.backend === "probe-rs" ? info.deviceId : info.targetName) || "—") +
             (info.authenticity === "compatible" ? " · " + t("chip.compatTag") : "");
         const stt = CHIP_STATE_TEXT[info.targetState] || info.targetState || "—";
         const icons = {
@@ -79,7 +79,8 @@
                 "</svg></button>"
             );
         }
-        const allowControl = canControlTarget !== false && info.capabilities?.targetControl !== false;
+        const isProbeRs = info.backend === "probe-rs";
+        const allowControl = !isProbeRs && canControlTarget !== false && info.capabilities?.targetControl !== false;
         const toggle =
             info.targetState === "running"
                 ? controlButton("pause", t("chip.pause"))
@@ -102,7 +103,7 @@
         const grid = [
             chipStat(t("chip.adapterClock"), info.clock),
             chipStat(t("chip.designer"), info.designer),
-            stateCard,
+            isProbeRs ? "" : stateCard,
             chipStat(t("chip.debugProbe"), chipProbe(info))
         ].join("");
         const en = info.endian
@@ -118,6 +119,7 @@
         const g1 =
             [
                 chipRow(t("chip.coreRev"), info.coreRevision),
+                chipRow("CPUID", info.cpuid),
                 chipRow(t("chip.coreMismatch"), info.coreMismatch),
                 chipRow(t("chip.deviceId"), info.deviceId),
                 chipRow(t("chip.revId"), info.revId),
@@ -138,22 +140,24 @@
                 always: true,
                 muted: !info.voltage
             }),
-            chipRow(t("chip.target"), info.targetName)
+            chipRow(t(info.backend === "probe-rs" ? "chip.configuredModel" : "chip.target"), info.targetName)
         ].join("");
-        let g3;
-        if (info.targetState === "halted") {
-            g3 = [
-                chipRow(t("chip.targetState"), stt, { always: true }),
-                chipRow(t("chip.haltReason"), info.haltReason),
-                chipRow("PC", info.pc),
-                chipRow("SP", info.sp),
-                chipRow("LR", info.lr)
-            ].join("");
-        } else {
-            g3 = [
-                chipRow(t("chip.targetState"), stt, { always: true }),
-                chipRow(t("chip.regInfo"), t("chip.regHint"), { always: true, muted: true })
-            ].join("");
+        let g3 = "";
+        if (!isProbeRs) {
+            if (info.targetState === "halted") {
+                g3 = [
+                    chipRow(t("chip.targetState"), stt, { always: true }),
+                    chipRow(t("chip.haltReason"), info.haltReason),
+                    chipRow("PC", info.pc),
+                    chipRow("SP", info.sp),
+                    chipRow("LR", info.lr)
+                ].join("");
+            } else {
+                g3 = [
+                    chipRow(t("chip.targetState"), stt, { always: true }),
+                    chipRow(t("chip.regInfo"), t("chip.regHint"), { always: true, muted: true })
+                ].join("");
+            }
         }
         g3 += chipRow(t("chip.readAt"), info.readAt ? new Date(info.readAt).toLocaleString() : "");
         g3 += chipRow(t("chip.stateError"), info.stateError);
@@ -166,11 +170,14 @@
             t("chip.groupDebug") +
             '</div><div class="chip-rows">' +
             g2 +
-            '</div></div><div class="chip-group"><div class="chip-group-title">' +
-            t("chip.groupRun") +
-            '</div><div class="chip-rows">' +
-            g3 +
-            "</div></div>";
+            "</div></div>" +
+            (g3
+                ? '<div class="chip-group"><div class="chip-group-title">' +
+                  t("chip.groupRun") +
+                  '</div><div class="chip-rows">' +
+                  g3 +
+                  "</div></div>"
+                : "");
         return (
             '<div class="chip-hero">' +
             CHIP_ICON +

@@ -11,6 +11,52 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 - Agent 接入统一使用 MCP。扩展内置六个 MCP 工作流提示词，停止分发和安装工作区 Agent Skills。发现旧版 EmberProbe Skills 时，提供删除按钮，确认后移除清单中的条目。
 - Use MCP for Agent access with six bundled workflow prompts. The extension retires workspace Agent Skills and offers to remove detected EmberProbe copies after confirmation.
 
+- probe-rs 变量读写绑定到会话已验证的 ELF，切换后端会取消尚未占用探针的调试启动。原生采样启动失败保留诊断，侧栏显示缺少型号或程序的提示。
+- Bind probe-rs variable access to the ELF verified by the session. Changing backends cancels debug startup before it takes the probe. Preserve sampling startup errors and show missing chip or helper settings in the sidebar.
+- probe-rs 程序路径改为用户设置中的绝对路径。Windows CMSIS-DAP 接口查询有时间上限，枚举未完成时仍显示已识别探针。构建复核缓存源码，Linux 包校验 glibc 2.28 基线。
+- Require an absolute probe-rs helper path in User settings. Bound Windows CMSIS-DAP interface lookups and retain discovered probes when enumeration is incomplete. Verify cached sources during builds and enforce the Linux glibc 2.28 baseline.
+
+### 采样与波形 / Sampling and waveforms
+
+- probe-rs 独立采样、RTT 和芯片识别保留目标运行状态及硬件断点。修复跨 Flash Bank 校验、相邻 RAM section 的采样和错过采样周期统计。多通道 RTT 共用一次轮询，随附 helper 的完整性校验改为异步。
+- Standalone probe-rs sampling, RTT and chip identification preserve execution state and hardware breakpoints. Flash verification covers adjacent banks, sampling respects RAM section boundaries and reports missed deadlines. RTT channels share one poll and bundled helper integrity checks run asynchronously.
+
+- 修复 GDB 连接前取消 launch 时的目标恢复，停止调试时现在会报告目标清理失败。多镜像烧录错误保留各镜像结果和已校验字节数。
+- Cancelling a launch before GDB connects resumes the target. Debug shutdown reports target cleanup failures, and multi-image flash errors retain per-image outcomes and verified byte counts.
+
+- 新增工作区硬件后端设置。probe-rs 可独立采样固定地址变量，侧栏会说明尚未支持的操作，并提供切换到 OpenOCD 的入口。
+- Add a workspace hardware backend setting. probe-rs samples fixed-address variables independently. The sidebar explains unavailable operations and offers a switch to OpenOCD.
+
+- probe-rs 采样连接支持写入并读回地址对齐的 32 位固定地址变量。探针不可见与探针身份重复使用不同诊断。
+- Active probe-rs sampling supports writes and readback for aligned 32-bit variables at fixed addresses. Missing and ambiguous USB probe identities report distinct diagnostics.
+
+- probe-rs 支持采样可解析的运行时指针和 STL 容器，并通过同一个采样连接访问小端 Cortex-M 外设寄存器。
+- probe-rs samples supported runtime pointers and STL containers and uses the same sampling connection to access little-endian Cortex-M peripheral registers.
+
+- probe-rs 支持独立 RTT 和采样并行 RTT，共用终端、日志、通道设置和 Agent 输入授权。
+- probe-rs supports standalone RTT and RTT alongside live sampling, with the existing terminal, logs, channel settings and Agent input authorization.
+
+- probe-rs 支持 STM32H750VB 和 STM32F407VG 的内部 Flash 烧录与 ELF 校验。已验证 H750 + CMSIS-DAP 的烧录、读回和复位。
+- probe-rs supports internal Flash programming and ELF verification for STM32H750VB and STM32F407VG. Programming, readback and reset were verified on H750 with CMSIS-DAP.
+
+- probe-rs 支持单核 Cortex-M 源码调试，可复用同一探针连接进行运行中采样、RTT 和外设访问。
+- probe-rs supports single-core Cortex-M source debugging and shares the probe connection with live sampling, RTT and peripheral access.
+
+- probe-rs 在烧录前核对自定义镜像与主 ELF，启动结果未确认时清除旧固件记录。暂停态变量写入绑定调试会话与停止代次，Agent 确认后才连接目标执行烧录或校验。
+- probe-rs checks custom images against the main ELF before programming and clears stale firmware records if launch cannot confirm the result. Paused variable writes bind to the debug session and stop, and Agent Flash attaches only after authorization.
+
+- probe-rs 支持带描述符和原值复核的运行态标量写入，提供原生探针枚举、芯片标识、RTT 短写回执及逐镜像烧录结果。
+- probe-rs adds guarded scalar writes while running, native probe enumeration and chip identification, RTT short-write receipts, and per-image flash results.
+
+- 修复 probe-rs 调试期间采样错误中断 GDB、RTT 自动启动缺失及大范围 RTT 搜索失败。暂停态外设读写使用匹配的访问宽度，结束调试时恢复原本运行的目标。GDB 支持 Cortex-M 系统寄存器及目标具备的浮点寄存器。
+- Fix probe-rs debug disconnections on sampling errors, RTT auto-start, and large RTT scans. Paused peripheral access uses the matching width. Ending debug restores targets that were running. GDB exposes Cortex-M system registers and available floating-point registers.
+
+- 修复 probe-rs 的 HEX 记录数量限制、无关设置误判探针会话已过期，以及写前拒绝被标记为写入结果不明的问题。
+- Fix the probe-rs HEX record limit, stale probe sessions caused by unrelated settings, and write outcomes reported as unknown after a confirmed pre-write rejection.
+
+- probe-rs 内置 STM32C5、APM32、GD32 和 CH32F103C8U6 目标，已核对的型号提供实验性烧录。选用 probe-rs 后，下载、F5 和 Agent 烧录及校验均使用该后端。
+- Bundle STM32C5, APM32, GD32 and CH32F103C8U6 targets for probe-rs, with experimental programming on documented layouts. Download, F5 and Agent Flash operations use the selected backend.
+
 ## [0.9.5] - 2026-11-29
 
 ### 烧录、探针与采样时钟 / Flashing, probes, and sampling clocks

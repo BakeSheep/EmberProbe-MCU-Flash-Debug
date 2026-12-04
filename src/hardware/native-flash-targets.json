@@ -1,0 +1,1282 @@
+[
+  {
+    "profile": "stm32h750",
+    "algorithm": "stm32h7x_2048",
+    "kib": 128,
+    "chips": ["STM32H750VB"],
+    "aliases": {
+      "STM32H750VBTx": "STM32H750VB"
+    }
+  },
+  {
+    "profile": "stm32f407",
+    "algorithm": "stm32f4xx_1024",
+    "kib": 1024,
+    "chips": ["STM32F407VG"],
+    "aliases": {
+      "STM32F407VGTx": "STM32F407VG"
+    }
+  },
+  {
+    "profile": "stm32c53x",
+    "algorithm": "stm32c53x",
+    "kib": 128,
+    "chips": [
+      "STM32C531CBT6",
+      "STM32C531CBU6",
+      "STM32C531EBU6",
+      "STM32C531FBP6",
+      "STM32C531FBU6",
+      "STM32C531KBT6",
+      "STM32C531KBU3",
+      "STM32C531KBU3TR",
+      "STM32C531KBU6",
+      "STM32C531KBU6TR",
+      "STM32C531RBT6",
+      "STM32C532CBT3",
+      "STM32C532CBT3TR",
+      "STM32C532CBT6",
+      "STM32C532CBU6",
+      "STM32C532EBU6",
+      "STM32C532FBP6",
+      "STM32C532FBU6",
+      "STM32C532KBT6",
+      "STM32C532KBU6",
+      "STM32C532RBT6"
+    ]
+  },
+  {
+    "profile": "stm32c53x",
+    "algorithm": "stm32c53x",
+    "kib": 256,
+    "chips": [
+      "STM32C531CCT6",
+      "STM32C531CCU3",
+      "STM32C531CCU6",
+      "STM32C531ECU6",
+      "STM32C531FCP6",
+      "STM32C531FCU6",
+      "STM32C531KCT6",
+      "STM32C531KCU3",
+      "STM32C531KCU3TR",
+      "STM32C531KCU6",
+      "STM32C531KCU6TR",
+      "STM32C531RCT3",
+      "STM32C531RCT3TR",
+      "STM32C531RCT6",
+      "STM32C532CCT3",
+      "STM32C532CCT3TR",
+      "STM32C532CCT6",
+      "STM32C532CCU6",
+      "STM32C532ECU6",
+      "STM32C532FCP6",
+      "STM32C532FCU6",
+      "STM32C532KCT6",
+      "STM32C532KCU3",
+      "STM32C532KCU3TR",
+      "STM32C532KCU6",
+      "STM32C532RCT6",
+      "STM32C542CCT6",
+      "STM32C542CCU6",
+      "STM32C542ECU6",
+      "STM32C542FCP6",
+      "STM32C542FCU6",
+      "STM32C542KCT6",
+      "STM32C542KCU3",
+      "STM32C542KCU3TR",
+      "STM32C542KCU6",
+      "STM32C542RCT3",
+      "STM32C542RCT6"
+    ]
+  },
+  {
+    "profile": "stm32c55x",
+    "algorithm": "stm32c55x",
+    "kib": 256,
+    "chips": [
+      "STM32C551CCT3",
+      "STM32C551CCT3TR",
+      "STM32C551CCT6",
+      "STM32C551CCT7",
+      "STM32C551CCT7TR",
+      "STM32C551CCU6",
+      "STM32C551KCT6",
+      "STM32C551KCU6",
+      "STM32C551MCT6",
+      "STM32C551RCT6",
+      "STM32C551RCT6J",
+      "STM32C551VCT6",
+      "STM32C551VCT6TR",
+      "STM32C552CCT6",
+      "STM32C552CCU6",
+      "STM32C552KCT6",
+      "STM32C552KCU3",
+      "STM32C552KCU6",
+      "STM32C552MCT6",
+      "STM32C552RCT6",
+      "STM32C552RCT6J",
+      "STM32C552VCT6"
+    ]
+  },
+  {
+    "profile": "stm32c55x",
+    "algorithm": "stm32c55x",
+    "kib": 512,
+    "chips": [
+      "STM32C551CET6",
+      "STM32C551CEU6",
+      "STM32C551KET6",
+      "STM32C551KEU6",
+      "STM32C551KEU6TR",
+      "STM32C551MET6",
+      "STM32C551RET6",
+      "STM32C551RET6J",
+      "STM32C551VET6",
+      "STM32C551VET6TR",
+      "STM32C552CET6",
+      "STM32C552CEU6",
+      "STM32C552KET6",
+      "STM32C552KEU6",
+      "STM32C552MET6",
+      "STM32C552RET6",
+      "STM32C552RET6J",
+      "STM32C552VET6",
+      "STM32C562CET6",
+      "STM32C562CEU6",
+      "STM32C562KET6",
+      "STM32C562KEU6",
+      "STM32C562MET6",
+      "STM32C562MET6TR",
+      "STM32C562RET3",
+      "STM32C562RET3TR",
+      "STM32C562RET6",
+      "STM32C562RET6J",
+      "STM32C562VET6"
+    ]
+  },
+  {
+    "profile": "stm32c59x",
+    "algorithm": "stm32c59x",
+    "kib": 512,
+    "chips": [
+      "STM32C591CET6",
+      "STM32C591CEU6",
+      "STM32C591KET6",
+      "STM32C591KEU6",
+      "STM32C591MET6",
+      "STM32C591RET3",
+      "STM32C591RET3TR",
+      "STM32C591RET6",
+      "STM32C591VET6",
+      "STM32C591ZET6",
+      "STM32C593CET6",
+      "STM32C593CEU3",
+      "STM32C593CEU3TR",
+      "STM32C593CEU6",
+      "STM32C593KET6",
+      "STM32C593KEU6",
+      "STM32C593MET6",
+      "STM32C593RET6",
+      "STM32C593VET6",
+      "STM32C593ZET6"
+    ]
+  },
+  {
+    "profile": "stm32c59x",
+    "algorithm": "stm32c59x",
+    "kib": 1024,
+    "chips": [
+      "STM32C591CGT6",
+      "STM32C591CGU6",
+      "STM32C591KGT6",
+      "STM32C591KGU6",
+      "STM32C591MGT6",
+      "STM32C591RGT6",
+      "STM32C591RGT6TR",
+      "STM32C591VGT6",
+      "STM32C591ZGT6",
+      "STM32C593CGT6",
+      "STM32C593CGU6",
+      "STM32C593KGT6",
+      "STM32C593KGU6",
+      "STM32C593MGT6",
+      "STM32C593RGT6",
+      "STM32C593VGT6",
+      "STM32C593ZGT6",
+      "STM32C5A3CGT6",
+      "STM32C5A3CGU6",
+      "STM32C5A3KGT6",
+      "STM32C5A3KGU3",
+      "STM32C5A3KGU3TR",
+      "STM32C5A3KGU6",
+      "STM32C5A3MGT6",
+      "STM32C5A3RGT6",
+      "STM32C5A3VGT6",
+      "STM32C5A3ZGT6",
+      "STM32C5A3ZGT7"
+    ]
+  },
+  {
+    "profile": "apm32e030",
+    "algorithm": "apm32_f0_1k",
+    "kib": 64,
+    "chips": ["APM32E030C8", "APM32E030F8", "APM32E030G8", "APM32E030K8", "APM32E030R8"],
+    "aliases": {
+      "APM32E030C8T6": "APM32E030C8",
+      "APM32E030C8T7": "APM32E030C8",
+      "APM32E030C8U6": "APM32E030C8",
+      "APM32E030F8P6": "APM32E030F8",
+      "APM32E030G8U6": "APM32E030G8",
+      "APM32E030K8T6": "APM32E030K8",
+      "APM32E030K8U6": "APM32E030K8",
+      "APM32E030K8U7": "APM32E030K8",
+      "APM32E030R8T6": "APM32E030R8"
+    }
+  },
+  {
+    "profile": "apm32e103",
+    "algorithm": "apm32_f1_2k",
+    "kib": 256,
+    "chips": ["APM32E103CC", "APM32E103RC", "APM32E103VC", "APM32E103ZC"],
+    "aliases": {
+      "APM32E103CCT6": "APM32E103CC",
+      "APM32E103CCT6-R": "APM32E103CC",
+      "APM32E103CCU6": "APM32E103CC",
+      "APM32E103CCU6-R": "APM32E103CC",
+      "APM32E103RCT6": "APM32E103RC",
+      "APM32E103RCT6-R": "APM32E103RC",
+      "APM32E103VCT6": "APM32E103VC",
+      "APM32E103ZCT6": "APM32E103ZC"
+    }
+  },
+  {
+    "profile": "apm32e103",
+    "algorithm": "apm32_f1_2k",
+    "kib": 512,
+    "chips": ["APM32E103CE", "APM32E103RE", "APM32E103VE", "APM32E103ZE"],
+    "aliases": {
+      "APM32E103CET6": "APM32E103CE",
+      "APM32E103CET6-R": "APM32E103CE",
+      "APM32E103CEU6": "APM32E103CE",
+      "APM32E103CEU6-R": "APM32E103CE",
+      "APM32E103RET6": "APM32E103RE",
+      "APM32E103RET6-R": "APM32E103RE",
+      "APM32E103VET6": "APM32E103VE",
+      "APM32E103VET6S": "APM32E103VE",
+      "APM32E103VET7": "APM32E103VE",
+      "APM32E103ZET6": "APM32E103ZE"
+    }
+  },
+  {
+    "profile": "apm32f030",
+    "algorithm": "apm32_f0_1k",
+    "kib": 32,
+    "chips": ["APM32F030C6", "APM32F030F6", "APM32F030G6", "APM32F030K6"],
+    "aliases": {
+      "APM32F030C6T6": "APM32F030C6",
+      "APM32F030C6T6-R": "APM32F030C6",
+      "APM32F030C6U6": "APM32F030C6",
+      "APM32F030F6P6": "APM32F030F6",
+      "APM32F030F6P6-R": "APM32F030F6",
+      "APM32F030F6P6-T": "APM32F030F6",
+      "APM32F030G6U6": "APM32F030G6",
+      "APM32F030K6T6": "APM32F030K6",
+      "APM32F030K6T6-R": "APM32F030K6",
+      "APM32F030K6U6": "APM32F030K6",
+      "APM32F030K6U6-R": "APM32F030K6"
+    }
+  },
+  {
+    "profile": "apm32f030",
+    "algorithm": "apm32_f0_1k",
+    "kib": 64,
+    "chips": ["APM32F030C8", "APM32F030F8", "APM32F030G8", "APM32F030K8", "APM32F030R8"],
+    "aliases": {
+      "APM32F030C8T6": "APM32F030C8",
+      "APM32F030C8T6-R": "APM32F030C8",
+      "APM32F030C8U6": "APM32F030C8",
+      "APM32F030F8P6": "APM32F030F8",
+      "APM32F030F8P6-R": "APM32F030F8",
+      "APM32F030F8P6-T": "APM32F030F8",
+      "APM32F030G8U6": "APM32F030G8",
+      "APM32F030K8T6": "APM32F030K8",
+      "APM32F030K8T6-R": "APM32F030K8",
+      "APM32F030R8T6": "APM32F030R8",
+      "APM32F030R8T6-R": "APM32F030R8"
+    }
+  },
+  {
+    "profile": "apm32f030",
+    "algorithm": "apm32_f0_2k",
+    "kib": 256,
+    "chips": ["APM32F030CC", "APM32F030RC"],
+    "aliases": {
+      "APM32F030CCT6": "APM32F030CC",
+      "APM32F030CCT6-R": "APM32F030CC",
+      "APM32F030CCT7": "APM32F030CC",
+      "APM32F030CCT7-R": "APM32F030CC",
+      "APM32F030RCT6": "APM32F030RC",
+      "APM32F030RCT6-R": "APM32F030RC",
+      "APM32F030RCT7": "APM32F030RC",
+      "APM32F030RCT7-R": "APM32F030RC"
+    }
+  },
+  {
+    "profile": "apm32f051",
+    "algorithm": "apm32_f0_1k",
+    "kib": 32,
+    "chips": ["APM32F051C6", "APM32F051K6", "APM32F051R6"],
+    "aliases": {
+      "APM32F051C6T6": "APM32F051C6",
+      "APM32F051C6T6-R": "APM32F051C6",
+      "APM32F051C6T7": "APM32F051C6",
+      "APM32F051C6T7-R": "APM32F051C6",
+      "APM32F051C6U6": "APM32F051C6",
+      "APM32F051C6U6-R": "APM32F051C6",
+      "APM32F051C6U7": "APM32F051C6",
+      "APM32F051C6U7-R": "APM32F051C6",
+      "APM32F051K6T6": "APM32F051K6",
+      "APM32F051K6T6-R": "APM32F051K6",
+      "APM32F051K6T7": "APM32F051K6",
+      "APM32F051K6T7-R": "APM32F051K6",
+      "APM32F051K6U6": "APM32F051K6",
+      "APM32F051K6U6-R": "APM32F051K6",
+      "APM32F051K6U7": "APM32F051K6",
+      "APM32F051K6U7-R": "APM32F051K6",
+      "APM32F051R6T6": "APM32F051R6",
+      "APM32F051R6T6-R": "APM32F051R6",
+      "APM32F051R6T7": "APM32F051R6",
+      "APM32F051R6T7-R": "APM32F051R6"
+    }
+  },
+  {
+    "profile": "apm32f051",
+    "algorithm": "apm32_f0_1k",
+    "kib": 64,
+    "chips": ["APM32F051C8", "APM32F051K8", "APM32F051R8"],
+    "aliases": {
+      "APM32F051C8T6": "APM32F051C8",
+      "APM32F051C8T6-R": "APM32F051C8",
+      "APM32F051C8T7": "APM32F051C8",
+      "APM32F051C8T7-R": "APM32F051C8",
+      "APM32F051C8U6": "APM32F051C8",
+      "APM32F051C8U6-R": "APM32F051C8",
+      "APM32F051C8U7": "APM32F051C8",
+      "APM32F051C8U7-R": "APM32F051C8",
+      "APM32F051K8T6": "APM32F051K8",
+      "APM32F051K8T6-R": "APM32F051K8",
+      "APM32F051K8T7": "APM32F051K8",
+      "APM32F051K8T7-R": "APM32F051K8",
+      "APM32F051K8U6": "APM32F051K8",
+      "APM32F051K8U6-R": "APM32F051K8",
+      "APM32F051K8U7": "APM32F051K8",
+      "APM32F051K8U7-R": "APM32F051K8",
+      "APM32F051R8T6": "APM32F051R8",
+      "APM32F051R8T6-R": "APM32F051R8",
+      "APM32F051R8T7": "APM32F051R8",
+      "APM32F051R8T7-R": "APM32F051R8"
+    }
+  },
+  {
+    "profile": "apm32f072",
+    "algorithm": "apm32_f0_2k",
+    "kib": 64,
+    "chips": ["APM32F072C8", "APM32F072R8", "APM32F072V8"],
+    "aliases": {
+      "APM32F072C8T6": "APM32F072C8",
+      "APM32F072C8T6-R": "APM32F072C8",
+      "APM32F072C8T7": "APM32F072C8",
+      "APM32F072C8T7-R": "APM32F072C8",
+      "APM32F072C8U6": "APM32F072C8",
+      "APM32F072C8U6-R": "APM32F072C8",
+      "APM32F072C8U7": "APM32F072C8",
+      "APM32F072C8U7-R": "APM32F072C8",
+      "APM32F072R8T6": "APM32F072R8",
+      "APM32F072R8T6-R": "APM32F072R8",
+      "APM32F072R8T7": "APM32F072R8",
+      "APM32F072R8T7-R": "APM32F072R8",
+      "APM32F072V8T6": "APM32F072V8",
+      "APM32F072V8T7": "APM32F072V8"
+    }
+  },
+  {
+    "profile": "apm32f072",
+    "algorithm": "apm32_f0_2k",
+    "kib": 128,
+    "chips": ["APM32F072CB", "APM32F072RB", "APM32F072VB"],
+    "aliases": {
+      "APM32F072CBT6": "APM32F072CB",
+      "APM32F072CBT6-R": "APM32F072CB",
+      "APM32F072CBT7": "APM32F072CB",
+      "APM32F072CBT7-R": "APM32F072CB",
+      "APM32F072CBU6": "APM32F072CB",
+      "APM32F072CBU6-R": "APM32F072CB",
+      "APM32F072CBU7": "APM32F072CB",
+      "APM32F072CBU7-R": "APM32F072CB",
+      "APM32F072RBT6": "APM32F072RB",
+      "APM32F072RBT6-R": "APM32F072RB",
+      "APM32F072RBT7": "APM32F072RB",
+      "APM32F072RBT7-R": "APM32F072RB",
+      "APM32F072VBT6": "APM32F072VB",
+      "APM32F072VBT7": "APM32F072VB"
+    }
+  },
+  {
+    "profile": "apm32f091",
+    "algorithm": "apm32_f0_2k",
+    "kib": 128,
+    "chips": ["APM32F091CB", "APM32F091RB", "APM32F091VB"],
+    "aliases": {
+      "APM32F091CBT6": "APM32F091CB",
+      "APM32F091CBT6-R": "APM32F091CB",
+      "APM32F091CBT7": "APM32F091CB",
+      "APM32F091CBT7-R": "APM32F091CB",
+      "APM32F091CBU6": "APM32F091CB",
+      "APM32F091CBU6-R": "APM32F091CB",
+      "APM32F091CBU7": "APM32F091CB",
+      "APM32F091CBU7-R": "APM32F091CB",
+      "APM32F091RBT6": "APM32F091RB",
+      "APM32F091RBT6-R": "APM32F091RB",
+      "APM32F091RBT7": "APM32F091RB",
+      "APM32F091RBT7-R": "APM32F091RB",
+      "APM32F091VBT6": "APM32F091VB",
+      "APM32F091VBT7": "APM32F091VB"
+    }
+  },
+  {
+    "profile": "apm32f091",
+    "algorithm": "apm32_f0_2k",
+    "kib": 256,
+    "chips": ["APM32F091CC", "APM32F091RC", "APM32F091VC"],
+    "aliases": {
+      "APM32F091CCT6": "APM32F091CC",
+      "APM32F091CCT6-R": "APM32F091CC",
+      "APM32F091CCT7": "APM32F091CC",
+      "APM32F091CCT7-R": "APM32F091CC",
+      "APM32F091CCU6": "APM32F091CC",
+      "APM32F091CCU6-R": "APM32F091CC",
+      "APM32F091CCU7": "APM32F091CC",
+      "APM32F091CCU7-R": "APM32F091CC",
+      "APM32F091RCT6": "APM32F091RC",
+      "APM32F091RCT6-R": "APM32F091RC",
+      "APM32F091RCT7": "APM32F091RC",
+      "APM32F091RCT7-R": "APM32F091RC",
+      "APM32F091VCT6": "APM32F091VC",
+      "APM32F091VCT7": "APM32F091VC"
+    }
+  },
+  {
+    "profile": "apm32f103",
+    "algorithm": "apm32_f1_1k",
+    "kib": 16,
+    "chips": ["APM32F103C4", "APM32F103R4", "APM32F103T4"],
+    "aliases": {
+      "APM32F103C4T6": "APM32F103C4",
+      "APM32F103C4T6-R": "APM32F103C4",
+      "APM32F103R4T6": "APM32F103R4",
+      "APM32F103R4T6-R": "APM32F103R4",
+      "APM32F103T4U6": "APM32F103T4",
+      "APM32F103T4U6-R": "APM32F103T4"
+    }
+  },
+  {
+    "profile": "apm32f103",
+    "algorithm": "apm32_f1_1k",
+    "kib": 32,
+    "chips": ["APM32F103C6", "APM32F103R6", "APM32F103T6"],
+    "aliases": {
+      "APM32F103C6T6": "APM32F103C6",
+      "APM32F103C6T6-R": "APM32F103C6",
+      "APM32F103R6T6": "APM32F103R6",
+      "APM32F103R6T6-R": "APM32F103R6",
+      "APM32F103T6U6": "APM32F103T6",
+      "APM32F103T6U6-R": "APM32F103T6"
+    }
+  },
+  {
+    "profile": "apm32f103",
+    "algorithm": "apm32_f1_1k",
+    "kib": 64,
+    "chips": ["APM32F103C8", "APM32F103R8", "APM32F103T8", "APM32F103V8"],
+    "aliases": {
+      "APM32F103C8T6": "APM32F103C8",
+      "APM32F103C8T6-R": "APM32F103C8",
+      "APM32F103R8T6": "APM32F103R8",
+      "APM32F103R8T6-R": "APM32F103R8",
+      "APM32F103T8U6": "APM32F103T8",
+      "APM32F103T8U6-R": "APM32F103T8",
+      "APM32F103V8T6": "APM32F103V8"
+    }
+  },
+  {
+    "profile": "apm32f103",
+    "algorithm": "apm32_f1_1k",
+    "kib": 128,
+    "chips": ["APM32F103CB", "APM32F103RB", "APM32F103TB", "APM32F103VB"],
+    "aliases": {
+      "APM32F103CBT6": "APM32F103CB",
+      "APM32F103CBT6-R": "APM32F103CB",
+      "APM32F103CBT7": "APM32F103CB",
+      "APM32F103CBT7-R": "APM32F103CB",
+      "APM32F103RBT6": "APM32F103RB",
+      "APM32F103RBT6-R": "APM32F103RB",
+      "APM32F103RBT7": "APM32F103RB",
+      "APM32F103RBT7-R": "APM32F103RB",
+      "APM32F103TBU6": "APM32F103TB",
+      "APM32F103TBU6-R": "APM32F103TB",
+      "APM32F103TBU7": "APM32F103TB",
+      "APM32F103TBU7-R": "APM32F103TB",
+      "APM32F103VBT6": "APM32F103VB",
+      "APM32F103VBT7": "APM32F103VB"
+    }
+  },
+  {
+    "profile": "apm32f103",
+    "algorithm": "apm32_f1_2k",
+    "kib": 256,
+    "chips": ["APM32F103CC", "APM32F103RC", "APM32F103VC", "APM32F103ZC"],
+    "aliases": {
+      "APM32F103CCT6": "APM32F103CC",
+      "APM32F103CCT6-R": "APM32F103CC",
+      "APM32F103CCT7": "APM32F103CC",
+      "APM32F103CCT7-R": "APM32F103CC",
+      "APM32F103RCT6": "APM32F103RC",
+      "APM32F103RCT6-R": "APM32F103RC",
+      "APM32F103RCT7": "APM32F103RC",
+      "APM32F103RCT7-R": "APM32F103RC",
+      "APM32F103VCT6": "APM32F103VC",
+      "APM32F103VCT6S": "APM32F103VC",
+      "APM32F103VCT7": "APM32F103VC",
+      "APM32F103VCT7S": "APM32F103VC"
+    }
+  },
+  {
+    "profile": "apm32f103",
+    "algorithm": "apm32_f1_2k",
+    "kib": 384,
+    "chips": ["APM32F103RD", "APM32F103VD", "APM32F103ZD"],
+    "aliases": {
+      "APM32F103RDT6": "APM32F103RD",
+      "APM32F103RDT6-R": "APM32F103RD",
+      "APM32F103VDT6": "APM32F103VD",
+      "APM32F103ZDT6": "APM32F103ZD"
+    }
+  },
+  {
+    "profile": "apm32f103",
+    "algorithm": "apm32_f1_2k",
+    "kib": 512,
+    "chips": ["APM32F103RE", "APM32F103VE", "APM32F103ZE"],
+    "aliases": {
+      "APM32F103RET6": "APM32F103RE",
+      "APM32F103RET6-R": "APM32F103RE",
+      "APM32F103VET6": "APM32F103VE",
+      "APM32F103VET7": "APM32F103VE",
+      "APM32F103ZET6": "APM32F103ZE"
+    }
+  },
+  {
+    "profile": "apm32f10x_cl",
+    "algorithm": "apm32_f1_2k",
+    "kib": 64,
+    "chips": ["APM32F105R8", "APM32F105V8"],
+    "aliases": {
+      "APM32F105R8T6": "APM32F105R8",
+      "APM32F105R8T6-R": "APM32F105R8",
+      "APM32F105V8T6": "APM32F105V8"
+    }
+  },
+  {
+    "profile": "apm32f10x_cl",
+    "algorithm": "apm32_f1_2k",
+    "kib": 128,
+    "chips": ["APM32F105RB", "APM32F105VB", "APM32F107RB", "APM32F107VB"],
+    "aliases": {
+      "APM32F105RBT6": "APM32F105RB",
+      "APM32F105RBT6-R": "APM32F105RB",
+      "APM32F105VBT6": "APM32F105VB",
+      "APM32F107RBT6": "APM32F107RB",
+      "APM32F107RBT6-R": "APM32F107RB",
+      "APM32F107VBT6": "APM32F107VB"
+    }
+  },
+  {
+    "profile": "apm32f10x_cl",
+    "algorithm": "apm32_f1_2k",
+    "kib": 256,
+    "chips": ["APM32F105RC", "APM32F105VC", "APM32F107RC", "APM32F107VC"],
+    "aliases": {
+      "APM32F105RCT6": "APM32F105RC",
+      "APM32F105RCT6-R": "APM32F105RC",
+      "APM32F105VCT6": "APM32F105VC",
+      "APM32F107RCT6": "APM32F107RC",
+      "APM32F107RCT6-R": "APM32F107RC",
+      "APM32F107VCT6": "APM32F107VC"
+    }
+  },
+  {
+    "profile": "apm32f40x_page",
+    "algorithm": "apm32_f1_1k",
+    "kib": 128,
+    "chips": ["APM32F402CB", "APM32F402RB", "APM32F402TB", "APM32F403CB", "APM32F403RB", "APM32F403TB"],
+    "aliases": {
+      "APM32F402CBT6": "APM32F402CB",
+      "APM32F402CBT6-R": "APM32F402CB",
+      "APM32F402CBT7": "APM32F402CB",
+      "APM32F402CBT7-R": "APM32F402CB",
+      "APM32F402CBU6": "APM32F402CB",
+      "APM32F402CBU7": "APM32F402CB",
+      "APM32F402RBT6": "APM32F402RB",
+      "APM32F402RBT6-R": "APM32F402RB",
+      "APM32F402RBT7": "APM32F402RB",
+      "APM32F402RBT7-R": "APM32F402RB",
+      "APM32F402TBU6": "APM32F402TB",
+      "APM32F402TBU7": "APM32F402TB",
+      "APM32F403CBT6": "APM32F403CB",
+      "APM32F403CBT7": "APM32F403CB",
+      "APM32F403CBU6": "APM32F403CB",
+      "APM32F403CBU7": "APM32F403CB",
+      "APM32F403RBT6": "APM32F403RB",
+      "APM32F403RBT7": "APM32F403RB",
+      "APM32F403TBU6": "APM32F403TB",
+      "APM32F403TBU7": "APM32F403TB"
+    }
+  },
+  {
+    "profile": "apm32f40x_sector",
+    "algorithm": "apm32_f4_sector",
+    "kib": 512,
+    "chips": ["APM32F407IE", "APM32F407RE", "APM32F407VE", "APM32F407ZE", "APM32F417IE", "APM32F417VE", "APM32F417ZE"],
+    "aliases": {
+      "APM32F407IET6": "APM32F407IE",
+      "APM32F407IET7": "APM32F407IE",
+      "APM32F407RET6": "APM32F407RE",
+      "APM32F407RET6-R": "APM32F407RE",
+      "APM32F407RET7": "APM32F407RE",
+      "APM32F407RET7-R": "APM32F407RE",
+      "APM32F407VET6": "APM32F407VE",
+      "APM32F407VET7": "APM32F407VE",
+      "APM32F407ZET6": "APM32F407ZE",
+      "APM32F407ZET7": "APM32F407ZE",
+      "APM32F417IET6": "APM32F417IE",
+      "APM32F417VET6": "APM32F417VE",
+      "APM32F417ZET6": "APM32F417ZE"
+    }
+  },
+  {
+    "profile": "apm32f40x_sector",
+    "algorithm": "apm32_f4_sector",
+    "kib": 1024,
+    "chips": [
+      "APM32F405RG",
+      "APM32F405VG",
+      "APM32F405ZG",
+      "APM32F407IG",
+      "APM32F407RG",
+      "APM32F407VG",
+      "APM32F407ZG",
+      "APM32F415RG",
+      "APM32F415VG",
+      "APM32F415ZG",
+      "APM32F417IG",
+      "APM32F417VG",
+      "APM32F417ZG"
+    ],
+    "aliases": {
+      "APM32F405RGT6": "APM32F405RG",
+      "APM32F405RGT6-R": "APM32F405RG",
+      "APM32F405RGT7": "APM32F405RG",
+      "APM32F405RGT7-R": "APM32F405RG",
+      "APM32F405VGT6": "APM32F405VG",
+      "APM32F405VGT7": "APM32F405VG",
+      "APM32F405ZGT6": "APM32F405ZG",
+      "APM32F405ZGT7": "APM32F405ZG",
+      "APM32F407IGH6": "APM32F407IG",
+      "APM32F407IGT6": "APM32F407IG",
+      "APM32F407IGT7": "APM32F407IG",
+      "APM32F407RGT6": "APM32F407RG",
+      "APM32F407RGT6-R": "APM32F407RG",
+      "APM32F407RGT7": "APM32F407RG",
+      "APM32F407RGT7-R": "APM32F407RG",
+      "APM32F407VGH6": "APM32F407VG",
+      "APM32F407VGH7": "APM32F407VG",
+      "APM32F407VGT6": "APM32F407VG",
+      "APM32F407VGT7": "APM32F407VG",
+      "APM32F407ZGT6": "APM32F407ZG",
+      "APM32F407ZGT7": "APM32F407ZG",
+      "APM32F415RGT6": "APM32F415RG",
+      "APM32F415RGT6-R": "APM32F415RG",
+      "APM32F415VGT6": "APM32F415VG",
+      "APM32F415ZGT6": "APM32F415ZG",
+      "APM32F417IGT6": "APM32F417IG",
+      "APM32F417VGT6": "APM32F417VG",
+      "APM32F417ZGT6": "APM32F417ZG"
+    }
+  },
+  {
+    "profile": "apm32f411",
+    "algorithm": "apm32_f4_sector",
+    "kib": 256,
+    "chips": ["APM32F411CC", "APM32F411RC", "APM32F411VC"],
+    "aliases": {
+      "APM32F411CCT6": "APM32F411CC",
+      "APM32F411CCU6": "APM32F411CC",
+      "APM32F411RCT6": "APM32F411RC",
+      "APM32F411VCT6": "APM32F411VC"
+    }
+  },
+  {
+    "profile": "apm32f411",
+    "algorithm": "apm32_f4_sector",
+    "kib": 512,
+    "chips": ["APM32F411CE", "APM32F411RE", "APM32F411VE"],
+    "aliases": {
+      "APM32F411CET6": "APM32F411CE",
+      "APM32F411CEU6": "APM32F411CE",
+      "APM32F411RET6": "APM32F411RE",
+      "APM32F411VET6": "APM32F411VE"
+    }
+  },
+  {
+    "profile": "apm32f42x",
+    "algorithm": "apm32_f4_sector",
+    "kib": 1024,
+    "chips": [
+      "APM32F423CG",
+      "APM32F423RG",
+      "APM32F423VG",
+      "APM32F423ZG",
+      "APM32F425CG",
+      "APM32F425RG",
+      "APM32F425VG",
+      "APM32F425ZG",
+      "APM32F427CG",
+      "APM32F427RG",
+      "APM32F427VG",
+      "APM32F427ZG"
+    ],
+    "aliases": {
+      "APM32F423CGT6": "APM32F423CG",
+      "APM32F423CGU6": "APM32F423CG",
+      "APM32F423RGT6": "APM32F423RG",
+      "APM32F423VGT6": "APM32F423VG",
+      "APM32F423ZGT6": "APM32F423ZG",
+      "APM32F425CGT6": "APM32F425CG",
+      "APM32F425CGT7": "APM32F425CG",
+      "APM32F425CGU6": "APM32F425CG",
+      "APM32F425CGU7": "APM32F425CG",
+      "APM32F425RGT6": "APM32F425RG",
+      "APM32F425RGT7": "APM32F425RG",
+      "APM32F425VGT6": "APM32F425VG",
+      "APM32F425VGT7": "APM32F425VG",
+      "APM32F425ZGT6": "APM32F425ZG",
+      "APM32F425ZGT7": "APM32F425ZG",
+      "APM32F427CGT6": "APM32F427CG",
+      "APM32F427CGT7": "APM32F427CG",
+      "APM32F427CGU6": "APM32F427CG",
+      "APM32F427CGU7": "APM32F427CG",
+      "APM32F427RGT6": "APM32F427RG",
+      "APM32F427RGT7": "APM32F427RG",
+      "APM32F427VGH7": "APM32F427VG",
+      "APM32F427VGT6": "APM32F427VG",
+      "APM32F427VGT7": "APM32F427VG",
+      "APM32F427ZGT6": "APM32F427ZG",
+      "APM32F427ZGT7": "APM32F427ZG"
+    }
+  },
+  {
+    "profile": "ch32f103",
+    "algorithm": "ch32-v1-usr",
+    "kib": 64,
+    "chips": ["CH32F103C8T6"],
+    "aliases": {
+      "CH32F103C8U6": "CH32F103C8T6"
+    }
+  },
+  {
+    "profile": "gd32f10x",
+    "algorithm": "gd32f10x_hd",
+    "kib": 256,
+    "chips": ["GD32F101RC", "GD32F101VC", "GD32F101ZC", "GD32F103RC", "GD32F103VC", "GD32F103ZC"],
+    "aliases": {
+      "GD32F101RCT6": "GD32F101RC",
+      "GD32F101VCT6": "GD32F101VC",
+      "GD32F101ZCT6": "GD32F101ZC",
+      "GD32F103RCT6": "GD32F103RC",
+      "GD32F103VCT6": "GD32F103VC",
+      "GD32F103ZCT6": "GD32F103ZC"
+    }
+  },
+  {
+    "profile": "gd32f10x",
+    "algorithm": "gd32f10x_hd",
+    "kib": 384,
+    "chips": ["GD32F101RD", "GD32F101VD", "GD32F101ZD", "GD32F103RD", "GD32F103VD", "GD32F103ZD"],
+    "aliases": {
+      "GD32F101RDT6": "GD32F101RD",
+      "GD32F101VDT6": "GD32F101VD",
+      "GD32F101ZDT6": "GD32F101ZD",
+      "GD32F103RDT6": "GD32F103RD",
+      "GD32F103VDT6": "GD32F103VD",
+      "GD32F103ZDT6": "GD32F103ZD"
+    }
+  },
+  {
+    "profile": "gd32f10x",
+    "algorithm": "gd32f10x_hd",
+    "kib": 512,
+    "chips": ["GD32F101RE", "GD32F101VE", "GD32F101ZE", "GD32F103RE", "GD32F103VE", "GD32F103ZE"],
+    "aliases": {
+      "GD32F101RET6": "GD32F101RE",
+      "GD32F101VET6": "GD32F101VE",
+      "GD32F101ZET6": "GD32F101ZE",
+      "GD32F103RET6": "GD32F103RE",
+      "GD32F103VET6": "GD32F103VE",
+      "GD32F103ZET6": "GD32F103ZE"
+    }
+  },
+  {
+    "profile": "gd32f10x",
+    "algorithm": "gd32f10x_md",
+    "kib": 16,
+    "chips": ["GD32F101C4", "GD32F101R4", "GD32F101T4", "GD32F103C4", "GD32F103R4", "GD32F103T4"],
+    "aliases": {
+      "GD32F101C4T6": "GD32F101C4",
+      "GD32F101R4T6": "GD32F101R4",
+      "GD32F101T4U6": "GD32F101T4",
+      "GD32F103C4T6": "GD32F103C4",
+      "GD32F103R4T6": "GD32F103R4",
+      "GD32F103T4U6": "GD32F103T4"
+    }
+  },
+  {
+    "profile": "gd32f10x",
+    "algorithm": "gd32f10x_md",
+    "kib": 32,
+    "chips": ["GD32F101C6", "GD32F101R6", "GD32F101T6", "GD32F103C6", "GD32F103R6", "GD32F103T6"],
+    "aliases": {
+      "GD32F101C6T6": "GD32F101C6",
+      "GD32F101R6T6": "GD32F101R6",
+      "GD32F101T6U6": "GD32F101T6",
+      "GD32F103C6T6": "GD32F103C6",
+      "GD32F103R6T6": "GD32F103R6",
+      "GD32F103T6U6": "GD32F103T6"
+    }
+  },
+  {
+    "profile": "gd32f10x",
+    "algorithm": "gd32f10x_md",
+    "kib": 64,
+    "chips": [
+      "GD32F101C8",
+      "GD32F101R8",
+      "GD32F101T8",
+      "GD32F101V8",
+      "GD32F103C8",
+      "GD32F103R8",
+      "GD32F103T8",
+      "GD32F103V8"
+    ],
+    "aliases": {
+      "GD32F101C8T6": "GD32F101C8",
+      "GD32F101R8T6": "GD32F101R8",
+      "GD32F101T8U6": "GD32F101T8",
+      "GD32F101V8T6": "GD32F101V8",
+      "GD32F103C8T6": "GD32F103C8",
+      "GD32F103R8T6": "GD32F103R8",
+      "GD32F103T8U6": "GD32F103T8",
+      "GD32F103V8T6": "GD32F103V8"
+    }
+  },
+  {
+    "profile": "gd32f10x",
+    "algorithm": "gd32f10x_md",
+    "kib": 128,
+    "chips": [
+      "GD32F101CB",
+      "GD32F101RB",
+      "GD32F101TB",
+      "GD32F101VB",
+      "GD32F103CB",
+      "GD32F103RB",
+      "GD32F103TB",
+      "GD32F103VB"
+    ],
+    "aliases": {
+      "GD32F101CBT6": "GD32F101CB",
+      "GD32F101RBT6": "GD32F101RB",
+      "GD32F101TBU6": "GD32F101TB",
+      "GD32F101VBT6": "GD32F101VB",
+      "GD32F103CBT6": "GD32F103CB",
+      "GD32F103RBT6": "GD32F103RB",
+      "GD32F103TBU6": "GD32F103TB",
+      "GD32F103VBT6": "GD32F103VB"
+    }
+  },
+  {
+    "profile": "gd32f10x_dual",
+    "algorithm": "gd32f10x_dual",
+    "kib": 768,
+    "chips": ["GD32F101RF", "GD32F101VF", "GD32F101ZF", "GD32F103RF", "GD32F103VF", "GD32F103ZF"],
+    "aliases": {
+      "GD32F101RFT6": "GD32F101RF",
+      "GD32F101VFT6": "GD32F101VF",
+      "GD32F101ZFT6": "GD32F101ZF",
+      "GD32F103RFT6": "GD32F103RF",
+      "GD32F103VFT6": "GD32F103VF",
+      "GD32F103ZFT6": "GD32F103ZF"
+    }
+  },
+  {
+    "profile": "gd32f10x_dual",
+    "algorithm": "gd32f10x_dual",
+    "kib": 1024,
+    "chips": ["GD32F101RG", "GD32F101VG", "GD32F101ZG", "GD32F103RG", "GD32F103VG", "GD32F103ZG"],
+    "aliases": {
+      "GD32F101RGT6": "GD32F101RG",
+      "GD32F101VGT6": "GD32F101VG",
+      "GD32F101ZGT6": "GD32F101ZG",
+      "GD32F103RGT6": "GD32F103RG",
+      "GD32F103VGT6": "GD32F103VG",
+      "GD32F103ZGT6": "GD32F103ZG"
+    }
+  },
+  {
+    "profile": "gd32f10x_dual",
+    "algorithm": "gd32f10x_dual",
+    "kib": 2048,
+    "chips": ["GD32F101RI", "GD32F101VI", "GD32F101ZI", "GD32F103RI", "GD32F103VI", "GD32F103ZI"],
+    "aliases": {
+      "GD32F101RIT6": "GD32F101RI",
+      "GD32F101VIT6": "GD32F101VI",
+      "GD32F101ZIT6": "GD32F101ZI",
+      "GD32F103RIT6": "GD32F103RI",
+      "GD32F103VIT6": "GD32F103VI",
+      "GD32F103ZIT6": "GD32F103ZI"
+    }
+  },
+  {
+    "profile": "gd32f10x_dual",
+    "algorithm": "gd32f10x_dual",
+    "kib": 3072,
+    "chips": ["GD32F101RK", "GD32F101VK", "GD32F101ZK", "GD32F103RK", "GD32F103VK", "GD32F103ZK"],
+    "aliases": {
+      "GD32F101RKT6": "GD32F101RK",
+      "GD32F101VKT6": "GD32F101VK",
+      "GD32F101ZKT6": "GD32F101ZK",
+      "GD32F103RKT6": "GD32F103RK",
+      "GD32F103VKT6": "GD32F103VK",
+      "GD32F103ZKT6": "GD32F103ZK"
+    }
+  },
+  {
+    "profile": "gd32f1x0",
+    "algorithm": "gd32f1x0_64",
+    "kib": 16,
+    "chips": [
+      "GD32F130C4",
+      "GD32F130F4",
+      "GD32F130G4",
+      "GD32F130K4",
+      "GD32F150C4",
+      "GD32F150G4",
+      "GD32F150K4",
+      "GD32F150R4"
+    ],
+    "aliases": {
+      "GD32F130C4T6": "GD32F130C4",
+      "GD32F130F4P6": "GD32F130F4",
+      "GD32F130F4P6TR": "GD32F130F4",
+      "GD32F130G4U6": "GD32F130G4",
+      "GD32F130G4U6TR": "GD32F130G4",
+      "GD32F130K4T6": "GD32F130K4",
+      "GD32F130K4U6": "GD32F130K4",
+      "GD32F150C4T6": "GD32F150C4",
+      "GD32F150G4U6": "GD32F150G4",
+      "GD32F150K4U6": "GD32F150K4",
+      "GD32F150R4T6": "GD32F150R4"
+    }
+  },
+  {
+    "profile": "gd32f1x0",
+    "algorithm": "gd32f1x0_64",
+    "kib": 32,
+    "chips": [
+      "GD32F130C6",
+      "GD32F130F6",
+      "GD32F130G6",
+      "GD32F130K6",
+      "GD32F150C6",
+      "GD32F150G6",
+      "GD32F150K6",
+      "GD32F150R6"
+    ],
+    "aliases": {
+      "GD32F130C6T6": "GD32F130C6",
+      "GD32F130F6P6": "GD32F130F6",
+      "GD32F130F6P6TR": "GD32F130F6",
+      "GD32F130G6U6": "GD32F130G6",
+      "GD32F130G6U6TR": "GD32F130G6",
+      "GD32F130K6T6": "GD32F130K6",
+      "GD32F130K6U6": "GD32F130K6",
+      "GD32F150C6T6": "GD32F150C6",
+      "GD32F150G6U6": "GD32F150G6",
+      "GD32F150K6U6": "GD32F150K6",
+      "GD32F150R6T6": "GD32F150R6"
+    }
+  },
+  {
+    "profile": "gd32f1x0",
+    "algorithm": "gd32f1x0_64",
+    "kib": 64,
+    "chips": [
+      "GD32F130C8",
+      "GD32F130F8",
+      "GD32F130G8",
+      "GD32F130K8",
+      "GD32F130R8",
+      "GD32F150C8",
+      "GD32F150G8",
+      "GD32F150K8",
+      "GD32F150R8"
+    ],
+    "aliases": {
+      "GD32F130C8T6": "GD32F130C8",
+      "GD32F130F8P6": "GD32F130F8",
+      "GD32F130F8P6TR": "GD32F130F8",
+      "GD32F130G8U6": "GD32F130G8",
+      "GD32F130G8U6TR": "GD32F130G8",
+      "GD32F130K8T6": "GD32F130K8",
+      "GD32F130K8U6": "GD32F130K8",
+      "GD32F130R8T6": "GD32F130R8",
+      "GD32F150C8T6": "GD32F150C8",
+      "GD32F150G8U6": "GD32F150G8",
+      "GD32F150K8U6": "GD32F150K8",
+      "GD32F150R8T6": "GD32F150R8"
+    }
+  },
+  {
+    "profile": "gd32f30x",
+    "algorithm": "gd32f30x_hd",
+    "kib": 128,
+    "chips": ["GD32F303CB", "GD32F303RB", "GD32F303VB"],
+    "aliases": {
+      "GD32F303CBT6": "GD32F303CB",
+      "GD32F303RBT6": "GD32F303RB",
+      "GD32F303VBT6": "GD32F303VB"
+    }
+  },
+  {
+    "profile": "gd32f30x",
+    "algorithm": "gd32f30x_hd",
+    "kib": 256,
+    "chips": ["GD32F303CC", "GD32F303RC", "GD32F303VC", "GD32F303ZC"],
+    "aliases": {
+      "GD32F303CCT6": "GD32F303CC",
+      "GD32F303CCT7": "GD32F303CC",
+      "GD32F303CCU6": "GD32F303CC",
+      "GD32F303CCU7": "GD32F303CC",
+      "GD32F303RCT6": "GD32F303RC",
+      "GD32F303RCT7": "GD32F303RC",
+      "GD32F303VCT6": "GD32F303VC",
+      "GD32F303ZCT6": "GD32F303ZC"
+    }
+  },
+  {
+    "profile": "gd32f30x",
+    "algorithm": "gd32f30x_hd",
+    "kib": 512,
+    "chips": ["GD32F303CE", "GD32F303RE", "GD32F303VE", "GD32F303ZE"],
+    "aliases": {
+      "GD32F303CET6": "GD32F303CE",
+      "GD32F303RET6": "GD32F303RE",
+      "GD32F303RET7": "GD32F303RE",
+      "GD32F303VET6": "GD32F303VE",
+      "GD32F303VET7": "GD32F303VE",
+      "GD32F303ZET6": "GD32F303ZE"
+    }
+  },
+  {
+    "profile": "gd32f30x_dual",
+    "algorithm": "gd32f303_dual",
+    "kib": 1024,
+    "chips": ["GD32F303CG", "GD32F303RG", "GD32F303VG", "GD32F303ZG"],
+    "aliases": {
+      "GD32F303CGT6": "GD32F303CG",
+      "GD32F303RGT6": "GD32F303RG",
+      "GD32F303VGT6": "GD32F303VG",
+      "GD32F303VGT7": "GD32F303VG",
+      "GD32F303ZGT6": "GD32F303ZG"
+    }
+  },
+  {
+    "profile": "gd32f30x_dual",
+    "algorithm": "gd32f303_dual",
+    "kib": 2048,
+    "chips": ["GD32F303RI", "GD32F303VI", "GD32F303ZI"],
+    "aliases": {
+      "GD32F303RIT6": "GD32F303RI",
+      "GD32F303VIT6": "GD32F303VI",
+      "GD32F303ZIT6": "GD32F303ZI"
+    }
+  },
+  {
+    "profile": "gd32f30x_dual",
+    "algorithm": "gd32f303_dual",
+    "kib": 3072,
+    "chips": ["GD32F303RK", "GD32F303VK", "GD32F303ZK"],
+    "aliases": {
+      "GD32F303RKT6": "GD32F303RK",
+      "GD32F303VKT6": "GD32F303VK",
+      "GD32F303ZKT6": "GD32F303ZK"
+    }
+  },
+  {
+    "profile": "gd32f3x0",
+    "algorithm": "gd32f3x0",
+    "kib": 16,
+    "chips": [
+      "GD32F310F4",
+      "GD32F330C4",
+      "GD32F330F4",
+      "GD32F330G4",
+      "GD32F330K4",
+      "GD32F350C4",
+      "GD32F350G4",
+      "GD32F350K4",
+      "GD32F350R4"
+    ],
+    "aliases": {
+      "GD32F310F4P6": "GD32F310F4",
+      "GD32F310F4P6TR": "GD32F310F4",
+      "GD32F330C4T6": "GD32F330C4",
+      "GD32F330F4P6": "GD32F330F4",
+      "GD32F330F4P6TR": "GD32F330F4",
+      "GD32F330G4U6": "GD32F330G4",
+      "GD32F330G4U6TR": "GD32F330G4",
+      "GD32F330K4T6": "GD32F330K4",
+      "GD32F330K4U6": "GD32F330K4",
+      "GD32F350C4T6": "GD32F350C4",
+      "GD32F350G4U6": "GD32F350G4",
+      "GD32F350G4U6TR": "GD32F350G4",
+      "GD32F350K4U6": "GD32F350K4",
+      "GD32F350R4T6": "GD32F350R4"
+    }
+  },
+  {
+    "profile": "gd32f3x0",
+    "algorithm": "gd32f3x0",
+    "kib": 32,
+    "chips": [
+      "GD32F310F6",
+      "GD32F310K6",
+      "GD32F330C6",
+      "GD32F330F6",
+      "GD32F330G6",
+      "GD32F330K6",
+      "GD32F350C6",
+      "GD32F350G6",
+      "GD32F350K6",
+      "GD32F350R6"
+    ],
+    "aliases": {
+      "GD32F310F6P6": "GD32F310F6",
+      "GD32F310F6P6TR": "GD32F310F6",
+      "GD32F310K6T6": "GD32F310K6",
+      "GD32F330C6T6": "GD32F330C6",
+      "GD32F330F6P6": "GD32F330F6",
+      "GD32F330F6P6TR": "GD32F330F6",
+      "GD32F330G6U6": "GD32F330G6",
+      "GD32F330G6U6TR": "GD32F330G6",
+      "GD32F330K6T6": "GD32F330K6",
+      "GD32F330K6U6": "GD32F330K6",
+      "GD32F350C6T6": "GD32F350C6",
+      "GD32F350G6U6": "GD32F350G6",
+      "GD32F350G6U6TR": "GD32F350G6",
+      "GD32F350K6U6": "GD32F350K6",
+      "GD32F350R6T6": "GD32F350R6"
+    }
+  },
+  {
+    "profile": "gd32f3x0",
+    "algorithm": "gd32f3x0",
+    "kib": 64,
+    "chips": [
+      "GD32F310C8",
+      "GD32F310F8",
+      "GD32F310G8",
+      "GD32F310K8",
+      "GD32F330C8",
+      "GD32F330F8",
+      "GD32F330G8",
+      "GD32F330K8",
+      "GD32F330R8",
+      "GD32F350C8",
+      "GD32F350G8",
+      "GD32F350K8",
+      "GD32F350R8"
+    ],
+    "aliases": {
+      "GD32F310C8T6": "GD32F310C8",
+      "GD32F310C8T7": "GD32F310C8",
+      "GD32F310F8P6": "GD32F310F8",
+      "GD32F310F8P6TR": "GD32F310F8",
+      "GD32F310G8U6": "GD32F310G8",
+      "GD32F310G8U6TR": "GD32F310G8",
+      "GD32F310G8U7": "GD32F310G8",
+      "GD32F310G8U7TR": "GD32F310G8",
+      "GD32F310K8T6": "GD32F310K8",
+      "GD32F310K8T7": "GD32F310K8",
+      "GD32F310K8U6": "GD32F310K8",
+      "GD32F330C8T6": "GD32F330C8",
+      "GD32F330C8T7": "GD32F330C8",
+      "GD32F330F8P6": "GD32F330F8",
+      "GD32F330F8P6TR": "GD32F330F8",
+      "GD32F330G8U6": "GD32F330G8",
+      "GD32F330G8U6TR": "GD32F330G8",
+      "GD32F330G8U7": "GD32F330G8",
+      "GD32F330G8U7TR": "GD32F330G8",
+      "GD32F330K8T6": "GD32F330K8",
+      "GD32F330K8T7": "GD32F330K8",
+      "GD32F330K8U6": "GD32F330K8",
+      "GD32F330R8T6": "GD32F330R8",
+      "GD32F350C8T6": "GD32F350C8",
+      "GD32F350G8U6": "GD32F350G8",
+      "GD32F350G8U6TR": "GD32F350G8",
+      "GD32F350K8U6": "GD32F350K8",
+      "GD32F350K8U7": "GD32F350K8",
+      "GD32F350R8T6": "GD32F350R8"
+    }
+  },
+  {
+    "profile": "gd32f3x0",
+    "algorithm": "gd32f3x0",
+    "kib": 128,
+    "chips": ["GD32F310CB", "GD32F330CB", "GD32F330RB", "GD32F350CB", "GD32F350KB", "GD32F350RB"],
+    "aliases": {
+      "GD32F310CBT6": "GD32F310CB",
+      "GD32F330CBT6": "GD32F330CB",
+      "GD32F330RBT6": "GD32F330RB",
+      "GD32F350CBT6": "GD32F350CB",
+      "GD32F350CBT7": "GD32F350CB",
+      "GD32F350KBU7": "GD32F350KB",
+      "GD32F350RBT6": "GD32F350RB"
+    }
+  },
+  {
+    "profile": "apm32f465",
+    "algorithm": "apm32_f4_sector",
+    "kib": 512,
+    "chips": ["APM32F465CE", "APM32F465KE", "APM32F465RE", "APM32F465VE"],
+    "aliases": {
+      "APM32F465CEU6": "APM32F465CE",
+      "APM32F465CEU6-R": "APM32F465CE",
+      "APM32F465KEU6": "APM32F465KE",
+      "APM32F465RET6": "APM32F465RE",
+      "APM32F465RET6-R": "APM32F465RE",
+      "APM32F465RET7": "APM32F465RE",
+      "APM32F465RET7-R": "APM32F465RE",
+      "APM32F465VET6": "APM32F465VE"
+    }
+  }
+]

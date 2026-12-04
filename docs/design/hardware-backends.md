@@ -16,7 +16,7 @@ EmberProbe 的运行链路中存在多类非 OpenOCD/GDB 后端能力，必须�
   - **采样磁盘归档与波形历史引擎**（`src/services/samplingArchive.js`、`src/chartHistoryWorker.js`）；
   - **内置 GDB/MI 与 DAP 调试适配器客户端**（`src/debug/`）：调试后端提供目标连接（如 GDB 端口或未来原生 DAP 适配器），GDB 客户端与变量/STL/RTOS 视图共享同一前端协议。
 
-这样划分后，新增硬件后端（如 `probe-rs`、XR-DAP 加速层、Wi-Fi/网络调试器或厂商自研探测协议）只需实现与硬件通信相关的分面，自动复用 ELF/DWARF、波形历史、SVD 外设、确认授权与 Agent/MCP 能力。
+这样划分后，新增硬件后端（如 XR-DAP 加速层、Wi-Fi/网络调试器或厂商自研探测协议）只需实现与硬件通信相关的分面，自动复用 ELF/DWARF、波形历史、SVD 外设、确认授权与 Agent/MCP 能力。
 
 ## 四层解耦架构
 
@@ -46,7 +46,8 @@ flowchart TD
     subgraph BACKENDS["硬件后端实现 (src/backends/<id>/)"]
         OOCD["openocd\n主后端 · USB/TCP"]
         EGDB["external-gdb\n显式外部 · TCP"]
-        FUTURE["probe-rs / xrdap / Wi-Fi / 自定义 PR 后端"]
+        PROBERS["probe-rs · USB"]
+        FUTURE["xrdap / Wi-Fi / 自定义 PR 后端"]
     end
 
     SB & LW & RTTUI & AGENT --> ORCH
@@ -108,7 +109,7 @@ flowchart TD
    - `normalizeConnectionIdentity()` 统一抽象 USB 序列号、TCP 端点、串口路径与 DAP 会话身份。
    - 匿名连接（`anonymous: true`，例如未提供设备唯一序列号或证书的纯 `host:port` / 串口端点）不得静默跳过写入或烧录确认，具体写保护仍服从 [Agent 信任边界](agent-trust-boundaries.md) 与 [动态变量写入](dynamic-variable-writes.md)。
    - 自定义后端的变量写入绑定到规范化的后端、设备或端点及目标。独立采样、托管调试与临时读取使用同一身份，多核暂停写入另绑定所选 DAP 会话。芯片控制在租约内重新解析连接，与最近一次读取所用的身份、后端和代次核对后才执行。
-   - `facets.flash.download` 提供侧栏下载。Agent 烧录和校验目前只允许内置 OpenOCD 执行，使用经过授权的私有 ELF 快照。其他烧录路由在请求让出探针前返回 `BACKEND_UNSUPPORTED`。
+   - `facets.flash.download` 提供侧栏下载。Agent 烧录和校验由内置 OpenOCD 和 probe-rs 执行，使用经过授权的私有 ELF 快照。其他烧录路由在请求让出探针前返回 `BACKEND_UNSUPPORTED`。
 5. **进程退出确认（`PROBE_EXIT_UNCONFIRMED`）**
    采样会话或托管服务停止时若无法确认底层进程/句柄释放，必须返回 `false` 或抛出 `PROBE_EXIT_UNCONFIRMED`，保持租约与错误态，禁止提前释放探针给后续操作。
 
@@ -126,7 +127,7 @@ flowchart TD
 `RttController` 不再直接操作 `net.Socket`、端口扫描或 OpenOCD `rtt server start` 命令，而是通过 `IRttTransport` 驱动：
 
 - OpenOCD 适配器提供 `OpenOcdRttTransport`（`src/backends/openocd/rttTransport.js`），保留本地 TCP 端口绑定、失败回滚、指数退避重连与停滞看门狗（`supportsStallWatchdog: true`）。
-- 未来原生流式后端（如 `probe-rs` 通过 stdio/IPC 推送字节块）只需实现 `startBlock`、`listChannels`、`openChannels`、`write`、`close`（并可设 `supportsStallWatchdog: false`），直接复用 `RttController` 的控制块解析、退避重试、环形缓冲、虚拟终端、日志录制与 Agent 审批流。
+- probe-rs 适配器在共享会话内调度有界 RTT 轮询和输入写入，并复用 `RttController` 的控制块解析、退避重试、环形缓冲、虚拟终端、日志录制与 Agent 审批流。
 - 手动启动 RTT 时，若采样叠加层声明 `rtt: false`，控制器先检查主后端能否同时承载采样与 RTT，再等待原会话退出。切换期间取消请求会阻止后续挂接。自动启动只借用现有兼容会话。`requiresSharedSampling()` 在切换和共享期间阻止重新选中不兼容的叠加层，通道回调只向本次挂接的缓冲区交付。
 
 ## 能力驱动前端与消息协议

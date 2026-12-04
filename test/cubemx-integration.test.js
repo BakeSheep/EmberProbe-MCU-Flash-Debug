@@ -27,7 +27,10 @@ const { loadProvider } = require("./helpers/load-provider");
     }
     let scans = 0;
     const Provider = loadProvider(
-        { window: { showInformationMessage() {}, showWarningMessage() {} } },
+        {
+            window: { showInformationMessage() {}, showWarningMessage() {} },
+            workspace: { getConfiguration: () => ({ get: (_key, fallback) => fallback }) }
+        },
         {
             "./autoDetect": { detectWorkspace: async () => ({}) }
         }

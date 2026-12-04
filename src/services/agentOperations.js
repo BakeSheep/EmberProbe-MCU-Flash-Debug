@@ -8,6 +8,7 @@ const { SYSTEM_CLOCK } = require("../samplingClock");
 const { listSymbols } = require("./agentSymbolList");
 const { livePanelTabId } = require("./livePanelRegistry");
 const { detectWorkspace } = require("../autoDetect");
+const { assertNativeElf } = require("./nativeSamplingService");
 
 // What the Agent Bridge routes do on the probe: reads and multi-sample runs on their own short probe session (or the
 // running sampling/debug session), sampling control, watch list additions, CSV export, fault reads, CubeMX runs and
@@ -519,7 +520,7 @@ class AgentOperations {
                     ...(variableErrors.length ? { partial: true, variableErrors } : {})
                 };
             },
-            { syncStatus, total: count, allowPausedDebugRead: true }
+            { syncStatus, total: count, allowPausedDebugRead: true, elf: elfResult.elf }
         );
     }
     async withProbe(handler, options = {}) {
@@ -546,10 +547,12 @@ class AgentOperations {
                 ? this.host._sampling.session
                 : null;
         let temporary = false;
+        let managed;
         let source = "active-sampling";
         if (!session && options.allowPausedDebugRead) {
             session = selectPausedDebugReadSession(this.host._debugBridge);
             if (session) {
+                managed = this.host.debugLaunch.managedServer;
                 this.host._writes.assertGroupedReadElf();
                 source = "debug-session";
             } else if (
@@ -557,18 +560,18 @@ class AgentOperations {
                 this.host.debugLaunch.managedSessionId &&
                 this.host._debugBridge.agentStatus().state === "running"
             ) {
-                const managed = this.host.debugLaunch.managedServer;
-                if (managed.capabilities?.runtimeRead === false)
+                const server = (managed = this.host.debugLaunch.managedServer);
+                if (server.capabilities?.runtimeRead === false)
                     throw Object.assign(new Error("Pause the selected core before reading multicore memory"), {
                         code: "DEBUG_RUNTIME_READ_UNSUPPORTED"
                     });
                 session = options.peripheralAccess
-                    ? managed
+                    ? server
                     : {
                           readOnce: async (items) => {
                               const plan = this.host._sampling.runtimeRamPlan(items, true);
                               const epoch = this.host._debugBridge.stopEpoch;
-                              const samples = await managed.readOnce(plan.allowed);
+                              const samples = await server.readOnce(plan.allowed);
                               if (
                                   this.host._debugBridge.stopEpoch !== epoch ||
                                   this.host._debugBridge.agentStatus().state !== "running"
@@ -630,7 +633,11 @@ class AgentOperations {
             try {
                 const sessionHandlers = {
                     onConnectionConfirmed: () => {
-                        if (!operationLease.released && this.readSession === session)
+                        if (
+                            session.options?.samplingBackend !== "probe-rs" &&
+                            !operationLease.released &&
+                            this.readSession === session
+                        )
                             void this.host._probeConnectionService.recordSuccess(session.options);
                     }
                 };
@@ -646,6 +653,7 @@ class AgentOperations {
                     });
                     assertActive();
                     router.assertOperationCurrent(resolved, "sampling", { allowOverlay: false });
+                    if (options.elf) assertNativeElf({ options: preparedOptions }, options.elf);
                     session = resolved.facet.createSession(
                         { ...preparedOptions, backendId: resolved.backend.id },
                         sessionHandlers,
@@ -732,6 +740,7 @@ class AgentOperations {
                         code: "AGENT_READ_CANCELLED"
                     });
             }
+            if (options.elf) assertNativeElf(managed || session, options.elf);
             const result = await handler({ session, source, temporary });
             completed = true;
             return result;

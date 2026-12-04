@@ -6,13 +6,29 @@
     // The backend environment banner in the sidebar's global notice area: checking and preparing show progress,
     // anything but ready stays as an actionable notice. Supports both legacy `openocdStatus` messages and generic
     // `backendHealthStatus` / `backendStatus` messages so additional backends require zero frontend changes.
-    function create({ api, uiState, setNotice, clearNotice }) {
+    function create({ api, uiState, setNotice, clearNotice, initialBackend = "openocd" }) {
         let last = uiState.sidebarStatus?.openocd || null;
         let lastHealth = uiState.sidebarStatus?.backendHealth || null;
         let backendStatus = uiState.sidebarStatus?.backend || null;
+        function clearStored() {
+            if (uiState.sidebarStatus && "openocd" in uiState.sidebarStatus) {
+                delete uiState.sidebarStatus.openocd;
+                api?.setState?.(uiState);
+            }
+        }
         function render(message) {
+            if ((backendStatus?.backend || initialBackend) !== "openocd") {
+                last = null;
+                clearStored();
+                return clearNotice("global", "openocd");
+            }
             const m = message || last;
             if (!m) return;
+            if (m.state === "hidden") {
+                last = null;
+                clearStored();
+                return clearNotice("global", "openocd");
+            }
             last = m;
             uiState.sidebarStatus ||= {};
             const { state, key, params, message: text } = m;
@@ -79,6 +95,7 @@
                 clearNotice("global", "backend-switch");
             }
             if (message.backend === "openocd") clearNotice("global", "backend-health");
+            else render();
         }
         return {
             render() {

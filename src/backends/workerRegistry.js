@@ -72,6 +72,11 @@ registerWorkerSessionFactory("openocd", (config, handlers) => {
     return new ManagedOpenOcdSession(config, handlers);
 });
 
+registerWorkerSessionFactory("probe-rs", (config, handlers) => {
+    const { ProbeRsSamplingSession } = require("../probeRsSession");
+    return new ProbeRsSamplingSession(config, handlers);
+});
+
 module.exports = {
     registerWorkerSessionFactory,
     unregisterWorkerSessionFactory,

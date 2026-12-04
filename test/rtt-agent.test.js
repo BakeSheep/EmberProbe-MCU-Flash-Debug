@@ -428,6 +428,26 @@ function writeFixture() {
         assert.strictEqual(storage.get("agent.rttInputTrusted"), undefined, "once never remembers");
     });
 
+    await scenario("native RTT approvals cannot move between selected USB probes", async () => {
+        const { host, routes, writes } = writeFixture();
+        let probe = "c251:f001:LU_2022_8888";
+        host._rtt.nativeInputIdentity = () => ({
+            backend: "probe-rs",
+            probe,
+            target: "STM32H750VB",
+            elfPath: "C:/fw/app.elf",
+            elfSha256: "abc"
+        });
+        const params = { channel: 0, text: "status" };
+        const plan = await routes["rtt.write"](params);
+        assert.equal(plan.probe, probe);
+        probe = "c251:f001:another";
+        await assert.rejects(routes["rtt.write"]({ ...params, confirmationId: plan.confirmationId }), {
+            code: "RTT_INPUT_CONFIRMATION_INVALID"
+        });
+        assert.deepEqual(writes, []);
+    });
+
     await scenario("A remembered RTT input grant covers one channel of one firmware build", async () => {
         const { host, routes, writes } = writeFixture();
         await assert.rejects(routes["rtt.write"]({ text: "a", remember: true }), {

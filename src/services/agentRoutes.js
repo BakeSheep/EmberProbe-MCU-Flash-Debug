@@ -1,12 +1,29 @@
 "use strict";
 const { listProbes } = require("../hardware/probeInventory");
-const { normalizeInventoryQuery } = require("../hardware/probeProfile");
+const { matchesUsbIds, normalizeInventoryQuery } = require("../hardware/probeProfile");
 const { AgentDebugInspection } = require("./agentDebugInspection");
 const { RttAgentService } = require("./rttAgentService");
 const { AgentDataBreakpoints } = require("./agentDataBreakpoints");
 
+const FEATURES = {
+    "flash.authorize": "flash",
+    "flash.execute": "flash",
+    "flash.verify": "flash",
+    "rtt.start": "rtt",
+    "rtt.write": "rtt",
+    "variables.write": "variables",
+    "variables.read": "variables",
+    "variables.sample": "sampling",
+    "target.control": "targetControl",
+    "fault.read": "fault",
+    "peripherals.read": "peripherals",
+    "peripherals.write": "peripherals",
+    "debug.start": "debug"
+};
+
 function createAgentRoutes(host, probes = listProbes) {
     const listProbes = probes;
+    const externalDebug = () => host._debugBridge?.activeSession?.configuration?.servertype === "external";
     let inspection;
     const rtt = new RttAgentService(host);
     // One instance keeps the handle table shared by inspect, evaluate and memory reads.
@@ -18,20 +35,39 @@ function createAgentRoutes(host, probes = listProbes) {
             bridge: host._debugBridge,
             group: host._sidebarDataBreakpoints
         }));
-    return {
+    const routes = {
         "config.get": async (params) => {
             const snapshot = await host._configurationSnapshot();
-            if (params?.resolveOpenOcd === true)
+            if (params?.resolveOpenOcd === true) {
+                if (snapshot.backend === "probe-rs") {
+                    try {
+                        host._samplingConfiguration?.assertAvailable("flash");
+                        return snapshot;
+                    } catch (error) {
+                        return { ...snapshot, flashUnavailable: { code: error.code, message: error.message } };
+                    }
+                }
+                host._samplingConfiguration?.assertAvailable("flash");
                 return {
                     ...snapshot,
                     resolvedOpenOcdPath: await host._agentFlashService.resolveOpenOcd(snapshot.openocdPath)
                 };
+            }
             return snapshot;
         },
         "probe.list": async (params = {}) => {
             const query = normalizeInventoryQuery(params);
             const [inventory, selectedId] = await Promise.all([
-                listProbes(query.vidPid.length ? query : { family: query.family }),
+                host._samplingConfiguration?.status().backend === "probe-rs"
+                    ? host._connectedProbes.scan().then((native) => ({
+                          ...native,
+                          devices: native.devices.filter(
+                              (device) =>
+                                  matchesUsbIds(device, query.vidPid) &&
+                                  (query.family === "all" || device.family === query.family)
+                          )
+                      }))
+                    : listProbes(query.vidPid.length ? query : { family: query.family }),
                 // Resolved against every connected probe, so a filtered list cannot make a device look unique.
                 // The marker is informational; failing to resolve it never fails the listing.
                 Promise.resolve()
@@ -127,17 +163,37 @@ function createAgentRoutes(host, probes = listProbes) {
             return host._rtosViewService.refresh(params?.includeStackUsage !== false);
         },
         "debug.select": (params) => host._selectDebugSession(params || {}),
-        "debug.start": (params) => host._debugControlService.start(params || {}),
+        "debug.start": (params) => {
+            if (host._samplingConfiguration?.status?.()?.backend === "probe-rs" && params?.attach !== true)
+                throw Object.assign(new Error("Use the Flash confirmation flow before attaching with probe-rs"), {
+                    code: "FLASH_CONFIRMATION_REQUIRED",
+                    retryable: false
+                });
+            return host._debugControlService.start(params || {});
+        },
         "debug.control": (params) => host._debugControlService.control(params || {}),
         "debug.breakpoints.list": async () => ({
             ...(await host._debugControlService.listBreakpoints()),
             dataBreakpoints: await dataBreakpoints().list()
         }),
         // Data breakpoints are the sidebar's watchpoint group in the built-in debugger, not VS Code breakpoints.
-        "debug.breakpoints.update": (params) =>
-            params?.type === "data"
-                ? dataBreakpoints().update(params)
-                : host._debugControlService.updateBreakpoints(params || {})
+        "debug.breakpoints.update": (params) => {
+            if (params?.type !== "data") return host._debugControlService.updateBreakpoints(params || {});
+            if (!externalDebug()) host._samplingConfiguration?.assertAvailable("dataBreakpoints");
+            return dataBreakpoints().update(params);
+        }
     };
+    for (const [method, feature] of Object.entries(FEATURES)) {
+        const handle = routes[method];
+        routes[method] = (...args) => {
+            const usesExternalDap =
+                (feature === "variables" || feature === "sampling" || feature === "peripherals") &&
+                externalDebug() &&
+                host._debugBridge.paused;
+            if (!usesExternalDap) host._samplingConfiguration?.assertAvailable(feature);
+            return handle(...args);
+        };
+    }
+    return routes;
 }
 module.exports = { createAgentRoutes };

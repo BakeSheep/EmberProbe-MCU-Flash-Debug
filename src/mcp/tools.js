@@ -350,7 +350,7 @@ const TOOLS = [
         toolset: "core",
         title: "Verify firmware",
         description:
-            "Compare on-chip Flash with the ELF without programming; briefly halts the target. Always one-time approval.",
+            "Compare on-chip Flash with the ELF without programming. OpenOCD briefly halts the target. Requires approval unless covered by the workspace full-access grant.",
         methods: ["flash.authorize", "flash.verify"],
         kind: "flash",
         operation: "flash.verify",

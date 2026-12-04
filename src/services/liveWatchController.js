@@ -14,6 +14,7 @@ const { startStandaloneSamplingSession, stopSamplingSession, exitUnconfirmed } =
 const { collectRuntimeHistoryLeaves } = require("./liveWatchService");
 const { RuntimeSampleHold } = require("./runtimeSampleHold");
 const { HostLoopDelay } = require("./hostLoopDelay");
+const { assertNativeElf, nativeElfMatches } = require("./nativeSamplingService");
 const {
     validateManagedReadPlan,
     partitionManagedReadPlan,
@@ -111,10 +112,26 @@ class LiveWatchController {
         this._sidebarFrames = [];
         this._sidebarTimer = null;
         this.lastDisconnect = null;
+        this.lastStartError = null;
     }
     // A new ELF has other RAM sections.
     invalidateRuntimeRam() {
         this._runtimeRamCache = null;
+        const session = this.nativeVariableSession();
+        if (!session) return;
+        session.setSamplingEnabled(false);
+        this.discardPendingSamples();
+        if (this.host._debugBridge.paused) {
+            this.host._debugReadPlanKey = null;
+            this.host._debugBridge.refreshSnapshot();
+        }
+    }
+    nativeVariableSession() {
+        const session = this.host.debugLaunch?.managedServer || this.session;
+        return session?.options?.samplingBackend === "probe-rs" ? session : null;
+    }
+    nativeElfMatches() {
+        return nativeElfMatches(this.nativeVariableSession(), this.host._elfService?.cache?.elf);
     }
     // A new debug server reports rejected and over-budget runtime reads afresh.
     resetRuntimeNotices() {
@@ -148,6 +165,7 @@ class LiveWatchController {
     configureManagedRuntimeWatch() {
         const server = this.host.debugLaunch.managedServer;
         if (!server || server.capabilities?.runtimeRead === false) return [];
+        assertNativeElf(server, this.host._elfService?.cache?.elf);
         const plan = this.runtimeRamPlan(this.activeReadPlan());
         const itemKey = (items) => items.map((item) => `${item.name}:${item.address}:${item.size}`).join("|");
         const deniedKey = itemKey(plan.denied);
@@ -204,6 +222,7 @@ class LiveWatchController {
     // plan deduplicates by variable name using the wider width, so one read serves every consumer. Composites
     // (structs/arrays) expand into leaf reads merged over the variable's whole address range.
     activeReadPlan() {
+        if (!this.nativeElfMatches()) return [];
         const lists = [];
         const expansions = [];
         for (const entry of this.chartConsumers()) {
@@ -268,9 +287,14 @@ class LiveWatchController {
         return this._runtimeRamCache;
     }
     applySamplingPlan(session, active) {
+        assertNativeElf(session, this.host._elfService?.cache?.elf);
         let ramSectionRanges = [];
+        let readSectionRanges;
         try {
-            ramSectionRanges = writableRamSectionRanges(this.host.readElfSymbols().memory?.sections);
+            const sections = this.host.readElfSymbols().memory?.sections;
+            ramSectionRanges = writableRamSectionRanges(sections);
+            if (session !== this.host.debugLaunch?.managedServer && session.options?.samplingBackend === "probe-rs")
+                readSectionRanges = runtimePointerRanges(sections);
         } catch {
             /* Without an ELF only overlapping or adjacent reads are merged. */
         }
@@ -287,6 +311,7 @@ class LiveWatchController {
                 graphItems,
                 sidebarItems,
                 ramSectionRanges,
+                ...(readSectionRanges ? { readSectionRanges } : {}),
                 graphIntervalMs: this.intervalMs,
                 unlimited: this.unlimitedEnabled(),
                 preserveSidebarFrames: this.hasDynamicWriteCards()
@@ -371,6 +396,11 @@ class LiveWatchController {
     async refreshSamplingPlan() {
         if (this.closing || this.exitUnconfirmed) return;
         this._refreshPointerPeripherals();
+        if (!this.nativeElfMatches()) {
+            this.nativeVariableSession()?.setSamplingEnabled(false);
+            this.host._postConsumerStatuses(this.status());
+            return;
+        }
         const active = this.activeReadPlan();
         // A changed plan (watch list, opened paths) gives runtime trees a new shape; keep no old ones.
         const holdKey = active
@@ -392,6 +422,8 @@ class LiveWatchController {
                 this.host.debugLaunch.managedSessionId &&
                 !this.host._debugBridge.paused
             ) {
+                const server = this.host.debugLaunch.managedServer;
+                const native = server.options?.samplingBackend === "probe-rs";
                 try {
                     const allowed = this.configureManagedRuntimeWatch();
                     const enabled = this.host._samplingCoordinator.setRuntimeEnabled(
@@ -408,11 +440,13 @@ class LiveWatchController {
                         key: enabled
                             ? "live.debugRuntimeSampling"
                             : allowed.length
-                              ? "live.debugTclDegraded"
+                              ? native
+                                  ? "live.nativeSamplingDegraded"
+                                  : "live.debugTclDegraded"
                               : "live.needVar",
                         source: this.host.debugLaunch.managedServer.options?.backendId || "openocd",
                         canRead: enabled,
-                        canWrite: enabled,
+                        canWrite: enabled && server.capabilities?.write !== false,
                         snapshotReady: enabled,
                         intentEnabled: this.intent,
                         running: this.intent
@@ -464,8 +498,14 @@ class LiveWatchController {
                 }
                 // Closing the last tree keeps the connection, so opening one again need not reconnect.
                 this.applySamplingPlan(this.session, active);
+                const resumed =
+                    this.intent &&
+                    this.session.options?.samplingBackend === "probe-rs" &&
+                    !this.session.samplingEnabled &&
+                    !this.session.stopped &&
+                    this.session.setSamplingEnabled(true);
                 if (waiting) this.host._postConsumerStatuses({ key: "live.needVar" });
-                else if (this._treesClosedSession === this.session)
+                else if (resumed || this._treesClosedSession === this.session)
                     this.host._postConsumerStatuses({ key: "sb.sampling" });
                 this._treesClosedSession = waiting ? this.session : null;
             } else {
@@ -611,12 +651,14 @@ class LiveWatchController {
         } catch {
             adapterSpeedKhz = 0;
         }
-        const adaptive = samplingAdapterSpeedKhz === 0;
         const session = this.session && !this.host?._debugBridge?.hasSession ? this.session : null;
+        const fixedClock = false;
+        const adaptive = samplingAdapterSpeedKhz === 0;
         const stats = typeof session?.stats === "function" ? session.stats() : null;
         const adaptiveStats = stats?.adaptiveSpeed || null;
         if (adaptive) this.captureAdaptiveSpeed(stats);
-        const effectiveKhz = stats?.adapterSpeedKhz > 0 ? stats.adapterSpeedKhz : null;
+        const reportedKhz = stats?.adapterSpeedKhz || stats?.linkSpeedKhz;
+        const effectiveKhz = reportedKhz > 0 ? reportedKhz : null;
         const adaptiveEffectiveKhz = adaptive
             ? adapterSpeedKhz > 0
                 ? adapterSpeedKhz
@@ -630,6 +672,7 @@ class LiveWatchController {
         return {
             type: "samplingSpeedConfig",
             adaptive,
+            fixedClock,
             samplingAdapterSpeedKhz,
             adapterSpeedKhz,
             effectiveKhz,
@@ -831,6 +874,13 @@ class LiveWatchController {
         if (!discard && frames.length)
             this.host._webviewView?.webview.postMessage({ type: "sidebarSampleBatch", frames });
     }
+    discardPendingSamples() {
+        for (const entry of this.host._livePanels?.values() || []) {
+            entry._pendingScalars = [];
+            entry._pendingComposites = [];
+        }
+        this.flushSidebarSamples(true);
+    }
     syncSidebarSamples(post) {
         const scalars = [];
         const composites = [];
@@ -877,6 +927,7 @@ class LiveWatchController {
         }
     }
     handleRawSamples(samples, t, consumers) {
+        if (!this.nativeElfMatches()) return;
         // Every source (managed sampling, worker, paused DAP reads) passes the same hold, so a runtime
         // object keeps its last consistent tree through transient misses (see runtimeSampleHold.js).
         samples = (this.host._runtimeSampleHold ||= new RuntimeSampleHold()).apply(samples, t);
@@ -1073,6 +1124,19 @@ class LiveWatchController {
                 snapshotReady: false,
                 key: "live.samplingReconnecting"
             });
+        if (status.source !== "dap" && session?.capabilities?.write === false)
+            Object.assign(status, { canWrite: false, haltWrite: false });
+        if (this.intent && !this.closing && !this.exitUnconfirmed && !this.nativeElfMatches())
+            Object.assign(status, {
+                key: "live.nativeElfMismatch",
+                canRead: false,
+                canWrite: false,
+                snapshotReady: false
+            });
+        if (session?.options?.samplingBackend === "probe-rs" && status.source !== "dap") {
+            status.source = "probe-rs";
+            status.guardedWrite = session.capabilities?.guardedWrite === true;
+        }
         status.intervalMs = this.intervalMs;
         status.frequencyHz = this.frequencyHz;
         status.effectiveIntervalMs = stats?.effectiveIntervalMs ?? this.intervalMs;
@@ -1081,6 +1145,7 @@ class LiveWatchController {
         status.consumers = stats?.consumers;
         status.sidebarTargetHz = 20;
         status.p95DurationMs = stats?.p95DurationMs ?? 0;
+        if (Number.isFinite(stats?.linkSpeedKhz)) status.linkSpeedKhz = stats.linkSpeedKhz;
         status.missedDeadlines = stats?.missedDeadlines ?? 0;
         status.unlimited = stats?.unlimited ?? this.unlimitedEnabled();
         status.unlimitedActive = stats?.unlimitedActive === true;
@@ -1115,6 +1180,7 @@ class LiveWatchController {
         status.pauseReason =
             stats?.pauseReason ?? (this.host._samplingCoordinator.backpressured ? "archive_backpressure" : null);
         if (this.lastDisconnect) status.lastDisconnect = this.lastDisconnect;
+        if (this.lastStartError) status.lastStartError = this.lastStartError;
         return withWriteAccessStatus(status);
     }
     // Stops the event-loop monitor; status() starts it again while sampling runs.
@@ -1154,6 +1220,7 @@ class LiveWatchController {
         if (this.stopPromise || this._startPromise)
             return Promise.reject(Object.assign(new Error(this.host._t("live.starting")), { code: "PROBE_BUSY" }));
         this.host._historyFeed.resetWarnings();
+        this.lastStartError = null;
         const generation = (this._startGeneration = (this._startGeneration || 0) + 1);
         const agentChart = consumer === "agent" && !this.agentChart && !this.host._livePanels.size;
         if (agentChart) {
@@ -1162,13 +1229,19 @@ class LiveWatchController {
         }
         this._startPromise = this._start(intervalMs, interactive, generation)
             .catch((error) => {
-                if (generation === this._startGeneration && this.intent && !this.session) {
+                const native = this.session?.options?.samplingBackend === "probe-rs";
+                if (generation === this._startGeneration && this.intent && (!this.session || native)) {
                     this.intent = false;
                     this.host._samplingCoordinator.setDebugIntent(this.host._debugBridge, false);
+                    if (native && !this.session.stopped) this.session.setSamplingEnabled(false);
                 }
                 if (agentChart) {
                     this.agentChart = null;
                     this.invalidateConsumerTypes();
+                }
+                if (generation === this._startGeneration) {
+                    this.lastStartError = serializeError(error);
+                    this.host._postConsumerStatuses(toUiError(error), true);
                 }
                 throw error;
             })
@@ -1188,6 +1261,14 @@ class LiveWatchController {
             return;
         }
         this.host._externalDebug?.assertPhysicalAvailable();
+        const configuration = this.host._samplingConfiguration;
+        configuration?.assertAvailable("sampling");
+        const backendGeneration = configuration?.currentGeneration?.();
+        const isStarting = (lease) => {
+            if (generation !== this._startGeneration || lease?.released) return false;
+            configuration?.assertGeneration?.(backendGeneration, "sampling");
+            return true;
+        };
         if (this.host._chartHistory) {
             const maxBytes =
                 validation.clampInteger(
@@ -1220,6 +1301,7 @@ class LiveWatchController {
         if (this.host._agentOps.readRunning)
             throw Object.assign(new Error(this.host._t("live.agentReading")), { i18nKey: "live.agentReading" });
         if (this.starting) throw Object.assign(new Error(this.host._t("live.starting")), { i18nKey: "live.starting" });
+        if (!isStarting()) return;
         let debuggerCfg = null;
         let mcuCore = null;
         if (!this.host._backendRouter) {
@@ -1234,7 +1316,8 @@ class LiveWatchController {
             await this.host._elfService.ready();
             await this.host._elfView.rebindPromise;
         }
-        if (generation !== this._startGeneration) return;
+        if (!isStarting()) return;
+        assertNativeElf(this.nativeVariableSession(), this.host._elfService?.cache?.elf);
         {
             this.lastDisconnect = null;
             this.intent = true;
@@ -1305,11 +1388,11 @@ class LiveWatchController {
             this.host._postConsumerStatuses({ key: "sb.sampling" });
             return;
         }
-        if (generation !== this._startGeneration) return;
+        if (!isStarting()) return;
         // RTT yields its own probe hold and re-attaches by borrowing this session once it is running.
         const rttYielded = this.host._rtt?.yieldForRestart("liveWatch");
         if (rttYielded) await rttYielded;
-        if (generation !== this._startGeneration) return;
+        if (!isStarting()) return;
         const startingLease = this.host._probeCoordinator.acquire("liveStart");
         this._startLease = startingLease;
         try {
@@ -1322,9 +1405,10 @@ class LiveWatchController {
                 debuggerCfg,
                 mcuCore
             });
-            if (!session || this.session !== session || startingLease.released || generation !== this._startGeneration)
-                return;
+            if (!session || this.session !== session || !isStarting(startingLease)) return;
+            assertNativeElf(session, this.host._elfService?.cache?.elf);
             this.captureAdaptiveSpeed(session);
+            this.broadcastSamplingSpeedState();
             this.host._samplingCoordinator.setDeliveryHold(session);
             session.setSamplingEnabled(!!this.intent);
             this._lease = startingLease.transition("liveWatch");
@@ -1346,19 +1430,10 @@ class LiveWatchController {
                     this._lease?.release();
                     this.exitUnconfirmed = false;
                 } catch (cleanupError) {
-                    error = cleanupError;
+                    if (this.session?.options?.samplingBackend !== "probe-rs") error = cleanupError;
                 }
             }
             this.consumers.clear();
-            this.host._postConsumerStatuses(
-                {
-                    key: error.i18nKey,
-                    params: error.i18nParams,
-                    message: error.message,
-                    diagnostic: serializeError(error)
-                },
-                true
-            );
             throw error;
         } finally {
             if (!this.session) startingLease.release();

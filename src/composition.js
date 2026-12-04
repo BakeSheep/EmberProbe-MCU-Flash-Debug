@@ -24,6 +24,7 @@ const { CubeMxConfiguration } = require("./services/cubemxConfiguration");
 const { CubeMxFirmware } = require("./services/cubemxFirmware");
 const { ConfigurationStore } = require("./services/configurationStore");
 const { FlashService } = require("./services/flashService");
+const { NativeFlashService } = require("./services/nativeFlashService");
 const { FirmwareRecord } = require("./services/firmwareRecord");
 const { AgentFlashService } = require("./services/agentFlashService");
 const { FaultService } = require("./services/faultService");
@@ -60,6 +61,8 @@ const { compactSamplingArchive } = require("./services/samplingArchiveCompaction
 const { ChartHistoryService } = require("./services/chartHistoryService");
 const { RttController } = require("./services/rttController");
 const { RttTerminalService } = require("./services/rttTerminalService");
+const { NativeSamplingService } = require("./services/nativeSamplingService");
+const { SamplingConfiguration } = require("./services/samplingConfiguration");
 const { createDefaultBackendRegistry, BackendRouter } = require("./backends");
 
 function activeOperationNames(host, probeCoordinator, debugBridge) {
@@ -184,6 +187,14 @@ function createProbeServices(host, context, vscode) {
         context,
         cacheKeys: CACHE_KEYS,
         chipInfo,
+        nativeBackend: () => host._samplingConfiguration?.status().backend === "probe-rs",
+        nativeSettings: () => JSON.stringify(host._samplingConfiguration.chipChoiceSettings()),
+        nativeSessionCurrent: (session) => host._nativeSamplingService.isCurrent(session.options),
+        nativeSession: () =>
+            [host.debugLaunch.managedServer, host._sampling.session, host._rtt?.currentNativeSession()].find(
+                (session) => session?.options?.samplingBackend === "probe-rs" && !session.stopped
+            ),
+        nativeRead: (cwd) => host._nativeSamplingService.readChip(cwd),
         coordinator: probeCoordinator,
         t: (key, params) => host._t(key, params),
         resolveExecutable: (executable) => host._resolveOpenOcdPath(executable),
@@ -263,7 +274,8 @@ function createSamplingServices(host, context, vscode) {
             host._syncDebugSampleContext();
             host._sidebarDataBreakpoints?.changed();
             host._postProbeOperationStatus();
-            host._postConsumerStatuses(status, !!status.error);
+            const sampling = host._sampling;
+            host._postConsumerStatuses(sampling.nativeElfMatches() ? status : sampling.status(), !!status.error);
             host._postPeripheralDebugStatus();
         },
         onError: (error) => host._postLive({ type: "liveError", ...toUiError(error) }),
@@ -385,7 +397,14 @@ function createWorkspaceServices(host, context, vscode, fullAccess) {
         context,
         checker: openocdChecker,
         getLang: () => host._lang,
-        onStatus: (status) => host._webviewView?.webview.postMessage({ type: "openocdStatus", ...status })
+        onStatus: (status) => {
+            if (host._samplingConfiguration?.status().backend === "probe-rs") {
+                if (status?.state === "hidden")
+                    host._webviewView?.webview.postMessage({ type: "openocdStatus", state: "hidden" });
+                return;
+            }
+            host._webviewView?.webview.postMessage({ type: "openocdStatus", ...status });
+        }
     });
     const svdManager = new SvdManager({
         workerPath: path.join(__dirname, "svdWorker.js"),
@@ -418,12 +437,15 @@ function createWorkspaceServices(host, context, vscode, fullAccess) {
 }
 
 // Agent flashing, the Bridge with its instance registry, and the MCP server definition.
-function createAgentServices(host, context, vscode, { probeCoordinator, flashAuthorization }) {
+function createAgentServices(host, context, vscode, { probeCoordinator, flashAuthorization, nativeFlash }) {
     const agentFlashService = new AgentFlashService({
         getConfig: () => host._configurationStore.snapshot(),
         resolveExecutable: (executable) => host._resolveOpenOcdPath(executable),
         coordinator: probeCoordinator,
         authorization: flashAuthorization,
+        nativeFlash,
+        cwd: () => host._commandContext().cwd,
+        assertFlashAvailable: () => host._samplingConfiguration.assertAvailable("flash"),
         prepare: (options, settings) => host._probeConnectionService.prepare(options, settings),
         recordSuccess: (connection) => host._probeConnectionService.recordSuccess(connection),
         recordFlashed: (entry) => host._firmwareRecord.record(entry),
@@ -549,6 +571,11 @@ function createServices(host, context, { vscode }) {
         authorization: peripheralWriteAuthorization
     });
     const firmwareRecord = new FirmwareRecord(context.workspaceState);
+    const nativeFlash = new NativeFlashService({
+        prepareConnection: (cwd) => host._nativeSamplingService.prepareStandalone(cwd, true),
+        getConfig: () => host._configurationStore.snapshot(),
+        forgetFirmware: () => firmwareRecord.forget()
+    });
     const writeAuthorization = new WriteAuthorization(context.workspaceState, { fullAccess });
     const rttInputAuthorization = new RttInputAuthorization(context.workspaceState, { fullAccess });
     const backendRegistry = createDefaultBackendRegistry(host, { vscode });
@@ -568,20 +595,34 @@ function createServices(host, context, { vscode }) {
     return {
         ...probe,
         ...sampling,
+        samplingConfiguration: new SamplingConfiguration({ host, vscode }),
+        nativeSamplingService: new NativeSamplingService({
+            extensionPath: context.extensionPath,
+            snapshot: () => host._configurationStore.snapshot(),
+            selection: () => host._probeConnectionService.getSuccessfulConnection(),
+            inventory: () => host._connectedProbes.scan(),
+            getBackendGeneration: () => host._samplingConfiguration.currentGeneration()
+        }),
         ...createWorkspaceServices(host, context, vscode, fullAccess),
-        ...createAgentServices(host, context, vscode, { probeCoordinator: probe.probeCoordinator, flashAuthorization }),
+        ...createAgentServices(host, context, vscode, {
+            probeCoordinator: probe.probeCoordinator,
+            flashAuthorization,
+            nativeFlash
+        }),
         backendRegistry,
         backendRouter,
         runtimeSampleHold: new RuntimeSampleHold(),
         samplingCoordinator: new SamplingCoordinator(),
-        rtosViewService: new RtosViewService(debugBridge),
+        rtosViewService: new RtosViewService(debugBridge, {
+            isBackendUnsupported: () => host._samplingConfiguration?.status().backend === "probe-rs"
+        }),
         agentPermissions,
         writeAuthorization,
         rttInputAuthorization,
         peripheralWriteAuthorization,
         flashAuthorization,
         firmwareRecord,
-        flashService: new FlashService(openocdRunner),
+        flashService: new FlashService(openocdRunner, nativeFlash),
         faultService: new FaultService(faultInfo, elfSymbols),
         peripheralAccessService,
         svdPeripheralService,

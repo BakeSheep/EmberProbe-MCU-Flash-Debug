@@ -80,6 +80,7 @@ const ALLOWED_WORKER_METHODS = new Set([
     "peripheralTransaction",
     "rttControl",
     "readChip",
+    "readDescriptor",
     "waitForIdle",
     "waitForExit",
     "stats"
