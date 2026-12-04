@@ -10,8 +10,8 @@ const net = require("net");
 const { AgentService } = require("../src/services/agentService");
 const { AgentBridge } = require("../src/agentBridge");
 const { BridgeRegistry, cleanupStaleEntries } = require("../src/services/bridgeRegistry");
-const locator = require("../skills/_emberprobe/bridge-locator");
-const { call } = require("../skills/_emberprobe/agent-client");
+const locator = require("../src/agent/bridgeLocator");
+const { call } = require("../src/agent/client");
 (async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-agent-lifecycle-"));
     const instances = [];
@@ -21,12 +21,12 @@ const { call } = require("../skills/_emberprobe/agent-client");
             instances.push(this);
         }
     }
-    let storage = path.join(root, "blocked");
+    const storage = path.join(root, "blocked");
     fs.writeFileSync(storage, "not a directory");
     const agent = new AgentService({
         Bridge,
         workspaceProvider: () => root,
-        storageDirProvider: () => storage,
+        registry: new BridgeRegistry({ storageDir: storage }),
         handlers: {}
     });
     let socket;
@@ -34,7 +34,7 @@ const { call } = require("../skills/_emberprobe/agent-client");
         await assert.rejects(agent.start());
         assert.strictEqual(instances[0].server, null);
         assert.strictEqual(agent.isStarted(), false);
-        storage = path.join(root, "storage");
+        fs.unlinkSync(storage);
         const descriptor = await agent.start();
         assert.ok(descriptor.port > 0);
         socket = net.connect({ host: "127.0.0.1", port: descriptor.port });
@@ -45,8 +45,6 @@ const { call } = require("../skills/_emberprobe/agent-client");
         socket.write("POST /v1/call HTTP/1.1\r\nHost: localhost\r\nContent-Length: 100\r\n");
         await agent.stop();
         assert.strictEqual(instances[1].server, null);
-        assert.strictEqual(fs.existsSync(instances[1].descriptorPath), false);
-        assert.strictEqual(fs.existsSync(instances[1].pointerPath), false);
         await agent.start();
         await agent.stop();
     } finally {
@@ -119,17 +117,15 @@ const { call } = require("../skills/_emberprobe/agent-client");
                 new AgentService({
                     Bridge: AgentBridge,
                     workspaceProvider: () => workspace,
-                    storageDirProvider: () => storageDir,
                     registry: new BridgeRegistry({ storageDir, hostApp: index ? "Cursor" : "Visual Studio Code" }),
                     handlers: { "config.get": () => ({ host: index ? "cursor" : "vscode" }) }
                 })
         );
         try {
-            await first.start({ legacyPointer: true });
-            await second.start({ legacyPointer: true });
+            await first.start();
+            await second.start();
             await assert.rejects(call(workspace, "config.get"), { code: "BRIDGE_AMBIGUOUS" });
-            // When the later instance stops it removes only its own entry and the earlier one stays discoverable (it
-            // deletes the legacy pointer, a leftover issue of old clients)
+            // Shutting one window leaves the other window discoverable.
             await second.stop();
             assert.deepStrictEqual(await call(workspace, "config.get"), { host: "vscode" });
             const marker = JSON.parse(fs.readFileSync(second.registry.file, "utf8"));
@@ -143,16 +139,11 @@ const { call } = require("../skills/_emberprobe/agent-client");
             assert.strictEqual(entry.instanceId, second.instanceId(), "restarts keep the window instance id");
             assert.strictEqual((await second.call("capabilities")).protocol, locator.BRIDGE_PROTOCOL);
             if (process.platform !== "win32") assert.strictEqual(fs.statSync(second.registry.file).mode & 0o777, 0o600);
-            // A Bridge that writes no legacy pointer is discoverable only through the registry
-            await second.stop();
-            await second.start({ legacyPointer: false });
-            assert.strictEqual(
-                fs.existsSync(path.join(workspace, ".agents", "skills", "_emberprobe", "agent-bridge.json")),
-                false
+            assert.deepStrictEqual(
+                fs.readdirSync(workspace),
+                [],
+                "Bridge lifecycle leaves the workspace free of descriptors"
             );
-            assert.deepStrictEqual(await call(workspace, "config.get"), { host: "cursor" });
-            await second.start({ legacyPointer: true });
-            assert.ok(fs.existsSync(path.join(workspace, ".agents", "skills", "_emberprobe", "agent-bridge.json")));
         } finally {
             await first.dispose();
             await second.dispose();

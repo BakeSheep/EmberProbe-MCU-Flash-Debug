@@ -4,6 +4,24 @@ const { run } = require("../../src/samplingWorker");
 const { ManagedOpenOcdSession } = require("../../src/liveWatch");
 const { FakeOpenOcdServer } = require("./fake-openocd-server");
 run(parentPort, { intervalMs: 20, ...workerData }, (options, handlers) => {
+    if (options.backendId === "test-drain") {
+        const plans = [];
+        return {
+            capabilities: { drainOnStop: true },
+            start() {},
+            setSamplingPlan(_plan, delivery) {
+                plans.push(delivery);
+            },
+            setSamplingEnabled() {},
+            stop({ discardPending } = {}) {
+                if (!discardPending)
+                    plans.forEach((delivery, i) =>
+                        handlers.onSampleFrames([{ t: i + 1, samples: [] }], null, delivery)
+                    );
+                return true;
+            }
+        };
+    }
     const session = new ManagedOpenOcdSession(options, handlers);
     const server = new FakeOpenOcdServer();
     session.start = async () => {

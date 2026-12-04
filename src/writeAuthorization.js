@@ -1,12 +1,9 @@
 "use strict";
 const crypto = require("crypto");
 const { ConfirmationStore } = require("./confirmationStore");
-const {
-    resolvedConnectionIdentity,
-    assertWriteIdentity,
-    canRememberWrite
-} = require("../skills/_emberprobe/probe-connection");
-const { normalizeTargetSelection } = require("../skills/_emberprobe/openocd-launch");
+const { resolvedConnectionIdentity, assertWriteIdentity, canRememberWrite } = require("./hardware/probeConnection");
+const { normalizeTargetSelection } = require("./hardware/openocdLaunch");
+const { normalizeConnectionIdentity, hasConnectionTarget } = require("./backends/contract");
 
 function writeConnectionIdentity(connection) {
     if (!connection) return null;
@@ -20,6 +17,11 @@ function writeConnectionIdentity(connection) {
             target: connection.native?.chip || connection.target,
             sessionId: connection.nativeConnectionId || connection.sessionId
         };
+    }
+    if (connection.backendId && connection.backendId !== "openocd") {
+        const identity = normalizeConnectionIdentity(connection);
+        assertWriteIdentity(identity);
+        return identity;
     }
     if (connection.kind === "dap") {
         return {
@@ -39,13 +41,10 @@ function writeConnectionIdentity(connection) {
 
 function connectionFingerprint(plan) {
     const identity = writeConnectionIdentity(plan?.connection);
-    if (
-        !identity ||
-        (identity.kind === "dap" || identity.kind === "probe-rs"
-            ? !("sessionId" in identity) || !identity.sessionId
-            : !("probe" in identity) || !identity.probe || !identity.target)
-    )
-        return "";
+    if (!identity) return "";
+    if ("backendId" in identity) {
+        if (!hasConnectionTarget(identity)) return "";
+    } else if ("sessionId" in identity ? !identity.sessionId : !identity.probe || !identity.target) return "";
     return JSON.stringify(identity);
 }
 
@@ -100,7 +99,7 @@ class WriteAuthorization {
         const age = this.now() - trust?.trustedAt;
         // Legacy timestamps/booleans and missing fingerprints fail closed.
         return !!(
-            canRememberWrite(plan?.connection) &&
+            canRememberWrite(writeConnectionIdentity(plan?.connection)) &&
             trust &&
             typeof trust === "object" &&
             Number.isFinite(trust.trustedAt) &&
@@ -142,10 +141,10 @@ class WriteAuthorization {
                 confirmationId,
                 expiresAt,
                 scope: "workspace",
-                question: !canRememberWrite(plan?.connection)
+                question: !canRememberWrite(identity.connection)
                     ? "This probe has no reliable serial number. Allow this one-time MCU memory write?"
                     : "Allow this MCU memory write? Choose once, or allow future writes for this ELF and connection in this workspace for 24 hours. Changing the ELF or connection requires confirmation again.",
-                choices: canRememberWrite(plan?.connection) ? ["once", "workspace"] : ["once"],
+                choices: canRememberWrite(identity.connection) ? ["once", "workspace"] : ["once"],
                 elf: identity.elf,
                 connection: identity.connection,
                 items: (plan.items || []).map((item) => ({
@@ -159,7 +158,8 @@ class WriteAuthorization {
     }
 
     authorize(plan, options = {}) {
-        if (options.remember && !canRememberWrite(plan?.connection))
+        const canRemember = canRememberWrite(writeConnectionIdentity(plan?.connection));
+        if (options.remember && !canRemember)
             throw authorizationError(
                 "This probe supports one-time write permission only",
                 "WRITE_CONFIRMATION_INVALID"
@@ -174,7 +174,7 @@ class WriteAuthorization {
             !options.remember &&
             options.allowTrusted !== false &&
             this.fullAccess() &&
-            canRememberWrite(plan?.connection)
+            canRemember
         )
             return { authorized: true, mode: "full", remember: false };
         if (options.allowTrusted !== false && this.isTrusted(plan))
@@ -217,7 +217,7 @@ class WriteAuthorization {
     }
 
     async trustWorkspace(plan) {
-        if (!canRememberWrite(plan?.connection))
+        if (!canRememberWrite(writeConnectionIdentity(plan?.connection)))
             throw authorizationError(
                 "This probe supports one-time write permission only",
                 "WRITE_CONFIRMATION_INVALID"

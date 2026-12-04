@@ -3,7 +3,7 @@
     if (typeof module === "object" && module.exports) module.exports = factory();
     else root.EmberProbeAgentControls = factory();
 })(globalThis, function () {
-    function create({ document, api, state, uiState, setNotice, clearNotice, t }) {
+    function create({ document, api, state, setNotice, t }) {
         const control = document.getElementById("agentFullAccess");
         const error = document.getElementById("agentPermissionError");
         const access = document.getElementById("agentWorkspaceAccess");
@@ -105,43 +105,11 @@
             renderConnection({ state: "checking" });
             api.postMessage({ type: "checkMcpConnection" });
         };
-        function renderSkills(message) {
-            const el = document.getElementById("skillStatus");
-            if (!el) return;
-            const workspace = message?.scopes?.workspace;
-            uiState.sidebarStatus ||= {};
-            uiState.sidebarStatus.skill = {
-                state: message.state,
-                busy: !!message.busy,
-                scopes: workspace ? { workspace: { state: workspace.state } } : {}
-            };
-            api?.setState?.(uiState);
-            el.classList.toggle("status-ready", !!workspace || message.state !== "checking");
-            el.setAttribute("aria-checked", String(!!workspace && workspace.state !== "notInstalled"));
-            el.disabled = !workspace || !!message.busy;
-        }
         function renderAccess(message) {
             refresh();
             state.agentAccess = message ? { enabled: message.enabled === true } : null;
             updateAccess();
-            const old = message?.legacyGlobal;
-            if (!old) clearNotice("global", "agent-legacy");
-            else
-                setNotice("global", "agent-legacy", {
-                    level: "warning",
-                    text: { key: "agent.legacyGlobal", params: { version: old.version || "?" } },
-                    actions: [{ label: { key: "agent.cleanup" }, command: "mcu-vscode.cleanupGlobalSkills" }],
-                    dismissible: false
-                });
         }
-        const skillToggle = document.getElementById("skillStatus");
-        if (skillToggle)
-            skillToggle.onclick = () => {
-                if (skillToggle.disabled || !api) return;
-                skillToggle.classList.add("animate");
-                skillToggle.disabled = true;
-                api.postMessage({ type: "executeCommand", cmd: "mcu-vscode.manageAgentSkills" });
-            };
         const refresh = () => api?.postMessage({ type: "getAgentPermissions" });
         const card = document.getElementById("agentConfigSection");
         // Client configuration changes outside the editor, so it is read again whenever the card can be seen.
@@ -156,7 +124,7 @@
         refresh();
         api?.postMessage({ type: "getMcpClients" });
         const routes = { agentPermissions: receive, mcpClients: renderClients, mcpConnection: renderConnection };
-        return { routes, renderSkills, renderAccess, commandFinished };
+        return { routes, renderAccess, commandFinished };
     }
     return { create };
 });

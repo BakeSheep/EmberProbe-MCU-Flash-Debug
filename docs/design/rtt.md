@@ -28,7 +28,7 @@ helper `rtt.rs` 绑定小端 ARM32 控制块。搜索在每个分片内与已校
 | 会话控制     | `src/rttControl.js`，`ManagedOpenOcdSession.rttControl` | 在独占锁下发送 `rtt` 命令及有界描述符事务                   |
 | 编排         | `src/services/rttController.js`                         | 宿主选择、跟随、租约、退避重试、停止顺序                    |
 | 终端与日志   | `src/services/rttTerminalService.js`、`rttLogWriter.js` | 通道历史缓存、down 输入、时间戳、日志轮转、侧栏状态         |
-| Agent        | `src/services/rttAgentService.js`、`rtt.*` 路由、MCP 工具与 `skills/mcu-rtt` | 状态、游标读取、启动、停止与经授权的输入 |
+| Agent        | `src/services/rttAgentService.js`、`rtt.*` 路由和 MCP 工具 | 状态、游标读取、启动、停止与经授权的输入 |
 
 ## 不变量
 

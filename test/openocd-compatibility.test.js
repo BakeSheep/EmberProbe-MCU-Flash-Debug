@@ -6,14 +6,14 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const crypto = require("crypto");
-const { canonicalFileSync, canonicalFile, normalizeFileIdentity } = require("../skills/_emberprobe/file-identity");
+const { canonicalFileSync, canonicalFile, normalizeFileIdentity } = require("../src/fileIdentity");
 const { FlashAuthorization } = require("../src/flashAuthorization");
 const { AgentFlashService } = require("../src/services/agentFlashService");
 const { ProbeCoordinator } = require("../src/probeCoordinator");
 const { diagnoseOpenOcdFailure } = require("../src/openocdRunner");
 const launch = require("../src/openocdScripts");
-const common = require("../skills/_emberprobe/flash-common");
-const { probeCandidates, probeFromText } = require("../skills/_emberprobe/probe-detection");
+const common = require("../src/hardware/flashCommon");
+const { probeCandidates, probeFromText } = require("../src/hardware/probeDetection");
 
 (async () => {
     assert.strictEqual(common.resolveOpenOcdLaunch, launch.resolveOpenOcdLaunch);

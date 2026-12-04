@@ -2,7 +2,6 @@
 const path = require("path");
 const fs = require("fs");
 const crypto = require("crypto");
-const skillInstaller = require("./skillInstaller");
 const openocdRunner = require("./openocdRunner");
 const openocdChecker = require("./openocdChecker");
 const elfSymbols = require("./elfSymbols");
@@ -18,7 +17,7 @@ const { FlashAuthorization } = require("./flashAuthorization");
 const { RttInputAuthorization } = require("./rttInputAuthorization");
 const { ProbeCoordinator } = require("./probeCoordinator");
 const { CACHE_KEYS } = require("./cacheKeys");
-const { inspectElf } = require("../skills/_emberprobe/elf-file");
+const { inspectElf } = require("./elfFile");
 const { ExternalDebugService } = require("./services/externalDebugService");
 const { CubeMxService } = require("./services/cubemxService");
 const { CubeMxConfiguration } = require("./services/cubemxConfiguration");
@@ -34,7 +33,7 @@ const { AgentPermissions } = require("./services/agentPermissions");
 const { createAgentRoutes } = require("./services/agentRoutes");
 const { ElfService } = require("./services/elfService");
 const { OpenOcdStatusService } = require("./services/openocdStatusService");
-const { SkillStatusService } = require("./services/skillStatusService");
+const { LegacySkillsCleanup } = require("./services/legacySkillsCleanup");
 const { BridgeRegistry, cleanupStaleEntries } = require("./services/bridgeRegistry");
 const { McpRegistration } = require("./services/mcpRegistration");
 const { ChipInfoService } = require("./services/chipInfoService");
@@ -50,7 +49,7 @@ const { SamplingCoordinator } = require("./services/samplingCoordinator");
 const { DebugSessionBridge } = require("./services/debugSessionBridge");
 const { SvdManager } = require("./services/svdManager");
 const { PeripheralAccessService, peripheralConfigurationKey } = require("./services/peripheralAccessService");
-const { assertWriteIdentity } = require("../skills/_emberprobe/probe-connection");
+const { assertWriteIdentity } = require("./hardware/probeConnection");
 const { observedTargetIdentity } = require("./chip/targetIdentity");
 const { SvdPeripheralService } = require("./services/svdPeripheralService");
 const { PeripheralViewService } = require("./services/peripheralViewService");
@@ -64,6 +63,29 @@ const { RttController } = require("./services/rttController");
 const { RttTerminalService } = require("./services/rttTerminalService");
 const { NativeSamplingService } = require("./services/nativeSamplingService");
 const { SamplingConfiguration } = require("./services/samplingConfiguration");
+const { createDefaultBackendRegistry, BackendRouter } = require("./backends");
+
+function activeOperationNames(host, probeCoordinator, debugBridge) {
+    const active = [];
+    const snapshot = probeCoordinator?.snapshot?.() || {};
+    for (const [name, busy] of Object.entries(snapshot)) {
+        if (busy) active.push(name);
+    }
+    if (
+        debugBridge?.hasAnySession ||
+        host._debugLaunchController?.managedServer ||
+        host._debugLaunchController?.commandPending
+    ) {
+        if (!active.includes("debug")) active.push("debug");
+    }
+    if (host._rttController?.requiresSharedSampling?.()) {
+        if (!active.includes("rtt")) active.push("rtt");
+    }
+    if (host._agentOperations?.readSession) {
+        if (!active.includes("agentRead")) active.push("agentRead");
+    }
+    return active;
+}
 
 function createRttController(host, vscode, ManagedOpenOcdSession) {
     return new RttController(host, {
@@ -183,7 +205,8 @@ function createProbeServices(host, context, vscode) {
         onPost: (message) => host._webviewView?.webview.postMessage(message),
         onDiagnostics: (diag, info) => host._writeChipDiagnostics(diag, info),
         isDebugActive: () => !!host.debugLaunch.liveSession(),
-        yieldRtt: (operation) => host._rtt?.yieldOwnSession(operation)
+        yieldRtt: (operation) => host._rtt?.yieldOwnSession(operation),
+        getBackendRouter: () => host._backendRouter
     });
     return { probeCoordinator, externalDebug, probeDriverService, probeConnectionService, chipInfoService };
 }
@@ -312,7 +335,7 @@ function createSamplingServices(host, context, vscode) {
     return { liveWatchService, watchLists, debugBridge, samplingArchive, chartHistory };
 }
 
-// Workspace configuration, CubeMX, ELF, SVD, and the OpenOCD and Agent skill status cards.
+// Workspace configuration, CubeMX, ELF, SVD, and OpenOCD status.
 function createWorkspaceServices(host, context, vscode, fullAccess) {
     const configurationStore = new ConfigurationStore({
         vscode,
@@ -383,15 +406,6 @@ function createWorkspaceServices(host, context, vscode, fullAccess) {
             host._webviewView?.webview.postMessage({ type: "openocdStatus", ...status });
         }
     });
-    const skillStatusService = new SkillStatusService({
-        vscode,
-        context,
-        installer: skillInstaller,
-        getLang: () => host._lang,
-        t: (key, params) => host._t(key, params),
-        notify: (notice) => host._notices.notify("global", "mcu-vscode.manageAgentSkills", notice),
-        onStatus: (status) => host._webviewView?.webview.postMessage({ type: "skillStatus", ...status })
-    });
     const svdManager = new SvdManager({
         workerPath: path.join(__dirname, "svdWorker.js"),
         vscode,
@@ -418,7 +432,6 @@ function createWorkspaceServices(host, context, vscode, fullAccess) {
         cubemxService,
         elfService,
         openOcdStatusService,
-        skillStatusService,
         svdManager
     };
 }
@@ -439,7 +452,8 @@ function createAgentServices(host, context, vscode, { probeCoordinator, flashAut
         isDebugActive: () => host._debugBridge.hasAnySession || !!host.debugLaunch.liveSession(),
         yieldRtt: (operation) => host._rtt?.yieldForRestart(operation),
         yieldOwnRtt: (operation) => host._rtt?.yieldOwnSession(operation),
-        notifyRtt: () => host._rtt?.onSessionsChanged()
+        notifyRtt: () => host._rtt?.onSessionsChanged(),
+        getBackendRouter: () => host._backendRouter
     });
     let bridgeRegistry = null;
     const storageDir = context.globalStorageUri?.fsPath;
@@ -457,11 +471,7 @@ function createAgentServices(host, context, vscode, { probeCoordinator, flashAut
         isTrusted: () => vscode.workspace.isTrusted,
         workspaceProvider: () => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath,
         workspaceFoldersProvider: () => (vscode.workspace.workspaceFolders || []).map((folder) => folder.uri.fsPath),
-        // The Bridge descriptor (with token) goes to globalStorage and the workspace keeps only a pointer, so the
-        // token cannot leak through git or cloud sync
-        storageDirProvider: () => host._context.globalStorageUri.fsPath,
         registry: bridgeRegistry,
-        onCall: (_method, _params, meta) => host._warnIfSkillsModified(meta),
         onAudit: (entry) => host._auditAgentCall(entry),
         handlers: createAgentRoutes(host)
     });
@@ -470,13 +480,17 @@ function createAgentServices(host, context, vscode, { probeCoordinator, flashAut
         context,
         t: (key, params) => host._t(key, params),
         isAvailable: () => host._mcpAvailable(),
-        isEnabled: () => host._mcpAvailable() && host._agentAccessDecision(host._skillStatusService.lastStatus).enabled,
+        isEnabled: () => host._mcpAvailable() && host._agentAccessDecision().enabled,
         instanceId: () => host._agentService.instanceId(),
         onResolve: () => host._requestMcpBridge(),
-        onConfigured: () => host._markMcpConfigured(),
         post: (message) => host._webviewView?.webview.postMessage(message)
     });
-    return { agentFlashService, bridgeRegistry, agentService, mcpRegistration };
+    const legacySkillsCleanup = new LegacySkillsCleanup({
+        vscode,
+        t: (key, params) => host._t(key, params),
+        notices: () => host._notices
+    });
+    return { agentFlashService, bridgeRegistry, agentService, mcpRegistration, legacySkillsCleanup };
 }
 
 // The composition root: builds the services the MainViewProvider owns and connects their callbacks to it. host is the
@@ -491,7 +505,7 @@ function createServices(host, context, { vscode }) {
     const agentPermissions = new AgentPermissions({
         storage: context.workspaceState,
         available: () => !!vscode.workspace.isTrusted && !!vscode.workspace.workspaceFolders?.length,
-        channelEnabled: () => host._agentAccessDecision(host._skillStatusService.lastStatus).enabled,
+        channelEnabled: () => host._agentAccessDecision().enabled,
         enableChannel: () => host.setAgentAccess("enabled")
     });
     const fullAccess = agentPermissions.isAllowed;
@@ -562,6 +576,22 @@ function createServices(host, context, { vscode }) {
         getConfig: () => host._configurationStore.snapshot(),
         forgetFirmware: () => firmwareRecord.forget()
     });
+    const writeAuthorization = new WriteAuthorization(context.workspaceState, { fullAccess });
+    const rttInputAuthorization = new RttInputAuthorization(context.workspaceState, { fullAccess });
+    const backendRegistry = createDefaultBackendRegistry(host, { vscode });
+    const backendRouter = new BackendRouter({
+        registry: backendRegistry,
+        getConfig: () => vscode.workspace.getConfiguration("emberprobe"),
+        isBusy: () => !!(probe.probeCoordinator.anyActive() || debugBridge.hasAnySession),
+        getActiveOperations: () => activeOperationNames(host, probe.probeCoordinator, debugBridge),
+        onGenerationChanged: () => {
+            writeAuthorization.confirmations.clear();
+            peripheralWriteAuthorization.confirmations.clear();
+            rttInputAuthorization.confirmations.clear();
+            flashAuthorization.confirmations.clear();
+        },
+        t: (key, params) => host._t(key, params)
+    });
     return {
         ...probe,
         ...sampling,
@@ -579,14 +609,16 @@ function createServices(host, context, { vscode }) {
             flashAuthorization,
             nativeFlash
         }),
+        backendRegistry,
+        backendRouter,
         runtimeSampleHold: new RuntimeSampleHold(),
         samplingCoordinator: new SamplingCoordinator(),
         rtosViewService: new RtosViewService(debugBridge, {
             isBackendUnsupported: () => host._samplingConfiguration?.status().backend === "probe-rs"
         }),
         agentPermissions,
-        writeAuthorization: new WriteAuthorization(context.workspaceState, { fullAccess }),
-        rttInputAuthorization: new RttInputAuthorization(context.workspaceState, { fullAccess }),
+        writeAuthorization,
+        rttInputAuthorization,
         peripheralWriteAuthorization,
         flashAuthorization,
         firmwareRecord,

@@ -12,9 +12,9 @@ const { normalizeDebugImages } = require("./debugImages");
 const { NativeDebugSession, validateNativeDebug, withDebugImages, assertDebugElf } = require("./nativeDebug");
 const { resolveExternalSettings } = require("./externalDebugService");
 const path = require("path");
-const { assertWriteIdentity } = require("../../skills/_emberprobe/probe-connection");
-const { flashSpeedKhz, requiresFlashBounds } = require("../../skills/_emberprobe/openocd-flash");
-const { isTcpBackend } = require("../../skills/_emberprobe/probe-speed-policy");
+const { assertWriteIdentity } = require("../hardware/probeConnection");
+const { flashSpeedKhz, requiresFlashBounds } = require("../hardware/openocdFlash");
+const { isTcpBackend } = require("../hardware/probeSpeedPolicy");
 const { serializeError, toUiError } = require("./errorEnvelope");
 const { COMMAND_FAILURE_TITLES } = require("./noticeService");
 const { debugReadPlanKey } = require("./liveWatchService");
@@ -77,7 +77,10 @@ class DebugLaunch {
         let probePrepared = false;
         let startAccepted = false;
         let ownsPending = false;
-        const cmd = startOptions?.attach ? "mcu-vscode.attachDebug" : "mcu-vscode.debug";
+        const request = configuration?.request || (startOptions?.attach ? "attach" : "launch");
+        const feature = request === "attach" ? "attachDebug" : "debug";
+        const router = this.host._backendRouter;
+        const cmd = request === "attach" ? "mcu-vscode.attachDebug" : "mcu-vscode.debug";
         const warn = (key) => {
             this.host._notices.notify("flash", cmd, { level: "warning", key });
             return false;
@@ -86,6 +89,7 @@ class DebugLaunch {
             if (configuration?.servertype === "external")
                 throw new Error("Use an explicit F5 external attach configuration");
             this.host._externalDebug?.assertPhysicalAvailable();
+            const operation = router?.requireOperation(feature);
             if (this.host._agentOps.readRunning) return warn("msg.agentReadBusy");
             if (this.commandPending || this.starting) return warn("msg.debugBusy");
             this.commandPending = true;
@@ -97,13 +101,13 @@ class DebugLaunch {
             const startup = configuration?.performanceTrace ? startupTrace() : null;
             const serverOptions = normalizeDebugServerOptions(configuration || {});
             const backend = this.host._samplingConfiguration;
-            const native = backend?.status?.()?.backend === "probe-rs";
+            const native = (operation?.backend.id || backend?.status?.()?.backend) === "probe-rs";
             const backendGeneration = backend?.currentGeneration?.();
             const assertBackend = () => {
-                if (backendGeneration !== undefined) backend.assertGeneration(backendGeneration, "debug");
+                if (operation) router.assertOperationCurrent(operation, feature);
+                else if (backendGeneration !== undefined) backend.assertGeneration(backendGeneration, "debug");
             };
-            const request = configuration?.request || (startOptions?.attach ? "attach" : "launch");
-            backend?.assertAvailable("debug");
+            if (!operation) backend?.assertAvailable("debug");
             let elfPath = configuration?.executable || this.host._context.workspaceState.get(CACHE_KEYS.elfPath);
             const debuggerCfg =
                 this.host._context.workspaceState.get(CACHE_KEYS.debugger) ||
@@ -173,11 +177,13 @@ class DebugLaunch {
                     cfg: this._vscode.workspace.getConfiguration("emberprobe"),
                     interactive,
                     rtos,
+                    operation,
                     serverOptions,
                     assertBackend,
                     debugConfig: {
                         ...configuration,
                         ...serverOptions,
+                        request,
                         ...cortexTools,
                         ...pretty,
                         ...images,
@@ -201,7 +207,8 @@ class DebugLaunch {
             const managed = native
                 ? await this.startNativeServer(
                       { cwd, executable: elfPath, request, loadFiles: images.loadFiles },
-                      startup?.phase
+                      startup?.phase,
+                      operation
                   )
                 : await this.startManagedServer(
                       openocdPath,
@@ -211,7 +218,8 @@ class DebugLaunch {
                       interactive,
                       rtos,
                       { ...serverOptions, request },
-                      startup?.phase
+                      startup?.phase,
+                      operation
                   );
             this.serverLease = this.startLease.transition("debugServer");
             this.managedToken = crypto.randomUUID();
@@ -242,7 +250,10 @@ class DebugLaunch {
             Object.assign(debugConfig, pretty);
             Object.assign(debugConfig, images);
             // Debug downloads use the sidebar's programming clock (see docs/design/flash-and-debug.md).
-            if (!native && debugConfig.request === "launch" && this.managedServer?.options) {
+            const debugFacet = operation?.facet;
+            if (typeof debugFacet?.decorateLaunchConfig === "function") {
+                debugFacet.decorateLaunchConfig(debugConfig, this.managedServer?.options, mcuCore);
+            } else if (!native && !router && debugConfig.request === "launch" && this.managedServer?.options) {
                 debugConfig.__emberprobeDownloadSpeedKhz = flashSpeedKhz(this.managedServer.options);
                 if (Number(this.managedServer.options.adapterSpeedKhz) > 0)
                     debugConfig.__emberprobeExplicitDownloadSpeed = true;
@@ -306,7 +317,7 @@ class DebugLaunch {
             }
         }
     }
-    async startNativeServer({ cwd, executable, request, loadFiles }, phase) {
+    async startNativeServer({ cwd, executable, request, loadFiles }, phase = undefined, operation = undefined) {
         const lease = this.startLease;
         const settings = this.host._configurationStore.snapshot();
         const elf = path.resolve(cwd, executable);
@@ -318,35 +329,40 @@ class DebugLaunch {
             const result = await withDebugImages(
                 { cwd, elf, elfSha256: connection.native.elfSha256, request, loadFiles },
                 async (images) => {
-                    this.host._samplingConfiguration.assertAvailable("debug");
+                    if (operation)
+                        this.host._backendRouter.assertOperationCurrent(
+                            operation,
+                            request === "attach" ? "attachDebug" : "debug"
+                        );
+                    else this.host._samplingConfiguration.assertAvailable("debug");
                     if (programming) this.host._samplingConfiguration.assertAvailable("flash");
                     if (lease.released || !this.host._nativeSamplingService.isCurrent(connection))
                         throw Object.assign(new Error("The probe configuration changed during debug preparation"), {
                             code: "PROBE_CONFIGURATION_CHANGED"
                         });
-                    const Server = this._modules.NativeDebugSession || NativeDebugSession;
-                    const server = new Server(
-                        {
-                            ...connection,
-                            cwd,
-                            intervalMs: this.host._sampling.intervalMs,
-                            native: { ...connection.native, debug: { launch: request === "launch", images } }
-                        },
-                        {
-                            onSample: (...args) => this.host._sampling.handleRawSamples(...args),
-                            onSampleGap: () => this.host._sampling.handleSampleGap(),
-                            onDegraded: (error) => this.reportRuntimeDegraded(server, error),
-                            onDisconnect: (error) => {
-                                if (this.managedServer !== server || server.state === "stopping") return;
-                                if (this.lifecycle.pending) this.reportStartupFailure(error.message);
-                                const session = this.lifecycle.session || this.liveSession();
-                                if (session && this.matchesManagedSession(session))
-                                    void Promise.resolve(this._vscode.debug.stopDebugging(session)).catch(
-                                        console.error
-                                    );
-                            }
+                    const options = {
+                        ...connection,
+                        backendId: "probe-rs",
+                        cwd,
+                        intervalMs: this.host._sampling.intervalMs,
+                        native: { ...connection.native, debug: { launch: request === "launch", images } }
+                    };
+                    const handlers = {
+                        onSample: (...args) => this.host._sampling.handleRawSamples(...args),
+                        onSampleGap: () => this.host._sampling.handleSampleGap(),
+                        onDegraded: (error) => this.reportRuntimeDegraded(server, error),
+                        onDisconnect: (error) => {
+                            if (this.managedServer !== server || server.state === "stopping") return;
+                            if (this.lifecycle.pending) this.reportStartupFailure(error.message);
+                            const session = this.lifecycle.session || this.liveSession();
+                            if (session && this.matchesManagedSession(session))
+                                void Promise.resolve(this._vscode.debug.stopDebugging(session)).catch(console.error);
                         }
-                    );
+                    };
+                    const Server = this._modules.NativeDebugSession || NativeDebugSession;
+                    const server = operation
+                        ? operation.facet.createServer(options, handlers, { NativeDebugSession: Server })
+                        : new Server(options, handlers);
                     this.managedServer = server;
                     flashOutcomePending = programming;
                     const ready = await server.start();
@@ -406,8 +422,13 @@ class DebugLaunch {
         interactive = true,
         rtos = "",
         serverOptions = {},
-        phase = undefined
+        phase = undefined,
+        operation = undefined
     ) {
+        const feature = serverOptions.request === "attach" ? "attachDebug" : "debug";
+        const router = this.host._backendRouter;
+        const debugResolved = operation || router?.requireOperation(feature);
+        if (operation) router.assertOperationCurrent(operation, feature);
         const selection = normalizeDebugServerOptions(serverOptions);
         const connection = await this.host._probeConnectionService.prepare({ executable, probe, target }, interactive);
         phase?.("preflight");
@@ -416,87 +437,116 @@ class DebugLaunch {
         let lastError = null;
         const inspect = typeof cfg.inspect === "function" ? cfg.inspect("tclPort") : null;
         const fixedTcl = !!(inspect && (inspect.workspaceValue !== undefined || inspect.globalValue !== undefined));
+        const debugFacet = debugResolved?.facet || null;
+        const backendId = debugResolved?.backend?.id || "openocd";
         for (let attempt = 0; attempt < (fixedTcl ? 1 : 3); attempt++) {
             const fixedPort = fixedTcl ? await this.host._resolveTclPort(cfg) : null;
             const coreCount = selection.numberOfProcessors || 1;
-            const allocated = await this._modules.allocateDebugPorts(
-                coreCount + (fixedTcl ? 0 : 1),
-                fixedTcl ? [fixedPort] : []
-            );
+            const allocated =
+                typeof debugFacet?.allocatePorts === "function"
+                    ? await debugFacet.allocatePorts(
+                          coreCount + (fixedTcl ? 0 : 1),
+                          fixedTcl ? [fixedPort] : [],
+                          this._modules.allocateDebugPorts
+                      )
+                    : await this._modules.allocateDebugPorts(
+                          coreCount + (fixedTcl ? 0 : 1),
+                          fixedTcl ? [fixedPort] : []
+                      );
             const tclPort = fixedTcl ? fixedPort : allocated.shift();
             const gdbPort = allocated[selection.targetProcessor || 0];
-            const server = new this._modules.OpenOcdDebugController(
-                {
-                    ...selection,
-                    executable,
-                    isolated: true,
-                    probe,
-                    transport: cfg.get("transport", "auto"),
-                    rtos,
-                    target,
-                    ...connection,
-                    port: tclPort,
-                    gdbPort,
-                    ...(selection.numberOfProcessors ? { gdbPorts: allocated } : {}),
-                    mode: "debug",
-                    intervalMs: this.host._sampling.intervalMs
+            const serverOptionsPayload = {
+                ...selection,
+                backendId,
+                executable,
+                isolated: true,
+                probe,
+                transport: cfg.get("transport", "auto"),
+                rtos,
+                target,
+                ...connection,
+                port: tclPort,
+                gdbPort,
+                ...(selection.numberOfProcessors ? { gdbPorts: allocated } : {}),
+                mode: "debug",
+                intervalMs: this.host._sampling.intervalMs
+            };
+            const serverHandlers = {
+                onConnectionConfirmed: () => {
+                    if (this.managedServer === server)
+                        void this.host._probeConnectionService.recordSuccess(server.options);
                 },
-                {
-                    onConnectionConfirmed: () => {
-                        if (this.managedServer === server)
-                            void this.host._probeConnectionService.recordSuccess(server.options);
-                    },
-                    onSample: (samples, t, consumers) => this.host._sampling.handleRawSamples(samples, t, consumers),
-                    onSampleGap: (gap) => {
-                        if (this.managedServer === server) this.host._sampling.handleSampleGap(gap);
-                    },
-                    onStatus: (status) => {
-                        if (this.managedServer !== server) return;
-                        if (status?.key === "live.debugRuntimeSampling") {
-                            // Recovery notifications can arrive after GDB paused or sampling was disabled.
-                            this.host._postConsumerStatuses(this.host._sampling.status());
-                        } else if (status?.key === "live.debugTclDegraded") {
-                            this.host._postConsumerStatuses({
-                                mode: "debug-running-degraded",
-                                key: status.key,
-                                source: "openocd",
-                                canRead: false,
-                                canWrite: false,
-                                snapshotReady: false,
-                                intentEnabled: this.host._sampling.intent,
-                                running: this.host._sampling.intent
-                            });
-                        }
-                    },
-                    onError: (message) =>
-                        this.host._postLive({
-                            type: "liveError",
-                            ...toUiError(message)
-                        }),
-                    onDegraded: (error) => this.reportRuntimeDegraded(server, error),
-                    onDisconnect: (error) => {
-                        if (this.managedGroup && this.managedServer === server)
-                            void this.handleSharedServerExit(error).catch((failure) =>
-                                this.host._postLive({ type: "liveError", ...toUiError(failure) })
-                            );
-                        if (this.lifecycle.pending) this.reportStartupFailure(error);
-                        this.host._postConsumerStatuses(
-                            {
-                                mode: "debug-server-exited",
-                                key: error?.i18nKey || "live.serviceExited",
-                                params: error?.i18nParams,
-                                source: "none",
-                                canRead: false,
-                                canWrite: false,
-                                snapshotReady: false,
-                                message: error?.message,
-                                diagnostic: serializeError(error)
-                            },
-                            true
-                        );
+                onSample: (samples, t, consumers) => this.host._sampling.handleRawSamples(samples, t, consumers),
+                onSampleFrames: (frames, consumers) => this.host._sampling.handleRawSampleFrames(frames, consumers),
+                onSampleGap: (gap) => {
+                    if (this.managedServer === server) this.host._sampling.handleSampleGap(gap);
+                },
+                onStatus: (status) => {
+                    if (this.managedServer !== server) return;
+                    if (status?.key === "live.debugRuntimeSampling") {
+                        // Recovery notifications can arrive after GDB paused or sampling was disabled.
+                        this.host._postConsumerStatuses(this.host._sampling.status());
+                    } else if (status?.key === "live.debugTclDegraded") {
+                        this.host._postConsumerStatuses({
+                            mode: "debug-running-degraded",
+                            key: status.key,
+                            source: server.options?.backendId || "openocd",
+                            canRead: false,
+                            canWrite: false,
+                            snapshotReady: false,
+                            intentEnabled: this.host._sampling.intent,
+                            running: this.host._sampling.intent
+                        });
                     }
+                },
+                onError: (message) =>
+                    this.host._postLive({
+                        type: "liveError",
+                        ...toUiError(message)
+                    }),
+                onDegraded: (error) =>
+                    this.host._postConsumerStatuses(
+                        {
+                            mode: "debug-running-degraded",
+                            key: error?.i18nKey || "live.debugTclDegraded",
+                            params: error?.i18nParams,
+                            source: server.options?.backendId || "openocd",
+                            canRead: false,
+                            canWrite: false,
+                            snapshotReady: false,
+                            message: error?.message,
+                            diagnostic: serializeError(error)
+                        },
+                        true
+                    ),
+                onDisconnect: (error) => {
+                    if (this.managedGroup && this.managedServer === server)
+                        void this.handleSharedServerExit(error).catch((failure) =>
+                            this.host._postLive({ type: "liveError", ...toUiError(failure) })
+                        );
+                    if (this.lifecycle.pending) this.reportStartupFailure(error);
+                    this.host._postConsumerStatuses(
+                        {
+                            mode: "debug-server-exited",
+                            key: error?.i18nKey || "live.serviceExited",
+                            params: error?.i18nParams,
+                            source: "none",
+                            canRead: false,
+                            canWrite: false,
+                            snapshotReady: false,
+                            message: error?.message,
+                            diagnostic: serializeError(error)
+                        },
+                        true
+                    );
                 }
-            );
+            };
+            router?.assertOperationCurrent(debugResolved, feature);
+            const server = debugResolved
+                ? debugFacet.createServer(serverOptionsPayload, serverHandlers, {
+                      OpenOcdDebugController: this._modules.OpenOcdDebugController
+                  })
+                : new this._modules.OpenOcdDebugController(serverOptionsPayload, serverHandlers);
             this.managedServer = server;
             try {
                 const info = await server.start();
@@ -567,6 +617,7 @@ class DebugLaunch {
         cfg,
         interactive,
         rtos,
+        operation = undefined,
         serverOptions,
         assertBackend = () => {},
         debugConfig
@@ -579,10 +630,17 @@ class DebugLaunch {
             try {
                 assertBackend();
                 this.startLease = this.host._probeCoordinator.acquire("debugStart");
-                const connection = await this.startManagedServer(executable, probe, target, cfg, interactive, rtos, {
-                    ...serverOptions,
-                    request: debugConfig.request || "launch"
-                });
+                const connection = await this.startManagedServer(
+                    executable,
+                    probe,
+                    target,
+                    cfg,
+                    interactive,
+                    rtos,
+                    { ...serverOptions, request: debugConfig.request || "launch" },
+                    undefined,
+                    operation
+                );
                 this.serverLease = this.startLease.transition("debugServer");
                 group = new SharedDebugGroup({
                     id: serverOptions.serverGroup,
@@ -857,6 +915,7 @@ class DebugLaunch {
             )
                 return;
             try {
+                const source = server.options?.backendId || "openocd";
                 const allowed = this.host._sampling.configureManagedRuntimeWatch();
                 if (!allowed.length) {
                     this.host._postConsumerStatuses({

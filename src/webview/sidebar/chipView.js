@@ -23,7 +23,10 @@
     function chipProbe(info) {
         return [info.probeName || info.probe, info.transport].filter(Boolean).join(" · ");
     }
-    function render(info, { t, icon: CHIP_ICON, states: CHIP_STATE_TEXT, moreOpen: chipMoreOpen }) {
+    function render(
+        info,
+        { t, icon: CHIP_ICON, states: CHIP_STATE_TEXT, moreOpen: chipMoreOpen, canControlTarget = true }
+    ) {
         info = info || {};
         function chipRow(k, v, opt) {
             opt = opt || {};
@@ -77,28 +80,30 @@
             );
         }
         const isProbeRs = info.backend === "probe-rs";
+        const allowControl = !isProbeRs && canControlTarget !== false && info.capabilities?.targetControl !== false;
         const toggle =
             info.targetState === "running"
                 ? controlButton("pause", t("chip.pause"))
                 : info.targetState === "halted"
                   ? controlButton("continue", t("chip.continue"))
                   : "";
-        const stateCard = isProbeRs
-            ? ""
-            : '<div class="chip-stat chip-state-stat"><span class="chip-k">' +
-              chipEsc(t("chip.targetState")) +
-              '</span><span class="chip-v" title="' +
-              chipEsc(stt) +
-              '">' +
-              chipEsc(stt) +
-              '</span><span class="chip-controls">' +
-              toggle +
-              controlButton("reset", t("chip.reset")) +
-              "</span></div>";
+        const controlsHtml = allowControl
+            ? '<span class="chip-controls">' + toggle + controlButton("reset", t("chip.reset")) + "</span>"
+            : "";
+        const stateCard =
+            '<div class="chip-stat chip-state-stat"><span class="chip-k">' +
+            chipEsc(t("chip.targetState")) +
+            '</span><span class="chip-v" title="' +
+            chipEsc(stt) +
+            '">' +
+            chipEsc(stt) +
+            "</span>" +
+            controlsHtml +
+            "</div>";
         const grid = [
             chipStat(t("chip.adapterClock"), info.clock),
             chipStat(t("chip.designer"), info.designer),
-            stateCard,
+            isProbeRs ? "" : stateCard,
             chipStat(t("chip.debugProbe"), chipProbe(info))
         ].join("");
         const en = info.endian

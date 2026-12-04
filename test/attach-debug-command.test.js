@@ -12,7 +12,7 @@ const { FakeClock } = require("./helpers/fake-clock");
 const { DebugLifecycle } = require("../src/services/debugLifecycle");
 const { createFixture } = require("./helpers/service-fixture");
 const { minimalElf } = require("./helpers/elf-fixture");
-const { inspectElf } = require("../skills/_emberprobe/elf-file");
+const { inspectElf } = require("../src/elfFile");
 const fs = require("fs");
 
 // The "debug without reset" entry must reuse the managed OpenOCD path but issue a DAP attach,
@@ -192,6 +192,28 @@ const fs = require("fs");
             vscode.workspace.getConfiguration = originalConfig;
             delete host._samplingConfiguration;
         }
+    });
+    await scenario("F5 uses the effective request on an attach-only backend", async () => {
+        const { BackendRegistry } = require("../src/backends/registry");
+        const { BackendRouter } = require("../src/backends/router");
+        const registry = new BackendRegistry();
+        registry.register({
+            id: "attach-only",
+            displayName: "Attach",
+            activationMode: "workspace-selected",
+            transportKinds: ["virtual"],
+            facets: { debug: { createServer() {} } },
+            resolveCapabilities: () => ({ debug: { state: "unsupported" } })
+        });
+        host._backendRouter = new BackendRouter({ registry });
+        const config = await host.debugLaunch.start(undefined, { request: "attach" });
+        assert.strictEqual(config.request, "attach");
+        assert.strictEqual(serverRequests.at(-1), "attach");
+        await host.debugLaunch.stopManagedServer();
+        await assert.rejects(host.debugLaunch.start(undefined, { request: "launch" }, true, { attach: true }), {
+            code: "BACKEND_UNSUPPORTED"
+        });
+        delete host._backendRouter;
     });
     await scenario("native debug keeps validated image offsets and removes snapshots on failure", async () => {
         const fixture = createFixture();

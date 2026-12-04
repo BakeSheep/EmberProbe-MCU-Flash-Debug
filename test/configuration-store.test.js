@@ -336,6 +336,57 @@ scenario("Native sampling remains opt-in", () => {
         }
     });
 
+    await scenario("Agent can disable a finished external GDB hold through native confirmation", async () => {
+        const { loadProvider } = require("./helpers/load-provider");
+        const { ExternalDebugService } = require("../src/services/externalDebugService");
+        const { ProbeCoordinator } = require("../src/probeCoordinator");
+        const { store, vscode, context, settings, temp, dispose } = createFixture();
+        const enabled = "experimental.externalGdb.enabled";
+        settings.set(enabled, true);
+        const host = Object.create(loadProvider(vscode).prototype);
+        host._backendRegistry = { allSettingKeys: () => [enabled] };
+        host._probeCoordinator = new ProbeCoordinator();
+        host._debugBridge = {};
+        const external = (host._externalDebug = new ExternalDebugService({
+            coordinator: host._probeCoordinator,
+            state: context.workspaceState,
+            settings: () => vscode.workspace.getConfiguration()
+        }));
+        store.beforeChange = (values) => host._assertConnectionEditable(values);
+        store.onChanged = () => external.releaseIfDisabled();
+        const prompts = [];
+        let approve = false;
+        vscode.window = {
+            showWarningMessage: async (_title, opts, choice) => {
+                prompts.push(opts);
+                return approve ? choice : null;
+            }
+        };
+        try {
+            const { token } = await external.reserve(temp, {});
+            await assert.rejects(store.update({ [enabled]: false }), { code: "EXTERNAL_GDB_PROBE_HELD" });
+            const session = { configuration: { __emberprobeManagedToken: token } };
+            await external.request(session, { command: "attach" });
+            await external.finish(session);
+            await assert.rejects(store.update({ [enabled]: false }), { code: "EXTERNAL_GDB_PROBE_HELD" });
+            await external.save({ ...external.marker, cleanupConfirmed: true });
+            await assert.rejects(store.update({ [enabled]: false, mcu: "t.cfg" }), { code: "EXTERNAL_GDB_PROBE_HELD" });
+            assert.strictEqual(prompts.length, 0);
+            await assert.rejects(store.update({ [enabled]: false }), { code: "CONFIRMATION_DENIED" });
+            assert.strictEqual(external.held, true);
+            approve = true;
+            await store.update({ [enabled]: false });
+            assert.strictEqual(prompts.length, 2);
+            assert.ok(
+                prompts.every((options) => options.modal && options.detail.includes("agent.settingsExternalStop"))
+            );
+            assert.strictEqual(settings.get(enabled), false);
+            assert.strictEqual(host._probeCoordinator.anyActive(), false);
+        } finally {
+            dispose();
+        }
+    });
+
     await scenario("Persist RTT channel mode overrides only after native confirmation", async () => {
         const { store, vscode, settings, dispose } = createFixture();
         const prompts = [];

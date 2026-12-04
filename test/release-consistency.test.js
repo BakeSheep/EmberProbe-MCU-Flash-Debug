@@ -9,7 +9,6 @@ const readText = (file) => fs.readFileSync(path.join(root, file), "utf8");
 
 const pkg = readJson("package.json");
 const lock = readJson("package-lock.json");
-const manifest = readJson("skills/manifest.json");
 const changelog = readText("CHANGELOG.md");
 const readmeZh = readText("README.md");
 const readmeEn = readText("README_EN.md");
@@ -56,10 +55,11 @@ assert.deepStrictEqual(
     `version ${pkg.version} still ships compatibility layers scheduled for removal`
 );
 
-for (const skill of manifest.skills) {
-    assert.ok(readmeZh.includes(`\`${skill.name}\``), `Chinese README must document ${skill.name}`);
-    assert.ok(readmeEn.includes(`\`${skill.name}\``), `English README must document ${skill.name}`);
-}
+assert.ok(pkg.files.includes("dist/mcp-server.js"), "published package must include the MCP server");
+assert.ok(
+    pkg.files.every((file) => !file.startsWith("skills/")),
+    "retired Skill files must stay out of the VSIX"
+);
 
 assert.ok(
     !readmeZh.includes("无法加入采样（暂不展开成员）"),

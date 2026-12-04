@@ -39,12 +39,27 @@ class SamplingConfiguration {
         this.host._notices?.clear("config", AUTO_DETECT_COMMAND);
     }
     currentGeneration() {
+        if (this.host._backendRouter) return this.host._backendRouter.currentGeneration();
         this.observeBackend(configuredBackend(this.vscode.workspace.getConfiguration("emberprobe")));
         return this.generation;
     }
     status() {
         const config = this.vscode.workspace.getConfiguration("emberprobe");
         const requested = configuredBackend(config);
+        const router = this.host._backendRouter;
+        if (router) {
+            const status = router.status();
+            return {
+                ...status,
+                chip: config.get("probeRsChip", ""),
+                capabilities: {
+                    ...status.capabilities,
+                    chip: status.capabilities.chipInfo,
+                    fault: status.capabilities.faultRead
+                },
+                legacy: this.hasLegacySetting(config, status.requestedBackend)
+            };
+        }
         this.observeBackend(requested);
         const busy = !!(this.host._probeCoordinator?.anyActive?.() || this.host._debugBridge?.hasAnySession);
         if (!busy) this.activeBackend = requested;
@@ -67,11 +82,15 @@ class SamplingConfiguration {
             pending,
             chip: config.get("probeRsChip", ""),
             capabilities,
-            legacy:
-                requested === "openocd" &&
-                config.get("samplingBackend", "") === "probe-rs" &&
-                !config.inspect?.("backend")?.workspaceValue
+            legacy: this.hasLegacySetting(config, requested)
         };
+    }
+    hasLegacySetting(config, requested) {
+        return (
+            requested === "openocd" &&
+            config.get("samplingBackend", "") === "probe-rs" &&
+            !config.inspect?.("backend")?.workspaceValue
+        );
     }
     nativeReasons(config) {
         const chip = config.get("probeRsChip", "");
@@ -98,6 +117,9 @@ class SamplingConfiguration {
         };
     }
     assertAvailable(feature) {
+        const router = this.host._backendRouter;
+        if (router && feature)
+            return router.assertAvailable({ chip: "chipInfo", fault: "faultRead" }[feature] || feature);
         const status = this.status();
         const capability = status.capabilities[feature];
         if (!capability || capability.state === "available") return;
@@ -247,4 +269,4 @@ class SamplingConfiguration {
         return true;
     }
 }
-module.exports = { SamplingConfiguration };
+module.exports = { SamplingConfiguration, reasonAction };

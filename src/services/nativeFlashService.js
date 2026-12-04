@@ -2,7 +2,7 @@
 const fs = require("fs");
 const crypto = require("crypto");
 const { ProbeRsProcess } = require("../probeRsProcess");
-const { FLASH_CHIPS, FLASH_LAYOUTS } = require("../../skills/_emberprobe/native-flash-options");
+const { FLASH_CHIPS, FLASH_LAYOUTS } = require("../hardware/native-flash-options");
 const { nativeFlashLimit } = require("./hardwareBackend");
 
 const SHA256 = /^[a-f0-9]{64}$/;

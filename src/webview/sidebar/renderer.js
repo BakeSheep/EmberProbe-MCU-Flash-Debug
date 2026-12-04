@@ -59,7 +59,6 @@ let availableTypesReady = true,
     variableErrorKey = "",
     variableErrorParams = null,
     variableWarnings = [],
-    lastSkill = { state: "checking" },
     lastAgentAccess = null,
     uiState = api && api.getState ? api.getState() || {} : {};
 // Watch and write lists, ELF symbols, readings and view expansion; the value tree reads them too.
@@ -219,14 +218,14 @@ const openocdCard = window.EmberProbeOpenocdCard?.create({
     initialBackend: window.__BACKEND__
 });
 const memoryView = window.EmberProbeMemoryView?.create({ api, t, uiState });
-const agentControls = EmberProbeAgentControls.create({ document, api, state, uiState, setNotice, clearNotice, t });
+const agentControls = EmberProbeAgentControls.create({ document, api, state, setNotice, t });
 const easterEgg = window.EmberProbeSidebarEasterEgg?.create({ document, version: window.__APP_VERSION__, t });
 const mcuConfigSection = document.getElementById("mcuConfigSection");
 const configuration = window.EmberProbeSidebarConfiguration.create({ document, t, setNotice, clearNotice });
 function renderBackendStatus(backend) {
     configuration.renderBackend(backend, state.probeOperationActive);
     dataBreakpoints.renderBackend(backend);
-    openocdCard?.onBackend?.(backend);
+    openocdCard?.onBackendStatus?.(backend);
     rtosView?.onBackend?.(backend);
 }
 for (const id of [
@@ -576,7 +575,6 @@ function rerenderDynamic() {
     writes.render();
     renderAvailable();
     applyFolds();
-    renderSkillStatus(lastSkill);
     renderAgentAccess(lastAgentAccess);
     liveStatus(lastLive);
     rttView?.render();
@@ -1122,10 +1120,6 @@ function liveStatus(m) {
     liveLabel.textContent = (!m.error && msgText(m)) || (liveRunning ? t("sb.sampling") : t("sb.stopped"));
     liveLabel.title = t("sb.samplingRate", { hz: Number(m.actualHz || 0).toFixed(1) });
 }
-function renderSkillStatus(m) {
-    lastSkill = m || lastSkill;
-    agentControls.renderSkills(lastSkill);
-}
 function renderAgentAccess(m) {
     lastAgentAccess = m || lastAgentAccess;
     agentControls.renderAccess(lastAgentAccess);
@@ -1205,7 +1199,8 @@ function renderChip(info) {
         t,
         icon: CHIP_ICON,
         states: CHIP_STATE_TEXT,
-        moreOpen: chipMoreOpen
+        moreOpen: chipMoreOpen,
+        canControlTarget: openocdCard?.canControlTarget?.() !== false
     });
     const more = document.getElementById("chipMore");
     if (more)
@@ -1384,10 +1379,9 @@ window.EmberProbeMessages.connect(window, {
     ...dataBreakpoints.routes,
     memoryAnalysis: (m) => memoryView?.receive(m),
     initSuccess: () => setStat("ready", "sb.ready"),
-    skillStatus: (m) => renderSkillStatus(m),
     ...agentControls.routes,
     agentAccess: (m) => renderAgentAccess(m),
-    openocdStatus: (m) => openocdCard?.onStatus(m),
+    ...openocdCard?.routes,
     notice: function (m) {
         setNotice(m.area, m.id, window.EmberProbeNotice.hostNotice(m.notice));
         if (m.area === "rtt" && (m.notice?.level === "error" || m.notice?.level === "warning")) rttView?.reveal();
@@ -1395,12 +1389,8 @@ window.EmberProbeMessages.connect(window, {
     noticeClear: function (m) {
         clearNotice(m.area, m.id);
     },
-    connectedProbes: function (m) {
-        renderConnectedProbes(m);
-    },
-    revealConnectedProbes: function () {
-        revealConnectedProbes();
-    },
+    connectedProbes: (m) => renderConnectedProbes(m),
+    revealConnectedProbes: () => revealConnectedProbes(),
     debuggerConfig: function (m) {
         configuration.showDebugger(m.debugger || "");
     },
@@ -1617,9 +1607,7 @@ window.EmberProbeMessages.connect(window, {
 });
 updateLangToggle();
 if (window.__FIRMWARE_NOTICE__) setNotice("firmware", "cubemx-firmware", window.__FIRMWARE_NOTICE__);
-if (window.__BACKEND__ !== "probe-rs" && uiState.sidebarStatus?.openocd)
-    openocdCard?.onStatus(uiState.sidebarStatus.openocd);
-renderSkillStatus(uiState.sidebarStatus?.skill || lastSkill);
+if (uiState.sidebarStatus?.openocd) openocdCard?.onStatus(uiState.sidebarStatus.openocd);
 if (langToggle) langToggle.onclick = () => setLang(LANG === "zh" ? "en" : "zh", true);
 if (api) api.postMessage({ type: "initCheck" });
 else setStat("error", "sb.apiUnavailable");

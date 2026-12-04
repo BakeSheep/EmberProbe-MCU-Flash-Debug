@@ -4,7 +4,7 @@ const assert = require("assert");
 const { resolveJlinkDriverTarget } = require("../src/services/jlinkDriverChoice");
 const jlinkDriverChoice = (inventory, probeSerial, selection, platform, arch) =>
     resolveJlinkDriverTarget(inventory, probeSerial, selection, null, platform, arch).choice || null;
-const { requireJlinkWinUsb } = require("../skills/_emberprobe/jlink-driver");
+const { requireJlinkWinUsb } = require("../src/hardware/jlinkDriver");
 const { loadProvider } = require("./helpers/load-provider");
 const { ProbeInventoryService } = require("../src/services/probeInventoryService");
 const { ProbeCoordinator } = require("../src/probeCoordinator");
@@ -175,7 +175,7 @@ async function monitorLifecycle() {
             window: { showWarningMessage: async (...args) => warnings.push(args) }
         },
         {
-            "../skills/_emberprobe/probe-inventory": {
+            "./hardware/probeInventory": {
                 listProbes: async () => assert.fail("the Windows inventory service is injected")
             }
         }
@@ -217,7 +217,7 @@ async function monitorLifecycle() {
         _probeDriverService: { reconcileInventory: async (value) => value },
         _recentProgress: [],
         _openOcdStatusService: { status: {} },
-        _skillStatusService: {},
+        _legacySkillsCleanup: { refresh: async () => {} },
         _svdManager: { syncStatus: async () => {} },
         _getMemoryAnalysisController: () => ({ refresh() {} }),
         _syncSidebarTarget() {},
@@ -227,7 +227,6 @@ async function monitorLifecycle() {
         getModernWebviewContent: () => "",
         updateView: async () => {},
         refreshOpenOcdStatus() {},
-        refreshSkillStatus: async () => {},
         _t: (key) => key
     });
     const realSetTimeout = global.setTimeout,
@@ -373,7 +372,7 @@ async function main() {
             }
         },
         {
-            "../skills/_emberprobe/probe-inventory": {
+            "./hardware/probeInventory": {
                 listProbes: async () => {
                     if (delayedInventory) {
                         const pending = delayedInventory;

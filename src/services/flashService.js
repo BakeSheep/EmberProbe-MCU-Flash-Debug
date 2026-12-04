@@ -2,8 +2,8 @@
 const fs = require("fs/promises");
 const os = require("os");
 const path = require("path");
-const { inspectElf } = require("../../skills/_emberprobe/elf-file");
-const { assertWriteIdentity } = require("../../skills/_emberprobe/probe-connection");
+const { inspectElf } = require("../elfFile");
+const { assertWriteIdentity } = require("../hardware/probeConnection");
 
 const NATIVE_PHASE_LABELS = Object.freeze({
     fill: "读取保留扇区数据",

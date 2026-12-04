@@ -4,7 +4,6 @@
 // terminal on channel 0, a numbered line stream on channel 1. Commands take the same paths as the sidebar, input the
 // service calls behind the RTT terminal panel's input box and raw keys; Agent routes are called through the dispatcher.
 const assert = require("assert");
-const { execFile } = require("child_process");
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
@@ -1248,42 +1247,7 @@ async function run() {
         );
         await setting("rtt.autoStart", undefined);
 
-        // --- Skill script and MCP server, over the real Bridge ---
-        await step(
-            "skill.path",
-            async () => {
-                await command("mcu-vscode.enableAgentAccess");
-                // The copy a user gets. Any other location stops at the Bridge's modal approval of unmanaged skills.
-                await provider._skillStatusService.installer.installSkill(
-                    vscode,
-                    provider._context,
-                    provider._lang,
-                    "workspace"
-                );
-                const script = path.join(folder, ".agents", "skills", "mcu-rtt", "scripts", "rtt.js");
-                // Asynchronous: the Bridge lives in this process, so a synchronous child would deadlock on it.
-                const run = (...args) =>
-                    new Promise((resolve, reject) =>
-                        execFile(
-                            "node",
-                            [script, "--workspace", folder, ...args],
-                            { timeout: 30000, env: nodeEnv(provider._context.globalStorageUri.fsPath) },
-                            (error, stdout) => (error ? reject(error) : resolve(JSON.parse(stdout)))
-                        )
-                    );
-                await run("--start");
-                await running(null, 30000);
-                await sleep(1500);
-                const read = await run("--read", "--channel", "0");
-                assert(/hb \d+/u.test(read.text), `skill read: ${JSON.stringify(read).slice(0, 300)}`);
-                const status = await run("--status");
-                assert.strictEqual(status.state, "running");
-                await run("--stop");
-                await stopped();
-                return { cursor: read.nextCursor, source: status.source };
-            },
-            60000
-        );
+        await command("mcu-vscode.enableAgentAccess");
         await step(
             "mcp.path",
             async () => {

@@ -4,13 +4,9 @@ const path = require("path");
 const crypto = require("crypto");
 const { ProbeRsProcess } = require("../probeRsProcess");
 const { configuredNativeHelper } = require("./hardwareBackend");
-const { inspectElf } = require("../../skills/_emberprobe/elf-file");
-const {
-    trustedSerial,
-    normalizeProbeSerial,
-    normalizeAdapterSpeed
-} = require("../../skills/_emberprobe/probe-connection");
-const { nativeFlashSpeed } = require("../../skills/_emberprobe/native-flash-options");
+const { inspectElf } = require("../elfFile");
+const { trustedSerial, normalizeProbeSerial, normalizeAdapterSpeed } = require("../hardware/probeConnection");
+const { nativeFlashSpeed } = require("../hardware/native-flash-options");
 
 function nativeSamplingIdentity(config) {
     return {

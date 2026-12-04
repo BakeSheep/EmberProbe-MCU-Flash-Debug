@@ -9,7 +9,7 @@ const workspace = process.env.H750_WORKSPACE;
 const directory = process.env.H750_RESULTS;
 if (process.env.EMBERPROBE_HIL_CONFIRM !== "YES" || !workspace || !directory)
     throw new Error("Set EMBERPROBE_HIL_CONFIRM=YES, H750_WORKSPACE and H750_RESULTS for a dedicated H750 board");
-const { call, diagnosticForError } = require(path.join(workspace, ".agents/skills/_emberprobe/agent-client"));
+const { call, diagnosticForError } = require("../../src/agent/client");
 const report = { startedAt: new Date().toISOString(), workspace, operations: [] };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 fs.mkdirSync(directory, { recursive: true });

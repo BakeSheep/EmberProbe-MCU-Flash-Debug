@@ -7,8 +7,7 @@ const path = require("path");
 const modernView = require("./modernView");
 const { versionLabel } = require("./buildInfo");
 const autoDetect = require("./autoDetect");
-const { ELF_FILE_GLOB } = require("../skills/_emberprobe/target-detection");
-const skillInstaller = require("./skillInstaller");
+const { ELF_FILE_GLOB } = require("./hardware/targetDetection");
 const liveWatch = require("./liveWatch");
 const { withWriteAccessStatus } = require("./writeAccess");
 const liveWatchView = require("./liveWatchView");
@@ -39,8 +38,8 @@ const { RttPanelHost } = require("./services/rttPanelHost");
 const { ChartHistoryFeed } = require("./services/chartHistoryFeed");
 const { createServices, createRttController, createRttTerminals } = require("./composition");
 const { MemoryAnalysisController } = require("./services/memoryAnalysisController");
-const { hasWorkspaceSkills, legacyGlobalSkills } = require("./services/skillStatusService");
-const { listProbes } = require("../skills/_emberprobe/probe-inventory");
+const { CLEANUP_COMMAND } = require("./services/legacySkillsCleanup");
+const { listProbes } = require("./hardware/probeInventory");
 const { toUiError } = require("./services/errorEnvelope");
 const { NoticeService, COMMAND_FAILURE_TITLES } = require("./services/noticeService");
 const { selectFocusedPanel } = require("./services/liveWatchService");
@@ -56,7 +55,6 @@ const { CACHE_KEYS } = require("./cacheKeys");
 // Opened runtime paths per chart watch list, so a restarted chart samples the same parts.
 const RUNTIME_EXPANSIONS_STATE_KEY = "liveWatch.runtimeExpansions";
 const AGENT_ACCESS_STATE_KEY = "emberprobe.agentAccess";
-const MCP_CONFIGURED_STATE_KEY = "emberprobe.mcpConfigured";
 // Curve visibility per chart watch list, so a chart reopened after a restart shows the same curves.
 const CURVE_VISIBILITY_STATE_KEY = "liveWatch.curveVisibility";
 const MAX_CURVE_VISIBILITY_ENTRIES = 4096;
@@ -181,6 +179,8 @@ class MainViewProvider {
             manualSamplingSpeedKhz: context.workspaceState.get(MANUAL_SAMPLING_SPEED_STATE_KEY)
         });
         const services = createServices(this, context, { vscode });
+        this._backendRegistry = services.backendRegistry;
+        this._backendRouter = services.backendRouter;
         this._probeCoordinator = services.probeCoordinator;
         this._externalDebug = services.externalDebug;
         this._runtimeSampleHold = services.runtimeSampleHold;
@@ -209,7 +209,6 @@ class MainViewProvider {
         this._faultService = services.faultService;
         this._elfService = services.elfService;
         this._openOcdStatusService = services.openOcdStatusService;
-        this._skillStatusService = services.skillStatusService;
         this._chipInfoService = services.chipInfoService;
         this._svdManager = services.svdManager;
         this._peripheralAccessService = services.peripheralAccessService;
@@ -221,6 +220,7 @@ class MainViewProvider {
         this._bridgeRegistry = services.bridgeRegistry;
         this._agentService = services.agentService;
         this._mcpRegistration = services.mcpRegistration;
+        this._legacySkillsCleanup = services.legacySkillsCleanup;
         this._latestSidebarSamples = this._liveWatchService.latestSidebarSamples;
         this.registerCommandHandlers();
     }
@@ -250,6 +250,9 @@ class MainViewProvider {
             view: () => this._webviewView
         });
         return this._noticeService;
+    }
+    legacySkillsCleanup() {
+        return this._legacySkillsCleanup;
     }
     async _copyToClipboard(text) {
         const value = text ? String(text) : "";
@@ -326,6 +329,21 @@ class MainViewProvider {
         if (action === "select") assertEditable();
         return this._openOcdStatusService.handleAction(action, assertEditable);
     }
+    _postBackendStatus(post = (message) => this._webviewView?.webview.postMessage(message)) {
+        if (!this._backendRouter) return;
+        const status = this._samplingConfiguration.status();
+        post(status);
+        if (status.backend !== "openocd") {
+            const health = this._backendRouter.healthStatus(status.backend);
+            if (health) post({ type: "backendHealthStatus", ...health });
+        }
+    }
+    async _handleBackendHealthAction(backendId, action) {
+        if (!this._backendRouter) return this._handleOpenOcdAction(action);
+        const result = await this._backendRouter.handleHealthAction(backendId, action);
+        this._postBackendStatus();
+        return result;
+    }
     // Resolves a usable OpenOCD path before programming, debugging or live watch; a missing OpenOCD is only reported to
     // the sidebar.
     async _resolveOpenOcdPath(executable, reveal = true) {
@@ -336,10 +354,9 @@ class MainViewProvider {
         this.commandHandlers["mcu-vscode.selectIoc"] = () => this._cubemxConfiguration.selectIoc();
         this.commandHandlers["mcu-vscode.installCubeMxFirmware"] = () => this._cubemxFirmware.install();
         this.commandHandlers["mcu-vscode.refreshCubeMxFirmware"] = () => this.updateView();
-        this.commandHandlers["mcu-vscode.manageAgentSkills"] = async () => this.manageAgentSkills();
         this.commandHandlers["mcu-vscode.enableAgentAccess"] = async () => this.setAgentAccess("enabled");
         this.commandHandlers["mcu-vscode.disableAgentAccess"] = async () => this.setAgentAccess("disabled");
-        this.commandHandlers["mcu-vscode.cleanupGlobalSkills"] = async () => this.cleanupGlobalSkills();
+        this.commandHandlers[CLEANUP_COMMAND] = () => this.legacySkillsCleanup().remove();
         this.commandHandlers["mcu-vscode.installMcpServer"] = async () => this._mcpRegistration.installClient();
         this.commandHandlers["mcu-vscode.openLiveWatch"] = async () => this.openLiveWatchPanel();
         // Select ELF
@@ -460,15 +477,11 @@ class MainViewProvider {
         const snapshot = this._configurationStore.snapshot();
         snapshot.svd = (await this._svdManager.peekBound())?.path || "";
         const selectedProbe = this._context ? this._connectedProbes.selection().get() : null;
-        if (selectedProbe) {
-            snapshot.selectedProbe = selectedProbe;
-            // Previously installed skills read only the v1/v2 record.
-            snapshot.successfulConnection = this._connectedProbes.selection().legacy();
-        }
+        if (selectedProbe) snapshot.selectedProbe = selectedProbe;
         return snapshot;
     }
     _assertConnectionEditable(values) {
-        const keys = [
+        const keys = new Set([
             "debugger",
             "mcu",
             "openocdPath",
@@ -476,18 +489,26 @@ class MainViewProvider {
             "probeSerial",
             "adapterSpeedKhz",
             "cmsisDapQuirk",
-            "samplingAdapterSpeedKhz"
-        ];
-        if (keys.some((key) => Object.hasOwn(values, key))) {
-            this._connectedProbes.assertDriverIdle();
+            "samplingAdapterSpeedKhz",
+            ...(this._backendRegistry?.allSettingKeys?.() || [])
+        ]);
+        const changed = Object.keys(values || {});
+        const touchesConnection = changed.some((key) => keys.has(key));
+        const releasingExternalHold =
+            changed.length === 1 &&
+            values["experimental.externalGdb.enabled"] === false &&
+            this._externalDebug?.canReleaseHold &&
+            this._probeCoordinator?.isActive("externalDebug");
+        if (touchesConnection) {
+            this._connectedProbes.assertDriverIdle({ releasingExternalHold });
         }
         if (
-            keys.some((key) => Object.hasOwn(values, key)) &&
+            touchesConnection &&
             (this._sampling.session ||
                 this.debugLaunch.managedServer ||
                 this._agentOps.readSession ||
                 (this._probeCoordinator?.anyActive
-                    ? this._probeCoordinator.anyActive()
+                    ? !releasingExternalHold && this._probeCoordinator.anyActive()
                     : this._probeCoordinator?.isActive?.("rtt")) ||
                 this._debugBridge.hasAnySession)
         )
@@ -496,6 +517,8 @@ class MainViewProvider {
             });
     }
     connectionConfigurationChanged(samplingSpeedChanged = false, samplingSpeedOnly = false) {
+        this._backendRouter?.observeConfiguration();
+        this._postBackendStatus();
         this._probeConnectionService?.markConfigurationChanged?.(
             samplingSpeedOnly
                 ? [this._sampling.session, this._agentOps.readSession].filter(Boolean)
@@ -608,40 +631,21 @@ class MainViewProvider {
         const value = this._context?.workspaceState?.get(AGENT_ACCESS_STATE_KEY);
         return value === "enabled" || value === "disabled" ? value : undefined;
     }
-    _agentAccessDecision(status) {
+    _agentAccessDecision() {
         return agentAccessDecision({
             trusted: !!vscode.workspace.isTrusted,
             access: this._agentAccess(),
-            skills: hasWorkspaceSkills(status),
             mcpRequested: !!this._mcpBridgeRequested
         });
     }
-    async _syncAgentBridge(status = this._skillStatusService.lastStatus) {
-        const decision = this._agentAccessDecision(status);
+    async _syncAgentBridge() {
         try {
-            return await this._agentService.sync(decision, { legacyPointer: hasWorkspaceSkills(status) });
+            return await this._agentService.sync(this._agentAccessDecision());
         } finally {
-            this._postAgentAccess(status, decision);
+            this._lastAgentAccess = { enabled: this._agentAccessDecision().enabled };
+            this._webviewView?.webview.postMessage({ type: "agentAccess", ...this._lastAgentAccess });
             this._mcpRegistration?.syncCursor();
         }
-    }
-    _agentAccessView(status = this._skillStatusService.lastStatus, decision = this._agentAccessDecision(status)) {
-        const access = this._agentAccess();
-        const legacyGlobal = legacyGlobalSkills(status);
-        // Suggest enabling access when global copies exist or the user copied an external MCP configuration but this
-        // workspace has it off.
-        const external =
-            this._skillStatusService.scopeHasContent(status?.scopes?.global) ||
-            this._context?.globalState?.get(MCP_CONFIGURED_STATE_KEY) === true;
-        let card = "";
-        if (decision.enabled && access === "enabled") card = "enabled";
-        else if (!decision.enabled && decision.state === "disabled" && (access === "disabled" || external))
-            card = "disabled";
-        return { access: access || "unset", enabled: decision.enabled, card, legacyGlobal };
-    }
-    _postAgentAccess(status, decision) {
-        this._lastAgentAccess = this._agentAccessView(status, decision);
-        this._webviewView?.webview.postMessage({ type: "agentAccess", ...this._lastAgentAccess });
     }
     async setAgentAccess(value) {
         await this._context.workspaceState.update(AGENT_ACCESS_STATE_KEY, value);
@@ -666,10 +670,6 @@ class MainViewProvider {
         this._mcpBridgeRequested = true;
         await this._syncAgentBridge();
     }
-    async _markMcpConfigured() {
-        await this._context.globalState.update(MCP_CONFIGURED_STATE_KEY, true);
-        this._postAgentAccess(this._skillStatusService.lastStatus);
-    }
     activateMcp() {
         const registered = this._mcpRegistration.register();
         if (this._context.globalStorageUri)
@@ -680,26 +680,6 @@ class MainViewProvider {
         this._mcpRegistration.changed();
         this._mcpRegistration.publishClients();
     }
-    // Cleans up unmaintained global skill copies, deleting only entries in the EmberProbe manifest.
-    async cleanupGlobalSkills() {
-        const confirm = this._t("agent.cleanup");
-        const choice = await vscode.window.showWarningMessage(
-            this._t("agent.cleanupConfirm"),
-            { modal: true },
-            confirm
-        );
-        if (choice !== confirm) return null;
-        const status = await skillInstaller.uninstallSkill(vscode, this._context, this._lang, "global");
-        this._skillStatusService.lastStatus = status;
-        this._skillStatusService.post(status);
-        await this._syncAgentBridge(status);
-        return true;
-    }
-    async refreshSkillStatus(autoUpdate = false) {
-        const status = await this._skillStatusService.refresh(autoUpdate);
-        await this._syncAgentBridge(status);
-        return status;
-    }
     // Logs who made which call in the output panel: channel, client, method and result code, without parameter values.
     _auditAgentCall(entry) {
         if (!vscode.window.createOutputChannel) return;
@@ -709,21 +689,6 @@ class MainViewProvider {
         }
         const caller = [entry.channel || "legacy", entry.client].filter(Boolean).join(" ");
         this._agentAudit.appendLine(`${new Date().toISOString()} ${caller} ${entry.method} ${entry.code}`);
-    }
-    // Checks the skill copy that actually issued the call before running it; custom content needs a separate UI
-    // approval, which expires when the content changes again.
-    async _warnIfSkillsModified(meta) {
-        await this._skillStatusService.checkForCall(meta);
-    }
-    // Agent Skills workspace install switch
-    async manageAgentSkills() {
-        const result = await this._skillStatusService.manage();
-        // Reinstalling skills in a workspace that disabled access explicitly resets the switch to unset, so the skills
-        // switch turns the Bridge on as before.
-        if (result && hasWorkspaceSkills(result) && this._agentAccess() === "disabled")
-            await this._context.workspaceState.update(AGENT_ACCESS_STATE_KEY, undefined);
-        if (result) await this._syncAgentBridge(result);
-        return result;
     }
     // Hidden tabs restore lazily; the stable watch key survives any display-number conflict.
     restoreLiveWatchPanel(panel, state) {
@@ -1086,8 +1051,10 @@ class MainViewProvider {
     }
     samplingFrequencyConfigurationChanged() {
         if (this._sampling.savingFrequency) return;
-        const value = configuredFrequencyHz(vscode.workspace.getConfiguration("emberprobe"));
-        if (value !== this._sampling.frequencyHz) this._sampling.setIntervalMs(intervalMsFromHz(value), value);
+        const limits = this._backendRouter?.samplingLimits?.();
+        const value = configuredFrequencyHz(vscode.workspace.getConfiguration("emberprobe"), limits?.maxFrequencyHz);
+        if (value !== this._sampling.frequencyHz)
+            this._sampling.setIntervalMs(intervalMsFromHz(value, limits?.maxFrequencyHz), value);
     }
     // The archive lives only for this extension session, so the limit applies immediately instead of on reload.
     samplingArchiveConfigurationChanged() {
@@ -1149,12 +1116,13 @@ class MainViewProvider {
         };
     }
     _postProbeOperationStatus() {
+        const backend = this._samplingConfiguration?.status();
         this._webviewView?.webview.postMessage({
             type: "probeOperationStatus",
             operations: this._probeCoordinator?.snapshot(),
             debugSessionActive: !!this._debugBridge?.hasAnySession,
             debugPending: !!this.debugLaunch.commandPending,
-            backend: this._samplingConfiguration?.status()
+            ...(backend ? { backend } : {})
         });
     }
     disposeDebugBridge() {
@@ -1317,23 +1285,11 @@ class MainViewProvider {
             }
             this._connectedProbes.startMonitor();
             // Retained documents do not initialize again. Replay environment changes missed while hidden.
-            const nativeBackend = this._samplingConfiguration?.status().backend === "probe-rs";
-            sidebarWebview.postMessage(
-                nativeBackend
-                    ? { type: "openocdStatus", state: "hidden" }
-                    : { type: "openocdStatus", ...this._openOcdStatusService.status }
-            );
-            if (this._skillStatusService.lastStatus)
-                sidebarWebview.postMessage({
-                    type: "skillStatus",
-                    ...this._skillStatusService.lastStatus,
-                    busy: !!this._skillStatusService.busy
-                });
+            sidebarWebview.postMessage({ type: "openocdStatus", ...this._openOcdStatusService.status });
+            this._postBackendStatus((message) => sidebarWebview.postMessage(message));
             if (this._lastAgentAccess) sidebarWebview.postMessage({ type: "agentAccess", ...this._lastAgentAccess });
-            if (!nativeBackend) this.refreshOpenOcdStatus(false);
-            this.refreshSkillStatus().catch((error) =>
-                console.error("Agent Skills status check failed:", error.message)
-            );
+            this.refreshOpenOcdStatus(false);
+            this.legacySkillsCleanup().refresh().catch(console.error);
         });
         webviewView.onDidDispose(() => {
             visibilityListener?.dispose();

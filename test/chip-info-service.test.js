@@ -1,11 +1,11 @@
 "use strict";
 const assert = require("assert");
-const { scenario } = require("./helpers/scenario");
 const { ChipInfoService } = require("../src/services/chipInfoService");
 const { createFixture } = require("./helpers/service-fixture");
 const { ProbeConnectionService } = require("../src/services/probeConnectionService");
 const { ProbeCoordinator } = require("../src/probeCoordinator");
-const { resolveProbeConnection } = require("../skills/_emberprobe/probe-connection");
+const { resolveProbeConnection } = require("../src/hardware/probeConnection");
+const { scenario } = require("./helpers/scenario");
 (async () => {
     const fixture = createFixture();
     const { temp, state, cacheKeys, context, vscode } = fixture;
@@ -76,6 +76,66 @@ const { resolveProbeConnection } = require("../skills/_emberprobe/probe-connecti
             rttYields.push(operation);
         };
         const chipResult = await chipService.read();
+        await scenario("Custom chip control revalidates the target and rereads it through the same facet", async () => {
+            const { BackendRegistry } = require("../src/backends/registry");
+            const { BackendRouter } = require("../src/backends/router");
+            const registry = new BackendRegistry();
+            const coordinator = new ProbeCoordinator();
+            const operations = [];
+            let deviceId = "board-1",
+                target = "core-0",
+                halted = false;
+            registry.register({
+                id: "board",
+                displayName: "Board",
+                activationMode: "workspace-selected",
+                transportKinds: ["virtual"],
+                connectionIdentity: (options) => ({
+                    target: options.target,
+                    deviceId: options.deviceId,
+                    transportKind: "virtual"
+                }),
+                facets: {
+                    discovery: { prepareConnection: async () => ({ target, deviceId }) },
+                    chipInfo: {
+                        read: async (options) => {
+                            operations.push(["read", options.deviceId]);
+                            assert.strictEqual(coordinator.firstActive(), "chipInfo");
+                            return { targetState: halted ? "halted" : "running" };
+                        },
+                        control: async (options, action) => {
+                            assert.strictEqual(coordinator.firstActive(), "chipInfo");
+                            operations.push([action, options.deviceId]);
+                            halted = true;
+                            return { state: "halted" };
+                        }
+                    }
+                }
+            });
+            const router = new BackendRouter({ registry });
+            const service = new ChipInfoService({
+                ...chipService,
+                coordinator,
+                getBackendRouter: () => router,
+                yieldRtt: null,
+                onPost() {},
+                onDiagnostics() {},
+                resolveExecutable: () => assert.fail("custom chip operations cannot open OpenOCD")
+            });
+            assert.strictEqual((await service.read(true)).targetState, "running");
+            assert.strictEqual((await service.control("pause", true)).targetState, "halted");
+            deviceId = "board-2";
+            await assert.rejects(service.control("reset", true), { code: "CHIP_INFO_STALE" });
+            deviceId = "board-1";
+            target = "core-1";
+            await assert.rejects(service.control("continue", true), { code: "CHIP_INFO_STALE" });
+            assert.deepStrictEqual(operations, [
+                ["read", "board-1"],
+                ["pause", "board-1"],
+                ["read", "board-1"]
+            ]);
+            assert.strictEqual(coordinator.anyActive(), false);
+        });
         assert.deepStrictEqual(rttYields, ["chipInfo"]);
         assert.strictEqual(chipResult.core, "Cortex-M4");
         assert.ok(Number.isFinite(Date.parse(chipResult.readAt)));

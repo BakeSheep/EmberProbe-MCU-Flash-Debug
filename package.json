@@ -1,7 +1,7 @@
 {
   "name": "emberprobe",
   "displayName": "EmberProbe - MCU Flash & Debug",
-  "description": "Modern MCU flashing and debugging with OpenOCD, automatic target detection, live variables, and Agent Skills.",
+  "description": "Modern MCU flashing and debugging with OpenOCD, automatic target detection, live variables, and MCP.",
   "version": "0.9.5",
   "publisher": "BakeSheep",
   "repository": {
@@ -42,7 +42,6 @@
   },
   "activationEvents": [
     "onStartupFinished",
-    "workspaceContains:.agents/skills/mcu-variables/SKILL.md",
     "onView:mcu-vscode.mainView",
     "onView:emberprobe.rttTerminal",
     "onCommand:mcu-vscode.folderDebug",
@@ -50,7 +49,6 @@
     "onCommand:mcu-vscode.folderDownload",
     "onCommand:mcu-vscode.openLiveWatch",
     "onWebviewPanel:emberprobe.liveWatch",
-    "onCommand:mcu-vscode.manageAgentSkills",
     "onCommand:mcu-vscode.installMcpServer",
     "onCommand:mcu-vscode.enableAgentAccess",
     "onCommand:mcu-vscode.disableAgentAccess",
@@ -157,10 +155,6 @@
       {
         "command": "mcu-vscode.checkOpenOcd",
         "title": "EmberProbe: 检查 OpenOCD 环境"
-      },
-      {
-        "command": "mcu-vscode.manageAgentSkills",
-        "title": "EmberProbe: 管理 Agent Skills"
       },
       {
         "command": "mcu-vscode.installMcpServer",
@@ -1310,7 +1304,6 @@
     "scripts/probe-rs-targets.js",
     "resources/driver-helper/win32-x64/*",
     "media/**/*",
-    "skills/**/*",
     "README.md",
     "README_EN.md",
     "docs/guide/*.md",
@@ -1340,9 +1333,9 @@
     "check": "node scripts/run-tests.js",
     "check:release": "node scripts/run-tests.js --release",
     "check:openocd-noecho": "node scripts/check-openocd-noecho.js",
-    "lint": "eslint src skills scripts test mockup website",
-    "format": "prettier --write \"src/**/*.js\" \"skills/**/*.js\" \"scripts/**/*.js\" \"test/**/*.js\" \"mockup/**/*.js\" \".github/workflows/*.yml\" \"*.json\" \"website/*.js\" \"website/*.css\"",
-    "format:check": "prettier --check \"src/**/*.js\" \"skills/**/*.js\" \"scripts/**/*.js\" \"test/**/*.js\" \"mockup/**/*.js\" \".github/workflows/*.yml\" \"*.json\" \"website/*.js\" \"website/*.css\"",
+    "lint": "eslint src scripts test mockup website",
+    "format": "prettier --write \"src/**/*.js\" \"scripts/**/*.js\" \"test/**/*.js\" \"mockup/**/*.js\" \".github/workflows/*.yml\" \"*.json\" \"website/*.js\" \"website/*.css\"",
+    "format:check": "prettier --check \"src/**/*.js\" \"scripts/**/*.js\" \"test/**/*.js\" \"mockup/**/*.js\" \".github/workflows/*.yml\" \"*.json\" \"website/*.js\" \"website/*.css\"",
     "typecheck": "tsc -p jsconfig.quality.json",
     "coverage": "c8 node scripts/run-tests.js --quality && node scripts/check-coordinator-coverage.js",
     "quality": "npm run lint && npm run format:check && npm run typecheck && npm run coverage",

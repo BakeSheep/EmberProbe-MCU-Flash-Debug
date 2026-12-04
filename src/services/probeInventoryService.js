@@ -1,6 +1,6 @@
 "use strict";
-const { listProbes } = require("../../skills/_emberprobe/probe-inventory");
-const { describeProbeSelection } = require("../../skills/_emberprobe/probe-choice");
+const { listProbes } = require("../hardware/probeInventory");
+const { describeProbeSelection } = require("../hardware/probeChoice");
 
 // Delay before the next sidebar scan once the previous one completed. macOS enumerates through
 // system_profiler, which takes seconds, so it polls less often. After STABLE_SCANS unchanged scans the

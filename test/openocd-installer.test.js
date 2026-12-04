@@ -16,8 +16,8 @@ const { OpenOcdStatusService } = require("../src/services/openocdStatusService")
 const { createAgentRoutes } = require("../src/services/agentRoutes");
 const { resolveExecutablePath, resolveOpenOcdLaunch } = require("../src/openocdScripts");
 const { runOpenOcdOnce } = require("../src/services/openocdExec");
-const { preflight } = require("../skills/_emberprobe/flash-common");
-const { buildFlashProgramCommand } = require("../skills/_emberprobe/openocd-flash");
+const { preflight } = require("../src/hardware/flashCommon");
+const { buildFlashProgramCommand } = require("../src/hardware/openocdFlash");
 const { minimalElf } = require("./helpers/elf-fixture");
 const {
     platformKey,

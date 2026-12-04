@@ -396,9 +396,8 @@ try {
     const agents = doc.getElementById("agentConfigSection");
     assert.strictEqual(agents.open, false);
     assert.strictEqual(agents.parentElement, config.parentElement);
-    assert.strictEqual(doc.getElementById("skillStatus").closest("details"), agents);
-    assert.strictEqual(doc.getElementById("skillStatus").closest("#memoryAnalysisSection"), null);
-    assert.strictEqual(doc.querySelector(".skill-row, .skill-tree"), null);
+    assert.strictEqual(doc.getElementById("agentWorkspaceAccess").closest("details"), agents);
+    assert.strictEqual(doc.getElementById("skillStatus"), null);
     const optional = agents.querySelector(":scope > summary > .tag");
     assert.strictEqual(optional.textContent, "Optional");
     assert.strictEqual(view.window.getComputedStyle(optional).borderRadius, "4px");
@@ -533,10 +532,10 @@ scenario("Workspace access stays first, follows host state and can retry failed 
         assert.strictEqual(control.getAttribute("aria-labelledby"), "agentWorkspaceAccessLabel");
         assert.strictEqual(doc.getElementById("agentWorkspaceAccessLabel").textContent, "工作区 Agent 访问");
         assert.strictEqual(control.disabled, true, "wait for authoritative access and workspace availability");
-        page.send({ type: "agentAccess", access: "unset", enabled: false, card: "" });
+        page.send({ type: "agentAccess", enabled: false });
         assert.strictEqual(control.disabled, true);
         page.send({ type: "agentPermissions", fullAccess: false, available: true });
-        assert.strictEqual(control.disabled, false, "the switch exists even without skills or MCP configuration");
+        assert.strictEqual(control.disabled, false, "workspace access is available before configuring a client");
         control.click();
         assert.deepStrictEqual(page.messages.at(-1), {
             type: "executeCommand",
@@ -551,25 +550,60 @@ scenario("Workspace access stays first, follows host state and can retry failed 
         page.send({ type: "commandError", cmd: "mcu-vscode.enableAgentAccess" });
         assert.strictEqual(control.disabled, false, "failed changes can be retried");
         control.click();
-        page.send({ type: "agentAccess", enabled: true, card: "enabled" });
+        page.send({ type: "agentAccess", enabled: true });
         page.send({ type: "commandSuccess", cmd: "mcu-vscode.enableAgentAccess" });
         assert.strictEqual(control.getAttribute("aria-checked"), "true");
         assert.strictEqual(control.disabled, false);
         assert.strictEqual(doc.querySelector('#noticeGlobal [data-notice-id="agent-access"]'), null);
         control.click();
         assert.strictEqual(page.messages.at(-1).cmd, "mcu-vscode.disableAgentAccess");
-        page.send({ type: "agentAccess", enabled: false, card: "disabled" });
+        page.send({ type: "agentAccess", enabled: false });
         page.send({ type: "commandSuccess", cmd: "mcu-vscode.disableAgentAccess" });
         assert.strictEqual(control.getAttribute("aria-checked"), "false");
-        page.send({ type: "agentAccess", access: "unset", enabled: true, card: "" });
-        assert.strictEqual(control.getAttribute("aria-checked"), "true", "show access enabled by skills or MCP");
+        page.send({ type: "agentAccess", enabled: true });
+        assert.strictEqual(control.getAttribute("aria-checked"), "true", "show access enabled through MCP trust");
         page.send({ type: "agentPermissions", fullAccess: false, available: false });
         assert.strictEqual(control.disabled, true, "no access changes without an open, trusted workspace");
         page.send({ type: "setLang", lang: "en" });
         assert.strictEqual(doc.getElementById("agentWorkspaceAccessLabel").textContent, "Workspace Agent access");
         assert.strictEqual(control.getAttribute("aria-checked"), "true", "language changes preserve host state");
-        page.send({ type: "agentAccess", enabled: false, legacyGlobal: { version: "1.0.0" } });
-        assert.ok(doc.querySelector('#noticeGlobal [data-notice-id="agent-legacy"]'));
+        page.assertHealthy();
+    } finally {
+        page.close();
+    }
+});
+scenario("Offer workspace Skill cleanup in the global notice and clear it after removal", () => {
+    const page = render(getModernWebviewContent({}, "zh"));
+    try {
+        const cmd = "mcu-vscode.removeLegacySkills";
+        const notice = () => page.document.querySelector(`#noticeGlobal [data-notice-id="${cmd}"]`);
+        page.send({
+            type: "notice",
+            area: "global",
+            id: cmd,
+            notice: {
+                level: "warning",
+                key: "agent.legacySkillsFound",
+                dismissible: false,
+                actions: [{ label: { key: "agent.legacySkillsRemove" }, command: cmd }]
+            }
+        });
+        assert.strictEqual(
+            notice().querySelector(".notice-text").textContent,
+            "EmberProbe Agent Skills已不受支持，建议删除不受支持的Skills并换用MCP工具"
+        );
+        const action = notice().querySelector(".notice-action");
+        assert.strictEqual(action.textContent, "删除");
+        action.click();
+        assert.deepStrictEqual(page.messages.at(-1), { type: "executeCommand", cmd });
+        page.send({ type: "setLang", lang: "en" });
+        assert.strictEqual(
+            notice().querySelector(".notice-text").textContent,
+            "EmberProbe Agent Skills are no longer supported. We recommend deleting them and switching to MCP tools."
+        );
+        assert.strictEqual(notice().querySelector(".notice-action").textContent, "Delete");
+        page.send({ type: "noticeClear", area: "global", id: cmd });
+        assert.strictEqual(notice(), null);
         page.assertHealthy();
     } finally {
         page.close();

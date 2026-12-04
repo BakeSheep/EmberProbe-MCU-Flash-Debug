@@ -42,7 +42,7 @@ probe-rs 的自动检测优先读取已选 CubeMX 工程，从 `.ioc` 的料号�
 ## 随附目标和烧录算法
 
 `scripts/prepare-probe-rs.js` 从校验过的 probe-rs 0.32.0 源包生成构建目录。`scripts/probe-rs-targets.js`
-将 STM32C5、APM32 及补齐的 GD32/CH32 目录编译进同一个 registry。`skills/_emberprobe/native-flash-targets.json`
+将 STM32C5、APM32 及补齐的 GD32/CH32 目录编译进同一个 registry。`src/hardware/native-flash-targets.json`
 登记允许烧录的确切型号、料号别名、容量和算法。扩展、Agent 和 helper 使用同一份数据。目录可以展示仅供采样与附加的目标。
 
 | 系列 | 资料和实现 |

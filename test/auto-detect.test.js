@@ -5,11 +5,11 @@ const { scenario } = require("./helpers/scenario");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const targets = require("../skills/_emberprobe/target-detection");
-const { probeCandidates } = require("../skills/_emberprobe/probe-detection");
+const targets = require("../src/hardware/targetDetection");
+const { probeCandidates } = require("../src/hardware/probeDetection");
 const { extractProjectParts, DeviceIdentityService } = require("../src/services/deviceIdentityService");
 const autoDetect = require("../src/autoDetect");
-const flashCommon = require("../skills/_emberprobe/flash-common");
+const flashCommon = require("../src/hardware/flashCommon");
 const { ConfigurationStore } = require("../src/services/configurationStore");
 const { CubeMxConfiguration } = require("../src/services/cubemxConfiguration");
 const { AgentOperations } = require("../src/services/agentOperations");
@@ -328,9 +328,9 @@ const noProbe = async () => ({ probe: "", candidates: [], notes: [] });
             assert.strictEqual(detected.mcu, "stm32c5x.cfg");
             assert.strictEqual(detected.elf, image);
             assert.strictEqual(detected.mcuSource, project);
-            const skill = flashCommon.inferTargetDetails(cubeRoot);
-            assert.strictEqual(skill.target, detected.mcu);
-            assert.strictEqual(skill.projectDir, path.dirname(project));
+            const preflight = flashCommon.inferTargetDetails(cubeRoot);
+            assert.strictEqual(preflight.target, detected.mcu);
+            assert.strictEqual(preflight.projectDir, path.dirname(project));
             const identity = new DeviceIdentityService();
             assert.strictEqual(identity.resolve({ workspacePath: cubeRoot }).device, "STM32C593RET6");
             assert.strictEqual((await identity.resolveAsync({ workspacePath: cubeRoot })).device, "STM32C593RET6");
@@ -435,11 +435,11 @@ const noProbe = async () => ({ probe: "", candidates: [], notes: [] });
         });
         assert.strictEqual(filteredProbe.debugger, "stlink.cfg");
 
-        // The mcu-flash skill infers the same target and image without the extension.
-        const skillTarget = flashCommon.inferTargetDetails(root);
-        assert.strictEqual(skillTarget.target, "stm32f4x.cfg");
+        // MCP flash preflight infers the same target and image.
+        const preflightTarget = flashCommon.inferTargetDetails(root);
+        assert.strictEqual(preflightTarget.target, "stm32f4x.cfg");
         assert.strictEqual(
-            flashCommon.findNewestElf(root, { target: skillTarget.target, projectDir: skillTarget.projectDir }),
+            flashCommon.findNewestElf(root, { target: preflightTarget.target, projectDir: preflightTarget.projectDir }),
             appElf
         );
 

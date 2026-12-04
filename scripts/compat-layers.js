@@ -24,18 +24,20 @@ const COMPAT_LAYERS = Object.freeze([
         sites: [{ file: "src/services/samplingConfiguration.js", marker: "samplingBackend" }]
     },
     {
-        id: "agent-bridge-legacy-pointer",
-        purpose: "Writes the workspace Bridge pointer and legacy descriptor read by skill scripts installed by v0.8",
-        removeIn: "1.0.0",
+        id: "legacy-agent-skills-cleanup",
+        purpose: "Offers to remove former EmberProbe Skill installations from the current workspace",
+        removeIn: "1.1.0",
         sites: [
-            { file: "src/agentBridge.js", marker: "legacyPointer" },
-            { file: "src/services/agentService.js", marker: "legacyPointer" },
-            { file: "src/mainViewProvider.js", marker: "legacyPointer" }
+            { file: ".gitignore", marker: ".agents/skills/_emberprobe/agent-bridge.json" },
+            { file: "src/services/legacySkillsCleanup.js", marker: "class LegacySkillsCleanup" },
+            { file: "src/services/legacySkillSignatures.json", marker: "mcu-download/SKILL.md" },
+            { file: "src/services/agentService.js", marker: "AGENT_SKILLS_RETIRED" },
+            { file: "src/extension.js", marker: "provider.legacySkillsCleanup()" }
         ]
     },
     {
-        id: "probe-selection-v2-mirror",
-        purpose: "Mirrors the probe selection into the v1/v2 record that older installed skills read",
+        id: "probe-selection-v2-migration",
+        purpose: "Reads the old probe selection in workspaces with no current selection",
         removeIn: "1.0.0",
         sites: [{ file: "src/services/probeSelectionStore.js", marker: "LEGACY_SUCCESS_KEY" }]
     },

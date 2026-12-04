@@ -12,8 +12,8 @@ const {
     buildFlashBoundsCommand,
     buildFlashProgramCommand,
     requiresFlashBounds
-} = require("../skills/_emberprobe/openocd-flash");
-const { diagnoseOpenOcdFailure } = require("../skills/_emberprobe/openocd-diagnostics");
+} = require("../src/hardware/openocdFlash");
+const { diagnoseOpenOcdFailure } = require("../src/hardware/openocdDiagnostics");
 const { parseLine } = require("../src/openocdRunner");
 
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-image-bounds-"));

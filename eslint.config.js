@@ -7,7 +7,7 @@ const MAX_FILE_LINES = 1500;
 const MAX_FUNCTION_LINES = 300;
 const FILE_LINE_CEILINGS = {
     "src/webview/liveWatch/renderer.js": 2568,
-    "src/webview/sidebar/renderer.js": 1611
+    "src/webview/sidebar/renderer.js": 1600
 };
 // Webview modules are excluded: their UMD factory function is the whole file.
 const FUNCTION_LINE_CEILINGS = {
@@ -30,14 +30,7 @@ module.exports = [
         ]
     },
     {
-        files: [
-            "src/**/*.js",
-            "skills/**/*.js",
-            "scripts/**/*.js",
-            "test/**/*.js",
-            "mockup/**/*.js",
-            "website/**/*.js"
-        ],
+        files: ["src/**/*.js", "scripts/**/*.js", "test/**/*.js", "mockup/**/*.js", "website/**/*.js"],
         languageOptions: {
             ecmaVersion: 2022,
             sourceType: "commonjs"
@@ -90,11 +83,11 @@ module.exports = [
         }
     },
     {
-        files: ["src/**/*.js", "skills/**/*.js", "scripts/**/*.js"],
+        files: ["src/**/*.js", "scripts/**/*.js"],
         rules: { "max-lines": ["error", sizeOptions(MAX_FILE_LINES)] }
     },
     {
-        files: ["src/**/*.js", "skills/**/*.js", "scripts/**/*.js"],
+        files: ["src/**/*.js", "scripts/**/*.js"],
         ignores: ["src/webview/**"],
         rules: { "max-lines-per-function": ["error", sizeOptions(MAX_FUNCTION_LINES)] }
     },

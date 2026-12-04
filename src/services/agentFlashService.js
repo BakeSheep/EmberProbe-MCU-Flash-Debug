@@ -1,29 +1,25 @@
 "use strict";
 
 const fs = require("fs/promises");
-const { inspectElf } = require("../../skills/_emberprobe/elf-file");
+const { inspectElf } = require("../elfFile");
 const os = require("os");
 const path = require("path");
-const { matchesOpenOcdExecutable, resolveExecutablePath } = require("../../skills/_emberprobe/openocd-launch");
+const { matchesOpenOcdExecutable, resolveExecutablePath } = require("../hardware/openocdLaunch");
 const { quoteTclWord } = require("../openocdRunner");
 const { resolveOpenOcdLaunch } = require("../openocdScripts");
 const { runOpenOcdOnce } = require("./openocdExec");
-const { probeOpenOcdCompatibility } = require("../../skills/_emberprobe/flash-common");
-const { prepareProbeConnection } = require("../../skills/_emberprobe/probe-preflight");
+const { probeOpenOcdCompatibility } = require("../hardware/flashCommon");
+const { prepareProbeConnection } = require("../hardware/probePreflight");
 const {
     buildFlashProgramCommand,
     requiresFlashBounds,
     flashClockTracker,
     flashSpeedKhz,
     flashTimeoutMs
-} = require("../../skills/_emberprobe/openocd-flash");
+} = require("../hardware/openocdFlash");
 const { imageRanges } = require("./flashImageBounds");
-const {
-    FLASH_CHIPS,
-    nativeFlashOptionsMatch,
-    nativeFlashSpeed
-} = require("../../skills/_emberprobe/native-flash-options");
-const { normalizeProbeSerial } = require("../../skills/_emberprobe/probe-connection");
+const { FLASH_CHIPS, nativeFlashOptionsMatch, nativeFlashSpeed } = require("../hardware/native-flash-options");
+const { normalizeProbeSerial } = require("../hardware/probeConnection");
 
 class AgentFlashService {
     constructor(options) {
@@ -44,6 +40,7 @@ class AgentFlashService {
         this.yieldRtt = options.yieldRtt || null;
         this.yieldOwnRtt = options.yieldOwnRtt || null;
         this.notifyRtt = options.notifyRtt || null;
+        this.getBackendRouter = options.getBackendRouter || (() => null);
     }
 
     async resolveOpenOcd(configured = this.getConfig().openocdPath) {
@@ -83,7 +80,7 @@ class AgentFlashService {
                 code: "OPENOCD_NOT_FOUND"
             });
         for (const key of ["openocd", "executable"]) {
-            // Installed older skills may send the configured default name as a placeholder.
+            // The configured default name can act as a placeholder for the resolved executable.
             if (params[key] !== undefined && !matchesOpenOcdExecutable(params[key], configured.openocdPath, executable))
                 throw Object.assign(new Error("Agent OpenOCD must match the configured executable"), {
                     code: "OPENOCD_EXECUTABLE_MISMATCH"
@@ -102,22 +99,32 @@ class AgentFlashService {
     }
 
     async authorize(params = {}) {
+        const feature = params.operation === "flash.verify" ? "flashVerify" : "flash";
+        const router = this.getBackendRouter();
+        const resolved = router?.requireOperation(feature, { agent: true });
+        // Probe preflight participates in admission even before flash confirmation.
         const request = await this.request(params);
         const elf = await inspectElf(params.elf);
         this.assertDigest(elf.sha256, params.elfSha256);
         const operation = params.operation || "flash.execute";
         if (request.backend === "probe-rs")
-            return this.withNative(request, elf, elf.path, (identity) =>
-                this.authorization.authorize({ ...identity, elf, operation }, params.confirmationId)
+            return this.withNative(
+                request,
+                elf,
+                elf.path,
+                (identity) => this.authorization.authorize({ ...identity, elf, operation }, params.confirmationId),
+                () => router?.assertOperationCurrent(resolved, feature, { agent: true })
             );
-        // OpenOCD preflight participates in probe admission.
         const rttYielded = this.yieldOwnRtt?.("agentRead");
         if (rttYielded) await rttYielded;
         const lease = this.coordinator.acquire("agentRead");
         try {
+            router?.assertOperationCurrent(resolved, feature, { agent: true });
             await this.request(request);
+            router?.assertOperationCurrent(resolved, feature, { agent: true });
             const connection = await this.prepare(request);
             await this.request(request);
+            router?.assertOperationCurrent(resolved, feature, { agent: true });
             return this.authorization.authorize(
                 { ...this.identity(request, connection), elf, operation },
                 params.confirmationId
@@ -200,7 +207,7 @@ class AgentFlashService {
         return this.authorization.authorize(plan, params.confirmationId, { remember });
     }
 
-    async executeNative(request, inspected, snapshot, params, verify, remember) {
+    async executeNative(request, inspected, snapshot, params, verify, remember, assertCurrent) {
         let lease;
         try {
             const execution = await this.withNative(
@@ -212,7 +219,7 @@ class AgentFlashService {
                     const authorization = this.authorizeExecution(plan, params, verify, remember);
                     if (!authorization.authorized) return { authorization };
 
-                    lease = await this.acquireDownloadLease();
+                    lease = await this.acquireDownloadLease(assertCurrent);
                     const attached = await attach();
                     const concretePlan = { ...plan, ...attached.identity };
                     if (
@@ -249,6 +256,7 @@ class AgentFlashService {
                     }
                 },
                 () => {
+                    assertCurrent();
                     if (lease && (lease.released || this.isDebugActive()))
                         throw Object.assign(new Error("The debug probe is busy"), { code: "PROBE_BUSY" });
                 }
@@ -293,7 +301,8 @@ class AgentFlashService {
         }
     }
 
-    async acquireDownloadLease() {
+    async acquireDownloadLease(assertCurrent) {
+        assertCurrent();
         if (this.isDebugActive()) throw Object.assign(new Error("The debug probe is busy"), { code: "PROBE_BUSY" });
         // RTT releases its probe hold for the flash and re-attaches once a session is available again; a flash that
         // another operation blocks anyway must not interrupt it.
@@ -302,14 +311,20 @@ class AgentFlashService {
             const rttYielded = this.yieldRtt("agentDownload");
             if (rttYielded) await rttYielded;
         }
+        assertCurrent();
         return this.coordinator.acquire("download");
     }
 
     async execute(params = {}, verify = false) {
+        const feature = verify ? "flashVerify" : "flash";
+        const router = this.getBackendRouter();
+        const operation = router?.requireOperation(feature, { agent: true });
+        const assertCurrent = () => router?.assertOperationCurrent(operation, feature, { agent: true });
         const request = await this.request(params);
-        const lease = request.backend === "probe-rs" ? null : await this.acquireDownloadLease();
+        const lease = request.backend === "probe-rs" ? null : await this.acquireDownloadLease(assertCurrent);
         let temporary;
         try {
+            router?.assertOperationCurrent(operation, feature, { agent: true });
             // Plans come from flash.authorize; execution never issues a confirmation itself. Without an ID,
             // a workspace permission or the explicit full-access grant must apply to the current connection.
             const remember = !verify && !!params.remember;
@@ -321,12 +336,14 @@ class AgentFlashService {
             this.assertDigest(sha256, params.elfSha256);
             await this.request(request);
             if (request.backend === "probe-rs")
-                return await this.executeNative(request, inspected, snapshot, params, verify, remember);
+                return await this.executeNative(request, inspected, snapshot, params, verify, remember, assertCurrent);
             const launch = this.resolveLaunch(request.executable, request.probe, request.target, request.transport);
             const compatible = await this.check(launch.executable);
             if (!compatible.compatible) throw new Error(`Incompatible OpenOCD ${compatible.version}`);
+            router?.assertOperationCurrent(operation, feature, { agent: true });
             const connection = await this.prepare(request, { resolveLaunch: () => launch });
             await this.request(request);
+            router?.assertOperationCurrent(operation, feature, { agent: true });
             if (lease.released || this.isDebugActive())
                 throw Object.assign(new Error("The debug probe is busy"), { code: "PROBE_BUSY" });
             const plan = {

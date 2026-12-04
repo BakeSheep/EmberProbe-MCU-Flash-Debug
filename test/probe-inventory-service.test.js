@@ -1,6 +1,6 @@
 "use strict";
 const assert = require("assert");
-const { describeProbeSelection } = require("../skills/_emberprobe/probe-choice");
+const { describeProbeSelection } = require("../src/hardware/probeChoice");
 const { ProbeInventoryService, POLL_DELAYS, STABLE_SCANS } = require("../src/services/probeInventoryService");
 
 function jlink(serial, service = "jlink", pid = "0101") {

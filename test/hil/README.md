@@ -122,7 +122,7 @@ Reports go to `test-results/mcp-baseline/<profile>/` as JSON and Markdown, with 
 
 ## Automated smoke matrix (Windows + Linux through WSL2)
 
-`npm run test:hil:smoke` runs the everyday board checks for each configured board/probe profile in an isolated VS Code development host, through the same Agent Bridge dispatcher the skills use (flash and write confirmations are requested and supplied, never bypassed). Each profile performs, in order:
+`npm run test:hil:smoke` runs the everyday board checks for each configured board/probe profile in an isolated VS Code development host, through the Agent Bridge dispatcher used by MCP (flash and write confirmations are requested and supplied, never bypassed). Each profile performs, in order:
 
 1. `config.set`, `probe.list`, `chip.read`, `flash.execute` with verify, a separate `flash.verify`, `fault.read` (no fault may be latched), `variables.read`, and a confirmed `variables.write` round trip (write, read back, restore the original value).
 2. Optional checks without a debug session: `variables.sample` (sample count, ordered timestamps, plausible span, and optionally an increasing counter) and negative cases that must be rejected before any confirmation or hardware write (unknown symbol, read-only and out-of-bounds variables, a reused write confirmation, a flash request with a different ELF digest or without confirmation).

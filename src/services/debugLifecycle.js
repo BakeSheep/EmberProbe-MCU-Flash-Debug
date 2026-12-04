@@ -1,9 +1,5 @@
 "use strict";
-const {
-    DEBUG_STARTUP_TIMEOUT_MS,
-    debugDownloadTimeoutMs,
-    debugStartupTimeoutMs
-} = require("../../skills/_emberprobe/debug-timeouts");
+const { DEBUG_STARTUP_TIMEOUT_MS, debugDownloadTimeoutMs, debugStartupTimeoutMs } = require("../debug/timeouts");
 
 class DebugLifecycle {
     constructor({ schedule = setTimeout, cancel = clearTimeout } = {}) {

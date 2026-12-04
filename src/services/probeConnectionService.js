@@ -1,9 +1,9 @@
 "use strict";
 const { randomUUID } = require("crypto");
 const { nativeSamplingIdentity, nativeProbeSelection } = require("./nativeSamplingService");
-const { prepareProbeConnection } = require("../../skills/_emberprobe/probe-preflight");
-const { detectProbe } = require("../../skills/_emberprobe/probe-detection");
-const { listProbes } = require("../../skills/_emberprobe/probe-inventory");
+const { prepareProbeConnection } = require("../hardware/probePreflight");
+const { detectProbe } = require("../hardware/probeDetection");
+const { listProbes } = require("../hardware/probeInventory");
 const {
     normalizeProbeSerial,
     normalizeAdapterSpeed,
@@ -12,7 +12,7 @@ const {
     connectionError,
     trustedSerial,
     probeFamily
-} = require("../../skills/_emberprobe/probe-connection");
+} = require("../hardware/probeConnection");
 const { runOpenOcdOnce } = require("./openocdExec");
 const {
     normalizeTargetIdentity,

@@ -8,10 +8,12 @@ const path = require("path");
 const os = require("os");
 const crypto = require("crypto");
 const { minimalElf } = require("./helpers/elf-fixture");
-const { inspectElf, MAX_ELF_BYTES } = require("../skills/_emberprobe/elf-file");
+const { inspectElf, MAX_ELF_BYTES } = require("../src/elfFile");
 const { AgentFlashService } = require("../src/services/agentFlashService");
 const { ProbeCoordinator } = require("../src/probeCoordinator");
 const { FlashAuthorization } = require("../src/flashAuthorization");
+const { BackendRegistry } = require("../src/backends/registry");
+const { BackendRouter } = require("../src/backends/router");
 
 (async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "emberprobe-flash-safety-"));
@@ -120,6 +122,62 @@ const { FlashAuthorization } = require("../src/flashAuthorization");
             const authorization = await service.authorize({ ...options, operation: "flash.verify" });
             return service.execute({ ...options, confirmationId: authorization.confirmationId }, true);
         };
+        await scenario(
+            "Changing the backend during flash preflight invalidates pending plans and prevents execution",
+            async () => {
+                const registry = new BackendRegistry();
+                for (const id of ["openocd", "other"]) {
+                    registry.register({
+                        id,
+                        displayName: id,
+                        activationMode: "workspace-selected",
+                        transportKinds: ["virtual"],
+                        facets: { flash: { download: () => assert.fail("Agent flash used a sidebar route") } }
+                    });
+                }
+                const authorization = new FlashAuthorization();
+                let selected = "openocd";
+                let switchInPreflight = false;
+                const router = new BackendRouter({
+                    registry,
+                    getConfig: () => ({ backend: selected }),
+                    isBusy: () => coordinator.anyActive(),
+                    onGenerationChanged: () => authorization.confirmations.clear()
+                });
+                const routed = new AgentFlashService({
+                    coordinator,
+                    authorization,
+                    getConfig: service.getConfig,
+                    getBackendRouter: () => router,
+                    isDebugActive: () => false,
+                    resolveLaunch: service.resolveLaunch,
+                    check: async () => ({ compatible: true }),
+                    prepare: async (request) => {
+                        if (switchInPreflight) selected = "other";
+                        return request;
+                    },
+                    run: () => assert.fail("a changed route cannot reach the flash executor")
+                });
+                for (const operation of ["flash.execute", "flash.verify"]) {
+                    const request = { ...params, operation };
+                    selected = "openocd";
+                    switchInPreflight = true;
+                    await assert.rejects(routed.authorize(request), { code: "PROBE_CONFIGURATION_CHANGED" });
+                    assert.strictEqual(authorization.pending.size, 0);
+                    assert.strictEqual(router.activeBackend().id, "other");
+                    selected = "openocd";
+                    switchInPreflight = false;
+                    const { confirmationId } = await routed.authorize(request);
+                    assert.ok(confirmationId);
+                    switchInPreflight = true;
+                    await assert.rejects(routed.execute({ ...params, confirmationId }, operation === "flash.verify"), {
+                        code: "PROBE_CONFIGURATION_CHANGED"
+                    });
+                    assert.strictEqual(authorization.pending.size, 0);
+                    assert.strictEqual(coordinator.anyActive(), false);
+                }
+            }
+        );
         for (const key of ["openocd", "executable"])
             for (const method of [
                 () => service.authorize({ ...params, [key]: path.join(root, "other.exe") }),

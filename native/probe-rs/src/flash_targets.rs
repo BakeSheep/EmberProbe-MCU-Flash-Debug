@@ -54,7 +54,7 @@ struct Layout {
 
 static LAYOUTS: LazyLock<Vec<Layout>> = LazyLock::new(|| {
     serde_json::from_str(include_str!(
-        "../../../skills/_emberprobe/native-flash-targets.json"
+        "../../../src/hardware/native-flash-targets.json"
     ))
     .expect("Invalid internal Flash target table")
 });

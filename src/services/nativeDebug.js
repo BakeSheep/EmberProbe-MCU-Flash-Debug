@@ -7,7 +7,7 @@ const { Transform } = require("stream");
 const { pipeline } = require("stream/promises");
 const { SamplingSession } = require("../samplingSession");
 const { HOOKS } = require("./debugImages");
-const { MAX_ELF_BYTES, inspectElf } = require("../../skills/_emberprobe/elf-file");
+const { MAX_ELF_BYTES, inspectElf } = require("../elfFile");
 
 function unsupported(key, detail) {
     return Object.assign(new Error(detail), { code: "BACKEND_UNSUPPORTED", i18nKey: key, retryable: false });

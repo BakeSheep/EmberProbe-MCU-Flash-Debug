@@ -4,11 +4,11 @@
 
 ## 工作区信任与访问开关
 
-Agent Bridge 只在受信任且启用了 Agent 访问的工作区启动。`emberprobe.agentAccess` 保存在 VS Code 工作区状态。显式设为 `enabled` 时启用。未设置时，为兼容旧版，检测到已安装的工作区 Skills 也会启用。显式的 `disabled` 优先于已安装状态，直至重新安装工作区 Skills。旧版全局副本 `~/.agents/skills` 无法启动 Bridge，侧栏提供清理入口。
+Agent Bridge 在受信任的工作区按工作区授权启动。`emberprobe.agentAccess` 保存在 VS Code 工作区状态。显式 `enabled` 启用访问，显式 `disabled` 优先于 MCP 信任。未设过开关时，VS Code 接受 MCP 服务器的信任提示后可为该窗口启动 Bridge。
 
-侧栏的「Agent 配置」集中管理 Agent Skills、MCP 安装和「完全允许 Agent 操作」。完全访问默认关闭，保存在工作区状态 `emberprobe.agentFullAccess`。只有侧栏操作可修改此项，Bridge 和配置字段均不提供自授权入口。启用时同时开启 Agent 访问。侧栏以宿主完成保存后的状态为准，Webview 重开后由宿主重新提供状态。
+侧栏的「Agent 配置」集中管理工作区 Agent 访问、MCP 安装和「完全允许 Agent 操作」。完全访问默认关闭，保存在工作区状态 `emberprobe.agentFullAccess`。只有侧栏操作可修改此项。启用时同时开启 Agent 访问。侧栏以宿主完成保存后的状态为准，Webview 重开后由宿主重新提供状态。
 
-在受信任且启用了 Agent 访问的工作区，适用操作返回 `mode: "full"` 并跳过逐次确认。关闭完全访问只影响后续授权，普通 Agent 访问继续可用，已在运行的操作继续执行。硬件和身份校验、寄存器副作用限制、文件边界和固件一致性检查仍生效。没有可靠序列号的探针仍受单次烧录和变量写入确认限制。Skills 内容审核与 MCP 客户端信任设置独立于该开关。
+在受信任且启用了 Agent 访问的工作区，适用操作返回 `mode: "full"` 并跳过逐次确认。关闭完全访问只影响后续授权，普通 Agent 访问继续可用，已在运行的操作继续执行。硬件和身份校验、寄存器副作用限制、文件边界和固件一致性检查仍生效。没有可靠序列号的探针仍受单次烧录和变量写入确认限制。MCP 客户端信任设置独立于该开关。
 
 ## 逐次确认与工作区授权
 
@@ -39,15 +39,15 @@ RTT 状态与读取只返回宿主缓存。`config_set` 保存的 `rtt.channels`
 
 Agent 数据断点使用内置适配器的侧栏监视点组。请求受调试会话、暂停代次、检查代次、ELF 代次和适配器快照校验约束。操作只启用硬件监视点，不写目标内存，沿用其他断点变更的授权规则。
 
-## Skills 副本与调用来源
+## 调用来源与旧版迁移
 
-调用 Bridge 前核对已安装 Skills 的内容指纹。仅过时或安装不完整的工作区副本会自动重装，当前调用以可重试的 `SKILLS_UPDATED` 结束，以便下一次从新脚本启动。手动改动的工作区副本、旧版全局副本和根目录以外的副本均需要按当前内容审核。内容再次变化后，旧审核失效。
+MCP 服务器声明 `X-EmberProbe-Channel: mcp`。带旧 `skill` 通道标记的调用在鉴权后得到 `AGENT_SKILLS_RETIRED`。标头为诊断和审计提供调用来源，同一操作系统账户下的进程可以自报来源。Bridge 用令牌鉴权，操作授权继续由扩展验证。
 
-脚本通过 `X-EmberProbe-Channel: skill` 和 `X-EmberProbe-Skill-Root` 标识实际副本。根目录之外的副本始终需要审核，并显示其真实路径。审核按根目录和指纹缓存。缺少标头的旧脚本沿用原有的合并视图检查。随扩展分发的 MCP 服务器声明 `X-EmberProbe-Channel: mcp`，跳过 Skills 指纹检查。标头只用于定位和审计调用者，同一 OS 账户下的进程可伪造这些标头。
+升级清理服务在受信任工作区的各个文件夹中查找安装标记、历史文件指纹和旧 Bridge 指针。用户确认清单后，服务重新核对工作区、文件身份与真实路径，再删除对应条目。清理跳过符号链接、junction 和归属不明的文件。该服务只负责删除迁移残留。
 
 ## 本地连接与退出
 
-每个扩展窗口登记到 `<globalStorage>/agent-bridges/<instanceId>.json`，文件权限为 `0o600`。Bridge 运行时登记端口和令牌，关闭时只保留无令牌标记。客户端按包含工作目录的最长工作区路径选择实例，同长度歧义返回 `BRIDGE_AMBIGUOUS`，可用 `EMBERPROBE_BRIDGE_INSTANCE` 指定。旧版本通过无令牌工作区指针回退。详见 [MCP 工作区定位](mcp-server.md#工作区定位)。
+每个扩展窗口登记到 `<globalStorage>/agent-bridges/<instanceId>.json`，文件权限为 `0o600`。Bridge 运行时登记端口和令牌，关闭时只保留无令牌标记。客户端按包含工作目录的最长工作区路径选择实例，同长度歧义返回 `BRIDGE_AMBIGUOUS`，可用 `EMBERPROBE_BRIDGE_INSTANCE` 指定。详见 [MCP 工作区定位](mcp-server.md#工作区定位)。
 
 OpenOCD 的 Tcl 端口没有认证。随机回环端口可减少冲突，自动分配失败会明确报错，显式端口仍受支持。Bridge 描述文件的权限用于减少跨账户暴露，无法隔离同一账户下的其他进程。进程环境配置的脚本和工具目录属于该信任边界。
 

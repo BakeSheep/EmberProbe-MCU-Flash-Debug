@@ -78,6 +78,14 @@ class ExternalDebugService {
     get held() {
         return !!this.marker;
     }
+    get canReleaseHold() {
+        return !!(
+            this.marker &&
+            !this.active &&
+            !this.releasing &&
+            (this.marker.cleanupConfirmed || (this.marker.pid && !this.isProcessAlive(this.marker.pid)))
+        );
+    }
     assertPhysicalAvailable() {
         if (this.held)
             throw externalError(
@@ -152,16 +160,7 @@ class ExternalDebugService {
     }
     async releaseIfDisabled() {
         await this.queue;
-        if (
-            !this.marker ||
-            this.active ||
-            this.releasing ||
-            this.settings(this.marker.folder).get(`${SETTING}enabled`, false)
-        )
-            return false;
-        if (!this.marker.cleanupConfirmed) {
-            if (!this.marker.pid || this.isProcessAlive(this.marker.pid)) return false;
-        }
+        if (!this.canReleaseHold || this.settings(this.marker.folder).get(`${SETTING}enabled`, false)) return false;
         this.releasing = true;
         try {
             // Keep both the in-memory hold and lease until the persistent clear succeeds.

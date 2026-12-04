@@ -58,13 +58,10 @@ function initCheck({ host, post }) {
     host._svdManager.syncStatus().catch((error) => console.error("SVD status check failed:", error.message));
     host._postPeripheralDebugStatus(post);
     host._rttTerminals.postStatus(post);
-    if (host._samplingConfiguration?.status().backend === "probe-rs") {
-        post({ type: "openocdStatus", state: "hidden" });
-    } else {
-        post({ type: "openocdStatus", ...host._openOcdStatusService.status });
-        host.refreshOpenOcdStatus(false);
-    }
-    host.refreshSkillStatus().catch((error) => console.error("Agent Skills status check failed:", error.message));
+    post({ type: "openocdStatus", ...host._openOcdStatusService.status });
+    host._postBackendStatus?.(post);
+    host.refreshOpenOcdStatus(false);
+    if (host._lastAgentAccess) post({ type: "agentAccess", ...host._lastAgentAccess });
 }
 
 // Requests of the peripheral view, each answered with its result message.
@@ -291,6 +288,20 @@ const SIDEBAR_ROUTES = {
             await host._handleOpenOcdAction(message.action);
         } catch (error) {
             host._postOpenOcdStatus({
+                state: "error",
+                key: error.i18nKey,
+                params: error.i18nParams,
+                message: error.message || String(error)
+            });
+        }
+    },
+    backendHealthAction: async ({ host, post }, message) => {
+        try {
+            await host._handleBackendHealthAction(message.backendId, message.action);
+        } catch (error) {
+            post({
+                type: "backendHealthStatus",
+                backendId: message.backendId,
                 state: "error",
                 key: error.i18nKey,
                 params: error.i18nParams,

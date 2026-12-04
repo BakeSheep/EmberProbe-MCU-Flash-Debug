@@ -1,7 +1,7 @@
 "use strict";
 
 const assert = require("assert");
-const { ansiEncoding, decodeLine, createLineDecoder, decodeOutput } = require("../skills/_emberprobe/tool-output");
+const { ansiEncoding, decodeLine, createLineDecoder, decodeOutput } = require("../src/toolOutput");
 
 // The Chinese Windows FormatMessage text for WSA 10054 ("An existing connection was forcibly closed by the remote
 // host"), GBK-encoded.

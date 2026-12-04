@@ -3,12 +3,13 @@
     if (typeof module === "object" && module.exports) module.exports = factory();
     else root.EmberProbeOpenocdCard = factory();
 })(globalThis, function () {
-    // The OpenOCD environment banner in the sidebar's global notice area: checking and preparing show progress,
-    // anything but ready stays as an actionable notice. The renderer owns the notice areas, so the card only
-    // renders the state and caches the visible fields for a rebuilt view.
+    // The backend environment banner in the sidebar's global notice area: checking and preparing show progress,
+    // anything but ready stays as an actionable notice. Supports both legacy `openocdStatus` messages and generic
+    // `backendHealthStatus` / `backendStatus` messages so additional backends require zero frontend changes.
     function create({ api, uiState, setNotice, clearNotice, initialBackend = "openocd" }) {
-        let backend = initialBackend === "probe-rs" ? "probe-rs" : "openocd";
-        let last = backend === "probe-rs" ? null : uiState.sidebarStatus?.openocd || null;
+        let last = uiState.sidebarStatus?.openocd || null;
+        let lastHealth = uiState.sidebarStatus?.backendHealth || null;
+        let backendStatus = uiState.sidebarStatus?.backend || null;
         function clearStored() {
             if (uiState.sidebarStatus && "openocd" in uiState.sidebarStatus) {
                 delete uiState.sidebarStatus.openocd;
@@ -16,7 +17,7 @@
             }
         }
         function render(message) {
-            if (backend === "probe-rs") {
+            if ((backendStatus?.backend || initialBackend) !== "openocd") {
                 last = null;
                 clearStored();
                 return clearNotice("global", "openocd");
@@ -50,23 +51,76 @@
                 dismissible: false
             });
         }
+        function renderHealth(message) {
+            const m = message || lastHealth;
+            if (!m) return;
+            lastHealth = m;
+            uiState.sidebarStatus ||= {};
+            uiState.sidebarStatus.backendHealth = m;
+            api?.setState?.(uiState);
+            const k = m.state || "checking",
+                busy = k === "checking" || k === "preparing";
+            if (k === "ready") return clearNotice("global", "backend-health");
+            const actions = busy
+                ? []
+                : (Array.isArray(m.actions) ? m.actions : []).map((entry) => ({
+                      label: entry.labelKey ? { key: entry.labelKey } : entry.label || entry.id,
+                      primary: !!entry.primary,
+                      message: { type: "backendHealthAction", backendId: m.backendId, action: entry.id }
+                  }));
+            setNotice("global", "backend-health", {
+                level: busy ? "info" : k === "missing" ? "warning" : "error",
+                busy,
+                title: m.titleKey ? { key: m.titleKey } : m.title || m.backendId || { key: "sb.openocdEnv" },
+                text: m.key ? { key: m.key, params: m.params } : m.message || { key: "oc.checking" },
+                actions,
+                dismissible: false
+            });
+        }
+        function renderBackendStatus(message) {
+            if (!message || typeof message !== "object") return;
+            backendStatus = message;
+            uiState.sidebarStatus ||= {};
+            uiState.sidebarStatus.backend = message;
+            api?.setState?.(uiState);
+            if (message.pending) {
+                setNotice("global", "backend-switch", {
+                    level: "warning",
+                    busy: false,
+                    text: { key: "backend.switchPending" },
+                    actions: [],
+                    dismissible: false
+                });
+            } else {
+                clearNotice("global", "backend-switch");
+            }
+            if (message.backend === "openocd") clearNotice("global", "backend-health");
+            else render();
+        }
         return {
             render() {
                 render(last);
+                if (lastHealth && backendStatus?.backend && backendStatus.backend !== "openocd")
+                    renderHealth(lastHealth);
+                if (backendStatus) renderBackendStatus(backendStatus);
             },
             onStatus(message) {
                 render(message || {});
             },
-            onBackend(message) {
-                if (!message) return;
-                backend = message.backend === "probe-rs" ? "probe-rs" : "openocd";
-                if (backend === "probe-rs") {
-                    last = null;
-                    clearStored();
-                    clearNotice("global", "openocd");
-                } else if (last) {
-                    render(last);
-                }
+            onBackendHealth(message) {
+                renderHealth(message || {});
+            },
+            onBackendStatus(message) {
+                renderBackendStatus(message);
+            },
+            canControlTarget() {
+                const state = backendStatus?.capabilities?.targetControl?.state;
+                return state === undefined || state === "available";
+            },
+            routes: {
+                openocdStatus: (message) => render(message || {}),
+                backendStatus: (message) => renderBackendStatus(message),
+                backendHealthStatus: (message) => renderHealth(message || {})
             }
         };
     }

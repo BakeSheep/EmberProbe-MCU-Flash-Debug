@@ -104,7 +104,6 @@
         var chipState = "running";
         var chipRead = false;
         var flashRunning = false;
-        var skillsInstalled = true;
         var stopEpoch = 1;
         var targetFile = "main.c";
         var targetLine = 103;
@@ -170,12 +169,6 @@
             send({ type: "agentAccess", enabled: agentAccessEnabled });
             send({ type: "openocdStatus", state: "ready", key: "oc.readyVer", params: { version: "0.12.0" } });
             publishProbes();
-            send({
-                type: "skillStatus",
-                state: "installed",
-                busy: false,
-                scopes: { workspace: { state: skillsInstalled ? "installed" : "notInstalled" } }
-            });
             sendVariableList();
             send({ type: "sidebarWatchList", items: watchItems, resetValues: true });
             send({ type: "sidebarWriteList", items: writeItems });
@@ -711,20 +704,6 @@
             svdTimers = [];
             send({ type: "svdStatus", state: "idle", key: "svd.cancelled" });
             send({ type: "commandCancelled", cmd: "mcu-vscode.downloadOfficialSvd" });
-        }
-
-        // The switch installs or removes the workspace's skills, whichever it does not have.
-        function simulateSkillToggle(cmd) {
-            function status(installed, busy) {
-                var state = installed ? "installed" : "notInstalled";
-                return { type: "skillStatus", state: state, busy: busy, scopes: { workspace: { state: state } } };
-            }
-            send(status(skillsInstalled, true));
-            setTimeout(function () {
-                skillsInstalled = !skillsInstalled;
-                send(status(skillsInstalled, false));
-                send({ type: "commandSuccess", cmd: cmd });
-            }, 900);
         }
 
         function sendMcpClients() {
@@ -1761,9 +1740,6 @@
                     break;
                 case "mcu-vscode.rttSelectChannels":
                     selectRttChannels(cmd);
-                    break;
-                case "mcu-vscode.manageAgentSkills":
-                    simulateSkillToggle(cmd);
                     break;
                 case "mcu-vscode.downloadOfficialSvd":
                     simulateSvdDownload(cmd);

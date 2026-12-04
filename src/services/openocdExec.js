@@ -1,10 +1,10 @@
 "use strict";
 const { buildOpenOcdConfigArgs, openOcdEnvironment, resolveOpenOcdLaunch } = require("../openocdScripts");
 
-const { diagnoseOpenOcdFailure, connectionDetails } = require("../../skills/_emberprobe/openocd-diagnostics");
-const { effectiveFlashDiagnosticLines } = require("../../skills/_emberprobe/openocd-flash");
+const { diagnoseOpenOcdFailure, connectionDetails } = require("../hardware/openocdDiagnostics");
+const { effectiveFlashDiagnosticLines } = require("../hardware/openocdFlash");
 const { spawn } = require("child_process");
-const { createLineDecoder } = require("../../skills/_emberprobe/tool-output");
+const { createLineDecoder } = require("../toolOutput");
 const { withTargetCheck, targetCheckMonitor } = require("../chip/targetIdentity");
 
 const ANSI_RE = /\x1b\[[0-9;]*m/g;

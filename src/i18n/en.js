@@ -492,6 +492,12 @@ module.exports = Object.freeze({
     "sb.writeVerifiedTitle": "Write verified for {name}",
     "sb.connecting": "Connecting",
     "sb.agentConfig": "Agent Configuration",
+    "agent.legacySkillsFound":
+        "EmberProbe Agent Skills are no longer supported. We recommend deleting them and switching to MCP tools.",
+    "agent.legacySkillsRemove": "Delete",
+    "agent.legacySkillsConfirm": "Delete the legacy EmberProbe Agent Skills files and folders listed below?",
+    "agent.legacySkillsRemovalFailed":
+        "Some legacy EmberProbe Skills could not be removed. Review the paths in the sidebar and retry.",
     "agent.fullAccess": "Allow all Agent operations",
     "agent.settingsTitle": "Allow the Agent to change these EmberProbe settings?",
     "agent.settingsApprove": "Apply Settings",
@@ -502,14 +508,7 @@ module.exports = Object.freeze({
     "agent.settingsRttMode":
         "The next RTT start from VS Code will write these channel modes to target RAM. A full buffer in block mode can stall the firmware.",
     "agent.settingsExternalStop": "Apply this change only after stopping the external GDB server.",
-    "sb.agentSkills": "Agent Skills",
     "sb.mcpServer": "MCP server",
-    "skill.installed": "Installed {installed}/{total}",
-    "skill.partial": "Partial {installed}/{total}",
-    "skill.outdated": "Update available",
-    "skill.modified": "Modified",
-    "skill.notInstalled": "Not installed",
-    "skill.noWorkspace": "No workspace",
     "sb.openocdEnv": "OpenOCD Environment",
     "sb.selectPath": "Select Path",
     "sb.recheck": "Recheck",
@@ -553,9 +552,7 @@ module.exports = Object.freeze({
     "backend.rtos": "RTOS task inspection is unavailable with probe-rs.",
     "backend.chip": "To pause or reset a probe-rs target, use a debug session.",
     "backend.fault": "Reading fault registers requires OpenOCD.",
-    "backend.switchPending": "Stop the current probe operation to use the new backend.",
     "backend.switchToOpenOcd": "Switch to OpenOCD",
-    "backend.fixedClock": "probe-rs uses a fixed sampling clock.",
     "backend.selectUsb": "Select a USB probe with a verifiable serial number in the sidebar.",
     "backend.passiveHelperOld":
         "This probe-rs helper cannot attach passively. Update the configured helper or clear its path to use the bundled version.",
@@ -985,8 +982,6 @@ module.exports = Object.freeze({
     "run.downloadSuccess": "Download complete",
     "run.notFound": "OpenOCD not found: {path}",
     "msg.openWorkspaceFirst": "Open a workspace first",
-    "msg.skillsDiffers": "Installed Agent Skills differ from the bundled version; reinstall to upgrade",
-    "msg.skillsManage": "Manage",
     "msg.csvExporting": "Exporting CSV: {file}",
     "msg.revealInFolder": "Show in Folder",
     "msg.noElfFound": "No .elf files found!",
@@ -1058,19 +1053,8 @@ module.exports = Object.freeze({
     "live.probeDisconnected": "Debugger disconnected; live sampling stopped automatically",
     "live.disconnecting": "Sampling stopped; closing the probe connection…",
     "live.connectionClosed": "Sampling connection closed",
-    "approval.denied": "The user did not approve this operation",
-    "approval.skills":
-        "Workspace skills differ from the extension version. Allow the current contents to call the Agent Bridge?",
-    "approval.skillsAllow": "Allow this version for this session",
-    "approval.skillsUpdated":
-        "Workspace EmberProbe skills were updated to the extension's version; this call came from the old scripts and was not run",
-    "approval.skillsUpdatedAction": "Run the same skill command again; it will use the updated scripts.",
-    "approval.skillsCustom":
-        "An agent is running EmberProbe skill scripts from a location the extension does not manage. Allow the current contents to call the Agent Bridge?",
     "agent.auditChannel": "EmberProbe Agent Bridge",
     "agent.workspaceAccess": "Workspace Agent access",
-    "agent.legacyGlobal": "Legacy global EmberProbe skills found (version {version}); they are no longer maintained",
-    "agent.cleanup": "Clean up",
     "mcp.pickClient": "Choose the client to install the EmberProbe MCP server into",
     "mcp.client.copilot": "GitHub Copilot",
     "mcp.client.claude": "Claude Code",
@@ -1130,8 +1114,6 @@ module.exports = Object.freeze({
         "WorkBuddy configuration copied. Merge mcpServers.emberprobe into the active WorkBuddy MCP configuration, then enable EmberProbe in Connectors.",
     "mcp.configCopied.dsh":
         "DSH configuration copied: save as emberprobe.cordis.yml and run dsh web --patch <file-path>; enable Agent access for this workspace in EmberProbe",
-    "agent.cleanupConfirm":
-        "Remove the EmberProbe skills from ~/.agents/skills? Only entries listed in the EmberProbe manifest are deleted.",
     "live.elfFirst": "Select an ELF firmware in the sidebar first",
     "live.elfReadFail": "Cannot read ELF: {path}",
     "live.elfTooLarge": "ELF exceeds the {limit} MiB safety limit and was not parsed: {path}",
@@ -1347,7 +1329,6 @@ module.exports = Object.freeze({
     "err.RUNTIME_WRITE_DISABLED": "This runtime write is not allowed on the current connection.",
     "err.SAMPLING_HOST_BACKLOG":
         "The extension host was busy for too long; the oldest buffered samples were dropped and the waveform shows a gap. Sampling continues.",
-    "err.SKILLS_CHANGED_DURING_APPROVAL": "The skills changed during approval; review them again.",
     "err.STALE_LAYOUT_HANDLE": "The ELF changed; expand it again.",
     "err.STALE_PROBE_LEASE": "The probe lease is no longer active; try again.",
     "err.SVD_BUDGET_EXCEEDED": "SVD expansion exceeded its safety budget.",
@@ -1425,5 +1406,12 @@ module.exports = Object.freeze({
     "egg.v095.creditsTitle": "Special Thanks",
     "egg.v095.githubCredits": "GitHub Issues & PRs",
     "egg.v095.communityCredits": "QQ Issues",
-    "egg.v095.footnote": "And you, right in front of the screen"
+    "egg.v095.footnote": "And you, right in front of the screen",
+    "backend.switchPending": "Backend change is pending; stop the active probe session to apply it.",
+    "backend.externalUnsupported": "This operation is not supported by an external GDB server.",
+    "backend.externalDisabled": "Enable emberprobe.experimental.externalGdb.enabled in Settings first.",
+    "err.BACKEND_UNSUPPORTED": "The active hardware backend does not support this operation.",
+    "err.BACKEND_BLOCKED": "The active hardware backend is not ready for this operation.",
+    "err.BACKEND_NOT_FOUND": "The requested hardware backend is not available.",
+    "err.ENDPOINT_INVALID": "The debug probe endpoint address is invalid."
 });

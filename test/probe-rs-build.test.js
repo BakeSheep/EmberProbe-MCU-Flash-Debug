@@ -17,13 +17,13 @@ scenario("Prepare APM32 targets and preserve the GD32 and WCH package layouts", 
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-native-targets-"));
     try {
         const source = path.join(root, "resources/probe-rs-targets");
-        const shared = path.join(root, "skills/_emberprobe");
+        const shared = path.join(root, "src/hardware");
         const destination = path.join(root, "targets");
         const project = path.resolve(__dirname, "..");
         for (const directory of [source, shared, destination]) fs.mkdirSync(directory, { recursive: true });
         for (const file of ["APM32_Series.json", "APM32-flash.json", "package-variants.json", "STM32C5_Series.yaml"])
             fs.copyFileSync(path.join(project, "resources/probe-rs-targets", file), path.join(source, file));
-        const flashTable = require("../skills/_emberprobe/native-flash-targets.json");
+        const flashTable = require("../src/hardware/native-flash-targets.json");
         const table = flashTable.filter(({ profile }) => profile.startsWith("apm32") || profile === "ch32f103");
         fs.writeFileSync(path.join(shared, "native-flash-targets.json"), JSON.stringify(table));
         const core = { name: "main", type: "armv7em" };

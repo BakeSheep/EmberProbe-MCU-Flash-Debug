@@ -10,8 +10,8 @@ const os = require("os");
 const path = require("path");
 const http = require("http");
 const { spawnSync } = require("child_process");
-const locator = require("../skills/_emberprobe/bridge-locator");
-const { callVia, call } = require("../skills/_emberprobe/agent-client");
+const locator = require("../src/agent/bridgeLocator");
+const { callVia, call } = require("../src/agent/client");
 
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-locator-")));
 const registry = path.join(root, "registry");
@@ -89,7 +89,7 @@ function startServer(reply = (method) => ({ method })) {
         });
 
         await scenario("Treat child folders whose names start with '..' as inside the workspace", () => {
-            const { leavesDirectory } = require("../skills/_emberprobe/file-identity");
+            const { leavesDirectory } = require("../src/fileIdentity");
             for (const relative of ["..build", "..build/out", "...", "..․", "a/.."])
                 assert.strictEqual(leavesDirectory(relative), false, relative);
             for (const relative of ["..", "../x", "..\\x", path.resolve(root, "elsewhere")])
@@ -196,38 +196,19 @@ function startServer(reply = (method) => ({ method })) {
             assert.strictEqual(locator.locate(nested).source, "registry", "protocol 1 Bridges stay compatible");
         });
 
-        await scenario("Fall back to a workspace pointer found in an ancestor directory", () => {
+        await scenario("Discover a launcher registry while ignoring a stale workspace pointer", () => {
             clearRegistries();
-            const descriptorPath = path.join(root, "storage", "agent-bridge-0123456789abcdef.json");
-            fs.mkdirSync(path.dirname(descriptorPath), { recursive: true });
-            fs.writeFileSync(
-                descriptorPath,
-                JSON.stringify({ protocol: 2, host: "127.0.0.1", port: 1007, token: "t" })
-            );
+            const custom = path.join(root, "custom-storage", locator.REGISTRY_DIR);
+            fs.mkdirSync(custom, { recursive: true });
             const pointer = path.join(project, ".agents", "skills", "_emberprobe", "agent-bridge.json");
             fs.mkdirSync(path.dirname(pointer), { recursive: true });
-            fs.writeFileSync(pointer, JSON.stringify({ protocol: 1, descriptorPath }));
-            const located = locator.locate(nested);
-            assert.strictEqual(located.source, "pointer");
-            assert.strictEqual(located.descriptor.port, 1007);
-            // The globalStorage registry next to the pointer is searched too, even without the environment variable
-            const saved = process.env.EMBERPROBE_BRIDGE_REGISTRY;
-            const pointerRegistry = path.join(root, "storage", locator.REGISTRY_DIR);
-            fs.mkdirSync(pointerRegistry);
-            process.env.EMBERPROBE_BRIDGE_REGISTRY = path.join(root, "missing");
-            try {
-                writeEntry(pointerRegistry, { workspaceFolders: [project], port: 1008 });
-                assert.strictEqual(locator.locate(nested).descriptor.port, 1008);
-            } finally {
-                process.env.EMBERPROBE_BRIDGE_REGISTRY = saved;
-                fs.rmSync(pointerRegistry, { recursive: true, force: true });
-            }
-            fs.writeFileSync(descriptorPath, JSON.stringify({ host: "127.0.0.1", port: 1007 }));
-            assert.throws(() => locator.locate(nested), { code: "BRIDGE_DESCRIPTOR_INVALID" });
-            fs.rmSync(path.join(project, ".agents"), { recursive: true, force: true });
+            fs.writeFileSync(pointer, JSON.stringify({ protocol: 2, host: "127.0.0.1", port: 1007, token: "t" }));
+            assert.throws(() => locator.locate(nested), { code: "BRIDGE_UNAVAILABLE" });
+            writeEntry(custom, { workspaceFolders: [project], port: 1008 });
+            assert.strictEqual(locator.locate(nested, { env: {}, registryDir: custom }).descriptor.port, 1008);
             assert.throws(
-                () => locator.locate(nested),
-                (error) => error.code === "BRIDGE_UNAVAILABLE" && error.details.registryEntries === 0
+                () => locator.locate(nested, { env: { EMBERPROBE_BRIDGE_REGISTRY: registry }, registryDir: custom }),
+                { code: "BRIDGE_UNAVAILABLE" }
             );
         });
 
@@ -255,11 +236,7 @@ function startServer(reply = (method) => ({ method })) {
                     bridge: { workspace: library, notice: "BRIDGE_SECONDARY_ROOT" }
                 });
                 const headers = live.requests[0].headers;
-                assert.strictEqual(headers["x-emberprobe-channel"], "skill");
-                assert.strictEqual(
-                    decodeURIComponent(headers["x-emberprobe-skill-root"]),
-                    path.resolve(__dirname, "..", "skills")
-                );
+                assert.strictEqual(headers["x-emberprobe-channel"], "mcp");
                 await callVia({ name: "mcp", client: "客户端/1.0" }, nested, "debug.status", {});
                 const mcp = live.requests[1].headers;
                 assert.strictEqual(mcp["x-emberprobe-channel"], "mcp");

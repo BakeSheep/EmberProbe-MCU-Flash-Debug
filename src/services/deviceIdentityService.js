@@ -2,7 +2,7 @@
 
 const fs = require("fs");
 const path = require("path");
-const { deviceField } = require("../../skills/_emberprobe/target-detection");
+const { deviceField } = require("../hardware/targetDetection");
 
 /** @type {ReadonlyArray<[RegExp, string]>} */
 const VENDOR_HINTS = Object.freeze([

@@ -12,7 +12,6 @@ const { render } = require("./helpers/render-webview");
 const { FakeClock } = require("./helpers/fake-clock");
 const { scenario } = require("./helpers/scenario");
 const { buildMemoryElf, snapshot, memoryMap, h750Regions } = require("./helpers/memory-fixture");
-const { args } = require("../skills/mcu-elf-analyze/scripts/analyze-elf");
 
 (async () => {
     const temp = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-memory-sidebar-"));
@@ -259,13 +258,6 @@ const { args } = require("../skills/mcu-elf-analyze/scripts/analyze-elf");
         dom.send({ type: "memoryAnalysis", state: "loading", requestId: 8 });
         assert.strictEqual(body.querySelector(".memory-summary"), null, "missing ELF clears the retained result");
         assert.ok(body.textContent.includes("Loading"));
-        assert.deepStrictEqual(args(["--map", "app.map", "--linker-script", "chip.ld", "--top", "30"]), {
-            map: "app.map",
-            "linker-script": "chip.ld",
-            top: "30"
-        });
-        assert.throws(() => args(["--map"]), /Missing/);
-        assert.throws(() => args(["--unknown", "x"]), /Unknown/);
         dom.assertHealthy();
         controller.dispose();
         assert.ok(controller.watchers.length === 0);

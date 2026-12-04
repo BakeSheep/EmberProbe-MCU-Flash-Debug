@@ -1,6 +1,6 @@
 "use strict";
 
-const { FLASH_CHIPS } = require("../../skills/_emberprobe/native-flash-options");
+const { FLASH_CHIPS } = require("../hardware/native-flash-options");
 
 function configuredBackend(config) {
     return config.get("backend", "openocd") === "probe-rs" ? "probe-rs" : "openocd";

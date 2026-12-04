@@ -9,7 +9,6 @@ const path = require("path");
 const { deriveCandidate, generateCandidate } = require("../src/services/cubemxCandidate");
 const { parseProperties } = require("../src/services/javaProperties");
 const { CubeMxService } = require("../src/services/cubemxService");
-const { args } = require("../skills/mcu-cubemx/scripts/cubemx");
 (async () => {
     const original = "\uFEFF# keep\r\nPA13\\ (SWD).Mode=old\r\nmulti=one\\\r\n two\r\nuntouched : exact  \r\n";
     const result = deriveCandidate(original, { "PA13 (SWD).Mode": "new", multi: "line\nnext", added: " spaced" });
@@ -20,8 +19,6 @@ const { args } = require("../skills/mcu-cubemx/scripts/cubemx");
     assert.strictEqual(deriveCandidate("a=1", { a: "1" }).changes.length, 0);
     assert.strictEqual(deriveCandidate("a=1", { b: "2" }).content, "a=1\nb=2\n");
     assert.throws(() => deriveCandidate(original, { x: 1 }));
-    assert.throws(() => args(["--generate-candidate"]));
-    assert.strictEqual(args(["--generate-candidate", "--output", "new.ioc"]).action, "generate-candidate");
     const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "candidate-")));
     try {
         const ioc = path.join(root, "demo.ioc");

@@ -8,6 +8,7 @@ const vscode = require("vscode");
 const openocdChecker = require("./openocdChecker");
 const { MainViewProvider } = require("./mainViewProvider");
 const { validateDebugConfiguration } = require("./services/debugConfiguration");
+const { CLEANUP_COMMAND } = require("./services/legacySkillsCleanup");
 const { ReplFocusRestorer } = require("./services/replFocus");
 const { broadcastWebviewSettings } = require("./services/webviewSettings");
 let activeProvider = null;
@@ -42,7 +43,7 @@ function activate(context) {
         vscode.window.registerWebviewPanelSerializer("emberprobe.liveWatch", {
             deserializeWebviewPanel: async (panel, state) => provider.restoreLiveWatchPanel(panel, state)
         }),
-        vscode.commands.registerCommand("mcu-vscode.manageAgentSkills", () => provider.commandHandlers["mcu-vscode.manageAgentSkills"]()),
+        vscode.commands.registerCommand(CLEANUP_COMMAND, () => provider.legacySkillsCleanup().remove()),
         vscode.commands.registerCommand("mcu-vscode.installMcpServer", () => provider.commandHandlers["mcu-vscode.installMcpServer"]()),
         vscode.commands.registerCommand("mcu-vscode.enableAgentAccess", () => provider.commandHandlers["mcu-vscode.enableAgentAccess"]()),
         vscode.commands.registerCommand("mcu-vscode.disableAgentAccess", () => provider.commandHandlers["mcu-vscode.disableAgentAccess"]()),
@@ -59,9 +60,11 @@ function activate(context) {
                 key => event.affectsConfiguration("emberprobe." + key)
             )) provider.debugLaunch.scheduleGdbWarmup();
             if (event.affectsConfiguration("emberprobe.experimental.externalGdb")) provider.debugLaunch.externalSettingsChanged().catch(console.error);
-            const connectionChanged = ["openocdPath", "transport", "adapterSpeedKhz", "cmsisDapQuirk"].some(key => event.affectsConfiguration("emberprobe." + key));
-            const samplingSpeedChanged = ["samplingAdapterSpeedKhz", "probeRsChip", "probeRsTargetDescription", "probeRsNativePath"]
-                .some(key => event.affectsConfiguration("emberprobe." + key));
+            const backendKeys = provider._backendRegistry
+                ? provider._backendRegistry.allSettingKeys().filter(key => key !== "samplingAdapterSpeedKhz")
+                : ["backend", "openocdPath", "transport", "adapterSpeedKhz", "cmsisDapQuirk"];
+            const connectionChanged = backendKeys.some(key => event.affectsConfiguration("emberprobe." + key));
+            const samplingSpeedChanged = event.affectsConfiguration("emberprobe.samplingAdapterSpeedKhz");
             if (connectionChanged || samplingSpeedChanged) provider.connectionConfigurationChanged(samplingSpeedChanged, !connectionChanged);
             const backendChanged = event.affectsConfiguration("emberprobe.backend");
             if (backendChanged) {
@@ -87,12 +90,14 @@ function activate(context) {
         }),
         vscode.workspace.onDidChangeWorkspaceFolders(async () => {
             await provider.stopAgentBridge().catch(() => {});
-            provider.refreshSkillStatus(true).catch(console.error);
+            provider._syncAgentBridge().catch(console.error);
+            provider.legacySkillsCleanup().refresh().catch(console.error);
             provider.mcpConfigurationChanged();
         }),
         vscode.workspace.onDidGrantWorkspaceTrust(() => {
             provider.debugLaunch.scheduleGdbWarmup();
-            provider.refreshSkillStatus(true).catch(console.error);
+            provider._syncAgentBridge().catch(console.error);
+            provider.legacySkillsCleanup().refresh().catch(console.error);
             provider.mcpConfigurationChanged();
         }),
         {
@@ -160,7 +165,8 @@ function activate(context) {
     if (provider._samplingConfiguration?.status().backend !== "probe-rs") provider.refreshOpenOcdStatus(false);
     provider.debugLaunch.scheduleGdbWarmup();
     provider.refreshCubeMxStatus().catch(console.error);
-    provider.refreshSkillStatus(true).catch(console.error);
+    provider._syncAgentBridge().catch(console.error);
+    provider.legacySkillsCleanup().refresh().catch(console.error);
     // Hosts with the MCP API register a server definition provider; older hosts skip it quietly, and external clients
     // can still use the launcher.
     const mcpRegistered = provider.activateMcp();

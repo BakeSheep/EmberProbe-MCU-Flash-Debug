@@ -6,6 +6,11 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 ## [Unreleased]
 
+### Agent 与 MCP / Agent and MCP
+
+- Agent 接入统一使用 MCP。扩展内置六个 MCP 工作流提示词，停止分发和安装工作区 Agent Skills。发现旧版 EmberProbe Skills 时，提供删除按钮，确认后移除清单中的条目。
+- Use MCP for Agent access with six bundled workflow prompts. The extension retires workspace Agent Skills and offers to remove detected EmberProbe copies after confirmation.
+
 - probe-rs 变量读写绑定到会话已验证的 ELF，切换后端会取消尚未占用探针的调试启动。原生采样启动失败保留诊断，侧栏显示缺少型号或程序的提示。
 - Bind probe-rs variable access to the ELF verified by the session. Changing backends cancels debug startup before it takes the probe. Preserve sampling startup errors and show missing chip or helper settings in the sidebar.
 - probe-rs 程序路径改为用户设置中的绝对路径。Windows CMSIS-DAP 接口查询有时间上限，枚举未完成时仍显示已识别探针。构建复核缓存源码，Linux 包校验 glibc 2.28 基线。

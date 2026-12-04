@@ -3,7 +3,7 @@
 const fs = require("fs");
 const path = require("path");
 const { performance } = require("perf_hooks");
-const { normalizeRtos, normalizeTargetSelection } = require("../../skills/_emberprobe/openocd-launch");
+const { normalizeRtos, normalizeTargetSelection } = require("../hardware/openocdLaunch");
 const { resolvePrettyPrinting } = require("./prettyPrinting");
 const { normalizeDebugImages } = require("./debugImages");
 const { normalizeExternalConfiguration } = require("./externalDebugService");

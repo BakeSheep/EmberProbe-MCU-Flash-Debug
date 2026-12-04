@@ -25,7 +25,7 @@ const { normalizeDebugImages, DebugImages } = require("../services/debugImages")
 const { normalizeDebugServerOptions, normalizeStartupTrace } = require("../services/debugConfiguration");
 const { initializePrettyPrinting } = require("../services/prettyPrinting");
 const { normalizeExternalTarget } = require("../services/externalDebugService");
-const { inspectElf } = require("../../skills/_emberprobe/elf-file");
+const { inspectElf } = require("../elfFile");
 
 // GDB reports a single thread as a bare tuple rather than a one-element list, so -thread-info can
 // yield either shape depending on the build and the number of tasks.

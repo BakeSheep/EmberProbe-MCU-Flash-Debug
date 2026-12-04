@@ -3,9 +3,9 @@
 const fs = require("fs/promises");
 const path = require("path");
 const { execFile } = require("child_process");
-const { listProbes } = require("../../skills/_emberprobe/probe-inventory");
-const { connectionError } = require("../../skills/_emberprobe/probe-connection");
-const { classifyJlinkDriver, JLINK_PIDS } = require("../../skills/_emberprobe/jlink-driver");
+const { listProbes } = require("../hardware/probeInventory");
+const { connectionError } = require("../hardware/probeConnection");
+const { classifyJlinkDriver, JLINK_PIDS } = require("../hardware/jlinkDriver");
 
 function driverError(code, message, details = {}) {
     return connectionError(code, message, details);

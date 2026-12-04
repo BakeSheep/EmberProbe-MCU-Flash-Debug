@@ -1,0 +1,374 @@
+{
+  "_emberprobe/agent-client.js": [
+    "0ad2008fdb6b2cfbbb135547d7d0ae8bf9783415",
+    "118b80a2b830ac1a87a7500b2073f8a1e7b8dd0d",
+    "24991f89dee9d3845fa500892ffedcb139d24480",
+    "3298d57c82041f5a955a15ee29a0ffa8b1c9b6ab",
+    "3c261e3342ac338006afae8bbd61fff6148f7abf",
+    "479139c946a55c4c5a9704ce2c4c4844adc08e93",
+    "5f748580968c94d346a1ff0699d6dbebbed202b5",
+    "7af94cf96ec3bb8d38b90f2674ab435f2ac9a211",
+    "868ae98289eac9b8c1776a6ea67afe5d0967b0cd",
+    "8c9faa39e6e60b7134b089e5446d2b186460027f",
+    "8f0a7a2eef3c017d97811e006786a029f30a563c",
+    "97a8093aa7ebf2bb35956c50d36a0f36dc228697",
+    "d02a407a158aa127c95976ac30bb7af7ab7ae210",
+    "d08e9eef3a5d60048def063f184287776a1da558",
+    "f3d21a227e69f39b99bb62fbccd710ccb8e526eb",
+    "fcdeeb4f8d924e2296370ae1cde39400ec92d43e"
+  ],
+  "_emberprobe/agent-workflow.md": [
+    "076c12aee171f41e171e74a861f8180ea80cda5e",
+    "2fb6b6982ff38a47168db09926c0305bfbb074cc",
+    "380cdc9669d845384c64ed3b0b73f7b0309a3497",
+    "6ae5977561335f67e73131cc8edc4e6a6b73e40c",
+    "6ef02a2a2f17037efff5141f1e9f1202feaf8e97",
+    "756faa1ee23b85d3e8d82185133edab75cc59917",
+    "759e8b99a7d87a6d02b25dbaf0fc2b81b3023a1b",
+    "accbb5dfae8378c02da2071bb5656fd834599a3b",
+    "b0a674ed84f2734d495e87635f7af48e0502ef4c",
+    "b754dcd2ea334359daa4038222eb0292092cbe06",
+    "de01a9ad8b49c668895c7a4d8a768512afa5cc8a",
+    "f2177858f23fe02dcaaa55cdea59ee1f20477043",
+    "f9cfaecdc6ca4b40843040dbad2d0eeb08bc97d5"
+  ],
+  "_emberprobe/bridge-locator.js": [
+    "8b6aab71c1ab5c1b67b7fe12ea422840583bd562",
+    "8d9823816e18fa1cf3494fa37e29ad2081ae3072",
+    "f60ded8f53b187aaad795c31726f5ede0ca6509b"
+  ],
+  "_emberprobe/debug-inspection-client.js": ["94ff390d394129a73a86d09e43e7ab33a4136678"],
+  "_emberprobe/debug-timeouts.js": ["1c81c4a5555f1b8e7f0dde7cb125e9faccfa630c"],
+  "_emberprobe/elf-file.js": ["fbe75605821b67c1c3382776086389f3f4c6e658"],
+  "_emberprobe/file-identity.js": [
+    "24c0be7954ef759cd116ebad7789407dd65038de",
+    "35665b1248c27d8d0e42a561f13270a1ce22d89e",
+    "bdc182257b7bd028e50e58e992650666ccdea0d9"
+  ],
+  "_emberprobe/flash-common.js": [
+    "2667e483b5851c867c413f66dce86cbaf390c35c",
+    "30b1c7fc1e98df335a30f5c2ac3f071e09f7873b",
+    "37abbbf8ed60842f4e3eb4624abe25709fcccf65",
+    "3a9103c7d841d052a33ba137ee27297dc5bed1bb",
+    "4a6b0e7a987e0be789be9547d6aca14b65e61697",
+    "57c2248e102591519b1f024fc0a012813ffd19e0",
+    "5888ccd3c2d000f5b2f9b71b0617de35a8569f7a",
+    "59f04bbc8f134f46c328484ba6a97808d69a95fd",
+    "5aefd5d5ecc1b2df969242f6c11d7ce2e0e1a8bc",
+    "6524072a9b1254bea0cad2e0bc1077d952344097",
+    "6c045569644e746adc936fdd3770d55885c3feac",
+    "7c9a7a8dc04d7866d46d75a36002f7477ab38d2a",
+    "8d0730e2be910249b6b2a225b6b92f3b8b1cfc13",
+    "936f5405e223ed8d5c1137957be7bf007e3f0766",
+    "9f836b2b15c4dbd4185f90359f12bc7359ca271d",
+    "adcadafca4fe6fb8661faef3f428a72e94d32d1e",
+    "ebc3937a4f37f926efbaba3e8f7ad8c9385e0abb",
+    "f57c48bf48712b7b2e1839ed73c12a37452287dc"
+  ],
+  "_emberprobe/jlink-driver.js": [
+    "0649b4907b2e880c76f3c3798608f4cab208becd",
+    "131279148450a9435264e6d6535292deb4a76b11"
+  ],
+  "_emberprobe/openocd-diagnostics.js": [
+    "6cb71af542feb1973c7ddf5f80238044dc44f198",
+    "7ab208d281959bfbf42f029e6bd0f7ad94b96115",
+    "9cedd74c910434a0a36edf6e657a299cbd0c816c",
+    "a8d350ff9e82affc5d7c2ba955b923a483f78f7b",
+    "ace08371ebb5bd79a8c250029aaf9453559dbda8",
+    "b337a44c489ed1aaebdd51d8d6bd1b8b5ce2c144",
+    "c07cd97ba56e16681fdc5bbf78f414a5799d4062",
+    "c5bc7c8a7153fa0798e666cb35b0eec0045dc82d",
+    "e9212827149a51853e15baec1be839be90a07230",
+    "fe5e0b53d555d855f7c4783907cf0a4ef84c8625"
+  ],
+  "_emberprobe/openocd-flash.js": [
+    "36cbe9deca089dee76330423fd1993982954c84d",
+    "8ae0afbb477c50d516a5e7cf3f00227d07969c35",
+    "93479f9ed806821ab9fd0e78f80f698c0434ef91",
+    "bdef0cd477f351cb19a4ba6f69ba8e21ee51d30d",
+    "c5228cd22ed6134210ff1a4d7602a8b0c92feb35",
+    "cbbf95897401b73240f6c100a37714ca98f41b49"
+  ],
+  "_emberprobe/openocd-launch.js": [
+    "0056f63e8565f9e161333714436eaf264d626d3d",
+    "0a246fa23ef928f67abaa22c1ee582e3e3f7ccaa",
+    "0ac67bcfc1a768e3247d018f9083359f9bb74bcf",
+    "4b5d7d09f421f2e2e2caa28acb2b723fc08ee5c1",
+    "6fbb43a238df95045e56fc77da91b17e23ba1e4b",
+    "7c6b377773cfa8814886d23b0d943e0fae3a52e9",
+    "9c3a99e30cc71dcb39e3e3d2af9e0b3b76478532",
+    "c8bfb33de2055f9b93e9b9b3466e1f4efc7972e2",
+    "cf29d4ccbd24ff7bbb0969ec82ee8a83987429fb",
+    "d99c5b7a47323c3701a16670bad3a1e9d0478f3d"
+  ],
+  "_emberprobe/openocd-policy.js": [
+    "1bdec8f3a89ee4fc883a696ebddb6614466acfef",
+    "d3a34ef1a3a545d2b865f4f9ee5051f075635713"
+  ],
+  "_emberprobe/probe-choice.js": ["de13f330a8afb8673ba70bf9bff4dda15558a393"],
+  "_emberprobe/probe-connection.js": [
+    "01bc0891c724b22d759b2d649e49a32928d2b61e",
+    "27f07d8584c95dc13dc4d02805f26fa149a93665",
+    "45bc847080530ecfcb2a5fe34010531af2eacb88",
+    "6597a800cc9eb14f224ad28958c2853f8960c567",
+    "93ccc8d2af4457f3af8e8d110f38047c938e56db",
+    "ae757541968c7d13eeae94f2f29fed4c68a40d0e",
+    "c0f60e2794117f06f777aac0535c2cb322f46506",
+    "ce8cce869071cd82bc3aa27be0031b0119bb395f"
+  ],
+  "_emberprobe/probe-detection.js": [
+    "0569263fc70115ccfdadd54d4c1b89d346296e5f",
+    "48b75593ca2af4848005250b05bc22cd15900dc1",
+    "e74daea3aa25f184ae2f8bc12b30bb0f6102e0d4",
+    "ee0cfa9e78a0b3b8818687c3bacecfeb37513240",
+    "f455f011fd2f4475351415d6acfcbb26ed4d1f5b"
+  ],
+  "_emberprobe/probe-inventory.js": [
+    "2b6c5dde1cfb976ec232cabb92d0b917e98a82cb",
+    "72792f8bb5cf7791332e3212be9de47b57fa1201",
+    "8ec089e65e1ba0d7808af0b09a72896ec319917a",
+    "dff00d4d66a68b9529ea657ae92ae152e548d404",
+    "e5fd0aca7a7792d669709dec302ddc69664dab7d"
+  ],
+  "_emberprobe/probe-preflight.js": [
+    "2d11ab2ab97233ca69a1aa2bd1df5385876f2cf0",
+    "3ad4250e963d89c1ea6544c23723f891069239bb",
+    "5f9d53e3f261d8841607d6d0b81289126afdf77a",
+    "98fac3d7d6b0e62b3a97ff619ee4928f7de2a7af",
+    "c4e4aeee409b023edb5389003c53b7e441f2a489",
+    "cdf3e3ee29289daf8942aa11efe256ce29c26d07"
+  ],
+  "_emberprobe/probe-profile.js": ["80151135f81bbf69cba051a544e218e99fda8c90"],
+  "_emberprobe/probe-speed-policy.js": ["e473ff82eee8b90ffd70ad0c9928d652cfc2011c"],
+  "_emberprobe/target-detection.js": [
+    "31a753da31eb0b80aaf0ecdf900550738e0a35f7",
+    "9b07fed0b8dced1ce46fae8e56b1035753e6217b",
+    "b4663e13f698562e02c3117e83e47df3d903b307",
+    "f0d2bfd5c5bc86f77b04a40fd4164daf1d3f082e",
+    "f0d2f63ad7c27681ab2b956cbf6afb04b22cc10f"
+  ],
+  "_emberprobe/tool-output.js": ["1632445ece1979d07efaa76115f06fe2528ca7f3"],
+  "_emberprobe/windows-probe-inventory.js": [
+    "5de7214c47bb7952973353e5ccb258ddb00f34fd",
+    "8686037c69ce618b9fa57b58778d1b7a65d6b54e",
+    "8aff5c583f5b18e7c5dbe341f70c5ec7576f2c7e",
+    "a498d02e3be3917a302274e14ccb568fdbc02dee"
+  ],
+  "mcu-chip-info/SKILL.md": [
+    "222be0feac3b69a07298e62a8e820416f78e03dd",
+    "28e6701ca826d5c3bbea689a6bdddca190aa3a26",
+    "c592c7f7804578af4d23bb29ce4be7031370caac",
+    "ff169354e24046a7ac4b06870a9690ccd4e557f4"
+  ],
+  "mcu-chip-info/scripts/read-chip.js": [
+    "15284b00a2df5c7cd750a86e39863878141dc446",
+    "758d1842ae64335c720fa19909086af1de5c8780",
+    "edd86a127a452067ba078c2139adade062750990",
+    "f1e8948cbf2e6c2cb50c524e72c739ab04325b69"
+  ],
+  "mcu-config/SKILL.md": [
+    "1c63f1fbfd27a3b9133d8a88f3838d8b2843434a",
+    "1fd528623f7bcd63463d391cc6816ed7d9db90ca",
+    "2c2e8175d06299bee90d22481386dd0f991d4e0b",
+    "33f67c39873b806fe8e87212584c35b981df9290",
+    "54b3d49962b83286466c96105abbc3e0bd3b5199",
+    "73f55115eaeba03a4db35f99f9f70f424fb98aaa",
+    "783fc6412b40ecfe52981c2bfd977f79ded6bcd5",
+    "79917c08f8573dd11c1cbbdae720d29c01996c86",
+    "82d9b73e48c621eac10972cdb5be7e1dfb4cac6a",
+    "8ee175eabba58d9dc038bc46999d09b80f4e5d4d",
+    "92f20dd954e87b11148cc11d1368c9cbd616520a",
+    "9cb4ddf74fcee8059250574ba4ac07681400afef",
+    "c5883c66eb1f65e5de08ff4da02626366a582507",
+    "d1a010e451561fc977d5308e818eaba58adc7278",
+    "d787d811a10d200269d0f829367916245da131cb",
+    "e7b47cedf3095d111a091f37d610f7f92a577b6e",
+    "f433750bd6826e72e99101546930121043462bb7",
+    "f47eec98f7c958a322ee440224ac1d88336f7a80"
+  ],
+  "mcu-config/scripts/config.js": [
+    "12bbaa917538c055da6177e9b4369cd8e77c8bca",
+    "4d194c18948c72701ec795e74b345e0ebffdfc0e",
+    "7386f7e69102a22db42ebaa1da4c2b80976d149a",
+    "d0c7359624fe4a765de5e7c6ccd548dac64de7a0"
+  ],
+  "mcu-cubemx/SKILL.md": [
+    "0062b843c5f64616667d6df563bf6551192530ce",
+    "2a7f1677027011dcf80a22cb62b0e047bf040d48",
+    "58cecd475bab02f1bf953f5dcffd60fbfd43548e",
+    "800ab6d573e5281283a979fbb3c973eae854790f",
+    "d6c090f9e5fd22e1c96e8be276d3b6306f651f88",
+    "e756d16421570260dae7511800c81401d22acf35"
+  ],
+  "mcu-cubemx/scripts/cubemx.js": [
+    "e0377d7c48032ebffc5e2627e897f597afdd4584",
+    "f21625b8d6c43092fe1d2fe1323efae6f29b02ea"
+  ],
+  "mcu-debug-control/SKILL.md": [
+    "032b505b8b61bf9408c5162222bdafc4abd04b31",
+    "30ba0ae6b9165c87093145b8447f385f46fa7704",
+    "5eeee5edc0cc6aabb44b5619533dd4fc5f56a1dd",
+    "a229329ba86b295437cb6e051b8ccb195c90b9a3",
+    "df8ff47aa7d2b3a8512433139b53744570d97117",
+    "e652eea98fc49abafcc8d8976072287c4ddc8957",
+    "ee6e79cabdb2377f2b5ec74b13f9a7b1e09c08cc",
+    "eee346c99645ac2122d7c5fcc1fdbb666c1a5a60",
+    "fe7088630826222e5727237ada8344ba904dd683"
+  ],
+  "mcu-debug-control/scripts/debug.js": [
+    "523a7969783d5e487464a490587c02d436e1e2be",
+    "648f14de13df7e9e409b9cf257866b5a0d22ced4",
+    "9f496538fdaa393ea3843cd0dff196b75836650f",
+    "bf5afa4fc2d1f058911d2598577485c58c18aaa1"
+  ],
+  "mcu-debug-control/scripts/inspect.js": ["d3cc87c09cd00256810c8eb2a2461a1c45ea0a5d"],
+  "mcu-download/SKILL.md": [
+    "51f6cdbb5867fd6384d9aecbe4f98a59ac8da8ee",
+    "59fa401ade41bbd084d20a6352d675df06f123ef",
+    "ceb3907f4b7121fa1f534e9983470bc1c77a9f07",
+    "f7ce1c3665fa35cd9478f2b376196e55453e015b"
+  ],
+  "mcu-download/scripts/download.js": [
+    "2f337a03b6e3ab0f03d412875aac75ac92305697",
+    "4d86f8b79fdc4111343a3d4dd4174187f64ce50c",
+    "50d16316f0a6a570677de29b10160bbe032ee88f"
+  ],
+  "mcu-download/scripts/download.ps1": ["0348e2ea8dac8f4758e0edf291197d2bb413b94f"],
+  "mcu-elf-analyze/SKILL.md": [
+    "0cb64cfde4ee600bf795ba05845f7aaf60446e70",
+    "0e90849e17f23e410ffc91fba3f98acb40f2f85f",
+    "36df4ec053b899ceda83339be6c9edfa9b3c4aac",
+    "741632db61eebd3866867c04c233ba8bb0de918b",
+    "aa2c7a6242b6b35a7cb6055cbc1cfdd3945a0937"
+  ],
+  "mcu-elf-analyze/scripts/analyze-elf.js": [
+    "3464408ece74fca9891b4cb86f5d6fe7e9744506",
+    "54c79df7d899dc6fb24ac394adc1a4dce9a9f374",
+    "c753f6f4c716fe00d4a4afe6a87bc1cdf4cb7182"
+  ],
+  "mcu-fault-analyzer/SKILL.md": [
+    "2486649f1f3960aaefe6b6b4a3d5f97fd1d18dcc",
+    "5f31f1659d76744cb1fba12e547f81ef8edfe89a",
+    "7a2fa5d862c3680d1b90feb3678b941265dd4e63",
+    "7ccf945b5e2ce20e5b1718a3b4e2b3f99f78cb21",
+    "928e6281c64b5d8a60ca2fb74692dcf27450a0cf",
+    "a1472e665736500a8f6c62ecbbb99875292a6ab2"
+  ],
+  "mcu-fault-analyzer/scripts/analyze-fault.js": [
+    "56d012d0923dc2940798256337b4d180edc250ac",
+    "6e00902c4402b4ad47700f5875a5a3badbee481f"
+  ],
+  "mcu-flash-verify/SKILL.md": [
+    "6a281002c78d670b74e3f89bef7e3fce928b33e7",
+    "8ebd442efc055df4c9d464e00dcfdec17cb13501",
+    "e1b502694a4863a5e7efc1f5b6047ce71548fc53"
+  ],
+  "mcu-flash-verify/scripts/verify.js": [
+    "42ed727cda07216dd9c6c30ce64f8e37d5d0f6cd",
+    "86dcec9a84f413aaa113515782633cdef5054e6d",
+    "ae30cd23a88c6cd9855ad13787d8ebc80740b0e2"
+  ],
+  "mcu-flash-verify/scripts/verify.ps1": ["3a4fa33c3d04ffe2f3fcdb013987aacf8e4e9cb0"],
+  "mcu-flash/SKILL.md": [
+    "42bb4e9208176c44159da4863ae8c53e6cf38a46",
+    "51396f217ffc4afd0b988740f4b2771d488b3358",
+    "601e8acb19d21371423b230b0c4ee4b73341307d",
+    "79eaea921d4a96b8a8a63c87fae6a5a8508ab500",
+    "8e95fb5d3969034110b37e860121e32c68c840bc",
+    "91d1f434bb5937115ea93bac184b786761ee9bd4",
+    "a2ca9b2ae0d0b3f98a39a418903918f619e0c1c0",
+    "b9abb85889642e1b19c8d4d33c5be0f1e20deee0",
+    "c2e1b8f3015f276a13b89e6575eb8828f8a1b657",
+    "e63365cd2b1c76753f143d83a491eda1d2dd794b"
+  ],
+  "mcu-flash/scripts/program.js": [
+    "1412976e4028667706d14b0ea28ffe8068c2e04a",
+    "2c1649dc8fab3ef0ea24966a33dadd342126ad32",
+    "2e5b832594e87465d6b3fd4dfd26214f3c90505d",
+    "2f337a03b6e3ab0f03d412875aac75ac92305697",
+    "310048cbaa0b19a2288df44e49156d1b3eab8f26",
+    "7948075fb53f1e30b2f4fe27b6587a05d912fc79",
+    "a14e4e86f0e5ed343047ba4452bbf69ff5520a9b",
+    "bf0601d617eaee71a7544d466f4f5c8a99d769ed"
+  ],
+  "mcu-flash/scripts/verify.js": [
+    "152aa990f3dfcaa5689b9bac1b634fe820534c63",
+    "1c2ae387f2b632213159efda2f72d69663fe92cd",
+    "41bf466b38e12f4290ed7a80a6a1f2854dd21a48",
+    "42ed727cda07216dd9c6c30ce64f8e37d5d0f6cd",
+    "52af328674a73c24feb0285f0bf7b0bc8bf43cbd",
+    "b09641211a16a37e62dbd74cfb8e068358d4912a",
+    "cc1b3f006c150d62fb17c2bff966e158c4a24aa7",
+    "d23cecd6abb21e49ab9311a559091538c84b6f35",
+    "f731814fbc2f7c21e6e5bf28487b23924b60e04f"
+  ],
+  "mcu-live-watch/SKILL.md": [
+    "36229f8130fac62fb91f12ba835fdfe763d6fb2b",
+    "518b227815b711cfbb1875b3dd0347785d2c547a",
+    "a73bcac048416bb1a2be9de648b18f9ac1192073",
+    "afad5855c12f2b9cde917a385a50a82647e69852",
+    "b40b075e899c1f77974c58aa1118a8d5f4e9e091",
+    "f07330bc21e7afc8c3be3d98ee5bcce91df9c0aa"
+  ],
+  "mcu-live-watch/scripts/read-live.js": [
+    "119e3d2778a7a8b4d501cc7cd476a9bd04c0050e",
+    "a5d41247c7334ce1bab7f00395b55b5ae0c2c88a",
+    "f204ef1f1b3ca15e0b0cfe7770e54975be0e5be0"
+  ],
+  "mcu-peripheral-debug/SKILL.md": [
+    "05598286e12c3645965ddabc0d6f90738ab57ccd",
+    "1dbe83a239b520d1b68f557643eef77d82742264",
+    "22f1e38bfc98e34398696234605cf2c80bd95971",
+    "43fd16b91d82c56871857cdff93e156bcd78b426",
+    "68b94f0064e4869ddee7b261bafb042141e2bda8",
+    "91195e4da6734938000302f52973d72dea316800",
+    "dbf8a9c25a91929678cd16cc6568f6aa460f3570"
+  ],
+  "mcu-peripheral-debug/scripts/peripheral.js": [
+    "5ce77a103630fb5582a46cd47bc98671b8ca4018",
+    "da6b72f0cbeb85e2a8be7f8347c0069b2c67a38c"
+  ],
+  "mcu-rtos/SKILL.md": ["9761146d6a070608884d38f54bf24ebcfc3cf6b2", "ba01e9a02de0837e84c20ad31c9c74bb22df911c"],
+  "mcu-rtos/scripts/rtos.js": ["e2ae01a54f913efbdf9f3ac04055e010a879f5c1"],
+  "mcu-rtt/SKILL.md": ["130c18542ee37afd1667305c93e191d419232f9e", "dfd42af62e97975e2eea9862bc81089b27e45af8"],
+  "mcu-rtt/scripts/rtt.js": ["2d171194f1059d1018f4a4dc60856c5530f74cd2"],
+  "mcu-tools/SKILL.md": ["1101d0c78b1747eac1a616037fa8519e374a3939"],
+  "mcu-tools/scripts/mcu.js": ["7c9b6dd3b9e6e41c714e69c67bb70a4345251bab"],
+  "mcu-var-write/SKILL.md": [
+    "15c82c09e6771ce2b22c6ef1525b718d2b5f32b6",
+    "1fde9440f205bdc3f4ac35f21c49cc8f7e731c04",
+    "4e674c30af176551dd4ae55edab922f70a13d91c",
+    "d5914e4b144e01b8427c7f955f0aef44231548e3"
+  ],
+  "mcu-var-write/scripts/write-var.js": [
+    "36e731f1e30558f3decc4d6ce2d9142a341399f8",
+    "d4b679d0bb859002fca41afedc397634c3be9bb7",
+    "ecc3028c9ef0de32102a470ee8953740459bc74f"
+  ],
+  "mcu-variables/SKILL.md": [
+    "03412abe7b1f36120df5240715d25c40effdd19b",
+    "26e2d5df7b874308b5abf0b3d1bf32ed849e1762",
+    "4d11075ef3a81ce6ffd586eb5d4d203aa6616769",
+    "63ecfec5beccdaa4d4ed60a22e0b2f7773675fa6",
+    "9311d4c6b60b84a72d50a411a30703f3e0944867",
+    "ed35a2d0da664bbd8066b8594372021e40eade69",
+    "f7289d7e9fd7694ba0b116f15000a276cfeebda5"
+  ],
+  "mcu-variables/scripts/read.js": [
+    "00f72bbf20163da73a9d2127124e0b57221e76ba",
+    "214c7e8c07d05bb86610054a18a6250ccd66724e",
+    "3b8b1bc5f09970263bb1036efcafc2eacadd6a51",
+    "4ebc7b217c034eb82be2fa34041e72958f39177a",
+    "6f0d45999b6c441519493b30ee39546792091dc3",
+    "c5da579a4217c42a2dd546c7f0441bd8fd34d4e4",
+    "f204ef1f1b3ca15e0b0cfe7770e54975be0e5be0"
+  ],
+  "mcu-variables/scripts/sampling.js": [
+    "cfa5fdd411e959fc571ca370adb3187e0c1ebfef",
+    "f1c0a50c7a01c373a855e90048c13ce2f14482f3"
+  ],
+  "mcu-variables/scripts/write.js": [
+    "ecc3028c9ef0de32102a470ee8953740459bc74f",
+    "fd76994e77417146885bb19c1fb41441085b79ed"
+  ]
+}

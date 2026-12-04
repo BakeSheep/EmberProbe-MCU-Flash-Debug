@@ -103,7 +103,7 @@ async function main() {
         deviceId: second.id,
         source: "user"
     });
-    assert.deepStrictEqual(state.get(LEGACY_SUCCESS_KEY), { version: 2, probe: "jlink.cfg", probeSerial: "5678" });
+    assert.strictEqual(state.get(LEGACY_SUCCESS_KEY), undefined);
     assert.deepStrictEqual([shown().state, shown().source, selectedId()], ["selected", "remembered", second.id]);
     assert.strictEqual(notices.length, 0, "a same-family pick keeps the interface script");
 
@@ -428,8 +428,7 @@ async function main() {
     Object.assign(provider, {
         _renderWebview: async () => {},
         getModernWebviewContent: () => "",
-        _openOcdStatusService: { status: {} },
-        _skillStatusService: {}
+        _openOcdStatusService: { status: {} }
     });
     // A complete configuration skips workspace auto-detection.
     state.set("mcu.elfPath", "firmware.elf");

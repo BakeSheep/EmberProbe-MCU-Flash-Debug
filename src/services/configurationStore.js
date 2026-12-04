@@ -5,8 +5,8 @@ const { configuredFrequencyHz } = require("../samplingFrequency");
 const path = require("path");
 const { isDeepStrictEqual } = require("node:util");
 const { AjvJsonSchemaValidator } = require("@modelcontextprotocol/sdk/validation/ajv-provider.js");
-const { normalizeAdapterSpeed, normalizeCmsisDapQuirk } = require("../../skills/_emberprobe/probe-connection");
-const { ELF_EXTENSIONS } = require("../../skills/_emberprobe/target-detection");
+const { normalizeAdapterSpeed, normalizeCmsisDapQuirk } = require("../hardware/probeConnection");
+const { ELF_EXTENSIONS } = require("../hardware/targetDetection");
 const { SETTINGS, SETTING_SCHEMAS, HOST_CONFIRMATION_KEYS } = require("../workspaceSettings");
 const { normalizeRttSettings, resolveControlBlock } = require("../rttControlBlock");
 const { resolvePrettyPrinting } = require("./prettyPrinting");
@@ -28,7 +28,7 @@ function normalizeSetting(key, value) {
     if (key === "rtos") return normalizeRtos(value);
     if (key === "adapterSpeedKhz") return normalizeAdapterSpeed(value);
     if (key === "cmsisDapQuirk") return normalizeCmsisDapQuirk(value);
-    // The configuration skill has historically sent these settings as strings.
+    // Normalize values from callers that serialize these settings as strings.
     if ((key === "sampleFrequencyHz" || key === "tclPort") && typeof value === "string" && value.trim())
         return Number(value);
     return value;

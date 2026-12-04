@@ -3,7 +3,7 @@ const validation = require("../validation");
 const { resolveJlinkDriverTarget } = require("./jlinkDriverChoice");
 const { ProbeSelectionStore } = require("./probeSelectionStore");
 const { ProbeInventoryService } = require("./probeInventoryService");
-const { probeFamily } = require("../../skills/_emberprobe/probe-connection");
+const { probeFamily } = require("../hardware/probeConnection");
 const {
     describeTargetIdentity,
     describeTargetCore,
@@ -68,8 +68,8 @@ class ConnectedProbes {
             this._selection = new ProbeSelectionStore(this.host._context.workspaceState);
         return this._selection;
     }
-    assertDriverIdle() {
-        this.host._externalDebug?.assertPhysicalAvailable();
+    assertDriverIdle({ releasingExternalHold = false } = {}) {
+        if (!releasingExternalHold) this.host._externalDebug?.assertPhysicalAvailable();
         if (this.driverSwitching)
             throw Object.assign(new Error("J-Link USB driver change is still in progress"), {
                 code: "PROBE_DRIVER_BUSY"
@@ -252,6 +252,11 @@ class ConnectedProbes {
                 ...(reason ? { reason } : {})
             }))
         };
+    }
+    // Non-USB / wireless / network / serial endpoints reported by registered hardware backends.
+    async discoverEndpoints(context = {}) {
+        if (!this.host._backendRouter?.discoverEndpoints) return [];
+        return this.host._backendRouter.discoverEndpoints(context);
     }
     // The connected device the workspace's next operation would use, or "" when none is selected.
     async selectedDeviceId() {

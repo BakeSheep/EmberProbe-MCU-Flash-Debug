@@ -158,9 +158,7 @@ function addAliases(doc, aliases) {
 function prepareTargets(root, staging) {
     const source = path.join(root, "resources", "probe-rs-targets");
     const destination = path.join(staging, "targets");
-    const flashTargets = JSON.parse(
-        fs.readFileSync(path.join(root, "skills/_emberprobe/native-flash-targets.json"), "utf8")
-    );
+    const flashTargets = JSON.parse(fs.readFileSync(path.join(root, "src/hardware/native-flash-targets.json"), "utf8"));
     const aliases = JSON.parse(fs.readFileSync(path.join(source, "package-variants.json"), "utf8"));
     for (const layout of flashTargets.filter(({ profile }) => /^(?:gd32|ch32|apm32)/.test(profile))) {
         for (const [orderCode, chip] of Object.entries(layout.aliases || {})) {

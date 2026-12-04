@@ -13,7 +13,7 @@ const { createAgentRoutes } = require("../src/services/agentRoutes");
 const tools = require("../src/mcp/tools");
 const results = require("../src/mcp/results");
 const { INSTRUCTIONS } = require("../src/mcp/server");
-const { READ_ONLY_METHODS, OBSERVATION_METHODS } = require("../skills/_emberprobe/agent-client");
+const { READ_ONLY_METHODS, OBSERVATION_METHODS } = require("../src/agent/client");
 
 const routes = Object.keys(createAgentRoutes({}, () => []));
 const validator = new AjvJsonSchemaValidator();

@@ -27,7 +27,7 @@ for (const name of modules) {
     }
 }
 for (const suffix of [
-    "/skills/_emberprobe/elf-file.js",
+    "/src/elfFile.js",
     "/src/svdWorker.js",
     "/src/probeRsSession.js",
     "/src/probeRsPeripheral.js",

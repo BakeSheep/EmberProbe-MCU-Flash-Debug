@@ -6,7 +6,7 @@ const fs = require("fs");
 const path = require("path");
 const { execFileSync } = require("child_process");
 const { EmberDebugSession } = require("../../src/debug/session");
-const { inspectElf } = require("../../skills/_emberprobe/elf-file");
+const { inspectElf } = require("../../src/elfFile");
 const { RspMemory } = require("./rsp-memory");
 
 (async () => {

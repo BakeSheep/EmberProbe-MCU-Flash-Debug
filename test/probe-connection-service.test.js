@@ -1,7 +1,7 @@
 "use strict";
 const assert = require("assert");
 const { ProbeConnectionService } = require("../src/services/probeConnectionService");
-const { resolveProbeConnection } = require("../skills/_emberprobe/probe-connection");
+const { resolveProbeConnection } = require("../src/hardware/probeConnection");
 const i18n = require("../src/i18n");
 const { reportTargetIdentity } = require("../src/chip/targetIdentity");
 

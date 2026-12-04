@@ -11,7 +11,7 @@ const net = require("net");
 const http = require("http");
 const path = require("path");
 const { scenario } = require("./helpers/scenario");
-const { debugStartupTimeoutMs, DEBUG_STATE_WAIT_MS } = require("../skills/_emberprobe/debug-timeouts");
+const { debugStartupTimeoutMs, DEBUG_STATE_WAIT_MS } = require("../src/debug/timeouts");
 const {
     call,
     callVia,
@@ -20,7 +20,7 @@ const {
     DIAGNOSTICS,
     RENDERINGS,
     renderSuggestions
-} = require("../skills/_emberprobe/agent-client");
+} = require("../src/agent/client");
 
 // A server that accepts connections but never responds, to trigger client transport timeouts (hanging request / late
 // state change).
@@ -48,17 +48,29 @@ function reserveClosedPort() {
     });
 }
 
-// Locate only through this test's empty registry, with an old-format workspace pointer (host/port/token inline) aimed
-// at the test port, so no real extension Bridge is needed.
-process.env.EMBERPROBE_BRIDGE_REGISTRY = path.join(os.tmpdir(), "emberprobe-agent-diagnostics-no-registry");
 const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-agent-diagnostics-"));
-const pointerFile = path.join(workspace, ".agents", "skills", "_emberprobe", "agent-bridge.json");
+const registry = path.join(workspace, "registry");
+const instanceId = "a".repeat(32);
+const entry = path.join(registry, `${instanceId}.json`);
+process.env.EMBERPROBE_BRIDGE_REGISTRY = registry;
 function patchDescriptor(port, token) {
-    fs.mkdirSync(path.dirname(pointerFile), { recursive: true });
-    fs.writeFileSync(pointerFile, JSON.stringify({ host: "127.0.0.1", port, token }));
+    fs.mkdirSync(registry, { recursive: true });
+    fs.writeFileSync(
+        entry,
+        JSON.stringify({
+            protocol: 2,
+            instanceId,
+            host: "127.0.0.1",
+            port,
+            token,
+            pid: process.pid,
+            primaryWorkspace: workspace,
+            workspaceFolders: [workspace]
+        })
+    );
 }
 function unpatchDescriptor() {
-    fs.rmSync(pointerFile, { force: true });
+    fs.rmSync(entry, { force: true });
 }
 
 (async () => {
@@ -238,36 +250,28 @@ function unpatchDescriptor() {
         assert.strictEqual(bareDiag.error.retryable, false);
         assert.ok(!JSON.stringify(bareDiag).includes("采样"));
         assert.ok(Array.isArray(bareDiag.error.suggestedActions) && bareDiag.error.suggestedActions.length > 0);
-        assert.ok(bareDiag.error.suggestedActions.some((text) => text.includes("对应查询方法")));
+        assert.ok(bareDiag.error.suggestedActions.some((text) => text.includes("对应的状态查询工具")));
 
-        // Suggested actions are channel-independent: skill rendering keeps the CLI syntax, MCP rendering uses tool
-        // names, and actions are machine-readable
         const inactive = Object.assign(new Error("no session"), { code: "DEBUG_SESSION_NOT_ACTIVE" });
-        const skillView = diagnosticForError(inactive, { operation: "debug.control" });
-        assert.deepStrictEqual(skillView.error.suggestedActions, ["使用 mcu-debug-control --start 启动调试后重试。"]);
-        assert.deepStrictEqual(skillView.error.actions, [{ method: "debug.start" }]);
-        const mcpView = diagnosticForError(inactive, {
-            operation: "debug.control",
-            render: { channel: "mcp", method: (method) => method.replace(/\./g, "_") }
-        });
+        const mcpView = diagnosticForError(inactive, { operation: "debug.control" });
         assert.deepStrictEqual(mcpView.error.suggestedActions, ["使用 debug_start 启动调试后重试。"]);
-        assert.deepStrictEqual(mcpView.error.actions, skillView.error.actions);
+        assert.deepStrictEqual(mcpView.error.actions, [{ method: "debug.start" }]);
         const timeoutView = diagnosticForError(timeoutError, {
             operation: "config.set",
-            render: { channel: "mcp", method: (method) => method.replace(/\./g, "_") }
+            methodLabel: (method) => method.replace(/\./g, "_")
         });
         assert.ok(timeoutView.error.suggestedActions.some((text) => text.includes("先用 config_get 核对")));
         assert.deepStrictEqual(timeoutView.error.actions, [{ method: "config.get" }]);
-        // The diagnostics table no longer contains CLI syntax; every placeholder has both renderings
+        // The diagnostics table no longer contains CLI syntax; every placeholder resolves to a tool or parameter
         for (const [code, preset] of Object.entries(DIAGNOSTICS)) {
             for (const text of preset[2]) {
                 assert.ok(!/mcu-[a-z-]+ --|(^|\s)--[a-z]/.test(text.replace("udevadm control --reload", "")), code);
                 for (const [, key] of text.matchAll(/\{\{([a-zA-Z]+)\}\}/g)) assert.ok(RENDERINGS[key], key);
             }
-            const rendered = diagnosticForError({ code }, { render: { channel: "mcp" } });
+            const rendered = diagnosticForError({ code });
             assert.ok(!JSON.stringify(rendered).includes("{{"), `${code} leaves an unrendered token`);
         }
-        assert.deepStrictEqual(renderSuggestions(["{{unknown}} {{method:}}"], { channel: "mcp" }).suggestedActions, [
+        assert.deepStrictEqual(renderSuggestions(["{{unknown}} {{method:}}"]).suggestedActions, [
             "{{unknown}} 对应的状态查询工具"
         ]);
 

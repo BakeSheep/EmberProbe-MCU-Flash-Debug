@@ -33,7 +33,7 @@ const {
     isCmsisDapHid,
     detectCmsisDapBackendFromLog,
     allowMidpointRefinement
-} = require("../skills/_emberprobe/probe-speed-policy");
+} = require("../src/hardware/probeSpeedPolicy");
 const {
     SAMPLING_SPEED_LADDERS_KHZ,
     DEFAULT_SPEED_LADDER_KHZ,
