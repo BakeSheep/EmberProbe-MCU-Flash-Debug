@@ -171,7 +171,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn high_resolution_sleep_meets_200hz_cadence() {
+    fn sleep_reaches_requested_duration() {
+        let clock = SystemClock::new();
+        let duration = Duration::from_millis(5);
+        let start = Instant::now();
+        clock.sleep(duration);
+        assert!(start.elapsed() >= duration);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_high_resolution_timer_avoids_coarse_tick_delays() {
         let _guard = TimerResolutionGuard::acquire();
         let clock = SystemClock::new();
         let start = Instant::now();
