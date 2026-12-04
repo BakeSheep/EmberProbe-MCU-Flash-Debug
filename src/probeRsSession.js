@@ -13,6 +13,7 @@ const CAPABILITIES = Object.freeze({
     write: false,
     guardedWrite: false,
     peripherals: false,
+    clearBacklogOnDegraded: true,
     rttBatch: false,
     rtt: false
 });
