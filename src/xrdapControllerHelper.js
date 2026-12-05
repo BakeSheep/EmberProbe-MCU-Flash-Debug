@@ -1,6 +1,9 @@
 "use strict";
 
 const { randomUUID } = require("crypto");
+const fs = require("fs");
+const path = require("path");
+const { resolveOpenOcdLaunch, buildOpenOcdConfigArgs } = require("./openocdScripts");
 const { getXrDapNative } = require("./xrdapNative");
 const { compileXrDapPlan, isXrDapMemoryAp, isXrDapProbeCandidate } = require("./xrdapPlan");
 const { collectRuntimeHistoryLeaves, writableRamSectionRanges } = require("./services/liveWatchService");
@@ -8,6 +11,22 @@ const { runOpenOcdOnce } = require("./services/openocdExec");
 const { serializeError } = require("./services/errorEnvelope");
 const { CACHE_KEYS } = require("./cacheKeys");
 const { probeFamily, trustedSerial } = require("../skills/_emberprobe/probe-connection");
+
+const FALLBACK_ERRORS = new Set([
+    "XRDAP_NATIVE_UNAVAILABLE",
+    "XRDAP_UNSUPPORTED_FIRMWARE",
+    "XRDAP_IO",
+    "XRDAP_TIMEOUT",
+    "XRDAP_PROTOCOL",
+    "XRDAP_TARGET",
+    "XRDAP_STATUS"
+]);
+const bundledMemoryPorts = new WeakMap();
+const MAX_CACHED_MEMORY_PORTS = 32;
+
+function canFallbackXrDap(options, error) {
+    return !options.nativeOnly && FALLBACK_ERRORS.has(error.code);
+}
 
 function readActivePlanContext(controller, activeItems) {
     let ramSectionRanges = [];
@@ -74,9 +93,33 @@ function selectedXrDapSpec(connection, cfg) {
     return boundXrDapSpec(connection, configuredXrDapSpec(cfg)) || nativeOnlyXrDapSpec(connection, cfg);
 }
 
+function bundledMemoryPortKey(connection) {
+    try {
+        const launch = resolveOpenOcdLaunch(
+            connection.openocd,
+            connection.probe,
+            connection.target,
+            connection.transport
+        );
+        const prefix = path.dirname(path.dirname(launch.executable));
+        const inventory = path.join(prefix, "distro-info", "emberprobe-targets.json");
+        // Custom OpenOCD search paths can source mutable scripts. Re-evaluate those on each connection.
+        const stamps = [inventory, launch.executable, launch.probePath, launch.targetPath].map((file) => {
+            const stat = fs.statSync(file);
+            return [file, stat.mtimeMs, stat.ctimeMs, stat.size];
+        });
+        return JSON.stringify([stamps, buildOpenOcdConfigArgs(launch, connection.transport, connection)]);
+    } catch {
+        return "";
+    }
+}
+
 // Query the same target and transport that OpenOCD would use, before either backend opens the probe.
 async function prepareXrDapConnection(connection, cfg, run = runOpenOcdOnce) {
     if (!selectedXrDapSpec(connection, cfg) || !getXrDapNative().available) return connection;
+    const key = bundledMemoryPortKey(connection);
+    let cache = bundledMemoryPorts.get(run);
+    if (key && cache?.has(key)) return { ...connection, xrdapMemoryAp: cache.get(key) };
     try {
         const result = await run({
             ...connection,
@@ -88,13 +131,21 @@ async function prepareXrDapConnection(connection, cfg, run = runOpenOcdOnce) {
                 "noinit",
                 "set t [target current]",
                 'if {[transport select] eq "swd" && [llength [dap names]] == 1 && [$t cget -type] eq "cortex_m" ' +
+                    '&& [$t cget -endian] eq "little" ' +
                     '&& ![catch {$t cget -ap-num} ap]} {echo "EP_XRDAP_AP=$ap"}',
                 "shutdown"
             ]
         });
         const marker = result.openocdTail.find((line) => /^EP_XRDAP_AP=\d+$/.test(line));
         const ap = marker ? Number(marker.slice("EP_XRDAP_AP=".length)) : null;
-        if (result.exitCode === 0 && isXrDapMemoryAp(ap)) return { ...connection, xrdapMemoryAp: ap };
+        if (result.exitCode === 0 && isXrDapMemoryAp(ap)) {
+            if (key) {
+                if (!cache) bundledMemoryPorts.set(run, (cache = new Map()));
+                cache.set(key, ap);
+                if (cache.size > MAX_CACHED_MEMORY_PORTS) cache.delete(cache.keys().next().value);
+            }
+            return { ...connection, xrdapMemoryAp: ap };
+        }
     } catch {
         // A target that requires AP discovery or a different transport stays with OpenOCD.
     }
@@ -116,14 +167,20 @@ function compileActivePlan(controller, cfg, activeItems, memoryAp) {
 
 function selectXrDapSessionConfig({ controller, cfg, connection, activeItems, intervalMs }) {
     if (controller.host._rtt?.requiresSharedSampling?.() || controller.host._debugBridge?.hasSession) return null;
+    const config = xrDapSessionConfig(connection, cfg);
+    if (!config) return null;
+    const plan = compileActivePlan(controller, cfg, activeItems, connection.xrdapMemoryAp);
+    if (plan.supported === false) return { reason: plan.reason };
+    return { config: { ...config, frequencyHz: controller.frequencyHz, intervalMs } };
+}
+
+function xrDapSessionConfig(connection, cfg) {
     const spec = selectedXrDapSpec(connection, cfg);
     if (!spec || !isXrDapMemoryAp(connection.xrdapMemoryAp) || !getXrDapNative().available) return null;
-    const plan = compileActivePlan(controller, cfg, activeItems, connection.xrdapMemoryAp);
-    if (!plan.supported) return { reason: plan.reason };
     const nativeEndpoint = nativeOnlyXrDapSpec(connection, cfg);
     const tcp = /^tcp:/i.test(nativeEndpoint);
     const xrdapSessionId = randomUUID();
-    const config = {
+    return {
         ...connection,
         ...(nativeEndpoint
             ? {
@@ -140,15 +197,13 @@ function selectXrDapSessionConfig({ controller, cfg, connection, activeItems, in
             : {}),
         backend: "xrdap",
         isolated: true,
+        nativeOnly: !!nativeEndpoint,
         spec,
         xrdapSessionId,
         configuredXrDapSpec: configuredXrDapSpec(cfg),
         clockHz: Math.min(50000, connection.samplingAdapterSpeedKhz || connection.adapterSpeedKhz || 4000) * 1000,
-        frequencyHz: controller.frequencyHz,
-        unlimitedPeriodUs: cfg?.get?.("xrdap.unlimitedPeriodUs", 200),
-        intervalMs
+        unlimitedPeriodUs: cfg?.get?.("xrdap.unlimitedPeriodUs", 200)
     };
-    return { config };
 }
 
 function canKeepXrDapSession(controller, activeItems) {
@@ -214,7 +269,7 @@ function xrdapFallbackStatus(reason, startError) {
         details: { reason }
     };
     return {
-        key: reason === "too_many_items" ? "live.xrdapTooManyReadItems" : "live.xrdapFallbackOpenocd",
+        key: "live.xrdapFallbackOpenocd",
         severity: "info",
         diagnostic: serializeError(error)
     };
@@ -242,13 +297,15 @@ function deliverRawSampleFrames(controller, frames, consumers) {
         const historyBatch = [];
         const archiveRows = [];
         let lastDecoded = null;
+        let lastDecodedT = null;
 
         for (const frame of frames) {
             const t = frame.t;
             if (entry.historyClearedAt !== undefined && t <= entry.historyClearedAt) continue;
-            const rawSamples = graphNames
-                ? frame.samples.filter((sample) => graphNames.has(sample.name))
-                : frame.samples;
+            const rawSamples = frame.samples.filter(
+                (sample) => sample.graph !== false && (!graphNames || graphNames.has(sample.name))
+            );
+            if (!rawSamples.length) continue;
             const decoded = controller.host._liveWatchService.decodeConsumerSamples(
                 rawSamples,
                 t,
@@ -256,7 +313,10 @@ function deliverRawSampleFrames(controller, frames, consumers) {
                 compMap,
                 entry.latestSamples
             );
-            lastDecoded = decoded;
+            if (decoded.scalarSamples.length || decoded.compositeSamples.length) {
+                lastDecoded = decoded;
+                lastDecodedT = t;
+            }
             const runtimeLeaves = decoded.compositeSamples.length
                 ? collectRuntimeHistoryLeaves(
                       decoded.compositeSamples,
@@ -295,8 +355,8 @@ function deliverRawSampleFrames(controller, frames, consumers) {
             });
         }
 
-        if (entry.ready && lastDecoded && (lastDecoded.scalarSamples.length || lastDecoded.compositeSamples.length)) {
-            controller._postWebviewBatch(entry, lastDecoded.scalarSamples, lastDecoded.compositeSamples, lastFrame.t);
+        if (entry.ready && lastDecoded) {
+            controller._postWebviewBatch(entry, lastDecoded.scalarSamples, lastDecoded.compositeSamples, lastDecodedT);
         }
         if (historyBatch.length && controller.host._chartHistory && !entry.archiveOnly) {
             controller.host._historyFeed.queueAppend(entry, historyBatch, lastFrame.t);
@@ -310,7 +370,11 @@ function deliverRawSampleFrames(controller, frames, consumers) {
         const latest = new Map();
         for (let i = frames.length - 1; i >= 0 && (!sidebarNames || latest.size < sidebarNames.size); i--) {
             for (const sample of frames[i].samples) {
-                if ((!sidebarNames || sidebarNames.has(sample.name)) && !latest.has(sample.name))
+                if (
+                    sample.sidebar !== false &&
+                    (!sidebarNames || sidebarNames.has(sample.name)) &&
+                    !latest.has(sample.name)
+                )
                     latest.set(sample.name, { ...sample, t: frames[i].t });
             }
         }
@@ -332,6 +396,8 @@ function deliverRawSampleFrames(controller, frames, consumers) {
 }
 
 module.exports = {
+    canFallbackXrDap,
+    xrDapSessionConfig,
     prepareXrDapConnection,
     selectXrDapSessionConfig,
     nativeOnlyXrDapSpec,

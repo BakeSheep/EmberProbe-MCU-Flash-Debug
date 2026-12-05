@@ -821,20 +821,16 @@ class RttTerminalService {
         const bytes = Buffer.byteLength(text + ending, "utf8");
         const max = down - 1; // A ring buffer holds one byte less than its size.
         if (bytes > max) return { ok: false, message: this._t("rtt.inputTooLong", { bytes, max }) };
-        try {
-            this._controller().write(channel, text + ending);
-        } catch (error) {
-            return { ok: false, message: `${this._t("rtt.writeFailed")}: ${this._errorText(error)}` };
-        }
-        const entry = this._channels.get(channel);
-        if (entry) {
-            this._appendLog(entry, `${text}\r\n`);
-            if (echo) this._emit(entry, `\x1b[2m> ${text}\x1b[0m\r\n`);
-        }
-        this._remember(channel, text);
-        this._flushPanel();
-        this._postStatus();
-        return { ok: true };
+        return this._sendRttInput(channel, text + ending, () => {
+            const entry = this._channels.get(channel);
+            if (entry) {
+                this._appendLog(entry, `${text}\r\n`);
+                if (echo) this._emit(entry, `\x1b[2m> ${text}\x1b[0m\r\n`);
+            }
+            this._remember(channel, text);
+            this._flushPanel();
+            this._postStatus();
+        });
     }
 
     // Keystrokes, including control characters, go out as typed. The firmware echoes what it wants shown.
@@ -846,12 +842,21 @@ class RttTerminalService {
         const max = Math.min(entry.down - 1, MAX_WRITE_BYTES);
         if (bytes.length > max)
             return { ok: false, message: this._t("rtt.inputTooLong", { bytes: bytes.length, max }) };
+        return this._sendRttInput(channel, bytes);
+    }
+
+    _sendRttInput(channel, data, onSent = () => {}) {
+        const complete = () => {
+            onSent();
+            return { ok: true };
+        };
+        const fail = (error) => ({ ok: false, message: `${this._t("rtt.writeFailed")}: ${this._errorText(error)}` });
         try {
-            this._controller().write(channel, bytes);
+            const result = this._controller().write(channel, data);
+            return result instanceof Promise ? result.then(complete, fail) : complete();
         } catch (error) {
-            return { ok: false, message: `${this._t("rtt.writeFailed")}: ${this._errorText(error)}` };
+            return fail(error);
         }
-        return { ok: true };
     }
 
     // The line ending the input box appends (emberprobe.rtt.input.lineEnding), for Agent text input.
@@ -862,8 +867,8 @@ class RttTerminalService {
     // Agent input (rtt.write), already authorized. The same checks as the input box, but failures throw coded errors
     // for the Bridge. Text input is echoed and logged like a typed line, marked as coming from the Agent, so the user
     // sees in the panel what was sent; raw bytes are not echoed (the firmware echoes what it wants shown).
-    /** @param {number} channel @param {Buffer} bytes @param {{ echo?: string }} [options] */
-    writeAgentInput(channel, bytes, { echo = undefined } = {}) {
+    /** @param {number} channel @param {Buffer} bytes @param {{ echo?: string, targetEpoch?: number }} [options] */
+    writeAgentInput(channel, bytes, { echo = undefined, targetEpoch = undefined } = {}) {
         const fail = (code, message, details) => Object.assign(new Error(message), { code, details });
         if (this.state !== "running") throw fail("RTT_NOT_RUNNING", "RTT is not running", { state: this.state });
         const up = (this._status?.channels?.up || []).find((candidate) => candidate.index === channel);
@@ -877,15 +882,18 @@ class RttTerminalService {
                 bytes: bytes.length,
                 maxBytes: max
             });
-        const written = this._controller().write(channel, bytes);
-        const entry = this._channels.get(channel);
-        if (entry && typeof echo === "string") {
-            this._appendLog(entry, `${echo}\r\n`);
-            this._emit(entry, `\x1b[2m${this._t("rtt.agentInputEcho", { text: echo })}\x1b[0m\r\n`);
-            this._flushPanel();
-        }
-        this._postStatus();
-        return { bytes: written, maxBytes: max };
+        const result = this._controller().write(channel, bytes, targetEpoch);
+        const complete = (written) => {
+            const entry = this._channels.get(channel);
+            if (entry && typeof echo === "string") {
+                this._appendLog(entry, `${echo}\r\n`);
+                this._emit(entry, `\x1b[2m${this._t("rtt.agentInputEcho", { text: echo })}\x1b[0m\r\n`);
+                this._flushPanel();
+            }
+            this._postStatus();
+            return { bytes: written, maxBytes: max };
+        };
+        return result instanceof Promise ? result.then(complete) : complete(result);
     }
 
     _notePaused() {

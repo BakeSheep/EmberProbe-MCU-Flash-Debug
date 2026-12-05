@@ -7,6 +7,7 @@ const {
     canRememberWrite
 } = require("../skills/_emberprobe/probe-connection");
 const { normalizeTargetSelection } = require("../skills/_emberprobe/openocd-launch");
+const { normalizeTargetIdentity } = require("./chip/targetIdentity");
 
 function writeConnectionIdentity(connection) {
     if (!connection) return null;
@@ -26,11 +27,13 @@ function writeConnectionIdentity(connection) {
             : connection;
     // A saved confirmation can be normalized again after the native session options are gone.
     const memoryAp = connection.backend === "xrdap" ? connection.xrdapMemoryAp : connection.memoryAp;
+    const targetIdentity = normalizeTargetIdentity(connection.targetIdentity);
     return {
         kind: "openocd",
         ...resolvedConnectionIdentity(effective),
         ...normalizeTargetSelection(connection),
-        ...(memoryAp === undefined ? {} : { memoryAp })
+        ...(memoryAp === undefined ? {} : { memoryAp }),
+        ...(targetIdentity ? { targetIdentity } : {})
     };
 }
 

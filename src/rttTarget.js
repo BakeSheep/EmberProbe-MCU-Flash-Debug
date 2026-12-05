@@ -62,13 +62,16 @@ function decodeHeader(bytes, address) {
     return { address, upCount, downCount, end };
 }
 
-function decodeDescriptor(bytes, header, index) {
+function decodeDescriptor(bytes, header, index, direction = "up") {
     const [nameAddress, bufferAddress, size, writeOffset, readOffset, flags] = Array.from({ length: 6 }, (_, word) =>
         bytes.readUInt32LE(word * 4)
     );
-    const descriptorAddress = header.address + HEADER_BYTES + index * DESCRIPTOR_BYTES;
+    const descriptorAddress =
+        header.address + HEADER_BYTES + (index + (direction === "down" ? header.upCount : 0)) * DESCRIPTOR_BYTES;
     if (!size || !bufferAddress)
-        throw rttError("RTT_CHANNEL_UNINITIALIZED", `RTT up-channel ${index} is not initialized`, { channel: index });
+        throw rttError("RTT_CHANNEL_UNINITIALIZED", `RTT ${direction}-channel ${index} is not initialized`, {
+            channel: index
+        });
     if (
         size < 2 ||
         size > 0x10000000 ||
@@ -79,7 +82,9 @@ function decodeDescriptor(bytes, header, index) {
         (flags & 3) === 3 ||
         (nameAddress >= header.address && nameAddress < header.end)
     )
-        throw rttError("RTT_INVALID_LAYOUT", `RTT up-channel ${index} has an invalid descriptor`, { channel: index });
+        throw rttError("RTT_INVALID_LAYOUT", `RTT ${direction}-channel ${index} has an invalid descriptor`, {
+            channel: index
+        });
     return {
         index,
         descriptorAddress,
@@ -98,6 +103,15 @@ function decodeDescriptor(bytes, header, index) {
 function assertIdentity(before, after) {
     if (IDENTITY_FIELDS.some((field) => before[field] !== after[field]))
         throw rttError("RTT_IDENTITY_CHANGED", "RTT channel identity changed during the transaction");
+}
+
+function assertExpectedDescriptor(before, expected) {
+    if (!expected) return;
+    // nameAddress is optional in the public expected descriptor; validate it when supplied.
+    const fields = [...IDENTITY_FIELDS.filter((field) => field !== "nameAddress"), "flags"];
+    if (expected.nameAddress !== undefined) fields.push("nameAddress");
+    if (fields.some((field) => expected[field] !== before[field]))
+        throw rttError("RTT_VALUE_CHANGED", "RTT descriptor differs from the expected snapshot");
 }
 
 async function targetTransaction(session, request, check, send) {
@@ -188,13 +202,7 @@ async function targetTransaction(session, request, check, send) {
                 }
             };
         const before = channels[0];
-        if (request.expected) {
-            // nameAddress is optional in the public expected descriptor; validate it when supplied.
-            const fields = [...IDENTITY_FIELDS.filter((field) => field !== "nameAddress"), "flags"];
-            if (request.expected.nameAddress !== undefined) fields.push("nameAddress");
-            if (fields.some((field) => request.expected[field] !== before[field]))
-                throw rttError("RTT_VALUE_CHANGED", "RTT descriptor differs from the expected snapshot");
-        }
+        assertExpectedDescriptor(before, request.expected);
         const current = await readDescriptor(request.channel);
         assertIdentity(before, current);
         if (current.flags !== before.flags) throw rttError("RTT_VALUE_CHANGED", "RTT Flags changed before writing");
@@ -242,9 +250,16 @@ async function targetTransaction(session, request, check, send) {
 }
 
 module.exports = {
+    HEADER_BYTES,
+    DESCRIPTOR_BYTES,
+    MODES,
     MAX_SNAPSHOT_BYTES,
     MAX_TARGET_COMMANDS,
     MAX_TARGET_TRANSACTION_MS,
     targetTransaction,
-    validateTargetRequest
+    validateTargetRequest,
+    decodeHeader,
+    decodeDescriptor,
+    assertIdentity,
+    assertExpectedDescriptor
 };

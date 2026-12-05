@@ -169,7 +169,13 @@ function buildActiveReadPlan(watchLists, elfSymbols, runtimeExpansions = []) {
             : elfSymbols.typeByteLength(item.type);
         if (!Number.isSafeInteger(size) || size <= 0 || size > 9) return;
         const prev = byName.get(item.name);
-        if (!prev) byName.set(item.name, { name: item.name, address: item.address, size });
+        if (!prev)
+            byName.set(item.name, {
+                name: item.name,
+                address: item.address,
+                size,
+                ...(Number.isInteger(item.bitSize) ? { bitSize: item.bitSize } : {})
+            });
         else if (!prev.isComposite && size > prev.size) prev.size = size;
     };
     // A runtime member whose runtime parent is read for every list watching it adds no read:

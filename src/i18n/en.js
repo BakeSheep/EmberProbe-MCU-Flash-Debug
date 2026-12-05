@@ -979,7 +979,6 @@ module.exports = Object.freeze({
     "live.needConfig": "Select a debugger and MCU target first",
     "live.needVar": "Add a variable to watch first",
     "live.xrdapFallbackOpenocd": "XR-DAP sampling could not start. Sampling with OpenOCD.",
-    "live.xrdapTooManyReadItems": "The watch list needs more than 32 address reads. Sampling with OpenOCD.",
     "live.xrdapClockFallback": "XR-DAP could not access the target at {from} kHz; sampling restarted at {to} kHz",
     "live.xrdapReadRecovering": "XR-DAP reads keep failing. Reconnecting to the probe and restarting sampling…",
     "live.xrdapReadFailed": "XR-DAP reads failed and automatic recovery was unsuccessful. Sampling stopped.",

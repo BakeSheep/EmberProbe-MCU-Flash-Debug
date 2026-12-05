@@ -7,8 +7,10 @@ const path = require("path");
 const { EventEmitter } = require("events");
 const { scenario } = require("./helpers/scenario");
 const { FakeClock } = require("./helpers/fake-clock");
+const { fakeXrDap } = require("./helpers/fake-xrdap");
 const { waitFor } = require("./helpers/wait");
 const { XrDapSamplingSession } = require("../src/xrdapSession");
+const { hasMissingTick } = require("../src/xrdapFrames");
 const { run: runWorker } = require("../src/samplingWorker");
 const elfSymbols = require("../src/elfSymbols");
 const { buildChartHistoryItems, LiveWatchService } = require("../src/services/liveWatchService");
@@ -267,8 +269,8 @@ async function testCompositeFrameSampling() {
         assert.deepStrictEqual(
             items.map(({ name, size, div }) => [name, size, div]),
             [
-                ["pair", 8, 50],
-                ["pair", 8, 50],
+                ["pair", 8, 1],
+                ["pair", 8, 1],
                 ["counter", 4, 1]
             ]
         );
@@ -295,13 +297,13 @@ async function testCompositeFrameSampling() {
         { native, clock, xrdapMemoryAp: 0 },
         { onSampleFrames: (frames, consumers) => batches.push({ frames, consumers }) }
     );
-    session.setSamplingPlan({ graphItems: [counter], sidebarItems: [composite], graphIntervalMs: 1 });
+    session.setSamplingPlan({ graphItems: [counter, composite], sidebarItems: [composite], graphIntervalMs: 1 });
     session.setSamplingEnabled(true);
     await session.start();
     await clock.advance(1);
     assert.strictEqual(batches.length, 1);
     const [{ frames, consumers }] = batches;
-    assert.deepStrictEqual(consumers, { graphNames: ["counter"], sidebarNames: ["pair"] });
+    assert.deepStrictEqual(consumers, { graphNames: ["counter", "pair"], sidebarNames: ["pair"] });
     assert.deepStrictEqual(
         frames.map(({ samples }) => samples.find(({ name }) => name === "counter").bytes.readUInt32LE(0)),
         [20, 21, 22, 23, 24, 25]
@@ -312,7 +314,7 @@ async function testCompositeFrameSampling() {
         ),
         [["0102030405060708090a0b0c0d0e0f10"], [], [null], [null], [null], ["69000000000000006a00000000000000"]]
     );
-    assert.ok(frames.slice(2, 5).every(({ samples }) => samples[0].failed));
+    assert.ok(frames.slice(2, 5).every(({ samples }) => samples.find(({ name }) => name === "pair")?.failed));
     assert.strictEqual(session.stats().xrdapFailedReads, 1, "only the failed native read counts in probe statistics");
 
     const layout = {
@@ -339,6 +341,169 @@ async function testCompositeFrameSampling() {
         ]
     );
     await session.stop({ discardPending: true });
+}
+
+async function testCapabilityLimitedSampling() {
+    const base = 0x20000000;
+    const clock = new FakeClock();
+    const device = fakeXrDap({ features: 7, maxItems: 16 });
+    const batches = [];
+    const staticItems = Array.from({ length: 17 }, (_, index) => ({
+        name: "value" + index,
+        address: base + 8 * index,
+        size: 8
+    }));
+    const dynamic = {
+        name: "dynamic",
+        address: base + 0x200,
+        size: 4,
+        runtimeLayout: { root: 0, types: [{ kind: "scalar", byteSize: 4, watchType: "u32" }] },
+        runtimeRanges: [{ start: base, end: base + 0x300 }]
+    };
+    device.word(dynamic.address, 77);
+    const session = new XrDapSamplingSession(
+        { clock, native: device.probe, xrdapMemoryAp: 2 },
+        {
+            onSampleFrames: (frames) => batches.push(...frames)
+        }
+    );
+    session.setSamplingPlan({ graphItems: [...staticItems, dynamic], graphIntervalMs: 1 });
+    session.setSamplingEnabled(true);
+    await session.start();
+    assert.strictEqual(device.subscriptions.length, 1);
+    const { items } = device.subscriptions[0];
+    assert.strictEqual(items.length, 16);
+    assert.ok(items.every(({ size, ap }) => size === 4 && ap === 2));
+    await clock.advance(70);
+    await session.waitForIdle();
+    assert.strictEqual(device.subscriptions.length, 1);
+    const polled = batches.flatMap(({ samples }) => samples);
+    assert.ok(polled.some(({ name }) => name === "value16"));
+    assert.ok(polled.some(({ name, runtimeTree }) => name === "dynamic" && runtimeTree?.value === 77));
+    assert.ok(!polled.some(({ name }) => name === "value0"));
+    assert.ok(batches.every(({ t }, index) => !index || t > batches[index - 1].t));
+    assert.ok(device.readBatches.every((items) => items.length <= 16 && items.every(({ size }) => size <= 4)));
+    await session.stop({ discardPending: true });
+    const count = device.readBatches.length;
+    await clock.advance(100);
+    assert.strictEqual(device.readBatches.length, count);
+}
+
+async function testSequenceGapAndConsumerCadence() {
+    const sparse = [{ graphDiv: 200, sidebarDiv: 199 }];
+    assert.equal(hasMissingTick(sparse, 0n, 199n), false);
+    assert.equal(hasMissingTick(sparse, 0n, 200n), true);
+    const clock = new FakeClock();
+    const device = fakeXrDap();
+    const order = [];
+    const watch = { name: "aliased", address: 0x20000000, size: 4 };
+    const poll = device.probe.subPoll;
+    device.probe.subPoll = async (handle, buffer) => {
+        const frames = [0, 1, 3, 4].map((tick) => ({
+            tick,
+            probeUs: tick * 50000,
+            hostUnixUs: 1_000_000 + tick * 50000,
+            presentBitmap: 1,
+            failBitmap: 0,
+            values: [tick]
+        }));
+        packTestFrames(frames, 1).copy(buffer);
+        return { ...(await poll(handle)), writtenFrames: frames.length, skipped: 1, missing: 1 };
+    };
+    const session = new XrDapSamplingSession(
+        { clock, native: device.probe, xrdapMemoryAp: 0 },
+        {
+            onSampleFrames: (frames) => {
+                for (const {
+                    samples: [sample]
+                } of frames)
+                    order.push([sample.bytes.readUInt32LE(0), sample.graph, sample.sidebar]);
+            },
+            onSampleGap: ({ reason }) => order.push(reason)
+        }
+    );
+    session.setSamplingPlan({ graphItems: [watch], sidebarItems: [watch], graphIntervalMs: 100 });
+    session.setSamplingEnabled(true);
+    await session.start();
+    await clock.advance(10);
+    await session.waitForIdle();
+    assert.deepStrictEqual(order, [
+        [0, true, true],
+        [1, false, true],
+        "probe_missing_ticks",
+        [3, false, true],
+        [4, true, true]
+    ]);
+    assert.strictEqual(session.stats().missedDeadlines, 1);
+    await session.stop({ discardPending: true });
+}
+
+async function testPartitionedWriteResults() {
+    const clock = new FakeClock();
+    const device = fakeXrDap({ features: 7, maxItems: 16 });
+    const session = new XrDapSamplingSession({ clock, native: device.probe, xrdapMemoryAp: 3 });
+    await session.start();
+    const plan = Array.from({ length: 17 }, (_, index) => ({
+        name: "values[" + index + "]",
+        address: 0x20000000 + index * 8,
+        bytes: Buffer.alloc(8, index + 1)
+    }));
+    const result = await session.writeAndVerify(plan);
+    assert.deepStrictEqual(
+        device.writeBatches.map((batch) => batch.length),
+        [16, 16, 2]
+    );
+    assert.ok(device.writeBatches.flat().every(({ ap, size }) => ap === 3 && size === 4));
+    assert.deepStrictEqual(
+        result.after.map(({ bytes }) => bytes),
+        plan.map(({ bytes }) => bytes)
+    );
+    const write = device.probe.writeStatic;
+    let batches = 0;
+    device.probe.writeStatic = async (handle, items) => {
+        if (++batches === 2) throw Object.assign(new Error("Lost acknowledgment"), { code: "XRDAP_TIMEOUT" });
+        return write(handle, items);
+    };
+    await assert.rejects(session.writeAndVerify(plan), ({ details }) => {
+        assert.strictEqual(details.writtenItems, 8);
+        assert.strictEqual(details.resultUnknown, true);
+        assert.deepStrictEqual(
+            details.results.map(({ state }) => state),
+            [...Array(8).fill("written"), ...Array(8).fill("unknown"), "notWritten"]
+        );
+        return true;
+    });
+    await session.stop();
+}
+
+async function testSvdPeripheralWrites() {
+    const device = fakeXrDap();
+    const session = new XrDapSamplingSession({ native: device.probe, xrdapMemoryAp: 1, clock: new FakeClock() });
+    await session.start();
+    const address = 0x40000000;
+    for (const size of [1, 2, 4]) {
+        const expected = [...device.get(address, size)];
+        const bytes = Array(size).fill(size);
+        const { writes } = await session.peripheralTransaction({ writes: [{ address, size, expected, bytes }] });
+        assert.deepStrictEqual(writes, [{ bytesWritten: size, readBack: bytes }]);
+    }
+    assert.deepStrictEqual(
+        device.writeBatches.flat().map(({ size, ap }) => [size, ap]),
+        [
+            [1, 1],
+            [2, 1],
+            [4, 1]
+        ]
+    );
+    const request = { writes: [{ address, size: 4, expected: [0, 0, 0, 0], bytes: [1, 2, 3, 4] }] };
+    await assert.rejects(session.peripheralTransaction(request), { code: "PERIPHERAL_VALUE_CHANGED" });
+    const epoch = session.targetEpoch;
+    session.invalidateTarget();
+    await assert.rejects(session.peripheralTransaction({ ...request, expectedTargetEpoch: epoch }), {
+        code: "DEBUG_STATE_CHANGED"
+    });
+    assert.strictEqual(device.writeBatches.length, 3);
+    await session.stop();
 }
 
 async function testEmptyPlanKeepsConnection() {
@@ -373,10 +538,13 @@ function createReadFailureHarness(failBitmapForPoll, { sidebarItems = [], stallA
     const clock = new FakeClock();
     let starts = 0;
     let tick = 0;
+    let tickStep = 1;
     let items = [];
     let sampling = false;
-    const { native, connects, calls } = createSubStartNative((_handle, _period, _drop, nextItems) => {
+    const { native, connects, calls } = createSubStartNative((_handle, period, _drop, nextItems) => {
         items = nextItems;
+        tick = 0;
+        tickStep = Math.round(50000 / period);
         starts++;
         sampling = true;
     });
@@ -386,13 +554,14 @@ function createReadFailureHarness(failBitmapForPoll, { sidebarItems = [], stallA
         if (!sampling || (starts > 1 && stallAfterRestart)) return { ...meta, samplingOnProbe: sampling };
         const probeUs = clock.now() * 1000;
         const frame = {
-            tick: tick++,
+            tick,
             probeUs,
             hostUnixUs: probeUs,
             presentBitmap: (1 << items.length) - 1,
             failBitmap: failBitmapForPoll(starts, clock.now()),
             values: [0, 0]
         };
+        tick += tickStep;
         packTestFrames([frame], items.length).copy(outBuf);
         return { ...meta, writtenFrames: 1, suggestedWaitMs: 50, samplingOnProbe: true };
     };
@@ -881,6 +1050,10 @@ async function testSessionReadOnce64AndWriteAndVerify() {
                 writtenItems: 1,
                 totalItems: 2,
                 resultUnknown: true,
+                results: [
+                    { name: "v64", state: "unknown" },
+                    { name: "other", state: "written" }
+                ],
                 verified: false
             }
         }
@@ -908,7 +1081,14 @@ async function testWriteRejectsStaleTargetAndMissingCapability() {
     };
     await assert.rejects(session.writeAndVerify([item]), {
         code: "WRITE_TARGET_CHANGED",
-        details: { written: false, writtenItems: 0, totalItems: 1, resultUnknown: false, verified: false }
+        details: {
+            written: false,
+            writtenItems: 0,
+            totalItems: 1,
+            resultUnknown: false,
+            verified: false,
+            results: [{ name: "gain", state: "notWritten" }]
+        }
     });
     await session.stop();
 
@@ -1086,6 +1266,19 @@ async function testWriteRejectsStaleTargetAndMissingCapability() {
         }
     );
     await scenario("XR-DAP emits a composite only from one frame's bytes", testCompositeFrameSampling);
+    await scenario(
+        "Reported probe limits keep static, overflow and runtime objects on one connection",
+        testCapabilityLimitedSampling
+    );
+    await scenario(
+        "A missing tick breaks the wave and a shared value is delivered at both cadences",
+        testSequenceGapAndConsumerCadence
+    );
+    await scenario("XR-DAP batches variable writes and reports each uncertain result", testPartitionedWriteResults);
+    await scenario(
+        "XR-DAP SVD writes retain width, compare the expected bytes and reject stale generations",
+        testSvdPeripheralWrites
+    );
     await scenario(
         "An empty XR-DAP plan pauses the subscription and reuses the connection",
         testEmptyPlanKeepsConnection

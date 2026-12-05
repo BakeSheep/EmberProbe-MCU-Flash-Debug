@@ -51,6 +51,7 @@ const { SvdManager } = require("./services/svdManager");
 const { PeripheralAccessService, peripheralConfigurationKey } = require("./services/peripheralAccessService");
 const { assertWriteIdentity } = require("../skills/_emberprobe/probe-connection");
 const { observedTargetIdentity } = require("./chip/targetIdentity");
+const { withXrDapTarget } = require("./services/xrdapTargetSession");
 const { SvdPeripheralService } = require("./services/svdPeripheralService");
 const { PeripheralViewService } = require("./services/peripheralViewService");
 const { RtosViewService } = require("./services/rtosViewService");
@@ -166,6 +167,8 @@ function createProbeServices(host, context, vscode) {
         t: (key, params) => host._t(key, params),
         resolveExecutable: (executable) => host._resolveOpenOcdPath(executable),
         prepareConnection: (options, interactive) => host._probeConnectionService.prepare(options, interactive),
+        withTarget: (options, cfg, native, fallback, guards) =>
+            withXrDapTarget(options, cfg, host._probeConnectionService, native, fallback, guards),
         resolveProbe: () => host._probeConnectionService.resolveProbe(),
         recordSuccess: (connection) => host._probeConnectionService.recordSuccess(connection),
         commandContext: () => host._commandContext(),

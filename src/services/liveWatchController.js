@@ -4,7 +4,6 @@ const { withWriteAccessStatus } = require("../writeAccess");
 const {
     DEFAULT_FREQUENCY_HZ,
     MAX_FREQUENCY_HZ,
-    XRDAP_MIN_FREQUENCY_HZ,
     XRDAP_MAX_FREQUENCY_HZ,
     frequencyHzFromInterval,
     intervalMsFromHz,
@@ -13,6 +12,7 @@ const {
 } = require("../samplingFrequency");
 const {
     prepareXrDapConnection,
+    canFallbackXrDap,
     selectXrDapSessionConfig,
     nativeOnlyXrDapSpec,
     hasConnectedXrDapProbe,
@@ -55,15 +55,6 @@ const UNLIMITED_SAMPLING_STATE_KEY = "liveWatch.unlimitedSampling";
 const POINTER_EXPANDED_ONLY_STATE_KEY = "liveWatch.pointerExpandedOnly";
 // Last user-chosen manual SWD clock (kHz) for restoring when toggling adaptive clock off before running.
 const MANUAL_SAMPLING_SPEED_STATE_KEY = "liveWatch.manualSamplingSpeedKhz";
-const XRDAP_FALLBACK_ERRORS = new Set([
-    "XRDAP_NATIVE_UNAVAILABLE",
-    "XRDAP_UNSUPPORTED_FIRMWARE",
-    "XRDAP_IO",
-    "XRDAP_TIMEOUT",
-    "XRDAP_PROTOCOL",
-    "XRDAP_TARGET",
-    "XRDAP_STATUS"
-]);
 // A pending webview batch keeps one sample per name (latest wins), so one message never carries an
 // older and a newer state of the same variable.
 function latestByName(pending, next) {
@@ -719,7 +710,6 @@ class LiveWatchController {
             : MAX_FREQUENCY_HZ;
     }
     setIntervalMs(intervalMs, frequencyHz) {
-        const previousHz = this.frequencyHz;
         const maxHz = this._maxFrequencyHz();
         const isXrDap = maxHz === XRDAP_MAX_FREQUENCY_HZ;
         const value = clampSamplingIntervalMs(
@@ -734,19 +724,7 @@ class LiveWatchController {
                     : frequencyHzFromInterval(value, maxHz)
                 : normalizeFrequencyHz(frequencyHz, DEFAULT_FREQUENCY_HZ, maxHz);
         this.intervalMs = value;
-        if (this.session && !this.closing) {
-            const crossedXrDapMinimum =
-                previousHz < XRDAP_MIN_FREQUENCY_HZ !== this.frequencyHz < XRDAP_MIN_FREQUENCY_HZ;
-            if (crossedXrDapMinimum && !this.unlimitedEnabled() && !this._startPromise && isXrDap) {
-                const change = this.refreshSamplingPlan();
-                this._backendChange = change;
-                void change
-                    .catch((error) => this.host._postLive({ type: "liveError", ...toUiError(error) }))
-                    .finally(() => {
-                        if (this._backendChange === change) this._backendChange = null;
-                    });
-            } else this.session.setIntervalMs(value);
-        }
+        if (this.session && !this.closing) this.session.setIntervalMs(value);
         this.host.debugLaunch.managedServer?.setIntervalMs?.(value);
         this.host._postLive({ type: "liveFrequency", frequencyHz: this.frequencyHz, intervalMs: value });
         return value;
@@ -756,7 +734,6 @@ class LiveWatchController {
         assertSamplingFrequency(frequencyHz, maxHz);
         const value = normalizeFrequencyHz(frequencyHz, DEFAULT_FREQUENCY_HZ, maxHz);
         this.setIntervalMs(intervalMsFromHz(value, maxHz), value);
-        if (this._backendChange) await this._backendChange;
         if (value <= MAX_FREQUENCY_HZ) {
             this.savingFrequency = true;
             try {
@@ -1376,7 +1353,7 @@ class LiveWatchController {
                 try {
                     await session.start();
                 } catch (error) {
-                    if (cancelled() || nativeOnly || !XRDAP_FALLBACK_ERRORS.has(error.code)) throw error;
+                    if (cancelled() || !canFallbackXrDap(xrConfig, error)) throw error;
                     if ((await session.stop({ discardPending: true }).catch(() => false)) === false) {
                         this.exitUnconfirmed = true;
                         throw error;

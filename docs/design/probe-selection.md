@@ -114,6 +114,8 @@ J-Link 不走这个后端，因此 J-Link 读取成功与此故障可以同时�
 
 写入确认绑定 ELF 与连接身份；工作区持久授权同样绑定连接，旧的仅绑定 ELF 的授权失效。外部 DAP 写入绑定调试会话与工作区。会话运行中更改连接设置（含对 CMSIS-DAP 探针修改 `emberprobe.cmsisDapQuirk`）后，旧会话通过 `ProbeConnectionService.settingsChanged` 标为过期并禁止继续写入，须停止并重新启动；读取仍使用原连接。
 
+XR-DAP 的独立芯片读取、控制与故障诊断沿用 `chipInfo` 租约。控制前重新核对先前读到的芯片身份和 AP。复位只提交一次，通过 DHCSR 观察复位结果。故障诊断用 DCRSR 和 DCRDR 获取停核寄存器，若该次检查暂停了原本在运行的核，退出前会尝试恢复运行。
+
 ## Agent 与命令行
 
 - `config.get` 返回 `selectedProbe`。`probe.list` 只读取系统 USB 元数据，并用 `selected: true` 标记当前所选设备。

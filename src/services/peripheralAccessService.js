@@ -56,7 +56,13 @@ class PeripheralAccessService {
         const debug = this.debugBridge.agentStatus();
         const standalone = debug.state === "none";
         const sampling = standalone ? this.samplingSession() : null;
-        const key = JSON.stringify([this.configurationKey(), debug.state, debug.epoch, debug.session?.id]);
+        const key = JSON.stringify([
+            this.configurationKey(),
+            debug.state,
+            debug.epoch,
+            debug.session?.id,
+            sampling?.targetEpoch
+        ]);
         if (key !== this.key || sampling !== this.lastSamplingSession) {
             this.key = key;
             this.lastSamplingSession = sampling;
@@ -78,7 +84,7 @@ class PeripheralAccessService {
             canWrite: !!(
                 supported &&
                 !busy &&
-                sampling?.options?.backend !== "xrdap" &&
+                (sampling?.options?.backend !== "xrdap" || sampling.canWrite) &&
                 (!paused || debug.capabilities?.write)
             ),
             reason: busy
@@ -123,8 +129,11 @@ class PeripheralAccessService {
                 guard();
                 if (bridge.polling) throw failure("DEBUG_CONTROL_BUSY", "A debug snapshot is still in progress");
                 const invoke = async (physical, source) => {
+                    const expectedTargetEpoch = physical?.targetEpoch;
                     const check = () => {
                         guard();
+                        if (physical?.targetEpoch !== expectedTargetEpoch)
+                            throw failure("DEBUG_STATE_CHANGED", "Peripheral access target changed");
                         this.assertCurrent(physical, write);
                     };
                     check();
@@ -154,7 +163,11 @@ class PeripheralAccessService {
                                     address: address + index * width,
                                     size: width
                                 }));
-                                const result = await physical.peripheralTransaction({ reads, endian });
+                                const result = await physical.peripheralTransaction({
+                                    reads,
+                                    endian,
+                                    expectedTargetEpoch
+                                });
                                 bytes = Uint8Array.from(result.reads.flat());
                             }
                             check();
@@ -189,7 +202,8 @@ class PeripheralAccessService {
                                                 expected: Array.from(expected)
                                             }
                                         ],
-                                        endian
+                                        endian,
+                                        expectedTargetEpoch
                                     });
                                     acknowledged = true;
                                     result = response.writes[0];

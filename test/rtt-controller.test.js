@@ -137,6 +137,47 @@ function makeController(host, options = {}) {
 }
 
 (async () => {
+    await scenario("RTT at a known address reuses the XR-DAP sampling session and protects queued input", async () => {
+        const clock = new FakeClock();
+        const requests = [];
+        const session = {
+            options: { backend: "xrdap", nativeOnly: true },
+            canWrite: true,
+            targetEpoch: 4,
+            rttControl: async (request) => {
+                requests.push(request);
+                if (request.operation === "start") return { channels: oneChannel };
+                if (request.operation === "input") return { bytesWritten: request.data.length };
+                if (request.operation === "poll") return { output: [{ index: 0, data: Buffer.from("rx") }] };
+                return {};
+            }
+        };
+        const host = fakeHost({
+            _sampling: { running: true, session, shareWithRtt: async () => assert.fail("Unexpected OpenOCD handoff") }
+        });
+        const { controller } = makeController(host, {
+            clock,
+            findFreePort: async () => assert.fail("Unexpected TCP port")
+        });
+        const result = await controller.start({ origin: "user" });
+        assert.equal(result.source, "live-watch");
+        assert.equal(result.buffers[0].connected, true);
+        assert.deepStrictEqual(result.servers, []);
+        assert.equal(controller.requiresSharedSampling(), false);
+        await clock.advance(10);
+        await flushQueue(controller);
+        assert.equal(controller.read(0).data.toString(), "rx");
+        assert.equal(await controller.write(0, Buffer.from("tx"), 4), 2);
+        session.targetEpoch = 5;
+        await assert.rejects(controller.write(0, Buffer.from("old"), 4), { code: "RTT_IDENTITY_CHANGED" });
+        assert.deepStrictEqual(
+            requests.map(({ operation }) => operation),
+            ["start", "poll", "input"]
+        );
+        await controller.stop();
+        assert.equal(host._probeCoordinator.anyActive(), false);
+    });
+
     await scenario("Starting RTT switches an XR-DAP Live Watch host to OpenOCD before attachment", async () => {
         const { session, calls } = fakeHostSession();
         const host = fakeHost({

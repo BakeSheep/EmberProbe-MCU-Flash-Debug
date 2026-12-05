@@ -15,6 +15,7 @@ const agentPlans = require("./agentPlans");
 const { assertWriteIdentity } = require("../../skills/_emberprobe/probe-connection");
 const { CACHE_KEYS } = require("../cacheKeys");
 const { SYSTEM_CLOCK } = require("../samplingClock");
+const { prepareXrDapConnection, xrDapSessionConfig } = require("../xrdapControllerHelper");
 const { runtimeWriteRequests, resolveRuntimeWriteTargets, validateRuntimeWritePlan } = require("./runtimeWritePlan");
 
 const TARGET_CHANGED_WRITE_MESSAGES = {
@@ -152,7 +153,9 @@ class WriteExecution {
                     : {})
             });
         }
-        return writeConnectionIdentity(session.options);
+        return writeConnectionIdentity(
+            session.options?.temporaryXrDap ? { ...session.options, targetIdentity: session.identity } : session.options
+        );
     }
     async prepareConnection() {
         this.assertGroupedReadElf();
@@ -168,14 +171,16 @@ class WriteExecution {
         if (this.host._debugBridge.canWrite) return this.sessionConnection(this.host._debugBridge);
         const config = this.host._configurationStore.snapshot();
         const executable = await this.host._resolveOpenOcdPath(config.openocdPath);
-        return writeConnectionIdentity(
-            await this.host._probeConnectionService.prepare({
-                executable,
-                probe: config.debugger,
-                target: config.mcu,
-                sampling: true
-            })
-        );
+        const probes = this.host._probeConnectionService;
+        const cfg = this._vscode.workspace?.getConfiguration?.("emberprobe");
+        const prepared = await probes.prepare({
+            executable,
+            probe: config.debugger,
+            target: config.mcu,
+            sampling: true
+        });
+        const connection = await prepareXrDapConnection(prepared, cfg, probes.runOpenOcd);
+        return writeConnectionIdentity(xrDapSessionConfig(connection, cfg) || connection);
     }
     assertGroupedReadElf() {
         if (
@@ -215,11 +220,15 @@ class WriteExecution {
     runtimeContext(session = null) {
         const bridge = this.host._debugBridge;
         const targetEpoch = Number.isSafeInteger(session?.targetEpoch) ? session.targetEpoch : undefined;
+        const temporary = session?.options?.temporaryXrDap === true;
+        const sessionId =
+            temporary && !session.options.selectionIdentity?.anonymous ? null : session?.options?.xrdapSessionId;
         return bridge?.activeSession || targetEpoch !== undefined
             ? {
-                  sessionId: bridge?.activeSession?.id || session?.options?.xrdapSessionId || null,
+                  sessionId: bridge?.activeSession?.id || sessionId || null,
                   stopEpoch: bridge?.activeSession ? bridge.stopEpoch : null,
-                  ...(targetEpoch !== undefined ? { targetEpoch } : {})
+                  ...(targetEpoch !== undefined ? { targetEpoch } : {}),
+                  ...(temporary ? { targetIdentity: session.identity } : {})
               }
             : null;
     }
@@ -242,7 +251,7 @@ class WriteExecution {
             Atomics.compareExchange(this._uiActive.guard, 0, 0, WRITE_GUARD.targetChanged);
         return this._uiContext;
     }
-    async preparePlan(values, selectedSession = null, onResolved = null) {
+    async preparePlan(values, selectedSession = null, onResolved = null, probeOptions = {}) {
         await this.host._elfView.prepareLayouts(values);
         const elfResult = this.host.readElfSymbols();
         const requests = runtimeWriteRequests(values, elfResult);
@@ -326,7 +335,7 @@ class WriteExecution {
         }
         if (this.host._sampling.running && this.host._sampling.session)
             return resolve(this.host._sampling.session, "active-sampling");
-        return this.host._agentOps.withProbe(({ session, source }) => resolve(session, source));
+        return this.host._agentOps.withProbe(({ session, source }) => resolve(session, source), probeOptions);
     }
     // Parses a write request: only scalar symbols and single scalar leaf paths of composites are allowed, and the
     // target address must lie in a writable ELF section (SHF_ALLOC|SHF_WRITE, i.e. .data/.bss), so flash and peripheral
@@ -383,6 +392,12 @@ class WriteExecution {
                 plan.sidebarGuard
             );
         } catch (error) {
+            if (session.options?.backend === "xrdap" && Array.isArray(error.details?.results)) {
+                error.details.results = error.details.results.map((item, index) => ({
+                    ...item,
+                    name: items[index]?.requestedName || item.name
+                }));
+            }
             if (error?.code !== "LIVE_READ_CANCELLED") throw error;
             if (error.details?.resultUnknown && (plan.runtimeChecks || items.some((item) => item.runtimeWrite))) {
                 error.code = "DEBUG_STATE_CHANGED";
@@ -498,47 +513,55 @@ class WriteExecution {
         // "false" or 0 must never be read as a request to remember write permission.
         if (params.remember !== undefined && typeof params.remember !== "boolean")
             throw Object.assign(new Error("remember must be a boolean"), { code: "INVALID_PARAMS" });
-        return this.preparePlan(params.values, null, async (plan, active) => {
-            const samplingSession = this.host._sampling.session;
-            if (samplingSession?.options?.backend === "xrdap")
-                plan.runtimeContext ??= this.runtimeContext(samplingSession);
-            plan.connection ||= await this.prepareConnection();
-            const consistency = this.firmwareConsistency(plan.elfResult);
-            // A remembered write permission never applies while the ELF differs from the last
-            // EmberProbe-programmed image: the addresses may target different data on the device.
-            const authorization = this.host._writeAuthorization.authorize(plan, {
-                confirmationId: params.confirmationId,
-                remember: params.remember,
-                allowTrusted: consistency.firmwareConsistency.status !== "mismatch"
-            });
-            if (!authorization.authorized) return { ...authorization.response, ...consistency };
-            // Use the real DAP bridge for a paused managed debug session. The generic Agent probe
-            // helper deliberately wraps paused reads in a read-only session; passing that wrapper to
-            // the write path loses the DAP connection identity between confirmation and execution.
-            // Sampling may be off, so no snapshot exists yet and canWrite is false: prime one from
-            // the write plan itself instead of falling back to a second standalone OpenOCD identity.
-            if (this.host._debugBridge.agentStatus().state === "paused") {
-                if (!this.host._debugBridge.canWritePaused)
-                    await this.host._debugBridge.prepareWriteSnapshot(plan.items);
-                const result = await this.execute(this.host._debugBridge, "debug-dap", plan);
-                return { ...result, ...consistency, permission: await this.permissionGrant(authorization, plan) };
-            }
-            if (this.host.debugLaunch.managedServer && this.host._debugBridge.agentStatus().state === "running") {
-                const result = await this.execute(this.host.debugLaunch.managedServer, "debug-running-openocd", plan);
-                return { ...result, ...consistency, permission: await this.permissionGrant(authorization, plan) };
-            }
-            if (active?.session) {
-                const result = await this.execute(active.session, active.source, plan);
-                return { ...result, ...consistency, permission: await this.permissionGrant(authorization, plan) };
-            }
-            const result = await this.host._agentOps.withProbe(
-                ({ session, source }) => this.execute(session, source, plan),
-                {
-                    allowPausedDebugRead: true
-                }
-            );
-            return { ...result, ...consistency, permission: await this.permissionGrant(authorization, plan) };
+        const probeOptions = { confirmationId: params.confirmationId, holdWriteConfirmation: true, requireWrite: true };
+        return this.preparePlan(
+            params.values,
+            null,
+            async (plan, active) => {
+                const bridge = this.host._debugBridge;
+                const debugState = bridge.agentStatus().state;
+                const managed = this.host.debugLaunch.managedServer;
+                const sampling = this.host._sampling;
+                const execute = (selection) => this._performAgentWrite(params, plan, selection);
+                if (debugState === "paused") return execute({ session: bridge, source: "debug-dap" });
+                if (managed && debugState === "running")
+                    return execute({ session: managed, source: "debug-running-openocd" });
+                if (active?.session) return execute(active);
+                if (sampling.running && sampling.session)
+                    return execute({ session: sampling.session, source: "active-sampling" });
+                const hint = await this.prepareConnection();
+                if (hint?.kind === "openocd" && "memoryAp" in hint)
+                    return this.host._agentOps.withProbe(execute, { ...probeOptions, deferOpenOcd: true });
+                plan.connection = hint;
+                return execute({});
+            },
+            probeOptions
+        );
+    }
+
+    async _performAgentWrite(params, plan, { session = null, source = null, ensureStarted = null }) {
+        if (session?.options?.backend === "xrdap") plan.runtimeContext ??= this.runtimeContext(session);
+        plan.connection ||= this.sessionConnection(session);
+        const consistency = this.firmwareConsistency(plan.elfResult);
+        const authorization = this.host._writeAuthorization.authorize(plan, {
+            confirmationId: params.confirmationId,
+            remember: params.remember,
+            allowTrusted: consistency.firmwareConsistency.status !== "mismatch"
         });
+        if (!authorization.authorized) return { ...authorization.response, ...consistency };
+        const run = async (selected, selectedSource, start) => {
+            await start?.();
+            if (selected === this.host._debugBridge && !selected.canWritePaused)
+                await selected.prepareWriteSnapshot(plan.items);
+            return this.execute(selected, selectedSource, plan);
+        };
+        const result = session
+            ? await run(session, source, ensureStarted)
+            : await this.host._agentOps.withProbe(
+                  (active) => run(active.session, active.source, active.ensureStarted),
+                  { allowPausedDebugRead: true }
+              );
+        return { ...result, ...consistency, permission: await this.permissionGrant(authorization, plan) };
     }
     firmwareConsistency(elfResult) {
         const record = this.host._firmwareRecord || new FirmwareRecord(null);
@@ -706,16 +729,25 @@ class WriteExecution {
         if (action === "status") {
             try {
                 await this.host._elfService.ready();
+                const elfResult = this.host.readElfSymbols();
+                let connection = await this.prepareConnection();
+                if (connection?.kind === "openocd" && "memoryAp" in connection && !this.host._sampling.running) {
+                    connection = await this.host._agentOps.withProbe(({ session }) => this.sessionConnection(session), {
+                        deferOpenOcd: true
+                    });
+                }
                 return this.host._writeAuthorization.status({
-                    elfResult: this.host.readElfSymbols(),
-                    connection: await this.prepareConnection()
+                    elfResult,
+                    connection
                 });
             } catch {
                 return this.host._writeAuthorization.status();
             }
         }
         if (action === "reset") {
-            return this.host._writeAuthorization.reset();
+            const result = await this.host._writeAuthorization.reset();
+            await this.host._agentOps?.cancelPendingWrite();
+            return result;
         }
         throw Object.assign(new Error(`Unsupported write permission action: ${action}`), {
             code: "INVALID_PERMISSION_ACTION"

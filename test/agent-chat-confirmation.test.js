@@ -13,6 +13,7 @@ const { scenario } = require("./helpers/scenario");
     });
     const provider = Object.create(Provider.prototype);
     let writes = 0;
+    let starts = 0;
     const connection = {
         kind: "openocd",
         probe: "jlink.cfg",
@@ -20,8 +21,10 @@ const { scenario } = require("./helpers/scenario");
         transport: "swd",
         probeSerial: "1234"
     };
+    let currentConnection = connection;
     Object.assign(provider, {
         _debugBridge: { agentStatus: () => ({ state: "none" }) },
+        _probeConnectionService: { assertCurrent() {} },
         _writeAuthorization: new WriteAuthorization({
             get: (key) => state.get(key),
             update: async (key, value) => state.set(key, value)
@@ -32,9 +35,16 @@ const { scenario } = require("./helpers/scenario");
             memory: { sections: [{ addr: 0x20000000, size: 0x1000, flags: 3 }] }
         })
     });
-    Object.assign(provider._agentOps, { withProbe: (handler) => handler({ session: {}, source: "test" }) });
+    Object.assign(provider._agentOps, {
+        withProbe: (handler) =>
+            handler({
+                session: { options: currentConnection },
+                source: "test",
+                ensureStarted: () => starts++
+            })
+    });
     Object.assign(provider._writes, {
-        prepareConnection: async () => connection,
+        prepareConnection: async () => currentConnection,
         execute: async () => {
             writes++;
             return { results: [{ verified: true }] };
@@ -44,6 +54,7 @@ const { scenario } = require("./helpers/scenario");
     const values = [{ name: "word", value: 32 }];
     const plan = await provider._writes.writeAgentVariables({ values });
     assert(plan.confirmationRequired);
+    assert.strictEqual(starts, 0, "a deferred OpenOCD connection is not started for the confirmation preview");
     assert.strictEqual(writes, 0);
     await assert.rejects(provider._writes.writeAgentVariables({ values, confirmationId: "unknown" }), {
         code: "WRITE_CONFIRMATION_INVALID"
@@ -104,15 +115,14 @@ const { scenario } = require("./helpers/scenario");
             assert.strictEqual((await provider._writes.writeAgentVariables({ values })).confirmationRequired, true);
             assert.strictEqual(writes, 4);
             delete provider._firmwareRecord;
-            const prepareConnection = provider._writes.prepareConnection;
-            provider._writes.prepareConnection = async () => ({
+            currentConnection = {
                 ...connection,
                 probeSerial: "",
                 selectionIdentity: { kind: "usb", anonymous: true, attachmentId: "attachment-1" }
-            });
+            };
             assert.strictEqual((await provider._writes.writeAgentVariables({ values })).confirmationRequired, true);
             assert.strictEqual(writes, 4);
-            provider._writes.prepareConnection = prepareConnection;
+            currentConnection = connection;
             fullAccess = false;
             assert.strictEqual((await provider._writes.writeAgentVariables({ values })).confirmationRequired, true);
         }

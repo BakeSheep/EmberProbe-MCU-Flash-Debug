@@ -46,8 +46,8 @@ scenario("compileXrDapPlan accepts aligned 1/2/4/8B static scalars and computes 
         plan.items.map(({ name, div }) => [name, div]),
         [
             ["speed", 1],
-            ["flag", 50],
             ["mode", 1],
+            ["flag", 50],
             ["total64", 1]
         ]
     );
@@ -84,25 +84,16 @@ scenario("compileXrDapPlan accepts aligned 1/2/4/8B static scalars and computes 
     assert.strictEqual(hundredKhz.periodUs, 10);
     const graphItems = [{ name: "speed", address: 0x20000000, size: 4 }];
     assert.strictEqual(compileXrDapPlan({ graphItems, memoryAp: 0, frequencyHz: 20 }).periodUs, 50000);
-    assert.strictEqual(compileXrDapPlan({ graphItems, memoryAp: 0, frequencyHz: 19.9 }).reason, "frequency_too_low");
+    assert.strictEqual(compileXrDapPlan({ graphItems, memoryAp: 0, frequencyHz: 19.9 }).periodUs, 50251);
+    assert.strictEqual(compileXrDapPlan({ graphItems, memoryAp: 0, frequencyHz: 0.1 }).periodUs, 10_000_000);
     assert.strictEqual(compileXrDapPlan({ graphItems }).reason, "unknown_memory_ap");
 });
 
-scenario("compileXrDapPlan rejects unsupported types, alignment, ranges, and counts", () => {
+scenario("compileXrDapPlan rejects unsupported sizes, alignment and ranges", () => {
     assert.deepStrictEqual(compileXrDapPlan({}), { supported: false, reason: "empty_plan" });
     assert.strictEqual(
         compileXrDapPlan({ graphItems: [{ name: "s", address: 0x20000000, size: 0, isComposite: true }] }).reason,
         "unsupported_size"
-    );
-    assert.strictEqual(
-        compileXrDapPlan({
-            graphItems: [{ name: "p", address: 0x20000000, size: 4, isComposite: true, runtimeLayout: {} }]
-        }).reason,
-        "runtime_object_not_supported"
-    );
-    assert.strictEqual(
-        compileXrDapPlan({ graphItems: [{ name: "bf", address: 0x20000000, size: 4, bitSize: 3 }] }).reason,
-        "bitfield_not_supported"
     );
     assert.strictEqual(
         compileXrDapPlan({ graphItems: [{ name: "d", address: 0x20000000, size: 16 }] }).reason,
@@ -127,12 +118,6 @@ scenario("compileXrDapPlan rejects unsupported types, alignment, ranges, and cou
         }).reason,
         "outside_ram_sections"
     );
-    const tooMany = Array.from({ length: 33 }, (_, i) => ({
-        name: `v${i}`,
-        address: 0x20000000 + i * 4,
-        size: 4
-    }));
-    assert.strictEqual(compileXrDapPlan({ graphItems: tooMany }).reason, "too_many_items");
 });
 
 scenario("Static composite ranges use aligned reads at their logical variable's cadence", () => {
@@ -174,20 +159,23 @@ scenario("Static composite ranges use aligned reads at their logical variable's 
     assert.deepStrictEqual(
         plan.items.map(({ addr, size, div }) => [addr - base, size, div]),
         [
+            [0, 8, 1],
+            [8, 8, 1],
             [33, 1, 50],
             [34, 2, 50],
             [36, 8, 50],
             [44, 4, 50],
-            [48, 1, 50],
-            [0, 8, 1],
-            [8, 8, 1]
+            [48, 1, 50]
         ]
     );
     assert.ok(plan.items.every(({ ap, phase, id }, index) => ap === 1 && phase === 0 && id === index));
-    assert.deepStrictEqual(plan.compositeSpans, [
-        { name: "packed", size: 16, first: 0, end: 5 },
-        { name: "records", size: 16, first: 5, end: 7 }
-    ]);
+    assert.deepStrictEqual(
+        plan.reads.map(({ name, offset, first, end }) => [name, offset, first, end]),
+        [
+            ["records", 0, 0, 2],
+            ["packed", 0, 2, 7]
+        ]
+    );
     assert.strictEqual(
         compileXrDapPlan({
             graphItems: [packed],
@@ -205,17 +193,68 @@ scenario("The subscription limit counts native reads across scalars and composit
     assert.strictEqual(full.supported, true);
     assert.strictEqual(full.items.length, 32);
     assert.strictEqual(full.items.at(-1).id, 31);
-    assert.strictEqual(
-        compileXrDapPlan({ graphItems: [{ ...large, size: 257 }], memoryAp: 0 }).reason,
-        "too_many_items"
-    );
-    assert.strictEqual(
-        compileXrDapPlan({ graphItems: [large], sidebarItems: [scalar], memoryAp: 0 }).reason,
-        "too_many_items"
-    );
+    const tooLarge = { ...large, size: 257 };
+    const hostOnly = compileXrDapPlan({ graphItems: [tooLarge], memoryAp: 0 });
+    assert.deepStrictEqual(hostOnly.items, []);
+    assert.deepStrictEqual(hostOnly.hostItems, [tooLarge]);
+    const fullWithOverflow = compileXrDapPlan({ graphItems: [large], sidebarItems: [scalar], memoryAp: 0 });
+    assert.strictEqual(fullWithOverflow.items.length, 32);
+    assert.deepStrictEqual(fullWithOverflow.hostItems, [scalar]);
     const mixed = compileXrDapPlan({ graphItems: [{ ...large, size: 248 }], sidebarItems: [scalar], memoryAp: 0 });
     assert.strictEqual(mixed.supported, true);
     assert.strictEqual(mixed.items.length, 32);
+});
+
+scenario("Overlapping aliases share chunks while slow chart and sidebar keep their own rate", () => {
+    const base = 0x20000000;
+    const full = { name: "record", address: base, size: 256, isComposite: true };
+    const member = { name: "record.first", address: base, size: 4 };
+    const bitfield = { name: "record.bits", address: base + 3, size: 3, bitSize: 10 };
+    const plan = compileXrDapPlan({
+        graphItems: [member, bitfield],
+        sidebarItems: [full, member],
+        frequencyHz: 19.9,
+        memoryAp: 1
+    });
+    assert.strictEqual(plan.items.length, 32);
+    assert.deepStrictEqual(plan.hostItems, []);
+    const first = plan.reads.find((item) => item.name === member.name);
+    const bits = plan.reads.find((item) => item.name === bitfield.name);
+    assert.strictEqual(first.first, 0);
+    assert.strictEqual(bits.first, 0);
+    assert.strictEqual(bits.offset, 3);
+    assert.strictEqual(plan.items[0].div, 1);
+    assert.ok(Math.abs(1e6 / (plan.periodUs * first.graphDiv) - 19.9) < 0.05);
+    assert.ok(Math.abs(1e6 / (plan.periodUs * first.sidebarDiv) - 20) < 0.05);
+});
+
+scenario("The bundled AP query is reused until the target script changes", async () => {
+    let stamp = 1;
+    let queries = 0;
+    const dependency = loadModule("src/xrdapControllerHelper.js", {
+        "./xrdapNative": { getXrDapNative: () => ({ available: true }) },
+        "./openocdScripts": {
+            resolveOpenOcdLaunch: () => ({
+                executable: "/packed/bin/openocd",
+                probePath: "/interface.cfg",
+                targetPath: "/target.cfg"
+            }),
+            buildOpenOcdConfigArgs: () => []
+        },
+        fs: { statSync: (file) => ({ mtimeMs: file === "/target.cfg" ? stamp : 1, ctimeMs: 1, size: 42 }) }
+    });
+    const run = async () => ({ exitCode: 0, openocdTail: ["EP_XRDAP_AP=" + ++queries] });
+    const connection = {
+        probe: "cmsis-dap.cfg",
+        target: "t.cfg",
+        transport: "swd",
+        selectionIdentity: { kind: "usb", serial: "XRobot-XRDAP-packaged" }
+    };
+    assert.equal((await dependency.prepareXrDapConnection(connection, null, run)).xrdapMemoryAp, 1);
+    assert.equal((await dependency.prepareXrDapConnection(connection, null, run)).xrdapMemoryAp, 1);
+    stamp++;
+    assert.equal((await dependency.prepareXrDapConnection(connection, null, run)).xrdapMemoryAp, 2);
+    assert.equal(queries, 2);
 });
 
 scenario("isXrDapProbeCandidate and controller routing gates", () => {
@@ -287,15 +326,7 @@ scenario("isXrDapProbeCandidate and controller routing gates", () => {
     assert.strictEqual(canKeepXrDapSession(makeController(), items), true);
     const composite = { ...items[0], size: 16, isComposite: true };
     assert.strictEqual(canKeepXrDapSession(makeController(), [composite]), true);
-    assert.strictEqual(canKeepXrDapSession(makeController(), [{ ...composite, size: 257 }]), false);
-    assert.deepStrictEqual(
-        selectXrDapSessionConfig({
-            ...options,
-            controller: makeController(),
-            activeItems: [{ ...composite, size: 257 }]
-        }),
-        { reason: "too_many_items" }
-    );
+    assert.strictEqual(canKeepXrDapSession(makeController(), [{ ...composite, size: 257 }]), true);
 
     const fallbackController = {
         ...makeController(),
@@ -314,7 +345,7 @@ scenario("isXrDapProbeCandidate and controller routing gates", () => {
         null
     );
     assert.strictEqual(canUpgradeToXrDapSession(fallbackController, items), true);
-    assert.strictEqual(canUpgradeToXrDapSession({ ...fallbackController, frequencyHz: 1 }, items), false);
+    assert.strictEqual(canUpgradeToXrDapSession({ ...fallbackController, frequencyHz: 1 }, items), true);
     fallbackController.session.options = { ...connection, xrdapStartFailed: true };
     assert.strictEqual(canUpgradeToXrDapSession(fallbackController, items), false);
 });

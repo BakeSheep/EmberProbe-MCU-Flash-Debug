@@ -17,7 +17,11 @@ const { decodeViewport } = require("../src/webview/liveWatch/chartTransport");
 const { SamplingCoordinator } = require("../src/services/samplingCoordinator");
 const { args } = require("../skills/mcu-variables/scripts/sampling");
 const { FakeClock } = require("./helpers/fake-clock");
+const { fakeXrDap } = require("./helpers/fake-xrdap");
 const { createAgentRoutes } = require("../src/services/agentRoutes");
+const { XrDapSamplingSession } = require("../src/xrdapSession");
+const { getXrDapNative } = require("../src/xrdapNative");
+const { WriteAuthorization } = require("../src/writeAuthorization");
 
 class Session {
     constructor(options, handlers) {
@@ -97,7 +101,112 @@ function fixture(SessionClass = Session) {
     return { provider, sidebar, chart, config };
 }
 
+async function testAgentTemporaryXrDap() {
+    const actualNative = getXrDapNative();
+    const available = actualNative.available;
+    actualNative.available = true;
+    try {
+        for (const serial of [false, true]) {
+            const { provider, config } = fixture(
+                class {
+                    constructor() {
+                        assert.fail("Expected a native temporary session");
+                    }
+                }
+            );
+            const device = fakeXrDap();
+            const clock = new FakeClock();
+            const address = 0x20000000;
+            const uid = 0x1fff7a10;
+            device.word(0xe000ed00, 0x410fc241);
+            device.word(uid, 0x1234);
+            provider._debugBridge.agentStatus = () => ({ state: "none" });
+            provider._agentOps.clock = clock;
+            provider._agentOps._XrDapSamplingSession = class extends XrDapSamplingSession {
+                constructor(options, handlers) {
+                    assert.equal(provider._probeCoordinator.isActive("agentRead"), true);
+                    super({ ...options, native: device.probe, clock }, handlers);
+                }
+            };
+            const connection = {
+                probe: "cmsis-dap.cfg",
+                target: "stm32f4x.cfg",
+                transport: "swd",
+                selectionIdentity: { kind: "usb", serial: "XRobot-XRDAP-temporary" }
+            };
+            if (serial) {
+                delete connection.selectionIdentity.serial;
+                connection.selection = { probe: "script-default" };
+                config.set("xrdap.spec", "serial:COM7");
+            }
+            provider._probeConnectionService.prepare = async () => connection;
+            provider._probeConnectionService.assertCurrent = () =>
+                assert.equal(provider._probeCoordinator.isActive("agentRead"), true);
+            provider._probeConnectionService.recordSuccess = async () => {};
+            provider._probeConnectionService.runOpenOcd = async () => ({ exitCode: 0, openocdTail: ["EP_XRDAP_AP=1"] });
+            provider._writeAuthorization = new WriteAuthorization(new Map(), { now: clock.now, ttlMs: 50 });
+            provider._writes.prepareConnection = async () => ({ kind: "openocd", memoryAp: 1 });
+            provider._writes.preparePlan = async (_values, _session, onResolved) =>
+                onResolved({
+                    elfResult: { elf: { path: "test.elf", sha256: "temp" } },
+                    items: [
+                        {
+                            name: "tick",
+                            requestedName: "tick",
+                            type: "u32",
+                            address,
+                            value: 42,
+                            bytes: [42, 0, 0, 0],
+                            valueText: "42"
+                        }
+                    ]
+                });
+            const read = await provider._agentOps.withProbe(({ session }) =>
+                session.readOnce([{ name: "tick", address, size: 4 }])
+            );
+            assert.equal(read[0].bytes.readUInt32LE(0), 0);
+            assert.deepStrictEqual(
+                device.calls.map(([kind]) => kind),
+                ["open", "connect", "close"]
+            );
+            assert.equal(provider._probeCoordinator.anyActive(), false);
+
+            const initial = await provider._writes.writeAgentVariables({});
+            assert.equal(initial.confirmationRequired, true);
+            assert.equal(initial.connection.memoryAp, 1);
+            assert.equal(initial.connection.targetIdentity.cpuid, "410FC241");
+            assert.equal(device.writeBatches.length, 0);
+            assert.equal(provider._probeCoordinator.isActive("agentRead"), serial);
+            if (serial) {
+                assert.deepStrictEqual(initial.choices, ["once"]);
+                await clock.advance(55);
+                assert.equal(provider._probeCoordinator.anyActive(), false);
+            } else {
+                device.word(uid, 0x5678);
+                await assert.rejects(provider._writes.writeAgentVariables({ confirmationId: initial.confirmationId }), {
+                    code: "WRITE_CONFIRMATION_INVALID"
+                });
+                assert.equal(device.writeBatches.length, 0);
+            }
+            const approved = await provider._writes.writeAgentVariables({});
+            const openedBefore = device.calls.filter(([kind]) => kind === "open").length;
+            const result = await provider._writes.writeAgentVariables({ confirmationId: approved.confirmationId });
+            assert.equal(result.results[0].verified, true);
+            assert.equal(device.get(address, 4).readUInt32LE(0), 42);
+            assert.equal(provider._probeCoordinator.anyActive(), false);
+            assert.equal(device.calls.filter(([kind]) => kind === "open").length, openedBefore + (serial ? 0 : 1));
+            assert.equal(device.writeBatches[0][0].ap, 1);
+        }
+    } finally {
+        actualNative.available = available;
+    }
+}
+
 (async () => {
+    await scenario(
+        "Agent temporary XR-DAP reads and writes keep the lease and verify the confirmed target",
+        testAgentTemporaryXrDap
+    );
     await scenario("XR-DAP failure releases the probe before OpenOCD reuses the prepared selection", async () => {
         const { getXrDapNative } = require("../src/xrdapNative");
         const native = getXrDapNative();
@@ -146,48 +255,42 @@ function fixture(SessionClass = Session) {
         }
     });
 
-    await scenario(
-        "Changing a composite across the XR-DAP read limit switches backends with the plan reason",
-        async () => {
-            const { getXrDapNative } = require("../src/xrdapNative");
-            const native = getXrDapNative();
-            const wasAvailable = native.available;
-            const { provider, sidebar } = fixture();
-            const controller = provider._sampling;
-            let size = 256;
-            controller.activeReadPlan = () => [{ name: "table", address: 0x20000000, size, isComposite: true }];
-            controller.consumerTypes = () => ({ graphs: new Map(), sidebar: new Map([["table", {}]]) });
-            provider._probeConnectionService.runOpenOcd = async () => ({ exitCode: 0, openocdTail: ["EP_XRDAP_AP=0"] });
-            provider._probeConnectionService.prepare = async () => ({
-                probe: "cmsis-dap.cfg",
-                target: "stm32h7x.cfg",
-                selectionIdentity: { kind: "usb", serial: "XRobot-XRDAP-serial" },
-                transport: "swd"
-            });
-            try {
-                native.available = true;
-                await controller.start(undefined, undefined, "sidebar");
-                const originalSession = controller.session;
-                assert.strictEqual(originalSession.options.backend, "xrdap");
+    await scenario("Changing a composite across the XR-DAP read limit keeps the sampling session", async () => {
+        const { getXrDapNative } = require("../src/xrdapNative");
+        const native = getXrDapNative();
+        const wasAvailable = native.available;
+        const { provider } = fixture();
+        const controller = provider._sampling;
+        let size = 256;
+        controller.activeReadPlan = () => [{ name: "table", address: 0x20000000, size, isComposite: true }];
+        controller.consumerTypes = () => ({ graphs: new Map(), sidebar: new Map([["table", {}]]) });
+        provider._probeConnectionService.runOpenOcd = async () => ({ exitCode: 0, openocdTail: ["EP_XRDAP_AP=0"] });
+        provider._probeConnectionService.prepare = async () => ({
+            probe: "cmsis-dap.cfg",
+            target: "stm32h7x.cfg",
+            selectionIdentity: { kind: "usb", serial: "XRobot-XRDAP-serial" },
+            transport: "swd"
+        });
+        try {
+            native.available = true;
+            await controller.start(undefined, undefined, "sidebar");
+            const originalSession = controller.session;
+            assert.strictEqual(originalSession.options.backend, "xrdap");
 
-                size = 257;
-                await controller.refreshSamplingPlan();
-                assert.strictEqual(originalSession.stopped, true);
-                assert.strictEqual(controller.session.options.backend, undefined);
-                assert.strictEqual(controller.session.options.xrdapStartFailed, false);
-                const status = sidebar.findLast(({ type }) => type === "liveStatus");
-                assert.strictEqual(status.key, "live.xrdapTooManyReadItems");
-                assert.strictEqual(status.diagnostic.details.reason, "too_many_items");
+            size = 257;
+            await controller.refreshSamplingPlan();
+            assert.strictEqual(originalSession.stopped, false);
+            assert.strictEqual(controller.session, originalSession);
+            assert.strictEqual(controller.session.items[0].size, 257);
 
-                size = 256;
-                await controller.refreshSamplingPlan();
-                assert.strictEqual(controller.session.options.backend, "xrdap");
-            } finally {
-                native.available = wasAvailable;
-                await controller.stop();
-            }
+            size = 256;
+            await controller.refreshSamplingPlan();
+            assert.strictEqual(controller.session.options.backend, "xrdap");
+        } finally {
+            native.available = wasAvailable;
+            await controller.stop();
         }
-    );
+    });
 
     for (const invalid of [
         [],

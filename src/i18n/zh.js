@@ -913,7 +913,6 @@ module.exports = Object.freeze({
     "live.needConfig": "请先选择调试器与 MCU 目标",
     "live.needVar": "请先添加要观察的变量",
     "live.xrdapFallbackOpenocd": "XR-DAP 未能开始采样，已改用 OpenOCD 采样",
-    "live.xrdapTooManyReadItems": "当前查看列表需要超过 32 项地址读取，已改用 OpenOCD 采样",
     "live.xrdapClockFallback": "XR-DAP 在 {from} kHz 下无法访问目标，已改用 {to} kHz 重新开始采样",
     "live.xrdapReadRecovering": "XR-DAP 连续读取失败，正在重新连接探针并恢复采样…",
     "live.xrdapReadFailed": "XR-DAP 读取失败，自动恢复未成功，采样已停止。",

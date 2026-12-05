@@ -2,7 +2,7 @@
 
 用户行为见 [RTT 日志](../guide/flash-debug.md#rtt-日志)。
 
-EmberProbe 用 OpenOCD 内建的 `rtt` 命令读取 SEGGER RTT，J-Link 和 CMSIS-DAP 走同一条路径。不支持 SWO/ITM、半主机和 defmt 解码。
+EmberProbe 用 OpenOCD 内建的 `rtt` 命令或 XR-DAP 原生内存事务读取 SEGGER RTT。已知精确控制块地址且探针支持写入时，XR-DAP 的 RTT 和波形共用一个连接。
 
 ## 分层
 
@@ -10,6 +10,7 @@ EmberProbe 用 OpenOCD 内建的 `rtt` 命令读取 SEGGER RTT，J-Link 和 CMSI
 | ------------ | ------------------------------------------------------- | ----------------------------------------------------------- |
 | 控制块与命令 | `src/rttControlBlock.js`                                | 确定 `rtt setup` 的地址和范围，校验并拼接命令，解析通道列表 |
 | 目标描述符   | `src/rttTarget.js`                                      | 验证小端 ARM32 控制块，采样环占用，单次 Flags 写入和读回    |
+| 原生环形缓冲 | `src/xrdapRtt.js`                                        | 在采样队列内读环形缓冲，复核描述符、目标代次和游标后提交偏移 |
 | 会话控制     | `src/rttControl.js`，`ManagedOpenOcdSession.rttControl` | 在独占锁下发送 `rtt` 命令及有界描述符事务                   |
 | 编排         | `src/services/rttController.js`                         | 宿主选择、跟随、租约、退避重试、停止顺序                    |
 | 终端与日志   | `src/services/rttTerminalService.js`、`rttLogWriter.js` | 通道历史缓存、down 输入、时间戳、日志轮转、侧栏状态         |
@@ -17,12 +18,13 @@ EmberProbe 用 OpenOCD 内建的 `rtt` 命令读取 SEGGER RTT，J-Link 和 CMSI
 
 ## 不变量
 
-1. **一个探针只有一个 OpenOCD。** RTT 挂在当前持有探针的会话上：调试托管 server 优先，其次实时观察，都没有时以 `rtt` 操作取得租约，起一个自有会话。调试尚在启动或下载收敛前（`debugLaunch.starting` 或 `debugLaunch.lifecycle.pending` 为真），即使托管 server 已报告就绪，RTT 也先保持 `debug-starting` 等待，直到 `initialized` 与 `launch`/`attach` 响应共同收敛后再附着，避免与调试下载阶段并发触发 32 KiB 扫描或与 Flash work-area 竞争。
+1. **同一探针复用现有连接。** 托管调试服务器优先，其次实时采样。没有可复用的连接时，RTT 持有 `rtt` 租约创建独立会话。探针扫描走 OpenOCD。调试尚在启动或下载时，RTT 等待 `initialized` 与 `launch`/`attach` 共同完成。
 2. **自有会话不对外共享。** Agent 读取、Agent 烧录预检和芯片信息会让它先退出，结束后恢复。后台目标扫描不抢占，遇到 `rtt` 租约时按探针繁忙处理。烧录前 RTT 断开，烧录后重新解析 ELF 地址。
 3. **Tcl 连接只承载控制命令。** `tclTransport` 是单套接字 FIFO，超时会中止整条连接。托管调试的 `sendChecked` 在无回显自测通过后直接返回响应，否则使用私有结果文件，避免向 GDB 广播控制响应。RTT 数据走 `rtt server` 的 TCP 端口，由扩展主机直连 `127.0.0.1`，不经过采样 Worker。自测与回退见[采样链路设计](sampling-pipeline.md#tcl-响应与合并读取)。
 4. **`rttControl` 需要四处配合。** 会话方法、`SamplingSession` 代理、Worker 白名单和 `OpenOcdDebugController` 透传，与 `peripheralTransaction` 相同。
 5. **只支持单核。** 多核共享调试组关闭了运行时 Tcl（`capabilities.runtimeRead === false`），返回 `RTT_MULTICORE_UNSUPPORTED`。外部 GDB 模式没有 Tcl 通道，不可用。
 6. **时间来自注入的时钟。** 重试、速率统计和时间戳在生产环境中默认使用 `SYSTEM_CLOCK`，测试用 `FakeClock` 控制时间。
+7. **XR-DAP 每轮只轮询一个通道。** 单轮最多取 512 字节，可跨越回绕点。写回 up 读偏移或提交 down 写偏移前再次核对控制块、地址、大小及相关游标。内存访问受目标代次、RAM 范围、字节和时间预算约束。
 
 ## 控制块定位
 

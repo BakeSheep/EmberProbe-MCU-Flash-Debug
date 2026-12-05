@@ -153,7 +153,9 @@ const TEST_GROUPS = Object.freeze({
         "windows-probe-inventory.test.js",
         "write-authorization.test.js",
         "write-connection.test.js",
+        "xrdap-core.test.js",
         "xrdap-plan.test.js",
+        "xrdap-rtt.test.js",
         "xrdap-session.test.js"
     ]),
     integration: Object.freeze([
