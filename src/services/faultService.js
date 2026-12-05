@@ -6,8 +6,8 @@ class FaultService {
         this.elfSymbols = elfSymbols;
     }
 
-    async read(options, functionsProvider) {
-        const raw = await this.faultInfo.readFaultInfo(options);
+    async read(options, functionsProvider, read = () => this.faultInfo.readFaultInfo(options)) {
+        const raw = await read();
         const decoded = this.faultInfo.decodeFaultRegisters(raw.values);
         let pcSymbol = "";
         let lrSymbol = "";

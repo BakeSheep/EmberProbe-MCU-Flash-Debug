@@ -97,6 +97,47 @@ function createChipParser(target) {
         uidReads = {};
     let idcodeLog = ""; // Device id reported by the OpenOCD flash driver (last resort only)
     let transportLog = "";
+    const acceptMemory = (address, words) => {
+        const a = address >>> 0;
+        if (a === CPUID_ADDR >>> 0) {
+            const d = decodeCpuid(words[0]);
+            if (d) {
+                info.cpuid = d.raw;
+                // Keep the core already given by a "processor detected" line
+                if (d.core && !info.core) info.core = d.core;
+                if (!info.coreRevision) info.coreRevision = d.revision;
+                info.implementer = d.implementer;
+            }
+            return;
+        }
+        // ROM table PIDR/CIDR (vendor fingerprint): collect the three word groups and decode them on close
+        if (a === ROM_PIDR4_ADDR >>> 0 && words.length >= 4) {
+            if (!info._pidr47) info._pidr47 = words.slice(0, 4);
+            return;
+        }
+        if (a === ROM_PIDR0_ADDR >>> 0 && words.length >= 4) {
+            if (!info._pidr03) info._pidr03 = words.slice(0, 4);
+            return;
+        }
+        if (a === ROM_CIDR_ADDR >>> 0 && words.length >= 4) {
+            if (!info._cidr) info._cidr = words.slice(0, 4);
+            return;
+        }
+        // All-family identity register scan: only collect raw reads here, without choosing (the target
+        // configuration may be wrong)
+        if (IDCODE_ADDR_SET.has(a)) {
+            if (idcReads[a] == null) idcReads[a] = words[0] >>> 0;
+            return;
+        }
+        if (FLASHSIZE_ADDR_SET.has(a)) {
+            if (flsReads[a] == null) flsReads[a] = words[0] & 0xffff;
+            return;
+        }
+        if (UID_ADDR_SET.has(a) && words.length >= 3) {
+            if (uidReads[a] == null) uidReads[a] = words.slice(0, 3);
+            return;
+        }
+    };
     const handleLine = (raw) => {
         const clean = raw;
         if (!clean) return;
@@ -125,45 +166,8 @@ function createChipParser(target) {
         // wording
         const dump = parseMdwDump(clean);
         if (dump) {
-            const a = dump.addr >>> 0;
-            if (a === CPUID_ADDR >>> 0) {
-                const d = decodeCpuid(dump.words[0]);
-                if (d) {
-                    info.cpuid = d.raw;
-                    // Keep the core already given by a "processor detected" line
-                    if (d.core && !info.core) info.core = d.core;
-                    if (!info.coreRevision) info.coreRevision = d.revision;
-                    info.implementer = d.implementer;
-                }
-                return;
-            }
-            // ROM table PIDR/CIDR (vendor fingerprint): collect the three word groups and decode them on close
-            if (a === ROM_PIDR4_ADDR >>> 0 && dump.words.length >= 4) {
-                if (!info._pidr47) info._pidr47 = dump.words.slice(0, 4);
-                return;
-            }
-            if (a === ROM_PIDR0_ADDR >>> 0 && dump.words.length >= 4) {
-                if (!info._pidr03) info._pidr03 = dump.words.slice(0, 4);
-                return;
-            }
-            if (a === ROM_CIDR_ADDR >>> 0 && dump.words.length >= 4) {
-                if (!info._cidr) info._cidr = dump.words.slice(0, 4);
-                return;
-            }
-            // All-family identity register scan: only collect raw reads here, without choosing (the target
-            // configuration may be wrong)
-            if (IDCODE_ADDR_SET.has(a)) {
-                if (idcReads[a] == null) idcReads[a] = dump.words[0] >>> 0;
-                return;
-            }
-            if (FLASHSIZE_ADDR_SET.has(a)) {
-                if (flsReads[a] == null) flsReads[a] = dump.words[0] & 0xffff;
-                return;
-            }
-            if (UID_ADDR_SET.has(a) && dump.words.length >= 3) {
-                if (uidReads[a] == null) uidReads[a] = dump.words.slice(0, 3);
-                return;
-            }
+            acceptMemory(dump.addr, dump.words);
+            return;
         }
         let m;
         // Core line such as "Info : [xxx] Cortex-M4 r0p1 processor detected" (clearer than CPUID and printed earlier)
@@ -239,8 +243,10 @@ function createChipParser(target) {
 
     return {
         handleLine,
+        acceptMemory,
         rawLines: () => rawAll.slice(),
-        finish(code) {
+        finish(code, observations = {}) {
+            Object.assign(info, observations);
             if (!info.transport && transportLog) info.transport = transportLog;
             // IDCODE: first take a known DEV_ID at any candidate address (this works even with the wrong target), then
             // trust OpenOCD's own value. Without either, an unknown DEV_ID may only come from the target family's

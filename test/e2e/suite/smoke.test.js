@@ -92,10 +92,12 @@ async function run() {
     const config = vscode.workspace.getConfiguration("emberprobe");
     assert.strictEqual(config.get("tclPort"), 6666);
     assert.strictEqual(config.get("sampleFrequencyHz"), 30);
+    assert.strictEqual(config.get("xrdap.spec"), "");
+    assert.strictEqual(config.get("xrdap.unlimitedPeriodUs"), 200);
     const settings = extension.packageJSON.contributes.configuration.flatMap((group) =>
         Object.entries(group.properties)
     );
-    assert.strictEqual(settings.length, 40);
+    assert.strictEqual(settings.length, 42);
     assert.strictEqual(config.get("backend"), "openocd");
     assert.strictEqual(config.get("probeRsChip"), "");
     assert.strictEqual(config.get("probeRsNativePath"), "");

@@ -726,11 +726,11 @@ module.exports = Object.freeze({
     "sb.writeVerifyFailedHalted":
         "The value read back still differs while the target was halted; check RAM accessibility, MPU/cache configuration and the debug connection",
     "sb.writeRisk.subword":
-        "This is a {bits}-bit variable. During standalone sampling, a write briefly halts a running CPU and may affect real-time tasks. If the target is running under a debugger, pause it before writing.",
+        "This is a {bits}-bit variable. During standalone OpenOCD sampling, a write briefly halts a running CPU and may affect real-time tasks. If the target is running under a debugger, pause it before writing.",
     "sb.writeRisk.unaligned":
-        "This variable's address is misaligned for 4-byte access. During standalone sampling, a write briefly halts a running CPU and may affect real-time tasks. If the target is running under a debugger, pause it before writing.",
+        "This variable's address is misaligned for 4-byte access. During standalone OpenOCD sampling, a write briefly halts a running CPU and may affect real-time tasks. If the target is running under a debugger, pause it before writing.",
     "sb.writeRisk.wide":
-        "This is a {bits}-bit variable. During standalone sampling, a write briefly halts a running CPU and may affect real-time tasks. If the target is running under a debugger, pause it before writing.",
+        "This is a {bits}-bit variable. During standalone OpenOCD sampling, a write briefly halts a running CPU and may affect real-time tasks. If the target is running under a debugger, pause it before writing.",
     "sb.invalidWriteValue": "Enter an in-range decimal integer",
     "sb.writeValueOutOfRange": "Not written: {value} is outside the {type} range [{min}, {max}]",
     "sb.writeValueNotInteger": "Not written: {type} accepts integers only, and {value} is not one",
@@ -1045,6 +1045,11 @@ module.exports = Object.freeze({
     "live.samplingReconnecting": "Sampling timed out. Reconnecting to the same probe and target…",
     "live.needConfig": "Select a debugger and MCU target first",
     "live.needVar": "Add a variable to watch first",
+    "live.xrdapFallbackOpenocd": "XR-DAP sampling could not start. Sampling with OpenOCD.",
+    "live.xrdapClockFallback": "XR-DAP could not access the target at {from} kHz; sampling restarted at {to} kHz",
+    "live.xrdapReadRecovering": "XR-DAP reads keep failing. Reconnecting to the probe and restarting sampling…",
+    "live.xrdapReadFailed": "XR-DAP reads failed and automatic recovery was unsuccessful. Sampling stopped.",
+    "live.xrdapProbeStopped": "The XR-DAP probe stopped sampling.",
     "live.expandToSample": "Sampling starts when a watched variable is expanded",
     "live.notReady":
         'OpenOCD not ready: run "EmberProbe: Check OpenOCD Environment" from the command palette to check the environment or select a usable path',

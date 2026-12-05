@@ -206,7 +206,7 @@ function createOpenOcdBackend(host, modules) {
                         ctx.interactive === true
                     );
                     ctx.assertActive?.();
-                    const port = await host._resolveTclPort(cfg);
+                    const port = ctx.deferTclPort ? undefined : await host._resolveTclPort(cfg);
                     ctx.assertActive?.();
                     return {
                         backendId: "openocd",
@@ -299,7 +299,7 @@ function createOpenOcdBackend(host, modules) {
                         target: mcuCore,
                         sampling: true
                     });
-                    const port = await host._resolveTclPort(cfg);
+                    const port = ctx.deferTclPort ? undefined : await host._resolveTclPort(cfg);
                     return {
                         backendId: "openocd",
                         executable,

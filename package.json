@@ -419,6 +419,20 @@
             "maximum": 102400,
             "description": "当前扩展会话的采样历史磁盘占用上限（MiB）。修改立即生效；调高后可重新开始因写满停止的采样。退出时自动删除归档。 / Sampling history disk limit (MiB) for the current extension session. Changes apply immediately; raising the limit allows sampling stopped by a full archive to restart. Archives are deleted on exit.",
             "order": 4
+          },
+          "emberprobe.xrdap.spec": {
+            "type": "string",
+            "default": "",
+            "description": "可选的 XR-DAP 连接规格。USB 使用已选择的序列号，TCP 使用与接口脚本一致的端点。没有已选择的物理探针时，可为仅 XR-DAP 支持的连接指定 TCP 或串口。留空时自动识别已选择的探针。 / Optional XR-DAP connection spec. USB uses the selected serial and TCP uses the interface script endpoint. With no selected physical probe, specify TCP or serial for XR-DAP-only connections. Leave empty to detect the selected probe.",
+            "order": 5
+          },
+          "emberprobe.xrdap.unlimitedPeriodUs": {
+            "type": "integer",
+            "default": 200,
+            "minimum": 10,
+            "maximum": 50000,
+            "description": "开启无限制采样时 XR-DAP 硬件定周期采样的周期（微秒，默认 200 us 即 5 kHz，最小 10 us 即 100 kHz）。 / Hardware-timed XR-DAP sampling period in microseconds when unlimited mode is active (default 200 us = 5 kHz, minimum 10 us = 100 kHz).",
+            "order": 6
           }
         }
       },
@@ -1303,6 +1317,7 @@
     "scripts/prepare-probe-rs.js",
     "scripts/probe-rs-targets.js",
     "resources/driver-helper/win32-x64/*",
+    "resources/xrdap/**/*",
     "media/**/*",
     "README.md",
     "README_EN.md",

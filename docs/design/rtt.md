@@ -2,7 +2,7 @@
 
 用户行为见 [RTT 日志](../guide/flash-debug.md#rtt-日志)。
 
-EmberProbe 支持通过 OpenOCD 和 probe-rs 读取 SEGGER RTT。两种后端共用终端、日志和 Agent 输入授权。不支持 SWO/ITM、半主机和 defmt 解码。下文的 Tcl 和 TCP 路径描述 OpenOCD。
+EmberProbe 支持通过 OpenOCD、probe-rs 和 XR-DAP 读取 SEGGER RTT。各后端共用终端、日志和 Agent 输入授权。XR-DAP 在控制块地址明确且探针支持写入时可与波形共用连接。下文的 Tcl 和 TCP 路径描述 OpenOCD。
 
 ## probe-rs
 
@@ -25,6 +25,7 @@ helper `rtt.rs` 绑定小端 ARM32 控制块。搜索在每个分片内与已校
 | ------------ | ------------------------------------------------------- | ----------------------------------------------------------- |
 | 控制块与命令 | `src/rttControlBlock.js`                                | 确定 `rtt setup` 的地址和范围，校验并拼接命令，解析通道列表 |
 | 目标描述符   | `src/rttTarget.js`                                      | 验证小端 ARM32 控制块，采样环占用，单次 Flags 写入和读回    |
+| 原生环形缓冲 | `src/xrdapRtt.js`                                        | 在采样队列内读环形缓冲，复核描述符、目标代次和游标后提交偏移 |
 | 会话控制     | `src/rttControl.js`，`ManagedOpenOcdSession.rttControl` | 在独占锁下发送 `rtt` 命令及有界描述符事务                   |
 | 编排         | `src/services/rttController.js`                         | 宿主选择、跟随、租约、退避重试、停止顺序                    |
 | 终端与日志   | `src/services/rttTerminalService.js`、`rttLogWriter.js` | 通道历史缓存、down 输入、时间戳、日志轮转、侧栏状态         |
@@ -38,6 +39,7 @@ helper `rtt.rs` 绑定小端 ARM32 控制块。搜索在每个分片内与已校
 4. **`rttControl` 需要四处配合。** 会话方法、`SamplingSession` 代理、Worker 白名单和 `OpenOcdDebugController` 透传，与 `peripheralTransaction` 相同。
 5. **只支持单核。** 多核共享调试组关闭了运行时 Tcl（`capabilities.runtimeRead === false`），返回 `RTT_MULTICORE_UNSUPPORTED`。外部 GDB 模式没有 Tcl 通道，不可用。
 6. **时间来自注入的时钟。** 重试、速率统计和时间戳在生产环境中默认使用 `SYSTEM_CLOCK`，测试用 `FakeClock` 控制时间。
+7. **XR-DAP 每轮只轮询一个通道。** 单轮最多取 512 字节，可跨越回绕点。写回 up 读偏移或提交 down 写偏移前再次核对控制块、地址、大小及相关游标。内存访问受目标代次、RAM 范围、字节和时间预算约束。
 
 ## 控制块定位
 

@@ -65,7 +65,7 @@ function activate(context) {
                 : ["backend", "openocdPath", "transport", "adapterSpeedKhz", "cmsisDapQuirk"];
             const connectionChanged = backendKeys.some(key => event.affectsConfiguration("emberprobe." + key));
             const samplingSpeedChanged = event.affectsConfiguration("emberprobe.samplingAdapterSpeedKhz");
-            if (connectionChanged || samplingSpeedChanged) provider.connectionConfigurationChanged(samplingSpeedChanged, !connectionChanged);
+            if (connectionChanged || samplingSpeedChanged || event.affectsConfiguration("emberprobe.xrdap.spec")) provider.connectionConfigurationChanged(samplingSpeedChanged, !connectionChanged);
             const backendChanged = event.affectsConfiguration("emberprobe.backend");
             if (backendChanged) {
                 provider._samplingConfiguration.currentGeneration();

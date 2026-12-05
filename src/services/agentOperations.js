@@ -8,6 +8,15 @@ const { SYSTEM_CLOCK } = require("../samplingClock");
 const { listSymbols } = require("./agentSymbolList");
 const { livePanelTabId } = require("./livePanelRegistry");
 const { detectWorkspace } = require("../autoDetect");
+const { XrDapSamplingSession } = require("../xrdapSession");
+const {
+    prepareXrDapConnection,
+    xrDapSessionConfig,
+    nativeOnlyXrDapSpec,
+    canFallbackXrDap
+} = require("../xrdapControllerHelper");
+const { reportTargetIdentity, reportTargetMismatch } = require("../chip/targetIdentity");
+const { withXrDapTarget } = require("./xrdapTargetSession");
 const { assertNativeElf } = require("./nativeSamplingService");
 
 // What the Agent Bridge routes do on the probe: reads and multi-sample runs on their own short probe session (or the
@@ -24,6 +33,7 @@ class AgentOperations {
         this.host = host;
         this._vscode = vscode;
         this._ManagedOpenOcdSession = ManagedOpenOcdSession;
+        this._XrDapSamplingSession = XrDapSamplingSession;
         this.clock = clock;
         this.readSession = null;
         this.readCancelled = false;
@@ -523,6 +533,39 @@ class AgentOperations {
             { syncStatus, total: count, allowPausedDebugRead: true, elf: elfResult.elf }
         );
     }
+    async prepareOpenOcdSession(cfg, adaptiveAdapterSpeed, assertActive) {
+        const probes = this.host._probeConnectionService;
+        const probe = this.host._context.workspaceState.get(CACHE_KEYS.debugger) || (await probes.resolveProbe());
+        const target = this.host._context.workspaceState.get(CACHE_KEYS.mcuCore);
+        assertActive();
+        if (!probe || !target)
+            throw Object.assign(new Error(this.host._t("live.needConfig")), {
+                code: "CONFIG_INCOMPLETE",
+                i18nKey: "live.needConfig"
+            });
+        const executable = await this.host._resolveOpenOcdPath(cfg.get("openocdPath", "openocd"));
+        assertActive();
+        if (!executable)
+            throw Object.assign(new Error(this.host._t("live.notReady")), {
+                code: "OPENOCD_NOT_READY",
+                i18nKey: "live.notReady"
+            });
+        const { cwd } = this.host._commandContext();
+        const connection = await probes.prepare({ executable, probe, target, sampling: true });
+        assertActive();
+        return {
+            executable,
+            isolated: true,
+            transport: cfg.get("transport", "auto"),
+            probe,
+            target,
+            ...connection,
+            adaptiveAdapterSpeed,
+            cwd,
+            intervalMs: 10000
+        };
+    }
+
     async withProbe(handler, options = {}) {
         if (this.host._debugBridge.replBusy)
             throw Object.assign(new Error("Wait for the GDB console command before inspecting memory"), {
@@ -541,6 +584,8 @@ class AgentOperations {
         }
 
         let operationLease = null;
+        let startOpenOcd = null;
+        let reserved = false;
         let session =
             this.host._sampling.running &&
             (!options.peripheralAccess || (this.host._sampling.intent && !this.host._sampling.session?.stopped))
@@ -592,6 +637,25 @@ class AgentOperations {
             throw Object.assign(new Error("Start sampling or debugging before accessing peripheral registers"), {
                 code: "PERIPHERAL_SAMPLING_REQUIRED"
             });
+        if (!session && options.confirmationId && this._writeReservation?.confirmationId === options.confirmationId) {
+            const pending = this._takeWriteReservation();
+            if (
+                pending.expiresAt > this.clock.now() &&
+                !pending.lease.released &&
+                this.readSession === pending.session
+            ) {
+                session = pending.session;
+                operationLease = pending.lease;
+                reserved = true;
+                temporary = true;
+                source = "temporary-probe";
+            } else {
+                await this.stopReadIfRunning();
+                throw Object.assign(new Error("Write confirmation is invalid or expired"), {
+                    code: "WRITE_CONFIRMATION_INVALID"
+                });
+            }
+        }
         if (!session) {
             const router = this.host._backendRouter;
             const resolved = router?.requireOperation("sampling", { allowOverlay: false });
@@ -641,79 +705,61 @@ class AgentOperations {
                             void this.host._probeConnectionService.recordSuccess(session.options);
                     }
                 };
+                const probes = this.host._probeConnectionService;
+                const cfg = this._vscode.workspace?.getConfiguration?.("emberprobe");
+                const adaptiveAdapterSpeed = total > 1 ? "agent" : false;
+                let probeOptions;
                 if (resolved) {
                     router.assertOperationCurrent(resolved, "sampling", { allowOverlay: false });
                     const preparedOptions = await resolved.facet.prepareOptions({
                         host: this.host,
                         interactive: false,
-                        adaptiveAdapterSpeed: total > 1 ? "agent" : false,
+                        adaptiveAdapterSpeed,
                         intervalMs: 10000,
                         fallbackIntervalMs: 10000,
+                        deferTclPort: resolved.backend.id === "openocd",
                         assertActive
                     });
                     assertActive();
                     router.assertOperationCurrent(resolved, "sampling", { allowOverlay: false });
-                    if (options.elf) assertNativeElf({ options: preparedOptions }, options.elf);
-                    session = resolved.facet.createSession(
-                        { ...preparedOptions, backendId: resolved.backend.id },
-                        sessionHandlers,
-                        this._ManagedOpenOcdSession
-                    );
+                    probeOptions = { ...preparedOptions, backendId: resolved.backend.id };
                 } else {
-                    const debuggerCfg =
-                        this.host._context.workspaceState.get(CACHE_KEYS.debugger) ||
-                        (await this.host._probeConnectionService.resolveProbe());
-                    const mcuCore = this.host._context.workspaceState.get(CACHE_KEYS.mcuCore);
-                    assertActive();
-                    if (!debuggerCfg || !mcuCore) {
-                        throw Object.assign(new Error(this.host._t("live.needConfig")), {
-                            code: "CONFIG_INCOMPLETE",
-                            i18nKey: "live.needConfig"
-                        });
-                    }
-                    const cfg = this._vscode.workspace.getConfiguration("emberprobe");
-                    const executable = await this.host._resolveOpenOcdPath(cfg.get("openocdPath", "openocd"));
-                    assertActive();
-                    if (!executable) {
-                        throw Object.assign(new Error(this.host._t("live.notReady")), {
-                            code: "OPENOCD_NOT_READY",
-                            i18nKey: "live.notReady"
-                        });
-                    }
-                    if (operationLease.released || this.readCancelled)
-                        throw Object.assign(new Error("Agent variable read was cancelled"), {
-                            code: "AGENT_READ_CANCELLED"
-                        });
-                    const { cwd } = this.host._commandContext();
-                    const connection = await this.host._probeConnectionService.prepare({
-                        executable,
-                        probe: debuggerCfg,
-                        target: mcuCore,
-                        sampling: true
-                    });
-                    assertActive();
-                    const port = await this.host._resolveTclPort(cfg);
-                    assertActive();
-                    session = new this._ManagedOpenOcdSession(
-                        {
-                            executable,
-                            isolated: true,
-                            transport: this._vscode.workspace.getConfiguration("emberprobe").get("transport", "auto"),
-                            probe: debuggerCfg,
-                            target: mcuCore,
-                            ...connection,
-                            adaptiveAdapterSpeed: total > 1 ? "agent" : false,
-                            cwd,
-                            port,
-                            intervalMs: 10000
-                        },
-                        sessionHandlers
-                    );
+                    probeOptions = await this.prepareOpenOcdSession(cfg, adaptiveAdapterSpeed, assertActive);
                 }
-                if (operationLease.released)
-                    throw Object.assign(new Error("Agent variable read was cancelled"), {
-                        code: "AGENT_READ_CANCELLED"
-                    });
+                if (!resolved || resolved.backend.id === "openocd") {
+                    const connection = await prepareXrDapConnection(probeOptions, cfg, probes.runOpenOcd);
+                    assertActive();
+                    router?.assertOperationCurrent(resolved, "sampling", { allowOverlay: false });
+                    const xr = xrDapSessionConfig(connection, cfg);
+                    if (!xr && nativeOnlyXrDapSpec(connection, cfg))
+                        throw Object.assign(new Error("The XR-DAP endpoint requires a matching OpenOCD interface"), {
+                            code: "XRDAP_OPENOCD_UNAVAILABLE"
+                        });
+                    startOpenOcd = async () => {
+                        const port = connection.port ?? (await this.host._resolveTclPort(cfg));
+                        assertActive();
+                        router?.assertOperationCurrent(resolved, "sampling", { allowOverlay: false });
+                        const fallback = {
+                            ...connection,
+                            port,
+                            ...(session?.options?.backend === "xrdap" && connection.selectionIdentity?.kind === "usb"
+                                ? { adapterSerial: connection.selectionIdentity.serial }
+                                : {})
+                        };
+                        return resolved
+                            ? resolved.facet.createSession(fallback, sessionHandlers, this._ManagedOpenOcdSession)
+                            : new this._ManagedOpenOcdSession(fallback, sessionHandlers);
+                    };
+                    session = xr
+                        ? new this._XrDapSamplingSession(
+                              { ...xr, backendId: "xrdap", temporaryXrDap: true, clock: this.clock },
+                              { ...sessionHandlers, onTargetIdentity: reportTargetIdentity }
+                          )
+                        : await startOpenOcd();
+                } else {
+                    if (options.elf) assertNativeElf({ options: probeOptions }, options.elf);
+                    session = resolved.facet.createSession(probeOptions, sessionHandlers, this._ManagedOpenOcdSession);
+                }
                 this.readSession = session;
                 temporary = true;
                 source = "temporary-probe";
@@ -727,25 +773,61 @@ class AgentOperations {
         }
 
         let completed = false;
+        let retain = false;
+        let started = reserved || !temporary;
+        const assertActive = () => {
+            if (temporary && (operationLease.released || this.readCancelled || this.readSession !== session))
+                throw Object.assign(new Error("Agent variable read was cancelled"), { code: "AGENT_READ_CANCELLED" });
+        };
+        const ensureStarted = async () => {
+            assertActive();
+            if (!started) {
+                try {
+                    await session.start();
+                    if (options.requireWrite && session.options?.backend === "xrdap" && !session.canWrite)
+                        throw Object.assign(new Error("The XR-DAP probe does not support writes"), {
+                            code: "XRDAP_UNSUPPORTED_FIRMWARE"
+                        });
+                    if (
+                        options.requireWrite &&
+                        session.options?.backend === "xrdap" &&
+                        !/[1-9A-E]/i.test(session.identity?.cpuid || "")
+                    )
+                        throw Object.assign(new Error("Cannot verify the XR-DAP target before writing"), {
+                            code: "PROBE_IDENTITY_UNVERIFIED"
+                        });
+                } catch (error) {
+                    reportTargetMismatch(error);
+                    if (
+                        !startOpenOcd ||
+                        session.options?.backend !== "xrdap" ||
+                        !canFallbackXrDap(session.options, error)
+                    )
+                        throw error;
+                    await this._confirmExit(session);
+                    assertActive();
+                    session = this.readSession = await startOpenOcd();
+                    await session.start();
+                }
+                started = true;
+            }
+            assertActive();
+        };
         try {
             if (temporary) {
                 if (syncStatus) this._postSampling(true, "live.agentStarting", { total });
-                if (this.readCancelled || operationLease.released || this.readSession !== session)
-                    throw Object.assign(new Error("Agent variable read was cancelled"), {
-                        code: "AGENT_READ_CANCELLED"
-                    });
-                await session.start();
-                if (operationLease.released || this.readCancelled || this.readSession !== session)
-                    throw Object.assign(new Error("Agent variable read was cancelled"), {
-                        code: "AGENT_READ_CANCELLED"
-                    });
+                if (!options.deferOpenOcd || session.options?.backend === "xrdap") await ensureStarted();
             }
             if (options.elf) assertNativeElf(managed || session, options.elf);
-            const result = await handler({ session, source, temporary });
+            const result = await handler({ session, source, temporary, ensureStarted });
+            if (temporary && options.holdWriteConfirmation && session.options?.selectionIdentity?.kind === "serial") {
+                assertActive();
+                retain = this._reserveWriteConfirmation(session, operationLease, result);
+            }
             completed = true;
             return result;
         } finally {
-            if (temporary) {
+            if (temporary && !retain) {
                 await this._confirmExit(session);
                 if (this.readSession === session) this.readSession = null;
                 operationLease?.release();
@@ -765,6 +847,31 @@ class AgentOperations {
     async _confirmExit(session) {
         if ((await session.stop()) === false)
             throw Object.assign(new Error("OpenOCD exit has not been confirmed"), { code: "PROBE_EXIT_UNCONFIRMED" });
+    }
+
+    _reserveWriteConfirmation(session, lease, result) {
+        const expiresAt = Date.parse(result?.expiresAt);
+        const delay = expiresAt - this.clock.now();
+        if (!result?.confirmationRequired || !result.confirmationId || !(delay > 0)) return false;
+        const pending = { session, lease, confirmationId: result.confirmationId, expiresAt, timer: null };
+        pending.timer = this.clock.schedule(() => {
+            if (this._writeReservation !== pending) return;
+            void Promise.resolve(this.stopReadIfRunning()).catch(() => {});
+        }, delay);
+        pending.timer?.unref?.();
+        this._writeReservation = pending;
+        return true;
+    }
+
+    _takeWriteReservation() {
+        const pending = this._writeReservation;
+        this._writeReservation = null;
+        if (pending) this.clock.cancel(pending.timer);
+        return pending;
+    }
+
+    cancelPendingWrite() {
+        return this._writeReservation ? this.stopReadIfRunning() : null;
     }
     async readVariables(params) {
         const result = await this._runSamples(params, 1, 0, false);
@@ -814,34 +921,47 @@ class AgentOperations {
         const mcuCore = this.host._context.workspaceState.get(CACHE_KEYS.mcuCore);
         if (!debuggerCfg || !mcuCore) busy("chip.needConfig", "CONFIG_INCOMPLETE");
         await this.host._rtt?.yieldOwnSession("chipInfo");
-        this.host._chipInfoLease = this.host._probeCoordinator.acquire("chipInfo");
+        const lease = this.host._probeCoordinator.acquire("chipInfo");
+        this.host._chipInfoLease = lease;
+        let exitUnconfirmed = false;
         try {
-            const executable = await this.host._resolveOpenOcdPath(
-                this._vscode.workspace.getConfiguration("emberprobe").get("openocdPath", "openocd")
-            );
+            const cfg = this._vscode.workspace.getConfiguration("emberprobe");
+            const executable = await this.host._resolveOpenOcdPath(cfg.get("openocdPath", "openocd"));
             if (!executable) busy("chip.notReady", "OPENOCD_NOT_READY");
             const { cwd } = this.host._commandContext();
             await elfLoad;
             router?.assertOperationCurrent(faultResolved, "faultRead");
-            const connection = await this.host._probeConnectionService.prepare({
+            const probes = this.host._probeConnectionService;
+            const options = {
                 executable,
+                transport: cfg.get("transport", "auto"),
                 probe: debuggerCfg,
-                target: mcuCore
-            });
-            router?.assertOperationCurrent(faultResolved, "faultRead");
-            return await this.host._faultService.read(
+                target: mcuCore,
+                ...(await probes.prepare({ executable, probe: debuggerCfg, target: mcuCore })),
+                cwd
+            };
+            const functions = () => this.host.readElfSymbols().functions || [];
+            return await withXrDapTarget(
+                options,
+                cfg,
+                probes,
+                (session) => this.host._faultService.read(options, functions, () => session.readFaultInfo()),
+                () => this.host._faultService.read(options, functions),
                 {
-                    executable,
-                    transport: this._vscode.workspace.getConfiguration("emberprobe").get("transport", "auto"),
-                    probe: debuggerCfg,
-                    target: mcuCore,
-                    ...connection,
-                    cwd
-                },
-                () => this.host.readElfSymbols().functions || []
+                    assertLease: () => {
+                        if (lease.released) busy("chip.busyAgent", "PROBE_BUSY");
+                        router?.assertOperationCurrent(faultResolved, "faultRead");
+                    }
+                }
             );
+        } catch (error) {
+            exitUnconfirmed = error.code === "PROBE_EXIT_UNCONFIRMED";
+            throw error;
         } finally {
-            this.host._chipInfoLease?.release();
+            if (!exitUnconfirmed) {
+                lease.release();
+                if (this.host._chipInfoLease === lease) this.host._chipInfoLease = null;
+            }
         }
     }
     // Background generation has no withProgress window of its own (the Bridge call returns an operationId immediately),
@@ -913,6 +1033,7 @@ class AgentOperations {
         };
     }
     stopReadIfRunning() {
+        this._takeWriteReservation();
         if (!this.readRunning && !this.readSession) return null;
         this.readCancelled = true;
         this._wakeReadDelays();

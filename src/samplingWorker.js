@@ -189,6 +189,13 @@ function run(
             onDisconnect: (...args) => event("onDisconnect", args)
         }
     );
+    function enqueue(entry) {
+        queued.push(entry);
+        queuedBytes += entry.bytes;
+        enforceBudget();
+        flush();
+        updateHostHold();
+    }
     const sidebarOnly = (entry) => !!entry.consumers && !entry.consumers.graphNames?.length;
     // The sidebar shows only the latest value of each variable, so a queued sidebar-only tick is replaced
     // by the next one instead of accumulating. Graph ticks are never merged: each one is a waveform point.

@@ -1,20 +1,36 @@
 "use strict";
 
 const path = require("path");
+const fs = require("node:fs");
+const { createHash } = require("node:crypto");
 const yauzl = require("yauzl");
+const { KOFFI_FILES, KOFFI_BINARIES } = require("./sampling-timer-package");
 
+const XR_DAP_LIBRARIES = ["win32-x64/xrdap_ffi.dll", "linux-x64/libxrdap_ffi.so"];
 const REQUIRED = [
-    "extension/dist/sampling-timer/node_modules/koffi/package.json",
-    "extension/dist/sampling-timer/node_modules/koffi/index.cjs",
-    "extension/dist/sampling-timer/node_modules/koffi/src/koffi/index.cjs",
-    "extension/dist/sampling-timer/node_modules/koffi/src/koffi/src/static.cjs",
-    "extension/dist/sampling-timer/node_modules/koffi/LICENSE.txt",
-    "extension/dist/sampling-timer/node_modules/@koromix/koffi-win32-x64/package.json",
-    "extension/dist/sampling-timer/node_modules/@koromix/koffi-win32-x64/index.js",
-    "extension/dist/sampling-timer/node_modules/@koromix/koffi-win32-x64/win32_x64/koffi.node"
+    ...[...KOFFI_FILES, ...KOFFI_BINARIES].map((name) => `extension/dist/sampling-timer/node_modules/${name}`),
+    "extension/THIRD_PARTY_NOTICES.md",
+    ...["manifest.json", "LICENSE", "THIRD_PARTY_LICENSES.txt", ...XR_DAP_LIBRARIES].map(
+        (name) => `extension/resources/xrdap/${name}`
+    )
 ];
+const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
-async function verifySamplingTimerVsix(file) {
+async function verifySamplingTimerVsix(file, root = path.resolve(__dirname, "..")) {
+    const { artifactFiles } = JSON.parse(fs.readFileSync(path.join(root, "resources/xrdap/manifest.json"), "utf8"));
+    const expected = new Map();
+    for (const name of REQUIRED) {
+        const local = path.resolve(root, name.slice("extension/".length));
+        const pinned = artifactFiles[name.replace(/^extension\/resources\/xrdap\//, "")]?.sha256;
+        if (
+            XR_DAP_LIBRARIES.some((library) => name === `extension/resources/xrdap/${library}`) &&
+            !/^[a-f0-9]{64}$/.test(pinned || "")
+        )
+            throw new Error(`Missing XR-DAP hash: ${name}`);
+        const hash = sha256(fs.readFileSync(local));
+        if (pinned && pinned !== hash) throw new Error(`XR-DAP resource hash mismatch: ${name}`);
+        expected.set(name, hash);
+    }
     const zip = await new Promise((resolve, reject) =>
         yauzl.open(file, { lazyEntries: true }, (error, opened) => (error ? reject(error) : resolve(opened)))
     );
@@ -24,8 +40,20 @@ async function verifySamplingTimerVsix(file) {
             zip.on("error", reject);
             zip.on("end", resolve);
             zip.on("entry", (entry) => {
-                if (REQUIRED.includes(entry.fileName)) found.add(entry.fileName);
-                zip.readEntry();
+                if (!expected.has(entry.fileName)) return zip.readEntry();
+                if (found.has(entry.fileName)) return reject(new Error(`Duplicate VSIX entry: ${entry.fileName}`));
+                zip.openReadStream(entry, (error, stream) => {
+                    if (error) return reject(error);
+                    const hash = createHash("sha256");
+                    stream.on("data", (chunk) => hash.update(chunk));
+                    stream.on("error", reject);
+                    stream.on("end", () => {
+                        if (hash.digest("hex") !== expected.get(entry.fileName))
+                            return reject(new Error(`VSIX bytes differ: ${entry.fileName}`));
+                        found.add(entry.fileName);
+                        zip.readEntry();
+                    });
+                });
             });
             zip.readEntry();
         });
@@ -33,12 +61,12 @@ async function verifySamplingTimerVsix(file) {
         zip.close();
     }
     for (const name of REQUIRED)
-        if (!found.has(name)) throw new Error(`VSIX is missing Windows timer dependency: ${name}`);
+        if (!found.has(name)) throw new Error(`VSIX is missing native sampling dependency or provenance: ${name}`);
 }
 
 if (require.main === module)
     verifySamplingTimerVsix(path.resolve(process.argv[2] || "dist/emberprobe.vsix"))
-        .then(() => console.log("Windows sampling timer dependency verified in VSIX"))
+        .then(() => console.log("Windows and Linux Koffi and XR-DAP resources verified in VSIX"))
         .catch((error) => {
             console.error(error);
             process.exitCode = 1;

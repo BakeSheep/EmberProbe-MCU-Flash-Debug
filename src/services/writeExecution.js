@@ -16,6 +16,7 @@ const agentPlans = require("./agentPlans");
 const { assertWriteIdentity } = require("../hardware/probeConnection");
 const { CACHE_KEYS } = require("../cacheKeys");
 const { SYSTEM_CLOCK } = require("../samplingClock");
+const { prepareXrDapConnection, xrDapSessionConfig } = require("../xrdapControllerHelper");
 const { runtimeWriteRequests, resolveRuntimeWriteTargets, validateRuntimeWritePlan } = require("./runtimeWritePlan");
 const { assertNativeElf } = require("./nativeSamplingService");
 
@@ -25,7 +26,7 @@ function nativeWriteUnavailable(key, message, code = "BACKEND_UNSUPPORTED") {
 
 function assertNativeWritePlan(connection, plan, session) {
     if (
-        connection.kind === "probe-rs" &&
+        connection?.kind === "probe-rs" &&
         !session?.capabilities?.guardedWrite &&
         (plan.runtimeChecks?.length || plan.items.some((item) => item.runtimeWrite || !isNonHaltingWordWrite(item)))
     )
@@ -172,7 +173,7 @@ class WriteExecution {
         const options = physical?.options;
         const backendId = options?.backendId || physical?.backendId;
         const native = options?.samplingBackend === "probe-rs";
-        const custom = backendId && backendId !== "openocd" && !native;
+        const custom = backendId && backendId !== "openocd" && backendId !== "xrdap" && !native;
         let identity;
         if (custom) {
             const backend = this.host._backendRouter?.getBackend(backendId);
@@ -195,7 +196,14 @@ class WriteExecution {
                     : {})
             });
         }
-        return identity || writeConnectionIdentity(options);
+        return (
+            identity ||
+            writeConnectionIdentity(
+                session.options?.temporaryXrDap
+                    ? { ...session.options, targetIdentity: session.identity }
+                    : session.options
+            )
+        );
     }
     nativeWriteSession() {
         const managed = this.host.debugLaunch.managedServer;
@@ -239,14 +247,16 @@ class WriteExecution {
         }
         const config = this.host._configurationStore.snapshot();
         const executable = await this.host._resolveOpenOcdPath(config.openocdPath);
-        return writeConnectionIdentity(
-            await this.host._probeConnectionService.prepare({
-                executable,
-                probe: config.debugger,
-                target: config.mcu,
-                sampling: true
-            })
-        );
+        const probes = this.host._probeConnectionService;
+        const cfg = this._vscode.workspace?.getConfiguration?.("emberprobe");
+        const prepared = await probes.prepare({
+            executable,
+            probe: config.debugger,
+            target: config.mcu,
+            sampling: true
+        });
+        const connection = await prepareXrDapConnection(prepared, cfg, probes.runOpenOcd);
+        return writeConnectionIdentity(xrDapSessionConfig(connection, cfg) || connection);
     }
     assertGroupedReadElf() {
         if (
@@ -286,11 +296,15 @@ class WriteExecution {
     runtimeContext(session = null) {
         const bridge = this.host._debugBridge;
         const targetEpoch = Number.isSafeInteger(session?.targetEpoch) ? session.targetEpoch : undefined;
+        const temporary = session?.options?.temporaryXrDap === true;
+        const sessionId =
+            temporary && !session.options.selectionIdentity?.anonymous ? null : session?.options?.xrdapSessionId;
         return bridge?.activeSession || targetEpoch !== undefined
             ? {
-                  sessionId: bridge?.activeSession?.id || null,
+                  sessionId: bridge?.activeSession?.id || sessionId || null,
                   stopEpoch: bridge?.activeSession ? bridge.stopEpoch : null,
-                  ...(targetEpoch !== undefined ? { targetEpoch } : {})
+                  ...(targetEpoch !== undefined ? { targetEpoch } : {}),
+                  ...(temporary ? { targetIdentity: session.identity } : {})
               }
             : null;
     }
@@ -313,7 +327,7 @@ class WriteExecution {
             Atomics.compareExchange(this._uiActive.guard, 0, 0, WRITE_GUARD.targetChanged);
         return this._uiContext;
     }
-    async preparePlan(values, selectedSession = null, onResolved = null) {
+    async preparePlan(values, selectedSession = null, onResolved = null, probeOptions = {}) {
         await this.host._elfView.prepareLayouts(values);
         const elfResult = this.host.readElfSymbols();
         if (selectedSession) this.assertNativeSessionElf(selectedSession, elfResult);
@@ -405,7 +419,7 @@ class WriteExecution {
         }
         if (this.host._sampling.running && this.host._sampling.session)
             return resolve(this.host._sampling.session, "active-sampling");
-        return this.host._agentOps.withProbe(({ session, source }) => resolve(session, source));
+        return this.host._agentOps.withProbe(({ session, source }) => resolve(session, source), probeOptions);
     }
     assertNativeSessionElf(session, elfResult) {
         const physical = session === this.host._debugBridge ? this.host.debugLaunch.managedServer : session;
@@ -429,17 +443,15 @@ class WriteExecution {
         const { elfResult, items } = plan;
         assertNativeWritePlan(connection, plan, session);
         this.assertNativeSessionElf(session, elfResult);
-        if (plan.runtimeChecks) {
-            validateRuntimeWritePlan(plan);
-            if (
-                this.host.readElfSymbols().elf.sha256 !== elfResult.elf.sha256 ||
-                JSON.stringify(this.runtimeContext(session)) !== JSON.stringify(plan.runtimeContext)
-            )
-                throw Object.assign(new Error("Dynamic write plan belongs to an old ELF or target state"), {
-                    code: "WRITE_TARGET_CHANGED",
-                    details: { written: false, writtenItems: 0 }
-                });
-        }
+        if (plan.runtimeChecks) validateRuntimeWritePlan(plan);
+        const contextChanged = () =>
+            (plan.runtimeChecks || plan.runtimeContext) &&
+            JSON.stringify(this.runtimeContext(session)) !== JSON.stringify(plan.runtimeContext);
+        if (contextChanged() || (plan.runtimeChecks && this.host.readElfSymbols().elf.sha256 !== elfResult.elf.sha256))
+            throw Object.assign(new Error("Write plan belongs to an old ELF or target state"), {
+                code: "WRITE_TARGET_CHANGED",
+                details: { written: false, writtenItems: 0 }
+            });
         const runtimeWrite = session === this.host.debugLaunch.managedServer;
         const debugSession = runtimeWrite ? this.host._debugBridge.activeSession : null;
         const stopEpoch = runtimeWrite ? this.host._debugBridge.stopEpoch : null;
@@ -476,6 +488,12 @@ class WriteExecution {
                 plan.sidebarGuard
             );
         } catch (error) {
+            if (session.options?.backend === "xrdap" && Array.isArray(error.details?.results)) {
+                error.details.results = error.details.results.map((item, index) => ({
+                    ...item,
+                    name: items[index]?.requestedName || item.name
+                }));
+            }
             if (error?.code !== "LIVE_READ_CANCELLED") throw error;
             if (error.details?.resultUnknown && (plan.runtimeChecks || items.some((item) => item.runtimeWrite))) {
                 error.code = "DEBUG_STATE_CHANGED";
@@ -489,12 +507,12 @@ class WriteExecution {
             });
         }
         let dynamicChanged = false;
-        if (plan.runtimeChecks) {
+        if (plan.runtimeChecks || plan.runtimeContext) {
             try {
                 dynamicChanged =
-                    this.host.readElfSymbols().elf.sha256 !== elfResult.elf.sha256 ||
-                    (plan.sidebarContext && this.sidebarWriteContext() !== plan.sidebarContext) ||
-                    JSON.stringify(this.runtimeContext(session)) !== JSON.stringify(plan.runtimeContext);
+                    contextChanged() ||
+                    (plan.runtimeChecks && this.host.readElfSymbols().elf.sha256 !== elfResult.elf.sha256) ||
+                    (plan.sidebarContext && this.sidebarWriteContext() !== plan.sidebarContext);
             } catch {
                 dynamicChanged = true;
             }
@@ -594,62 +612,78 @@ class WriteExecution {
         const generation = this.host._samplingConfiguration?.currentGeneration?.();
         const bridge = this.host._debugBridge;
         const paused = bridge?.activeSession && bridge.agentStatus().state === "paused";
-        const externalDap = paused && bridge.activeSession.configuration?.servertype === "external";
+        const externalDap = paused && bridge.activeSession?.configuration?.servertype === "external";
+        const assertGeneration = () => {
+            if (generation !== undefined)
+                this.host._samplingConfiguration.assertGeneration(generation, externalDap ? "" : "variables");
+        };
         const nativeSampling = !paused && this.host._samplingConfiguration?.status().backend === "probe-rs";
         const nativeConnection = nativeSampling ? await this.prepareConnection() : null;
         const nativeSession = nativeSampling ? this.nativeWriteSession() : null;
-        return this.preparePlan(params.values, nativeSession, async (plan, active) => {
-            plan.connection ||= nativeConnection || (await this.prepareConnection());
-            if (generation !== undefined)
-                this.host._samplingConfiguration.assertGeneration(generation, externalDap ? "" : "variables");
-            assertNativeWritePlan(plan.connection, plan, nativeSession);
-            if (paused || nativeSession) this.assertNativeSessionElf(paused ? bridge : nativeSession, plan.elfResult);
-            const consistency = this.firmwareConsistency(plan.elfResult);
-            // A remembered write permission never applies while the ELF differs from the last
-            // EmberProbe-programmed image: the addresses may target different data on the device.
-            const authorization = this.host._writeAuthorization.authorize(plan, {
-                confirmationId: params.confirmationId,
-                remember: params.remember,
-                allowTrusted: consistency.firmwareConsistency.status !== "mismatch"
-            });
-            if (!authorization.authorized) return { ...authorization.response, ...consistency };
-            if (nativeSession) {
-                const result = await this.execute(nativeSession, "probe-rs", plan);
-                return { ...result, ...consistency, permission: await this.permissionGrant(authorization, plan) };
-            }
-            // Use the real DAP bridge for a paused managed debug session. The generic Agent probe
-            // helper deliberately wraps paused reads in a read-only session; passing that wrapper to
-            // the write path loses the DAP connection identity between confirmation and execution.
-            // Sampling may be off, so no snapshot exists yet and canWrite is false: prime one from
-            // the write plan itself instead of falling back to a second standalone OpenOCD identity.
-            if (this.host._debugBridge.agentStatus().state === "paused") {
-                if (!this.host._debugBridge.canWritePaused)
-                    await this.host._debugBridge.prepareWriteSnapshot(plan.items);
-                const result = await this.execute(this.host._debugBridge, "debug-dap", plan);
-                return { ...result, ...consistency, permission: await this.permissionGrant(authorization, plan) };
-            }
-            if (this.host.debugLaunch.managedServer && this.host._debugBridge.agentStatus().state === "running") {
-                if (this.host.debugLaunch.managedServer.capabilities?.write === false)
-                    throw runtimeWriteDisabledError();
-                const result = await this.execute(
-                    this.host.debugLaunch.managedServer,
-                    this._managedRuntimeSource(),
-                    plan
-                );
-                return { ...result, ...consistency, permission: await this.permissionGrant(authorization, plan) };
-            }
-            if (active?.session) {
-                const result = await this.execute(active.session, active.source, plan);
-                return { ...result, ...consistency, permission: await this.permissionGrant(authorization, plan) };
-            }
-            const result = await this.host._agentOps.withProbe(
-                ({ session, source }) => this.execute(session, source, plan),
-                {
-                    allowPausedDebugRead: true
+        const probeOptions = { confirmationId: params.confirmationId, holdWriteConfirmation: true, requireWrite: true };
+        return this.preparePlan(
+            params.values,
+            nativeSession,
+            async (plan, active) => {
+                assertGeneration();
+                if (nativeSession) {
+                    plan.connection ||= nativeConnection;
+                    return this._performAgentWrite(
+                        params,
+                        plan,
+                        { session: nativeSession, source: "probe-rs" },
+                        assertGeneration
+                    );
                 }
-            );
-            return { ...result, ...consistency, permission: await this.permissionGrant(authorization, plan) };
+                const debugState = bridge.agentStatus().state;
+                const managed = this.host.debugLaunch.managedServer;
+                const sampling = this.host._sampling;
+                const execute = (selection) => this._performAgentWrite(params, plan, selection, assertGeneration);
+                if (debugState === "paused") return execute({ session: bridge, source: "debug-dap" });
+                if (managed && debugState === "running") {
+                    if (managed.capabilities?.write === false) throw runtimeWriteDisabledError();
+                    return execute({ session: managed, source: this._managedRuntimeSource() });
+                }
+                if (active?.session) return execute(active);
+                if (sampling.running && sampling.session)
+                    return execute({ session: sampling.session, source: "active-sampling" });
+                const hint = await this.prepareConnection();
+                if (hint?.kind === "openocd" && "memoryAp" in hint)
+                    return this.host._agentOps.withProbe(execute, { ...probeOptions, deferOpenOcd: true });
+                plan.connection = hint;
+                return execute({});
+            },
+            probeOptions
+        );
+    }
+
+    async _performAgentWrite(params, plan, { session = null, source = null, ensureStarted = null }, assertGeneration) {
+        assertGeneration();
+        if (session?.options?.backend === "xrdap") plan.runtimeContext ??= this.runtimeContext(session);
+        plan.connection ||= this.sessionConnection(session);
+        assertNativeWritePlan(plan.connection, plan, session);
+        if (session) this.assertNativeSessionElf(session, plan.elfResult);
+        const consistency = this.firmwareConsistency(plan.elfResult);
+        const authorization = this.host._writeAuthorization.authorize(plan, {
+            confirmationId: params.confirmationId,
+            remember: params.remember,
+            allowTrusted: consistency.firmwareConsistency.status !== "mismatch"
         });
+        if (!authorization.authorized) return { ...authorization.response, ...consistency };
+        const run = async (selected, selectedSource, start) => {
+            await start?.();
+            if (selected === this.host._debugBridge && !selected.canWritePaused)
+                await selected.prepareWriteSnapshot(plan.items);
+            assertGeneration();
+            return this.execute(selected, selectedSource, plan);
+        };
+        const result = session
+            ? await run(session, source, ensureStarted)
+            : await this.host._agentOps.withProbe(
+                  (active) => run(active.session, active.source, active.ensureStarted),
+                  { allowPausedDebugRead: true }
+              );
+        return { ...result, ...consistency, permission: await this.permissionGrant(authorization, plan) };
     }
     firmwareConsistency(elfResult) {
         const record = this.host._firmwareRecord || new FirmwareRecord(null);
@@ -759,6 +793,7 @@ class WriteExecution {
             const key = writeUnavailableKey(status) || "sb.writeUnavailable";
             throw Object.assign(new Error(this.host._t(key)), { i18nKey: key });
         }
+        const samplingTarget = session.options?.backend === "xrdap" ? this.runtimeContext(session) : null;
         const values = [{ name, value }];
         let plan;
         if (options.fromWatch) {
@@ -786,6 +821,7 @@ class WriteExecution {
         } else {
             await this.host._elfView.prepareLayouts(values);
             plan = agentPlans.writePlan(values, () => this.host.readElfSymbols());
+            if (samplingTarget) plan.runtimeContext = samplingTarget;
         }
         this.assertUiWatch(name, options);
         const currentStatus = this.host._sampling.status();
@@ -818,16 +854,25 @@ class WriteExecution {
         if (action === "status") {
             try {
                 await this.host._elfService.ready();
+                const elfResult = this.host.readElfSymbols();
+                let connection = await this.prepareConnection({ allowTemporary: false });
+                if (connection?.kind === "openocd" && "memoryAp" in connection && !this.host._sampling.running) {
+                    connection = await this.host._agentOps.withProbe(({ session }) => this.sessionConnection(session), {
+                        deferOpenOcd: true
+                    });
+                }
                 return this.host._writeAuthorization.status({
-                    elfResult: this.host.readElfSymbols(),
-                    connection: await this.prepareConnection({ allowTemporary: false })
+                    elfResult,
+                    connection
                 });
             } catch {
                 return this.host._writeAuthorization.status();
             }
         }
         if (action === "reset") {
-            return this.host._writeAuthorization.reset();
+            const result = await this.host._writeAuthorization.reset();
+            await this.host._agentOps?.cancelPendingWrite();
+            return result;
         }
         throw Object.assign(new Error(`Unsupported write permission action: ${action}`), {
             code: "INVALID_PERMISSION_ACTION"

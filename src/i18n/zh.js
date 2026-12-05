@@ -655,11 +655,11 @@ module.exports = Object.freeze({
     "sb.writeVerifyFailedRunning": "回读值与写入值不一致，运行中的固件可能在写入后立即修改了该变量",
     "sb.writeVerifyFailedHalted": "目标暂停时回读值仍与写入值不一致，请检查 RAM 可访问性、MPU/缓存配置和调试连接",
     "sb.writeRisk.subword":
-        "该变量为 {bits} 位。独立采样时，写入会短暂暂停正在运行的 CPU，可能影响实时任务。调试运行期间，请先暂停调试再写入。",
+        "该变量为 {bits} 位。使用 OpenOCD 独立采样时，写入会短暂暂停正在运行的 CPU，可能影响实时任务。调试运行期间，请先暂停调试再写入。",
     "sb.writeRisk.unaligned":
-        "该变量的地址未按 4 字节对齐。独立采样时，写入会短暂暂停正在运行的 CPU，可能影响实时任务。调试运行期间，请先暂停调试再写入。",
+        "该变量的地址未按 4 字节对齐。使用 OpenOCD 独立采样时，写入会短暂暂停正在运行的 CPU，可能影响实时任务。调试运行期间，请先暂停调试再写入。",
     "sb.writeRisk.wide":
-        "该变量为 {bits} 位。独立采样时，写入会短暂暂停正在运行的 CPU，可能影响实时任务。调试运行期间，请先暂停调试再写入。",
+        "该变量为 {bits} 位。使用 OpenOCD 独立采样时，写入会短暂暂停正在运行的 CPU，可能影响实时任务。调试运行期间，请先暂停调试再写入。",
     "sb.invalidWriteValue": "请输入类型范围内的十进制整数",
     "sb.writeValueOutOfRange": "未写入：{value} 超出 {type} 的范围 [{min}, {max}]",
     "sb.writeValueNotInteger": "未写入：{type} 只能写入整数，{value} 不是整数",
@@ -966,6 +966,11 @@ module.exports = Object.freeze({
     "live.samplingReconnecting": "采样超时，正在重新连接同一探针和目标板…",
     "live.needConfig": "请先选择调试器与 MCU 目标",
     "live.needVar": "请先添加要观察的变量",
+    "live.xrdapFallbackOpenocd": "XR-DAP 未能开始采样，已改用 OpenOCD 采样",
+    "live.xrdapClockFallback": "XR-DAP 在 {from} kHz 下无法访问目标，已改用 {to} kHz 重新开始采样",
+    "live.xrdapReadRecovering": "XR-DAP 连续读取失败，正在重新连接探针并恢复采样…",
+    "live.xrdapReadFailed": "XR-DAP 读取失败，自动恢复未成功，采样已停止。",
+    "live.xrdapProbeStopped": "XR-DAP 探针已停止采样。",
     "live.expandToSample": "展开查看列表中的变量后开始采样",
     "live.notReady": "OpenOCD 未就绪：请在命令面板执行 “EmberProbe：检查 OpenOCD 环境” 检查环境或选择可用路径",
     "live.serviceExited": "OpenOCD 服务已退出（代码 {code}）：可能探针被占用、配置错误或端口 {port} 被占用",

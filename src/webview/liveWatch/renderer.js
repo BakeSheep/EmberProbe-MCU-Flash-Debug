@@ -125,8 +125,7 @@ function archiveRemainingSeconds() {
 }
 function rateText(hz, bytesPerSecond) {
     if (Number.isFinite(bytesPerSecond)) samplingBytesPerSecond = Math.max(0, bytesPerSecond);
-    var value = (Number.isFinite(hz) ? hz : 0).toFixed(1),
-        text = (samplingBytesPerSecond / 1000).toFixed(1) + "kb/s | " + value + "Hz",
+    var text = samplingSpeedControl.formatRateText(hz, samplingBytesPerSecond, running),
         remaining = archiveRemainingSeconds();
     // Only a nearly full archive is worth the toolbar space.
     if (remaining !== null && remaining < 3600)

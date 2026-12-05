@@ -26,7 +26,7 @@ class SamplingSession {
         this.capabilities =
             options.samplingBackend === "probe-rs"
                 ? { read: true, runtimeRead: false, write: false, peripherals: false, rtt: false }
-                : options.capabilities || null;
+                : options.capabilities || (this.backendId === "xrdap" ? { drainOnStop: true } : null);
         this.worker = new Worker(workerPath, {
             workerData: { ...options, isolated: false }
         });
@@ -203,6 +203,9 @@ class SamplingSession {
     }
     get targetEpoch() {
         return this._workerTargetEpoch + this._targetInvalidations - this._workerTargetInvalidations;
+    }
+    get canWrite() {
+        return !this.stopped && !this.stopping && this._latestStats?.canWrite === true;
     }
     invalidateTarget(preserveRtt = false) {
         this.notify("invalidateTarget", [preserveRtt]);

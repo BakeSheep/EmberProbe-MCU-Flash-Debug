@@ -87,7 +87,10 @@ class ProbeConnectionService {
         const probe = request.probe || request.debugger;
         return (
             !normalizeProbeSerial(request.probeSerial) &&
-            !(selection?.probeSerial && (!probe || selection.probe === probe))
+            !(
+                (selection?.probeSerial || (selection?.source === "user" && selection.deviceId)) &&
+                (!probe || selection.probe === probe)
+            )
         );
     }
 
@@ -302,6 +305,8 @@ class ProbeConnectionService {
         const previous = session.options?.settingsIdentity;
         const configured = this.getConfig();
         return (
+            (session.options?.backend === "xrdap" &&
+                session.options.configuredXrDapSpec !== String(configured["xrdap.spec"] || "").trim()) ||
             (session.options?.nativeIdentity &&
                 JSON.stringify(session.options.nativeIdentity) !==
                     JSON.stringify(nativeSamplingIdentity(configured))) ||

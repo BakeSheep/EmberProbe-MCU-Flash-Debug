@@ -912,8 +912,8 @@ class RttTerminalService {
     // Agent input (rtt.write), already authorized. The same checks as the input box, but failures throw coded errors
     // for the Bridge. Text input is echoed and logged like a typed line, marked as coming from the Agent, so the user
     // sees in the panel what was sent; raw bytes are not echoed (the firmware echoes what it wants shown).
-    /** @param {number} channel @param {Buffer} bytes @param {{ echo?: string }} [options] */
-    writeAgentInput(channel, bytes, { echo = undefined } = {}) {
+    /** @param {number} channel @param {Buffer} bytes @param {{ echo?: string, targetEpoch?: number }} [options] */
+    writeAgentInput(channel, bytes, { echo = undefined, targetEpoch = undefined } = {}) {
         const fail = (code, message, details) => Object.assign(new Error(message), { code, details });
         if (this.state !== "running") throw fail("RTT_NOT_RUNNING", "RTT is not running", { state: this.state });
         const up = (this._status?.channels?.up || []).find((candidate) => candidate.index === channel);
@@ -928,7 +928,7 @@ class RttTerminalService {
                 maxBytes: max
             });
         const entry = this._channels.get(channel);
-        return afterWrite(this._controller().write(channel, bytes), (written) => {
+        return afterWrite(this._controller().write(channel, bytes, targetEpoch), (written) => {
             if (written !== bytes.length)
                 throw fail("RTT_INPUT_PARTIAL", "RTT input was only partially submitted", {
                     channel,

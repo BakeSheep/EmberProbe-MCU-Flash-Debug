@@ -36,6 +36,42 @@ const { writePlan } = require("../src/services/agentPlans");
     };
     await provider._writes.execute(session, "test", plan);
     assert.strictEqual(writes, 1);
+    await scenario(
+        "Static XR-DAP write confirmations and queued transactions bind to the session and target epoch",
+        async () => {
+            const xr = {
+                ...session,
+                options: {
+                    ...session.options,
+                    backend: "xrdap",
+                    configuredXrDapSpec: "",
+                    xrdapSessionId: "A",
+                    xrdapMemoryAp: 0
+                },
+                targetEpoch: 0
+            };
+            const original = {
+                ...plan,
+                connection: writeConnectionIdentity(xr.options),
+                runtimeContext: provider._writes.runtimeContext(xr)
+            };
+            const auth = new WriteAuthorization(new Map());
+            for (const [sessionId, epoch] of [
+                ["A", 1],
+                ["B", 0]
+            ]) {
+                const pending = auth.authorize(original).response.confirmationId;
+                xr.options.xrdapSessionId = sessionId;
+                xr.targetEpoch = epoch;
+                const changed = { ...original, runtimeContext: provider._writes.runtimeContext(xr) };
+                assert.throws(() => auth.authorize(changed, { confirmationId: pending }), {
+                    code: "WRITE_CONFIRMATION_INVALID"
+                });
+                await assert.rejects(provider._writes.execute(xr, "test", original), { code: "WRITE_TARGET_CHANGED" });
+            }
+            assert.strictEqual(writes, 1);
+        }
+    );
     provider.debugLaunch.managedServer = session;
     assert.deepStrictEqual(provider._writes.sessionConnection(provider._debugBridge), plan.connection);
     assert.deepStrictEqual(

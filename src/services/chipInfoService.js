@@ -4,6 +4,17 @@ const { decodeCpuid } = require("../chip/rules");
 const { resolvedConnectionIdentity, assertWriteIdentity } = require("../hardware/probeConnection");
 const { backendConnectionIdentity } = require("../backends/contract");
 
+function chipConnectionIdentity(options, session) {
+    const identity = resolvedConnectionIdentity(options);
+    if (!session) return identity;
+    if (identity.selectionIdentity?.kind === "serial" && session.identity?.uid) {
+        // A reopened serial port is safe for explicit chip controls only when the same MCU UID was observed.
+        const { sessionId: _sessionId, ...selectionIdentity } = identity.selectionIdentity;
+        identity.selectionIdentity = selectionIdentity;
+    }
+    return { ...identity, memoryAp: session.memoryAp, targetIdentity: session.identity };
+}
+
 class ChipInfoService {
     constructor(options) {
         this.vscode = options.vscode;
@@ -19,6 +30,7 @@ class ChipInfoService {
         this.t = options.t;
         this.resolveExecutable = options.resolveExecutable;
         this.prepareConnection = options.prepareConnection;
+        this.withTarget = options.withTarget || ((_options, _cfg, _native, legacy) => legacy());
         this.resolveProbe = options.resolveProbe;
         this.recordSuccess = options.recordSuccess || (async () => {});
         this.commandContext = options.commandContext;
@@ -179,7 +191,8 @@ class ChipInfoService {
             await this.yieldRtt?.("chipInfo");
             lease = this.coordinator.acquire("chipInfo");
             router?.assertOperationCurrent(chipResolved, "chipInfo");
-            const configured = this.vscode.workspace.getConfiguration("emberprobe").get("openocdPath", "openocd");
+            const cfg = this.vscode.workspace.getConfiguration("emberprobe");
+            const configured = cfg.get("openocdPath", "openocd");
             const executable = await this.resolveExecutable(configured);
             if (!executable) reject("chip.notReady", "OPENOCD_NOT_READY");
             configMs = Date.now() - startedAt;
@@ -196,30 +209,49 @@ class ChipInfoService {
                 probe,
                 target,
                 cwd,
-                transport: this.vscode.workspace.getConfiguration("emberprobe").get("transport", "auto"),
+                transport: cfg.get("transport", "auto"),
                 ...connection
             };
-            router?.assertOperationCurrent(chipResolved, "chipInfo");
-            const info = await this.chipInfo.readChipInfo(this.vscode, options, (event) => {
-                if (event?.stage === "raw") {
-                    diagnostics = event;
-                    openOcdMs = Date.now() - openOcdStartedAt;
-                }
-            });
+            const assertCurrent = () => {
+                this.assertLease(lease);
+                router?.assertOperationCurrent(chipResolved, "chipInfo");
+            };
+            assertCurrent();
+            let actualConnection = connection;
+            let identity = chipConnectionIdentity(options);
+            const info = await this.withTarget(
+                options,
+                cfg,
+                async (session) => {
+                    actualConnection = session.options;
+                    identity = chipConnectionIdentity(actualConnection, session);
+                    return session.readChipInfo();
+                },
+                () =>
+                    this.chipInfo.readChipInfo(this.vscode, options, (event) => {
+                        if (event?.stage === "raw") {
+                            diagnostics = event;
+                            openOcdMs = Date.now() - openOcdStartedAt;
+                        }
+                    }),
+                { assertLease: assertCurrent }
+            );
+            assertCurrent();
             openOcdMs = Date.now() - openOcdStartedAt;
             const saveStartedAt = Date.now();
             if (!lease.released && (info.cpuid || info.core || info.idcode || info.uid))
-                await this.recordSuccess(connection);
+                await this.recordSuccess(actualConnection);
             saveMs = Date.now() - saveStartedAt;
             info.readAt = new Date().toISOString();
             this.info = info;
-            this.infoConnection = resolvedConnectionIdentity(options);
+            this.infoConnection = identity;
             this.infoBackend = chipResolved?.backend;
             this.infoGeneration = chipResolved?.generation;
             this.post({ state: "ready", key: "chip.done" }, info);
             this.onDiagnostics(diagnosticReport(), info);
             return info;
         } catch (error) {
+            if (error.code === "PROBE_EXIT_UNCONFIRMED") lease = null;
             this.post({
                 state: "error",
                 key: error.i18nKey,
@@ -233,6 +265,14 @@ class ChipInfoService {
         } finally {
             lease?.release();
         }
+    }
+
+    assertLease(lease) {
+        if (lease.released || this.isDebugActive())
+            throw Object.assign(new Error(this.t("chip.busyDebug")), {
+                i18nKey: "chip.busyDebug",
+                code: "PROBE_BUSY"
+            });
     }
 
     // An Agent caller (forAgent) receives every refusal and failure as an error and never gets the interactive
@@ -276,45 +316,60 @@ class ChipInfoService {
             await this.yieldRtt?.("chipInfo");
             lease = this.coordinator.acquire("chipInfo");
             this.post({ state: "reading", key: "chip.controlling" });
+            const cfg = this.vscode.workspace.getConfiguration("emberprobe");
             const options = custom
                 ? await this.customOptions(operation.backend, !forAgent)
                 : await this.openOcdControlOptions(probe, target, !forAgent);
-            if (lease.released || this.isDebugActive())
-                throw Object.assign(new Error(this.t("chip.busyDebug")), {
-                    i18nKey: "chip.busyDebug",
-                    code: "PROBE_BUSY"
-                });
-            router?.assertOperationCurrent(operation, "targetControl");
-            const identity = custom
-                ? backendConnectionIdentity(operation.backend, options)
-                : resolvedConnectionIdentity(options);
-            assertWriteIdentity(identity);
-            this.assertControlIdentity(identity);
-            const result = custom
-                ? await operation.facet.control(options, action)
-                : await this.chipInfo.controlTarget(options, action);
-            transitioned = true;
-            // Show the verified transition even if the subsequent full information read fails.
-            this.info = {
-                ...this.info,
-                targetState: result.state,
-                haltReason: "",
-                pc: "",
-                sp: "",
-                lr: "",
-                stateError: "",
-                readAt: new Date().toISOString()
+            const assertCurrent = () => {
+                this.assertLease(lease);
+                router?.assertOperationCurrent(operation, "targetControl");
             };
-            this.post(null, this.info);
-            router?.assertOperationCurrent(operation, "chipInfo");
+            assertCurrent();
+            const apply = async (session = null) => {
+                assertCurrent();
+                const physical = session?.options || options;
+                const identity = custom
+                    ? backendConnectionIdentity(operation.backend, options)
+                    : chipConnectionIdentity(physical, session);
+                assertWriteIdentity(custom ? identity : physical);
+                this.assertControlIdentity(identity);
+                const result = custom
+                    ? await operation.facet.control(options, action)
+                    : session
+                      ? await session.controlTarget(action)
+                      : await this.chipInfo.controlTarget(options, action);
+                transitioned = true;
+                // Show the verified transition even if the subsequent full information read fails.
+                this.info = {
+                    ...this.info,
+                    targetState: result.state,
+                    haltReason: "",
+                    pc: "",
+                    sp: "",
+                    lr: "",
+                    stateError: "",
+                    readAt: new Date().toISOString()
+                };
+                this.post(null, this.info);
+                router?.assertOperationCurrent(operation, "chipInfo");
+                return custom
+                    ? operation.facet.read(options)
+                    : session
+                      ? session.readChipInfo()
+                      : this.chipInfo.readChipInfo(this.vscode, options);
+            };
             const info = custom
-                ? await operation.facet.read(options)
-                : await this.chipInfo.readChipInfo(this.vscode, options);
+                ? await apply()
+                : await this.withTarget(options, cfg, apply, () => apply(), {
+                      requireWrite: true,
+                      assertLease: assertCurrent
+                  });
             info.readAt = new Date().toISOString();
             this.info = info;
             this.post({ state: "ready", key: "chip.done" }, info);
             return info;
         } catch (error) {
+            if (error.code === "PROBE_EXIT_UNCONFIRMED") lease = null;
             this.post({
                 state: "error",
                 key: error.i18nKey,

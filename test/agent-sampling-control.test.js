@@ -17,10 +17,18 @@ const { decodeViewport } = require("../src/webview/liveWatch/chartTransport");
 const { SamplingCoordinator } = require("../src/services/samplingCoordinator");
 const { SamplingConfiguration } = require("../src/services/samplingConfiguration");
 const { FakeClock } = require("./helpers/fake-clock");
+const { fakeXrDap } = require("./helpers/fake-xrdap");
 const { createAgentRoutes } = require("../src/services/agentRoutes");
+const { XrDapSamplingSession } = require("../src/xrdapSession");
+const { getXrDapNative } = require("../src/xrdapNative");
+const { WriteAuthorization } = require("../src/writeAuthorization");
+const { BackendRegistry } = require("../src/backends/registry");
+const { BackendRouter } = require("../src/backends/router");
+const { createOpenOcdBackend } = require("../src/backends/openocd");
 
 class Session {
-    constructor(_options, handlers) {
+    constructor(options, handlers) {
+        this.options = options;
         this.stopped = false;
         this.handlers = handlers;
     }
@@ -40,7 +48,7 @@ class Session {
     }
 }
 
-function fixture() {
+function fixture(SessionClass = Session) {
     const config = new Map();
     const storage = new Map();
     const vscode = {
@@ -53,7 +61,7 @@ function fixture() {
             })
         }
     };
-    const Provider = loadProvider(vscode, { "./liveWatch": { ManagedOpenOcdSession: Session } });
+    const Provider = loadProvider(vscode, { "./liveWatch": { ManagedOpenOcdSession: SessionClass } });
     const provider = Object.create(Provider.prototype);
     const sidebar = [],
         chart = [];
@@ -96,7 +104,201 @@ function fixture() {
     return { provider, sidebar, chart, config, vscode };
 }
 
+async function testAgentTemporaryXrDap() {
+    const actualNative = getXrDapNative();
+    const available = actualNative.available;
+    actualNative.available = true;
+    try {
+        for (const serial of [false, true]) {
+            const { provider, config, vscode } = fixture(
+                class {
+                    constructor() {
+                        assert.fail("Expected a native temporary session");
+                    }
+                }
+            );
+            const device = fakeXrDap();
+            const registry = new BackendRegistry();
+            registry.register(createOpenOcdBackend(provider, { vscode }));
+            provider._backendRouter = new BackendRouter({ registry });
+            provider._resolveTclPort = async () => assert.fail("Native XR-DAP does not need a Tcl port");
+            const clock = new FakeClock();
+            const address = 0x20000000;
+            const uid = 0x1fff7a10;
+            device.word(0xe000ed00, 0x410fc241);
+            device.word(uid, 0x1234);
+            provider._debugBridge.agentStatus = () => ({ state: "none" });
+            provider._agentOps.clock = clock;
+            provider._agentOps._XrDapSamplingSession = class extends XrDapSamplingSession {
+                constructor(options, handlers) {
+                    assert.equal(provider._probeCoordinator.isActive("agentRead"), true);
+                    super({ ...options, native: device.probe, clock }, handlers);
+                }
+            };
+            const connection = {
+                probe: "cmsis-dap.cfg",
+                target: "stm32f4x.cfg",
+                transport: "swd",
+                selectionIdentity: { kind: "usb", serial: "XRobot-XRDAP-temporary" }
+            };
+            if (serial) {
+                delete connection.selectionIdentity.serial;
+                connection.selection = { probe: "script-default" };
+                config.set("xrdap.spec", "serial:COM7");
+            }
+            provider._probeConnectionService.prepare = async () => connection;
+            provider._probeConnectionService.assertCurrent = () =>
+                assert.equal(provider._probeCoordinator.isActive("agentRead"), true);
+            provider._probeConnectionService.recordSuccess = async () => {};
+            provider._probeConnectionService.runOpenOcd = async () => ({ exitCode: 0, openocdTail: ["EP_XRDAP_AP=1"] });
+            provider._writeAuthorization = new WriteAuthorization(new Map(), { now: clock.now, ttlMs: 50 });
+            provider._writes.prepareConnection = async () => ({ kind: "openocd", memoryAp: 1 });
+            provider._writes.preparePlan = async (_values, _session, onResolved) =>
+                onResolved({
+                    elfResult: { elf: { path: "test.elf", sha256: "temp" } },
+                    items: [
+                        {
+                            name: "tick",
+                            requestedName: "tick",
+                            type: "u32",
+                            address,
+                            value: 42,
+                            bytes: [42, 0, 0, 0],
+                            valueText: "42"
+                        }
+                    ]
+                });
+            const read = await provider._agentOps.withProbe(({ session }) =>
+                session.readOnce([{ name: "tick", address, size: 4 }])
+            );
+            assert.equal(read[0].bytes.readUInt32LE(0), 0);
+            assert.deepStrictEqual(
+                device.calls.map(([kind]) => kind),
+                ["open", "connect", "close"]
+            );
+            assert.equal(provider._probeCoordinator.anyActive(), false);
+
+            const initial = await provider._writes.writeAgentVariables({});
+            assert.equal(initial.confirmationRequired, true);
+            assert.equal(initial.connection.memoryAp, 1);
+            assert.equal(initial.connection.targetIdentity.cpuid, "410FC241");
+            assert.equal(device.writeBatches.length, 0);
+            assert.equal(provider._probeCoordinator.isActive("agentRead"), serial);
+            if (serial) {
+                assert.deepStrictEqual(initial.choices, ["once"]);
+                await clock.advance(55);
+                assert.equal(provider._probeCoordinator.anyActive(), false);
+            } else {
+                device.word(uid, 0x5678);
+                await assert.rejects(provider._writes.writeAgentVariables({ confirmationId: initial.confirmationId }), {
+                    code: "WRITE_CONFIRMATION_INVALID"
+                });
+                assert.equal(device.writeBatches.length, 0);
+            }
+            const approved = await provider._writes.writeAgentVariables({});
+            const openedBefore = device.calls.filter(([kind]) => kind === "open").length;
+            const result = await provider._writes.writeAgentVariables({ confirmationId: approved.confirmationId });
+            assert.equal(result.results[0].verified, true);
+            assert.equal(device.get(address, 4).readUInt32LE(0), 42);
+            assert.equal(provider._probeCoordinator.anyActive(), false);
+            assert.equal(device.calls.filter(([kind]) => kind === "open").length, openedBefore + (serial ? 0 : 1));
+            assert.equal(device.writeBatches[0][0].ap, 1);
+        }
+    } finally {
+        actualNative.available = available;
+    }
+}
+
 (async () => {
+    await scenario(
+        "Agent temporary XR-DAP reads and writes keep the lease and verify the confirmed target",
+        testAgentTemporaryXrDap
+    );
+    await scenario("XR-DAP failure releases the probe before OpenOCD reuses the prepared selection", async () => {
+        const { getXrDapNative } = require("../src/xrdapNative");
+        const native = getXrDapNative();
+        const wasAvailable = native.available;
+        const order = [];
+        const targetCheck = { checkId: "chip", expected: { cpuid: "411FC271" } };
+        const serial = "XRobot-XRDAP-serial";
+        const fixtureSession = class extends Session {
+            async start() {
+                order.push(this.options.backend || "openocd");
+                if (this.options.backend === "xrdap")
+                    throw Object.assign(new Error("missing capability"), { code: "XRDAP_UNSUPPORTED_FIRMWARE" });
+            }
+            async stop() {
+                order.push(`stop:${this.options.backend || "openocd"}`);
+                return super.stop();
+            }
+        };
+        const { provider } = fixture(fixtureSession);
+        provider._probeConnectionService.runOpenOcd = async () => ({ exitCode: 0, openocdTail: ["EP_XRDAP_AP=0"] });
+        const controller = provider._sampling;
+        controller.consumerTypes = () => ({
+            graphs: new Map([["chart", new Map([["tick", "u32"]])]]),
+            sidebar: new Map()
+        });
+        provider._probeConnectionService.prepare = async () => {
+            order.push("prepare");
+            return {
+                probe: "cmsis-dap.cfg",
+                target: "stm32h7x.cfg",
+                targetCheck,
+                selectionIdentity: { kind: "usb", serial },
+                transport: "swd"
+            };
+        };
+        try {
+            native.available = true;
+            await provider._agentOps.controlSampling("start");
+            assert.strictEqual(controller.session.options.targetCheck, targetCheck);
+            assert.strictEqual(controller.session.options.adapterSerial, serial);
+            assert.strictEqual(controller.session.options.xrdapStartFailed, true);
+            assert.deepStrictEqual(order, ["prepare", "xrdap", "stop:xrdap", "openocd"]);
+            await provider._agentOps.controlSampling("stop");
+        } finally {
+            native.available = wasAvailable;
+        }
+    });
+
+    await scenario("Changing a composite across the XR-DAP read limit keeps the sampling session", async () => {
+        const { getXrDapNative } = require("../src/xrdapNative");
+        const native = getXrDapNative();
+        const wasAvailable = native.available;
+        const { provider } = fixture();
+        const controller = provider._sampling;
+        let size = 256;
+        controller.activeReadPlan = () => [{ name: "table", address: 0x20000000, size, isComposite: true }];
+        controller.consumerTypes = () => ({ graphs: new Map(), sidebar: new Map([["table", {}]]) });
+        provider._probeConnectionService.runOpenOcd = async () => ({ exitCode: 0, openocdTail: ["EP_XRDAP_AP=0"] });
+        provider._probeConnectionService.prepare = async () => ({
+            probe: "cmsis-dap.cfg",
+            target: "stm32h7x.cfg",
+            selectionIdentity: { kind: "usb", serial: "XRobot-XRDAP-serial" },
+            transport: "swd"
+        });
+        try {
+            native.available = true;
+            await controller.start(undefined, undefined, "sidebar");
+            const originalSession = controller.session;
+            assert.strictEqual(originalSession.options.backend, "xrdap");
+
+            size = 257;
+            await controller.refreshSamplingPlan();
+            assert.strictEqual(originalSession.stopped, false);
+            assert.strictEqual(controller.session, originalSession);
+            assert.strictEqual(controller.session.items[0].size, 257);
+
+            size = 256;
+            await controller.refreshSamplingPlan();
+            assert.strictEqual(controller.session.options.backend, "xrdap");
+        } finally {
+            native.available = wasAvailable;
+            await controller.stop();
+        }
+    });
+
     const { provider: p, sidebar, chart } = fixture();
     assert.strictEqual((await p._agentOps.controlSampling("status")).running, false);
     assert.strictEqual(sidebar.length, 0, "status queries must not mutate UI state");
@@ -193,6 +395,24 @@ function fixture() {
         assert.strictEqual(restored.unlimited, false);
         assert.strictEqual(restored.clock.adaptive, true);
         assert.strictEqual(restored.clock.samplingAdapterSpeedKhz, 0);
+    });
+
+    await scenario("Agent sampling frequency follows the active backend limit", async () => {
+        const { provider, config } = fixture();
+        const routes = createAgentRoutes(provider);
+        await routes["sampling.start"]();
+        try {
+            await assert.rejects(routes["sampling.configure"]({ frequencyHz: 1000 }), {
+                code: "INVALID_SAMPLE_FREQUENCY"
+            });
+            provider._sampling.session.options.backend = "xrdap";
+            const settings = await routes["sampling.configure"]({ frequencyHz: 1000 });
+            assert.strictEqual(settings.frequencyHz, 1000);
+            assert.strictEqual(provider._sampling.session.intervalMs, 1);
+            assert.strictEqual(config.has("sampleFrequencyHz"), false);
+        } finally {
+            await routes["sampling.stop"]();
+        }
     });
 
     await scenario("Disconnected sampling keeps its diagnostic after cleanup", async () => {
@@ -588,21 +808,42 @@ function fixture() {
                 ["tick"]
             );
             const first = Date.now() + 1;
-            for (const [t, value] of [
-                [first, 7],
-                [first + 20, 9]
-            ]) {
+            const send = (t, value) => {
                 const bytes = Buffer.alloc(4);
                 bytes.writeUInt32LE(value);
-                sampling.handleRawSamples([{ name: item.name, t, bytes }], t);
-            }
+                sampling.session.handlers.onSampleFrames([{ t, samples: [{ name: item.name, bytes }] }], {
+                    graphNames: [item.name],
+                    sidebarNames: []
+                });
+            };
+            send(first, 7);
+            sampling.session.options.backend = "xrdap";
+            sampling.session.capabilities = { drainOnStop: true };
+            sampling.session.stop = async () => {
+                assert.strictEqual(sampling.intent, false);
+                send(first + 20, 9);
+                return true;
+            };
             await host._agentOps.controlSampling("stop");
             assert.strictEqual(archive.status(scope).rows, 2);
             sampling.lastDisconnect = { code: "PROBE_COMMUNICATION_FAILED", message: "lost" };
             assert.strictEqual(sampling.status().lastDisconnect.code, "PROBE_COMMUNICATION_FAILED");
             await host._agentOps.controlSampling("start");
             assert.strictEqual(sampling.status().lastDisconnect, undefined, "new sampling start clears lastDisconnect");
-            await host._agentOps.controlSampling("stop");
+            const interrupted = sampling.session;
+            interrupted.options.backend = "xrdap";
+            interrupted.capabilities = { drainOnStop: true };
+            interrupted.stop = async ({ discardPending = false } = {}) => {
+                assert.strictEqual(discardPending, false);
+                send(first + 40, 11);
+                return true;
+            };
+            interrupted.connectionFailed = true;
+            interrupted.handlers.onDisconnect(
+                Object.assign(new Error("Probe stopped"), { code: "XRDAP_SAMPLING_STOPPED" })
+            );
+            await sampling.stopPromise;
+            assert.strictEqual(archive.status(scope).rows, 3);
 
             await archive.flush();
             await history.request("archiveProgress", [{ dataPath: archive.dataPath, bytes: archive.indexedBytes }]);
@@ -613,12 +854,12 @@ function fixture() {
                 const result = await history.request("viewport", [
                     scope,
                     ["tick"],
-                    { min: first, max: first + 20 },
+                    { min: first, max: first + 40 },
                     100
                 ]);
                 assert.deepStrictEqual(
                     decodeViewport(result.series).flatMap(({ arr }) => arr.map(({ v }) => v)),
-                    [7, 9]
+                    [7, 9, 11]
                 );
                 await history.request("remove", [scope]);
                 host._livePanels.delete(1);

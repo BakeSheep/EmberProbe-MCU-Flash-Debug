@@ -77,6 +77,11 @@ registerWorkerSessionFactory("probe-rs", (config, handlers) => {
     return new ProbeRsSamplingSession(config, handlers);
 });
 
+registerWorkerSessionFactory("xrdap", (config, handlers) => {
+    const { XrDapSamplingSession } = require("../xrdapSession");
+    return new XrDapSamplingSession(config, handlers);
+});
+
 module.exports = {
     registerWorkerSessionFactory,
     unregisterWorkerSessionFactory,
