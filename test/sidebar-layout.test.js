@@ -128,6 +128,228 @@ scenario("List all installed CubeMX2 pack versions and warn only for incompatibl
     }
 });
 
+scenario("MCU configuration puts hardware backend first under manual config with unique Codicon icons", () => {
+    const view = render(
+        getModernWebviewContent({ ...configured, backend: "probe-rs", probeRsChip: "STM32C593RGT6" }, "zh")
+    );
+    try {
+        view.assertHealthy();
+        const row = (command) =>
+            view.document.querySelector(`#mcuConfigSection [data-command="mcu-vscode.${command}"]`);
+        const treeChildren = Array.from(view.document.querySelector("#mcuConfigSection > .tree").children);
+        assert.equal(treeChildren[0].dataset.command, "mcu-vscode.autoDetect");
+        assert.ok(treeChildren[1].classList.contains("tree-divider"));
+        assert.equal(treeChildren[2].dataset.command, "mcu-vscode.selectBackend");
+        const mcuIcons = Array.from(
+            view.document.querySelectorAll("#mcuConfigSection svg.codicon-svg"),
+            (icon) => icon.innerHTML
+        );
+        assert.equal(mcuIcons.length, 9);
+        assert.equal(new Set(mcuIcons).size, 9, "Every MCU configuration item must use a distinct Codicon");
+        assert.equal(row("selectBackend").querySelector("small").textContent, "probe-rs");
+        assert.equal(row("selectProbeRsChip").querySelector("small").textContent, "STM32C593RGT6");
+        assert.equal(row("selectProbeRsChip").hidden, false);
+        assert.equal(row("selectMcuCore").hidden, true);
+        assert.equal(view.document.getElementById("mcuConfigSummary").textContent, "STM32C593RGT6 · ST-Link");
+        row("selectProbeRsChip").click();
+        assert.ok(view.messages.some((message) => message.cmd === "mcu-vscode.selectProbeRsChip"));
+        row("selectBackend").click();
+        assert.ok(view.messages.some((message) => message.cmd === "mcu-vscode.selectBackend"));
+        view.send({ type: "setLang", lang: "en" });
+        assert.ok(row("selectProbeRsChip").textContent.includes("probe-rs MCU model"));
+        // OpenOCD notices must not appear while probe-rs is selected.
+        view.send({ type: "openocdStatus", state: "missing", key: "oc.errNotFoundPath" });
+        assert.equal(view.document.getElementById("noticeGlobal").hidden, true);
+    } finally {
+        view.close();
+    }
+    const openocd = render(getModernWebviewContent({ ...configured, backend: "openocd" }, "en"));
+    try {
+        openocd.assertHealthy();
+        const row = (command) =>
+            openocd.document.querySelector(`#mcuConfigSection [data-command="mcu-vscode.${command}"]`);
+        assert.equal(row("selectMcuCore").hidden, false);
+        assert.equal(row("selectProbeRsChip").hidden, true);
+        openocd.send({ type: "openocdStatus", state: "missing", key: "oc.errNotFoundPath" });
+        assert.equal(openocd.document.getElementById("noticeGlobal").hidden, false);
+        openocd.send({ type: "backendStatus", backend: "probe-rs", chip: "STM32H750VB" });
+        assert.equal(row("selectMcuCore").hidden, true);
+        assert.equal(row("selectProbeRsChip").hidden, false);
+        assert.equal(openocd.document.getElementById("noticeGlobal").hidden, true);
+    } finally {
+        openocd.close();
+    }
+    const missing = render(getModernWebviewContent({ ...configured, backend: "probe-rs" }, "en"));
+    try {
+        missing.assertHealthy();
+        assert.equal(missing.document.getElementById("mcuConfigSummary").textContent, "");
+    } finally {
+        missing.close();
+    }
+});
+
+scenario("A backend settings notification updates the chip row and summary in place", () => {
+    const page = render(getModernWebviewContent(configured, "en"));
+    try {
+        const chip = page.document.querySelector('[data-command="mcu-vscode.selectProbeRsChip"] .row-copy > small');
+        const summary = page.document.getElementById("mcuConfigSummary");
+        page.send({
+            type: "probeOperationStatus",
+            backend: { backend: "probe-rs", chip: "STM32F407VGTx", pending: false },
+            operations: {}
+        });
+        assert.equal(chip.textContent, "STM32F407VGTx");
+        assert.match(summary.textContent, /STM32F407VGTx/);
+        page.send({ type: "backendStatus", backend: "probe-rs", chip: "", pending: false });
+        assert.equal(chip.dataset.i18n, "common.notSelected");
+        assert.equal(summary.textContent, "");
+        page.assertHealthy();
+    } finally {
+        page.close();
+    }
+});
+
+scenario("Explain unavailable hardware actions and offer a switch when the probe is idle", () => {
+    const page = render(getModernWebviewContent(configured, "zh"));
+    try {
+        const status = {
+            type: "backendStatus",
+            backend: "probe-rs",
+            capabilities: { flash: { state: "unsupported", reason: "backend.flash", action: "switchToOpenOcd" } }
+        };
+        page.send(status);
+        const download = page.document.querySelector('[data-command="mcu-vscode.download"]');
+        const noticeId = download.getAttribute("aria-describedby");
+        const card = () => page.document.getElementById(noticeId);
+        assert.match(card().textContent, /暂不支持烧录/);
+        assert.equal(card().parentElement.id, "noticeFlash");
+        assert.ok(card().matches(".notice"));
+        const messageCount = page.messages.length;
+        download.click();
+        assert.equal(page.messages.length, messageCount);
+        card().querySelector(".notice-action").click();
+        assert.equal(page.messages.at(-1).cmd, "mcu-vscode.switchToOpenOcd");
+        page.send({ type: "probeOperationStatus", operations: { liveWatch: true }, backend: status });
+        assert.equal(card().querySelector(".notice-action").disabled, true);
+        page.send({ type: "setLang", lang: "en" });
+        assert.match(card().textContent, /Flashing is unavailable/);
+        page.send({ type: "backendStatus", backend: "openocd", unavailable: {} });
+        assert.equal(card(), null);
+        assert.equal(download.hasAttribute("aria-disabled"), false);
+        page.assertHealthy();
+    } finally {
+        page.close();
+    }
+});
+
+scenario("Explain blocked sampling in the sidebar and keep its stop control available during a backend switch", () => {
+    const page = render(getModernWebviewContent(configured, "en"));
+    try {
+        const toggle = page.document.getElementById("liveToggle");
+        const status = { type: "backendStatus", backend: "probe-rs" };
+        for (const [reason, action] of [
+            ["native.chipRequired", "selectChip"],
+            ["backend.helperUnavailable", "installHelper"]
+        ]) {
+            page.send({ ...status, capabilities: { sampling: { state: "blocked", reason, action } } });
+            const card = page.document.getElementById(toggle.getAttribute("aria-describedby"));
+            assert.ok(card?.matches("#noticeConfig .notice"));
+            const before = page.messages.length;
+            toggle.click();
+            assert.equal(page.messages.length, before);
+        }
+        page.send({
+            ...status,
+            pending: true,
+            capabilities: {
+                sampling: { state: "blocked", reason: "backend.switchPending", action: "stopProbeSession" }
+            }
+        });
+        assert.equal(toggle.hasAttribute("aria-disabled"), false);
+        toggle.click();
+        assert.equal(page.messages.at(-1).type, "liveToggle");
+        page.send({ ...status, pending: false, capabilities: { sampling: { state: "available" } } });
+        assert.equal(page.document.getElementById("noticeConfig").hidden, true);
+        page.assertHealthy();
+    } finally {
+        page.close();
+    }
+});
+
+scenario("Keep probe-rs detection available and consolidate capability cards in their feature sections", () => {
+    const page = render(getModernWebviewContent(configured, "en"));
+    try {
+        const blocked = { state: "blocked", reason: "native.chipRequired", action: "selectChip" };
+        const autoDetect = page.document.querySelector(".auto-row");
+        page.send({
+            type: "backendStatus",
+            backend: "probe-rs",
+            capabilities: {
+                autoDetect: { state: "available" },
+                flash: blocked,
+                debug: blocked,
+                chip: blocked,
+                sampling: blocked,
+                peripherals: blocked,
+                rtt: blocked,
+                rtos: { state: "unsupported", reason: "backend.rtos", action: "switchToOpenOcd" },
+                dataBreakpoints: { state: "unsupported", reason: "backend.dataBreakpoints", action: "switchToOpenOcd" }
+            }
+        });
+        assert.equal(autoDetect.getAttribute("aria-disabled"), null);
+        assert.match(autoDetect.textContent, /CubeMX project/);
+        autoDetect.click();
+        assert.equal(page.messages.at(-1).cmd, "mcu-vscode.autoDetect");
+        assert.equal(page.document.querySelector(".backend-hint"), null);
+        assert.equal(page.document.querySelectorAll("#noticeConfig > .notice").length, 1);
+        assert.match(page.document.querySelector("#noticeRtos > .notice").textContent, /RTOS task inspection/);
+        assert.equal(page.document.getElementById("noticeLive").hidden, true);
+        page.send({
+            type: "notice",
+            area: "config",
+            id: "mcu-vscode.autoDetect",
+            notice: {
+                level: "warning",
+                key: "native.detectNoMatch",
+                params: { model: "STM32C593RET6", project: "example.ioc2" },
+                actions: [{ label: { key: "native.pickChip" }, command: "mcu-vscode.selectProbeRsChip" }]
+            }
+        });
+        const result = page.document.querySelector("#noticeConfig .notice--warning");
+        assert.match(result.textContent, /STM32C593RET6 in example\.ioc2/);
+        result.querySelector(".notice-action").click();
+        assert.equal(page.messages.at(-1).cmd, "mcu-vscode.selectProbeRsChip");
+
+        // probe-rs hides the RTOS pause hint and omits target-state controls/banner in chip info.
+        assert.equal(page.document.getElementById("rtosStatus").textContent.trim(), "");
+        page.send({
+            type: "rtosDebugStatus",
+            state: "paused",
+            sessionId: "native",
+            stopEpoch: 1,
+            supported: false,
+            backendUnsupported: true
+        });
+        assert.equal(
+            page.messages.some((message) => message.type === "rtosRefresh"),
+            false
+        );
+
+        page.send({ type: "chipInfo", info: { backend: "probe-rs", core: "Cortex-M7", targetState: "running" } });
+        assert.equal(page.document.querySelector(".chip-state-stat"), null);
+        assert.equal(page.document.querySelector('[data-chip-action="pause"]'), null);
+        assert.equal(page.document.getElementById("native-chip-controls"), null);
+        assert.equal(page.document.querySelector(".backend-hint"), null);
+        page.send({ type: "chipInfo", info: { core: "Cortex-M7", targetState: "running" } });
+        assert.ok(page.document.querySelector(".chip-state-stat"));
+        assert.ok(page.document.querySelector('[data-chip-action="pause"]'));
+        assert.equal(page.document.getElementById("native-chip-controls"), null);
+        page.assertHealthy();
+    } finally {
+        page.close();
+    }
+});
+
 scenario("Keep CubeMX executable paths in machine-wide User settings rather than the sidebar", () => {
     const properties = Object.assign(
         {},
@@ -174,9 +396,8 @@ try {
     const agents = doc.getElementById("agentConfigSection");
     assert.strictEqual(agents.open, false);
     assert.strictEqual(agents.parentElement, config.parentElement);
-    assert.strictEqual(doc.getElementById("skillStatus").closest("details"), agents);
-    assert.strictEqual(doc.getElementById("skillStatus").closest("#memoryAnalysisSection"), null);
-    assert.strictEqual(doc.querySelector(".skill-row, .skill-tree"), null);
+    assert.strictEqual(doc.getElementById("agentWorkspaceAccess").closest("details"), agents);
+    assert.strictEqual(doc.getElementById("skillStatus"), null);
     const optional = agents.querySelector(":scope > summary > .tag");
     assert.strictEqual(optional.textContent, "Optional");
     assert.strictEqual(view.window.getComputedStyle(optional).borderRadius, "4px");
@@ -311,10 +532,10 @@ scenario("Workspace access stays first, follows host state and can retry failed 
         assert.strictEqual(control.getAttribute("aria-labelledby"), "agentWorkspaceAccessLabel");
         assert.strictEqual(doc.getElementById("agentWorkspaceAccessLabel").textContent, "工作区 Agent 访问");
         assert.strictEqual(control.disabled, true, "wait for authoritative access and workspace availability");
-        page.send({ type: "agentAccess", access: "unset", enabled: false, card: "" });
+        page.send({ type: "agentAccess", enabled: false });
         assert.strictEqual(control.disabled, true);
         page.send({ type: "agentPermissions", fullAccess: false, available: true });
-        assert.strictEqual(control.disabled, false, "the switch exists even without skills or MCP configuration");
+        assert.strictEqual(control.disabled, false, "workspace access is available before configuring a client");
         control.click();
         assert.deepStrictEqual(page.messages.at(-1), {
             type: "executeCommand",
@@ -329,25 +550,60 @@ scenario("Workspace access stays first, follows host state and can retry failed 
         page.send({ type: "commandError", cmd: "mcu-vscode.enableAgentAccess" });
         assert.strictEqual(control.disabled, false, "failed changes can be retried");
         control.click();
-        page.send({ type: "agentAccess", enabled: true, card: "enabled" });
+        page.send({ type: "agentAccess", enabled: true });
         page.send({ type: "commandSuccess", cmd: "mcu-vscode.enableAgentAccess" });
         assert.strictEqual(control.getAttribute("aria-checked"), "true");
         assert.strictEqual(control.disabled, false);
         assert.strictEqual(doc.querySelector('#noticeGlobal [data-notice-id="agent-access"]'), null);
         control.click();
         assert.strictEqual(page.messages.at(-1).cmd, "mcu-vscode.disableAgentAccess");
-        page.send({ type: "agentAccess", enabled: false, card: "disabled" });
+        page.send({ type: "agentAccess", enabled: false });
         page.send({ type: "commandSuccess", cmd: "mcu-vscode.disableAgentAccess" });
         assert.strictEqual(control.getAttribute("aria-checked"), "false");
-        page.send({ type: "agentAccess", access: "unset", enabled: true, card: "" });
-        assert.strictEqual(control.getAttribute("aria-checked"), "true", "show access enabled by skills or MCP");
+        page.send({ type: "agentAccess", enabled: true });
+        assert.strictEqual(control.getAttribute("aria-checked"), "true", "show access enabled through MCP trust");
         page.send({ type: "agentPermissions", fullAccess: false, available: false });
         assert.strictEqual(control.disabled, true, "no access changes without an open, trusted workspace");
         page.send({ type: "setLang", lang: "en" });
         assert.strictEqual(doc.getElementById("agentWorkspaceAccessLabel").textContent, "Workspace Agent access");
         assert.strictEqual(control.getAttribute("aria-checked"), "true", "language changes preserve host state");
-        page.send({ type: "agentAccess", enabled: false, legacyGlobal: { version: "1.0.0" } });
-        assert.ok(doc.querySelector('#noticeGlobal [data-notice-id="agent-legacy"]'));
+        page.assertHealthy();
+    } finally {
+        page.close();
+    }
+});
+scenario("Offer workspace Skill cleanup in the global notice and clear it after removal", () => {
+    const page = render(getModernWebviewContent({}, "zh"));
+    try {
+        const cmd = "mcu-vscode.removeLegacySkills";
+        const notice = () => page.document.querySelector(`#noticeGlobal [data-notice-id="${cmd}"]`);
+        page.send({
+            type: "notice",
+            area: "global",
+            id: cmd,
+            notice: {
+                level: "warning",
+                key: "agent.legacySkillsFound",
+                dismissible: false,
+                actions: [{ label: { key: "agent.legacySkillsRemove" }, command: cmd }]
+            }
+        });
+        assert.strictEqual(
+            notice().querySelector(".notice-text").textContent,
+            "EmberProbe Agent Skills已不受支持，建议删除不受支持的Skills并换用MCP工具"
+        );
+        const action = notice().querySelector(".notice-action");
+        assert.strictEqual(action.textContent, "删除");
+        action.click();
+        assert.deepStrictEqual(page.messages.at(-1), { type: "executeCommand", cmd });
+        page.send({ type: "setLang", lang: "en" });
+        assert.strictEqual(
+            notice().querySelector(".notice-text").textContent,
+            "EmberProbe Agent Skills are no longer supported. We recommend deleting them and switching to MCP tools."
+        );
+        assert.strictEqual(notice().querySelector(".notice-action").textContent, "Delete");
+        page.send({ type: "noticeClear", area: "global", id: cmd });
+        assert.strictEqual(notice(), null);
         page.assertHealthy();
     } finally {
         page.close();

@@ -15,13 +15,16 @@ const { SamplingArchive } = require("../src/services/samplingArchive");
 const elfSymbols = require("../src/elfSymbols");
 const { decodeViewport } = require("../src/webview/liveWatch/chartTransport");
 const { SamplingCoordinator } = require("../src/services/samplingCoordinator");
-const { args } = require("../skills/mcu-variables/scripts/sampling");
+const { SamplingConfiguration } = require("../src/services/samplingConfiguration");
 const { FakeClock } = require("./helpers/fake-clock");
 const { fakeXrDap } = require("./helpers/fake-xrdap");
 const { createAgentRoutes } = require("../src/services/agentRoutes");
 const { XrDapSamplingSession } = require("../src/xrdapSession");
 const { getXrDapNative } = require("../src/xrdapNative");
 const { WriteAuthorization } = require("../src/writeAuthorization");
+const { BackendRegistry } = require("../src/backends/registry");
+const { BackendRouter } = require("../src/backends/router");
+const { createOpenOcdBackend } = require("../src/backends/openocd");
 
 class Session {
     constructor(options, handlers) {
@@ -98,7 +101,7 @@ function fixture(SessionClass = Session) {
         activeReadPlan: () => [{ name: "tick", address: 0x20000000, size: 4 }],
         treesClosed: () => false
     });
-    return { provider, sidebar, chart, config };
+    return { provider, sidebar, chart, config, vscode };
 }
 
 async function testAgentTemporaryXrDap() {
@@ -107,7 +110,7 @@ async function testAgentTemporaryXrDap() {
     actualNative.available = true;
     try {
         for (const serial of [false, true]) {
-            const { provider, config } = fixture(
+            const { provider, config, vscode } = fixture(
                 class {
                     constructor() {
                         assert.fail("Expected a native temporary session");
@@ -115,6 +118,10 @@ async function testAgentTemporaryXrDap() {
                 }
             );
             const device = fakeXrDap();
+            const registry = new BackendRegistry();
+            registry.register(createOpenOcdBackend(provider, { vscode }));
+            provider._backendRouter = new BackendRouter({ registry });
+            provider._resolveTclPort = async () => assert.fail("Native XR-DAP does not need a Tcl port");
             const clock = new FakeClock();
             const address = 0x20000000;
             const uid = 0x1fff7a10;
@@ -292,22 +299,6 @@ async function testAgentTemporaryXrDap() {
         }
     });
 
-    for (const invalid of [
-        [],
-        ["--start", "--stop"],
-        ["--start", "--start"],
-        ["--status", "--interval", "100"],
-        ["--start", "--interval", "4"],
-        ["--start", "--interval", "10001"],
-        ["--start", "--interval", "5.5"],
-        ["--start", "--interval", "NaN"],
-        ["--workspace"],
-        ["--unknown"]
-    ])
-        assert.throws(() => args(invalid));
-    assert.deepStrictEqual(args(["--start", "--interval", "5"]).params, { intervalMs: 5 });
-    assert.deepStrictEqual(args(["--start", "--interval", "250"]).params, { intervalMs: 250 });
-
     const { provider: p, sidebar, chart } = fixture();
     assert.strictEqual((await p._agentOps.controlSampling("status")).running, false);
     assert.strictEqual(sidebar.length, 0, "status queries must not mutate UI state");
@@ -351,6 +342,25 @@ async function testAgentTemporaryXrDap() {
         chart.at(-1).intentEnabled
     );
     await p._agentOps.controlSampling("stop");
+
+    await scenario("Live Watch stops stale startup after ELF or RTT waits", async () => {
+        for (const waitFor of ["elf", "rtt"]) {
+            const { provider, config, vscode } = fixture();
+            provider._samplingConfiguration = new SamplingConfiguration({ host: provider, vscode });
+            let resume;
+            const pending = new Promise((resolve) => (resume = resolve));
+            if (waitFor === "elf") provider._elfService = { workerPath: "fixture", ready: () => pending };
+            else Object.defineProperty(provider, "_rtt", { value: { yieldForRestart: () => pending } });
+            provider._resolveOpenOcdPath = () => assert.fail("Stale backend must not resolve OpenOCD");
+            const startup = provider._sampling.start(undefined, 100, "sidebar");
+            config.set("backend", "probe-rs");
+            resume();
+            await assert.rejects(startup, { code: "PROBE_CONFIGURATION_CHANGED" });
+            assert.equal(provider._sampling.session, null);
+            assert.equal(provider._sampling.intent, false);
+            assert.equal(provider._probeCoordinator.anyActive(), false);
+        }
+    });
 
     await scenario("Agent sampling settings use the Live Watch services and respect the clock lock", async () => {
         const { provider, chart, config } = fixture();
@@ -808,6 +818,7 @@ async function testAgentTemporaryXrDap() {
             };
             send(first, 7);
             sampling.session.options.backend = "xrdap";
+            sampling.session.capabilities = { drainOnStop: true };
             sampling.session.stop = async () => {
                 assert.strictEqual(sampling.intent, false);
                 send(first + 20, 9);
@@ -821,7 +832,8 @@ async function testAgentTemporaryXrDap() {
             assert.strictEqual(sampling.status().lastDisconnect, undefined, "new sampling start clears lastDisconnect");
             const interrupted = sampling.session;
             interrupted.options.backend = "xrdap";
-            interrupted.stop = async ({ discardPending }) => {
+            interrupted.capabilities = { drainOnStop: true };
+            interrupted.stop = async ({ discardPending = false } = {}) => {
                 assert.strictEqual(discardPending, false);
                 send(first + 40, 11);
                 return true;

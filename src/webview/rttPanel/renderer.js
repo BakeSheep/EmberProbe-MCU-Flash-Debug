@@ -17,6 +17,9 @@ const state = {
     selected: Number.isSafeInteger(saved.selected) ? saved.selected : null,
     history: {},
     pending: 0, // The id of the line being sent, 0 when none is.
+    resume: false,
+    pendingChannel: null,
+    resumeChannel: null,
     seq: 0,
     histPos: null,
     draft: ""
@@ -194,14 +197,22 @@ function recall(step) {
     }
     const to = Math.min(sent.length, Math.max(0, state.histPos + step));
     state.histPos = to === sent.length ? null : to;
+    state.resume = false;
     input.value = to === sent.length ? state.draft : sent[to];
 }
 
 function submit() {
     if (!api || input.disabled || state.pending !== 0 || state.selected === null) return;
     state.pending = ++state.seq;
+    state.pendingChannel = state.selected;
     showInputError("");
-    api.postMessage({ type: "rttSend", id: state.pending, channel: state.selected, text: input.value });
+    api.postMessage({
+        type: "rttSend",
+        id: state.pending,
+        channel: state.selected,
+        text: input.value,
+        ...(state.resume && state.resumeChannel === state.selected ? { resume: true } : {})
+    });
     renderInput();
 }
 
@@ -247,6 +258,7 @@ inputRow.addEventListener("submit", (event) => {
     submit();
 });
 input.addEventListener("input", () => {
+    state.resume = false;
     state.histPos = null;
     showInputError("");
 });
@@ -303,6 +315,8 @@ EmberProbeMessages.connect(window, {
     rttSendResult(message) {
         if (message.id !== state.pending) return;
         state.pending = 0;
+        state.resume = message.resume === true;
+        state.resumeChannel = state.resume ? state.pendingChannel : null;
         if (message.ok) {
             input.value = "";
             state.histPos = null;

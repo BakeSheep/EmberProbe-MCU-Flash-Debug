@@ -5,14 +5,22 @@ const { configuredFrequencyHz } = require("../samplingFrequency");
 const path = require("path");
 const { isDeepStrictEqual } = require("node:util");
 const { AjvJsonSchemaValidator } = require("@modelcontextprotocol/sdk/validation/ajv-provider.js");
-const { normalizeAdapterSpeed, normalizeCmsisDapQuirk } = require("../../skills/_emberprobe/probe-connection");
-const { ELF_EXTENSIONS } = require("../../skills/_emberprobe/target-detection");
+const { normalizeAdapterSpeed, normalizeCmsisDapQuirk } = require("../hardware/probeConnection");
+const { ELF_EXTENSIONS } = require("../hardware/targetDetection");
 const { SETTINGS, SETTING_SCHEMAS, HOST_CONFIRMATION_KEYS } = require("../workspaceSettings");
 const { normalizeRttSettings, resolveControlBlock } = require("../rttControlBlock");
 const { resolvePrettyPrinting } = require("./prettyPrinting");
 const { normalizeExternalTarget } = require("./externalDebugService");
+const { configuredBackend, configuredNativeHelper } = require("./hardwareBackend");
 
 const STATE_KEYS = { elf: "elfPath", svd: "svdPath", mcu: "mcuCore", debugger: "debugger", iocPath: "iocPath" };
+const AGENT_FORBIDDEN_KEYS = new Set([
+    "backend",
+    "samplingBackend",
+    "probeRsChip",
+    "probeRsNativePath",
+    "probeRsTargetDescription"
+]);
 let validateSettings;
 
 function normalizeSetting(key, value) {
@@ -20,7 +28,7 @@ function normalizeSetting(key, value) {
     if (key === "rtos") return normalizeRtos(value);
     if (key === "adapterSpeedKhz") return normalizeAdapterSpeed(value);
     if (key === "cmsisDapQuirk") return normalizeCmsisDapQuirk(value);
-    // The configuration skill has historically sent these settings as strings.
+    // Normalize values from callers that serialize these settings as strings.
     if ((key === "sampleFrequencyHz" || key === "tclPort") && typeof value === "string" && value.trim())
         return Number(value);
     return value;
@@ -79,6 +87,8 @@ class ConfigurationStore {
             mcu: this.context.workspaceState.get(this.cacheKeys.mcuCore) || "",
             svd: this.context.workspaceState.get(this.cacheKeys.svdPath) || "",
             probeSerial: "",
+            backend: configuredBackend(cfg),
+            probeRsNativePath: configuredNativeHelper(cfg),
             iocPath: this.context.workspaceState.get("mcu.iocPath") || "",
             sampleFrequencyHz: configuredFrequencyHz(cfg)
         };
@@ -196,6 +206,14 @@ class ConfigurationStore {
         };
         const settings = {};
         for (const [key, value] of Object.entries(values)) {
+            if (AGENT_FORBIDDEN_KEYS.has(key))
+                throw Object.assign(
+                    new Error(`Configuration key cannot be modified through the Agent Bridge: ${key}`),
+                    {
+                        code: "CONFIG_KEY_FORBIDDEN",
+                        retryable: false
+                    }
+                );
             if (Object.hasOwn(SETTINGS, key)) settings[key] = normalizeSetting(key, value);
             else if (!Object.hasOwn(STATE_KEYS, key))
                 throw Object.assign(new Error("Unsupported configuration key: " + key), { code: "UNSUPPORTED_CONFIG" });

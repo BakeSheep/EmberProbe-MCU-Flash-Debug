@@ -23,8 +23,8 @@ const {
     flashClockTracker,
     flashPhaseFromLine,
     isTentativeFlashPhase
-} = require("../skills/_emberprobe/openocd-flash");
-const { diagnoseOpenOcdFailure } = require("../skills/_emberprobe/openocd-diagnostics");
+} = require("../src/hardware/openocdFlash");
+const { diagnoseOpenOcdFailure } = require("../src/hardware/openocdDiagnostics");
 const { ProbeCoordinator } = require("../src/probeCoordinator");
 const { FlashAuthorization } = require("../src/flashAuthorization");
 const { AgentFlashService } = require("../src/services/agentFlashService");

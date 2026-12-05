@@ -176,12 +176,12 @@ function renderUnlimited(syncInput) {
     });
     paintFrequencyPosition(index, false);
     $("frequencyToggle").setAttribute("aria-label", t("lw.frequencyPresets"));
-    if (unlimited && unlimitedState.suppressed) field.title = t("lw.unlimitedSuppressed");
+    if (unlimited && unlimitedState.suppressed)
+        field.title = t(unlimitedState.suppressed === "runtime" ? "lw.runtimeSamplingLimit" : "lw.unlimitedSuppressed");
     else if (unlimitedState.active && unlimitedState.limitedBy)
-        field.title =
-            t("lw.unlimitedTitle") +
-            " — " +
-            t(unlimitedState.limitedBy === "host" ? "lw.unlimitedByHost" : "lw.unlimitedByProbe");
+        field.title = `${t("lw.unlimitedTitle")} — ${t(
+            unlimitedState.limitedBy === "host" ? "lw.unlimitedByHost" : "lw.unlimitedByProbe"
+        )}`;
     else field.title = unlimited ? t("lw.unlimitedTitle") : "";
 }
 function paintFrequencyPosition(position, preview) {
@@ -287,7 +287,7 @@ function applyUnlimitedStatus(m) {
 function selectedFrequencyHz() {
     var value = Number($("frequency").value);
     if (!Number.isFinite(value) || value <= 0) value = requestedFrequencyHz;
-    return Math.min(samplingSpeedControl.maxFrequencyHz(), Math.max(0.1, Math.round(value * 10) / 10));
+    return samplingSpeedControl.clampFrequencyHz(value);
 }
 var TYPES = window.EmberProbeRuntime.SUPPORTED_TYPES,
     Styles = window.EmberProbeSeriesStyles,

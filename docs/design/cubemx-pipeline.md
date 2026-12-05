@@ -4,7 +4,7 @@
 
 ## 工具发现与工程识别
 
-侧栏工程选择器和自动配置均识别 `.ioc` 与 `.ioc2`。后台检测保留有效选择，只自动接受唯一候选。用户显式发起检测且存在多个候选时，由用户选择。所选工程决定工具状态和固件包检查方式。两种工程格式都参与目标识别，CubeMX2 的 `mcuUID` 指定器件，工程目录限定 ELF 排序范围。扩展与随包 Skills 共用识别规则。
+侧栏工程选择器和自动配置均识别 `.ioc` 与 `.ioc2`。后台检测保留有效选择，只自动接受唯一候选。用户显式发起检测且存在多个候选时，由用户选择。所选工程决定工具状态和固件包检查方式。两种工程格式都参与目标识别，CubeMX2 的 `mcuUID` 指定器件，工程目录限定 ELF 排序范围。侧栏与 MCP 共用识别规则。
 
 `emberprobe.cubemx2Path` 指向 CubeMX2 启动器，如 `stm32cubemx2-1.1.2.exe`。发现顺序如下。
 
@@ -72,13 +72,13 @@ Agent 展示工程和变更计划，等待用户明确答复后提交绑定计�
 
 ## Agent 接口
 
-| 操作 | MCP 工具 | `mcu-cubemx` 脚本 |
-| --- | --- | --- |
-| 查看芯片、外设、引脚与导出设置 | `cubemx_inspect` | `--inspect`，可用 `--prefix` 过滤内部文件 |
-| 运行只读 CubeMX2 查询 | `cubemx_query` | `--query --operations '<json>'` 或 `--operations-file` |
-| 在暂存副本准备配置变更 | `cubemx_prepare`（`operations`） | `--prepare --operations-file ops.json` |
-| 按确认计划生成 | `cubemx_start` / `cubemx_execute`（`candidateHash`） | `--start --candidate-hash <hash> --confirm <id>` |
-| 检查一致性 | `cubemx_check` | `--check [--deep]` |
+| 操作 | MCP 工具 |
+| --- | --- |
+| 查看芯片、外设、引脚与导出设置 | `cubemx_inspect` |
+| 运行只读 CubeMX2 查询 | `cubemx_query` |
+| 在暂存副本准备配置变更 | `cubemx_prepare`（`operations`） |
+| 按确认计划生成 | `cubemx_start` / `cubemx_execute`（`candidateHash`） |
+| 检查一致性 | `cubemx_check` |
 
 操作示例为 `{ "command": "peripherals enable", "args": { "peripheral": "USART1", "mode": "Async" } }`。选项名不带短横线，标志以 `true` 表示。宿主负责提供工程路径与端口，拒绝调用方传入 `project-path`、`port` 和 `host`。`src/services/cubemx2Commands.js` 定义允许的外设、引脚、时钟、NVIC、DMA、EXTI、中间件、软件配置和构建目标操作，也允许相关的只读实用查询。创建或删除项目、安装包、启用中间件组件、`generate` 和 `save` 由宿主管理或留给应用界面。
 

@@ -119,7 +119,7 @@ XR-DAP 的独立芯片读取、控制与故障诊断沿用 `chipInfo` 租约。�
 ## Agent 与命令行
 
 - `config.get` 返回 `selectedProbe`。`probe.list` 只读取系统 USB 元数据，并用 `selected: true` 标记当前所选设备。
-- Agent 按用户指定的设备，通过 `probe.select` 提交 `probe.list` 返回的准确设备 ID。MCP 入口为 `probe_select`，命令行入口为 `mcu-config --select-probe`。两者复用侧栏选择服务，重新核对设备是否连接、是否可区分及当前连接是否可编辑，再写入工作区记录。选择异族设备时，沿用侧栏更换默认接口脚本的规则。
+- Agent 按用户指定的设备，通过 MCP 的 `probe_select` 提交 `probe_list` 返回的准确设备 ID。该工具复用侧栏选择服务，重新核对设备是否连接、是否可区分及当前连接是否可编辑，再写入工作区记录。选择异族设备时，沿用侧栏更换默认接口脚本的规则。
 - `config.set` 可更新 `adapterSpeedKhz` 和 `cmsisDapQuirk`，MCP 入口为 `config_set`。更改前沿用连接可编辑性检查。`cmsisDapQuirk` 在 `config.get` 快照中可读，支持 `auto`、`enable` 和 `disable`，仅对 `cmsis-dap` 家族在探针与后端参数之后注入 `-c "cmsis-dap quirk enable|disable"`。`auto` 保留脚本默认行为。该设置用于烧录、芯片信息、Fault 与托管或独立会话。烧录、校验脚本的显式序列号、速度和协议参数按单次操作解析。预检记录参数来源与错误，其职责限于检查连接配置。
 
 ## 探针通信失败与退出确认

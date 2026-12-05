@@ -121,7 +121,7 @@ const { waitFor } = require("./helpers/wait");
         assert.strictEqual(await sendMeta({ "X-EmberProbe-Channel": "mcp" }, ""), 401);
         assert.strictEqual(metas.length, 0, "unauthenticated requests never reach the handler");
         assert.strictEqual(await sendMeta(skillHeaders), 200);
-        assert.deepStrictEqual(metas.pop(), { channel: "skill", skillRoot: "C:\\用户\\proj\\.agents\\skills" });
+        assert.deepStrictEqual(metas.pop(), { channel: "skill" });
         assert.strictEqual(
             await sendMeta({ "X-EmberProbe-Channel": "MCP", "X-EmberProbe-Client": encodeURIComponent("Code/1.99") }),
             200

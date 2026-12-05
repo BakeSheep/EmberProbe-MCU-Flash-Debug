@@ -4,11 +4,27 @@
 
 ## 烧录命令
 
-侧边栏下载与 Agent `flash.execute` 共用 `skills/_emberprobe/openocd-flash.js` 生成的 OpenOCD 命令。整体仍由 OpenOCD 自带的 `program <elf> verify reset exit` 执行，target 复位事件、work-area 备份、最终校验与复位运行保持不变，在其 `flash write_image erase` 前后控制烧录时钟。
+侧边栏下载与 Agent `flash.execute` 共用 `src/hardware/openocdFlash.js` 生成的 OpenOCD 命令。整体由 OpenOCD 自带的 `program <elf> verify reset exit` 执行，在 `flash write_image erase` 前后控制烧录时钟。
 
 每次下载都正常执行擦除、写入、校验和复位运行，即使镜像与目标 Flash 完全一致也会重新烧录。烧录前不再通过 CRC 比较跳过擦写，Agent 结果为 `programming.unchanged: false`。
 
 新增 GD32、APM32、CH32 和 AT32 目标写入前检查整份镜像。侧栏与 Agent 从授权或下载快照读取 ELF 的文件段和加载地址。托管 GDB 在首个下载命令之前检查全部镜像，并从已检查的快照下载。ELF 使用文件内容的加载地址，HEX 和 BIN 同时考虑配置中的偏移或基址。检查只采用当前 OpenOCD 目标探测到的 Flash Bank。区间落入空洞、超出 Flash 边界或 Bank 无法探测时停止该批下载，首个擦除或写入尚未开始。
+
+## probe-rs 烧录与校验
+
+原生 launch 在复位并暂停目标时即记录恢复责任。即使 GDB 尚未连接，停止会话也会尝试恢复目标。普通 attach 保留连接前已暂停的状态。helper 退出后，宿主释放租约；若恢复失败或缺少目标清理回执，停止操作报告错误，提示目标状态未知。无法确认进程退出时继续保留租约。
+
+多镜像操作的失败回执保留失败阶段、各镜像已校验或结果未知的状态、已校验字节数及复位结果，供宿主诊断。
+
+侧栏下载、右键下载及 Agent 烧录和校验通过 `NativeFlashService` 使用独立事务。使用[内置型号及算法表](native-sampling.md#随附目标和烧录算法)，要求显式选择带可验证序列号的 USB 探针并使用 SWD。单核调试 launch 复用原生事务，并在烧录后继续使用原探针会话。不支持的目标、指定自定义 YAML 或 helper 版本过旧时，以烧录提示卡反馈。`loadFiles: []` 跳过烧录能力检查。未显式设置 `adapterSpeedKhz` 时，probe-rs 烧录与调试 launch 按探针类型默认请求更高 SWD 时钟（ST-Link / J-Link 8000 kHz，CMSIS-DAP 4000 kHz；超出探针支持上限时由 helper 阶梯降频），并复用随附 helper 校验时的摘要避免重复哈希。侧栏下载时复用 `"EmberProbe"` 伪终端实时输出连接信息、分阶段百分比进度与最终写入/校验耗时统计。
+
+helper 检查私有 ELF 快照的 SHA-256，读取所有非空 PT_LOAD 的物理加载地址。包含加载数据的分配节需要有完整的 PT_LOAD 文件偏移和虚拟地址映射，否则在打开探针前拒绝镜像。每个加载段必须完整落入内部 Flash Bank，区间不得重叠。锁定版本的内置算法必须覆盖整个 Bank，且擦除边界不能越过 Bank。完成镜像检查后才打开探针，复核设备 ID、出厂 Flash 容量及 UID。H750 依据 [RM0433](https://www.st.com/resource/en/reference_manual/dm00314099.pdf)，F407 依据 [RM0090](https://www.st.com/resource/en/reference_manual/dm00031020.pdf)。
+
+Agent 生成计划时只检查镜像、helper、算法和已选 USB 探针的系统枚举信息。一次性确认绑定后端、探针、MCU 型号、请求时钟、helper 和算法摘要及 ELF 指纹。确认后取得探针租约，重建同一计划，再连接目标并读取设备身份和实际时钟。连接会清除硬件断点，并可能改变 MCU 的调试设置。记住的授权还绑定首次成功烧录时的 MCU UID 和实际时钟，后续执行在擦写前复核两者，变化后重新确认。烧录和校验从已经检查的 Session 消费一次计划，执行前再次核对 MCU UID。校验逐字节比对 Flash，保持核的运行状态。烧录擦除镜像涉及的扇区，保留扇区中镜像范围外的字节，读回通过后复位并记录固件指纹。侧栏下载终端关闭时取消 helper，确认进程退出后才归还探针租约。若取消时已开始擦写，清除固件指纹并报告结果未知。
+
+写入开始后，如果通信中断或读回失败，清除旧固件记录并报告失败阶段。结果按输入镜像索引保留已完整读回的条目，其余受影响项为未知。全部读回后复位失败时，单独报告复位失败和已确认的镜像。进程退出确认前保留探针租约，失败不会自动重写或切换后端。
+
+调试 launch 接受默认 ELF 或显式 `loadFiles`，最多 32 个 ELF、Intel HEX、BIN 文件，总输入上限 64 MiB。非空区间必须落入内部 Bank。复制每段数据前检查重叠和累计加载字节数，累计上限为内部 Bank 容量。ELF 和 HEX 应用有符号偏移，BIN 需要基址。连接目标前对比新镜像与主 ELF 的重叠区段，擦写前对比板上未被覆盖的主 ELF 区段。烧录后读回整批镜像并复位到暂停，再读回比对主 ELF 的全部 Flash 区段，包括擦除扇区内由烧录器保留的数据。校验通过后才向宿主交付 GDB 端点。启动请求一旦可能擦写，缺少有效回执时清除旧固件记录并报告结果未知。helper 明确报告的擦写前失败保留旧记录。F5 的 `preLaunchTask` 结束后才进入上述过程，GDB 执行的 `preLaunchCommands` 不能用于原生烧录预处理。
 
 ## 烧录时钟
 

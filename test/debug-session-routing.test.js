@@ -5,7 +5,6 @@ const { DebugSessionBridge } = require("../src/services/debugSessionBridge");
 const { DebugControlService } = require("../src/services/debugControlService");
 const { RtosViewService } = require("../src/services/rtosViewService");
 const { createAgentRoutes } = require("../src/services/agentRoutes");
-const { args, request } = require("../skills/mcu-debug-control/scripts/debug");
 const { loadProvider } = require("./helpers/load-provider");
 
 (async () => {
@@ -141,20 +140,6 @@ const { loadProvider } = require("./helpers/load-provider");
     assert.strictEqual(bridge.activeSession, b);
     bridge.dispose();
 
-    const operation = request(args(["--select", "--group", "dual", "--core", "1"]));
-    assert.deepStrictEqual(operation, {
-        method: "debug.select",
-        params: { sessionId: undefined, serverGroup: "dual", targetProcessor: 1 }
-    });
-    assert.strictEqual(request(args(["--select", "--session", "core0"])).params.sessionId, "core0");
-    for (const argv of [
-        ["--select"],
-        ["--select", "--core", "1"],
-        ["--status", "--session", "core0"],
-        ["--select", "--group", "dual", "--core", "-1"],
-        ["--select", "--session", "core0", "--thread", "1"]
-    ])
-        assert.throws(() => args(argv));
     const routes = createAgentRoutes({ _selectDebugSession: (value) => value });
     assert.deepStrictEqual(routes["debug.select"]({ sessionId: "one" }), { sessionId: "one" });
     const Provider = loadProvider();
@@ -201,7 +186,7 @@ const { loadProvider } = require("./helpers/load-provider");
     assert.strictEqual(host._debugSamplingScope("watch"), "watch");
     host._syncDebugSampleContext();
     console.log(
-        "Explicit per-session routing: independent states, stale reads/tasks, writes, stop, CLI and ELF guards passed"
+        "Explicit per-session routing: independent states, stale reads/tasks, writes, stop and ELF guards passed"
     );
 })().catch((error) => {
     console.error(error);

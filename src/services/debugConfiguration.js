@@ -3,7 +3,7 @@
 const fs = require("fs");
 const path = require("path");
 const { performance } = require("perf_hooks");
-const { normalizeRtos, normalizeTargetSelection } = require("../../skills/_emberprobe/openocd-launch");
+const { normalizeRtos, normalizeTargetSelection } = require("../hardware/openocdLaunch");
 const { resolvePrettyPrinting } = require("./prettyPrinting");
 const { normalizeDebugImages } = require("./debugImages");
 const { normalizeExternalConfiguration } = require("./externalDebugService");
@@ -137,6 +137,8 @@ function validateDebugConfiguration(config, folder) {
     delete result.__emberprobeExplicitDownloadSpeed;
     delete result.__emberprobeBackendKind;
     delete result.__emberprobeFlashBounds;
+    delete result.__emberprobeNativeDebug;
+    delete result.__emberprobeNativeElfSha256;
     return result;
 }
 

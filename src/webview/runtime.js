@@ -1346,7 +1346,7 @@
             fresh:
                 message.source === "dap"
                     ? message.snapshotReady === true
-                    : message.source === "openocd" && message.canRead === true
+                    : !!message.source && message.source !== "none" && message.canRead === true
         };
     }
     return {

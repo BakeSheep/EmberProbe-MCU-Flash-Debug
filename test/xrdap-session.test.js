@@ -955,6 +955,7 @@ function testRateTitleXrDapFormatting() {
     });
     ctrl.receiveStatus({
         backend: "xrdap",
+        limits: { minFrequencyHz: 0.1, maxFrequencyHz: 100000 },
         running: true,
         xrdapDroppedFrames: 0,
         xrdapSkippedTicks: 0,

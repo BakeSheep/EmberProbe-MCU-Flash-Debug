@@ -5,11 +5,11 @@ const { scenario } = require("./helpers/scenario");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const targets = require("../skills/_emberprobe/target-detection");
-const { probeCandidates } = require("../skills/_emberprobe/probe-detection");
+const targets = require("../src/hardware/targetDetection");
+const { probeCandidates } = require("../src/hardware/probeDetection");
 const { extractProjectParts, DeviceIdentityService } = require("../src/services/deviceIdentityService");
 const autoDetect = require("../src/autoDetect");
-const flashCommon = require("../skills/_emberprobe/flash-common");
+const flashCommon = require("../src/hardware/flashCommon");
 const { ConfigurationStore } = require("../src/services/configurationStore");
 const { CubeMxConfiguration } = require("../src/services/cubemxConfiguration");
 const { AgentOperations } = require("../src/services/agentOperations");
@@ -323,13 +323,14 @@ const noProbe = async () => ({ probe: "", candidates: [], notes: [] });
             assert.strictEqual(targets.sourcePriority(project), 0);
             assert.strictEqual(targets.deviceField(content), "STM32C593RET6");
             assert.deepStrictEqual(extractProjectParts(content), ["STM32C593RET6"]);
+            assert.deepStrictEqual(await autoDetect.cubeMxChipModels(project), ["STM32C593RET6"]);
             const detected = await autoDetect.detectWorkspace(v, { detectProbe: noProbe });
             assert.strictEqual(detected.mcu, "stm32c5x.cfg");
             assert.strictEqual(detected.elf, image);
             assert.strictEqual(detected.mcuSource, project);
-            const skill = flashCommon.inferTargetDetails(cubeRoot);
-            assert.strictEqual(skill.target, detected.mcu);
-            assert.strictEqual(skill.projectDir, path.dirname(project));
+            const preflight = flashCommon.inferTargetDetails(cubeRoot);
+            assert.strictEqual(preflight.target, detected.mcu);
+            assert.strictEqual(preflight.projectDir, path.dirname(project));
             const identity = new DeviceIdentityService();
             assert.strictEqual(identity.resolve({ workspacePath: cubeRoot }).device, "STM32C593RET6");
             assert.strictEqual((await identity.resolveAsync({ workspacePath: cubeRoot })).device, "STM32C593RET6");
@@ -380,6 +381,30 @@ const noProbe = async () => ({ probe: "", candidates: [], notes: [] });
             );
             fs.rmSync(cubeRoot, { recursive: true });
         });
+        await scenario("Read the CubeMX part number and match exact probe-rs targets or package variants", async () => {
+            const project = write(
+                root,
+                "native/model.IOC",
+                "Mcu.Name=STM32H750VBTx\nMcu.CPN=stm32h750vbt6\nMcu.UserName=STM32H750VBTx\n"
+            );
+            const match = autoDetect.matchingProbeRsChips;
+            const target = { name: "STM32H750VB", packageVariants: ["STM32H750VBTx"] };
+            const other = { name: "STM32H750ZB", packageVariants: ["STM32H750ZBTx"] };
+            const [model] = await autoDetect.cubeMxChipModels(project);
+            assert.strictEqual(model, "STM32H750VBT6");
+            assert.deepStrictEqual(match(model, [target, other]), [target]);
+            assert.deepStrictEqual(match("STM32H750VB", [target, other]), [target]);
+            assert.deepStrictEqual(match("STM32H750VBTX", [target, other]), [target]);
+            assert.deepStrictEqual(match("STM32H750", [target, other]), []);
+            assert.deepStrictEqual(match("STM32H750VBT6", [{ name: target.name }]), []);
+            assert.strictEqual(match(model, [target, { ...target, name: other.name }]).length, 2);
+            assert.strictEqual(match(model, [target, target]).length, 2);
+            const legacy = write(root, "native/legacy.ioc", "Mcu.UserName=STM32H750VBTx");
+            assert.deepStrictEqual(await autoDetect.cubeMxChipModels(legacy), ["STM32H750VBTX"]);
+            const oversized = write(root, "native/oversized.ioc", "x".repeat(targets.MAX_PROJECT_FILE_BYTES + 1));
+            assert.deepStrictEqual(await autoDetect.cubeMxChipModels(oversized), []);
+            fs.rmSync(path.dirname(project), { recursive: true });
+        });
         const now = Date.now() / 1000;
         write(root, "app/app.ioc", "Mcu.UserName=STM32F407VGTx\n", now - 50);
         write(root, "app/STM32F407VGTX_FLASH.ld", "/* migrated from stm32f103 */", now - 50);
@@ -410,11 +435,11 @@ const noProbe = async () => ({ probe: "", candidates: [], notes: [] });
         });
         assert.strictEqual(filteredProbe.debugger, "stlink.cfg");
 
-        // The mcu-flash skill infers the same target and image without the extension.
-        const skillTarget = flashCommon.inferTargetDetails(root);
-        assert.strictEqual(skillTarget.target, "stm32f4x.cfg");
+        // MCP flash preflight infers the same target and image.
+        const preflightTarget = flashCommon.inferTargetDetails(root);
+        assert.strictEqual(preflightTarget.target, "stm32f4x.cfg");
         assert.strictEqual(
-            flashCommon.findNewestElf(root, { target: skillTarget.target, projectDir: skillTarget.projectDir }),
+            flashCommon.findNewestElf(root, { target: preflightTarget.target, projectDir: preflightTarget.projectDir }),
             appElf
         );
 

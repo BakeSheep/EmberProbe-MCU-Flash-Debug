@@ -8,7 +8,7 @@ const { MAX_COMPOSITE_BYTES } = require("./dwarf/layoutLimits");
 const { MAX_DEBUG_CYCLE_MS } = require("./liveWatchReadPlan");
 const { RuntimeObjectReader } = require("./services/runtimeObjectReader");
 const { SIDEBAR_INTERVAL_MS } = require("./services/multiRatePlan");
-const { normalizePeripheralTransaction } = require("./memoryWrite");
+const { validatePeripheralRequest } = require("./memoryWrite");
 const { sameTarget, targetMismatchError } = require("./chip/targetIdentity");
 const { CPUID_ADDR, idcodeBaseForTarget, uidBaseForTarget } = require("./chip/rules");
 const { validateWritePreconditions, verifyWritePreconditions } = require("./writePreconditions");
@@ -163,6 +163,7 @@ class XrDapSamplingSession {
         this._pauseReason = null;
         this._hostHold = false;
         this._deliveryHold = false;
+        this.capabilities = { drainOnStop: true };
     }
 
     get targetEpoch() {
@@ -1121,7 +1122,7 @@ class XrDapSamplingSession {
     }
 
     async peripheralTransaction(request, timeoutMs = 5000) {
-        const { reads, writes, endian } = normalizePeripheralTransaction(request);
+        const { reads, writes, endian } = validatePeripheralRequest(request);
         if (endian !== "little")
             throw Object.assign(new Error("XR-DAP peripheral access requires a little-endian target"), {
                 code: "PERIPHERAL_ACCESS_UNSUPPORTED"

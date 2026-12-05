@@ -4,8 +4,8 @@ const { OpenOcdProcess } = require("./openocdProcess");
 const { uidBaseForTarget } = require("./chip/rules");
 const { serializeError } = require("./services/errorEnvelope");
 const { SamplingSpeedTuner } = require("./samplingSpeed");
-const { probeFamily } = require("../skills/_emberprobe/probe-connection");
-const { isTcpBackend } = require("../skills/_emberprobe/probe-speed-policy");
+const { probeFamily } = require("./hardware/probeConnection");
+const { isTcpBackend } = require("./hardware/probeSpeedPolicy");
 
 const RECOVERY_WINDOW_MS = 30000;
 const MAX_RECOVERIES_PER_WINDOW = 3;

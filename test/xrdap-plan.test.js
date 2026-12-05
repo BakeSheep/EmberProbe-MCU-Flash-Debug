@@ -17,7 +17,7 @@ const {
 });
 const { ProbeConnectionService } = require("../src/services/probeConnectionService");
 const { writeConnectionIdentity } = require("../src/writeAuthorization");
-const { resolveProbeConnection, canRememberWrite } = require("../skills/_emberprobe/probe-connection");
+const { resolveProbeConnection, canRememberWrite } = require("../src/hardware/probeConnection");
 
 scenario("compileXrDapPlan accepts aligned 1/2/4/8B static scalars and computes periodUs", () => {
     const plan = compileXrDapPlan({

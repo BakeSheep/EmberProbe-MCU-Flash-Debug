@@ -90,6 +90,7 @@
                     "notice-button notice-action" + (action.primary ? " primary" : ""),
                     resolve(action.label)
                 );
+                node.disabled = !!action.disabled;
                 node.addEventListener("click", (event) => {
                     event.stopPropagation();
                     options.onAction?.(action, id, notice);

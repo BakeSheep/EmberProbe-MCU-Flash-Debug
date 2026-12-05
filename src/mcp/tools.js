@@ -5,8 +5,8 @@
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
-const { READ_ONLY_METHODS, OBSERVATION_METHODS } = require("../../skills/_emberprobe/agent-client");
-const { workspaceOutputPath } = require("../../skills/_emberprobe/file-identity");
+const { READ_ONLY_METHODS, OBSERVATION_METHODS } = require("../agent/client");
+const { workspaceOutputPath } = require("../fileIdentity");
 const { MAX_SERVER_COMMANDS: MAX_RTT_CHANNELS } = require("../rttControl");
 const { SETTING_SCHEMAS } = require("../workspaceSettings");
 const { MIN_FREQUENCY_HZ, MAX_FREQUENCY_HZ, XRDAP_MAX_FREQUENCY_HZ } = require("../samplingFrequency");
@@ -123,7 +123,7 @@ function workspacePath(context, file) {
     return context?.workspace ? path.resolve(context.workspace, file) : path.resolve(file);
 }
 
-// The same rule as the skill's --output: relative, inside the workspace, also through symlinks.
+// Output stays inside the workspace after resolving symlinks.
 function csvOutputPath(context, file) {
     return workspaceOutputPath(context?.workspace || process.cwd(), file, "outputPath");
 }
@@ -351,7 +351,7 @@ const TOOLS = [
         toolset: "core",
         title: "Verify firmware",
         description:
-            "Compare on-chip Flash with the ELF without programming; briefly halts the target. Always one-time approval.",
+            "Compare on-chip Flash with the ELF without programming. OpenOCD briefly halts the target. Requires approval unless covered by the workspace full-access grant.",
         methods: ["flash.authorize", "flash.verify"],
         kind: "flash",
         operation: "flash.verify",

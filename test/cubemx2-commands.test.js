@@ -1,8 +1,5 @@
 "use strict";
 const assert = require("assert");
-const fs = require("fs");
-const os = require("os");
-const path = require("path");
 const { scenario } = require("./helpers/scenario");
 const { QUERY, MUTATING, MAX_OPERATIONS, commandArgs, operationList } = require("../src/services/cubemx2Commands");
 
@@ -91,36 +88,6 @@ const { QUERY, MUTATING, MAX_OPERATIONS, commandArgs, operationList } = require(
             assert.doesNotMatch(command, /generate|save|create|delete|pack-manager|enable-middleware|enable-utility/);
         for (const schema of [...Object.values(QUERY), ...Object.values(MUTATING)])
             for (const name of Object.keys(schema)) assert.doesNotMatch(name, /^(project-path|port|host|destination)$/);
-    });
-
-    await scenario("Skill script takes operations for --query and --prepare and a candidate hash for --start", () => {
-        const { args, readOperations } = require("../skills/mcu-cubemx/scripts/cubemx");
-        const ops = '[{"command":"peripherals list"}]';
-        assert.strictEqual(args(["--query", "--operations", ops]).operations, ops);
-        assert.strictEqual(args(["--prepare", "--operations-file", "ops.json"])["operations-file"], "ops.json");
-        assert.strictEqual(args(["--start", "--candidate-hash", "ab"])["candidate-hash"], "ab");
-        for (const argv of [
-            ["--query"],
-            ["--query", "--operations", ops, "--operations-file", "ops.json"],
-            ["--inspect", "--operations", ops],
-            ["--prepare", "--operations", ops, "--candidate", "next.ioc"],
-            ["--prepare", "--candidate-hash", "ab"],
-            ["--start", "--candidate", "next.ioc", "--candidate-hash", "ab"]
-        ])
-            assert.throws(() => args(argv), Error, argv.join(" "));
-        assert.deepStrictEqual(readOperations(".", { operations: '{"command":"clock get-clock-status"}' }), [
-            { command: "clock get-clock-status" }
-        ]);
-        assert.throws(() => readOperations(".", { operations: "peripherals list" }), {
-            code: "CUBEMX2_OPERATION_INVALID"
-        });
-        const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cubemx2-ops-"));
-        try {
-            fs.writeFileSync(path.join(dir, "ops.json"), ops);
-            assert.deepStrictEqual(readOperations(dir, { "operations-file": "ops.json" }), JSON.parse(ops));
-        } finally {
-            fs.rmSync(dir, { recursive: true, force: true });
-        }
     });
 
     console.log("CubeMX2 command allowlist and argument binding passed");

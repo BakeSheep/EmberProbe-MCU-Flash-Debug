@@ -2,18 +2,17 @@
 
 用户配置见 [MCP 服务器](../guide/agent.md#mcp-服务器)，确认与信任边界见 [Agent 信任边界](agent-trust-boundaries.md)。
 
-EmberProbe 随扩展提供一个 MCP（Model Context Protocol）stdio 服务器 `dist/mcp-server.js`，让支持 MCP 的客户端以结构化工具调用 EmberProbe。它与 Agent Skills 的脚本地位对等，都是本地 Agent Bridge 的客户端：鉴权、确认 ID 校验、输入校验与探针互斥全部留在扩展进程内，MCP 服务器只做 schema 校验、确认交互映射和结果/诊断转换，不包含硬件逻辑，也不绕过确认。
+EmberProbe 随扩展提供 MCP（Model Context Protocol）stdio 服务器 `dist/mcp-server.js`。服务器校验工具参数，处理确认交互和诊断转换，并通过本地 Agent Bridge 调用扩展。扩展负责鉴权、确认 ID 与输入校验，并管理探针互斥。
 
 ```
 MCP 客户端 ──stdio──> dist/mcp-server.js ──HTTP 127.0.0.1 (Bearer token)──> Agent Bridge ──> services ──> ProbeCoordinator
-skill 脚本 ──shell──> skills/*/scripts ─────┘（共用 bridge-locator 与诊断表）
 ```
 
 ## 注册
 
-扩展在支持 `vscode.lm.registerMcpServerDefinitionProvider` 的版本上注册 MCP server definition provider（id `emberprobe`），旧版本安静跳过（`engines.vscode` 仍为 `^1.85.0`）。服务器以 `process.execPath` + `ELECTRON_RUN_AS_NODE=1` 启动，并注入 `EMBERPROBE_BRIDGE_INSTANCE`，直接连接本窗口的 Bridge，不做路径匹配。显式停用 Agent 访问、工作区不受信任或未打开文件夹时，不提供服务器定义。
+扩展在支持 `vscode.lm.registerMcpServerDefinitionProvider` 的版本上注册 MCP server definition provider（id `emberprobe`）。服务器以 `process.execPath` 和 `ELECTRON_RUN_AS_NODE=1` 启动，按注入的 `EMBERPROBE_BRIDGE_REGISTRY` 和 `EMBERPROBE_BRIDGE_INSTANCE` 连接本窗口。工作区受信任且打开了文件夹时，可用性取决于工作区 Agent 访问是否显式停用。
 
-EmberProbe 运行在 Cursor 中时，通过 Cursor 的扩展 API `vscode.cursor.mcp.registerServer` 自动注册服务器（名称 `emberprobe`），优先于 VS Code provider，无需手动配置。Cursor 没有 VS Code 那样的 MCP 信任提示和解析回调，因此只有本工作区的 Agent 访问已启用（显式启用，或兼容旧版的工作区 skills）时才注册，停用后注销；注册本身不会启动 Bridge。注册是 Cursor 全局的，不绑定窗口实例：服务器按 MCP roots / 工作目录定位 Bridge（见“工作区定位”），多个窗口注册的内容相同。远程窗口中不注册，因为 Cursor 在本地启动 MCP 服务器，而服务器路径属于远端。
+EmberProbe 在 Cursor 本地工作区启用 Agent 访问后，通过 `vscode.cursor.mcp.registerServer` 自动注册 `emberprobe` 服务器并优先使用该入口。停用访问后注销。注册是 Cursor 全局的，服务器按 MCP roots 或工作目录定位 Bridge。
 
 ## 外部客户端配置写入
 
@@ -77,12 +76,11 @@ SDK 和自定义 profile 保持原状。条目使用 `@deepseek-ai/dsh-mcp-clien
 
 ## 工作区定位
 
-每个 EmberProbe 窗口在 `<globalStorage>/agent-bridges/<instanceId>.json`（权限 `0o600`）登记一条记录：Bridge 运行时包含端口和 token，未运行时只保留不含 token 的“未启用”标记。客户端（skill 脚本与 MCP 服务器共用 `skills/_emberprobe/bridge-locator.js`）按以下顺序定位：
+每个 EmberProbe 窗口在 `<globalStorage>/agent-bridges/<instanceId>.json` 登记一条记录，权限为 `0o600`。Bridge 运行时记录含端口和 token，未运行时只保留未启用标记。MCP 通过 `src/agent/bridgeLocator.js` 定位。
 
-1. `EMBERPROBE_BRIDGE_INSTANCE`：直接使用该实例；
-2. 目标路径：`EMBERPROBE_WORKSPACE` > MCP 客户端的第一个 `file:` root（收到 `roots/list_changed` 后重新读取）> 当前目录。skill 脚本的 `--workspace` 优先于 `EMBERPROBE_WORKSPACE`；
-3. 在已知宿主（VS Code、Insiders、Cursor、VSCodium、各类远程服务端）的 globalStorage 中查找工作区文件夹包含目标路径的实例，取最长匹配；匹配到非主根目录时照常连接，结果中给出 `bridge.workspace` 与 `BRIDGE_SECONDARY_ROOT` 提示（skill 脚本），因为配置与 ELF 解析仍以主根为准；
-4. 回退到旧版工作区指针 `.agents/skills/_emberprobe/agent-bridge.json`，从目标路径逐级向上查找。
+1. 如果设置了 `EMBERPROBE_BRIDGE_INSTANCE`，直接使用该实例。
+2. 否则按 `EMBERPROBE_WORKSPACE`、客户端的第一个 `file:` root、当前目录的顺序选择目标路径。收到 `roots/list_changed` 后重新读取 roots。
+3. 从启动器所用的全局存储以及已知宿主的全局存储中查找包含目标路径的实例，取最长匹配。匹配到非主根目录时，结果包含 `bridge.workspace` 与 `BRIDGE_SECONDARY_ROOT`，提示配置与 ELF 仍按主根解析。
 
 两个窗口（例如 VS Code 与 Cursor）打开同一文件夹时返回 `BRIDGE_AMBIGUOUS`，`details.instances` 列出 `hostApp`、`pid`、`startedAt`；用 `EMBERPROBE_BRIDGE_INSTANCE=<instanceId>` 指定实例，EmberProbe 不会自动挑选。找不到时返回 `BRIDGE_UNAVAILABLE`，`details` 中包含 `searchedFrom`、注册表条目数，以及命中了但未启用 Agent 访问的工作区 `bridgeDisabledFor`。协议范围（`protocol` / `minClientProtocol`）与端口、token 同源写入登记，不兼容时返回 `BRIDGE_PROTOCOL_MISMATCH`。
 
@@ -140,15 +138,15 @@ MCP 服务器不会因为用户的初始请求就选择 `remember`，也不会�
 
 成功时 `structuredContent` 是 Bridge 的原始结果（数组或标量包在 `result` 中），`content` 是紧凑的 JSON 文本。多数客户端只把 `content` 交给模型，因此文本超过 60000 字符时逐步缩短数组（保留开头若干项）与长字符串，在省略处标注 `… N more items` / `more characters`，并在顶层加 `textTruncated` 说明；文本始终是合法 JSON，`structuredContent` 仍是完整结果。
 
-`variables_export_csv` 带 `outputPath`（工作区内的相对路径，规则与 skill 的 `--output` 相同：经符号链接解析后也不得离开工作区，已存在时覆盖）时，MCP 服务器把 CSV 写入该文件，结果只含元数据、`output` 绝对路径与 `bytes`。不带 `outputPath` 时，32 KiB 以内的 CSV 照常内联在 `csv` 中；更大的导出不内联，返回元数据、`csvOmitted: true`、`bytes` 与 `nextStep`，提示改用 `outputPath` 或缩小范围。
+`variables_export_csv` 带 `outputPath` 时将 CSV 写入工作区内的相对路径，解析链接后的目标也必须位于工作区。结果包含元数据、`output` 绝对路径与 `bytes`。省略 `outputPath` 时，32 KiB 以内的 CSV 内联在 `csv` 中。更大的导出返回 `csvOmitted: true`、`bytes` 与 `nextStep`。
 
-失败时 `isError: true`，`structuredContent` 与 skill 写到 stderr 的 `diagnostic` 同形（`{ ok: false, type: "diagnostic", operation, error: { code, category, likelyCause, retryable, suggestedActions, actions, details } }`），由同一个 `diagnosticForError` 生成。诊断表中与通道相关的片段写成占位符：skill 脚本渲染成原有的 CLI 写法（如 `mcu-debug-control --start`，输出不变），MCP 渲染成工具名（如 `debug_start`）；`actions: [{ method: "debug.start" }]` 是与通道无关的机器可读版本。
+失败时 `isError: true`。`diagnosticForError` 生成 `structuredContent`，其中含错误码、分类、阶段、原因、重试建议和详情。建议使用 MCP 工具名，例如 `debug_start`。`actions: [{ method: "debug.start" }]` 提供对应的机器可读 Bridge 方法。
 
 ## 工作流提示
 
-服务器提供 `flash`、`fault_triage`、`variable_debug`、`rtos_inspect`、`rtt_logging`（`core` / `debug`）与 `cubemx_generate`（`cubemx`）六个 prompt，可选参数 `goal`。内容在调用时直接读取随扩展分发的 `skills/<name>/SKILL.md` 与 `agent-workflow.md` 的 “Failure handling” 段落，并附上脚本到 MCP 工具的对照表，唯一来源仍是 `skills/`；`test/mcp-prompts.test.js` 检查对照表中的脚本与工具都真实存在。各 `SKILL.md` 也注明：会话提供 EmberProbe MCP 工具时优先使用，脚本是回退方式。
+服务器提供 `flash`、`fault_triage`、`variable_debug`、`rtos_inspect`、`rtt_logging` 与 `cubemx_generate` 六个 prompt，接受可选的 `goal`。`src/mcp/prompts.js` 定义每个工作流的 MCP 工具顺序及通用确认和失败处理规则。构建将提示词直接打包到服务器中，测试校验提示词引用的工具。
 
-每次 Bridge 调用都会在输出面板 “EmberProbe Agent Bridge” 中记录通道（`skill` / `mcp` / `legacy`）、客户端、方法与结果码，不记录参数值。
+每次 Bridge 调用都会在「EmberProbe Agent Bridge」输出面板记录通道、客户端、方法与结果码。
 
 ## 验收边界
 

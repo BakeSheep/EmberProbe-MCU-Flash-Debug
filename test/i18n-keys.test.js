@@ -20,7 +20,7 @@ function sourceFiles(directory) {
     });
 }
 
-const sources = ["src", "skills"]
+const sources = ["src"]
     .flatMap((directory) => sourceFiles(path.join(ROOT, directory)))
     .map((file) => ({ file: path.relative(ROOT, file).replace(/\\/g, "/"), text: fs.readFileSync(file, "utf8") }));
 const keys = Object.keys(STRINGS.zh);

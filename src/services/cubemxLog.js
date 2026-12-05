@@ -1,6 +1,6 @@
 "use strict";
 const fs = require("fs");
-const { createLineDecoder } = require("../../skills/_emberprobe/tool-output");
+const { createLineDecoder } = require("../toolOutput");
 
 // CubeMX also runs its online updater and home-page advertisement panel in script mode. Their
 // network failures are logged at ERROR level but are unrelated to code generation, so records

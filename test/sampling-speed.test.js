@@ -33,7 +33,7 @@ const {
     isCmsisDapHid,
     detectCmsisDapBackendFromLog,
     allowMidpointRefinement
-} = require("../skills/_emberprobe/probe-speed-policy");
+} = require("../src/hardware/probeSpeedPolicy");
 const {
     SAMPLING_SPEED_LADDERS_KHZ,
     DEFAULT_SPEED_LADDER_KHZ,
@@ -1516,6 +1516,7 @@ function stlinkV3Table(requestedKhz) {
             assert.deepStrictEqual(initial, {
                 type: "samplingSpeedConfig",
                 adaptive: true,
+                fixedClock: false,
                 samplingAdapterSpeedKhz: 0,
                 adapterSpeedKhz: 0,
                 effectiveKhz: null,

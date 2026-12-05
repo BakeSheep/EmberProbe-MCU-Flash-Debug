@@ -10,7 +10,7 @@ const {
     buildDownloadBoostCommand,
     buildFlashBoundsCommand,
     DOWNLOAD_CLOCK_RESTORE
-} = require("../../skills/_emberprobe/openocd-flash");
+} = require("../hardware/openocdFlash");
 const {
     imageRanges,
     validateLoadImage,
@@ -21,8 +21,8 @@ const {
     writeSegmentElf
 } = require("./flashImageBounds");
 const { debugDownloadTimeoutMs } = require("./debugLifecycle");
-const { inspectElf, MAX_ELF_BYTES } = require("../../skills/_emberprobe/elf-file");
-const { normalizeFileIdentity } = require("../../skills/_emberprobe/file-identity");
+const { inspectElf, MAX_ELF_BYTES } = require("../elfFile");
+const { normalizeFileIdentity } = require("../fileIdentity");
 
 const HOOKS = [
     "preLaunchCommands",

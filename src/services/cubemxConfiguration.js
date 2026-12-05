@@ -125,11 +125,11 @@ class CubeMxConfiguration {
         ]);
         return { iocPath: selected || (iocCandidates.length === 1 ? iocCandidates[0] : ""), iocCandidates };
     }
-    async detectIoc({ interactive = true } = {}) {
+    async detectIoc({ interactive = true, preferSelected = !interactive } = {}) {
         const previous = this.context.workspaceState.get("mcu.iocPath", "");
-        if (!interactive && previous) {
+        if (preferSelected && previous) {
             const valid = await workspaceIoc(this.vscode, previous).catch(() => "");
-            if (valid) return valid;
+            if (valid && this.context.workspaceState.get("mcu.iocPath", "") === previous) return valid;
         }
         const candidates = await this.iocCandidates();
         let value = candidates[0];
@@ -145,9 +145,9 @@ class CubeMxConfiguration {
                     { placeHolder: this.t("cubemx.chooseIoc") }
                 )
             )?.value;
-        // Background discovery must not replace a selection made while scanning.
-        if (!interactive && this.context.workspaceState.get("mcu.iocPath", "") !== previous)
-            return this.context.workspaceState.get("mcu.iocPath", "");
+        // Keep a selection made while discovery was in progress.
+        const current = this.context.workspaceState.get("mcu.iocPath", "");
+        if (preferSelected && current !== previous) return current;
         if (value) {
             await this.context.workspaceState.update("mcu.iocPath", value);
             this.changed();

@@ -10,13 +10,31 @@ const elfSymbols = require("../elfSymbols");
 const { writeUnavailableKey } = require("../webview/runtime");
 const { watchWriteBinding } = require("../webview/sidebar/watchWrites");
 const { writeConnectionIdentity } = require("../writeAuthorization");
+const { backendConnectionIdentity, backendError } = require("../backends/contract");
 const { FirmwareRecord } = require("./firmwareRecord");
 const agentPlans = require("./agentPlans");
-const { assertWriteIdentity } = require("../../skills/_emberprobe/probe-connection");
+const { assertWriteIdentity } = require("../hardware/probeConnection");
 const { CACHE_KEYS } = require("../cacheKeys");
 const { SYSTEM_CLOCK } = require("../samplingClock");
 const { prepareXrDapConnection, xrDapSessionConfig } = require("../xrdapControllerHelper");
 const { runtimeWriteRequests, resolveRuntimeWriteTargets, validateRuntimeWritePlan } = require("./runtimeWritePlan");
+const { assertNativeElf } = require("./nativeSamplingService");
+
+function nativeWriteUnavailable(key, message, code = "BACKEND_UNSUPPORTED") {
+    return Object.assign(new Error(message), { code, i18nKey: key, retryable: false });
+}
+
+function assertNativeWritePlan(connection, plan, session) {
+    if (
+        connection?.kind === "probe-rs" &&
+        !session?.capabilities?.guardedWrite &&
+        (plan.runtimeChecks?.length || plan.items.some((item) => item.runtimeWrite || !isNonHaltingWordWrite(item)))
+    )
+        throw nativeWriteUnavailable(
+            "backend.nativeWordWrites",
+            "probe-rs variable writes require aligned 32-bit values at fixed addresses"
+        );
+}
 
 const TARGET_CHANGED_WRITE_MESSAGES = {
     notWritten: "The target or session changed before the write. Nothing was written.",
@@ -75,6 +93,7 @@ class WriteExecution {
     // Queues a sidebar write behind the one in flight. A queued value that a newer request for the same variable
     // supersedes is skipped and resolves to null, so releasing a dragged slider does not replay the backlog.
     queueUiWrite(name, value, options = {}) {
+        const generation = this.host._samplingConfiguration?.currentGeneration?.();
         const ticket = ++this._uiTicket;
         const context = options.fromWatch ? this.sidebarWriteContext() : null;
         // The OpenOCD transaction runs in a Worker. The flag is shared until its final pre-write check.
@@ -94,6 +113,7 @@ class WriteExecution {
                     return await this.writeUiVariable(name, value, {
                         ...options,
                         context,
+                        generation,
                         guard
                     });
                 } catch (error) {
@@ -119,6 +139,10 @@ class WriteExecution {
                 Atomics.store(request.guard, 0, WRITE_GUARD.cancelled);
         }
     }
+    _managedRuntimeSource() {
+        const id = this.host.debugLaunch?.managedServer?.options?.backendId || "openocd";
+        return id === "openocd" ? "debug-running-openocd" : `debug-running-${id}`;
+    }
     assertSessionCurrent(session) {
         if (session === this.host._debugBridge && this.host._debugBridge.replBusy)
             throw Object.assign(new Error("Wait for the GDB console command before writing"), {
@@ -129,46 +153,98 @@ class WriteExecution {
                 ? this.host.debugLaunch.managedServer || this.host._debugBridge.activeSession
                 : session;
         if (!physical) throw Object.assign(new Error("No active write session"), { code: "PROBE_SESSION_MISSING" });
+        const backendId = physical?.options?.backendId || physical?.backendId;
+        const customBackend =
+            backendId && backendId !== "openocd" ? this.host._backendRouter?.getBackend?.(backendId) : null;
+        if (typeof customBackend?.isConnectionCurrent === "function") {
+            if (!customBackend.isConnectionCurrent(physical)) {
+                throw Object.assign(new Error("Backend connection settings changed; reconnect before writing"), {
+                    code: "PROBE_CONFIGURATION_CHANGED"
+                });
+            }
+            return;
+        }
         this.host._probeConnectionService.assertCurrent(physical);
         assertWriteIdentity(physical.options);
     }
     sessionConnection(session) {
         this.assertSessionCurrent(session);
+        const physical = session === this.host._debugBridge ? this.host.debugLaunch.managedServer : session;
+        const options = physical?.options;
+        const backendId = options?.backendId || physical?.backendId;
+        const native = options?.samplingBackend === "probe-rs";
+        const custom = backendId && backendId !== "openocd" && backendId !== "xrdap" && !native;
+        let identity;
+        if (custom) {
+            const backend = this.host._backendRouter?.getBackend(backendId);
+            if (!backend) throw Object.assign(new Error(`Unknown backend ${backendId}`), { code: "BACKEND_NOT_FOUND" });
+            identity = backendConnectionIdentity(backend, options);
+            assertWriteIdentity(identity);
+        }
         if (session === this.host._debugBridge) {
-            if (
-                this.host.debugLaunch.managedServer?.options &&
-                !this.host.debugLaunch.managedGroup &&
-                !this.host._externalDebug?.active
-            )
-                return writeConnectionIdentity(this.host.debugLaunch.managedServer.options);
+            if (!native && options && !this.host.debugLaunch.managedGroup && !this.host._externalDebug?.active)
+                return identity || writeConnectionIdentity(options);
             const active = this.host._debugBridge.activeSession;
             if (!active) this.host._debugBridge.assertUniqueSession();
             return writeConnectionIdentity({
                 kind: "dap",
-                selectionIdentity: this.host.debugLaunch.managedServer?.options?.selectionIdentity,
+                selectionIdentity: identity || options?.selectionIdentity,
                 sessionId: active.id,
                 workspace: active.workspaceFolder?.uri?.fsPath || "",
-                ...(active.configuration?.servertype === "external"
+                ...(native || active.configuration?.servertype === "external"
                     ? { stopEpoch: this.host._debugBridge.stopEpoch }
                     : {})
             });
         }
-        return writeConnectionIdentity(
-            session.options?.temporaryXrDap ? { ...session.options, targetIdentity: session.identity } : session.options
+        return (
+            identity ||
+            writeConnectionIdentity(
+                session.options?.temporaryXrDap
+                    ? { ...session.options, targetIdentity: session.identity }
+                    : session.options
+            )
         );
     }
-    async prepareConnection() {
+    nativeWriteSession() {
+        const managed = this.host.debugLaunch.managedServer;
+        if (
+            managed?.options?.samplingBackend === "probe-rs" &&
+            this.host._debugBridge.agentStatus().state === "running"
+        )
+            return managed;
+        return this.host._sampling.running ? this.host._sampling.session : null;
+    }
+    async prepareConnection({ allowTemporary = true } = {}) {
         this.assertGroupedReadElf();
-        if (this.host._sampling.running && this.host._sampling.session)
-            return this.sessionConnection(this.host._sampling.session);
         if (this.host._debugBridge.activeSession && this.host._debugBridge.agentStatus().state === "paused")
             return this.sessionConnection(this.host._debugBridge);
+        if (this.host._samplingConfiguration?.status().backend === "probe-rs") {
+            const session = this.nativeWriteSession();
+            if (session?.options?.samplingBackend !== "probe-rs")
+                throw nativeWriteUnavailable(
+                    "backend.nativeWriteNeedsSampling",
+                    "Start probe-rs sampling before writing variables",
+                    "PROBE_SESSION_MISSING"
+                );
+            if (!session.capabilities?.write)
+                throw nativeWriteUnavailable(
+                    "backend.nativeWriteUnavailable",
+                    "The current probe-rs helper does not support variable writes"
+                );
+            return this.sessionConnection(session);
+        }
+        if (this.host._sampling.running && this.host._sampling.session)
+            return this.sessionConnection(this.host._sampling.session);
         // A managed debug server remains the connection that will execute an
         // Agent write even while the DAP bridge is between stop events and reports
         // canWrite=false. Bind the confirmation to that server instead of preparing
         // a second standalone OpenOCD identity, which would be rejected at execution.
         if (this.host.debugLaunch.managedServer) return this.sessionConnection(this.host._debugBridge);
         if (this.host._debugBridge.canWrite) return this.sessionConnection(this.host._debugBridge);
+        if (this.host._backendRouter && this.host._backendRouter.activeBackend().id !== "openocd") {
+            if (!allowTemporary) return null;
+            return this.host._agentOps.withProbe(({ session }) => this.sessionConnection(session));
+        }
         const config = this.host._configurationStore.snapshot();
         const executable = await this.host._resolveOpenOcdPath(config.openocdPath);
         const probes = this.host._probeConnectionService;
@@ -254,6 +330,7 @@ class WriteExecution {
     async preparePlan(values, selectedSession = null, onResolved = null, probeOptions = {}) {
         await this.host._elfView.prepareLayouts(values);
         const elfResult = this.host.readElfSymbols();
+        if (selectedSession) this.assertNativeSessionElf(selectedSession, elfResult);
         const requests = runtimeWriteRequests(values, elfResult);
         if (!requests.length) {
             const plan = agentPlans.writePlan(values, () => this.host.readElfSymbols());
@@ -283,6 +360,7 @@ class WriteExecution {
             if (error?.code !== "NEEDS_RUNTIME_READ") throw error;
         }
         const resolve = async (session, source = null) => {
+            this.assertNativeSessionElf(session, elfResult);
             const connection = this.sessionConnection(session);
             const runtimeContext = this.runtimeContext(session);
             const guard = () => {
@@ -303,6 +381,11 @@ class WriteExecution {
             const read = async (address, size) => {
                 guard();
                 const items = [{ name: "dynamic-write-descriptor", address, size }];
+                if (session.options?.samplingBackend === "probe-rs") {
+                    const bytes = await session.readDescriptor(address, size);
+                    guard();
+                    return Buffer.from(bytes);
+                }
                 const samples =
                     session === this.host._debugBridge
                         ? await session.readPausedItems(items)
@@ -327,22 +410,30 @@ class WriteExecution {
         if (this.host._debugBridge.agentStatus().state === "paused")
             return resolve(this.host._debugBridge, "debug-dap");
         if (this.host.debugLaunch.managedServer && this.host._debugBridge.agentStatus().state === "running") {
+            if (this.host.debugLaunch.managedServer.capabilities?.write === false) throw runtimeWriteDisabledError();
             if (this.host.debugLaunch.managedServer.capabilities?.runtimeRead === false)
                 throw Object.assign(new Error("Pause the selected core before reading multicore memory"), {
                     code: "DEBUG_RUNTIME_READ_UNSUPPORTED"
                 });
-            return resolve(this.host.debugLaunch.managedServer, "debug-running-openocd");
+            return resolve(this.host.debugLaunch.managedServer, this._managedRuntimeSource());
         }
         if (this.host._sampling.running && this.host._sampling.session)
             return resolve(this.host._sampling.session, "active-sampling");
         return this.host._agentOps.withProbe(({ session, source }) => resolve(session, source), probeOptions);
     }
+    assertNativeSessionElf(session, elfResult) {
+        const physical = session === this.host._debugBridge ? this.host.debugLaunch.managedServer : session;
+        assertNativeElf(physical, elfResult.elf);
+    }
+
     // Parses a write request: only scalar symbols and single scalar leaf paths of composites are allowed, and the
     // target address must lie in a writable ELF section (SHF_ALLOC|SHF_WRITE, i.e. .data/.bss), so flash and peripheral
     // registers are never written by mistake.
     // Core of a write inside a session: read before, write, read back and verify. Shared by agent and sidebar UI
     // writes.
     async execute(session, source, plan) {
+        if (session?.capabilities?.write === false || typeof session?.writeAndVerify !== "function")
+            throw backendError("BACKEND_UNSUPPORTED", "The selected session does not support variable writes");
         const connection = this.sessionConnection(session);
         if (!plan.connection || JSON.stringify(connection) !== JSON.stringify(writeConnectionIdentity(plan.connection)))
             throw Object.assign(new Error("The active connection changed after write confirmation"), {
@@ -350,6 +441,8 @@ class WriteExecution {
                 details: { expected: plan.connection, actual: connection }
             });
         const { elfResult, items } = plan;
+        assertNativeWritePlan(connection, plan, session);
+        this.assertNativeSessionElf(session, elfResult);
         if (plan.runtimeChecks) validateRuntimeWritePlan(plan);
         const contextChanged = () =>
             (plan.runtimeChecks || plan.runtimeContext) &&
@@ -363,7 +456,8 @@ class WriteExecution {
         const debugSession = runtimeWrite ? this.host._debugBridge.activeSession : null;
         const stopEpoch = runtimeWrite ? this.host._debugBridge.stopEpoch : null;
         if (runtimeWrite) {
-            if (!items.every(isNonHaltingWordWrite)) throw runtimeWriteDisabledError();
+            if (connection.kind !== "probe-rs" && !items.every(isNonHaltingWordWrite))
+                throw runtimeWriteDisabledError();
             const status = this.host._sampling.status();
             if (status.mode !== "debug-running-sampling" || !status.canWrite)
                 throw Object.assign(new Error("Runtime writes require an active managed OpenOCD sampling session"), {
@@ -388,7 +482,9 @@ class WriteExecution {
                 })),
                 5000,
                 plan.runtimeChecks || [],
-                session === this.host._debugBridge ? plan.runtimeContext?.stopEpoch : plan.runtimeContext?.targetEpoch,
+                session === this.host._debugBridge
+                    ? (plan.runtimeContext?.stopEpoch ?? plan.connection.stopEpoch)
+                    : plan.runtimeContext?.targetEpoch,
                 plan.sidebarGuard
             );
         } catch (error) {
@@ -490,7 +586,7 @@ class WriteExecution {
                 ),
                 {
                     code: "WRITE_VERIFY_FAILED",
-                    retryable: true,
+                    retryable: connection.kind !== "probe-rs",
                     i18nKey: halted ? "sb.writeVerifyFailedHalted" : "sb.writeVerifyFailedRunning",
                     details: {
                         results,
@@ -513,19 +609,41 @@ class WriteExecution {
         // "false" or 0 must never be read as a request to remember write permission.
         if (params.remember !== undefined && typeof params.remember !== "boolean")
             throw Object.assign(new Error("remember must be a boolean"), { code: "INVALID_PARAMS" });
+        const generation = this.host._samplingConfiguration?.currentGeneration?.();
+        const bridge = this.host._debugBridge;
+        const paused = bridge?.activeSession && bridge.agentStatus().state === "paused";
+        const externalDap = paused && bridge.activeSession?.configuration?.servertype === "external";
+        const assertGeneration = () => {
+            if (generation !== undefined)
+                this.host._samplingConfiguration.assertGeneration(generation, externalDap ? "" : "variables");
+        };
+        const nativeSampling = !paused && this.host._samplingConfiguration?.status().backend === "probe-rs";
+        const nativeConnection = nativeSampling ? await this.prepareConnection() : null;
+        const nativeSession = nativeSampling ? this.nativeWriteSession() : null;
         const probeOptions = { confirmationId: params.confirmationId, holdWriteConfirmation: true, requireWrite: true };
         return this.preparePlan(
             params.values,
-            null,
+            nativeSession,
             async (plan, active) => {
-                const bridge = this.host._debugBridge;
+                assertGeneration();
+                if (nativeSession) {
+                    plan.connection ||= nativeConnection;
+                    return this._performAgentWrite(
+                        params,
+                        plan,
+                        { session: nativeSession, source: "probe-rs" },
+                        assertGeneration
+                    );
+                }
                 const debugState = bridge.agentStatus().state;
                 const managed = this.host.debugLaunch.managedServer;
                 const sampling = this.host._sampling;
-                const execute = (selection) => this._performAgentWrite(params, plan, selection);
+                const execute = (selection) => this._performAgentWrite(params, plan, selection, assertGeneration);
                 if (debugState === "paused") return execute({ session: bridge, source: "debug-dap" });
-                if (managed && debugState === "running")
-                    return execute({ session: managed, source: "debug-running-openocd" });
+                if (managed && debugState === "running") {
+                    if (managed.capabilities?.write === false) throw runtimeWriteDisabledError();
+                    return execute({ session: managed, source: this._managedRuntimeSource() });
+                }
                 if (active?.session) return execute(active);
                 if (sampling.running && sampling.session)
                     return execute({ session: sampling.session, source: "active-sampling" });
@@ -539,9 +657,12 @@ class WriteExecution {
         );
     }
 
-    async _performAgentWrite(params, plan, { session = null, source = null, ensureStarted = null }) {
+    async _performAgentWrite(params, plan, { session = null, source = null, ensureStarted = null }, assertGeneration) {
+        assertGeneration();
         if (session?.options?.backend === "xrdap") plan.runtimeContext ??= this.runtimeContext(session);
         plan.connection ||= this.sessionConnection(session);
+        assertNativeWritePlan(plan.connection, plan, session);
+        if (session) this.assertNativeSessionElf(session, plan.elfResult);
         const consistency = this.firmwareConsistency(plan.elfResult);
         const authorization = this.host._writeAuthorization.authorize(plan, {
             confirmationId: params.confirmationId,
@@ -553,6 +674,7 @@ class WriteExecution {
             await start?.();
             if (selected === this.host._debugBridge && !selected.canWritePaused)
                 await selected.prepareWriteSnapshot(plan.items);
+            assertGeneration();
             return this.execute(selected, selectedSource, plan);
         };
         const result = session
@@ -647,6 +769,8 @@ class WriteExecution {
         const expected = options.fromWatch ? watchWriteBinding(options.binding) : null;
         const context = options.fromWatch ? (options.context ?? this.sidebarWriteContext()) : null;
         const assertContext = () => {
+            if (options.generation !== undefined)
+                this.host._samplingConfiguration.assertGeneration(options.generation, "variables");
             assertSidebarWriteCurrent(options.guard);
             if (
                 options.fromWatch &&
@@ -714,13 +838,14 @@ class WriteExecution {
                 code: "ELF_TARGET_MISMATCH",
                 i18nKey: "sb.writeFirmwareMismatchDeclined"
             });
-        if (!currentStatus.haltWrite && !plan.items.every(isNonHaltingWordWrite)) throw runtimeWriteDisabledError();
+        if (!currentStatus.haltWrite && currentStatus.source !== "probe-rs" && !plan.items.every(isNonHaltingWordWrite))
+            throw runtimeWriteDisabledError();
         plan.connection = this.sessionConnection(session);
         // UI writes are already serialized and the bridge rejects concurrent DAP operations itself;
         // posting a "writing" status here would disable the write controls mid-drag.
         return await this.execute(
             session,
-            dapSession ? "debug-dap" : runtimeSession ? "debug-running-openocd" : "active-sampling",
+            dapSession ? "debug-dap" : runtimeSession ? this._managedRuntimeSource() : "active-sampling",
             plan
         );
     }
@@ -730,7 +855,7 @@ class WriteExecution {
             try {
                 await this.host._elfService.ready();
                 const elfResult = this.host.readElfSymbols();
-                let connection = await this.prepareConnection();
+                let connection = await this.prepareConnection({ allowTemporary: false });
                 if (connection?.kind === "openocd" && "memoryAp" in connection && !this.host._sampling.running) {
                     connection = await this.host._agentOps.withProbe(({ session }) => this.sessionConnection(session), {
                         deferOpenOcd: true

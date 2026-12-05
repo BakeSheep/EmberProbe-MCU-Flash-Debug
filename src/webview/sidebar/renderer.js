@@ -22,7 +22,9 @@ const NOTICE_SLOTS = {
     chip: "noticeChip",
     live: "noticeLive",
     write: "noticeWrite",
-    rtt: "noticeRtt"
+    rtt: "noticeRtt",
+    peripherals: "noticePeripherals",
+    rtos: "noticeRtos"
 };
 const notices = Object.create(null);
 function noticeArea(area) {
@@ -57,7 +59,6 @@ let availableTypesReady = true,
     variableErrorKey = "",
     variableErrorParams = null,
     variableWarnings = [],
-    lastSkill = { state: "checking" },
     lastAgentAccess = null,
     uiState = api && api.getState ? api.getState() || {} : {};
 // Watch and write lists, ELF symbols, readings and view expansion; the value tree reads them too.
@@ -207,13 +208,26 @@ const chipRead = document.getElementById("chipRead"),
     probeDriverHome = document.getElementById("probeDriverHome"),
     otherConfig = document.getElementById("otherConfig");
 const peripheralView = window.EmberProbePeripheralView?.create({ api, t, uiState });
-const rtosView = window.EmberProbeRtosView?.create({ api, t, uiState });
+const rtosView = window.EmberProbeRtosView?.create({ api, t, uiState, initialBackend: window.__BACKEND__ });
 const rttView = window.EmberProbeRttView?.create({ api, t, uiState, setNotice, clearNotice });
-const openocdCard = window.EmberProbeOpenocdCard?.create({ api, uiState, setNotice, clearNotice });
+const openocdCard = window.EmberProbeOpenocdCard?.create({
+    api,
+    uiState,
+    setNotice,
+    clearNotice,
+    initialBackend: window.__BACKEND__
+});
 const memoryView = window.EmberProbeMemoryView?.create({ api, t, uiState });
-const agentControls = EmberProbeAgentControls.create({ document, api, state, uiState, setNotice, clearNotice, t });
+const agentControls = EmberProbeAgentControls.create({ document, api, state, setNotice, t });
 const easterEgg = window.EmberProbeSidebarEasterEgg?.create({ document, version: window.__APP_VERSION__, t });
 const mcuConfigSection = document.getElementById("mcuConfigSection");
+const configuration = window.EmberProbeSidebarConfiguration.create({ document, t, setNotice, clearNotice });
+function renderBackendStatus(backend) {
+    configuration.renderBackend(backend, state.probeOperationActive);
+    dataBreakpoints.renderBackend(backend);
+    openocdCard?.onBackendStatus?.(backend);
+    rtosView?.onBackend?.(backend);
+}
 for (const id of [
     "mcuConfigSection",
     "agentConfigSection",
@@ -271,7 +285,7 @@ function setProbeDriverBusy(busy) {
     if (jlinkDriverBusy) jlinkDriverBusy.hidden = !busy;
     if (chipRead) chipRead.disabled = busy || lastChip.state === "reading";
     chipBody?.querySelectorAll(".chip-control").forEach((button) => {
-        button.disabled = busy || lastChip.state === "reading";
+        button.disabled = lastChipInfo?.backend === "probe-rs" || busy || lastChip.state === "reading";
     });
     liveToggle.disabled = busy;
     rttView?.setBusy(busy);
@@ -350,7 +364,7 @@ function renderConnectedProbes(m) {
     if (!connectedProbeList) return;
     // Park the page's driver controls before the cards holding them are replaced.
     probeDriverHome?.append(...[jlinkDriverChoice, jlinkDriverState, jlinkDriverBusy].filter(Boolean));
-    if (m.debugger !== undefined) showDebuggerConfig(m.debugger);
+    if (m.debugger !== undefined) configuration.showDebugger(m.debugger);
     const devices = m.devices || [];
     const selected = devices.find((device) => device.selected);
     // A custom interface script selects its own device; the list only shows it.
@@ -487,62 +501,7 @@ function renderConnectedProbes(m) {
     if (busyAnchor && jlinkDriverBusy) busyAnchor.after(jlinkDriverBusy);
     setProbeDriverBusy(probeDriverBusy);
 }
-function configurationIncomplete() {
-    if (!mcuConfigSection) return false;
-    return ["mcu-vscode.selectElf", "mcu-vscode.selectDebugger", "mcu-vscode.selectMcuCore"].some((command) => {
-        const row = mcuConfigSection.querySelector(`[data-command="${command}"]`);
-        const value = row?.querySelector("small");
-        return !value || value.dataset.i18n === "common.notSelected" || !value.textContent.trim();
-    });
-}
-// The folded configuration card names the chip family and probe once ELF, debugger and target are all chosen.
-function configName(row) {
-    const value = mcuConfigSection?.querySelector(`${row} .row-copy > small`);
-    if (!value || value.dataset.i18n === "common.notSelected") return "";
-    return value.textContent
-        .trim()
-        .split(/[\\/]/)
-        .pop()
-        .replace(/\.cfg$/i, "");
-}
-const PROBE_NAMES = [
-    [/^jlink/i, "J-Link"],
-    [/^stlink/i, "ST-Link"],
-    [/^cmsis-dap/i, "CMSIS-DAP"]
-];
-function renderConfigSummary() {
-    const summary = document.getElementById("mcuConfigSummary");
-    if (!summary) return;
-    let shown = "";
-    if (!configurationIncomplete()) {
-        // OpenOCD names targets in lower case ("stm32f4x"); the family reads as STM32F4x.
-        const chip = configName('[data-command="mcu-vscode.selectMcuCore"]');
-        const probe = configName(".debugger-config-row");
-        const family = chip === chip.toLowerCase() ? chip.toUpperCase().replace(/X$/, "x") : chip;
-        shown = `${family} · ${PROBE_NAMES.find(([pattern]) => pattern.test(probe))?.[1] || probe}`;
-    }
-    summary.textContent = shown;
-    summary.title = shown;
-}
-function revealIncompleteConfiguration(e) {
-    if (e?.currentTarget?.hasAttribute?.("data-config-free")) return;
-    if (!configurationIncomplete() || !mcuConfigSection || mcuConfigSection.open) return;
-    mcuConfigSection.open = true;
-    uiState.sections ||= {};
-    uiState.sections.mcuConfigSection = true;
-    api?.setState?.(uiState);
-}
-// An operation that cannot choose a probe opens the list where the user picks one.
-// The configuration row's interface script, changed in place by choosing a probe of another family.
-function showDebuggerConfig(name) {
-    const value = document.querySelector(".debugger-config-row .row-copy > small");
-    if (!value) return;
-    value.textContent = name || t("common.notSelected");
-    value.title = name;
-    if (name) value.removeAttribute("data-i18n");
-    else value.setAttribute("data-i18n", "common.notSelected");
-    renderConfigSummary();
-}
+const revealIncompleteConfiguration = (event) => configuration.revealIncomplete(event, uiState, api);
 function revealConnectedProbes() {
     if (!probeConfig) return;
     if (mcuConfigSection && !mcuConfigSection.open) {
@@ -616,7 +575,6 @@ function rerenderDynamic() {
     writes.render();
     renderAvailable();
     applyFolds();
-    renderSkillStatus(lastSkill);
     renderAgentAccess(lastAgentAccess);
     liveStatus(lastLive);
     rttView?.render();
@@ -1143,6 +1101,8 @@ function liveStatus(m) {
     writes.setAccess({
         canWrite: liveCanWrite,
         haltWrite: next.haltWrite,
+        native: m.source === "probe-rs",
+        guardedWrite: m.guardedWrite === true,
         writeContext: m.writeContext,
         halted: m.source === "dap" && String(m.mode || "").startsWith("debug-paused"),
         unavailableKey: EmberProbeRuntime.writeUnavailableKey({ ...m, running: liveRunning, canWrite: liveCanWrite })
@@ -1159,10 +1119,6 @@ function liveStatus(m) {
     // Errors go into the live notice box; the label keeps the sampling state.
     liveLabel.textContent = (!m.error && msgText(m)) || (liveRunning ? t("sb.sampling") : t("sb.stopped"));
     liveLabel.title = t("sb.samplingRate", { hz: Number(m.actualHz || 0).toFixed(1) });
-}
-function renderSkillStatus(m) {
-    lastSkill = m || lastSkill;
-    agentControls.renderSkills(lastSkill);
 }
 function renderAgentAccess(m) {
     lastAgentAccess = m || lastAgentAccess;
@@ -1189,7 +1145,7 @@ function chipStatus(m) {
         setNotice("chip", "chip", window.EmberProbeNotice.hostNotice({ error: m }));
     else if (st !== "error") clearNotice("chip", "chip");
     chipBody.querySelectorAll(".chip-control").forEach((button) => {
-        button.disabled = probeDriverBusy || st === "reading";
+        button.disabled = lastChipInfo?.backend === "probe-rs" || probeDriverBusy || st === "reading";
     });
     // The header owns action errors; keep any previously read chip details without repeating the message.
     if (st === "error" && !chipHasData) chipBody.textContent = "";
@@ -1238,11 +1194,13 @@ function renderChip(info) {
     info = info || {};
     lastChipInfo = info;
     chipHasData = true;
+    clearNotice("chip", "native-chip-controls");
     chipBody.innerHTML = window.EmberProbeChipView.render(info, {
         t,
         icon: CHIP_ICON,
         states: CHIP_STATE_TEXT,
-        moreOpen: chipMoreOpen
+        moreOpen: chipMoreOpen,
+        canControlTarget: openocdCard?.canControlTarget?.() !== false
     });
     const more = document.getElementById("chipMore");
     if (more)
@@ -1258,7 +1216,7 @@ function renderChip(info) {
             })
     );
     chipBody.querySelectorAll(".chip-control").forEach((button) => {
-        button.disabled = probeDriverBusy || lastChip.state === "reading";
+        button.disabled = info.backend === "probe-rs" || probeDriverBusy || lastChip.state === "reading";
         button.onclick = () => {
             if (!api) return setStat("error", "sb.extNotConnected");
             chipStatus({ state: "reading", key: "chip.controlling" });
@@ -1329,7 +1287,7 @@ if (svdDownload)
         } else if (lastSvd.state !== "cancelling")
             api.postMessage({ type: "executeCommand", cmd: "mcu-vscode.downloadOfficialSvd" });
     };
-renderConfigSummary();
+configuration.renderSummary();
 document.querySelectorAll("[data-command]").forEach(
     (b) =>
         (b.onclick = (e) => {
@@ -1421,10 +1379,9 @@ window.EmberProbeMessages.connect(window, {
     ...dataBreakpoints.routes,
     memoryAnalysis: (m) => memoryView?.receive(m),
     initSuccess: () => setStat("ready", "sb.ready"),
-    skillStatus: (m) => renderSkillStatus(m),
     ...agentControls.routes,
     agentAccess: (m) => renderAgentAccess(m),
-    openocdStatus: (m) => openocdCard?.onStatus(m),
+    ...openocdCard?.routes,
     notice: function (m) {
         setNotice(m.area, m.id, window.EmberProbeNotice.hostNotice(m.notice));
         if (m.area === "rtt" && (m.notice?.level === "error" || m.notice?.level === "warning")) rttView?.reveal();
@@ -1432,14 +1389,10 @@ window.EmberProbeMessages.connect(window, {
     noticeClear: function (m) {
         clearNotice(m.area, m.id);
     },
-    connectedProbes: function (m) {
-        renderConnectedProbes(m);
-    },
-    revealConnectedProbes: function () {
-        revealConnectedProbes();
-    },
+    connectedProbes: (m) => renderConnectedProbes(m),
+    revealConnectedProbes: () => revealConnectedProbes(),
     debuggerConfig: function (m) {
-        showDebuggerConfig(m.debugger || "");
+        configuration.showDebugger(m.debugger || "");
     },
     probeDriverSwitch: function (m) {
         if (!m.busy) driverSwitchDeviceId = "";
@@ -1616,7 +1569,9 @@ window.EmberProbeMessages.connect(window, {
         probeTargetScan = !!m.operations?.targetScan;
         state.probeOperationActive = !!m.debugSessionActive || Object.values(m.operations || {}).some(Boolean);
         setProbeDriverBusy(probeDriverBusy);
+        renderBackendStatus(m.backend);
     },
+    backendStatus: renderBackendStatus,
     rtosSnapshot: function (m) {
         rtosView?.onSnapshot(m);
     },
@@ -1653,7 +1608,6 @@ window.EmberProbeMessages.connect(window, {
 updateLangToggle();
 if (window.__FIRMWARE_NOTICE__) setNotice("firmware", "cubemx-firmware", window.__FIRMWARE_NOTICE__);
 if (uiState.sidebarStatus?.openocd) openocdCard?.onStatus(uiState.sidebarStatus.openocd);
-renderSkillStatus(uiState.sidebarStatus?.skill || lastSkill);
 if (langToggle) langToggle.onclick = () => setLang(LANG === "zh" ? "en" : "zh", true);
 if (api) api.postMessage({ type: "initCheck" });
 else setStat("error", "sb.apiUnavailable");

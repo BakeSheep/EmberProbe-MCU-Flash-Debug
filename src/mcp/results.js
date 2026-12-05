@@ -1,8 +1,6 @@
 "use strict";
-// Converts Bridge results and errors into MCP tool results. On failure structuredContent has the same shape as the
-// diagnostic skill scripts write to stderr, produced by the same diagnosticForError; suggested actions are rendered as
-// tool names for the MCP channel.
-const { diagnosticForError } = require("../../skills/_emberprobe/agent-client");
+// Converts Bridge results and errors into MCP tool results with actions expressed as tool names.
+const { diagnosticForError } = require("../agent/client");
 const { toolForMethod } = require("./tools");
 
 const MAX_TEXT = 60000;
@@ -45,7 +43,7 @@ function success(value) {
 }
 
 function failure(error, operation) {
-    const diagnostic = diagnosticForError(error, { operation, render: { channel: "mcp", method: toolForMethod } });
+    const diagnostic = diagnosticForError(error, { operation, methodLabel: toolForMethod });
     return { isError: true, content: [{ type: "text", text: text(diagnostic) }], structuredContent: diagnostic };
 }
 

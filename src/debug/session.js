@@ -25,6 +25,7 @@ const { normalizeDebugImages, DebugImages } = require("../services/debugImages")
 const { normalizeDebugServerOptions, normalizeStartupTrace } = require("../services/debugConfiguration");
 const { initializePrettyPrinting } = require("../services/prettyPrinting");
 const { normalizeExternalTarget } = require("../services/externalDebugService");
+const { inspectElf } = require("../elfFile");
 
 // GDB reports a single thread as a bare tuple rather than a one-element list, so -thread-info can
 // yield either shape depending on the build and the number of tasks.
@@ -47,6 +48,7 @@ async function fileStamp(file) {
 class EmberDebugSession extends DebugSession {
     constructor(options = {}) {
         super();
+        this.mode = options.mode;
         this.mi = options.mi || new MiClient();
         this.running = false;
         this.executionEpoch = 0;
@@ -692,6 +694,7 @@ class EmberDebugSession extends DebugSession {
         if (!args.executable || !fs.statSync(args.executable, { throwIfNoEntry: false })?.isFile())
             throw debugError("elfRequired", "A valid ELF executable is required");
         const external = args.servertype === "external";
+        const native = !external && args.__emberprobeNativeDebug === true;
         if (external) {
             normalizeExternalTarget(args.gdbTarget);
             if (!attach || !["remote", "extended-remote"].includes(args.__emberprobeExternalMode))
@@ -716,6 +719,8 @@ class EmberDebugSession extends DebugSession {
         this.symbolDirectory.reset();
         if (this.config.serverGroup || external)
             this.sendEvent(new Event("capabilities", { capabilities: { supportsRestartRequest: false } }));
+        if (native && this.mode !== "probe-rs")
+            this.sendEvent(new Event("capabilities", { capabilities: { supportsDataBreakpoints: false } }));
         const rtos = typeof args.rtos === "string" ? args.rtos.trim() : "";
         this.config.rtos = rtos;
         this.rtosAware = rtos !== "" && rtos !== "none";
@@ -732,18 +737,26 @@ class EmberDebugSession extends DebugSession {
         trace?.phase("gdbSetup");
         // Stamped before GDB first reads the executable, so a rebuild before the download is detected.
         const executableStamp =
-            !external && !attach && this.config.loadFiles === undefined
+            !native && !external && !attach && this.config.loadFiles === undefined
                 ? await fileStamp(path.resolve(this.config.cwd || "", this.config.executable))
                 : null;
+        if (native && (await inspectElf(args.executable)).sha256 !== args.__emberprobeNativeElfSha256)
+            throw Object.assign(new Error("The ELF changed after native debug preparation"), {
+                i18nKey: "backend.debugElfMismatch"
+            });
         await this.debugImages.symbols();
         trace?.phase("symbols");
         await this.mi.command(
-            `-target-select ${external ? args.__emberprobeExternalMode : "extended-remote"} ${args.gdbTarget}`
+            `-target-select ${external ? args.__emberprobeExternalMode : native ? "remote" : "extended-remote"} ${args.gdbTarget}`
         );
         trace?.phase("connect");
         await this.debugImages.hooks(attach ? "preAttachCommands" : "preLaunchCommands");
         trace?.phase("preHooks");
-        if (!external && attach) {
+        if (native) {
+            const threads = threadList(await this.mi.command("-thread-info"));
+            if (!threads.length || threads.some((thread) => thread.state !== "stopped"))
+                throw debugError("externalNotStopped", "The probe-rs target did not stop");
+        } else if (!external && attach) {
             await this.mi.command(`-interpreter-exec console ${quote("monitor halt")}`);
             trace?.phase("halt");
         } else if (!external) {
@@ -1191,14 +1204,14 @@ class EmberDebugSession extends DebugSession {
                     supportsConfigurationDoneRequest: true,
                     supportsFunctionBreakpoints: true,
                     supportsConditionalBreakpoints: true,
-                    supportsDataBreakpoints: true,
+                    supportsDataBreakpoints: this.mode !== "probe-rs",
                     supportsSetVariable: true,
                     supportsSetExpression: true,
                     supportsEvaluateForHovers: true,
                     supportsDelayedStackTraceLoading: true,
                     supportsReadMemoryRequest: true,
                     supportsWriteMemoryRequest: true,
-                    supportsRestartRequest: true,
+                    supportsRestartRequest: this.mode !== "external",
                     supportsTerminateRequest: true
                 };
             case "launch":
@@ -1216,10 +1229,23 @@ class EmberDebugSession extends DebugSession {
             case "setFunctionBreakpoints":
                 return this.setBreakpoints(args, true);
             case "dataBreakpointInfo":
+                if (this.config?.__emberprobeNativeDebug)
+                    return { dataId: null, description: "Data breakpoints require OpenOCD" };
                 return this.dataBreakpoints.info(args);
             case "setDataBreakpoints":
+                if (this.config?.__emberprobeNativeDebug)
+                    return {
+                        breakpoints: (args.breakpoints || []).map(() => ({
+                            verified: false,
+                            message: "Data breakpoints require OpenOCD"
+                        }))
+                    };
                 return this.dataBreakpoints.set(args);
             case "emberprobe.sidebarDataBreakpoints":
+                if (this.config?.__emberprobeNativeDebug)
+                    throw Object.assign(new Error("Data breakpoints require OpenOCD"), {
+                        i18nKey: "backend.dataBreakpoints"
+                    });
                 return this.dataBreakpoints.request(args);
             case "threads": {
                 if (this.running) return { threads: this.cachedThreads() };
@@ -1328,6 +1354,11 @@ class EmberDebugSession extends DebugSession {
             case "evaluate":
                 return this.evaluate(args);
             case "emberprobe.rtosSnapshot":
+                if (this.mode === "probe-rs" || this.config?.__emberprobeNativeDebug)
+                    throw Object.assign(new Error("RTOS task inspection is unavailable with probe-rs"), {
+                        code: "BACKEND_UNSUPPORTED",
+                        i18nKey: "backend.rtos"
+                    });
                 return new FreeRtosSnapshot(this).snapshot(args);
             case "emberprobe.setLanguage":
                 this.lang = adapterLanguage(args.lang);

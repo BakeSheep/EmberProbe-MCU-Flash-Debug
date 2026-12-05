@@ -1,158 +1,68 @@
 "use strict";
-// Per-workspace Agent access switch: starting and stopping the Bridge depends only on trust, the explicit switch and
-// (for compatibility) workspace skills. Uninstalling skills does not close an explicitly enabled channel; the switch is
-// stored only in workspaceState.
-const { scenario } = require("./helpers/scenario");
 
 const assert = require("assert");
+const { scenario } = require("./helpers/scenario");
 const { loadProvider } = require("./helpers/load-provider");
 const { AgentService } = require("../src/services/agentService");
 
-const vscode = { workspace: { isTrusted: true, workspaceFolders: [] }, window: {} };
-const P = loadProvider(vscode);
-
-function createProvider(status) {
+function createProvider({ trusted = true, folders = ["/work"] } = {}) {
+    const workspace = { isTrusted: trusted, workspaceFolders: folders.map((fsPath) => ({ uri: { fsPath } })) };
+    const Provider = loadProvider({ workspace, window: {} });
+    const provider = Object.create(Provider.prototype);
     const state = new Map();
-    const events = { starts: [], stops: 0, posts: [], updates: [] };
-    const provider = Object.create(P.prototype);
+    const posts = [];
+    const events = { starts: 0, stops: 0 };
     Object.assign(provider, {
+        _bridgeRegistry: {},
         _context: {
-            workspaceState: {
-                get: (key) => state.get(key),
-                update: async (key, value) => {
-                    events.updates.push([key, value]);
-                    if (value === undefined) state.delete(key);
-                    else state.set(key, value);
-                }
-            }
+            workspaceState: { get: (key) => state.get(key), update: async (key, value) => state.set(key, value) }
         },
-        _skillStatusService: {
-            lastStatus: status,
-            scopeHasContent: (scope) => !!scope && scope.state !== "notInstalled",
-            manage: async () => provider._skillStatusService.lastStatus
-        },
-        // The real sync decides between start and stop; only the Bridge lifecycle is stubbed.
         _agentService: Object.assign(Object.create(AgentService.prototype), {
-            accessState: "",
-            start: async (options) => events.starts.push(options),
-            stop: async () => {
-                events.stops++;
-            }
+            start: async () => events.starts++,
+            stop: async () => events.stops++
         }),
-        _webviewView: { webview: { postMessage: (message) => events.posts.push(message) } }
+        _webviewView: { webview: { postMessage: (message) => posts.push(message) } }
     });
-    return { provider, state, events };
+    return { provider, state, posts, events, workspace };
 }
-const withSkills = { scopes: { workspace: { state: "installed" }, global: { state: "notInstalled" } } };
-const withoutSkills = { scopes: { workspace: { state: "notInstalled" }, global: { state: "notInstalled" } } };
 
 (async () => {
-    await scenario("Start the Bridge for installed workspace skills when access is unset", async () => {
-        const { provider, events } = createProvider(withSkills);
+    await scenario("Start and stop Agent access from an explicit workspace choice", async () => {
+        const { provider, state, posts, events } = createProvider();
         await provider._syncAgentBridge();
-        assert.deepStrictEqual(events.starts, [{ legacyPointer: true }]);
-        assert.strictEqual(events.posts.at(-1).card, "", "the skills switch already shows this state");
-        assert.strictEqual(events.posts.at(-1).access, "unset");
-    });
-
-    await scenario("Keep explicit access independent of workspace skills", async () => {
-        const { provider, events, state } = createProvider(withoutSkills);
-        await provider._syncAgentBridge();
-        assert.strictEqual(events.stops, 1);
-        assert.strictEqual(provider._agentService.accessState, "disabled");
+        assert.deepStrictEqual(events, { starts: 0, stops: 1 });
+        assert.deepStrictEqual(posts.at(-1), { type: "agentAccess", enabled: false });
         await provider.setAgentAccess("enabled");
-        assert.deepStrictEqual(events.updates, [["emberprobe.agentAccess", "enabled"]]);
-        assert.deepStrictEqual(events.starts, [{ legacyPointer: false }], "no workspace pointer without skills");
-        assert.strictEqual(events.posts.at(-1).card, "enabled");
-        // Uninstalling skills no longer closes an explicitly enabled channel implicitly
-        provider._skillStatusService.lastStatus = withoutSkills;
-        await provider._syncAgentBridge(withoutSkills);
-        assert.strictEqual(events.starts.length, 2);
+        assert.strictEqual(state.get("emberprobe.agentAccess"), "enabled");
+        assert.deepStrictEqual(posts.at(-1), { type: "agentAccess", enabled: true });
+        assert.deepStrictEqual(events, { starts: 1, stops: 1 });
         await provider.setAgentAccess("disabled");
         assert.strictEqual(state.get("emberprobe.agentAccess"), "disabled");
-        assert.strictEqual(events.stops, 2);
-        assert.strictEqual(events.posts.at(-1).card, "disabled");
+        assert.deepStrictEqual(events, { starts: 1, stops: 2 });
     });
 
-    await scenario("Let an explicit disable win over installed skills until they are reinstalled", async () => {
-        const { provider, events, state } = createProvider(withSkills);
-        state.set("emberprobe.agentAccess", "disabled");
-        await provider._syncAgentBridge();
-        assert.strictEqual(events.starts.length, 0);
-        assert.strictEqual(events.posts.at(-1).card, "disabled");
-        await provider.manageAgentSkills();
-        assert.strictEqual(state.has("emberprobe.agentAccess"), false, "reinstalling skills clears the disable");
-        assert.deepStrictEqual(events.starts, [{ legacyPointer: true }]);
+    await scenario("An explicit disable wins over the VS Code MCP trust handshake", async () => {
+        const { provider, state, events, workspace } = createProvider();
+        assert.strictEqual(provider._mcpAvailable(), true);
+        await provider._requestMcpBridge();
+        assert.strictEqual(events.starts, 1);
+        await provider.setAgentAccess("disabled");
+        assert.strictEqual(provider._mcpAvailable(), false);
+        await provider._requestMcpBridge();
+        assert.deepStrictEqual(events, { starts: 1, stops: 2 });
+        state.clear();
+        workspace.workspaceFolders = [];
+        assert.strictEqual(provider._mcpAvailable(), false);
     });
 
-    await scenario("Never start the Bridge in an untrusted workspace", async () => {
-        const { provider, events, state } = createProvider(withSkills);
-        state.set("emberprobe.agentAccess", "enabled");
-        vscode.workspace.isTrusted = false;
-        try {
-            await provider._syncAgentBridge();
-        } finally {
-            vscode.workspace.isTrusted = true;
-        }
-        assert.strictEqual(events.starts.length, 0);
+    await scenario("Require workspace trust even for an explicit grant", async () => {
+        const { provider, events, posts } = createProvider({ trusted: false });
+        await provider.setAgentAccess("enabled");
+        assert.strictEqual(provider._mcpAvailable(), false);
         assert.strictEqual(provider._agentService.accessState, "untrusted");
-        assert.strictEqual(events.posts.at(-1).card, "");
+        assert.deepStrictEqual(events, { starts: 0, stops: 1 });
+        assert.deepStrictEqual(posts.at(-1), { type: "agentAccess", enabled: false });
     });
-
-    await scenario("Offer enabling and cleanup when only a legacy global copy exists", async () => {
-        const legacy = {
-            scopes: {
-                workspace: { state: "notInstalled" },
-                global: {
-                    state: "outdated",
-                    hasScripts: true,
-                    root: "/home/u/.agents/skills",
-                    skills: [{ installedVersion: "1.0.0" }]
-                }
-            }
-        };
-        const { provider, events } = createProvider(legacy);
-        await provider._syncAgentBridge();
-        const view = events.posts.at(-1);
-        assert.strictEqual(view.type, "agentAccess");
-        assert.strictEqual(view.card, "disabled");
-        assert.deepStrictEqual(view.legacyGlobal, {
-            state: "outdated",
-            version: "1.0.0",
-            root: "/home/u/.agents/skills"
-        });
-        assert.strictEqual(events.starts.length, 0, "a global copy alone never starts the Bridge");
-    });
-
-    await scenario("Start the Bridge when VS Code resolves the MCP server for this window", async () => {
-        const { provider, events, state } = createProvider(withoutSkills);
-        const global = new Map();
-        provider._context.globalState = { get: (key) => global.get(key), update: async (key, v) => global.set(key, v) };
-        provider._bridgeRegistry = {};
-        vscode.workspace.workspaceFolders = [{ uri: { fsPath: "/work" } }];
-        try {
-            assert.strictEqual(provider._mcpAvailable(), true);
-            await provider._requestMcpBridge();
-            assert.deepStrictEqual(events.starts, [{ legacyPointer: false }], "MCP never writes a workspace pointer");
-            state.set("emberprobe.agentAccess", "disabled");
-            assert.strictEqual(provider._mcpAvailable(), false, "an explicit disable hides the server definition");
-            await provider._syncAgentBridge();
-            assert.strictEqual(events.stops, 1, "an explicit disable wins over an MCP request");
-            state.delete("emberprobe.agentAccess");
-            provider._mcpBridgeRequested = false;
-            await provider._syncAgentBridge();
-            assert.strictEqual(events.posts.at(-1).card, "");
-            await provider._markMcpConfigured();
-            assert.strictEqual(global.get("emberprobe.mcpConfigured"), true);
-            assert.strictEqual(events.posts.at(-1).card, "disabled", "a configured external client offers enabling");
-            vscode.workspace.workspaceFolders = [];
-            assert.strictEqual(provider._mcpAvailable(), false, "no folder, no server definition");
-        } finally {
-            vscode.workspace.workspaceFolders = [];
-        }
-    });
-
-    console.log("Agent access tests passed");
 })().catch((error) => {
     console.error(error);
     process.exitCode = 1;

@@ -182,7 +182,7 @@ async function main(args = process.argv.slice(2)) {
     if (!testsOnly) {
         results.push(
             ...(await runFiles(
-                ["src", "skills", "scripts"]
+                ["src", "scripts"]
                     .flatMap((dir) => discover(path.join(root, dir), true))
                     .concat(
                         discover(path.join(root, "website")),

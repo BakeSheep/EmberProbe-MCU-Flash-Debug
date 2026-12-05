@@ -10,7 +10,7 @@ EmberProbe is an ES2022 CommonJS extension for VS Code 1.85+. Use Node.js 24 LTS
 - `src/debug/`: built-in DAP adapter, GDB/MI sessions, scopes, and STL display.
 - `src/mcp/` contains the MCP stdio server, tool schemas, prompts, confirmation handling, and result formatting.
 - `src/webview/` contains the sidebar, live-watch, and RTT terminal browser assets. The extension ships and serves these files directly.
-- `skills/<skill-name>/`: bundled `SKILL.md`, scripts, and agent metadata; `skills/_emberprobe/` holds shared Bridge clients and hardware policy.
+- `src/agent/` contains the Bridge client and instance discovery. `src/hardware/` contains shared hardware discovery, OpenOCD policy, and flash preflight.
 - `test/`: normal tests; `test/gdb/`: external-toolchain tests; `test/e2e/`: Extension Host tests; `test/hil/`: opt-in hardware tests.
 - `scripts/` contains build, test, and release utilities. `native/` contains the Windows driver helper and vendored libwdi. `native/openocd/` holds the build lock, patches, and corresponding source archive for bundled OpenOCD. `media/` and `resources/` contain icons and bundled tools.
 - `website/` contains the public product site and guided tutorials. `mockup/` runs browser previews of the extension UI with simulated data. See [website development](docs/development/website.md).
@@ -28,7 +28,7 @@ The OpenOCD session in `src/liveWatch.js` composes `tclTransport` (Tcl connectio
 ## Build, Test, and Development Commands
 
 - `npm ci`: install the locked dependency set used by CI.
-- `npm run check` syntax-checks JavaScript under `src/`, `skills/`, `scripts/`, and `mockup/` (excluding `mockup/dist/`), plus top-level JavaScript in `website/`. It then runs all normal tests.
+- `npm run check` syntax-checks JavaScript under `src/`, `scripts/`, and `mockup/` (excluding `mockup/dist/`), plus top-level JavaScript in `website/`. It then runs all normal tests.
 - `npm run check:syntax` / `npm run test:unit`: run syntax checks or all normal tests separately.
 - `npm run test:fast` / `npm run test:integration`: run the groups defined in `scripts/test-groups.js`.
 - `npm run quality`: run ESLint, Prettier checks, JavaScript type-checking, and coverage gates.
@@ -50,7 +50,7 @@ Follow the [EmberProbe UI copy guidelines](docs/development/ui-copy.md) when wri
 
 Keep hardware operations behind services and preserve Bridge authentication, input validation, and flash/write/CubeMX authorization. Respect `probeCoordinator` ownership and shared-group leases; preserve cleanup on failures. Bind debug handles and writes to the selected session and stop generation, invalidating stale results after execution or session changes. Preserve byte, traversal, paging, and time budgets for ELF/DWARF, SVD, and runtime objects, including read-only restrictions where type or address identity is uncertain.
 
-Read supporting documents when relevant: `docs/design/debug-sessions.md` for session changes, `docs/design/cubemx-pipeline.md` for generation, and `docs/design/probe-selection.md` for probe/driver work. Use `skills/_emberprobe/agent-workflow.md` when changing shared skill behavior; preserve skill-specific authorization requirements.
+Read supporting documents when relevant: `docs/design/debug-sessions.md` for session changes, `docs/design/cubemx-pipeline.md` for generation, and `docs/design/probe-selection.md` for probe/driver work. Use `docs/design/agent-trust-boundaries.md` when changing Agent access, authorization, or discovery.
 
 ## Testing Guidelines
 

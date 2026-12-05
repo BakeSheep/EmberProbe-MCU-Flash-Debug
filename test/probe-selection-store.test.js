@@ -6,7 +6,7 @@ const {
     SELECTED_PROBE_KEY,
     LEGACY_SUCCESS_KEY
 } = require("../src/services/probeSelectionStore");
-const { resolveProbeConnection } = require("../skills/_emberprobe/probe-connection");
+const { resolveProbeConnection } = require("../src/hardware/probeConnection");
 const { loadProvider } = require("./helpers/load-provider");
 
 function workspaceState(initial = {}) {
@@ -66,7 +66,6 @@ async function main() {
     const store = new ProbeSelectionStore(state);
     assert.strictEqual(store.get().probeSerial, "", "an existing workspace's last connected probe is not kept");
     assert.strictEqual(store.get().probe, "stlink.cfg", "its interface script is");
-    assert.deepStrictEqual(store.legacy(), { version: 2, probe: "stlink.cfg", probeSerial: "" });
 
     const written = await store.set({
         probe: "jlink.cfg",
@@ -76,11 +75,11 @@ async function main() {
         source: "user"
     });
     assert.deepStrictEqual(state.values.get(SELECTED_PROBE_KEY), written);
-    assert.deepStrictEqual(
-        state.values.get(LEGACY_SUCCESS_KEY),
-        { version: 2, probe: "jlink.cfg", probeSerial: "5678" },
-        "older releases and installed skills keep reading a mirror of the selection"
-    );
+    assert.deepStrictEqual(state.values.get(LEGACY_SUCCESS_KEY), {
+        version: 2,
+        probe: "stlink.cfg",
+        probeSerial: "ST01"
+    });
     assert.strictEqual(store.get().source, "user");
     assert.strictEqual(store.get().deviceId, "USB\\VID_1366&PID_0101\\000000005678");
     // The resolver treats the v3 selection exactly like the remembered success record it replaces.
@@ -94,24 +93,16 @@ async function main() {
     const resolved = resolveProbeConnection({ probe: "jlink.cfg", successfulConnection: store.get() }, inventory);
     assert.deepStrictEqual([resolved.deviceId, resolved.selection.probe], ["b", "remembered"]);
 
-    // An older release that recorded another probe afterwards wins over the stale v3 selection, as automatic mode.
-    await state.update(LEGACY_SUCCESS_KEY, { version: 2, probe: "jlink.cfg", probeSerial: "1234" });
-    assert.deepStrictEqual([store.get().probeSerial, store.get().source, store.get().deviceId], ["", "success", ""]);
-    assert.throws(
-        () => resolveProbeConnection({ probe: "jlink.cfg", successfulConnection: store.get() }, inventory),
-        { code: "PROBE_SELECTION_REQUIRED" },
-        "a record without a probe does not choose between two connected J-Links"
-    );
+    assert.strictEqual(store.get().probeSerial, "5678", "a current explicit selection takes precedence");
     await store.set({ probe: "jlink.cfg", probeSerial: "1234", source: "success" });
     assert.strictEqual(store.get().family, "jlink", "a missing family is derived from the interface script");
     await assert.rejects(store.set({ probeSerial: "1234" }), { code: "PROBE_SELECTION_INVALID" });
 
     await store.clear();
     assert.strictEqual(store.get(), null);
-    assert.strictEqual(store.legacy(), null);
     assert(!state.values.has(SELECTED_PROBE_KEY) && !state.values.has(LEGACY_SUCCESS_KEY));
 
-    // Bridge configuration snapshots expose the v3 selection and the legacy mirror for installed skills.
+    // Bridge configuration snapshots expose the current selection.
     const Provider = loadProvider({});
     const provider = Object.create(Provider.prototype);
     const providerState = workspaceState();
@@ -125,12 +116,12 @@ async function main() {
         .set({ probe: "jlink.cfg", probeSerial: "5678", deviceId: "b", source: "user" });
     snapshot = await provider._configurationSnapshot();
     assert.strictEqual(snapshot.selectedProbe.deviceId, "b");
-    assert.deepStrictEqual(snapshot.successfulConnection, { version: 2, probe: "jlink.cfg", probeSerial: "5678" });
+    assert.ok(!("successfulConnection" in snapshot));
     const replaced = workspaceState();
     provider._context = { workspaceState: replaced };
     assert.strictEqual(provider._connectedProbes.selection().get(), null, "a new workspace state gets its own store");
 
-    console.log("Probe selection store, legacy mirror and Bridge snapshot tests passed");
+    console.log("Probe selection store, legacy fallback and Bridge snapshot tests passed");
 }
 
 main().catch((error) => {

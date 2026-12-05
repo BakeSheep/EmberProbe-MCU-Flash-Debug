@@ -22,8 +22,8 @@ const { SamplingSpeedTuner } = require("./samplingSpeed");
 const { SamplingRecovery } = require("./samplingRecovery");
 const { TclTransport } = require("./tclTransport");
 const { windowsTimerResolution } = require("./windowsTimerResolution");
-const { connectionDetails, isOpenOcdErrorLine } = require("../skills/_emberprobe/openocd-diagnostics");
-const { isTcpBackend } = require("../skills/_emberprobe/probe-speed-policy");
+const { connectionDetails, isOpenOcdErrorLine } = require("./hardware/openocdDiagnostics");
+const { isTcpBackend } = require("./hardware/probeSpeedPolicy");
 const { RuntimeObjectReader, RUNTIME_CYCLE_BYTES, RUNTIME_CYCLE_READS } = require("./services/runtimeObjectReader");
 const { MultiRatePlan, SIDEBAR_INTERVAL_MS } = require("./services/multiRatePlan");
 const { targetCheckMonitor } = require("./chip/targetIdentity");
@@ -34,7 +34,7 @@ const {
     isTransportProbeFailure,
     isTentativeBoostRecoverableLog
 } = require("./openocdProcess");
-const { flashPhaseFromLine, isTentativeFlashPhase } = require("../skills/_emberprobe/openocd-flash");
+const { flashPhaseFromLine, isTentativeFlashPhase } = require("./hardware/openocdFlash");
 const {
     MemoryWriter,
     validateManagedWritePlan,

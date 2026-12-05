@@ -10,7 +10,11 @@ const { collectRuntimeHistoryLeaves, writableRamSectionRanges } = require("./ser
 const { runOpenOcdOnce } = require("./services/openocdExec");
 const { serializeError } = require("./services/errorEnvelope");
 const { CACHE_KEYS } = require("./cacheKeys");
-const { probeFamily, trustedSerial } = require("../skills/_emberprobe/probe-connection");
+const { probeFamily, trustedSerial } = require("./hardware/probeConnection");
+const { normalizeSamplingLimits } = require("./backends/contract");
+const { XRDAP_MAX_FREQUENCY_HZ } = require("./samplingFrequency");
+
+const XRDAP_SAMPLING_LIMITS = normalizeSamplingLimits({ maxFrequencyHz: XRDAP_MAX_FREQUENCY_HZ, maxClockKhz: 50000 });
 
 const FALLBACK_ERRORS = new Set([
     "XRDAP_NATIVE_UNAVAILABLE",
@@ -166,7 +170,12 @@ function compileActivePlan(controller, cfg, activeItems, memoryAp) {
 }
 
 function selectXrDapSessionConfig({ controller, cfg, connection, activeItems, intervalMs }) {
-    if (controller.host._rtt?.requiresSharedSampling?.() || controller.host._debugBridge?.hasSession) return null;
+    const rtt = controller.host._rtt;
+    if (
+        (rtt?.requiresSharedOpenOcdSampling?.() ?? rtt?.requiresSharedSampling?.()) ||
+        controller.host._debugBridge?.hasSession
+    )
+        return null;
     const config = xrDapSessionConfig(connection, cfg);
     if (!config) return null;
     const plan = compileActivePlan(controller, cfg, activeItems, connection.xrdapMemoryAp);
@@ -196,6 +205,7 @@ function xrDapSessionConfig(connection, cfg) {
               }
             : {}),
         backend: "xrdap",
+        limits: XRDAP_SAMPLING_LIMITS,
         isolated: true,
         nativeOnly: !!nativeEndpoint,
         spec,
@@ -251,6 +261,7 @@ function hasConnectedXrDapProbe(controller) {
 function canUpgradeToXrDapSession(controller, activeItems) {
     const connection = controller.session?.options;
     if (!connection || connection.backend === "xrdap" || connection.xrdapStartFailed) return false;
+    if (connection.backendId && connection.backendId !== "openocd") return false;
     const cfg = controller._vscode?.workspace?.getConfiguration?.("emberprobe");
     return !!selectXrDapSessionConfig({
         controller,
@@ -396,6 +407,7 @@ function deliverRawSampleFrames(controller, frames, consumers) {
 }
 
 module.exports = {
+    XRDAP_SAMPLING_LIMITS,
     canFallbackXrDap,
     xrDapSessionConfig,
     prepareXrDapConnection,

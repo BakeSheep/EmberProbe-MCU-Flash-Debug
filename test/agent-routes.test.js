@@ -2,6 +2,7 @@
 const assert = require("assert");
 const { createAgentRoutes } = require("../src/services/agentRoutes");
 const { AgentService } = require("../src/services/agentService");
+const { scenario } = require("./helpers/scenario");
 
 (async () => {
     const calls = [];
@@ -83,7 +84,11 @@ const { AgentService } = require("../src/services/agentService");
         if (method === "flash.execute") assert.strictEqual(calls.at(-1).args.length, 1);
         if (method === "config.set") assert.deepStrictEqual(calls.at(-1).args[0], { elf: "test.elf" });
         if (target === "_agentOps.controlSampling") assert.strictEqual(calls.at(-1).args[0], method.split(".")[1]);
-        if (method === "peripherals.write") assert.strictEqual(calls[0].method, "_svdPeripheralService.write");
+        if (method === "peripherals.write")
+            assert.deepStrictEqual(
+                calls.map(({ method }) => method),
+                ["_samplingConfiguration.assertAvailable", "_svdPeripheralService.write"]
+            );
         // The Agent route always uses the agent mode: errors are thrown and no probe picker opens.
         if (method === "target.control") assert.strictEqual(calls.at(-1).args[1], true);
         await bridge.call(method);
@@ -93,7 +98,7 @@ const { AgentService } = require("../src/services/agentService");
     const resolvedConfig = await bridge.call("config.get", { resolveOpenOcd: true });
     assert.deepStrictEqual(
         calls.map(({ method }) => method),
-        ["_configurationSnapshot", "_agentFlashService.resolveOpenOcd"]
+        ["_configurationSnapshot", "_samplingConfiguration.assertAvailable", "_agentFlashService.resolveOpenOcd"]
     );
     assert.deepStrictEqual(resolvedConfig.resolvedOpenOcdPath, { method: "_agentFlashService.resolveOpenOcd" });
     assert.deepStrictEqual(await bridge.call("probe.list"), { devices: ["probe"] });
@@ -182,6 +187,39 @@ const { AgentService } = require("../src/services/agentService");
     await bridge.call("variables.sample", { variables: ["g"] }, { channel: "mcp" }, context);
     assert.strictEqual(calls.at(-1).method, "_agentOps.sampleVariables");
     assert.strictEqual(calls.at(-1).args[2], context, "request abort context reaches sampleVariables");
+    await scenario("permission status and revocation remain available without hardware", async () => {
+        const grant = () => {
+            let trusted = true;
+            return {
+                status: () => ({ trusted }),
+                reset: () => {
+                    trusted = false;
+                    return { trusted };
+                }
+            };
+        };
+        const flash = grant();
+        const rtt = grant();
+        const variables = grant();
+        const offline = createAgentRoutes({
+            _samplingConfiguration: {
+                assertAvailable() {
+                    throw Object.assign(new Error("This chip cannot perform the operation"), {
+                        code: "BACKEND_UNSUPPORTED"
+                    });
+                }
+            },
+            _agentFlashService: { permission: ({ action }) => flash[action]() },
+            _rttInputAuthorization: { summary: rtt.status, reset: rtt.reset },
+            _writes: { agentPermission: ({ action }) => variables[action]() }
+        });
+        for (const method of ["flash.permission", "rtt.input.permission", "variables.write.permission"]) {
+            assert.deepEqual(await offline[method]({ action: "status" }), { trusted: true });
+            await offline[method]({ action: "reset" });
+            assert.deepEqual(await offline[method]({ action: "status" }), { trusted: false });
+        }
+        assert.throws(() => offline["flash.execute"]({}), { code: "BACKEND_UNSUPPORTED" });
+    });
     console.log("Agent route dispatch and peripheral write guards passed");
 })().catch((error) => {
     console.error(error);
