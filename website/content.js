@@ -10,7 +10,7 @@ const links = {
     install: `vscode:extension/${extensionId}`,
     marketplace: `https://marketplace.visualstudio.com/items?itemName=${extensionId}`,
     docs: `${repository}/blob/master/docs/guide/getting-started.md`,
-    docsEn: `${repository}/blob/master/README_EN.md`
+    docsEn: `${repository}/blob/master/README.md`
 };
 
 // Representative series with matching scripts in the bundled OpenOCD.

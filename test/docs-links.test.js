@@ -34,7 +34,7 @@ function anchorsOf(file) {
 const isMarkdown = (file) => file.endsWith(".md");
 const markdown = [
     ...["design", "development", "guide"].flatMap((section) => walk(path.join(root, "docs", section), isMarkdown)),
-    ...["README.md", "README_EN.md", "native/openocd/README.md", "test/hil/README.md"].map((file) =>
+    ...["README.md", "README_ZH.md", "native/openocd/README.md", "test/hil/README.md"].map((file) =>
         path.join(root, file)
     )
 ];
@@ -46,7 +46,7 @@ for (const file of markdown) {
         if (/^[a-z][a-z0-9+.-]*:/iu.test(link)) continue;
         const [target, anchor] = link.split("#");
         // The published README describes the assets in its release.
-        if (label === "README.md" && text.includes("当前扩展版本为 `0.9.5`") && target === "skills/") continue;
+        if (label === "README_ZH.md" && text.includes("当前扩展版本为 `0.9.5`") && target === "skills/") continue;
         const resolved = target ? path.resolve(path.dirname(file), target) : file;
         assert.ok(fs.existsSync(resolved), `${label} links to missing ${link}`);
         if (anchor && resolved.endsWith(".md")) {

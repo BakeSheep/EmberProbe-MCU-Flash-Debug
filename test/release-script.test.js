@@ -18,8 +18,8 @@ try {
             2
         ) + "\n"
     );
-    fs.writeFileSync(path.join(temp, "README.md"), "当前扩展版本为 `1.2.3`。\n");
-    fs.writeFileSync(path.join(temp, "README_EN.md"), "The current extension version is `1.2.3`.\n");
+    fs.writeFileSync(path.join(temp, "README.md"), "The current extension version is `1.2.3`.\n");
+    fs.writeFileSync(path.join(temp, "README_ZH.md"), "当前扩展版本为 `1.2.3`。\n");
     fs.writeFileSync(
         path.join(temp, "CHANGELOG.md"),
         "# Change Log\n\n## [Unreleased]\n\n### Fixed\n\n- pending\n\n## [1.2.3] - 2026-01-01\n"
@@ -82,7 +82,7 @@ try {
     assert.strictEqual(lock.version, "1.3.0");
     assert.strictEqual(lock.packages[""].version, "1.3.0");
     assert.ok(fs.readFileSync(path.join(temp, "README.md"), "utf8").includes("`1.3.0`"));
-    assert.ok(fs.readFileSync(path.join(temp, "README_EN.md"), "utf8").includes("`1.3.0`"));
+    assert.ok(fs.readFileSync(path.join(temp, "README_ZH.md"), "utf8").includes("`1.3.0`"));
     const changelog = fs.readFileSync(path.join(temp, "CHANGELOG.md"), "utf8");
     assert.ok(changelog.includes("## [1.3.0] - 2026-07-30"));
     assert.ok(changelog.indexOf("## [Unreleased]") < changelog.indexOf("## [1.3.0]"));
@@ -108,7 +108,7 @@ try {
     prepareRelease(temp, "1.5.0-beta.1", { date: "2026-08-01" });
     addUnreleased("- beta two");
     prepareRelease(temp, "1.5.0-beta.2", { date: "2026-08-02" });
-    assert.ok(fs.readFileSync(path.join(temp, "README.md"), "utf8").includes("`1.5.0-beta.2`"));
+    assert.ok(fs.readFileSync(path.join(temp, "README_ZH.md"), "utf8").includes("`1.5.0-beta.2`"));
     require("../scripts/validate-release").validateRelease(temp, "v1.5.0-beta.2");
 
     const stable = prepareRelease(temp, "1.5.0", { date: "2026-08-03" });
@@ -116,7 +116,7 @@ try {
     const merged = readChangelog();
     assert.ok(!merged.includes("1.5.0-beta"), "stable release absorbs its prerelease sections");
     assert.ok(merged.includes("## [1.5.0] - 2026-08-03\n\n- beta two\n\n- beta one\n\n## [1.4.0]"));
-    assert.ok(fs.readFileSync(path.join(temp, "README_EN.md"), "utf8").includes("`1.5.0`"));
+    assert.ok(fs.readFileSync(path.join(temp, "README.md"), "utf8").includes("`1.5.0`"));
     require("../scripts/validate-release").validateRelease(temp, "v1.5.0");
 
     assert.throws(
@@ -139,7 +139,7 @@ try {
     assert.strictEqual(devLock.version, "1.6.0");
     assert.strictEqual(devLock.packages[""].version, "1.6.0");
     assert.ok(fs.readFileSync(path.join(temp, "README.md"), "utf8").includes("`1.5.0`"));
-    assert.ok(fs.readFileSync(path.join(temp, "README_EN.md"), "utf8").includes("`1.5.0`"));
+    assert.ok(fs.readFileSync(path.join(temp, "README_ZH.md"), "utf8").includes("`1.5.0`"));
     assert.ok(!readChangelog().includes("## [1.6.0]"));
 
     addUnreleased("- next feature");

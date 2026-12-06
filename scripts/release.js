@@ -96,18 +96,18 @@ function prepareRelease(root, nextVersion, options = {}) {
         "README.md",
         replaceVersionLine(
             read("README.md"),
-            /当前扩展版本为 `\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?`/,
+            /current extension version is `\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?`/i,
             version,
             "README.md"
         )
     );
     add(
-        "README_EN.md",
+        "README_ZH.md",
         replaceVersionLine(
-            read("README_EN.md"),
-            /current extension version is `\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?`/i,
+            read("README_ZH.md"),
+            /当前扩展版本为 `\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?`/,
             version,
-            "README_EN.md"
+            "README_ZH.md"
         )
     );
 

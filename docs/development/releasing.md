@@ -31,7 +31,7 @@ node scripts/release.js 0.8.1 --date 2026-10-04
 node scripts/validate-release.js v0.8.1
 npm run check
 npm run quality
-git add package.json package-lock.json README.md README_EN.md CHANGELOG.md
+git add package.json package-lock.json README.md README_ZH.md CHANGELOG.md
 git commit -m "Release EmberProbe v0.8.1"
 git tag -a v0.8.1 -m "EmberProbe v0.8.1"
 git push origin master
@@ -52,7 +52,7 @@ node scripts/release.js --dev 0.9.5
 git add package.json package-lock.json
 ```
 
-`--dev` 仅更新 `package.json` 与 `package-lock.json`，将 `README.md`、`README_EN.md` 与 `CHANGELOG.md` 保留在最近已发布的版本。非正式发布构建会通过 `src/buildInfo.js`（`officialRelease: false`）在侧栏自动显示为 `v<下一版本号> beta`。等到正式准备发布该版本时，再按常规步骤执行 `node scripts/release.js <版本号> --date YYYY-MM-DD` 同步全部五个文件并通过 `validate-release` 与 `check:release`。
+`--dev` 仅更新 `package.json` 与 `package-lock.json`，将 `README.md`、`README_ZH.md` 与 `CHANGELOG.md` 保留在最近已发布的版本。非正式发布构建会通过 `src/buildInfo.js`（`officialRelease: false`）在侧栏自动显示为 `v<下一版本号> beta`。等到正式准备发布该版本时，再按常规步骤执行 `node scripts/release.js <版本号> --date YYYY-MM-DD` 同步全部五个文件并通过 `validate-release` 与 `check:release`。
 
 标签必须使用 `vX.Y.Z`，或下文的预发布格式 `vX.Y.Z-alpha.N` / `-beta.N` / `-rc.N`（N 从 1 开始），并与五个文件的版本引用一致；其他后缀（如 `-preview.1`、`-beta`、`+build.1`）会被拒绝。发布时不要在本地运行 `npm run package`；CI 构建并上传正式 VSIX，本地打包仅用于开发验证。
 
@@ -87,7 +87,7 @@ node scripts/release.js 0.9.0-beta.1 --date 2026-10-22
 node scripts/validate-release.js v0.9.0-beta.1
 npm run check
 npm run quality
-git add package.json package-lock.json README.md README_EN.md CHANGELOG.md
+git add package.json package-lock.json README.md README_ZH.md CHANGELOG.md
 git commit -m "Release EmberProbe v0.9.0-beta.1"
 git tag -a v0.9.0-beta.1 -m "EmberProbe v0.9.0-beta.1"
 git push origin master
