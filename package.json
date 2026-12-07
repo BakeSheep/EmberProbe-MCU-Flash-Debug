@@ -1365,6 +1365,7 @@
     "test:probe-rs": "node scripts/prepare-probe-rs.js && cargo test --locked --manifest-path native/probe-rs/Cargo.toml",
     "vscode:prepublish": "npm run bundle",
     "package": "npx --yes @vscode/vsce@4.1.1 package --allow-unused-files-pattern --out dist/emberprobe.vsix",
+    "package:platforms": "node scripts/package-platform-vsix.js",
     "mockup": "node mockup/build.js",
     "mockup:serve": "node mockup/serve.js",
     "mockup:smoke": "node mockup/smoke.js",

@@ -6,11 +6,13 @@ const path = require("path");
 const yauzl = require("yauzl");
 const { ROOT, PATCHES, sha256, verifyBundle } = require("./openocd-bundle");
 
-async function verifyOpenOcdVsix(file, root = ROOT) {
+async function verifyOpenOcdVsix(file, root = ROOT, target = "") {
     const manifest = await verifyBundle(root);
     const required = [
         "resources/openocd-targets-manifest.json",
-        ...manifest.archives.map((archive) => `resources/${archive.file}`),
+        ...manifest.archives
+            .filter((archive) => !target || target === archive.platform)
+            .map((archive) => `resources/${archive.file}`),
         ...PATCHES.map((name) => `native/openocd/${name}`),
         "native/openocd/build-lock.json",
         "native/openocd/build.sh",

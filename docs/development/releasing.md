@@ -1,6 +1,6 @@
 # EmberProbe 发布指南
 
-推送稳定版本标签后，[Release 工作流](../../.github/workflows/release.yml)会验证版本、运行质量门禁、生成 VSIX，并自动创建 GitHub Release、上传附件，随后将同一份已验证 VSIX 发布到 VS Code Marketplace 与 Open VSX。
+推送稳定版本标签后，[Release 工作流](../../.github/workflows/release.yml)会验证版本、运行质量门禁并生成三个平台的 VSIX。GitHub Release、VS Code Marketplace 与 Open VSX 使用同一组已验证的包。
 
 ## 权限与安全
 
@@ -12,10 +12,12 @@ probe-rs 原生采样程序独立构建，不需要 Node 原生插件。安装 R
 构建和 `npm run test:probe-rs` 会校验 crates.io 的 probe-rs 0.32.0 源码包 SHA-256，并重新应用 CMSIS-DAP 补丁以比较缓存中的实际源码。直接运行 Cargo 前，用 `node scripts/prepare-probe-rs.js` 准备该源码。
 
 常规构建使用仓库随附的 APM32 Flash 算法。修改 `native/probe-rs/apm32-flash.c` 后，使用 Arm GNU Toolchain 15.2.Rel1 运行 `node scripts/build-apm32-flash.js` 更新算法数据。加 `--check` 可复现并比较字节。`node scripts/build-apm32-flash.js --test` 使用主机 C 编译器执行寄存器模型测试，支持用 `CC` 指定编译器。
-CI 在 Windows x64、Linux x64 和 macOS runner 原生架构上构建及测试；Release 汇集这些产物，
-用 `node scripts/verify-probe-rs.js --release --linux-abi` 检查平台矩阵、哈希和 Linux 的 glibc 基线，恢复下载后的 Unix 执行权限，
-打包后再用 `node scripts/verify-probe-rs.js dist/emberprobe.vsix --release` 核对包内实际字节及权限。其他平台需自行构建，
-CI 也在各平台用隔离的 VS Code 配置实际安装 VSIX，验证扩展启动、helper 协议版本、完整性拒绝和缺包诊断。单平台开发包可用 `node test/e2e/runPackaged.js dist/emberprobe.vsix` 复跑，Linux 无桌面环境使用 `xvfb-run -a`。实板结果单独记录。
+CI 在 Windows x64、Linux x64 和 macOS ARM64 上构建及测试。Release 汇集产物并检查平台矩阵、哈希和 Linux 的 glibc 基线。
+`npm run package:platforms` 为每个目标创建独立暂存目录，恢复 Unix helper 的执行权限，并校验 VSIX 中的平台标记、包内字节和许可证。
+准备好三个平台的 helper、Windows 驱动组件及 Windows/Linux 的 Koffi 二进制后，也可在本地运行此命令并查看三份 VSIX 的字节数。
+
+每份包提供对应平台的 probe-rs helper。Windows 和 Linux 包还包含各自的 OpenOCD、XR-DAP 和采样计时器，Windows 包包含 libwdi 与驱动 helper。macOS ARM64 使用系统安装的 OpenOCD。其他平台可自行构建开发包。
+CI 在各平台用隔离的 VS Code 配置安装开发 VSIX，验证扩展启动、helper 协议版本、完整性拒绝和缺包诊断。可用 `node test/e2e/runPackaged.js dist/emberprobe.vsix` 复跑。验证分平台包时传入文件和平台，例如 `node test/e2e/runPackaged.js dist/emberprobe-win32-x64.vsix win32-x64`。Linux 无桌面环境使用 `xvfb-run -a`。实板结果单独记录。
 Linux x64 helper 在 AlmaLinux 8 容器中构建和测试。CI 与发布门禁用 `readelf` 校验产物最高要求 glibc 2.28，VSIX 安装冒烟在 GitHub 的 Linux runner 上运行。
 
 Windows J-Link 驱动功能在本版随未签名的 helper 与 libwdi DLL 发布。Release 工作流在一次性 Windows runner 上构建它们，生成 SHA-256 清单，并验证构建产物与 VSIX 内字节一致；helper 在提权后还会核对配套 DLL 的 SHA-256。哈希校验不能提供发布者身份认证，Windows 可能显示“未知发布者”或根据本机策略阻止运行。发布 job 拆分最小权限：GitHub Release 仅申请 `contents: write`，使用短期 `GITHUB_TOKEN`；VS Code Marketplace 与 Open VSX 发布 job 绑定受保护的 `release` GitHub Environment（仅允许 `v*.*.*` 标签与 `master` 分支部署），仅申请 `contents: read` 和 `id-token: write`，通过 OIDC Trusted Publishing 签发短期凭证，不保存长期 PAT。建议保护 `v*` 标签，防止未审查的提交触发发布。
@@ -60,9 +62,9 @@ git add package.json package-lock.json
 
 1. 复用 CI。Windows、Ubuntu、macOS 在 Node.js 24 上执行常规检查和 bundle，Ubuntu 执行质量检查及 Extension Host 冒烟测试，Windows 构建 libwdi/helper。
 2. 在 Windows 构建 libwdi 与 helper，验证 WDK 二进制的 Microsoft 签名，将 libwdi 的 SHA-256 编入 helper，并生成两个未签名原生文件的 SHA-256 清单。
-3. 校验标签与发布元数据，将原生文件下载到打包任务，核对 SHA-256，生成 VSIX 并核对包内字节与清单一致。
-4. 创建 GitHub Draft Release 并上传已验证的 VSIX 与对应源码包；两类附件均上传成功后转为正式 Release。
-5. 稳定版公开后，两个独立的商店发布 job（`publish-marketplace` 与 `publish-openvsx`）在 `release` Environment 中下载同一份已验证的 `dist/emberprobe.vsix`，通过 OIDC Trusted Publishing 分别发布到 VS Code Marketplace（`@vscode/vsce` `--oidc --skip-duplicate`）与 Open VSX（`ovsx` `--trusted-publishing --skip-duplicate`），不重新打包，也不依赖长期 PAT。
+3. 校验标签与发布元数据，下载并校验原生文件，生成并核验 `emberprobe-win32-x64.vsix`、`emberprobe-linux-x64.vsix` 和 `emberprobe-darwin-arm64.vsix`。
+4. 将三个 VSIX 和 OpenOCD 对应源码包上传到 GitHub Draft Release。附件全部上传成功后公开 Release。
+5. 稳定版公开后，`publish-marketplace` 和 `publish-openvsx` 都从同一个构建产物下载这三个 VSIX，通过受保护的 `release` Environment 使用现有 OIDC 认证发布。每个商店按平台接收同一扩展 ID 和同一版本下的这三个包。
 
 ### 内置 OpenOCD 资源
 
@@ -70,11 +72,10 @@ Windows/Linux x64 随包使用 EmberProbe scatter 补丁构建。更新补丁、
 [`native/openocd/README.md`](../../native/openocd/README.md) 在固定 Debian 10 XBB 镜像中重新生成双平台资源和对应源码；
 用 `npm run openocd:package -- --input test-results/openocd-scatter-release` 暂存校验后整体更新并审查提交。
 普通发布不重新编译 OpenOCD。CI 在 Windows/Linux 执行 `npm run check:openocd-bundle` 的无硬件检查，
-打包后用 `node scripts/verify-openocd-vsix.js dist/emberprobe.vsix` 检查包内实际资源字节。
+`npm run package:platforms` 检查三个发布包内的 OpenOCD 资源、构建来源和许可证。
 
 `native/openocd/emberprobe-openocd-source.tar.gz` 必须与运行时资源和清单一起维护。
-正式 Release 同时提供 `emberprobe.vsix` 和 `emberprobe-openocd-source.tar.gz`，完整源码不放入 VSIX。
-两类附件均上传成功后才公开 Draft；重试及获授权的附件替换会同时处理二者。开发验证不授权发布。
+每次 GitHub Release 随三个平台 VSIX 提供独立的 `emberprobe-openocd-source.tar.gz`。重试和获授权的附件替换处理整组附件。
 
 ## 发布预发布版本
 

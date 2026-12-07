@@ -5,6 +5,8 @@ const os = require("os");
 const path = require("path");
 const yaml = require("yaml");
 const { publishRelease } = require("../scripts/publish-release");
+const { RELEASE_VSIX_PATHS } = require("../scripts/platform-vsix");
+const { scenario } = require("./helpers/scenario");
 const {
     DEFAULT_VSIX_PATH,
     VSCE_PACKAGE,
@@ -39,9 +41,11 @@ const linuxNative = ci.jobs["native-probe-rs"].steps.find((step) => step.if === 
 assert.match(linuxNative.run, /docker run[\s\S]*almalinux:8[\s\S]*node scripts\/build-probe-rs\.js/);
 assert.match(linuxNative.run, /node scripts\/verify-probe-rs\.js --linux-abi/);
 assert.ok(release.jobs.build.steps.some((s) => s.run === "node scripts/verify-probe-rs.js --release --linux-abi"));
-assert.ok(
-    release.jobs.build.steps.some((s) => s.run === "node scripts/verify-probe-rs.js dist/emberprobe.vsix --release")
-);
+assert.ok(release.jobs.build.steps.some((s) => s.run === "npm run package:platforms"));
+const releasePackages = release.jobs.build.steps.find((s) => s.with?.name === "emberprobe-platform-vsix");
+assert.strictEqual(releasePackages.uses, "actions/upload-artifact@v7");
+assert.deepStrictEqual(releasePackages.with.path.trim().split("\n"), RELEASE_VSIX_PATHS);
+assert.ok(release.jobs.build.steps.some((step) => step.run?.includes("unzip -q dist/emberprobe-linux-x64.vsix")));
 assert.ok(ci.jobs["driver-helper"].steps.some((s) => s.run === "./scripts/build-driver-helper.ps1"));
 for (const job of Object.values(ci.jobs)) {
     assert.ok(job["timeout-minutes"] <= 20);
@@ -53,8 +57,6 @@ assert.deepStrictEqual(release.jobs.build.needs, ["gates", "driver-helper"]);
 assert.ok(release.jobs["driver-helper"].steps.some((s) => s.run === "node scripts/verify-driver-helper.js"));
 assert.ok(!release.jobs["driver-helper"].steps.some((s) => /sign-driver-helper\.ps1/.test(s.run || "")));
 assert.ok(release.jobs.build.steps.some((s) => s.run === "node scripts/verify-driver-helper.js"));
-assert.ok(release.jobs.build.steps.some((s) => s.run === "node scripts/verify-driver-helper.js dist/emberprobe.vsix"));
-assert.ok(release.jobs.build.steps.some((s) => s.run === "node scripts/verify-openocd-vsix.js dist/emberprobe.vsix"));
 assert.ok(ci.jobs.check.steps.some((s) => s.run === "npm run check:openocd-bundle"));
 assert.ok(
     release.jobs.build.steps.some(
@@ -67,6 +69,7 @@ assert.ok(
     )
 );
 assert.strictEqual(release.jobs.publish.needs, "build");
+assert.ok(release.jobs.publish.steps.some((step) => step.with?.name === "emberprobe-platform-vsix"));
 assert.strictEqual(release.permissions.contents, "read");
 assert.strictEqual(release.jobs.publish.permissions.contents, "write");
 assert.ok(!release.jobs.publish.permissions["id-token"]);
@@ -98,7 +101,7 @@ for (const [jobName, target] of [
         job.steps.some(
             (step) =>
                 step.uses === "actions/download-artifact@v8" &&
-                step.with?.name === "emberprobe-vsix" &&
+                step.with?.name === "emberprobe-platform-vsix" &&
                 step.with?.path === "dist"
         )
     );
@@ -133,9 +136,10 @@ for (const state of ["missing", "draft", "public"]) {
             ["upload", "edit"]
         );
         assert.ok(calls[calls.length - 1].includes("--draft=false"));
-        assert.ok(
-            calls.find((args) => args[1] === "upload").includes("native/openocd/emberprobe-openocd-source.tar.gz")
-        );
+        assert.deepStrictEqual(calls.find((args) => args[1] === "upload").slice(3, -1), [
+            ...RELEASE_VSIX_PATHS,
+            "native/openocd/emberprobe-openocd-source.tar.gz"
+        ]);
     }
 }
 for (const replaceAsset of [true, false, "true"]) {
@@ -155,7 +159,7 @@ for (const replaceAsset of [true, false, "true"]) {
             "release",
             "upload",
             "v1.2.3",
-            "dist/emberprobe.vsix",
+            ...RELEASE_VSIX_PATHS,
             "native/openocd/emberprobe-openocd-source.tar.gz",
             "--clobber"
         ]);
@@ -362,5 +366,37 @@ try {
 } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
 }
+
+scenario("both stores publish the same complete, preflighted platform set", () => {
+    for (const target of ["marketplace", "openvsx"]) {
+        const checked = [];
+        let received;
+        const options = {
+            vsixPaths: RELEASE_VSIX_PATHS,
+            assertVsix: (file) => checked.push(file)
+        };
+        const result = publishStore(
+            target,
+            "v1.2.3",
+            (_command, args) => {
+                assert.deepStrictEqual(checked, RELEASE_VSIX_PATHS);
+                received = args.slice(args.indexOf("--packagePath") + 1);
+            },
+            options
+        );
+        assert.deepStrictEqual(received, RELEASE_VSIX_PATHS);
+        assert.deepStrictEqual(result.vsixPaths, RELEASE_VSIX_PATHS);
+        assert.throws(
+            () =>
+                publishStore(target, "v1.2.3", () => assert.fail("Unexpected publication"), {
+                    ...options,
+                    assertVsix(file) {
+                        if (file === RELEASE_VSIX_PATHS[2]) throw new Error("macOS package missing");
+                    }
+                }),
+            /macOS package missing/
+        );
+    }
+});
 
 console.log("Workflow and release behavior tests passed");

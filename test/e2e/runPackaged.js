@@ -3,10 +3,13 @@ const fs = require("fs/promises");
 const path = require("path");
 const os = require("os");
 const { downloadAndUnzipVSCode, runTests, runVSCodeCommand } = require("@vscode/test-electron");
+const { verifyPlatformContents } = require("../../scripts/platform-vsix");
 const { verifyVsix } = require("../../scripts/verify-probe-rs");
 
-async function run(vsix) {
-    await verifyVsix(vsix);
+async function run(vsix, target) {
+    const manifest = require("../../package.json");
+    if (target) await verifyPlatformContents(vsix, target, manifest);
+    await verifyVsix(vsix, undefined, false, target);
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), "emberprobe-packaged-"));
     const development = path.join(directory, "harness");
     const extensions = path.join(directory, "extensions");
@@ -25,7 +28,6 @@ async function run(vsix) {
         );
         const vscodeExecutablePath = await downloadAndUnzipVSCode("1.147.0");
         await runVSCodeCommand(["--install-extension", vsix, "--force", ...profileArgs], { version: "1.147.0" });
-        const manifest = require("../../package.json");
         await runTests({
             vscodeExecutablePath,
             extensionDevelopmentPath: development,
@@ -41,7 +43,7 @@ async function run(vsix) {
     }
 }
 
-run(path.resolve(process.argv[2] || "dist/emberprobe.vsix")).catch((error) => {
+run(path.resolve(process.argv[2] || "dist/emberprobe.vsix"), process.argv[3]).catch((error) => {
     console.error(error);
     process.exitCode = 1;
 });

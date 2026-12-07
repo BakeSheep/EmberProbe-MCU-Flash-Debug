@@ -1,0 +1,70 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { pipeline } = require("node:stream/promises");
+const yazl = require("yazl");
+const { RELEASE_VSIX_TARGETS, includesPlatformFile, verifyPlatformContents } = require("../scripts/platform-vsix");
+const { scenario } = require("./helpers/scenario");
+
+const identity = { name: "emberprobe", publisher: "BakeSheep", version: "1.2.3" };
+const files = [
+    ["resources/openocd-win32-x64.tar.gz", "win32-x64"],
+    ["resources/openocd-linux-x64.tar.gz", "linux-x64"],
+    ["resources/probe-rs/linux-x64/emberprobe-probe-rs", "linux-x64"],
+    ["resources/probe-rs/darwin-arm64/manifest.json", "darwin-arm64"],
+    ["resources/xrdap/linux-x64/libxrdap_ffi.so", "linux-x64"],
+    ["resources/xrdap/win32-x64/xrdap_ffi.dll", "win32-x64"],
+    ["resources/driver-helper/win32-x64/libwdi.dll", "win32-x64"],
+    ["dist/sampling-timer/node_modules/@koromix/koffi-linux-x64/linux_x64/koffi.node", "linux-x64"],
+    ["dist/sampling-timer/node_modules/@koromix/koffi-win32-x64/win32_x64/koffi.node", "win32-x64"]
+];
+
+async function writeVsix(file, target, payload) {
+    const zip = new yazl.ZipFile();
+    const { name, publisher, version } = identity;
+    const xml = `<PackageManifest><Metadata><Identity Id="${name}" Publisher="${publisher}" Version="${version}" TargetPlatform="${target}"/></Metadata></PackageManifest>`;
+    zip.addBuffer(Buffer.from(xml), "extension.vsixmanifest");
+    for (const name of payload) zip.addBuffer(Buffer.from("fixture"), `extension/${name}`);
+    zip.end();
+    await pipeline(zip.outputStream, fs.createWriteStream(file));
+}
+
+async function run() {
+    await scenario("each VSIX includes its own native components and shared provenance", () => {
+        for (const target of RELEASE_VSIX_TARGETS) {
+            for (const [name, expected] of files)
+                assert.strictEqual(includesPlatformFile(name, target), target === expected, name);
+            assert.ok(includesPlatformFile("resources/openocd-targets-manifest.json", target));
+            assert.ok(includesPlatformFile("resources/xrdap/THIRD_PARTY_LICENSES.txt", target));
+            assert.ok(includesPlatformFile("dist/sampling-timer/node_modules/koffi/index.cjs", target));
+        }
+    });
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-platform-test-"));
+    try {
+        const vsix = path.join(directory, "fixture.vsix");
+        await scenario("VSIX validation binds package identity to the requested platform", async () => {
+            await writeVsix(vsix, "linux-x64", ["resources/openocd-linux-x64.tar.gz"]);
+            await verifyPlatformContents(vsix, "linux-x64", identity);
+            await assert.rejects(
+                verifyPlatformContents(vsix, "linux-x64", { ...identity, version: "2.0.0" }),
+                /version mismatch/
+            );
+            await writeVsix(vsix, "darwin-arm64", []);
+            await assert.rejects(verifyPlatformContents(vsix, "linux-x64", identity), /target platform mismatch/);
+        });
+        await scenario("a correctly labeled package rejects foreign native files", async () => {
+            await writeVsix(vsix, "linux-x64", ["resources/driver-helper/win32-x64/libwdi.dll"]);
+            await assert.rejects(verifyPlatformContents(vsix, "linux-x64", identity), /Unexpected linux-x64 file/);
+        });
+    } finally {
+        fs.rmSync(directory, { recursive: true, force: true });
+    }
+}
+
+run().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+});

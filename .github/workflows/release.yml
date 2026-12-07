@@ -11,7 +11,7 @@ on:
         required: true
         type: string
       rebuild:
-        description: Rebuild this workflow commit for the same version and replace its VSIX without moving the tag
+        description: Rebuild this workflow commit for the same version and replace its VSIX packages without moving the tag
         required: false
         default: false
         type: boolean
@@ -82,28 +82,13 @@ jobs:
       - name: Verify native sampling backend identities and notices
         run: node scripts/verify-probe-rs.js --release --linux-abi
 
-      - name: Restore native executable permissions after artifact download
-        run: chmod +x resources/probe-rs/linux-*/emberprobe-probe-rs resources/probe-rs/darwin-*/emberprobe-probe-rs
-
-      - name: Package VSIX
-        run: npm run package
-
-      - name: Verify OpenOCD runtimes and corresponding sources
-        run: node scripts/verify-openocd-vsix.js dist/emberprobe.vsix
-
-      - name: Verify packaged native sampling programs and notices
-        run: node scripts/verify-probe-rs.js dist/emberprobe.vsix --release
-
-      - name: Verify VSIX includes native helper bytes
-        run: node scripts/verify-driver-helper.js dist/emberprobe.vsix
-
-      - name: Verify VSIX includes Windows and Linux native sampling dependencies
-        run: node scripts/verify-sampling-timer-vsix.js dist/emberprobe.vsix
+      - name: Package and verify platform VSIX packages
+        run: npm run package:platforms
 
       - name: Load Linux XR-DAP from an extracted VSIX
         run: |
           mkdir "$RUNNER_TEMP/emberprobe-vsix"
-          unzip -q dist/emberprobe.vsix -d "$RUNNER_TEMP/emberprobe-vsix"
+          unzip -q dist/emberprobe-linux-x64.vsix -d "$RUNNER_TEMP/emberprobe-vsix"
           node - "$RUNNER_TEMP/emberprobe-vsix/extension" <<'NODE'
           const assert = require("node:assert/strict");
           const path = require("node:path");
@@ -116,11 +101,14 @@ jobs:
           assert.notEqual(error[0], 0);
           NODE
 
-      - name: Upload verified VSIX
+      - name: Upload verified platform packages
         uses: actions/upload-artifact@v7
         with:
-          name: emberprobe-vsix
-          path: dist/emberprobe.vsix
+          name: emberprobe-platform-vsix
+          path: |
+            dist/emberprobe-win32-x64.vsix
+            dist/emberprobe-linux-x64.vsix
+            dist/emberprobe-darwin-arm64.vsix
           if-no-files-found: error
           retention-days: 7
 
@@ -152,10 +140,10 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - name: Download verified VSIX
+      - name: Download verified platform packages
         uses: actions/download-artifact@v8
         with:
-          name: emberprobe-vsix
+          name: emberprobe-platform-vsix
           path: dist
 
       - name: Download verified corresponding sources
@@ -165,7 +153,6 @@ jobs:
           path: native/openocd
 
       - name: Publish verified release
-        # Both assets come from the build job that verified their shared identity.
         run: node scripts/publish-release.js
 
   publish-marketplace:
@@ -189,12 +176,12 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - name: Download verified VSIX
+      - name: Download verified platform packages
         uses: actions/download-artifact@v8
         with:
-          name: emberprobe-vsix
+          name: emberprobe-platform-vsix
           path: dist
-      - name: Publish verified VSIX to VS Code Marketplace
+      - name: Publish verified platform packages to VS Code Marketplace
         run: node scripts/publish-store.js marketplace
 
   publish-openvsx:
@@ -218,12 +205,12 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - name: Download verified VSIX
+      - name: Download verified platform packages
         uses: actions/download-artifact@v8
         with:
-          name: emberprobe-vsix
+          name: emberprobe-platform-vsix
           path: dist
-      - name: Publish verified VSIX to Open VSX
+      - name: Publish verified platform packages to Open VSX
         run: node scripts/publish-store.js openvsx
 
   driver-helper:

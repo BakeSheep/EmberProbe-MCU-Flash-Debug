@@ -1,7 +1,8 @@
 "use strict";
 const { execFileSync } = require("child_process");
 const { parseReleaseTag } = require("./validate-release");
-const RELEASE_ASSETS = ["dist/emberprobe.vsix", "native/openocd/emberprobe-openocd-source.tar.gz"];
+const { RELEASE_VSIX_PATHS } = require("./platform-vsix");
+const RELEASE_ASSETS = [...RELEASE_VSIX_PATHS, "native/openocd/emberprobe-openocd-source.tar.gz"];
 function publishRelease(
     tag,
     run = (args) => execFileSync("gh", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }),

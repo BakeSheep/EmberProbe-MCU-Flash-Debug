@@ -5,6 +5,7 @@ const fs = require("node:fs");
 const { createHash } = require("node:crypto");
 const yauzl = require("yauzl");
 const { KOFFI_FILES, KOFFI_BINARIES } = require("./sampling-timer-package");
+const { includesPlatformFile } = require("./platform-vsix");
 
 const XR_DAP_LIBRARIES = ["win32-x64/xrdap_ffi.dll", "linux-x64/libxrdap_ffi.so"];
 const REQUIRED = [
@@ -16,10 +17,13 @@ const REQUIRED = [
 ];
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
-async function verifySamplingTimerVsix(file, root = path.resolve(__dirname, "..")) {
+async function verifySamplingTimerVsix(file, root = path.resolve(__dirname, ".."), target = "") {
     const { artifactFiles } = JSON.parse(fs.readFileSync(path.join(root, "resources/xrdap/manifest.json"), "utf8"));
+    const required = REQUIRED.filter(
+        (name) => !target || includesPlatformFile(name.slice("extension/".length), target)
+    );
     const expected = new Map();
-    for (const name of REQUIRED) {
+    for (const name of required) {
         const local = path.resolve(root, name.slice("extension/".length));
         const pinned = artifactFiles[name.replace(/^extension\/resources\/xrdap\//, "")]?.sha256;
         if (
@@ -60,7 +64,7 @@ async function verifySamplingTimerVsix(file, root = path.resolve(__dirname, ".."
     } finally {
         zip.close();
     }
-    for (const name of REQUIRED)
+    for (const name of required)
         if (!found.has(name)) throw new Error(`VSIX is missing native sampling dependency or provenance: ${name}`);
 }
 

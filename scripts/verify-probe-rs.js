@@ -3,6 +3,7 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const { execFileSync } = require("child_process");
+const { RELEASE_VSIX_TARGETS } = require("./platform-vsix");
 const DEFAULT_ROOT = path.resolve(__dirname, "../resources/probe-rs");
 
 function assertLinuxGlibc(versionInfo) {
@@ -38,12 +39,7 @@ function verifyLinuxAbi(root, platforms) {
 function verify(root = DEFAULT_ROOT, release = false) {
     const platforms = fs.readdirSync(root);
     if (!platforms.length) throw new Error("No native sampler packages");
-    if (
-        release &&
-        (!platforms.includes("win32-x64") ||
-            !platforms.includes("linux-x64") ||
-            !platforms.some((name) => /^darwin-(?:arm64|x64)$/.test(name)))
-    )
+    if (release && RELEASE_VSIX_TARGETS.some((target) => !platforms.includes(target)))
         throw new Error("Incomplete release native platform matrix");
     for (const platform of platforms) {
         if (!/^(?:win32|linux|darwin)-(?:x64|arm64)$/.test(platform))
@@ -62,9 +58,11 @@ function verify(root = DEFAULT_ROOT, release = false) {
     }
     return platforms;
 }
-async function verifyVsix(file, root = DEFAULT_ROOT, release = false) {
+async function verifyVsix(file, root = DEFAULT_ROOT, release = false, target = "") {
+    const platforms = verify(root, release);
+    if (target && !platforms.includes(target)) throw new Error(`Native sampler unavailable: ${target}`);
     const expected = new Map();
-    for (const platform of verify(root, release)) {
+    for (const platform of target ? [target] : platforms) {
         const binary = "emberprobe-probe-rs" + (platform.startsWith("win32-") ? ".exe" : "");
         for (const name of [binary, "manifest.json", "THIRD_PARTY_NOTICES.txt"]) {
             const digest = crypto

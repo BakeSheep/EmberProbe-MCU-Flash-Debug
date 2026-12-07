@@ -2,6 +2,7 @@
 const fs = require("fs");
 const { execFileSync } = require("child_process");
 const { parseReleaseTag } = require("./validate-release");
+const { RELEASE_VSIX_PATHS } = require("./platform-vsix");
 
 const DEFAULT_VSIX_PATH = "dist/emberprobe.vsix";
 const VSCE_PACKAGE = "@vscode/vsce@4.1.1";
@@ -22,13 +23,14 @@ function storeError(code, message) {
     return Object.assign(new Error(message), { code });
 }
 
-function buildStoreCommand(target, vsixPath = DEFAULT_VSIX_PATH, platform = process.platform) {
+function buildStoreCommand(target, packages = DEFAULT_VSIX_PATH, platform = process.platform) {
     const spec = STORE_TARGETS[target];
     if (!spec) {
         throw storeError("INVALID_STORE_TARGET", `Expected marketplace or openvsx, received ${target || "(empty)"}`);
     }
     const command = platform === "win32" ? "npx.cmd" : "npx";
-    const args = ["--yes", spec.pkg, "publish", spec.authFlag, "--skip-duplicate", "--packagePath", vsixPath];
+    const files = Array.isArray(packages) ? packages : [packages];
+    const args = ["--yes", spec.pkg, "publish", spec.authFlag, "--skip-duplicate", "--packagePath", ...files];
     return { command, args };
 }
 
@@ -68,21 +70,23 @@ function publishStore(
         return { target, published: false, reason: "prerelease" };
     }
     const vsixPath = options.vsixPath || DEFAULT_VSIX_PATH;
+    const vsixPaths = options.vsixPaths || [vsixPath];
     const checkVsix = options.assertVsix || assertVsixReady;
-    checkVsix(vsixPath);
-    const { command, args } = buildStoreCommand(target, vsixPath, options.platform);
+    for (const file of vsixPaths) checkVsix(file);
+    const { command, args } = buildStoreCommand(target, vsixPaths, options.platform);
     run(command, args, { env: buildChildEnv(options.env) });
-    return { target, published: true, version, vsixPath };
+    return { target, published: true, version, ...(options.vsixPaths ? { vsixPaths } : { vsixPath }) };
 }
 
 if (require.main === module) {
     try {
         const target = process.argv[2] || process.env.STORE_TARGET;
         const tag = process.argv[3] || process.env.RELEASE_TAG;
+        const override = process.env.VSIX_PATH;
         console.log(
             publishStore(target, tag, undefined, {
                 rebuild: process.env.REBUILD_RELEASE === "true",
-                vsixPath: process.env.VSIX_PATH || DEFAULT_VSIX_PATH
+                ...(override ? { vsixPath: override } : { vsixPaths: RELEASE_VSIX_PATHS })
             })
         );
     } catch (error) {
