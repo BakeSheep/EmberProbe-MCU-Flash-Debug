@@ -7,7 +7,20 @@
     };
     // Every entry of the list is the same card: a device the user can pick, the saved device that is not connected,
     // or a line explaining why the list cannot pick one. Only a device card holds a button.
-    function probeCard({ deviceId, title, detail, tooltip, tag, tagClass, selected, current, selectable, info, warn }) {
+    function probeCard({
+        deviceId,
+        title,
+        alias,
+        detail,
+        tooltip,
+        tag,
+        tagClass,
+        selected,
+        current,
+        selectable,
+        info,
+        warn
+    }) {
         const card = document.createElement("div");
         card.className =
             "tree-row probe-card" +
@@ -30,7 +43,16 @@
         copy.className = "row-copy";
         const name = document.createElement("span");
         name.textContent = title;
-        copy.append(name);
+        if (alias) {
+            const heading = document.createElement("span");
+            heading.className = "probe-card-heading";
+            const label = document.createElement("strong");
+            label.textContent = alias;
+            heading.append(label, name);
+            copy.append(heading);
+        } else {
+            copy.append(name);
+        }
         if (detail) {
             const small = document.createElement("small");
             small.textContent = detail;

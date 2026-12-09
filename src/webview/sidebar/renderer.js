@@ -340,10 +340,10 @@ function renderConnectedProbes(m) {
         const card = probeCard({
             deviceId: device.id,
             title: PROBE_FAMILY_LABELS[device.family] || device.family || "USB",
+            alias: device.alias,
             detail: [
                 device.trustedSerial || device.serial || t("probe.noSerialShort"),
                 device.targetCore || "",
-                alias,
                 !device.selectable && device.reasonKey ? t(device.reasonKey) : ""
             ]
                 .filter(Boolean)

@@ -282,7 +282,14 @@ try {
     jlinkSidebar.send(
         list({ devices: [{ ...segger, canEditAlias: true, alias: "<img src=x> & Bench A" }, winusb, dap] })
     );
-    assert(cardFor(segger).textContent.includes("备注：<img src=x> & Bench A"));
+    const heading = cardFor(segger).querySelector(".probe-card-heading");
+    assert.deepStrictEqual(
+        Array.from(heading.children, (node) => node.textContent),
+        ["<img src=x> & Bench A", "J-Link"],
+        "the alias leads the probe name in the card heading"
+    );
+    assert.strictEqual(cardFor(segger).querySelector(".row-copy small").textContent, "1234");
+    assert(cardFor(segger).title.includes("备注：<img src=x> & Bench A"));
     assert.strictEqual(cardFor(segger).querySelector("img"), null);
     const aliasButton = (device) => cardFor(device).querySelector("button.probe-alias-edit");
     assert.strictEqual(aliasButton(dap).disabled, true);
