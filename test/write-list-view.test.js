@@ -232,6 +232,74 @@ try {
             await fixture.dispose();
         }
     });
+    await scenario("Show red card dot without notice card when running MCU overwrites a written variable", async () => {
+        const writeView = render(getModernWebviewContent({}, "zh"));
+        try {
+            const sym = {
+                name: "motor_pwm",
+                address: 0x20000100,
+                size: 4,
+                watchType: "u32",
+                hasDwarfWriteType: true
+            };
+            writeView.send({ type: "availableVariables", symbols: [sym] });
+            writeView.send({ type: "liveStatus", running: true, canRead: true, canWrite: true });
+            writeView.document.querySelector(".av-write").click();
+            const input = writeView.document.querySelector(".write-input");
+            const dot = writeView.document.querySelector(".write-dot");
+            const notice = writeView.document.getElementById("noticeWrite");
+            input.focus();
+            input.value = "42";
+            input.dispatchEvent(new writeView.window.KeyboardEvent("keydown", { key: "Enter" }));
+            const req = writeView.messages.findLast((message) => message.type === "writeVariable");
+            writeView.send({
+                type: "writeResult",
+                ok: false,
+                name: sym.name,
+                seq: req.seq,
+                key: "sb.writeVerifyFailedRunning",
+                diagnostic: {
+                    code: "WRITE_VERIFY_FAILED",
+                    details: { targetHaltedDuringWrite: false, written: true, verified: false }
+                }
+            });
+            assert.strictEqual(notice.hidden, true, "running verify mismatch must not pop up a notice card");
+            assert.strictEqual(notice.querySelector(".notice"), null);
+            assert(dot.classList.contains("err"), "variable dot turns red on MCU overwrite mismatch");
+            assert(dot.classList.contains("flash"));
+            assert(dot.title.length > 0, "red dot keeps hover explanation");
+
+            // A subsequent normal write turns the dot back to green and clears the mismatch tooltip.
+            input.value = "43";
+            input.dispatchEvent(new writeView.window.KeyboardEvent("keydown", { key: "Enter" }));
+            const okReq = writeView.messages.findLast((message) => message.type === "writeVariable");
+            writeView.send({ type: "writeResult", ok: true, name: sym.name, seq: okReq.seq, value: 43 });
+            assert(dot.classList.contains("ok"));
+            assert(!dot.classList.contains("err"));
+            assert.strictEqual(dot.title, "");
+
+            // Verify failure while target is halted still reports an error notice card.
+            input.value = "44";
+            input.dispatchEvent(new writeView.window.KeyboardEvent("keydown", { key: "Enter" }));
+            const haltedReq = writeView.messages.findLast((message) => message.type === "writeVariable");
+            writeView.send({
+                type: "writeResult",
+                ok: false,
+                name: sym.name,
+                seq: haltedReq.seq,
+                key: "sb.writeVerifyFailedHalted",
+                diagnostic: {
+                    code: "WRITE_VERIFY_FAILED",
+                    details: { targetHaltedDuringWrite: true, written: true, verified: false }
+                }
+            });
+            assert.strictEqual(notice.hidden, false, "halted verify failure must still show the error card");
+            assert(notice.querySelector(".notice--error"));
+            writeView.assertHealthy();
+        } finally {
+            writeView.close();
+        }
+    });
     for (const destination of ["write", "sidebarWrite", "invalid"])
         await assert.rejects(provider._agentOps.addWatch({ variables: ["counter"], destination }), {
             code: "INVALID_DESTINATION"

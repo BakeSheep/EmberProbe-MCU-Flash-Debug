@@ -763,14 +763,32 @@
                 })
             );
         }
+        function isRunningVerifyMismatch(m) {
+            if (!m || m.ok) return false;
+            if (m.key === "sb.writeVerifyFailedRunning") return true;
+            return (
+                m.code === "WRITE_VERIFY_FAILED" &&
+                m.details?.targetHaltedDuringWrite === false &&
+                !m.details?.resultUnknown
+            );
+        }
+        function flashDot(card, ok, title = "") {
+            if (!card) return;
+            card.dot.className = "write-dot " + (ok ? "ok" : "err");
+            card.dot.title = title;
+            void card.dot.offsetWidth;
+            card.dot.classList.add("flash");
+        }
         // A retired request can still report its write progress, without updating the current card.
         function onResult(m) {
             m = { ...m, code: m.diagnostic?.code || m.code, details: m.diagnostic?.details || m.details };
+            const runningMismatch = isRunningVerifyMismatch(m);
             inFlightSeqs[m.name]?.delete(m.seq);
             if (latestSeq[m.name] === undefined || m.seq !== latestSeq[m.name]) {
                 if (retiredSeq[m.name]?.delete(m.seq)) {
                     if (!retiredSeq[m.name].size) delete retiredSeq[m.name];
-                    if (!m.ok && (typeof m.details?.written === "boolean" || m.details?.resultUnknown))
+                    if (runningMismatch) flashDot(cells[m.name], false, t("sb.writeVerifyFailedRunning"));
+                    else if (!m.ok && (typeof m.details?.written === "boolean" || m.details?.resultUnknown))
                         reportFailure(m);
                 }
                 return;
@@ -782,9 +800,7 @@
             const card = cells[m.name];
             if (card) {
                 card.input.classList.remove("pending");
-                card.dot.className = "write-dot " + (m.ok ? "ok" : "err");
-                void card.dot.offsetWidth;
-                card.dot.classList.add("flash");
+                flashDot(card, m.ok, runningMismatch ? t("sb.writeVerifyFailedRunning") : "");
                 if (m.ok) {
                     state.latest[m.name] = m.value;
                     state.latestText[m.name] = m.valueText ?? null;
@@ -798,7 +814,7 @@
                     if (card.item.fromWatch) save();
                 } else {
                     // Show what the target still holds, not the rejected value, so steps start from it.
-                    cancelPending(m.name);
+                    if (!runningMismatch || !card.sliderEdited) cancelPending(m.name);
                     if (!m.details?.resultUnknown && !m.details?.written && !m.details?.results?.length) {
                         const known = knownValue(card.item);
                         if (known !== undefined) {
@@ -815,7 +831,7 @@
             }
             if (m.ok) {
                 if (page.notice.level() === "error") feedback(null);
-            } else reportFailure(m);
+            } else if (!runningMismatch) reportFailure(m);
         }
         function updateFromSample(card, entry) {
             const { item } = card;
