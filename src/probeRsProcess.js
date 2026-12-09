@@ -162,11 +162,13 @@ class ProbeRsProcess {
                   ? "backend.nativeProbeAmbiguous"
                   : code === "PROBE_RS_PROBE_INVENTORY_INCOMPLETE"
                     ? "backend.nativeProbeInventoryIncomplete"
-                    : code === "PROBE_RS_FLASH_RANGE"
-                      ? "backend.flashRange"
-                      : code === "PROBE_RS_FLASH_ELF_UNMAPPED"
-                        ? "backend.flashElfUnmapped"
-                        : undefined;
+                    : code === "PROBE_RS_FLASH_NO_ALGORITHM"
+                      ? "backend.flash"
+                      : code === "PROBE_RS_FLASH_RANGE"
+                        ? "backend.flashRange"
+                        : code === "PROBE_RS_FLASH_ELF_UNMAPPED"
+                          ? "backend.flashElfUnmapped"
+                          : undefined;
         return Object.assign(new Error(String(error?.message || "Native sampling failed")), {
             code,
             ...(key ? { i18nKey: key } : {}),

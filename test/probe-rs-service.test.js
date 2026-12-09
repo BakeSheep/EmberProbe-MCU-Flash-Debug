@@ -253,6 +253,21 @@ async function main() {
             fs.writeFileSync(path.join(directory, name), "tampered");
             await assert.rejects(service.prepare(options), { code: "PROBE_RS_PACKAGE_INVALID" });
         });
+        await scenario(
+            "prepare with forFlash passes custom target descriptions and accepts any probe-rs chip",
+            async () => {
+                config = {
+                    ...config,
+                    probeRsNativePath: helper,
+                    probeRsChip: "CustomChipX1",
+                    probeRsTargetDescription: description,
+                    transport: "swd"
+                };
+                const prepared = await service.prepare({ ...options, forFlash: true });
+                assert.equal(prepared.chip, "CustomChipX1");
+                assert.equal(prepared.targetDescription, description);
+            }
+        );
     } finally {
         fs.rmSync(root, { recursive: true, force: true });
     }

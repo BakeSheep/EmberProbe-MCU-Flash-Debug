@@ -386,7 +386,7 @@
           "emberprobe.probeRsTargetDescription": {
             "type": "string",
             "default": "",
-            "description": "可选的 probe-rs 采样与附加调试目标 YAML 路径。留空使用内置目标。 / Optional probe-rs target YAML for sampling and attach. Leave empty to use the built-in target.",
+            "description": "可选的 probe-rs 自定义目标 YAML 路径。留空使用内置目标。 / Optional custom probe-rs target YAML path. Leave empty to use the built-in target.",
             "order": 21
           },
           "emberprobe.probeRsNativePath": {

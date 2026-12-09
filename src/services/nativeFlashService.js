@@ -2,10 +2,11 @@
 const fs = require("fs");
 const crypto = require("crypto");
 const { ProbeRsProcess } = require("../probeRsProcess");
-const { FLASH_CHIPS, FLASH_LAYOUTS } = require("../hardware/native-flash-options");
+const { FLASH_LAYOUTS, normalizeNativeFlashChip } = require("../hardware/native-flash-options");
 const { nativeFlashLimit } = require("./hardwareBackend");
 
 const SHA256 = /^[a-f0-9]{64}$/;
+const MAX_NATIVE_FLASH_BYTES = 64 * 1024 * 1024;
 
 function failure(code, message, i18nKey, details) {
     return Object.assign(new Error(message), { code, i18nKey, retryable: false, details });
@@ -45,10 +46,10 @@ class NativeFlashService {
         const connection = await this.prepareConnection(cwd);
         connection.assertCurrent();
         assertActive?.();
-        const chip = FLASH_CHIPS.get(connection.chip);
+        const chip = normalizeNativeFlashChip(connection.chip, Boolean(connection.targetDescription));
         if (!chip || connection.chip !== config.probeRsChip)
             throw failure("PROBE_CONFIGURATION_CHANGED", "The selected MCU changed during Flash preparation");
-        const layout = FLASH_LAYOUTS.get(chip);
+        const layout = connection.targetDescription ? null : FLASH_LAYOUTS.get(chip);
         const executableSha256 = SHA256.test(connection.executableSha256)
             ? connection.executableSha256
             : await executableDigest(connection.nativeExecutable);
@@ -69,6 +70,7 @@ class NativeFlashService {
             const plan = await helper.start(
                 {
                     chip,
+                    ...(connection.targetDescription ? { targetDescription: connection.targetDescription } : {}),
                     elf,
                     elfSha256,
                     probe: {
@@ -82,13 +84,17 @@ class NativeFlashService {
                 "flash.plan",
                 10000
             );
+            const maxBytes = layout ? layout.capacity : MAX_NATIVE_FLASH_BYTES;
             if (
                 plan?.chip !== chip ||
-                plan.algorithm !== layout.algorithm ||
+                typeof plan.algorithm !== "string" ||
+                !plan.algorithm ||
+                plan.algorithm.length > 256 ||
+                (layout && plan.algorithm !== layout.algorithm) ||
                 !SHA256.test(plan.algorithmSha256) ||
                 !Number.isInteger(plan.imageBytes) ||
                 plan.imageBytes <= 0 ||
-                plan.imageBytes > layout.capacity
+                plan.imageBytes > maxBytes
             )
                 throw failure("PROBE_RS_PROTOCOL_ERROR", "Invalid native Flash plan");
             current();
@@ -103,7 +109,8 @@ class NativeFlashService {
                 native: {
                     executableSha256,
                     algorithm: plan.algorithm,
-                    algorithmSha256: plan.algorithmSha256
+                    algorithmSha256: plan.algorithmSha256,
+                    ...(connection.targetDescription ? { targetDescription: connection.targetDescription } : {})
                 }
             };
             let attaching = false;
@@ -112,19 +119,19 @@ class NativeFlashService {
                 if (attaching) throw failure("PROBE_RS_FLASH_REPLAY", "Native Flash attachment was already requested");
                 attaching = true;
                 const link = await helper.request("flash.attach", null, 15000);
-                if (
-                    !/^[a-f0-9]{24}$/.test(link?.uid) ||
-                    !Number.isInteger(link.speedKhz) ||
-                    link.speedKhz <= 0 ||
-                    link.speedKhz > 50000
-                )
+                const validUid = link?.uid == null || /^[a-f0-9]{24}$/.test(link.uid);
+                if (!validUid || !Number.isInteger(link?.speedKhz) || link.speedKhz <= 0 || link.speedKhz > 50000)
                     throw failure("PROBE_RS_PROTOCOL_ERROR", "Invalid native Flash attachment");
                 current();
                 let executed = false;
                 return {
                     identity: {
                         ...identity,
-                        native: { ...identity.native, targetUid: link.uid, speedKhz: link.speedKhz }
+                        native: {
+                            ...identity.native,
+                            ...(link.uid ? { targetUid: link.uid } : {}),
+                            speedKhz: link.speedKhz
+                        }
                     },
                     perform: (verify) => {
                         current();

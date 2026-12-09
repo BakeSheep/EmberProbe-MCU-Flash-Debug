@@ -18,7 +18,11 @@ const {
     flashTimeoutMs
 } = require("../hardware/openocdFlash");
 const { imageRanges } = require("./flashImageBounds");
-const { FLASH_CHIPS, nativeFlashOptionsMatch, nativeFlashSpeed } = require("../hardware/native-flash-options");
+const {
+    normalizeNativeFlashChip,
+    nativeFlashOptionsMatch,
+    nativeFlashSpeed
+} = require("../hardware/native-flash-options");
 const { normalizeProbeSerial } = require("../hardware/probeConnection");
 
 class AgentFlashService {
@@ -59,7 +63,10 @@ class AgentFlashService {
             throw Object.assign(new Error("The Flash backend changed"), { code: "PROBE_CONFIGURATION_CHANGED" });
         if (backend === "probe-rs") {
             this.assertFlashAvailable?.();
-            const target = FLASH_CHIPS.get(configured.probeRsChip);
+            const target = normalizeNativeFlashChip(
+                configured.probeRsChip,
+                Boolean(configured.probeRsTargetDescription)
+            );
             if (!nativeFlashOptionsMatch(configured, params))
                 throw Object.assign(new Error("Native Flash must use the workspace MCU, USB probe and SWD settings"), {
                     code: "PROBE_CONFIGURATION_CHANGED",

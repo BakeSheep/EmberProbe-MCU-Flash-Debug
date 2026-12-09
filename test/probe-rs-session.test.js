@@ -134,6 +134,25 @@ async function main() {
                 assert.equal(await helper.stop(), true);
             }
         }
+        const noAlgoFixture = nativeSamplerFixture({
+            onRequest(request, respond) {
+                if (request.method !== "flash.plan") return;
+                respond(request.id, null, {
+                    code: "PROBE_RS_FLASH_NO_ALGORITHM",
+                    message: "Target APM32F003F6 does not define a native Flash algorithm"
+                });
+                return false;
+            }
+        });
+        const noAlgoHelper = new ProbeRsProcess({}, {}, { spawn: noAlgoFixture.spawn });
+        try {
+            await assert.rejects(noAlgoHelper.start({}, "flash.plan"), {
+                code: "PROBE_RS_FLASH_NO_ALGORITHM",
+                i18nKey: "backend.flash"
+            });
+        } finally {
+            assert.equal(await noAlgoHelper.stop(), true);
+        }
     });
     await scenario("native managed debug starts its shared helper with sampling disabled", async () => {
         const fixture = nativeSamplerFixture({

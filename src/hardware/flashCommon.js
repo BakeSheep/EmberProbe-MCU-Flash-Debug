@@ -20,7 +20,7 @@ const { isTcpBackend } = require("./probeSpeedPolicy");
 const { flashBridgeTimeoutMs } = require("./openocdFlash");
 const { listProbes } = require("./probeInventory");
 const targets = require("./targetDetection");
-const { FLASH_CHIPS, nativeFlashOptionsMatch, nativeFlashSpeed } = require("./native-flash-options");
+const { normalizeNativeFlashChip, nativeFlashOptionsMatch, nativeFlashSpeed } = require("./native-flash-options");
 
 // Reads the EmberProbe configuration. A failed config.get is not swallowed: it returns a structured diagnostic so the
 // preflight records why it degraded, with the original error code and details; callers can still fall back to explicit
@@ -59,7 +59,7 @@ function safeFlashPlan(result) {
 async function nativePreflight(root, config, options) {
     const notes = [];
     const diagnostics = [];
-    const target = FLASH_CHIPS.get(config.probeRsChip);
+    const target = normalizeNativeFlashChip(config.probeRsChip, Boolean(config.probeRsTargetDescription));
     const probe = config.debugger;
     const selection = config.selectedProbe;
     if (config.flashUnavailable) {

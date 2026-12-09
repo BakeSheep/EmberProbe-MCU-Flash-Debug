@@ -15,6 +15,7 @@ const { nativeSamplerFixture } = require("./helpers/native-sampler-fixture");
 const { EventEmitter } = require("events");
 const { inspectElf } = require("../src/elfFile");
 const fs = require("fs");
+const path = require("path");
 const { minimalElf } = require("./helpers/elf-fixture");
 const { normalizeFileIdentity } = require("../src/fileIdentity");
 const { createFixture } = require("./helpers/service-fixture");
@@ -650,6 +651,77 @@ const { createFixture } = require("./helpers/service-fixture");
             fixture.dispose();
         }
     });
+
+    await scenario(
+        "Native Flash supports arbitrary probe-rs MCUs, custom target YAML and targets without UID",
+        async () => {
+            const fixture = createFixture();
+            try {
+                const customYaml = path.join(fixture.temp, "custom-target.yaml");
+                fs.writeFileSync(customYaml, "name: Custom\n");
+                const elfSha256 = "e".repeat(64);
+                const planRequests = [];
+                const native = new NativeFlashService({
+                    getConfig: () => ({
+                        backend: "probe-rs",
+                        probeRsChip: "nRF52840_xxAA",
+                        probeRsTargetDescription: customYaml,
+                        transport: "swd"
+                    }),
+                    prepareConnection: async () => ({
+                        chip: "nRF52840_xxAA",
+                        targetDescription: customYaml,
+                        probe: "cmsis-dap.cfg",
+                        probeSerial: "DAP-9",
+                        selectionIdentity: { vendorId: 0x0d28, productId: 0x0204, serial: "DAP-9" },
+                        transport: "swd",
+                        adapterSpeedKhz: 4000,
+                        nativeExecutable: fixture.elf,
+                        executableSha256: "f".repeat(64),
+                        assertCurrent() {}
+                    }),
+                    createProcess: () => ({
+                        async start(params, method) {
+                            planRequests.push({ method, params });
+                            return {
+                                chip: "nRF52840_xxAA",
+                                algorithm: "nrf52",
+                                algorithmSha256: "a".repeat(64),
+                                imageBytes: 16384
+                            };
+                        },
+                        async request(method) {
+                            if (method === "flash.attach") return { uid: null, speedKhz: 4000 };
+                            return { verifiedBytes: 16384, reset: true };
+                        },
+                        async stop() {
+                            return true;
+                        }
+                    })
+                });
+                const outcome = await native.withPlan(
+                    { cwd: fixture.temp, elf: fixture.elf, elfSha256 },
+                    async (identity, attach) => {
+                        assert.strictEqual(identity.target, "nRF52840_xxAA");
+                        assert.strictEqual(identity.native.algorithm, "nrf52");
+                        assert.strictEqual(identity.native.targetDescription, customYaml);
+                        const link = await attach();
+                        assert.strictEqual("targetUid" in link.identity.native, false);
+                        assert.strictEqual(link.identity.native.speedKhz, 4000);
+                        return link.perform(false);
+                    }
+                );
+                assert.strictEqual(planRequests.length, 1);
+                assert.strictEqual(planRequests[0].method, "flash.plan");
+                assert.strictEqual(planRequests[0].params.chip, "nRF52840_xxAA");
+                assert.strictEqual(planRequests[0].params.targetDescription, customYaml);
+                assert.strictEqual(outcome.verifiedBytes, 16384);
+                assert.strictEqual(outcome.reset, true);
+            } finally {
+                fixture.dispose();
+            }
+        }
+    );
 })().catch((error) => {
     console.error(error);
     process.exitCode = 1;

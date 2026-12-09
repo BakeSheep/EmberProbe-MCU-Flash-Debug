@@ -2,7 +2,7 @@ use crate::{engine::bounded_file, memory::elf_load_segments};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::ops::Range;
+use std::{collections::BTreeMap, ops::Range};
 
 const MAX_FILES: usize = 32;
 const MAX_BYTES: usize = 64 * 1024 * 1024;
@@ -19,53 +19,97 @@ pub(crate) struct Image {
     pub(crate) address: Option<u64>,
 }
 
-// With a checked internal bank the scratch space is bounded by its size. The owner map
-// detects overlap across files and lets us coalesce records regardless of their input order.
+// Sparse interval map keyed by segment start address. Detects overlap across files and
+// coalesces adjacent records owned by the same image regardless of input order or Flash base.
 struct Blocks {
-    data: Vec<u8>,
-    owners: Vec<u8>,
+    segments: BTreeMap<u64, (u8, Vec<u8>)>,
+    total_bytes: usize,
 }
 
 impl Blocks {
-    fn new(capacity: usize) -> Self {
+    fn new() -> Self {
         Self {
-            data: vec![0; capacity],
-            owners: vec![0; capacity],
+            segments: BTreeMap::new(),
+            total_bytes: 0,
         }
     }
 
-    fn insert(&mut self, base: u64, offset: usize, bytes: &[u8], image: u8) -> Result<()> {
-        let range = offset..offset + bytes.len();
-        let owners = &mut self.owners[range.clone()];
-        if let Some(index) = owners.iter().position(|owner| *owner != 0) {
-            let overlap = base + (offset + index) as u64;
-            return Err(crate::flash::FlashError(
-                "PROBE_RS_FLASH_RANGE",
-                format!("Flash image load ranges overlap at {overlap:#010x}"),
-            )
-            .into());
+    fn insert(&mut self, start: u64, bytes: &[u8], image: u8) -> Result<()> {
+        if bytes.is_empty() {
+            return Ok(());
         }
-        self.data[range].copy_from_slice(bytes);
-        owners.fill(image);
+        let end = start
+            .checked_add(bytes.len() as u64)
+            .context("Flash range overflow")?;
+        let left_key = if let Some((&prev_start, (prev_owner, prev_data))) =
+            self.segments.range(..=start).next_back()
+        {
+            let prev_end = prev_start + prev_data.len() as u64;
+            if prev_end > start {
+                return Err(crate::flash::FlashError(
+                    "PROBE_RS_FLASH_RANGE",
+                    format!("Flash image load ranges overlap at {start:#010x}"),
+                )
+                .into());
+            }
+            (prev_end == start && *prev_owner == image).then_some(prev_start)
+        } else {
+            None
+        };
+        let right_key =
+            if let Some((&next_start, (next_owner, _))) = self.segments.range(start..).next() {
+                if next_start < end {
+                    return Err(crate::flash::FlashError(
+                        "PROBE_RS_FLASH_RANGE",
+                        format!("Flash image load ranges overlap at {next_start:#010x}"),
+                    )
+                    .into());
+                }
+                (next_start == end && *next_owner == image).then_some(next_start)
+            } else {
+                None
+            };
+        let total_bytes = self
+            .total_bytes
+            .checked_add(bytes.len())
+            .context("Native Flash load data exceeds the byte budget")?;
+        ensure!(
+            total_bytes <= MAX_BYTES,
+            "Native Flash load data exceeds the byte budget"
+        );
+        self.total_bytes = total_bytes;
+        let right_tail = right_key
+            .and_then(|key| self.segments.remove(&key))
+            .map(|(_, data)| data);
+        if let Some(key) = left_key {
+            let (_, left_data) = self
+                .segments
+                .get_mut(&key)
+                .expect("left segment must exist");
+            left_data.extend_from_slice(bytes);
+            if let Some(tail) = right_tail {
+                left_data.extend_from_slice(&tail);
+            }
+        } else {
+            let mut data =
+                Vec::with_capacity(bytes.len() + right_tail.as_ref().map_or(0, Vec::len));
+            data.extend_from_slice(bytes);
+            if let Some(tail) = right_tail {
+                data.extend_from_slice(&tail);
+            }
+            self.segments.insert(start, (image, data));
+        }
         Ok(())
     }
 
-    fn into_images(self, base: u64, image_count: usize) -> Result<Vec<ImageData>> {
+    fn into_images(self, image_count: usize) -> Result<Vec<ImageData>> {
+        ensure!(
+            self.segments.len() <= MAX_BLOCKS,
+            "Native Flash load data exceeds the block budget"
+        );
         let mut images = vec![Vec::new(); image_count];
-        let mut offset = 0;
-        let mut blocks = 0;
-        for run in self.owners.chunk_by(|a, b| a == b) {
-            let end = offset + run.len();
-            if run[0] != 0 {
-                ensure!(
-                    blocks < MAX_BLOCKS,
-                    "Native Flash load data exceeds the block budget"
-                );
-                images[usize::from(run[0] - 1)]
-                    .push((base + offset as u64, self.data[offset..end].to_vec()));
-                blocks += 1;
-            }
-            offset = end;
+        for (address, (owner, data)) in self.segments {
+            images[usize::from(owner - 1)].push((address, data));
         }
         Ok(images)
     }
@@ -73,21 +117,35 @@ impl Blocks {
 
 pub(crate) type ImageData = Vec<(u64, Vec<u8>)>;
 
-pub(crate) fn read(images: &[Image], bank: Range<u64>) -> Result<Vec<ImageData>> {
+fn merge_banks(banks: &[Range<u64>]) -> Result<Vec<Range<u64>>> {
+    let mut sorted: Vec<Range<u64>> = banks
+        .iter()
+        .filter(|bank| bank.start < bank.end)
+        .cloned()
+        .collect();
+    ensure!(!sorted.is_empty(), "Invalid Flash bank");
+    sorted.sort_by_key(|bank| (bank.start, bank.end));
+    let mut merged: Vec<Range<u64>> = Vec::with_capacity(sorted.len());
+    for bank in sorted {
+        if let Some(last) = merged.last_mut()
+            && bank.start <= last.end
+        {
+            last.end = last.end.max(bank.end);
+        } else {
+            merged.push(bank);
+        }
+    }
+    Ok(merged)
+}
+
+pub(crate) fn read(images: &[Image], banks: &[Range<u64>]) -> Result<Vec<ImageData>> {
     ensure!(
         (1..=MAX_FILES).contains(&images.len()),
         "Native Flash image count exceeded"
     );
+    let banks = merge_banks(banks)?;
     let mut limit = MAX_BYTES;
-    let capacity = bank
-        .end
-        .checked_sub(bank.start)
-        .context("Invalid Flash bank")?;
-    ensure!(
-        capacity > 0 && capacity <= MAX_BYTES as u64,
-        "Flash bank exceeds the byte budget"
-    );
-    let mut blocks = Blocks::new(capacity as usize);
+    let mut blocks = Blocks::new();
     for (index, image) in images.iter().enumerate() {
         let mut has_data = false;
         let bytes = bounded_file(&image.file, limit)?;
@@ -104,22 +162,20 @@ pub(crate) fn read(images: &[Image], bank: Range<u64>) -> Result<Vec<ImageData>>
             let end = start
                 .checked_add(bytes.len() as u64)
                 .context("Flash range overflow")?;
-            if start < bank.start || end > bank.end {
+            if !banks
+                .iter()
+                .any(|bank| bank.start <= start && end <= bank.end)
+            {
                 return Err(crate::flash::FlashError(
                     "PROBE_RS_FLASH_RANGE",
                     format!(
-                        "Flash image {} range {start:#010x}..{end:#010x} is outside internal Flash",
+                        "Flash image {} range {start:#010x}..{end:#010x} is outside Flash memory",
                         index + 1
                     ),
                 )
                 .into());
             }
-            blocks.insert(
-                bank.start,
-                (start - bank.start) as usize,
-                bytes,
-                (index + 1) as u8,
-            )?;
+            blocks.insert(start, bytes, (index + 1) as u8)?;
             has_data |= !bytes.is_empty();
             Ok(())
         };
@@ -137,7 +193,7 @@ pub(crate) fn read(images: &[Image], bank: Range<u64>) -> Result<Vec<ImageData>>
         }
         ensure!(has_data, "Flash image {} contains no load data", index + 1);
     }
-    blocks.into_images(bank.start, images.len())
+    blocks.into_images(images.len())
 }
 
 fn hex(bytes: &[u8], mut append: impl FnMut(u64, &[u8]) -> Result<()>) -> Result<()> {
@@ -208,16 +264,16 @@ mod tests {
     #[test]
     fn checks_overlaps_and_preserves_image_ownership() {
         let base = 0x0800_0000;
-        let mut blocks = Blocks::new(16);
-        blocks.insert(base, 8, &[2; 4], 2).unwrap();
-        assert!(blocks.insert(base, 6, &[0; 3], 1).is_err());
-        assert!(blocks.insert(base, 9, &[0; 2], 2).is_err());
-        assert!(blocks.insert(base, 8, &[0; 4], 2).is_err());
-        blocks.insert(base, 4, &[1; 4], 1).unwrap();
-        blocks.insert(base, 0, &[1; 4], 1).unwrap();
-        blocks.insert(base, 14, &[3; 2], 1).unwrap();
+        let mut blocks = Blocks::new();
+        blocks.insert(base + 8, &[2; 4], 2).unwrap();
+        assert!(blocks.insert(base + 6, &[0; 3], 1).is_err());
+        assert!(blocks.insert(base + 9, &[0; 2], 2).is_err());
+        assert!(blocks.insert(base + 8, &[0; 4], 2).is_err());
+        blocks.insert(base + 4, &[1; 4], 1).unwrap();
+        blocks.insert(base, &[1; 4], 1).unwrap();
+        blocks.insert(base + 14, &[3; 2], 1).unwrap();
         assert_eq!(
-            blocks.into_images(base, 2).unwrap(),
+            blocks.into_images(2).unwrap(),
             [
                 vec![(base, vec![1; 8]), (base + 14, vec![3; 2])],
                 vec![(base + 8, vec![2; 4])]
@@ -248,12 +304,12 @@ mod tests {
             }
         }
         record(&mut image, 1, 0, &[]);
-        let mut blocks = Blocks::new(capacity);
+        let mut blocks = Blocks::new();
         hex(image.as_bytes(), |address, bytes| {
-            blocks.insert(base, (address - base) as usize, bytes, 1)
+            blocks.insert(address, bytes, 1)
         })
         .unwrap();
-        let images = blocks.into_images(base, 1).unwrap();
+        let images = blocks.into_images(1).unwrap();
         assert_eq!(images[0].len(), 1);
         let (address, bytes) = &images[0][0];
         assert_eq!((*address, bytes.len()), (base, capacity));
@@ -264,10 +320,25 @@ mod tests {
 
     #[test]
     fn still_bounds_the_number_of_disjoint_load_ranges() {
-        let mut blocks = Blocks::new(2 * (MAX_BLOCKS + 1));
-        for offset in (0..blocks.data.len()).step_by(2) {
-            blocks.insert(0, offset, &[1], 1).unwrap();
+        let mut blocks = Blocks::new();
+        for index in 0..=MAX_BLOCKS {
+            blocks.insert((index * 2) as u64, &[1], 1).unwrap();
         }
-        assert!(blocks.into_images(0, 1).is_err());
+        assert!(blocks.into_images(1).is_err());
+    }
+
+    #[test]
+    fn merge_banks_combines_adjacent_and_preserves_disjoint_banks() {
+        let merged = merge_banks(&[
+            0x0808_0000..0x0810_0000,
+            0x0000_0000..0x0004_0000,
+            0x0800_0000..0x0808_0000,
+        ])
+        .unwrap();
+        assert_eq!(
+            merged,
+            vec![0x0000_0000..0x0004_0000, 0x0800_0000..0x0810_0000]
+        );
+        assert!(merge_banks(&[]).is_err());
     }
 }

@@ -308,7 +308,6 @@ class NativeSamplingService {
                 { i18nKey: "native.chipRequired" }
             );
         const executable = await this.resolveExecutable(config);
-        if (options.forFlash) return this.flashConnection(options, config, selected, device, serial, chip, executable);
         let description = String(config.probeRsTargetDescription || "").trim();
         if (description) {
             description = path.resolve(options.cwd, description);
@@ -316,6 +315,8 @@ class NativeSamplingService {
             if (!stat.isFile() || stat.size > 4 * 1024 * 1024)
                 throw failure("PROBE_RS_TARGET_INVALID", "Native target YAML exceeds its file budget");
         }
+        if (options.forFlash)
+            return this.flashConnection(options, config, selected, device, serial, chip, executable, description);
         if (options.identify) {
             return {
                 nativeExecutable: executable,
@@ -398,12 +399,13 @@ class NativeSamplingService {
         );
     }
 
-    flashConnection(options, config, selected, device, serial, chip, executable) {
+    flashConnection(options, config, selected, device, serial, chip, executable, description = "") {
         const identity = nativeSamplingIdentity(config);
         const executableSha256 = this.verifiedDigests.get(executable);
         return {
             nativeExecutable: executable,
             ...(executableSha256 ? { executableSha256 } : {}),
+            ...(description ? { targetDescription: description } : {}),
             probe: selected.probe,
             probeSerial: serial,
             deviceId: options.deviceId,

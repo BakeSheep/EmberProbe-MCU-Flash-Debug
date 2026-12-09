@@ -65,18 +65,14 @@ pub(crate) struct Chip {
 }
 
 impl Chip {
-    pub(crate) fn find(name: &str) -> Result<Self> {
+    pub(crate) fn find(name: &str) -> Option<Self> {
         for layout in LAYOUTS.iter() {
             let canonical = layout.aliases.get(name).map_or(name, String::as_str);
             if let Some(name) = layout.chips.iter().find(|chip| chip.as_str() == canonical) {
-                return Ok(Self { name, layout });
+                return Some(Self { name, layout });
             }
         }
-        Err(FlashError(
-            "PROBE_RS_FLASH_UNSUPPORTED",
-            "Native Flash is unavailable for this MCU".into(),
-        )
-        .into())
+        None
     }
 
     pub(crate) fn range(&self) -> Range<u64> {
@@ -193,6 +189,116 @@ impl Chip {
         }
         Ok(format!("{:08x}{:08x}{:08x}", uid[0], uid[1], uid[2]))
     }
+}
+
+pub(crate) fn resolve_generic_target(
+    name: &str,
+    registry: &Registry,
+) -> Result<(Target, Vec<Range<u64>>)> {
+    let target = registry.get_target_by_name(name).map_err(|error| {
+        FlashError(
+            "PROBE_RS_FLASH_NO_ALGORITHM",
+            format!("Target {name} is not available for native Flash: {error}"),
+        )
+    })?;
+    ensure!(
+        target.cores.len() == 1 && target.cores[0].core_type.is_cortex_m(),
+        "Native Flash requires a single Cortex-M core"
+    );
+    let mut banks: Vec<Range<u64>> = target
+        .memory_map
+        .iter()
+        .filter_map(|region| region.as_nvm_region())
+        .filter(|bank| bank.range.start < bank.range.end)
+        .map(|bank| bank.range.clone())
+        .collect();
+    banks.sort_by_key(|bank| (bank.start, bank.end));
+    if banks.is_empty() || target.flash_algorithms.is_empty() {
+        return Err(FlashError(
+            "PROBE_RS_FLASH_NO_ALGORITHM",
+            format!("Target {} does not define a native Flash algorithm", target.name),
+        )
+        .into());
+    }
+    Ok((target, banks))
+}
+
+pub(crate) fn select_algorithms<'a>(
+    target: &'a Target,
+    data: &[crate::flash_images::ImageData],
+) -> Result<Vec<&'a RawFlashAlgorithm>> {
+    let core_name = &target.cores[0].name;
+    let usable: Vec<&RawFlashAlgorithm> = target
+        .flash_algorithms
+        .iter()
+        .filter(|algorithm| {
+            let range = &algorithm.flash_properties.address_range;
+            range.start < range.end
+                && FlashAlgorithm::assemble_from_raw_with_core(algorithm, core_name, target).is_ok()
+        })
+        .collect();
+    if usable.is_empty() {
+        return Err(FlashError(
+            "PROBE_RS_FLASH_NO_ALGORITHM",
+            format!("Target {} has no usable native Flash algorithm", target.name),
+        )
+        .into());
+    }
+    let mut selected: Vec<&RawFlashAlgorithm> = Vec::new();
+    for (address, bytes) in data.iter().flatten() {
+        let end = *address + bytes.len() as u64;
+        let mut cursor = *address;
+        while cursor < end {
+            let best = usable
+                .iter()
+                .copied()
+                .filter(|algorithm| {
+                    let range = &algorithm.flash_properties.address_range;
+                    range.start <= cursor && cursor < range.end
+                })
+                .max_by_key(|algorithm| {
+                    let already = selected.iter().any(|c| c.name == algorithm.name);
+                    (
+                        algorithm.default,
+                        already,
+                        algorithm.flash_properties.address_range.end,
+                    )
+                })
+                .ok_or_else(|| {
+                    FlashError(
+                        "PROBE_RS_FLASH_NO_ALGORITHM",
+                        format!(
+                            "No Flash algorithm covers {cursor:#010x}..{end:#010x} on {}",
+                            target.name
+                        ),
+                    )
+                })?;
+            if !selected.iter().any(|chosen| chosen.name == best.name) {
+                selected.push(best);
+            }
+            cursor = end.min(best.flash_properties.address_range.end);
+        }
+    }
+    if selected.is_empty() {
+        return Err(FlashError(
+            "PROBE_RS_FLASH_NO_ALGORITHM",
+            format!("Target {} has no usable native Flash algorithm", target.name),
+        )
+        .into());
+    }
+    Ok(selected)
+}
+
+pub(crate) fn read_cpuid(core: &mut dyn MemoryInterface, chip: &str) -> Result<u32> {
+    let cpuid = core.read_word_32(0xe000_ed00)?;
+    if cpuid == 0 || cpuid == u32::MAX {
+        return Err(FlashError(
+            "PROBE_TARGET_MISMATCH",
+            format!("Core CPUID is unavailable for {chip}"),
+        )
+        .into());
+    }
+    Ok(cpuid)
 }
 
 fn validate_geometry(algorithm: &RawFlashAlgorithm, bank: &Range<u64>) -> Result<()> {
@@ -582,7 +688,7 @@ mod tests {
             (0x1fff_f7f0, 3),
             (0x4002_2010, 0x8080),
         ]));
-        let chip = Chip::find("CH32F103C8U6")?;
+        let chip = Chip::find("CH32F103C8U6").unwrap();
         assert_eq!(chip.identify(&mut core)?, "000000010000000200000003");
         for control in [0x80, u32::MAX] {
             core.0.insert(0x4002_2010, control);
@@ -608,8 +714,8 @@ mod tests {
             (0xe00f_ffe4, 0x04),
             (0xe00f_ffe8, 0x0a),
         ]));
-        let stm = Chip::find("STM32F407VG")?;
-        let apm = Chip::find("APM32F407VG")?;
+        let stm = Chip::find("STM32F407VG").unwrap();
+        let apm = Chip::find("APM32F407VG").unwrap();
         assert_eq!(stm.identify(&mut core)?, "000000010000000200000003");
         assert!(apm.identify(&mut core).is_err());
         core.0.insert(0xe00f_ffd0, 11);
@@ -647,7 +753,7 @@ mod tests {
     fn gd32_cross_bank_images_use_the_last_2k_and_first_4k_sectors() -> Result<()> {
         let registry = Registry::from_builtin_families();
         for name in ["GD32F101RG", "GD32F103RF", "GD32F303ZG"] {
-            let chip = Chip::find(name)?;
+            let chip = Chip::find(name).unwrap();
             let target = chip.target(&registry)?;
             let raw = chip.flash_algorithm(&target)?;
             let algorithm =
@@ -680,6 +786,23 @@ mod tests {
             options.preferred_algos.push(chip.algorithm().to_owned());
             loader.commit(&mut session, options)?;
         }
+        Ok(())
+    }
+
+    #[test]
+    fn generic_targets_resolve_and_reject_missing_algorithms() -> Result<()> {
+        let registry = Registry::from_builtin_families();
+        assert!(Chip::find("nrf51822_xxAC").is_none());
+        let (target, banks) = resolve_generic_target("nrf51822_xxAC", &registry)?;
+        assert!(!banks.is_empty());
+        let data = vec![vec![(banks[0].start, vec![1, 2, 3, 4])]];
+        let algorithms = select_algorithms(&target, &data)?;
+        assert!(!algorithms.is_empty());
+        let error = resolve_generic_target("APM32F003F6", &registry).unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<FlashError>().unwrap().0,
+            "PROBE_RS_FLASH_NO_ALGORITHM"
+        );
         Ok(())
     }
 }

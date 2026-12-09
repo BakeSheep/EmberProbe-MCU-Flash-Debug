@@ -21,13 +21,22 @@ const FLASH_LAYOUTS = new Map(
     )
 );
 
+const TARGET_NAME = /^[A-Za-z0-9_.+-]{1,128}$/;
+
+function normalizeNativeFlashChip(chip, hasCustomTarget = false) {
+    const trimmed = String(chip || "").trim();
+    if (!trimmed || !TARGET_NAME.test(trimmed)) return "";
+    return hasCustomTarget ? trimmed : FLASH_CHIPS.get(trimmed) || trimmed;
+}
+
 function nativeFlashOptionsMatch(config, params) {
-    const target = FLASH_CHIPS.get(config.probeRsChip);
+    const customTarget = Boolean(config.probeRsTargetDescription);
+    const target = normalizeNativeFlashChip(config.probeRsChip, customTarget);
     return (
         !!target &&
         !params.openocd &&
         !params.executable &&
-        (!params.target || FLASH_CHIPS.get(params.target) === target) &&
+        (!params.target || normalizeNativeFlashChip(params.target, customTarget) === target) &&
         (!params.probe || params.probe === config.debugger) &&
         (!params.transport || ["auto", "swd", config.transport].includes(params.transport)) &&
         (!params.adapterSpeedKhz || params.adapterSpeedKhz === nativeFlashSpeed(config))
@@ -57,4 +66,10 @@ function nativeFlashSpeed(config, family) {
     );
 }
 
-module.exports = { FLASH_CHIPS, FLASH_LAYOUTS, nativeFlashOptionsMatch, nativeFlashSpeed };
+module.exports = {
+    FLASH_CHIPS,
+    FLASH_LAYOUTS,
+    normalizeNativeFlashChip,
+    nativeFlashOptionsMatch,
+    nativeFlashSpeed
+};

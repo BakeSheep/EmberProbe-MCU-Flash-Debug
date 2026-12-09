@@ -117,7 +117,7 @@ struct ChipRead {
     probe: Probe,
 }
 
-fn registry(description: Option<&str>) -> Result<Registry> {
+pub(crate) fn registry(description: Option<&str>) -> Result<Registry> {
     let mut registry = Registry::from_builtin_families();
     if let Some(description) = description {
         let yaml = bounded_file(description, 4 * 1024 * 1024)?;
@@ -604,11 +604,13 @@ fn run_with_clock(
         if let Some(debug) = &init.debug
             && !debug.images.is_empty()
         {
-            ensure!(
-                debug.launch && init.target_description.is_none(),
-                "Native debug programming requires a built-in target"
-            );
-            let plan = flash::plan_images_with_registry(&init.chip, &debug.images, registry)?;
+            ensure!(debug.launch, "Native debug programming requires the launch request");
+            let plan = flash::plan_images_with_registry(
+                &init.chip,
+                &debug.images,
+                registry,
+                init.target_description.is_some(),
+            )?;
             plan.check_elf(&elf, |_, _| Ok(()))
                 .map_err(debug_elf_error)?;
             let mut prepared = plan.attach(&usb)?;

@@ -275,14 +275,20 @@ async function run() {
                 assert.equal(status.lastStartError.i18nKey, "backend.selectUsb");
                 assert.equal(provider._probeCoordinator.anyActive(), false);
                 provider._samplingConfiguration.assertAvailable("flash");
-                await config.update("probeRsChip", "APM32E030F4", vscode.ConfigurationTarget.Workspace);
-                await assert.rejects(
-                    vscode.commands.executeCommand("mcu-vscode.folderDownload", vscode.Uri.file(workspace))
-                );
-                assert.equal(
-                    provider._notices.get("flash", "mcu-vscode.download").error.diagnostic.code,
-                    "BACKEND_UNSUPPORTED"
-                );
+                const previousTransport = config.inspect("transport")?.workspaceValue;
+                try {
+                    await config.update("transport", "jtag", vscode.ConfigurationTarget.Workspace);
+                    await assert.rejects(
+                        vscode.commands.executeCommand("mcu-vscode.folderDownload", vscode.Uri.file(workspace)),
+                        { code: "BACKEND_BLOCKED", i18nKey: "backend.flashSwd" }
+                    );
+                    assert.equal(
+                        provider._notices.get("flash", "mcu-vscode.download").error.diagnostic.code,
+                        "BACKEND_BLOCKED"
+                    );
+                } finally {
+                    await config.update("transport", previousTransport, vscode.ConfigurationTarget.Workspace);
+                }
                 await config.update("probeRsChip", "STM32H750VB", vscode.ConfigurationTarget.Workspace);
                 provider._samplingConfiguration.assertAvailable("flash");
                 provider._samplingConfiguration.assertAvailable("debug");

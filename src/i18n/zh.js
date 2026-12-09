@@ -478,7 +478,6 @@ module.exports = Object.freeze({
     "backend.helperPackageInvalid": "随附的 probe-rs 组件不完整。请重新安装扩展。",
     "backend.helperAbsolutePath": "请在用户设置中填写 probe-rs 程序的绝对路径。",
     "backend.flash": "当前 MCU 配置暂不支持烧录。",
-    "backend.flashCustomTarget": "probe-rs 烧录需要内置目标定义。要使用内置定义，请清空自定义目标路径。",
     "backend.flashSwd": "probe-rs 烧录需要 SWD。请更改传输方式。",
     "backend.flashHelperOld": "请更新 probe-rs 组件以烧录此型号。",
     "backend.flashRange": "镜像的加载区间重叠或超出芯片内部 Flash。",

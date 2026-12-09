@@ -33,10 +33,8 @@ const HARDWARE_FEATURES = Object.freeze([
     "autoDetect"
 ]);
 
-function nativeFlashLimit(chip, description, transport = "auto") {
-    if (!chip) return "native.chipRequired";
-    if (description) return "backend.flashCustomTarget";
-    if (!FLASH_CHIPS.has(chip)) return "backend.flash";
+function nativeFlashLimit(chip, _description, transport = "auto") {
+    if (!String(chip || "").trim()) return "native.chipRequired";
     if (!["auto", "", "swd", "hla_swd", "dapdirect_swd"].includes(transport)) return "backend.flashSwd";
 }
 

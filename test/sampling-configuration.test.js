@@ -66,15 +66,16 @@ async function main() {
         await scenario("settings changes wait for probe release and unsupported actions report a recovery", () => {
             assert.equal(controller.status().backend, "probe-rs");
             controller.assertAvailable("flash");
-            fixture.settings.set("probeRsChip", "APM32F003F6");
-            assert.throws(() => controller.assertAvailable("flash"), {
+            fixture.settings.set("probeRsChip", "nRF52840_xxAA");
+            controller.assertAvailable("flash");
+            assert.throws(() => controller.assertAvailable("dataBreakpoints"), {
                 code: "BACKEND_UNSUPPORTED",
-                i18nKey: "backend.flash",
+                i18nKey: "backend.dataBreakpoints",
                 details: {
-                    feature: "flash",
+                    feature: "dataBreakpoints",
                     state: "unsupported",
-                    reason: "backend.flash",
-                    action: null,
+                    reason: "backend.dataBreakpoints",
+                    action: "switchToOpenOcd",
                     backend: "probe-rs"
                 }
             });
@@ -112,19 +113,24 @@ async function main() {
                 host._writeAuthorization = original;
             }
         });
-        await scenario("Native Flash availability follows the built-in MCU, description and transport", () => {
-            fixture.settings.set("probeRsChip", "");
-            assert.throws(() => controller.assertAvailable("flash"), { i18nKey: "native.chipRequired" });
-            fixture.settings.set("probeRsChip", "STM32H750VBTx");
-            controller.assertAvailable("flash");
-            fixture.settings.set("transport", "jtag");
-            assert.throws(() => controller.assertAvailable("flash"), { i18nKey: "backend.flashSwd" });
-            fixture.settings.set("transport", "swd");
-            fixture.settings.set("probeRsTargetDescription", "custom.yaml");
-            assert.throws(() => controller.assertAvailable("flash"), { i18nKey: "backend.flashCustomTarget" });
-            fixture.settings.delete("probeRsTargetDescription");
-            controller.assertAvailable("flash");
-        });
+        await scenario(
+            "Native Flash availability requires a chip and SWD, and accepts any probe-rs MCU or custom YAML",
+            () => {
+                fixture.settings.set("probeRsChip", "");
+                assert.throws(() => controller.assertAvailable("flash"), { i18nKey: "native.chipRequired" });
+                fixture.settings.set("probeRsChip", "STM32H750VBTx");
+                controller.assertAvailable("flash");
+                fixture.settings.set("transport", "jtag");
+                assert.throws(() => controller.assertAvailable("flash"), { i18nKey: "backend.flashSwd" });
+                fixture.settings.set("transport", "swd");
+                fixture.settings.set("probeRsChip", "STM32G431CBUx");
+                controller.assertAvailable("flash");
+                fixture.settings.set("probeRsTargetDescription", "custom.yaml");
+                controller.assertAvailable("flash");
+                fixture.settings.delete("probeRsTargetDescription");
+                controller.assertAvailable("flash");
+            }
+        );
         await scenario("busy sessions and settings changed during a picker cannot save stale selections", async () => {
             busy = true;
             await assert.rejects(controller.selectChip(), /busy/);

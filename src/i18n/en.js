@@ -526,8 +526,6 @@ module.exports = Object.freeze({
     "backend.helperPackageInvalid": "The bundled probe-rs component is incomplete. Reinstall the extension.",
     "backend.helperAbsolutePath": "Set an absolute path for the probe-rs helper in User settings.",
     "backend.flash": "Flashing is unavailable for this MCU configuration.",
-    "backend.flashCustomTarget":
-        "probe-rs flashing requires a built-in target. Clear the custom target path to use the built-in definition.",
     "backend.flashSwd": "probe-rs flashing requires SWD. Change the transport to continue.",
     "backend.flashHelperOld": "Update the probe-rs component to flash this MCU.",
     "backend.flashRange": "Image load ranges overlap or extend beyond internal Flash.",

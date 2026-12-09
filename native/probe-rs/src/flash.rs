@@ -56,24 +56,39 @@ fn image_results(count: usize, verified: usize, unknown: bool) -> Vec<Value> {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Prepare {
     chip: String,
+    #[serde(default)]
+    target_description: Option<String>,
     probe: Probe,
     elf: String,
     elf_sha256: String,
 }
 
+enum PlanTarget {
+    Known(Chip),
+    Generic { chip_name: String },
+}
+
+enum PreparedCheck {
+    KnownUid(String),
+    GenericCpuid(u32),
+}
+
 pub(crate) struct FlashPlan {
-    chip: Chip,
+    plan_target: PlanTarget,
     registry: Registry,
     target: Target,
     loader: FlashLoader,
     images: Vec<flash_images::ImageData>,
     image_bytes: usize,
+    algorithm_name: String,
+    preferred_algos: Vec<String>,
     algorithm_sha256: String,
 }
 
 pub(crate) struct Prepared {
     plan: FlashPlan,
-    uid: String,
+    uid: Option<String>,
+    check: PreparedCheck,
     pub(crate) session: Session,
     pub(crate) speed_khz: u32,
     pub(crate) probe_label: String,
@@ -83,14 +98,16 @@ pub(crate) fn observe_chip(
     core: &mut dyn MemoryInterface,
     name: &str,
 ) -> Result<Option<(u32, u16)>> {
-    let Ok(chip) = Chip::find(name) else {
+    let Some(chip) = Chip::find(name) else {
         return Ok(None);
     };
     chip.observe(core).map(Some)
 }
 
 fn plan_elf(params: Prepare) -> Result<(FlashPlan, Probe)> {
-    let plan = plan_images(
+    let custom_description = params.target_description.is_some();
+    let registry = crate::engine::registry(params.target_description.as_deref())?;
+    let plan = plan_images_with_registry(
         &params.chip,
         &[Image {
             file: params.elf,
@@ -99,25 +116,63 @@ fn plan_elf(params: Prepare) -> Result<(FlashPlan, Probe)> {
             offset: 0,
             address: None,
         }],
+        registry,
+        custom_description,
     )?;
     ensure!(params.probe.protocol == "swd", "Native Flash requires SWD");
     Ok((plan, params.probe))
-}
-
-pub(crate) fn plan_images(chip_name: &str, images: &[Image]) -> Result<FlashPlan> {
-    plan_images_with_registry(chip_name, images, Registry::from_builtin_families())
 }
 
 pub(crate) fn plan_images_with_registry(
     chip_name: &str,
     images: &[Image],
     registry: Registry,
+    custom_description: bool,
 ) -> Result<FlashPlan> {
-    let chip = Chip::find(chip_name)?;
-    let data = flash_images::read(images, chip.range())?;
-    let target = chip.target(&registry)?;
-    let raw = chip.flash_algorithm(&target)?;
-    let algorithm_sha256 = format!("{:x}", Sha256::digest(serde_json::to_vec(raw)?));
+    let (plan_target, target, data, algorithm_name, preferred_algos, algorithm_sha256) =
+        if !custom_description
+            && let Some(chip) = Chip::find(chip_name)
+        {
+            let data = flash_images::read(images, &[chip.range()])?;
+            let target = chip.target(&registry)?;
+            let raw = chip.flash_algorithm(&target)?;
+            let algorithm_sha256 = format!("{:x}", Sha256::digest(serde_json::to_vec(raw)?));
+            let algorithm_name = chip.algorithm().to_owned();
+            (
+                PlanTarget::Known(chip),
+                target,
+                data,
+                algorithm_name.clone(),
+                vec![algorithm_name],
+                algorithm_sha256,
+            )
+        } else {
+            let (target, banks) =
+                crate::flash_targets::resolve_generic_target(chip_name, &registry)?;
+            let data = flash_images::read(images, &banks)?;
+            let algorithms = crate::flash_targets::select_algorithms(&target, &data)?;
+            let algorithm_bytes = if algorithms.len() == 1 {
+                serde_json::to_vec(algorithms[0])?
+            } else {
+                serde_json::to_vec(&algorithms)?
+            };
+            let algorithm_sha256 = format!("{:x}", Sha256::digest(algorithm_bytes));
+            let preferred_algos: Vec<String> = algorithms
+                .iter()
+                .map(|algorithm| algorithm.name.clone())
+                .collect();
+            let algorithm_name = preferred_algos.join("+");
+            (
+                PlanTarget::Generic {
+                    chip_name: chip_name.to_owned(),
+                },
+                target,
+                data,
+                algorithm_name,
+                preferred_algos,
+                algorithm_sha256,
+            )
+        };
     let mut loader = target.flash_loader();
     let mut image_bytes = 0;
     for (address, bytes) in data.iter().flatten() {
@@ -125,20 +180,29 @@ pub(crate) fn plan_images_with_registry(
         loader.add_data(*address, bytes)?;
     }
     Ok(FlashPlan {
-        chip,
+        plan_target,
         registry,
         target,
         loader,
         images: data,
         image_bytes,
+        algorithm_name,
+        preferred_algos,
         algorithm_sha256,
     })
 }
 
 impl FlashPlan {
+    fn chip_name(&self) -> &str {
+        match &self.plan_target {
+            PlanTarget::Known(chip) => chip.name,
+            PlanTarget::Generic { chip_name } => chip_name,
+        }
+    }
+
     fn identity(&self) -> Value {
         json!({
-            "chip": self.chip.name, "algorithm": self.chip.algorithm(),
+            "chip": self.chip_name(), "algorithm": self.algorithm_name,
             "algorithmSha256": self.algorithm_sha256, "imageBytes": self.image_bytes
         })
     }
@@ -151,10 +215,23 @@ impl FlashPlan {
             Permissions::default(),
             &self.registry,
         )?;
-        let uid = self.chip.identify(&mut session.core(0)?)?;
+        let (uid, check) = {
+            let mut core = session.core(0)?;
+            match &self.plan_target {
+                PlanTarget::Known(chip) => {
+                    let uid = chip.identify(&mut core)?;
+                    (Some(uid.clone()), PreparedCheck::KnownUid(uid))
+                }
+                PlanTarget::Generic { chip_name } => {
+                    let cpuid = crate::flash_targets::read_cpuid(&mut core, chip_name)?;
+                    (None, PreparedCheck::GenericCpuid(cpuid))
+                }
+            }
+        };
         Ok(Prepared {
             plan: self,
             uid,
+            check,
             session,
             speed_khz,
             probe_label,
@@ -354,35 +431,44 @@ impl Prepared {
             details: json!({ "flashPhase": phase, "imageResults": image_results(count, verified, unknown),
                 "verifiedBytes": verified_bytes, "resultUnknown": unknown, "reset": false }),
         };
-        let confirmed = self
-            .session
-            .core(0)
-            .map_err(anyhow::Error::from)
-            .and_then(|mut core| self.plan.chip.identify(&mut core));
-        match confirmed {
-            Ok(uid) if uid == self.uid => (),
-            Ok(_) => {
-                return Err(fail(
+        let verify_result: Result<(), (&'static str, String)> =
+            match (&self.plan.plan_target, &self.check) {
+                (PlanTarget::Known(chip), PreparedCheck::KnownUid(expected_uid)) => match self
+                    .session
+                    .core(0)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|mut core| chip.identify(&mut core))
+                {
+                    Ok(uid) if uid == *expected_uid => Ok(()),
+                    Ok(_) => Err((
+                        "PROBE_TARGET_MISMATCH",
+                        "MCU unique ID changed after Flash preparation".into(),
+                    )),
+                    Err(error) => Err(("PROBE_TARGET_MISMATCH", format!("{error:#}"))),
+                },
+                (
+                    PlanTarget::Generic { chip_name },
+                    PreparedCheck::GenericCpuid(expected_cpuid),
+                ) => match self
+                    .session
+                    .core(0)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|mut core| crate::flash_targets::read_cpuid(&mut core, chip_name))
+                {
+                    Ok(cpuid) if cpuid == *expected_cpuid => Ok(()),
+                    Ok(_) => Err((
+                        "PROBE_TARGET_MISMATCH",
+                        "Core CPUID changed after Flash preparation".into(),
+                    )),
+                    Err(error) => Err(("PROBE_TARGET_MISMATCH", error.to_string())),
+                },
+                _ => Err((
                     "PROBE_TARGET_MISMATCH",
-                    "preflight",
-                    "MCU unique ID changed after Flash preparation".into(),
-                    0,
-                    0,
-                    false,
-                )
-                .into());
-            }
-            Err(error) => {
-                return Err(fail(
-                    "PROBE_TARGET_MISMATCH",
-                    "preflight",
-                    error.to_string(),
-                    0,
-                    0,
-                    false,
-                )
-                .into());
-            }
+                    "Flash target identity state mismatch".into(),
+                )),
+            };
+        if let Err((code, message)) = verify_result {
+            return Err(fail(code, "preflight", message, 0, 0, false).into());
         }
         let mut fill_ms = 0u64;
         let mut erase_ms = 0u64;
@@ -394,7 +480,7 @@ impl Prepared {
                 options.keep_unwritten_bytes = true;
                 options
                     .preferred_algos
-                    .push(self.plan.chip.algorithm().to_owned());
+                    .extend(self.plan.preferred_algos.iter().cloned());
                 options.progress = FlashProgress::new(|event| tracker.handle(event));
                 self.plan
                     .loader
@@ -603,9 +689,11 @@ mod tests {
     }
 
     #[test]
-    fn flash_is_limited_to_the_builtin_chips() {
-        assert!(Chip::find("STM32F407ZG").is_err());
-        assert!(Chip::find("STM32H750VB").is_ok());
+    fn profiled_and_generic_builtin_chips_are_distinguished() {
+        assert!(Chip::find("STM32F407ZG").is_none());
+        assert!(Chip::find("STM32H750VB").is_some());
+        let registry = Registry::from_builtin_families();
+        assert!(crate::flash_targets::resolve_generic_target("nrf51822_xxAC", &registry).is_ok());
     }
 
     #[test]
