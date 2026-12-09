@@ -10,26 +10,19 @@ const {
     normalizeProbeSerial,
     normalizeAdapterSpeed,
     normalizeCmsisDapQuirk
-} = require("../skills/_emberprobe/probe-connection");
+} = require("../src/hardware/probeConnection");
 const {
     parseWindowsInventory,
     parseMacInventory,
     listProbes,
     windowsHelperPath,
     WINDOWS_INVENTORY
-} = require("../skills/_emberprobe/probe-inventory");
-const {
-    checkAdapterCapability,
-    prepareProbeConnection,
-    parseAdapterList
-} = require("../skills/_emberprobe/probe-preflight");
-const { buildOpenOcdConfigArgs } = require("../skills/_emberprobe/openocd-launch");
+} = require("../src/hardware/probeInventory");
+const { checkAdapterCapability, prepareProbeConnection, parseAdapterList } = require("../src/hardware/probePreflight");
+const { buildOpenOcdConfigArgs } = require("../src/hardware/openocdLaunch");
 
 async function main() {
-    const { args: configArgs } = require("../skills/mcu-config/scripts/config");
-    assert.strictEqual(configArgs(["--probes"]).probes, true);
-    assert.throws(() => configArgs(["--probes", "--set", "probeSerial=1234"]));
-    assert(require("../skills/_emberprobe/agent-client").isReadOnlyMethod("probe.list"));
+    assert(require("../src/agent/client").isReadOnlyMethod("probe.list"));
     const parent = "USB\\VID_1366&PID_0105\\123456789";
     const devices = parseWindowsInventory(
         JSON.stringify([
@@ -92,7 +85,7 @@ async function main() {
     assert.strictEqual(macRenamedKeys[0].id, "0x00100000");
     const helper = path.join("extension", "resources", "driver-helper", "win32-x64", "emberprobe-driver-helper.exe");
     assert.strictEqual(windowsHelperPath(path.join("extension", "dist")), path.resolve(helper));
-    assert.strictEqual(windowsHelperPath(path.join("extension", "skills", "_emberprobe")), path.resolve(helper));
+    assert.strictEqual(windowsHelperPath(path.join("extension", "src", "hardware")), path.resolve(helper));
     let fastCalls = 0;
     const fast = await listProbes({
         platform: "win32",
@@ -333,10 +326,10 @@ async function main() {
             parseWindowsInventory,
             parseMacInventory,
             USB_INVENTORY
-        } = require("../skills/_emberprobe/probe-inventory");
-        const { usbInventory, probeCandidates } = require("../skills/_emberprobe/probe-detection");
-        const { normalizeProbeSerial, resolveProbeConnection } = require("../skills/_emberprobe/probe-connection");
-        const { prepareProbeConnection } = require("../skills/_emberprobe/probe-preflight");
+        } = require("../src/hardware/probeInventory");
+        const { usbInventory, probeCandidates } = require("../src/hardware/probeDetection");
+        const { normalizeProbeSerial, resolveProbeConnection } = require("../src/hardware/probeConnection");
+        const { prepareProbeConnection } = require("../src/hardware/probePreflight");
         function sysfs(devices, entries = Object.keys(devices)) {
             const reads = [];
             return {
@@ -565,7 +558,7 @@ async function main() {
     });
 
     await scenario("Skip unreadable Linux USB devices without failing probe selection", async () => {
-        const { usbInventory, detectProbe } = require("../skills/_emberprobe/probe-detection");
+        const { usbInventory, detectProbe } = require("../src/hardware/probeDetection");
         const hang = () => new Promise(() => {});
         // Issue #39: a target's own USB CDC device stalls sysfs reads while the probe stays readable.
         function sysfs(devices) {
@@ -675,7 +668,7 @@ async function main() {
     });
 
     await scenario("Reuse interface profiles and transports only for unchanged self-contained scripts", async () => {
-        const { resolveInterfaceTransport } = require("../skills/_emberprobe/probe-preflight");
+        const { resolveInterfaceTransport } = require("../src/hardware/probePreflight");
         const launch = {
             executable: "openocd",
             probePath: "/scripts/interface/jlink.cfg",
@@ -757,8 +750,27 @@ async function main() {
         assert.deepStrictEqual(passed, [[cache, first.cacheKey]]);
     });
 
+    await scenario("An anonymous selected USB attachment cannot be replaced", () => {
+        const config = {
+            probe: "cmsis-dap.cfg",
+            successfulConnection: { version: 3, source: "user", deviceId: "selected", probe: "cmsis-dap.cfg" }
+        };
+        const selected = { id: "selected", family: "cmsis-dap", serial: "", attachmentId: "port-a" };
+        const replacement = { id: "replacement", family: "cmsis-dap", serial: "XRobot-XRDAP-2" };
+        assert.strictEqual(
+            resolveProbeConnection(config, { available: true, devices: [selected] }).deviceId,
+            selected.id
+        );
+        assert.throws(() => resolveProbeConnection(config, { available: true, devices: [replacement] }), {
+            code: "PROBE_SELECTED_NOT_FOUND"
+        });
+        assert.throws(() => resolveProbeConnection(config, { available: true, partial: true, devices: [selected] }), {
+            code: "PROBE_IDENTITY_UNVERIFIED"
+        });
+    });
+
     await scenario("Open HID-only Windows CMSIS-DAP probes through the HID backend", async () => {
-        const { createProbeProfile } = require("../skills/_emberprobe/probe-profile");
+        const { createProbeProfile } = require("../src/hardware/probeProfile");
         const device = (services) => ({
             id: "USB\\VID_C251&PID_F001\\LU_2022_8888",
             family: "cmsis-dap",

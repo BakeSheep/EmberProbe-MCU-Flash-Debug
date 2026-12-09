@@ -14,7 +14,7 @@ const RTT_PANEL_ROUTES = {
         panel.pageReady();
     },
     // A line typed into the input box; the page hears how it ended.
-    rttSend: ({ host, post }, message) => {
+    rttSend: async ({ host, post }, message) => {
         const { id, channel, text } = message;
         const valid =
             validChannel(channel) &&
@@ -22,12 +22,12 @@ const RTT_PANEL_ROUTES = {
             !/[\x00-\x1f\x7f]/.test(text) &&
             Buffer.byteLength(text, "utf8") <= MAX_INPUT_BYTES;
         const result = valid
-            ? host._rttTerminals.sendInput(channel, text)
+            ? await host._rttTerminals.sendInput(channel, text, { resume: message.resume === true })
             : { ok: false, message: host._t("rtt.input.invalid") };
-        post({ type: "rttSendResult", id, ok: result.ok, message: result.message });
+        post({ type: "rttSendResult", id, message: result.message, ...result });
     },
     // A keystroke in raw mode; only a refusal is reported back.
-    rttSendRaw: ({ host, post }, message) => {
+    rttSendRaw: async ({ host, post }, message) => {
         const { channel, data } = message;
         const valid =
             validChannel(channel) &&
@@ -35,7 +35,7 @@ const RTT_PANEL_ROUTES = {
             data.length > 0 &&
             Buffer.byteLength(data, "utf8") <= MAX_WRITE_BYTES;
         const result = valid
-            ? host._rttTerminals.sendRaw(channel, data)
+            ? await host._rttTerminals.sendRaw(channel, data)
             : { ok: false, message: host._t("rtt.input.invalid") };
         if (!result.ok) post({ type: "rttInputProblem", channel, message: result.message });
     },

@@ -410,6 +410,7 @@
                 else if (!state.catalog) note(t("peripheral.loading"), "info", true);
                 else if (state.warning) note(state.warning, "warning");
                 else if (state.debug.reason === "PERIPHERAL_SAMPLING_REQUIRED") note(t("peripheral.needSampling"));
+                else if (state.debug.nativeHelperRequired) note(t("peripheral.nativeHelperRequired"));
                 else if (!state.debug.canRead) note(t("peripheral.unavailable"));
                 else if (state.debug.state === "running") note(t("peripheral.running"));
                 else if (state.debug.state === "paused") note(t("peripheral.paused"));

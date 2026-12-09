@@ -1,0 +1,472 @@
+[
+  {
+    "series": "APM32E030",
+    "core": "armv6m",
+    "layouts": [
+      {
+        "kib": 16,
+        "ramKib": 4,
+        "parts": ["F4", "G4"]
+      },
+      {
+        "kib": 32,
+        "ramKib": 4,
+        "parts": ["C6", "F6", "G6", "K6"]
+      },
+      {
+        "kib": 64,
+        "ramKib": 8,
+        "parts": ["C8", "F8", "G8", "K8", "R8"]
+      }
+    ]
+  },
+  {
+    "series": "APM32E103",
+    "core": "armv7m",
+    "layouts": [
+      {
+        "kib": 256,
+        "ramKib": 64,
+        "parts": ["CC", "RC", "VC", "ZC"]
+      },
+      {
+        "kib": 512,
+        "ramKib": 128,
+        "parts": ["CE", "RE", "VE", "ZE"]
+      }
+    ]
+  },
+  {
+    "series": "APM32F003",
+    "core": "armv6m",
+    "flashStart": 0,
+    "layouts": [
+      {
+        "kib": 16,
+        "ramKib": 2,
+        "parts": ["F4"]
+      },
+      {
+        "kib": 32,
+        "ramKib": 4,
+        "parts": ["F6"]
+      }
+    ]
+  },
+  {
+    "series": "APM32F030",
+    "core": "armv6m",
+    "layouts": [
+      {
+        "kib": 16,
+        "ramKib": 8,
+        "parts": ["F4", "G4"]
+      },
+      {
+        "kib": 32,
+        "ramKib": 8,
+        "parts": ["C6", "F6", "G6", "K6"]
+      },
+      {
+        "kib": 64,
+        "ramKib": 8,
+        "parts": ["C8", "F8", "G8", "K8", "R8"]
+      },
+      {
+        "kib": 256,
+        "ramKib": 32,
+        "parts": ["CC", "RC"]
+      }
+    ]
+  },
+  {
+    "series": "APM32F035",
+    "core": "armv6m",
+    "layouts": [
+      {
+        "kib": 64,
+        "ramKib": 8,
+        "parts": ["C8"]
+      }
+    ]
+  },
+  {
+    "series": "APM32F051",
+    "core": "armv6m",
+    "layouts": [
+      {
+        "kib": 32,
+        "ramKib": 8,
+        "parts": ["C6", "K6", "R6"]
+      },
+      {
+        "kib": 64,
+        "ramKib": 8,
+        "parts": ["C8", "K8", "R8"]
+      }
+    ]
+  },
+  {
+    "series": "APM32F070",
+    "core": "armv6m",
+    "layouts": [
+      {
+        "kib": 128,
+        "ramKib": 16,
+        "parts": ["CB", "RB"]
+      }
+    ]
+  },
+  {
+    "series": "APM32F071",
+    "core": "armv6m",
+    "layouts": [
+      {
+        "kib": 64,
+        "ramKib": 16,
+        "parts": ["V8"]
+      },
+      {
+        "kib": 128,
+        "ramKib": 16,
+        "parts": ["CB"]
+      }
+    ]
+  },
+  {
+    "series": "APM32F072",
+    "core": "armv6m",
+    "layouts": [
+      {
+        "kib": 64,
+        "ramKib": 16,
+        "parts": ["C8", "R8", "V8"]
+      },
+      {
+        "kib": 128,
+        "ramKib": 16,
+        "parts": ["CB", "RB", "VB"]
+      }
+    ]
+  },
+  {
+    "series": "APM32F091",
+    "core": "armv6m",
+    "layouts": [
+      {
+        "kib": 128,
+        "ramKib": 32,
+        "parts": ["CB", "RB", "VB"]
+      },
+      {
+        "kib": 256,
+        "ramKib": 32,
+        "parts": ["CC", "RC", "VC"]
+      }
+    ]
+  },
+  {
+    "series": "APM32F103",
+    "core": "armv7m",
+    "layouts": [
+      {
+        "kib": 16,
+        "ramKib": 6,
+        "parts": ["C4", "R4", "T4"]
+      },
+      {
+        "kib": 32,
+        "ramKib": 10,
+        "parts": ["C6", "R6", "T6"]
+      },
+      {
+        "kib": 64,
+        "ramKib": 20,
+        "parts": ["C8", "R8", "T8", "V8"]
+      },
+      {
+        "kib": 128,
+        "ramKib": 20,
+        "parts": ["CB", "RB", "TB", "VB"]
+      },
+      {
+        "kib": 256,
+        "ramKib": 64,
+        "parts": ["CC", "RC", "VC", "ZC"]
+      },
+      {
+        "kib": 384,
+        "ramKib": 64,
+        "parts": ["RD", "VD", "ZD"]
+      },
+      {
+        "kib": 512,
+        "ramKib": 128,
+        "parts": ["RE", "VE", "ZE"]
+      }
+    ]
+  },
+  {
+    "series": "APM32F105",
+    "core": "armv7m",
+    "layouts": [
+      {
+        "kib": 64,
+        "ramKib": 64,
+        "parts": ["R8", "V8"]
+      },
+      {
+        "kib": 128,
+        "ramKib": 64,
+        "parts": ["RB", "VB"]
+      },
+      {
+        "kib": 256,
+        "ramKib": 64,
+        "parts": ["RC", "VC"]
+      }
+    ]
+  },
+  {
+    "series": "APM32F107",
+    "core": "armv7m",
+    "layouts": [
+      {
+        "kib": 128,
+        "ramKib": 64,
+        "parts": ["RB", "VB"]
+      },
+      {
+        "kib": 256,
+        "ramKib": 64,
+        "parts": ["RC", "VC"]
+      }
+    ]
+  },
+  {
+    "series": "APM32F402",
+    "core": "armv7em",
+    "layouts": [
+      {
+        "kib": 128,
+        "ramKib": 32,
+        "parts": ["CB", "RB", "TB"]
+      }
+    ]
+  },
+  {
+    "series": "APM32F403",
+    "core": "armv7em",
+    "layouts": [
+      {
+        "kib": 128,
+        "ramKib": 32,
+        "parts": ["CB", "RB", "TB"]
+      }
+    ]
+  },
+  {
+    "series": "APM32F405",
+    "core": "armv7em",
+    "layouts": [
+      {
+        "kib": 1024,
+        "ramKib": 128,
+        "parts": ["RG", "VG", "ZG"]
+      }
+    ],
+    "extraRam": {
+      "name": "CCM",
+      "start": 268435456,
+      "size": 64
+    }
+  },
+  {
+    "series": "APM32F407",
+    "core": "armv7em",
+    "layouts": [
+      {
+        "kib": 512,
+        "ramKib": 128,
+        "parts": ["IE", "RE", "VE", "ZE"]
+      },
+      {
+        "kib": 1024,
+        "ramKib": 128,
+        "parts": ["IG", "RG", "VG", "ZG"]
+      }
+    ],
+    "extraRam": {
+      "name": "CCM",
+      "start": 268435456,
+      "size": 64
+    }
+  },
+  {
+    "series": "APM32F411",
+    "core": "armv7em",
+    "layouts": [
+      {
+        "kib": 256,
+        "ramKib": 128,
+        "parts": ["CC", "RC", "VC"]
+      },
+      {
+        "kib": 512,
+        "ramKib": 128,
+        "parts": ["CE", "RE", "VE"]
+      }
+    ]
+  },
+  {
+    "series": "APM32F415",
+    "core": "armv7em",
+    "layouts": [
+      {
+        "kib": 1024,
+        "ramKib": 128,
+        "parts": ["RG", "VG", "ZG"]
+      }
+    ],
+    "extraRam": {
+      "name": "CCM",
+      "start": 268435456,
+      "size": 64
+    }
+  },
+  {
+    "series": "APM32F417",
+    "core": "armv7em",
+    "layouts": [
+      {
+        "kib": 512,
+        "ramKib": 128,
+        "parts": ["IE", "VE", "ZE"]
+      },
+      {
+        "kib": 1024,
+        "ramKib": 128,
+        "parts": ["IG", "VG", "ZG"]
+      }
+    ],
+    "extraRam": {
+      "name": "CCM",
+      "start": 268435456,
+      "size": 64
+    }
+  },
+  {
+    "series": "APM32F423",
+    "core": "armv7em",
+    "layouts": [
+      {
+        "kib": 1024,
+        "ramKib": 320,
+        "parts": ["CG", "RG", "VG", "ZG"]
+      }
+    ],
+    "extraRam": {
+      "name": "CCM",
+      "start": 268435456,
+      "size": 64
+    }
+  },
+  {
+    "series": "APM32F425",
+    "core": "armv7em",
+    "layouts": [
+      {
+        "kib": 1024,
+        "ramKib": 128,
+        "parts": ["CG", "RG", "VG", "ZG"]
+      }
+    ],
+    "extraRam": {
+      "name": "CCM",
+      "start": 268435456,
+      "size": 64
+    }
+  },
+  {
+    "series": "APM32F427",
+    "core": "armv7em",
+    "layouts": [
+      {
+        "kib": 1024,
+        "ramKib": 384,
+        "parts": ["CG", "RG", "VG", "ZG"]
+      }
+    ],
+    "extraRam": {
+      "name": "CCM",
+      "start": 268435456,
+      "size": 64
+    }
+  },
+  {
+    "series": "APM32F445",
+    "core": "armv7em",
+    "flashStart": 0,
+    "extraRam": {
+      "name": "SRAM2",
+      "start": 536838144,
+      "size": 32
+    },
+    "layouts": [
+      {
+        "kib": 256,
+        "ramKib": 28,
+        "parts": ["CCT7", "RCT7", "VCT7"]
+      },
+      {
+        "kib": 512,
+        "ramKib": 28,
+        "parts": ["CET7", "RET7", "VET7"]
+      }
+    ]
+  },
+  {
+    "series": "APM32F446",
+    "core": "armv7em",
+    "flashStart": 0,
+    "extraRam": {
+      "name": "SRAM2",
+      "start": 536805376,
+      "size": 64
+    },
+    "layouts": [
+      {
+        "kib": 1024,
+        "ramKib": 60,
+        "parts": ["RGT7", "VGT7"]
+      }
+    ]
+  },
+  {
+    "series": "APM32F465",
+    "core": "armv7em",
+    "layouts": [
+      {
+        "kib": 512,
+        "ramKib": 128,
+        "parts": ["CE", "KE", "RE", "VE"]
+      }
+    ],
+    "extraRam": {
+      "name": "CCM",
+      "start": 268435456,
+      "size": 64
+    }
+  },
+  {
+    "series": "APM32M3514",
+    "core": "armv6m",
+    "layouts": [
+      {
+        "kib": 64,
+        "ramKib": 8,
+        "parts": ["C8"]
+      }
+    ]
+  }
+]

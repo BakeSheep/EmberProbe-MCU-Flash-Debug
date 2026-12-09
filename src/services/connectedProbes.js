@@ -3,7 +3,7 @@ const validation = require("../validation");
 const { resolveJlinkDriverTarget } = require("./jlinkDriverChoice");
 const { ProbeSelectionStore } = require("./probeSelectionStore");
 const { ProbeInventoryService } = require("./probeInventoryService");
-const { normalizeProbeSerial, probeFamily, trustedSerial } = require("../../skills/_emberprobe/probe-connection");
+const { normalizeProbeSerial, probeFamily, trustedSerial } = require("../hardware/probeConnection");
 const {
     describeTargetIdentity,
     describeTargetCore,
@@ -32,7 +32,8 @@ function probeAliasKeys(inventory) {
         if (!serial) continue;
         const key = "mcu.probeAlias." + JSON.stringify([device.family, serial]);
         keys.set(device.id, key);
-        counts.set(key, (counts.get(key) || 0) + 1);
+        // The native catalog may collapse duplicate entries to one row and mark it ambiguous.
+        counts.set(key, (counts.get(key) || 0) + (device.nativeAmbiguous ? 2 : 1));
     }
     for (const [id, key] of keys) if (counts.get(key) !== 1) keys.delete(id);
     return keys;
@@ -68,13 +69,34 @@ class ConnectedProbes {
             });
         return this.inventoryService;
     }
+    async scan() {
+        if (this.host._samplingConfiguration?.status().backend !== "probe-rs")
+            return (await this.inventory().scan()).inventory;
+        const systemPromise = this.inventory().scan();
+        try {
+            const cwd = this.host._commandContext().cwd;
+            const listProbes = this.host._nativeSamplingService.listProbes;
+            if (typeof this.host._nativeSamplingService.listProbesWithSystem === "function") {
+                return await this.host._nativeSamplingService.listProbesWithSystem(
+                    cwd,
+                    systemPromise.then(({ inventory }) => inventory)
+                );
+            }
+            const { inventory } = await systemPromise;
+            return await listProbes.call(this.host._nativeSamplingService, cwd, inventory);
+        } catch (error) {
+            const { inventory } = await systemPromise.catch(() => ({ inventory: {} }));
+            if (error.code !== "PROBE_RS_NOT_INSTALLED") console.error("probe-rs inventory:", error.message);
+            return { ...inventory, available: false, devices: [] };
+        }
+    }
     selection() {
         if (this._selection?.state !== this.host._context.workspaceState)
             this._selection = new ProbeSelectionStore(this.host._context.workspaceState);
         return this._selection;
     }
-    assertDriverIdle() {
-        this.host._externalDebug?.assertPhysicalAvailable();
+    assertDriverIdle({ releasingExternalHold = false } = {}) {
+        if (!releasingExternalHold) this.host._externalDebug?.assertPhysicalAvailable();
         if (this.driverSwitching)
             throw Object.assign(new Error("J-Link USB driver change is still in progress"), {
                 code: "PROBE_DRIVER_BUSY"
@@ -183,6 +205,10 @@ class ConnectedProbes {
     // operation runs; a probe another program holds cannot be opened and keeps no reading, so neither shows a chip.
     async readTargets(origin = "") {
         if (origin !== "user") return false;
+        if (this.host._samplingConfiguration?.status().backend === "probe-rs") {
+            await this.host.readChipInfoAction();
+            return true;
+        }
         return (await this.scanTargets({}, { interactive: true })).state === "complete";
     }
     /** @param {{ context?: { aborted: boolean }, interactive?: boolean }} [options] */
@@ -196,6 +222,8 @@ class ConnectedProbes {
                 code: "PROBE_SELECTION_INVALID"
             });
         const unavailable = (reason) => ({ state: "unavailable", reason, devices: [] });
+        if (this.host._samplingConfiguration?.status().backend === "probe-rs")
+            return unavailable("BACKEND_UNSUPPORTED");
         const service = this.host._probeConnectionService;
         const state = this.host._context.workspaceState;
         const target = state.get(CACHE_KEYS.mcuCore) || "";
@@ -260,17 +288,26 @@ class ConnectedProbes {
             }))
         };
     }
+    // Non-USB / wireless / network / serial endpoints reported by registered hardware backends.
+    async discoverEndpoints(context = {}) {
+        if (!this.host._backendRouter?.discoverEndpoints) return [];
+        return this.host._backendRouter.discoverEndpoints(context);
+    }
     // The connected device the workspace's next operation would use, or "" when none is selected.
     async selectedDeviceId() {
-        const view = this.view((await this.inventory().scan()).inventory);
+        const view = this.view(await this.scan());
         return view.state === "selected" ? view.deviceId : "";
     }
     // The list's card shows each J-Link's driver and switches it; only an operation the driver blocks notifies.
     async refresh() {
         if (this.driverSwitching) return null;
         const revision = (this._revision = (this._revision || 0) + 1);
-        const { inventory } = await this.inventory().scan();
-        if (this.driverSwitching || revision !== this._revision) return null;
+        const configuration = this.host._samplingConfiguration;
+        const generation = configuration?.currentGeneration();
+        const inventory = await this.scan();
+        if (this.driverSwitching || revision !== this._revision || generation !== configuration?.currentGeneration())
+            return null;
+        this.aliasInventory = { inventory, generation };
         return this.publish(inventory);
     }
     publish(inventory) {
@@ -284,7 +321,14 @@ class ConnectedProbes {
         return view;
     }
     async editAlias(deviceId) {
-        const latest = () => this.inventory().latest?.inventory;
+        const configuration = this.host._samplingConfiguration;
+        const generation = configuration?.currentGeneration();
+        const latest = () => {
+            const snapshot = this.aliasInventory;
+            if (!snapshot || snapshot.generation !== generation || configuration?.currentGeneration() !== generation)
+                return undefined;
+            return snapshot.inventory;
+        };
         const unavailable = () =>
             Object.assign(new Error("A unique USB serial is required to label this probe"), {
                 i18nKey: "probe.aliasUnavailable"
@@ -312,7 +356,8 @@ class ConnectedProbes {
             });
         if (probeAliasKeys(latest()).get(deviceId) !== key) throw unavailable();
         await storage.update(key, alias || undefined);
-        this.publish(latest());
+        const inventory = latest();
+        if (inventory) this.publish(inventory);
     }
     // Opens the sidebar's connected probe list where the user picks the probe an operation could not choose.
     reveal() {
@@ -360,7 +405,9 @@ class ConnectedProbes {
             this._selectionChanged();
             return (await this.refresh()) || this.view((await this.inventory().scan()).inventory);
         }
-        const { inventory } = await this.inventory().scan();
+        const generation = this.host._samplingConfiguration?.currentGeneration?.();
+        const inventory = await this.scan();
+        if (generation !== undefined) this.host._samplingConfiguration.assertGeneration(generation);
         const view = this.view(inventory);
         const device = view.devices.find((item) => item.id === deviceId);
         if (!device)
@@ -373,7 +420,11 @@ class ConnectedProbes {
                 code: "PROBE_SELECTION_LOCKED",
                 i18nKey: "probe.scriptDecides"
             });
-        if (!device.selectable || !device.defaultConfig)
+        if (
+            !device.selectable ||
+            !device.defaultConfig ||
+            inventory.devices.find((item) => item.id === deviceId)?.nativeAmbiguous
+        )
             throw Object.assign(new Error("This probe cannot be selected"), {
                 code: "PROBE_SELECTION_REQUIRED",
                 i18nKey: device.reasonKey || "probe.noDefaultConfig"

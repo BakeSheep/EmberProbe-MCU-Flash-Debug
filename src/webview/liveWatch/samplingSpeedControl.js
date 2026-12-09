@@ -4,20 +4,33 @@
     else root.EmberProbeSamplingSpeedControl = factory();
 })(globalThis, function () {
     const MIN_KHZ = 1000;
-    const MAX_KHZ = 20000;
+    const MAX_KHZ = 50000;
     const STEP_KHZ = 1000;
     const DEFAULT_MANUAL_KHZ = 2000;
+    const MIN_FREQUENCY_HZ = 0.1;
+    const MAX_FREQUENCY_HZ = 200;
     const ADAPTIVE_STATES = new Set(["tuned", "unchanged", "fallback"]);
 
-    function clampDisplayKhz(value) {
-        const num = Number(value);
-        if (!Number.isFinite(num) || num <= 0) return DEFAULT_MANUAL_KHZ;
-        return Math.min(MAX_KHZ, Math.max(MIN_KHZ, num));
+    function resolveClockBounds(limits) {
+        const minKhz = Number.isFinite(limits?.minClockKhz) && limits.minClockKhz > 0 ? limits.minClockKhz : MIN_KHZ;
+        const maxKhz =
+            Number.isFinite(limits?.maxClockKhz) && limits.maxClockKhz >= minKhz ? limits.maxClockKhz : MAX_KHZ;
+        const stepKhz =
+            Number.isFinite(limits?.clockStepKhz) && limits.clockStepKhz > 0 ? limits.clockStepKhz : STEP_KHZ;
+        return { minKhz, maxKhz, stepKhz };
     }
 
-    function snapManualKhz(value) {
-        const clamped = clampDisplayKhz(value);
-        return Math.round(clamped / STEP_KHZ) * STEP_KHZ;
+    function clampDisplayKhz(value, limits) {
+        const { minKhz, maxKhz } = resolveClockBounds(limits);
+        const num = Number(value);
+        if (!Number.isFinite(num) || num <= 0) return Math.min(maxKhz, Math.max(minKhz, DEFAULT_MANUAL_KHZ));
+        return Math.min(maxKhz, Math.max(minKhz, num));
+    }
+
+    function snapManualKhz(value, limits) {
+        const { stepKhz } = resolveClockBounds(limits);
+        const clamped = clampDisplayKhz(value, limits);
+        return Math.round(clamped / stepKhz) * stepKhz;
     }
 
     function rateTitle(m, requestedFrequencyHz, previousTitle) {
@@ -57,6 +70,29 @@
                 );
             if (Number.isFinite(m.adapterSpeedKhz) && m.adapterSpeedKhz > 0)
                 extras.push("SWD: " + m.adapterSpeedKhz + " kHz");
+            if (m.activeBackend?.label && m.activeBackend.id !== "openocd")
+                extras.push("Backend: " + m.activeBackend.label);
+            if (Array.isArray(m.telemetryMetrics)) {
+                for (const metric of m.telemetryMetrics) {
+                    if (metric && metric.label && metric.value !== undefined)
+                        extras.push(metric.label + ": " + metric.value);
+                }
+            }
+            if (m.backend === "xrdap") {
+                if (!m.activeBackend?.label) extras.push("Backend: XR-DAP");
+                if (Number.isFinite(m.targetIntervalMs) && m.targetIntervalMs > 0)
+                    extras.push("Period: " + Math.round(m.targetIntervalMs * 1000) + "us");
+                extras.push(
+                    "XR-DAP dropped: " +
+                        (m.xrdapDroppedFrames || 0) +
+                        " | skipped: " +
+                        (m.xrdapSkippedTicks || 0) +
+                        " | fail: " +
+                        (m.xrdapFailedValues || 0)
+                );
+                if (Number.isFinite(m.xrdapRingBytes) && m.xrdapRingBytes > 0)
+                    extras.push("Ring: " + (m.xrdapBacklogBytes || 0) + "/" + m.xrdapRingBytes + "B");
+            }
             if (extras.length) title += " | " + extras.join(" | ");
         }
         return title;
@@ -67,19 +103,63 @@
         const autoSwitch = document.getElementById("samplingClockAuto");
         const slider = document.getElementById("samplingClockSlider");
         const valueLabel = document.getElementById("samplingClockValue");
+        const frequencyInput = document.getElementById("frequency");
         const state = {
             adaptive: true,
+            fixedClock: false,
             samplingAdapterSpeedKhz: 0,
             adapterSpeedKhz: 0,
             adaptiveEffectiveKhz: null,
             manualSpeedKhz: DEFAULT_MANUAL_KHZ,
             effectiveKhz: null,
             locked: false,
-            previewKhz: null
+            previewKhz: null,
+            backend: null,
+            xrdapDropped: 0,
+            xrdapSkipped: 0,
+            xrdapFailed: 0,
+            limits: {
+                minClockKhz: MIN_KHZ,
+                maxClockKhz: MAX_KHZ,
+                clockStepKhz: STEP_KHZ,
+                minFrequencyHz: MIN_FREQUENCY_HZ,
+                maxFrequencyHz: MAX_FREQUENCY_HZ,
+                supportsAdaptiveClock: true
+            }
         };
+
+        function applyLimits(raw) {
+            if (!raw || typeof raw !== "object") return;
+            const bounds = resolveClockBounds(raw);
+            state.limits = {
+                minClockKhz: bounds.minKhz,
+                maxClockKhz: bounds.maxKhz,
+                clockStepKhz: bounds.stepKhz,
+                minFrequencyHz:
+                    Number.isFinite(raw.minFrequencyHz) && raw.minFrequencyHz > 0
+                        ? raw.minFrequencyHz
+                        : MIN_FREQUENCY_HZ,
+                maxFrequencyHz:
+                    Number.isFinite(raw.maxFrequencyHz) && raw.maxFrequencyHz >= MIN_FREQUENCY_HZ
+                        ? raw.maxFrequencyHz
+                        : MAX_FREQUENCY_HZ,
+                supportsAdaptiveClock: raw.supportsAdaptiveClock !== false
+            };
+            if (slider) {
+                slider.min = String(state.limits.minClockKhz);
+                slider.max = String(state.limits.maxClockKhz);
+                slider.step = String(state.limits.clockStepKhz);
+            }
+            if (frequencyInput) {
+                frequencyInput.min = String(state.limits.minFrequencyHz);
+                frequencyInput.max = String(state.limits.maxFrequencyHz);
+            }
+        }
 
         function resolveAdaptiveDisplayKhz() {
             if (state.adapterSpeedKhz > 0) return state.adapterSpeedKhz;
+            // XR-DAP reports the live clock in every status but has no tuned/fallback adaptive state.
+            if (Number.isFinite(state.effectiveKhz) && state.effectiveKhz > 0) return state.effectiveKhz;
             if (Number.isFinite(state.adaptiveEffectiveKhz) && state.adaptiveEffectiveKhz > 0)
                 return state.adaptiveEffectiveKhz;
             return null;
@@ -87,20 +167,26 @@
 
         function resolveManualDisplayKhz() {
             if (state.previewKhz !== null) return state.previewKhz;
+            if (state.fixedClock && state.locked && state.effectiveKhz > 0) return state.effectiveKhz;
             if (state.samplingAdapterSpeedKhz > 0) return state.samplingAdapterSpeedKhz;
             return state.manualSpeedKhz || DEFAULT_MANUAL_KHZ;
         }
 
+        function usesAdaptiveClock() {
+            return state.limits.supportsAdaptiveClock && state.adaptive;
+        }
+
         function render() {
             if (!option || !autoSwitch || !slider || !valueLabel) return;
-            autoSwitch.checked = state.adaptive;
-            autoSwitch.disabled = state.locked;
-            slider.disabled = state.locked || state.adaptive;
+            const adaptive = usesAdaptiveClock();
+            autoSwitch.checked = adaptive;
+            autoSwitch.disabled = state.locked || !state.limits.supportsAdaptiveClock;
+            slider.disabled = state.locked || adaptive;
             option.classList.toggle("is-locked", state.locked);
-            option.classList.toggle("is-auto", state.adaptive);
+            option.classList.toggle("is-auto", adaptive);
 
-            const displayKhz = state.adaptive ? resolveAdaptiveDisplayKhz() : resolveManualDisplayKhz();
-            slider.value = String(snapManualKhz(displayKhz ?? state.manualSpeedKhz));
+            const displayKhz = adaptive ? resolveAdaptiveDisplayKhz() : resolveManualDisplayKhz();
+            slider.value = String(snapManualKhz(displayKhz ?? state.manualSpeedKhz, state.limits));
             const text = displayKhz === null ? t("lw.samplingClockPending") : `${Math.round(displayKhz) / 1000} MHz`;
             valueLabel.textContent = text;
             slider.setAttribute("aria-valuetext", text);
@@ -108,7 +194,7 @@
 
         if (autoSwitch && slider) {
             autoSwitch.onchange = function () {
-                if (state.locked) {
+                if (state.locked || !state.limits.supportsAdaptiveClock) {
                     render();
                     return;
                 }
@@ -118,7 +204,7 @@
                 let commitKhz;
                 if (!nextAdaptive) {
                     const base = resolveAdaptiveDisplayKhz() ?? state.manualSpeedKhz;
-                    commitKhz = snapManualKhz(base);
+                    commitKhz = snapManualKhz(base, state.limits);
                     state.samplingAdapterSpeedKhz = commitKhz;
                     state.manualSpeedKhz = commitKhz;
                 } else {
@@ -133,22 +219,23 @@
             };
 
             slider.oninput = function () {
-                if (state.locked || state.adaptive) {
+                if (state.locked || usesAdaptiveClock()) {
                     render();
                     return;
                 }
-                state.previewKhz = snapManualKhz(this.value);
+                state.previewKhz = snapManualKhz(this.value, state.limits);
                 render();
             };
 
             slider.onchange = function () {
-                if (state.locked || state.adaptive) {
+                if (state.locked || usesAdaptiveClock()) {
                     state.previewKhz = null;
                     render();
                     return;
                 }
-                const khz = snapManualKhz(this.value);
+                const khz = snapManualKhz(this.value, state.limits);
                 state.previewKhz = null;
+                state.adaptive = false;
                 state.manualSpeedKhz = khz;
                 state.samplingAdapterSpeedKhz = khz;
                 render();
@@ -159,7 +246,9 @@
         return {
             receiveConfig(m) {
                 if (!m || typeof m !== "object") return;
+                if (m.limits) applyLimits(m.limits);
                 if (typeof m.adaptive === "boolean") state.adaptive = m.adaptive;
+                if (typeof m.fixedClock === "boolean") state.fixedClock = m.fixedClock;
                 if (Number.isFinite(m.samplingAdapterSpeedKhz) && m.samplingAdapterSpeedKhz >= 0)
                     state.samplingAdapterSpeedKhz = m.samplingAdapterSpeedKhz;
                 if (Number.isFinite(m.adapterSpeedKhz) && m.adapterSpeedKhz >= 0)
@@ -168,15 +257,16 @@
                 else if (Number.isFinite(m.adaptiveEffectiveKhz) && m.adaptiveEffectiveKhz > 0)
                     state.adaptiveEffectiveKhz = m.adaptiveEffectiveKhz;
                 if (Number.isFinite(m.manualSpeedKhz) && m.manualSpeedKhz > 0)
-                    state.manualSpeedKhz = snapManualKhz(m.manualSpeedKhz);
+                    state.manualSpeedKhz = snapManualKhz(m.manualSpeedKhz, state.limits);
                 if (m.effectiveKhz === null) state.effectiveKhz = null;
                 else if (Number.isFinite(m.effectiveKhz) && m.effectiveKhz > 0) state.effectiveKhz = m.effectiveKhz;
                 if (typeof m.locked === "boolean") state.locked = m.locked;
-                if (state.locked || state.adaptive) state.previewKhz = null;
+                if (state.locked || usesAdaptiveClock()) state.previewKhz = null;
                 render();
             },
             receiveStatus(m, flags) {
                 if (!m || typeof m !== "object") return;
+                if (m.limits) applyLimits(m.limits);
                 const transitional = m.mode === "disconnecting" || m.mode === "exit-unconfirmed";
                 if (flags && (typeof flags.running === "boolean" || typeof flags.starting === "boolean")) {
                     state.locked = Boolean(flags.running || flags.starting || transitional);
@@ -184,7 +274,7 @@
                     state.locked = Boolean(m.running || m.starting || transitional);
                 }
                 const adaptiveInfo = m.adaptiveSpeed;
-                if (state.adaptive && adaptiveInfo) {
+                if (usesAdaptiveClock() && adaptiveInfo) {
                     if (
                         ADAPTIVE_STATES.has(adaptiveInfo.state) &&
                         Number.isFinite(adaptiveInfo.effectiveKhz) &&
@@ -195,18 +285,55 @@
                         state.adaptiveEffectiveKhz = null;
                     }
                 }
-                if (Number.isFinite(m.adapterSpeedKhz) && m.adapterSpeedKhz > 0) {
-                    state.effectiveKhz = m.adapterSpeedKhz;
+                const linkKhz = state.fixedClock ? m.linkSpeedKhz : m.adapterSpeedKhz;
+                if (Number.isFinite(linkKhz) && linkKhz > 0) {
+                    state.effectiveKhz = linkKhz;
                 } else if (m.running === false) {
                     state.effectiveKhz = null;
                 }
+                if (m.backend === "xrdap") {
+                    state.backend = "xrdap";
+                    if (m.xrdapDroppedFrames !== undefined) state.xrdapDropped = Number(m.xrdapDroppedFrames) || 0;
+                    if (m.xrdapSkippedTicks !== undefined) state.xrdapSkipped = Number(m.xrdapSkippedTicks) || 0;
+                    if (m.xrdapFailedValues !== undefined) state.xrdapFailed = Number(m.xrdapFailedValues) || 0;
+                } else if (m.running === false || m.backend !== undefined) {
+                    state.backend = m.backend || null;
+                    state.xrdapDropped = 0;
+                    state.xrdapSkipped = 0;
+                    state.xrdapFailed = 0;
+                }
                 if (state.locked) state.previewKhz = null;
                 render();
+            },
+            formatRateText(hz, bytesPerSecond, running) {
+                const value = (Number.isFinite(hz) ? hz : 0).toFixed(1);
+                const prefix = running && state.backend === "xrdap" ? "XR-DAP | " : "";
+                const showCounters =
+                    running &&
+                    state.backend === "xrdap" &&
+                    (state.xrdapDropped > 0 || state.xrdapSkipped > 0 || state.xrdapFailed > 0);
+                const failText = state.xrdapFailed > 0 ? ` fail:${state.xrdapFailed}` : "";
+                const counters = showCounters
+                    ? ` | drop:${state.xrdapDropped} skip:${state.xrdapSkipped}${failText}`
+                    : "";
+                return prefix + (bytesPerSecond / 1000).toFixed(1) + "kb/s | " + value + "Hz" + counters;
             },
             setRunning(running, starting) {
                 state.locked = Boolean(running || starting);
                 if (state.locked) state.previewKhz = null;
                 render();
+            },
+            minFrequencyHz() {
+                return state.limits.minFrequencyHz;
+            },
+            maxFrequencyHz() {
+                return state.limits.maxFrequencyHz;
+            },
+            clampFrequencyHz(value) {
+                return Math.min(
+                    state.limits.maxFrequencyHz,
+                    Math.max(state.limits.minFrequencyHz, Math.round(value * 10) / 10)
+                );
             },
             render
         };

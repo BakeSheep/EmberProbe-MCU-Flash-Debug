@@ -8,7 +8,7 @@
 const fs = require("fs");
 const { createHash } = require("crypto");
 const path = require("path");
-const { leavesDirectory } = require("../skills/_emberprobe/file-identity");
+const { leavesDirectory } = require("./fileIdentity");
 const tar = require("tar");
 
 // Bundle directory relative to the extension root; the files field of package.json must include "resources/**/*"

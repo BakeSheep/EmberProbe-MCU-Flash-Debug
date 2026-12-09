@@ -1,9 +1,10 @@
 "use strict";
 const assert = require("assert");
 const { loadProvider } = require("./helpers/load-provider");
+const { scenario } = require("./helpers/scenario");
 const { ProbeConnectionService } = require("../src/services/probeConnectionService");
 const { SamplingCoordinator } = require("../src/services/samplingCoordinator");
-const { connectionIdentity } = require("../skills/_emberprobe/probe-connection");
+const { connectionIdentity } = require("../src/hardware/probeConnection");
 const { WriteAuthorization, writeConnectionIdentity } = require("../src/writeAuthorization");
 const { FirmwareRecord } = require("../src/services/firmwareRecord");
 const { writePlan } = require("../src/services/agentPlans");
@@ -35,6 +36,42 @@ const { writePlan } = require("../src/services/agentPlans");
     };
     await provider._writes.execute(session, "test", plan);
     assert.strictEqual(writes, 1);
+    await scenario(
+        "Static XR-DAP write confirmations and queued transactions bind to the session and target epoch",
+        async () => {
+            const xr = {
+                ...session,
+                options: {
+                    ...session.options,
+                    backend: "xrdap",
+                    configuredXrDapSpec: "",
+                    xrdapSessionId: "A",
+                    xrdapMemoryAp: 0
+                },
+                targetEpoch: 0
+            };
+            const original = {
+                ...plan,
+                connection: writeConnectionIdentity(xr.options),
+                runtimeContext: provider._writes.runtimeContext(xr)
+            };
+            const auth = new WriteAuthorization(new Map());
+            for (const [sessionId, epoch] of [
+                ["A", 1],
+                ["B", 0]
+            ]) {
+                const pending = auth.authorize(original).response.confirmationId;
+                xr.options.xrdapSessionId = sessionId;
+                xr.targetEpoch = epoch;
+                const changed = { ...original, runtimeContext: provider._writes.runtimeContext(xr) };
+                assert.throws(() => auth.authorize(changed, { confirmationId: pending }), {
+                    code: "WRITE_CONFIRMATION_INVALID"
+                });
+                await assert.rejects(provider._writes.execute(xr, "test", original), { code: "WRITE_TARGET_CHANGED" });
+            }
+            assert.strictEqual(writes, 1);
+        }
+    );
     provider.debugLaunch.managedServer = session;
     assert.deepStrictEqual(provider._writes.sessionConnection(provider._debugBridge), plan.connection);
     assert.deepStrictEqual(
@@ -94,6 +131,139 @@ const { writePlan } = require("../src/services/agentPlans");
         valueText: "42"
     };
     const verifyPlan = { elfResult: { elf: { sha256: "verify" } }, items: [verifyItem], connection: verifyConnection };
+    const nativeProvider = Object.create(Provider.prototype);
+    let nativeWrites = 0;
+    const nativeSession = {
+        options: {
+            samplingBackend: "probe-rs",
+            native: { vendorId: 1, productId: 2, serial: "serial", chip: "chip", elfSha256: "verify" },
+            nativeConnectionId: "native-live"
+        },
+        capabilities: { write: true },
+        writeAndVerify: async () => {
+            nativeWrites++;
+            return { before: [], after: [{ name: "value", bytes: verifyItem.bytes }], halted: false };
+        }
+    };
+    nativeProvider._debugBridge = {};
+    Object.defineProperty(nativeProvider, "_sampling", { value: { running: false, session: nativeSession } });
+    nativeProvider._samplingConfiguration = { status: () => ({ backend: "probe-rs" }) };
+    nativeProvider._probeConnectionService = { assertCurrent() {} };
+    nativeProvider._resolveOpenOcdPath = async () => assert.fail("Native write resolved OpenOCD");
+    nativeProvider._writeAuthorization = auth;
+    let selectedElf = verifyPlan.elfResult;
+    nativeProvider._writes.preparePlan = async (_values, selected, execute) => {
+        assert.equal(selected, nativeSession);
+        return execute({ elfResult: selectedElf, items: [verifyItem] }, null);
+    };
+    const nativeRequest = { values: [{ name: "value", value: 42 }] };
+    await assert.rejects(nativeProvider._writes.writeAgentVariables(nativeRequest), { code: "PROBE_SESSION_MISSING" });
+    nativeProvider._sampling.running = true;
+    const nativeApproval = await nativeProvider._writes.writeAgentVariables(nativeRequest);
+    assert.equal(nativeWrites, 0);
+    assert.equal(nativeApproval.confirmationRequired, true);
+    const nativeResult = await nativeProvider._writes.writeAgentVariables({
+        ...nativeRequest,
+        confirmationId: nativeApproval.confirmationId
+    });
+    assert.equal(nativeWrites, 1);
+    assert.equal(nativeResult.source, "probe-rs");
+    assert.equal(nativeResult.results[0].verified, true);
+    await scenario("reject a rebuilt ELF before confirming or dispatching running probe-rs writes", async () => {
+        const approved = await nativeProvider._writes.writeAgentVariables(nativeRequest);
+        const connection = nativeProvider._writes.sessionConnection(nativeSession);
+        selectedElf = { elf: { sha256: "rebuilt" } };
+        const mismatch = { code: "DEBUG_ELF_SESSION_MISMATCH" };
+        try {
+            await assert.rejects(nativeProvider._writes.writeAgentVariables(nativeRequest), mismatch);
+            await assert.rejects(
+                nativeProvider._writes.writeAgentVariables({
+                    ...nativeRequest,
+                    confirmationId: approved.confirmationId
+                }),
+                mismatch
+            );
+            nativeProvider.debugLaunch.managedServer = nativeSession;
+            nativeProvider._debugBridge.agentStatus = () => ({ state: "running" });
+            await assert.rejects(nativeProvider._writes.writeAgentVariables(nativeRequest), mismatch);
+            await assert.rejects(
+                nativeProvider._writes.execute(nativeSession, "probe-rs", {
+                    ...verifyPlan,
+                    connection,
+                    elfResult: selectedElf
+                }),
+                mismatch
+            );
+            assert.equal(nativeWrites, 1);
+        } finally {
+            nativeProvider.debugLaunch.managedServer = null;
+            selectedElf = verifyPlan.elfResult;
+        }
+    });
+    await scenario(
+        "paused probe-rs writes bind to the DAP stop and allow a narrow write without sampling",
+        async () => {
+            const paused = Object.create(Provider.prototype);
+            const calls = [];
+            const byte = { ...verifyItem, type: "u8", bytes: [42] };
+            const bridge = {
+                activeSession: { id: "native-debug" },
+                stopEpoch: 6,
+                agentStatus: () => ({ state: "paused" }),
+                canWritePaused: true,
+                async writeAndVerify(items, _timeout, _checks, epoch) {
+                    calls.push({ items, epoch });
+                    return { before: [], after: [{ name: byte.name, bytes: byte.bytes }], halted: true };
+                }
+            };
+            paused._debugBridge = bridge;
+            Object.defineProperty(paused, "_sampling", { value: { running: false, session: null } });
+            paused._samplingConfiguration = { status: () => ({ backend: "probe-rs" }) };
+            paused._probeConnectionService = { assertCurrent() {} };
+            paused._resolveOpenOcdPath = async () => assert.fail("Native DAP write resolved OpenOCD");
+            paused.debugLaunch.managedServer = {
+                options: {
+                    ...nativeSession.options,
+                    native: { ...nativeSession.options.native, elfSha256: verifyPlan.elfResult.elf.sha256 }
+                }
+            };
+            paused._writeAuthorization = auth;
+            paused._writes.preparePlan = async (_values, selected, execute) => {
+                assert.equal(selected, null);
+                return execute({ elfResult: verifyPlan.elfResult, items: [byte] }, null);
+            };
+            const stale = await paused._writes.writeAgentVariables(nativeRequest);
+            assert.equal(stale.connection.kind, "dap");
+            assert.equal(stale.connection.stopEpoch, 6);
+            bridge.stopEpoch++;
+            await assert.rejects(
+                paused._writes.writeAgentVariables({ ...nativeRequest, confirmationId: stale.confirmationId }),
+                {
+                    code: "WRITE_CONFIRMATION_INVALID"
+                }
+            );
+            assert.deepEqual(calls, []);
+            const approved = await paused._writes.writeAgentVariables(nativeRequest);
+            const written = await paused._writes.writeAgentVariables({
+                ...nativeRequest,
+                confirmationId: approved.confirmationId
+            });
+            assert.equal(written.source, "debug-dap");
+            assert.equal(written.results[0].verified, true);
+            assert.deepEqual(calls, [{ items: [{ name: "value", address: byte.address, bytes: [42] }], epoch: 7 }]);
+
+            const connection = paused._writes.sessionConnection(bridge);
+            await assert.rejects(
+                paused._writes.execute(bridge, "debug-dap", {
+                    connection,
+                    items: [byte],
+                    elfResult: { elf: { sha256: "different" } }
+                }),
+                { code: "DEBUG_ELF_SESSION_MISMATCH" }
+            );
+            assert.equal(calls.length, 1);
+        }
+    );
     for (const halted of [false, true]) {
         let readBack = [42, 0, 0, 0];
         const verifySession = {

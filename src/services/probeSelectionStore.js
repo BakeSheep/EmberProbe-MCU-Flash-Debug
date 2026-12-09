@@ -1,5 +1,5 @@
 "use strict";
-const { probeFamily } = require("../../skills/_emberprobe/probe-connection");
+const { probeFamily } = require("../hardware/probeConnection");
 const { normalizeTargetIdentity } = require("../chip/targetIdentity");
 
 // The workspace's physical probe: the device a user picked in the sidebar. It is kept in workspace state (per
@@ -8,7 +8,7 @@ const { normalizeTargetIdentity } = require("../chip/targetIdentity");
 // the interface script last used. Records of older releases ("success", v1 and v2) named the probe that last
 // connected, which this release does not keep; their serial and device are dropped, so automatic mode applies.
 const SELECTED_PROBE_KEY = "mcu.selectedProbe";
-// Older releases and installed skills read only this v1/v2 record; it is kept as a mirror of the selection.
+// Recover the connection choice for workspaces that have yet to write the current record.
 const LEGACY_SUCCESS_KEY = "mcu.successfulProbeConnection";
 
 function normalizeSelection(value) {
@@ -33,41 +33,16 @@ function normalizeSelection(value) {
     };
 }
 
-function legacySelection(selection) {
-    return {
-        version: 2,
-        probe: selection.probe,
-        probeSerial: selection.probeSerial,
-        ...(selection.profile ? { profile: selection.profile } : {})
-    };
-}
-
-function sameLegacy(a, b) {
-    return (
-        a?.version === b.version &&
-        a.probe === b.probe &&
-        (a.probeSerial || "") === b.probeSerial &&
-        (a.profile || "") === (b.profile || "")
-    );
-}
-
 class ProbeSelectionStore {
     constructor(workspaceState) {
         this.state = workspaceState;
     }
 
     get() {
-        const selection = normalizeSelection(this.state.get(SELECTED_PROBE_KEY));
-        const legacy = this.state.get(LEGACY_SUCCESS_KEY);
-        // A legacy record that no longer mirrors the selection was written later by an older release.
-        if (selection && (legacy === undefined || sameLegacy(legacy, legacySelection(selection)))) return selection;
-        return normalizeSelection(legacy);
-    }
-
-    /** Legacy v2 view for Bridge snapshots consumed by previously installed skills. */
-    legacy() {
-        const selection = this.get();
-        return selection ? legacySelection(selection) : null;
+        return (
+            normalizeSelection(this.state.get(SELECTED_PROBE_KEY)) ||
+            normalizeSelection(this.state.get(LEGACY_SUCCESS_KEY))
+        );
     }
 
     async set(value) {
@@ -77,13 +52,12 @@ class ProbeSelectionStore {
                 code: "PROBE_SELECTION_INVALID"
             });
         await this.state.update(SELECTED_PROBE_KEY, selection);
-        await this.state.update(LEGACY_SUCCESS_KEY, legacySelection(selection));
         return selection;
     }
 
     async clear() {
-        await this.state.update(SELECTED_PROBE_KEY, undefined);
         await this.state.update(LEGACY_SUCCESS_KEY, undefined);
+        await this.state.update(SELECTED_PROBE_KEY, undefined);
     }
 }
 

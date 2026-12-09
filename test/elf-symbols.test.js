@@ -12,7 +12,6 @@ const {
     resolveVariableRequests
 } = require("../src/elfSymbols");
 const { encodingToWatchType, readULEB, readSLEB, parseDwarfVariableTypes } = require("../src/dwarf");
-const liveSkill = require("../skills/mcu-variables/scripts/read");
 const { buildElf32 } = require("./helpers/elf-fixture");
 
 // Builds a minimal ELF32 (little-endian, ARM) with one STT_OBJECT symbol, myGlobal.
@@ -28,8 +27,6 @@ assert.strictEqual(symbols.length, 1, "parses one variable");
 assert.strictEqual(symbols[0].name, "myGlobal");
 assert.strictEqual(symbols[0].address, 0x20000010);
 assert.strictEqual(symbols[0].size, 4);
-assert.deepStrictEqual(liveSkill.parseSymbolsBuffer(buildElf()), [{ name: "myGlobal", address: 0x20000010, size: 4 }]);
-assert.strictEqual(liveSkill.infer(8), "u64", "8-byte symbols should default to u64");
 
 // decodeValue: little-endian decoding per type
 assert.strictEqual(decodeValue([0xff], "u8"), 255);
@@ -46,10 +43,6 @@ assert.strictEqual(decodeValue(encodeValue("-9223372036854775808", "i64"), "i64"
 assert.strictEqual(decodeValueText(encodeValue("-9223372036854775808", "i64"), "i64"), "-9223372036854775808");
 assert.strictEqual(decodeValue(encodeValue(1.25, "f64"), "f64"), 1.25);
 assert.strictEqual(decodeValueText(encodeValue("nan", "f64"), "f64"), "NaN");
-assert.strictEqual(
-    liveSkill.decodeText([0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff], "u64"),
-    "18446744073709551615"
-);
 const resolvedRequests = resolveVariableRequests(
     [
         { name: "Tick", address: 0x20000000, size: 4, watchType: "u32", isComposite: false },
@@ -73,14 +66,9 @@ assert.strictEqual(decodeValue(shared, "u16"), 0x1234); // low 2 bytes
 assert.strictEqual(decodeValue(shared, "u32"), 0x00001234);
 assert.strictEqual(decodeValue(shared, "i8"), 0x34); // lowest byte, positive
 
-assert.deepStrictEqual(liveSkill.memoryValues("-1 256 0xff 12"), [255, 12]);
-assert.throws(() => liveSkill.args(["--port", "--list"]), /Missing value/);
-assert.throws(() => liveSkill.boundedInteger("Infinity", 1, 1, 10, "--count"), /must be an integer/);
-
 const malformedElf = buildElf();
 malformedElf.writeUInt32LE(malformedElf.length - 4, 32);
 assert.throws(() => parseElfSymbols(malformedElf), /节头表越界/);
-assert.throws(() => liveSkill.parseSymbolsBuffer(malformedElf), /section table is out of bounds/);
 
 // DWARF: base type encodings -> watch types
 assert.strictEqual(encodingToWatchType(0x04, 4), "f32"); // float

@@ -16,13 +16,7 @@ const i18n = require("../src/i18n");
 const { bindVariableSymbols } = require("../src/dwarf/types");
 const { loadProvider } = require("./helpers/load-provider");
 const { createWorkerElfService } = require("./helpers/elf-service");
-const { diagnosticForError } = require("../skills/_emberprobe/agent-client");
-const {
-    parseSymbolsBuffer,
-    findSymbol,
-    variableSpecs,
-    directRequests
-} = require("../skills/mcu-variables/scripts/read");
+const { diagnosticForError } = require("../src/agent/client");
 const fixture = require("./fixtures/cu-static-variables.json");
 const { writePlan } = require("../src/services/agentPlans");
 
@@ -145,46 +139,7 @@ const elfOnly = elf.parseElfSymbols(buffer).symbols;
     assert.strictEqual(alias[0].linkageName, undefined);
 }
 
-// —— Skill: --list exposes every candidate with its source file; direct mode rejects bare names ——
 {
-    const listed = parseSymbolsBuffer(buffer);
-    assert.deepStrictEqual(
-        listed.filter((symbol) => symbol.elfName === "g_localConfig").map((symbol) => symbol.name),
-        ["main.c::g_localConfig", "other.c::g_localConfig"]
-    );
-    assert.deepStrictEqual(
-        listed.map((symbol) => symbol.name).filter((name) => name.includes("::")),
-        elfOnly.map((symbol) => symbol.name).filter((name) => name.includes("::")),
-        "the Skill and the extension agree on ELF-only identities"
-    );
-    assert.throws(
-        () => findSymbol(listed, "g_localConfig"),
-        (error) =>
-            error.code === "VARIABLE_AMBIGUOUS" &&
-            error.details.candidates.map((candidate) => candidate.sourceFile).join() === "main.c,other.c"
-    );
-    assert.throws(() => findSymbol(listed, "main.c::s_counter"), { code: "VARIABLE_AMBIGUOUS" });
-    assert.strictEqual(findSymbol(listed, "'other.c'::g_localConfig").name, "other.c::g_localConfig");
-    assert.strictEqual(findSymbol(listed, "src/b/other.c::s_counter").name, "other.c::s_counter");
-    const viaAddress = listed.find((symbol) => /^0x/.test(symbol.name));
-    assert.strictEqual(findSymbol(listed, viaAddress.name), viaAddress);
-    assert.strictEqual(findSymbol(listed, "missing.c::s_counter"), null);
-    assert.strictEqual(findSymbol(listed, "g_shared").name, "g_shared");
-    assert.deepStrictEqual(variableSpecs("main.c::s_counter:u32,'a b/x.c'::cfg.mode,0x2000::v:i16,ns::w:u8"), [
-        { name: "main.c::s_counter", type: "u32" },
-        { name: "'a b/x.c'::cfg.mode" },
-        { name: "0x2000::v", type: "i16" },
-        { name: "ns::w", type: "u8" }
-    ]);
-    // Direct --elf/--port mode: the `::` of a CU scope is never a type separator.
-    assert.deepStrictEqual(
-        directRequests(listed, "'other.c'::s_counter:u16,src/b/other.c::calls.0").map((item) => [item.name, item.type]),
-        [
-            ["other.c::s_counter", "u16"],
-            ["other.c::calls.0", "u32"]
-        ]
-    );
-    assert.throws(() => directRequests(listed, "g_localConfig"), { code: "VARIABLE_AMBIGUOUS" });
     const { error: diagnostic } = diagnosticForError(
         Object.assign(new Error("ambiguous"), { code: "VARIABLE_AMBIGUOUS", details: { candidates: [] } }),
         { operation: "variables.write" }

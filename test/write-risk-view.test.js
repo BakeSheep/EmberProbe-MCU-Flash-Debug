@@ -39,7 +39,7 @@ try {
 
     assert.strictEqual(card("speed_ref").querySelector(".write-risk"), null, "aligned 32-bit variables have no marker");
     assert.match(tip("mode"), /8-bit/);
-    assert.match(tip("mode"), /During standalone sampling, a write briefly halts a running CPU/);
+    assert.match(tip("mode"), /During standalone OpenOCD sampling, a write briefly halts a running CPU/);
     assert.match(tip("packed_gain"), /misaligned for 4-byte access/);
     assert.match(tip("position"), /64-bit/);
     assert.strictEqual(icon("position").getAttribute("aria-label"), tip("position"));

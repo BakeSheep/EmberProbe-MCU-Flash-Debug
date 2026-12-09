@@ -1,8 +1,9 @@
 "use strict";
 const { randomUUID } = require("crypto");
-const { prepareProbeConnection } = require("../../skills/_emberprobe/probe-preflight");
-const { detectProbe } = require("../../skills/_emberprobe/probe-detection");
-const { listProbes } = require("../../skills/_emberprobe/probe-inventory");
+const { nativeSamplingIdentity, nativeProbeSelection } = require("./nativeSamplingService");
+const { prepareProbeConnection } = require("../hardware/probePreflight");
+const { detectProbe } = require("../hardware/probeDetection");
+const { listProbes } = require("../hardware/probeInventory");
 const {
     normalizeProbeSerial,
     normalizeAdapterSpeed,
@@ -11,7 +12,7 @@ const {
     connectionError,
     trustedSerial,
     probeFamily
-} = require("../../skills/_emberprobe/probe-connection");
+} = require("../hardware/probeConnection");
 const { runOpenOcdOnce } = require("./openocdExec");
 const {
     normalizeTargetIdentity,
@@ -86,7 +87,10 @@ class ProbeConnectionService {
         const probe = request.probe || request.debugger;
         return (
             !normalizeProbeSerial(request.probeSerial) &&
-            !(selection?.probeSerial && (!probe || selection.probe === probe))
+            !(
+                (selection?.probeSerial || (selection?.source === "user" && selection.deviceId)) &&
+                (!probe || selection.probe === probe)
+            )
         );
     }
 
@@ -281,7 +285,11 @@ class ProbeConnectionService {
 
     markConfigurationChanged(sessions) {
         for (const session of sessions.filter(Boolean)) {
-            if (!session.options?.settingsIdentity || this.settingsChanged(session)) this.staleSessions.add(session);
+            if (
+                (!session.options?.settingsIdentity && !session.options?.nativeIdentity) ||
+                this.settingsChanged(session)
+            )
+                this.staleSessions.add(session);
         }
     }
 
@@ -297,6 +305,14 @@ class ProbeConnectionService {
         const previous = session.options?.settingsIdentity;
         const configured = this.getConfig();
         return (
+            (session.options?.backend === "xrdap" &&
+                session.options.configuredXrDapSpec !== String(configured["xrdap.spec"] || "").trim()) ||
+            (session.options?.nativeIdentity &&
+                JSON.stringify(session.options.nativeIdentity) !==
+                    JSON.stringify(nativeSamplingIdentity(configured))) ||
+            (session.options?.nativeSelection !== undefined &&
+                JSON.stringify(session.options.nativeSelection) !==
+                    JSON.stringify(nativeProbeSelection(this.getSuccessfulConnection()))) ||
             (!!previous && JSON.stringify(previous) !== JSON.stringify(this._effectiveSettingsIdentity(configured))) ||
             (session.options?.samplingAdapterSpeedKhz !== undefined &&
                 session.options.samplingAdapterSpeedKhz !==

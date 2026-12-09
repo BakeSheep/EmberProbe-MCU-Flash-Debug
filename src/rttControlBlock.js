@@ -143,16 +143,17 @@ function resolveControlBlock({ settings = {}, symbols, sections, regions } = {})
 }
 
 // The `rtt setup` ranges to try in order for a resolved block; an exact block is one range.
-function scanSlices(block) {
+function scanSlices(block, maxBytes = SCAN_SLICE_BYTES + SCAN_SLICE_OVERLAP) {
     const { more = [], ...first } = block;
-    return [first, ...more.map((range) => ({ ...first, ...range }))].flatMap(rangeSlices);
+    return [first, ...more.map((range) => ({ ...first, ...range }))].flatMap((range) => rangeSlices(range, maxBytes));
 }
 
-function rangeSlices(range) {
-    if (range.exact || range.size <= SCAN_SLICE_BYTES + SCAN_SLICE_OVERLAP) return [range];
+function rangeSlices(range, maxBytes) {
+    if (range.exact || range.size <= maxBytes) return [range];
+    const stride = maxBytes - SCAN_SLICE_OVERLAP;
     const slices = [];
-    for (let offset = 0; ; offset += SCAN_SLICE_BYTES) {
-        const size = Math.min(SCAN_SLICE_BYTES + SCAN_SLICE_OVERLAP, range.size - offset);
+    for (let offset = 0; ; offset += stride) {
+        const size = Math.min(maxBytes, range.size - offset);
         slices.push({ ...range, address: range.address + offset, size });
         if (offset + size >= range.size) return slices;
     }

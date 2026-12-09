@@ -11,6 +11,9 @@ const COMMAND_AREAS = Object.freeze({
     "mcu-vscode.selectElf": "config",
     "mcu-vscode.selectDebugger": "config",
     "mcu-vscode.selectMcuCore": "config",
+    "mcu-vscode.selectBackend": "config",
+    "mcu-vscode.switchToOpenOcd": "config",
+    "mcu-vscode.selectProbeRsChip": "config",
     "mcu-vscode.selectIoc": "config",
     "mcu-vscode.installCubeMxFirmware": "config",
     "mcu-vscode.downloadOfficialSvd": "config",
@@ -71,7 +74,7 @@ class NoticeService {
         return this.notices.get(area + "\n" + id)?.notice;
     }
     // notice: { level, key?, params?, message?, titleKey?, error?, items?, detail?, actions?, busy? }
-    notify(area, id, notice) {
+    notify(area, id, notice, fallbackAction) {
         this.revision++;
         const payload = { ...notice };
         if (notice.error) payload.error = toUiError(notice.error);
@@ -86,7 +89,15 @@ class NoticeService {
                 payload.level === "error"
                     ? this.vscode.window?.showErrorMessage
                     : this.vscode.window?.showWarningMessage;
-            show?.call(this.vscode.window, this._text(payload));
+            const actionLabel = payload.actions?.[0]?.label;
+            if (fallbackAction && show && actionLabel?.key) {
+                const label = this.t(actionLabel.key, actionLabel.params);
+                Promise.resolve(show.call(this.vscode.window, this._text(payload), label))
+                    .then((choice) => {
+                        if (choice === label) return fallbackAction();
+                    })
+                    .catch(console.error);
+            } else show?.call(this.vscode.window, this._text(payload));
         }
     }
     clear(area, id) {

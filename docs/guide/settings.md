@@ -2,7 +2,7 @@
 
 在 VS Code 设置页搜索 `@ext:BakeSheep.emberprobe` 可查看 5 类插件设置。波形背景可在[绘图设置](waveform.md#波形图背景图标)中调整。下表中的设置键省略了 `emberprobe.` 前缀。
 
-MCP 的 `config_get` 读取全部设置，`config_set` 接受表中的设置键。例如 `{"values":{"rtt.timestamps":true,"sampleFrequencyHz":50}}`。带点的键直接写在 `values` 中。更改工具路径、GDB 脚本、外部 GDB 或 RTT 日志文件设置时，请在 VS Code 确认显示的值。若 `rtt.channels` 包含 `mode`，保存前也需要确认。这些模式会在下次从 VS Code 启动 RTT 时写入目标 RAM。CubeMX 路径保存到用户设置，其他项保存到工作区。多根工作区的外部 GDB 设置保存到 Bridge 所属文件夹。
+MCP 的 `config_get` 读取全部设置，`config_set` 接受表中的设置键。例如 `{"values":{"rtt.timestamps":true,"sampleFrequencyHz":50}}`。带点的键直接写在 `values` 中。硬件后端和 probe-rs 的型号、描述文件及程序路径由用户在 VS Code 设置或侧栏中选择。更改工具路径、GDB 脚本、外部 GDB 或 RTT 日志文件设置时，请在 VS Code 确认显示的值。若 `rtt.channels` 包含 `mode`，保存前也需要确认。这些模式会在下次从 VS Code 启动 RTT 时写入目标 RAM。CubeMX 路径保存到用户设置，其他项保存到工作区。多根工作区的外部 GDB 设置保存到 Bridge 所属文件夹。
 
 | 分组 | 设置 | 用途 |
 | --- | --- | --- |
@@ -22,6 +22,10 @@ MCP 的 `config_get` 读取全部设置，`config_set` 接受表中的设置键�
 | | `prettyPrinterFiles` | 明确指定的 GDB Python 打印脚本 |
 | 采样与波形 | `sampleFrequencyHz` | 波形目标采样频率 |
 | | `samplingAdapterSpeedKhz` | 独立采样的链路时钟 |
+| | `backend` | 工作区硬件后端，可选 OpenOCD 或 probe-rs |
+| | `probeRsChip` | probe-rs 使用的确切 MCU 型号 |
+| | `probeRsTargetDescription` | 供采样和附加调试使用的目标 YAML 文件。留空使用内置目标 |
+| | `probeRsNativePath` | 在用户设置中指定 probe-rs 程序的绝对路径，留空使用随附程序 |
 | | `chartHistoryMaxMiB` | 波形历史的内存预算 |
 | | `samplingArchiveMaxMiB` | 采样归档的磁盘上限 |
 | RTT 日志 | `rtt.channels` | 读取的 up 通道及其模式、格式、编码、down 通道 |
@@ -44,6 +48,9 @@ MCP 的 `config_get` 读取全部设置，`config_set` 接受表中的设置键�
 | | `experimental.externalGdb.connectionMode` | 外部 GDB 连接模式 |
 
 探针不在设置中选择，而是在侧栏“已连接调试器”一行点选，见[探针连接](getting-started.md#探针连接)。
+
+使用 probe-rs 时，可在侧栏 **MCU 配置 → 自动检测配置** 从 `.ioc` 或 `.ioc2` 填写 MCU 型号。
+工作区有多个 CubeMX 工程时，优先使用已选工程。无法确定唯一型号时，点击配置提示卡上的 **选择型号**。
 
 ## 已移除的设置
 

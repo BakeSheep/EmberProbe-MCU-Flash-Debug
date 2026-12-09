@@ -1,10 +1,9 @@
 "use strict";
 const http = require("http");
 const crypto = require("crypto");
-const fs = require("fs/promises");
 const path = require("path");
 const { serializeError: serializeDiagnostic } = require("./services/errorEnvelope");
-const { BRIDGE_PROTOCOL, MIN_CLIENT_PROTOCOL } = require("../skills/_emberprobe/bridge-locator");
+const { BRIDGE_PROTOCOL, MIN_CLIENT_PROTOCOL } = require("./agent/bridgeLocator");
 
 const MAX_BODY = 64 * 1024;
 const CHANNELS = new Set(["skill", "mcp"]);
@@ -41,34 +40,18 @@ function requestMeta(headers) {
     const channel = String(headers["x-emberprobe-channel"] || "").toLowerCase();
     if (!CHANNELS.has(channel)) return undefined;
     const meta = { channel };
-    const skillRoot = decodeHeader(headers["x-emberprobe-skill-root"], 4096);
     const client = decodeHeader(headers["x-emberprobe-client"], 200);
-    if (skillRoot) meta.skillRoot = skillRoot;
     if (client) meta.client = client;
     return meta;
 }
 
 class AgentBridge {
-    // storageDir is the extension's globalStorage directory. When given, the descriptor (with token) is written there
-    // instead of the workspace, which keeps only a token-free pointer so the token cannot leak through git or cloud
-    // sync. Without it the descriptor stays in the workspace. options.legacyPointer=false writes neither the legacy
-    // descriptor nor the workspace pointer (new clients use the instance registry).
-    constructor(workspace, handler, storageDir, options = {}) {
+    constructor(workspace, handler) {
         this.workspace = path.resolve(workspace);
         this.handler = handler;
         this.server = null;
         this.token = crypto.randomBytes(24).toString("hex");
-        this.legacyPointer = options.legacyPointer !== false;
-        this.legacyWritten = false;
         this.startedAt = "";
-        this.pointerPath = path.join(this.workspace, ".agents", "skills", "_emberprobe", "agent-bridge.json");
-        this.legacyPointerPath = path.join(this.workspace, ".emberprobe", "agent-bridge.json");
-        if (storageDir) {
-            const workspaceKey = crypto.createHash("sha256").update(this.workspace).digest("hex").slice(0, 16);
-            this.descriptorPath = path.join(storageDir, `agent-bridge-${workspaceKey}.json`);
-        } else {
-            this.descriptorPath = this.pointerPath;
-        }
     }
 
     async start() {
@@ -92,35 +75,7 @@ class AgentBridge {
             this.server.listen(0, "127.0.0.1", () => resolve(undefined));
         });
         this.startedAt = new Date().toISOString();
-        const descriptor = this.descriptor();
-        if (this.legacyPointer) await this._writeLegacyFiles(descriptor);
-        // Migration: remove the pointer older versions left in the project root, deleting the directory only if it is
-        // already empty.
-        await fs.unlink(this.legacyPointerPath).catch(() => {});
-        await fs.rmdir(path.dirname(this.legacyPointerPath)).catch(() => {});
-        return descriptor;
-    }
-
-    async _writeLegacyFiles(descriptor) {
-        this.legacyWritten = true;
-        await fs.mkdir(path.dirname(this.descriptorPath), { recursive: true });
-        await fs.writeFile(this.descriptorPath, stringifyJson(descriptor, 2), { mode: 0o600 });
-        if (this.pointerPath !== this.descriptorPath) {
-            await fs.mkdir(path.dirname(this.pointerPath), { recursive: true });
-            await fs.writeFile(
-                this.pointerPath,
-                stringifyJson({ protocol: 1, descriptorPath: this.descriptorPath }, 2)
-            );
-        }
-    }
-
-    // Older scripts only know the workspace pointer; it is written only while workspace skills are installed and
-    // withdrawn on uninstall, while the Bridge keeps running.
-    async setLegacyPointer(enabled) {
-        this.legacyPointer = !!enabled;
-        if (!this.server) return;
-        if (this.legacyPointer) await this._writeLegacyFiles(this.descriptor());
-        else await this._removeLegacyFiles();
+        return this.descriptor();
     }
 
     descriptor() {
@@ -228,35 +183,6 @@ class AgentBridge {
         });
     }
 
-    async _removeLegacyFiles() {
-        if (!this.legacyWritten) return;
-        this.legacyWritten = false;
-        try {
-            const current = JSON.parse(await fs.readFile(this.descriptorPath, "utf8"));
-            if (current.token !== this.token) return;
-            await fs.unlink(this.descriptorPath).catch(() => {});
-            // The pointer holds a path but no token; delete the descriptor too while it still points at this instance,
-            // so no dangling reference remains
-            if (this.pointerPath !== this.descriptorPath) {
-                try {
-                    const pointer = JSON.parse(await fs.readFile(this.pointerPath, "utf8"));
-                    if (pointer.descriptorPath === this.descriptorPath) {
-                        await fs.unlink(this.pointerPath);
-                        // Only delete the extension directory once it is empty; if the user put other files in it,
-                        // rmdir fails and they are kept.
-                        await fs.rmdir(path.dirname(this.pointerPath)).catch(() => {});
-                    }
-                } catch {
-                    /* pointer may already be gone */
-                }
-            } else {
-                await fs.rmdir(path.dirname(this.pointerPath)).catch(() => {});
-            }
-        } catch {
-            /* descriptor may already be gone */
-        }
-    }
-
     async stop() {
         const server = this.server;
         this.server = null;
@@ -265,7 +191,6 @@ class AgentBridge {
                 server.close(resolve);
                 server.closeAllConnections();
             });
-        await this._removeLegacyFiles();
     }
 }
 

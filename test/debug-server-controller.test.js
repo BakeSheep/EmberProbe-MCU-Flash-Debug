@@ -251,6 +251,25 @@ function fixture(options = {}, overrides = {}) {
     assert.strictEqual(host.debugLaunch.managedServer, null);
     assert.strictEqual(host._probeCoordinator.anyActive(), false);
 
+    await scenario("a confirmed helper exit releases the lease and surfaces failed target cleanup", async () => {
+        const error = Object.assign(new Error("Core could not resume"), {
+            code: "PROBE_RS_TARGET_CLEANUP_FAILED",
+            details: { helperExited: true }
+        });
+        const notices = [];
+        host._noticeService = { notify: (...args) => notices.push(args) };
+        host.debugLaunch.serverLease = host._probeCoordinator.acquire("debugServer");
+        host.debugLaunch.managedServer = {
+            stop: async () => {
+                throw error;
+            }
+        };
+        await host.debugLaunch.stopManagedServer();
+        assert.strictEqual(host.debugLaunch.managedServer, null);
+        assert.strictEqual(host._probeCoordinator.anyActive(), false);
+        assert.strictEqual(notices[0][2].error, error);
+    });
+
     // Exercise the production host startup/cleanup, including a bind retry. The
     // controller runtime is replaced; no OpenOCD process or hardware is used.
     const starts = [];

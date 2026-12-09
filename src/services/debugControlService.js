@@ -2,8 +2,8 @@
 
 const fs = require("fs");
 const path = require("path");
-const { DEBUG_STATE_WAIT_MS } = require("../../skills/_emberprobe/debug-timeouts");
-const { normalizeFileIdentity, leavesDirectory } = require("../../skills/_emberprobe/file-identity");
+const { DEBUG_STATE_WAIT_MS } = require("../debug/timeouts");
+const { normalizeFileIdentity, leavesDirectory } = require("../fileIdentity");
 
 function sourcePath(breakpoint) {
     return breakpoint?.location?.uri?.fsPath || "";

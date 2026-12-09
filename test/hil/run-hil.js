@@ -4,8 +4,8 @@ const fs = require("fs");
 const path = require("path");
 const { spawn } = require("child_process");
 const { isSafeCfg, quoteTclWord } = require("../../src/openocdRunner");
-const { prepareProbeConnection } = require("../../skills/_emberprobe/probe-preflight");
-const { buildOpenOcdConfigArgs } = require("../../skills/_emberprobe/openocd-launch");
+const { prepareProbeConnection } = require("../../src/hardware/probePreflight");
+const { buildOpenOcdConfigArgs } = require("../../src/hardware/openocdLaunch");
 
 function required(name) {
     const value = String(process.env[name] || "").trim();

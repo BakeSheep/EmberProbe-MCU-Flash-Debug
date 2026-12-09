@@ -4,18 +4,34 @@
 
 ## 权限与安全
 
+probe-rs 原生采样程序独立构建，不需要 Node 原生插件。安装 Rust 1.100.0（Linux 另需
+`pkg-config`、`libudev-dev`）并运行 `npm ci` 后，运行 `npm run build:probe-rs`，再运行
+`node scripts/verify-probe-rs.js`。源码和锁文件位于 `native/probe-rs/`，输出位于被忽略的
+`resources/probe-rs/<platform>-<arch>/`，包括程序、协议版本/SHA-256 清单和依赖许可证正文。
+开发环境也可在 VS Code 用户设置中将 `emberprobe.probeRsNativePath` 设为已构建程序的绝对路径。
+构建和 `npm run test:probe-rs` 会校验 crates.io 的 probe-rs 0.32.0 源码包 SHA-256，并重新应用 CMSIS-DAP 补丁以比较缓存中的实际源码。直接运行 Cargo 前，用 `node scripts/prepare-probe-rs.js` 准备该源码。
+
+常规构建使用仓库随附的 APM32 Flash 算法。修改 `native/probe-rs/apm32-flash.c` 后，使用 Arm GNU Toolchain 15.2.Rel1 运行 `node scripts/build-apm32-flash.js` 更新算法数据。加 `--check` 可复现并比较字节。`node scripts/build-apm32-flash.js --test` 使用主机 C 编译器执行寄存器模型测试，支持用 `CC` 指定编译器。
+CI 在 Windows x64、Linux x64 和 macOS runner 原生架构上构建及测试；Release 汇集这些产物，
+用 `node scripts/verify-probe-rs.js --release --linux-abi` 检查平台矩阵、哈希和 Linux 的 glibc 基线，恢复下载后的 Unix 执行权限，
+打包后再用 `node scripts/verify-probe-rs.js dist/emberprobe.vsix --release` 核对包内实际字节及权限。其他平台需自行构建，
+CI 也在各平台用隔离的 VS Code 配置实际安装 VSIX，验证扩展启动、helper 协议版本、完整性拒绝和缺包诊断。单平台开发包可用 `node test/e2e/runPackaged.js dist/emberprobe.vsix` 复跑，Linux 无桌面环境使用 `xvfb-run -a`。实板结果单独记录。
+Linux x64 helper 在 AlmaLinux 8 容器中构建和测试。CI 与发布门禁用 `readelf` 校验产物最高要求 glibc 2.28，VSIX 安装冒烟在 GitHub 的 Linux runner 上运行。
+
 Windows J-Link 驱动功能在本版随未签名的 helper 与 libwdi DLL 发布。Release 工作流在一次性 Windows runner 上构建它们，生成 SHA-256 清单，并验证构建产物与 VSIX 内字节一致；helper 在提权后还会核对配套 DLL 的 SHA-256。哈希校验不能提供发布者身份认证，Windows 可能显示“未知发布者”或根据本机策略阻止运行。发布 job 拆分最小权限：GitHub Release 仅申请 `contents: write`，使用短期 `GITHUB_TOKEN`；VS Code Marketplace 与 Open VSX 发布 job 绑定受保护的 `release` GitHub Environment（仅允许 `v*.*.*` 标签与 `master` 分支部署），仅申请 `contents: read` 和 `id-token: write`，通过 OIDC Trusted Publishing 签发短期凭证，不保存长期 PAT。建议保护 `v*` 标签，防止未审查的提交触发发布。
 
 ## 发布稳定版本
 
-先将功能改动合入 `master`，按[发布说明](#发布说明)的内容要求在 `CHANGELOG.md` 的 `## [Unreleased]` 下记录用户可见变化。该节必须非空。以下示例发布 `0.8.1`，执行时替换版本号与日期：
+先将功能改动合入 `master`，按[发布说明](#发布说明)的内容要求在 `CHANGELOG.md` 的 `## [Unreleased]` 下记录用户可见变化。首次发布只通过 MCP 提供 Agent 功能的版本时，同步更新中英文 README 中的 Agent 接入说明。
+
+`Unreleased` 必须非空。以下命令演示如何准备 `0.8.1`，执行时替换版本号与日期。
 
 ```powershell
 node scripts/release.js 0.8.1 --date 2026-10-04
 node scripts/validate-release.js v0.8.1
 npm run check
 npm run quality
-git add package.json package-lock.json README.md README_EN.md CHANGELOG.md
+git add package.json package-lock.json README.md README_ZH.md CHANGELOG.md
 git commit -m "Release EmberProbe v0.8.1"
 git tag -a v0.8.1 -m "EmberProbe v0.8.1"
 git push origin master
@@ -36,7 +52,7 @@ node scripts/release.js --dev 0.9.5
 git add package.json package-lock.json
 ```
 
-`--dev` 仅更新 `package.json` 与 `package-lock.json`，将 `README.md`、`README_EN.md` 与 `CHANGELOG.md` 保留在最近已发布的版本。非正式发布构建会通过 `src/buildInfo.js`（`officialRelease: false`）在侧栏自动显示为 `v<下一版本号> beta`。等到正式准备发布该版本时，再按常规步骤执行 `node scripts/release.js <版本号> --date YYYY-MM-DD` 同步全部五个文件并通过 `validate-release` 与 `check:release`。
+`--dev` 仅更新 `package.json` 与 `package-lock.json`，将 `README.md`、`README_ZH.md` 与 `CHANGELOG.md` 保留在最近已发布的版本。非正式发布构建会通过 `src/buildInfo.js`（`officialRelease: false`）在侧栏自动显示为 `v<下一版本号> beta`。等到正式准备发布该版本时，再按常规步骤执行 `node scripts/release.js <版本号> --date YYYY-MM-DD` 同步全部五个文件并通过 `validate-release` 与 `check:release`。
 
 标签必须使用 `vX.Y.Z`，或下文的预发布格式 `vX.Y.Z-alpha.N` / `-beta.N` / `-rc.N`（N 从 1 开始），并与五个文件的版本引用一致；其他后缀（如 `-preview.1`、`-beta`、`+build.1`）会被拒绝。发布时不要在本地运行 `npm run package`；CI 构建并上传正式 VSIX，本地打包仅用于开发验证。
 
@@ -71,7 +87,7 @@ node scripts/release.js 0.9.0-beta.1 --date 2026-10-22
 node scripts/validate-release.js v0.9.0-beta.1
 npm run check
 npm run quality
-git add package.json package-lock.json README.md README_EN.md CHANGELOG.md
+git add package.json package-lock.json README.md README_ZH.md CHANGELOG.md
 git commit -m "Release EmberProbe v0.9.0-beta.1"
 git tag -a v0.9.0-beta.1 -m "EmberProbe v0.9.0-beta.1"
 git push origin master

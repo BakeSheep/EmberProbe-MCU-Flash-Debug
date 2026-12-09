@@ -19,6 +19,78 @@ concurrency:
   cancel-in-progress: ${{ github.workflow == 'CI' }}
 
 jobs:
+  native-probe-rs:
+    name: Native sampler (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.0
+          components: rustfmt
+      - run: npm ci
+      - name: Build and test Linux helper on glibc 2.28
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          rust_toolchain="$(dirname "$(dirname "$(rustup which cargo)")")"
+          docker run --rm --workdir /work \
+            --volume "$PWD:/work" \
+            --volume "$(command -v node):/usr/local/bin/node:ro" \
+            --volume "$rust_toolchain:/opt/emberprobe-rust:ro" \
+            almalinux:8 bash -euc '
+              dnf -y install binutils gcc git pkgconf-pkg-config systemd-devel
+              export PATH="/opt/emberprobe-rust/bin:$PATH"
+              export RUSTFMT="/opt/emberprobe-rust/bin/rustfmt"
+              node scripts/build-apm32-flash.js --test
+              node scripts/prepare-probe-rs.js
+              cargo fmt --check --manifest-path native/probe-rs/Cargo.toml
+              cargo test --locked --manifest-path native/probe-rs/Cargo.toml
+              node scripts/build-probe-rs.js
+            '
+          node scripts/verify-probe-rs.js --linux-abi
+      - run: node scripts/prepare-probe-rs.js
+        if: runner.os != 'Linux'
+      - run: cargo fmt --check --manifest-path native/probe-rs/Cargo.toml
+        if: runner.os != 'Linux'
+      - run: cargo test --locked --manifest-path native/probe-rs/Cargo.toml
+        if: runner.os != 'Linux'
+      - run: npm run build:probe-rs
+        if: runner.os != 'Linux'
+      - run: node scripts/verify-probe-rs.js
+        if: runner.os != 'Linux'
+      - run: npm run package
+      - name: Validate installed VSIX (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a node test/e2e/runPackaged.js
+      - name: Validate installed VSIX (Windows and macOS)
+        if: runner.os != 'Linux'
+        run: node test/e2e/runPackaged.js
+      - name: Upload native sampler failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-probe-rs-failure-${{ matrix.os }}
+          path: native/probe-rs/target/**/build/**/output
+          if-no-files-found: warn
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-probe-rs-${{ matrix.os }}
+          path: resources/probe-rs/
+          if-no-files-found: error
+          retention-days: 7
+
   cpp-gdb:
     name: GCC ${{ matrix.gcc }} C++${{ matrix.standard }} DWARF ${{ matrix.dwarf }}
     runs-on: ubuntu-latest

@@ -6,17 +6,17 @@ const path = require("path");
 const { EventEmitter } = require("events");
 const { PassThrough } = require("stream");
 const { spawnSync } = require("child_process");
-const { normalizeProbeSerial, resolveProbeConnection } = require("../skills/_emberprobe/probe-connection");
+const { normalizeProbeSerial, resolveProbeConnection } = require("../src/hardware/probeConnection");
 const {
     listProbes,
     parseWindowsInventory,
     parseMacInventory,
     USB_INVENTORY
-} = require("../skills/_emberprobe/probe-inventory");
-const { prepareProbeConnection } = require("../skills/_emberprobe/probe-preflight");
-const { buildOpenOcdConfigArgs } = require("../skills/_emberprobe/openocd-launch");
-const { buildFlashProgramCommand, flashPhaseFromLine } = require("../skills/_emberprobe/openocd-flash");
-const { diagnoseOpenOcdFailure } = require("../skills/_emberprobe/openocd-diagnostics");
+} = require("../src/hardware/probeInventory");
+const { prepareProbeConnection } = require("../src/hardware/probePreflight");
+const { buildOpenOcdConfigArgs } = require("../src/hardware/openocdLaunch");
+const { buildFlashProgramCommand, flashPhaseFromLine } = require("../src/hardware/openocdFlash");
+const { diagnoseOpenOcdFailure } = require("../src/hardware/openocdDiagnostics");
 const { FlashAuthorization } = require("../src/flashAuthorization");
 const { ProbeConnectionService } = require("../src/services/probeConnectionService");
 const { ProbeCoordinator } = require("../src/probeCoordinator");

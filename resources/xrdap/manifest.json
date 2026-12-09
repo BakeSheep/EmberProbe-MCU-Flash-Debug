@@ -1,0 +1,21 @@
+{
+  "repository": "Jiu-xiao/XRDAP-Host",
+  "revision": "07cc6f69c128da5fb55595ce2e286e254fd24ee9",
+  "cargoLockSha256": "10e625152392e3add103de31b92c763ddf44dee25c39cf8679fb3ae318cb6010",
+  "workflow": ".github/workflows/build.yml",
+  "runId": 46668471602,
+  "artifactFiles": {
+    "win32-x64/xrdap_ffi.dll": {
+      "artifactId": 15499502049,
+      "archiveSha256": "2f366f3da8f0cf397c62725e6ed2d2484a6d5abb70fecd07f2dcfeca68be939f",
+      "file": "xrdap_ffi-windows-x86_64.dll",
+      "sha256": "2296433752acb5dfd276793739045d06d070f8f3d82e3774ec13e88391bac498"
+    },
+    "linux-x64/libxrdap_ffi.so": {
+      "artifactId": 15500355423,
+      "archiveSha256": "c950a03df718beb55f5b7a960e5298a32f1b03a357b3cf2bb3b8f1c8eb1a6d43",
+      "file": "libxrdap_ffi-linux-x86_64.so",
+      "sha256": "24958211425771b3c151e8e675b8ccca375b173ccea933bde642c22537c1e374"
+    }
+  }
+}

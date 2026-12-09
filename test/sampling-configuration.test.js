@@ -1,0 +1,277 @@
+"use strict";
+const assert = require("assert");
+const fs = require("fs");
+const path = require("path");
+const { SamplingConfiguration } = require("../src/services/samplingConfiguration");
+const { createFixture } = require("./helpers/service-fixture");
+const { scenario } = require("./helpers/scenario");
+
+async function main() {
+    const fixture = createFixture();
+    const chips = [
+        { name: "STM32C593RGT6", family: "STM32C593", core: "armv8m" },
+        { name: "STM32F407VGTx", family: "STM32F4", core: "armv7em" }
+    ];
+    let busy = false;
+    let changed = 0;
+    let pick;
+    fixture.vscode.window = { showQuickPick: (...args) => pick(...args) };
+    const host = {
+        _probeCoordinator: { anyActive: () => busy },
+        _assertConnectionEditable() {
+            if (busy) throw new Error("busy");
+        },
+        _commandContext: () => ({ cwd: fixture.temp }),
+        _t: (key) => key,
+        _nativeSamplingService: { listChips: async () => chips },
+        updateView: async () => {
+            changed++;
+        }
+    };
+    const controller = new SamplingConfiguration({ host, vscode: fixture.vscode });
+    fixture.state.set(fixture.cacheKeys.mcuCore, "stm32f4x.cfg");
+    fixture.state.set(fixture.cacheKeys.elfPath, fixture.elf);
+    try {
+        await scenario("backend choices retain shared ELF and OpenOCD target", async () => {
+            pick = async (options) => {
+                assert.equal(options.length, 2);
+                assert.equal(options[0].picked, true);
+                return options[1];
+            };
+            assert.equal(await controller.selectBackend(), true);
+            assert.equal(fixture.settings.get("backend"), "probe-rs");
+            assert.equal(changed, 1);
+            pick = async () => undefined;
+            assert.equal(await controller.selectBackend(), null);
+            assert.equal(changed, 1);
+            assert.equal(fixture.state.get(fixture.cacheKeys.mcuCore), "stm32f4x.cfg");
+            assert.equal(fixture.state.get(fixture.cacheKeys.elfPath), fixture.elf);
+        });
+        await scenario("searchable chip choices keep the current chip first and save only its name", async () => {
+            fixture.settings.set("probeRsChip", chips[1].name);
+            pick = async (options, settings) => {
+                assert.equal(settings.matchOnDescription, true);
+                assert.equal(settings.matchOnDetail, true);
+                assert.equal(options[0].label, chips[1].name);
+                assert.equal(options[0].picked, true);
+                return options.find((option) => option.label === chips[0].name);
+            };
+            assert.equal(await controller.selectChip(), true);
+            assert.equal(fixture.settings.get("probeRsChip"), chips[0].name);
+            assert.equal(fixture.settings.get("backend"), "probe-rs");
+            assert.equal(fixture.state.get(fixture.cacheKeys.mcuCore), "stm32f4x.cfg");
+            pick = async () => undefined;
+            assert.equal(await controller.selectChip(), null);
+        });
+        await scenario("settings changes wait for probe release and unsupported actions report a recovery", () => {
+            assert.equal(controller.status().backend, "probe-rs");
+            controller.assertAvailable("flash");
+            fixture.settings.set("probeRsChip", "APM32F003F6");
+            assert.throws(() => controller.assertAvailable("flash"), {
+                code: "BACKEND_UNSUPPORTED",
+                i18nKey: "backend.flash",
+                details: {
+                    feature: "flash",
+                    state: "unsupported",
+                    reason: "backend.flash",
+                    action: null,
+                    backend: "probe-rs"
+                }
+            });
+            busy = true;
+            fixture.settings.set("backend", "openocd");
+            assert.equal(controller.status().pending, true);
+            assert.throws(() => controller.assertAvailable("sampling"), { code: "PROBE_CONFIGURATION_BUSY" });
+            busy = false;
+            assert.equal(controller.status().backend, "openocd");
+            controller.assertAvailable("flash");
+            fixture.settings.set("backend", "probe-rs");
+        });
+        await scenario("Returning to the original backend does not restore issued confirmations", () => {
+            const issued = new Map([["write", 1]]);
+            assert.equal(controller.status().backend, "probe-rs");
+            const original = host._writeAuthorization;
+            host._writeAuthorization = { confirmations: issued };
+            const generation = controller.currentGeneration();
+            try {
+                busy = true;
+                fixture.settings.set("backend", "openocd");
+                assert.deepStrictEqual(controller.status().capabilities.variables, {
+                    state: "blocked",
+                    backend: "probe-rs",
+                    reason: "backend.switchPending",
+                    action: "stopProbeSession"
+                });
+                assert.equal(issued.size, 0);
+                fixture.settings.set("backend", "probe-rs");
+                assert.throws(() => controller.assertGeneration(generation, "variables"), {
+                    code: "PROBE_CONFIGURATION_CHANGED"
+                });
+            } finally {
+                busy = false;
+                host._writeAuthorization = original;
+            }
+        });
+        await scenario("Native Flash availability follows the built-in MCU, description and transport", () => {
+            fixture.settings.set("probeRsChip", "");
+            assert.throws(() => controller.assertAvailable("flash"), { i18nKey: "native.chipRequired" });
+            fixture.settings.set("probeRsChip", "STM32H750VBTx");
+            controller.assertAvailable("flash");
+            fixture.settings.set("transport", "jtag");
+            assert.throws(() => controller.assertAvailable("flash"), { i18nKey: "backend.flashSwd" });
+            fixture.settings.set("transport", "swd");
+            fixture.settings.set("probeRsTargetDescription", "custom.yaml");
+            assert.throws(() => controller.assertAvailable("flash"), { i18nKey: "backend.flashCustomTarget" });
+            fixture.settings.delete("probeRsTargetDescription");
+            controller.assertAvailable("flash");
+        });
+        await scenario("busy sessions and settings changed during a picker cannot save stale selections", async () => {
+            busy = true;
+            await assert.rejects(controller.selectChip(), /busy/);
+            await assert.rejects(controller.selectBackend(), /busy/);
+            busy = false;
+            const dynamicConfiguration = fixture.vscode.workspace.getConfiguration;
+            fixture.vscode.workspace.getConfiguration = () => {
+                const snapshot = new Map(fixture.settings);
+                return {
+                    get: (key, fallback) => (snapshot.has(key) ? snapshot.get(key) : fallback),
+                    update: async () => assert.fail("stale picker saved settings")
+                };
+            };
+            pick = async (options) => {
+                busy = true;
+                return options[0];
+            };
+            await assert.rejects(controller.selectChip(), /busy/);
+            busy = false;
+            pick = async (options) => {
+                busy = true;
+                return options[0];
+            };
+            await assert.rejects(controller.selectBackend(), /busy/);
+            busy = false;
+            pick = async (options) => {
+                fixture.settings.set("probeRsTargetDescription", "changed.yaml");
+                return options[0];
+            };
+            assert.equal(await controller.selectChip(), null);
+            pick = async (options) => {
+                fixture.settings.set("backend", "openocd");
+                return options[1];
+            };
+            assert.equal(await controller.selectBackend(), null);
+            fixture.vscode.workspace.getConfiguration = dynamicConfiguration;
+            host._nativeSamplingService.listChips = async () => {
+                throw new Error("catalog unavailable");
+            };
+            await assert.rejects(controller.selectChip(), /catalog unavailable/);
+        });
+        await scenario(
+            "Auto-fill a unique CubeMX target and preserve newer or manually selected settings",
+            async () => {
+                const project = path.join(fixture.temp, "hardware.ioc");
+                const iocKey = fixture.cacheKeys.iocPath;
+                const target = {
+                    name: "STM32H750VB",
+                    family: "STM32H7 Series",
+                    core: "armv7em",
+                    packageVariants: ["STM32H750VBTx"]
+                };
+                fs.writeFileSync(project, "Mcu.CPN=STM32H750VBT6");
+                fixture.settings.set("backend", "probe-rs");
+                fixture.settings.delete("probeRsChip");
+                fixture.state.set(iocKey, project);
+                host._context = fixture.context;
+                host._cubemxConfiguration = {
+                    detectIoc: async ({ preferSelected }) => {
+                        assert.strictEqual(preferSelected, true);
+                        return fixture.state.get(iocKey) || "";
+                    }
+                };
+                let catalog = [target];
+                let notice;
+                const listChips = async () => catalog;
+                host._nativeSamplingService.listChips = listChips;
+                host._notices = {
+                    notify: (area, id, payload) => {
+                        assert.strictEqual(area, "config");
+                        assert.strictEqual(id, "mcu-vscode.autoDetect");
+                        notice = payload;
+                    },
+                    clear: () => (notice = undefined)
+                };
+                controller.assertAvailable("autoDetect");
+                busy = true;
+                assert.strictEqual(await controller.detectChip(false), null);
+                await assert.rejects(controller.detectChip(true), /busy/);
+                busy = false;
+                const updatesBeforeDetection = changed;
+                assert.strictEqual(await controller.detectChip(false), true);
+                assert.strictEqual(fixture.settings.get("probeRsChip"), target.name);
+                assert.strictEqual(notice, undefined);
+                assert.strictEqual(await controller.detectChip(true), true);
+                assert.strictEqual(notice.key, "native.detectedChip");
+                assert.strictEqual(changed, updatesBeforeDetection + 1, "re-detecting the same target skips the write");
+
+                for (const competitor of [
+                    { ...target, name: "second-target" },
+                    { ...target, packageVariants: ["different-package"] }
+                ]) {
+                    catalog = [target, competitor];
+                    assert.strictEqual(await controller.detectChip(false), null);
+                    assert.strictEqual(await controller.detectChip(true), null);
+                    assert.strictEqual(notice.key, "native.detectAmbiguousChip");
+                    assert.strictEqual(notice.actions[0].command, "mcu-vscode.selectProbeRsChip");
+                    assert.strictEqual(changed, updatesBeforeDetection + 1);
+                }
+                catalog = [target];
+                pick = async ([option]) => option;
+                assert.strictEqual(await controller.selectChip(), true);
+                assert.strictEqual(notice, undefined, "a manual choice clears the previous detection result");
+
+                catalog = [];
+                assert.strictEqual(await controller.detectChip(true), null);
+                assert.strictEqual(notice.key, "native.detectNoMatch");
+                assert.strictEqual(fixture.settings.get("probeRsChip"), target.name);
+                host._nativeSamplingService.listChips = async () => {
+                    fixture.state.set(iocKey, path.join(fixture.temp, "another.ioc"));
+                    return [target];
+                };
+                fixture.settings.delete("probeRsChip");
+                assert.strictEqual(await controller.detectChip(true), null);
+                assert.strictEqual(
+                    fixture.settings.has("probeRsChip"),
+                    false,
+                    "a newer project choice takes precedence"
+                );
+                fixture.state.set(iocKey, project);
+                host._nativeSamplingService.listChips = async () => {
+                    fixture.settings.set("probeRsChip", "manually-selected");
+                    return [target];
+                };
+                assert.strictEqual(await controller.detectChip(true), null);
+                assert.strictEqual(fixture.settings.get("probeRsChip"), "manually-selected");
+                host._nativeSamplingService.listChips = listChips;
+
+                fixture.state.delete(iocKey);
+                assert.strictEqual(await controller.detectChip(true), null);
+                assert.strictEqual(notice.key, "native.detectNoProject");
+                fixture.state.set(iocKey, project);
+                fs.writeFileSync(project, "Mcu.CPN=STM32H750VBT6\nMcu.CPN=STM32F407VGT6");
+                assert.strictEqual(await controller.detectChip(true), null);
+                assert.strictEqual(notice.key, "native.detectNoModel");
+                fixture.settings.set("backend", "openocd");
+                controller.status();
+                assert.strictEqual(notice, undefined);
+            }
+        );
+    } finally {
+        fixture.dispose();
+    }
+}
+main()
+    .then(() => console.log("Sampling configuration pickers passed"))
+    .catch((error) => {
+        console.error(error);
+        process.exitCode = 1;
+    });

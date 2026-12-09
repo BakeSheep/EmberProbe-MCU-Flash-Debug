@@ -282,21 +282,6 @@ assert.strictEqual(wideTree.members[0].valueText, "18446744073709551615");
 assert.strictEqual(wideTree.members[1].valueText, "-9223372036854775808");
 
 // Skill script variableSpecs: path syntax is not split at ':' into a type
-const liveSkill = require("../skills/mcu-variables/scripts/read");
-assert.deepStrictEqual(liveSkill.variableSpecs("sensor.x,buf[1:5],buf[*],counter,temp:f32"), [
-    { name: "sensor.x" },
-    { name: "buf[1:5]" },
-    { name: "buf[*]" },
-    { name: "counter" },
-    { name: "temp", type: "f32" }
-]);
-assert.throws(() => liveSkill.variableSpecs("counter:bogus"), /Unsupported variable type/);
-assert.deepStrictEqual(liveSkill.variableSpecs("ns::value,ns::Foo::member,ns::count:u32"), [
-    { name: "ns::value" },
-    { name: "ns::Foo::member" },
-    { name: "ns::count", type: "u32" }
-]);
-
 scenario("Reject invalid composite paths and out-of-bounds expansion", () => {
     const { expandCompositeLeaves, parseMemberPath } = require("../src/elfSymbols");
     const symbol = { name: "sensor", address: 0x20000000, size: 4 };

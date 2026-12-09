@@ -2,7 +2,7 @@
 
 const fs = require("fs");
 const { readElf32Header } = require("../elfFormat");
-const { MAX_ELF_BYTES } = require("../../skills/_emberprobe/elf-file");
+const { MAX_ELF_BYTES } = require("../elfFile");
 
 const ADDRESS_LIMIT = 0x100000000;
 const MAX_HEADERS = 4096;

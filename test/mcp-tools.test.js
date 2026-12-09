@@ -13,7 +13,7 @@ const { createAgentRoutes } = require("../src/services/agentRoutes");
 const tools = require("../src/mcp/tools");
 const results = require("../src/mcp/results");
 const { INSTRUCTIONS } = require("../src/mcp/server");
-const { READ_ONLY_METHODS, OBSERVATION_METHODS } = require("../skills/_emberprobe/agent-client");
+const { READ_ONLY_METHODS, OBSERVATION_METHODS } = require("../src/agent/client");
 
 const routes = Object.keys(createAgentRoutes({}, () => []));
 const validator = new AjvJsonSchemaValidator();
@@ -173,7 +173,7 @@ const validator = new AjvJsonSchemaValidator();
                 "sampling_configure",
                 "sampling.configure",
                 { frequencyHz: 37.3, clock: { adaptive: false, speedKhz: 5000 } },
-                [{}, { clock: { adaptive: false, speedKhz: 1234 } }]
+                [{}, { frequencyHz: 100000.1 }, { clock: { adaptive: false, speedKhz: 1234 } }]
             ],
             ["chart_history_status", "chart.history.status", { panelId: 2 }, [{ panelId: 0 }]],
             ["chart_history_clear", "chart.history.clear", { panelId: 2 }, [{}, { panelId: 0 }]],
@@ -196,6 +196,7 @@ const validator = new AjvJsonSchemaValidator();
             for (const input of rejected) assert.strictEqual(check(name, input), false, name);
             assert.deepStrictEqual(tool(name).request(params), { method, params });
         }
+        for (const frequencyHz of [1000, 100000]) assert.ok(check("sampling_configure", { frequencyHz }));
         assert.strictEqual(tools.annotations(tool("chart_panels_list")).readOnlyHint, true);
         assert.strictEqual(tools.annotations(tool("chart_history_status")).readOnlyHint, true);
         assert.strictEqual(tools.annotations(tool("chart_history_clear")).destructiveHint, true);

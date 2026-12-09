@@ -6,8 +6,8 @@ const os = require("os");
 const path = require("path");
 const crypto = require("crypto");
 const { spawnSync } = require("child_process");
-const { resolveOpenOcdLaunch, buildOpenOcdConfigArgs } = require("../skills/_emberprobe/openocd-launch");
-const { normalizeProbeSerial, normalizeAdapterSpeed } = require("../skills/_emberprobe/probe-connection");
+const { resolveOpenOcdLaunch, buildOpenOcdConfigArgs } = require("../src/hardware/openocdLaunch");
+const { normalizeProbeSerial, normalizeAdapterSpeed } = require("../src/hardware/probeConnection");
 
 function optionsFromArgs(argv) {
     const options = {};

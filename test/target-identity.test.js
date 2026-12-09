@@ -18,7 +18,7 @@ const {
 const { runOpenOcdOnce } = require("../src/services/openocdExec");
 const { normalizeSelection } = require("../src/services/probeSelectionStore");
 const { ProbeConnectionService } = require("../src/services/probeConnectionService");
-const { resolveProbeConnection } = require("../skills/_emberprobe/probe-connection");
+const { resolveProbeConnection } = require("../src/hardware/probeConnection");
 
 const F407 = { cpuid: "410FC241", idcode: "10076413", uid: "002900124131381253534C32" };
 const H750 = { cpuid: "411FC271", idcode: "20036450", uid: "0050002B3133510232363235" };

@@ -40,9 +40,11 @@ function validateRelease(root, value) {
     const mismatches = [];
     if (lock.version !== version) mismatches.push("package-lock.json version");
     if (lock.packages?.[""]?.version !== version) mismatches.push("package-lock.json root package version");
-    if (!readText("README.md").includes(`当前扩展版本为 \`${version}\``)) mismatches.push("README.md version");
-    if (!readText("README_EN.md").includes(`current extension version is \`${version}\``)) {
-        mismatches.push("README_EN.md version");
+    if (!readText("README.md").includes(`current extension version is \`${version}\``)) {
+        mismatches.push("README.md version");
+    }
+    if (!readText("README_ZH.md").includes(`当前扩展版本为 \`${version}\``)) {
+        mismatches.push("README_ZH.md version");
     }
 
     const escapedVersion = version.replace(/\./g, "\\.");

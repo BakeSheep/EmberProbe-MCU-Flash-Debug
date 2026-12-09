@@ -254,6 +254,90 @@ class SamplingArchive {
         }
     }
 
+    appendFrames(rows, scope = "") {
+        if (this.closed || this.failed || this.limitReached || !Array.isArray(rows) || !rows.length) return false;
+        if (this.reclaiming) {
+            let queued = false;
+            for (const row of rows) {
+                if (this._appendRow(row.samples, row.timestampMs, scope)) queued = true;
+            }
+            return queued;
+        }
+        const generation = this.generations.get(scope) || 0;
+        let remaining = this.maxBytes - this.writtenBytes - this.queuedBytes;
+        const buffers = [];
+        const rowEntries = [];
+        let batchBytes = 0;
+        let lastTimestamp = null;
+        let history = this.scopes.get(scope);
+        for (const row of rows) {
+            const values = Object.create(null);
+            const identities = Object.create(null);
+            for (const sample of Array.isArray(row.samples) ? row.samples : []) {
+                if (!sample || typeof sample.name !== "string") continue;
+                values[sample.name] = sampleValueText(sample);
+                if (sample.historyIdentity) identities[sample.name] = sample.historyIdentity;
+            }
+            const keys = Object.keys(values);
+            if (!keys.length) continue;
+            const timestamp = Number(row.timestampMs) || Date.now();
+            const header = this.rows === 0 && !buffers.length ? FILE_HEADER : Buffer.alloc(0);
+            let encoded;
+            try {
+                encoded = this.encoder.encodeRow(
+                    {
+                        t: timestamp,
+                        scope,
+                        generation,
+                        values: keys.map((key) => ({
+                            key,
+                            text: values[key],
+                            identity: Object.hasOwn(identities, key) ? identities[key] : undefined
+                        }))
+                    },
+                    remaining - header.length
+                );
+            } catch (error) {
+                this.failed = error;
+                this.onError(error);
+                return false;
+            }
+            if (!encoded) {
+                this.limitReached = true;
+                this.onError(codedError("SAMPLING_ARCHIVE_FULL", "Sampling history reached its configured size limit"));
+                break;
+            }
+            const rowBuf = header.length ? Buffer.concat([header, encoded]) : encoded;
+            rowEntries.push({ offset: batchBytes, t: timestamp });
+            buffers.push(rowBuf);
+            batchBytes += rowBuf.length;
+            remaining -= rowBuf.length;
+            this.rows += 1;
+            if (!history) {
+                history = { rows: 0, variables: new Set(), firstTimestampMs: timestamp, lastTimestampMs: timestamp };
+                this.scopes.set(scope, history);
+            }
+            history.rows++;
+            for (const name of keys) {
+                history.variables.add(name);
+                this.variables.add(name);
+            }
+            history.firstTimestampMs = Math.min(history.firstTimestampMs, timestamp);
+            history.lastTimestampMs = Math.max(history.lastTimestampMs, timestamp);
+            this.firstTimestampMs =
+                this.firstTimestampMs == null ? timestamp : Math.min(this.firstTimestampMs, timestamp);
+            this.lastTimestampMs = this.lastTimestampMs == null ? timestamp : Math.max(this.lastTimestampMs, timestamp);
+            lastTimestamp = timestamp;
+        }
+        if (!buffers.length) return false;
+        const combined = buffers.length === 1 ? buffers[0] : Buffer.concat(buffers, batchBytes);
+        this.queue.push({ buffer: combined, t: lastTimestamp, rowEntries });
+        this.queuedBytes += combined.length;
+        if (this.queuedBytes >= BACKPRESSURE_BYTES) this._setBackpressure(true);
+        this._scheduleDrain();
+        return true;
+    }
+
     append(samples, timestampMs, scope = "") {
         const groups = new Map();
         for (const sample of Array.isArray(samples) ? samples : []) {
@@ -407,7 +491,13 @@ class SamplingArchive {
         }
         let recordOffset = batchStart;
         for (const entry of batch) {
-            indexSampleTime(this.timeIndex, recordOffset, entry.t);
+            if (entry.rowEntries) {
+                for (const rowEntry of entry.rowEntries) {
+                    indexSampleTime(this.timeIndex, recordOffset + rowEntry.offset, rowEntry.t);
+                }
+            } else {
+                indexSampleTime(this.timeIndex, recordOffset, entry.t);
+            }
             recordOffset += entry.buffer.length;
         }
         this.indexedBytes = recordOffset;

@@ -147,6 +147,55 @@ async function main() {
         }
     });
 
+    await scenario(
+        "Probe-rs aliases follow the displayed catalog and reject stale or ambiguous identities",
+        async () => {
+            const connected = provider._connectedProbes;
+            const aliases = new Map();
+            const native = dap("probe-rs:c251:f001:1234", "1234");
+            let generation = 1;
+            let devices = [native];
+            provider._context.globalState = {
+                get: (key, fallback) => aliases.get(key) ?? fallback,
+                update: async (key, value) => aliases.set(key, value)
+            };
+            provider._samplingConfiguration = {
+                status: () => ({ backend: "probe-rs" }),
+                currentGeneration: () => generation
+            };
+            provider._commandContext = () => ({ cwd: "" });
+            provider._nativeSamplingService = { listProbes: async () => ({ available: true, devices }) };
+            try {
+                await connected.refresh();
+                assert.strictEqual(shown().devices[0].canEditAlias, true);
+                const scans = connected.inventory().started;
+                connected._vscode.window.showInputBox = async () => "Native bench";
+                await connected.editAlias(native.id);
+                assert.strictEqual(shown().devices[0].alias, "Native bench");
+                assert.strictEqual(connected.inventory().started, scans);
+
+                connected._vscode.window.showInputBox = async () => {
+                    generation++;
+                    return "Stale label";
+                };
+                await assert.rejects(connected.editAlias(native.id), { i18nKey: "probe.aliasUnavailable" });
+                assert.deepStrictEqual([...aliases.values()], ["Native bench"]);
+
+                devices = [{ ...native, nativeAmbiguous: true }];
+                await connected.refresh();
+                assert.strictEqual(shown().devices[0].canEditAlias, false);
+                assert.strictEqual(shown().devices[0].alias, undefined);
+                await assert.rejects(connected.editAlias(native.id), { i18nKey: "probe.aliasUnavailable" });
+            } finally {
+                delete provider._context.globalState;
+                delete provider._samplingConfiguration;
+                delete provider._commandContext;
+                delete provider._nativeSamplingService;
+                delete connected._vscode.window.showInputBox;
+            }
+        }
+    );
+
     // Several J-Links: nothing is chosen until the user picks one, which is remembered for the workspace.
     await provider._connectedProbes.refresh();
     assert.deepStrictEqual([shown().state, shown().debugger, selectedId()], ["ambiguous", "jlink.cfg", ""]);
@@ -159,7 +208,7 @@ async function main() {
         deviceId: second.id,
         source: "user"
     });
-    assert.deepStrictEqual(state.get(LEGACY_SUCCESS_KEY), { version: 2, probe: "jlink.cfg", probeSerial: "5678" });
+    assert.strictEqual(state.get(LEGACY_SUCCESS_KEY), undefined);
     assert.deepStrictEqual([shown().state, shown().source, selectedId()], ["selected", "remembered", second.id]);
     assert.strictEqual(notices.length, 0, "a same-family pick keeps the interface script");
 
@@ -484,8 +533,7 @@ async function main() {
     Object.assign(provider, {
         _renderWebview: async () => {},
         getModernWebviewContent: () => "",
-        _openOcdStatusService: { status: {} },
-        _skillStatusService: {}
+        _openOcdStatusService: { status: {} }
     });
     // A complete configuration skips workspace auto-detection.
     state.set("mcu.elfPath", "firmware.elf");

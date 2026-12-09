@@ -6,18 +6,38 @@
 // Register every new compatibility path here, with its removal release, instead of leaving it to be found later.
 const COMPAT_LAYERS = Object.freeze([
     {
-        id: "agent-bridge-legacy-pointer",
-        purpose: "Writes the workspace Bridge pointer and legacy descriptor read by skill scripts installed by v0.8",
+        id: "probe-rs-legacy-passive-request-names",
+        purpose: "Accepts older clients' standalone start and chip-read requests through the passive memory port",
         removeIn: "1.0.0",
+        sites: [{ file: "native/probe-rs/src/engine.rs", marker: '"sampling.start" | "start"' }]
+    },
+    {
+        id: "probe-rs-single-channel-rtt-poll",
+        purpose: "Reads RTT channels individually on older configured helpers without batch polling",
+        removeIn: "1.0.0",
+        sites: [{ file: "src/services/nativeRttStream.js", marker: 'operation: "poll"' }]
+    },
+    {
+        id: "probe-rs-sampling-backend-setting",
+        purpose: "Explains that the previously experimental sampling-only setting requires an explicit backend choice",
+        removeIn: "1.0.0",
+        sites: [{ file: "src/services/samplingConfiguration.js", marker: "samplingBackend" }]
+    },
+    {
+        id: "legacy-agent-skills-cleanup",
+        purpose: "Offers to remove former EmberProbe Skill installations from the current workspace",
+        removeIn: "1.1.0",
         sites: [
-            { file: "src/agentBridge.js", marker: "legacyPointer" },
-            { file: "src/services/agentService.js", marker: "legacyPointer" },
-            { file: "src/mainViewProvider.js", marker: "legacyPointer" }
+            { file: ".gitignore", marker: ".agents/skills/_emberprobe/agent-bridge.json" },
+            { file: "src/services/legacySkillsCleanup.js", marker: "class LegacySkillsCleanup" },
+            { file: "src/services/legacySkillSignatures.json", marker: "mcu-download/SKILL.md" },
+            { file: "src/services/agentService.js", marker: "AGENT_SKILLS_RETIRED" },
+            { file: "src/extension.js", marker: "provider.legacySkillsCleanup()" }
         ]
     },
     {
-        id: "probe-selection-v2-mirror",
-        purpose: "Mirrors the probe selection into the v1/v2 record that older installed skills read",
+        id: "probe-selection-v2-migration",
+        purpose: "Reads the old probe selection in workspaces with no current selection",
         removeIn: "1.0.0",
         sites: [{ file: "src/services/probeSelectionStore.js", marker: "LEGACY_SUCCESS_KEY" }]
     },

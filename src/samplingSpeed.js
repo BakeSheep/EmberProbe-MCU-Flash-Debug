@@ -1,6 +1,6 @@
 "use strict";
 
-const { normalizeAdapterSpeed } = require("../skills/_emberprobe/probe-connection");
+const { normalizeAdapterSpeed } = require("./hardware/probeConnection");
 const {
     SAMPLING_SPEED_LADDERS_KHZ,
     DEFAULT_SPEED_LADDER_KHZ,
@@ -12,8 +12,8 @@ const {
     detectCmsisDapBackendFromLog,
     resolveSamplingSpeedLadder,
     allowMidpointRefinement
-} = require("../skills/_emberprobe/probe-speed-policy");
-const { isOpenOcdErrorLine } = require("../skills/_emberprobe/openocd-diagnostics");
+} = require("./hardware/probeSpeedPolicy");
+const { isOpenOcdErrorLine } = require("./hardware/openocdDiagnostics");
 const { SYSTEM_CLOCK, STANDALONE_READ_BUDGET_RATIO } = require("./samplingClock");
 const { parseMemoryElements } = require("./liveWatchReadPlan");
 
@@ -43,7 +43,7 @@ const IMPROVEMENT_MIN_SAVED_MS = 0.15;
 const SLOWDOWN_RATIO = 1.1;
 const MAX_PLATEAU_STEPS = 2;
 const MIN_MANUAL_SAMPLING_SPEED_KHZ = 1000;
-const MAX_MANUAL_SAMPLING_SPEED_KHZ = 20000;
+const MAX_MANUAL_SAMPLING_SPEED_KHZ = 50000;
 const MANUAL_SAMPLING_SPEED_STEP_KHZ = 1000;
 const DEFAULT_MANUAL_SAMPLING_SPEED_KHZ = 2000;
 const TUNING_BUDGET_EXHAUSTED = "SAMPLING_SPEED_BUDGET_EXHAUSTED";
@@ -69,21 +69,27 @@ function samplingSpeedLadder(options = {}, observedCmsisDapBackend = null) {
     return resolveSamplingSpeedLadder(options, observedCmsisDapBackend);
 }
 
-function clampManualSamplingSpeedKhz(value, fallback = DEFAULT_MANUAL_SAMPLING_SPEED_KHZ) {
+function clampManualSamplingSpeedKhz(value, fallback = DEFAULT_MANUAL_SAMPLING_SPEED_KHZ, limits = null) {
     const num = Number(value);
     if (!Number.isFinite(num) || num <= 0) return fallback;
-    const clamped = Math.min(MAX_MANUAL_SAMPLING_SPEED_KHZ, Math.max(MIN_MANUAL_SAMPLING_SPEED_KHZ, num));
-    return Math.round(clamped / MANUAL_SAMPLING_SPEED_STEP_KHZ) * MANUAL_SAMPLING_SPEED_STEP_KHZ;
+    const min = Number.isFinite(limits?.minClockKhz) ? limits.minClockKhz : MIN_MANUAL_SAMPLING_SPEED_KHZ;
+    const max = Number.isFinite(limits?.maxClockKhz) ? limits.maxClockKhz : MAX_MANUAL_SAMPLING_SPEED_KHZ;
+    const step =
+        Number.isFinite(limits?.clockStepKhz) && limits.clockStepKhz > 0
+            ? limits.clockStepKhz
+            : MANUAL_SAMPLING_SPEED_STEP_KHZ;
+    const clamped = Math.min(max, Math.max(min, num));
+    return Math.round(clamped / step) * step;
 }
 
-function isValidManualSamplingSpeedKhz(value) {
-    return (
-        typeof value === "number" &&
-        Number.isInteger(value) &&
-        value >= MIN_MANUAL_SAMPLING_SPEED_KHZ &&
-        value <= MAX_MANUAL_SAMPLING_SPEED_KHZ &&
-        value % MANUAL_SAMPLING_SPEED_STEP_KHZ === 0
-    );
+function isValidManualSamplingSpeedKhz(value, limits = null) {
+    const min = Number.isFinite(limits?.minClockKhz) ? limits.minClockKhz : MIN_MANUAL_SAMPLING_SPEED_KHZ;
+    const max = Number.isFinite(limits?.maxClockKhz) ? limits.maxClockKhz : MAX_MANUAL_SAMPLING_SPEED_KHZ;
+    const step =
+        Number.isFinite(limits?.clockStepKhz) && limits.clockStepKhz > 0
+            ? limits.clockStepKhz
+            : MANUAL_SAMPLING_SPEED_STEP_KHZ;
+    return typeof value === "number" && Number.isInteger(value) && value >= min && value <= max && value % step === 0;
 }
 
 function parseAdapterSpeedKhz(text) {

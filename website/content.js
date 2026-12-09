@@ -10,7 +10,7 @@ const links = {
     install: `vscode:extension/${extensionId}`,
     marketplace: `https://marketplace.visualstudio.com/items?itemName=${extensionId}`,
     docs: `${repository}/blob/master/docs/guide/getting-started.md`,
-    docsEn: `${repository}/blob/master/README_EN.md`
+    docsEn: `${repository}/blob/master/README.md`
 };
 
 // Representative series with matching scripts in the bundled OpenOCD.
@@ -347,7 +347,7 @@ const content = {
                 points: [
                     ["MCP 一键接入", "在侧栏为常用 Agent 客户端安装 MCP，检测连接并查看工具数量。"],
                     ["敏感操作请求", "烧录、写入等操作先给出计划，你在对话中确认后才执行。"],
-                    ["Skills 兼容", "附带现成的工作流 Skills，Agent 按成熟流程操作硬件。"]
+                    ["MCP 工作流提示", "内置烧录、变量调试和故障排查等工作流。"]
                 ]
             }
         ],
@@ -735,7 +735,10 @@ const content = {
                         "Sensitive operations ask first",
                         "Flashing and writes come with a plan you confirm in the conversation before anything runs."
                     ],
-                    ["Works with Skills", "Ready-made workflow Skills let Agents operate the hardware the proven way."]
+                    [
+                        "MCP workflow prompts",
+                        "Six built-in workflows cover tasks like flashing, variable debugging, and fault triage."
+                    ]
                 ]
             }
         ],

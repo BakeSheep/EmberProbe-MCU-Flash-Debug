@@ -41,8 +41,7 @@ scenario("tests reuse the shared builders instead of redefining them", () => {
     assert.deepStrictEqual(copies, [], "local copies of shared test builders");
 });
 
-// Running a production module with some of its requires replaced is test/helpers/load-module.js. flash-skills keeps its
-// own loader because it also replaces `process` and reaches the script's unexported main().
+// Load production modules with replaced requires through the shared helper.
 scenario("tests load modules with replaced requires through the shared loader", () => {
     const loader = /function\s*\(\s*require\s*,\s*module\s*,\s*exports\s*\)|vm\.compileFunction\(/;
     const copies = fs

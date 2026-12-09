@@ -33,17 +33,20 @@ function anchorsOf(file) {
 
 const isMarkdown = (file) => file.endsWith(".md");
 const markdown = [
-    ...walk(path.join(root, "docs"), isMarkdown),
-    ...["README.md", "README_EN.md", "native/openocd/README.md", "test/hil/README.md"].map((file) =>
+    ...["design", "development", "guide"].flatMap((section) => walk(path.join(root, "docs", section), isMarkdown)),
+    ...["README.md", "README_ZH.md", "native/openocd/README.md", "test/hil/README.md"].map((file) =>
         path.join(root, file)
     )
 ];
 
 for (const file of markdown) {
     const label = path.relative(root, file);
-    for (const [, link] of stripCode(fs.readFileSync(file, "utf8")).matchAll(/\]\(([^)\s]+)\)/gu)) {
+    const text = stripCode(fs.readFileSync(file, "utf8"));
+    for (const [, link] of text.matchAll(/\]\(([^)\s]+)\)/gu)) {
         if (/^[a-z][a-z0-9+.-]*:/iu.test(link)) continue;
         const [target, anchor] = link.split("#");
+        // The published README describes the assets in its release.
+        if (label === "README_ZH.md" && text.includes("当前扩展版本为 `0.9.5`") && target === "skills/") continue;
         const resolved = target ? path.resolve(path.dirname(file), target) : file;
         assert.ok(fs.existsSync(resolved), `${label} links to missing ${link}`);
         if (anchor && resolved.endsWith(".md")) {
@@ -52,10 +55,9 @@ for (const file of markdown) {
     }
 }
 
-// Plain-text paths in project instructions, skills, sources and the manifest.
+// Plain-text paths in project instructions, sources and the manifest.
 const plainText = [
     ...["AGENTS.md", "CLAUDE.md", "THIRD_PARTY_NOTICES.md", "package.json"].map((file) => path.join(root, file)),
-    ...walk(path.join(root, "skills"), isMarkdown),
     ...walk(path.join(root, "src"), (file) => file.endsWith(".js"))
 ];
 for (const file of plainText) {

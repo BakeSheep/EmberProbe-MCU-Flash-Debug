@@ -1,5 +1,5 @@
 "use strict";
-const { BRIDGE_PROTOCOL, MIN_CLIENT_PROTOCOL } = require("../../skills/_emberprobe/bridge-locator");
+const { BRIDGE_PROTOCOL, MIN_CLIENT_PROTOCOL } = require("../agent/bridgeLocator");
 
 const CHIP_GROUPS = Object.freeze({
     identity: [
@@ -36,14 +36,12 @@ const CHIP_GROUPS = Object.freeze({
     runtime: ["targetState", "haltReason", "pc", "sp", "lr"]
 });
 
-// Agent access for a workspace. An untrusted workspace never has it and the explicit per-workspace switch wins;
-// without a switch, installed workspace skills (compatibility) or an MCP client's request enable it.
-/** @param {{ trusted: boolean, access?: string, skills: boolean, mcpRequested: boolean }} inputs */
-function agentAccessDecision({ trusted, access, skills, mcpRequested }) {
+// Explicit workspace choices take priority over the MCP trust handshake.
+/** @param {{ trusted: boolean, access?: string, mcpRequested: boolean }} inputs */
+function agentAccessDecision({ trusted, access, mcpRequested }) {
     if (!trusted) return { enabled: false, state: "untrusted" };
     if (access === "disabled") return { enabled: false, state: "disabled" };
     if (access === "enabled") return { enabled: true, reason: "access" };
-    if (skills) return { enabled: true, reason: "skills" };
     if (mcpRequested) return { enabled: true, reason: "mcp" };
     return { enabled: false, state: "disabled" };
 }
@@ -52,8 +50,6 @@ class AgentService {
     constructor(options) {
         this.Bridge = options.Bridge;
         this.workspaceProvider = options.workspaceProvider;
-        this.storageDirProvider = options.storageDirProvider || null;
-        this.onCall = options.onCall || null;
         this.onAudit = options.onAudit || null;
         this.isTrusted = options.isTrusted || (() => true);
         this.handlers = { ...options.handlers };
@@ -66,7 +62,6 @@ class AgentService {
                 const workspace = this.workspaceProvider();
                 return workspace ? [workspace] : [];
             });
-        this.legacyPointer = true;
         this.accessState = "disabled";
         this.descriptor = null;
         this.bridge = null;
@@ -120,6 +115,10 @@ class AgentService {
             throw Object.assign(new Error("Agent Bridge requires a trusted workspace"), {
                 code: "WORKSPACE_UNTRUSTED"
             });
+        if (meta?.channel === "skill")
+            throw Object.assign(new Error("EmberProbe Agent Skills have been retired. Connect using EmberProbe MCP."), {
+                code: "AGENT_SKILLS_RETIRED"
+            });
         if (method === "capabilities") {
             return {
                 protocol: BRIDGE_PROTOCOL,
@@ -134,8 +133,6 @@ class AgentService {
                 code: "METHOD_NOT_FOUND"
             });
         }
-        this.assertOpen();
-        if (this.onCall) await this.onCall(method, params, meta);
         this.assertOpen();
         const result = await handler(params, context);
         return method === "chip.read" ? this.selectChipFields(result, params) : result;
@@ -154,15 +151,13 @@ class AgentService {
     }
 
     // Starts or stops the Bridge to match an agentAccessDecision; a stopped Bridge publishes why access is off.
-    sync(decision, options = {}) {
-        if (decision.enabled) return this.start(options);
+    sync(decision) {
+        if (decision.enabled) return this.start();
         this.accessState = decision.state;
         return this.stop();
     }
 
-    // options.legacyPointer: whether to write the workspace pointer for older scripts (true while workspace skills are
-    // installed).
-    start(options = {}) {
+    start() {
         if (this.closed)
             return Promise.reject(
                 Object.assign(new Error("The extension is shutting down"), { code: "EXTENSION_SHUTTING_DOWN" })
@@ -171,18 +166,14 @@ class AgentService {
             return Promise.reject(
                 Object.assign(new Error("Agent Bridge requires a trusted workspace"), { code: "WORKSPACE_UNTRUSTED" })
             );
-        if (options.legacyPointer !== undefined) this.legacyPointer = !!options.legacyPointer;
         if (this.stopPromise) return this.stopPromise.then(() => this.start());
         if (this.startPromise) return this.startPromise;
-        if (this.bridge) return Promise.resolve(this.bridge.setLegacyPointer?.(this.legacyPointer)).then(() => null);
+        if (this.bridge) return Promise.resolve(null);
         const workspace = this.workspaceProvider();
         if (!workspace) return Promise.resolve(null);
         const epoch = this.lifecycleEpoch;
-        const bridge = new this.Bridge(
-            workspace,
-            (method, params, meta, context) => this.call(method, params, meta, context),
-            this.storageDirProvider?.(),
-            { legacyPointer: this.legacyPointer }
+        const bridge = new this.Bridge(workspace, (method, params, meta, context) =>
+            this.call(method, params, meta, context)
         );
         this.startPromise = (async () => {
             await Promise.resolve();

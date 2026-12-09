@@ -3,8 +3,8 @@
 // diagnostics are built from, its exit, and stopping it (kill when the shutdown request could not be sent, then kill
 // again and SIGKILL while it outlives each wait). What a log line means for the session stays with the session.
 const { spawn } = require("child_process");
-const { createLineDecoder } = require("../skills/_emberprobe/tool-output");
-const { normalizeAdapterSpeed } = require("../skills/_emberprobe/probe-connection");
+const { createLineDecoder } = require("./toolOutput");
+const { normalizeAdapterSpeed } = require("./hardware/probeConnection");
 const {
     buildOpenOcdConfigArgs,
     buildOpenOcdRtosArgs,
@@ -14,8 +14,8 @@ const {
 } = require("./openocdScripts");
 const { withTargetCheck } = require("./chip/targetIdentity");
 const { SYSTEM_CLOCK } = require("./samplingClock");
-const { isProbeCommunicationFailure } = require("../skills/_emberprobe/openocd-diagnostics");
-const { isTcpBackend } = require("../skills/_emberprobe/probe-speed-policy");
+const { isProbeCommunicationFailure } = require("./hardware/openocdDiagnostics");
+const { isTcpBackend } = require("./hardware/probeSpeedPolicy");
 
 function isTransportProbeFailure(line) {
     return isProbeCommunicationFailure(line) || /WriteFile|ReadFile|LIBUSB_ERROR_NO_DEVICE/i.test(String(line || ""));

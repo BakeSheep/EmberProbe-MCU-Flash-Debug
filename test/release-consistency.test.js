@@ -9,10 +9,9 @@ const readText = (file) => fs.readFileSync(path.join(root, file), "utf8");
 
 const pkg = readJson("package.json");
 const lock = readJson("package-lock.json");
-const manifest = readJson("skills/manifest.json");
 const changelog = readText("CHANGELOG.md");
-const readmeZh = readText("README.md");
-const readmeEn = readText("README_EN.md");
+const readmeEn = readText("README.md");
+const readmeZh = readText("README_ZH.md");
 const gitAttributes = readText(".gitattributes");
 
 const icon = fs.readFileSync(path.join(root, pkg.icon));
@@ -28,12 +27,13 @@ assert.ok(
 assert.strictEqual(lock.version, pkg.version, "package-lock top-level version must match package.json");
 assert.strictEqual(lock.packages[""].version, pkg.version, "package-lock root package version must match package.json");
 assert.ok(changelog.includes(`## [${pkg.version}]`), `CHANGELOG must contain a ${pkg.version} release heading`);
-assert.ok(readmeZh.includes(`当前扩展版本为 \`${pkg.version}\``), "Chinese README must report the package version");
 assert.ok(
     readmeEn.includes(`current extension version is \`${pkg.version}\``),
     "English README must report the package version"
 );
-assert.ok(pkg.files.includes("README_EN.md"), "published package must include English documentation");
+assert.ok(readmeZh.includes(`当前扩展版本为 \`${pkg.version}\``), "Chinese README must report the package version");
+assert.ok(pkg.files.includes("README.md"), "published package must include English documentation");
+assert.ok(pkg.files.includes("README_ZH.md"), "published package must include Chinese documentation");
 for (const script of ["release:prepare", "quality", "test:e2e", "test:hil"]) {
     assert.ok(pkg.scripts[script], `package.json must expose the ${script} workflow`);
 }
@@ -56,10 +56,11 @@ assert.deepStrictEqual(
     `version ${pkg.version} still ships compatibility layers scheduled for removal`
 );
 
-for (const skill of manifest.skills) {
-    assert.ok(readmeZh.includes(`\`${skill.name}\``), `Chinese README must document ${skill.name}`);
-    assert.ok(readmeEn.includes(`\`${skill.name}\``), `English README must document ${skill.name}`);
-}
+assert.ok(pkg.files.includes("dist/mcp-server.js"), "published package must include the MCP server");
+assert.ok(
+    pkg.files.every((file) => !file.startsWith("skills/")),
+    "retired Skill files must stay out of the VSIX"
+);
 
 assert.ok(
     !readmeZh.includes("无法加入采样（暂不展开成员）"),

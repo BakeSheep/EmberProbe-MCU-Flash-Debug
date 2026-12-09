@@ -7,7 +7,6 @@ const { encodeValue, decodeValue, decodeValueText } = require("../src/elfSymbols
 const { ManagedOpenOcdSession } = require("../src/liveWatch");
 const { validateManagedWritePlan } = require("../src/memoryWrite");
 const { isNonHaltingWordWrite } = require("../src/writeAccess");
-const writeSkill = require("../skills/mcu-variables/scripts/write");
 
 (async () => {
     assert.strictEqual(isNonHaltingWordWrite({ address: 0x20000000, bytes: [1, 2, 3, 4] }), true);
@@ -342,29 +341,6 @@ const writeSkill = require("../skills/mcu-variables/scripts/write");
         assert.strictEqual(session.busy, false);
         assert.deepStrictEqual(await session.writeAndVerify([]), { before: [], after: [], halted: false });
     });
-
-    // --set parsing in variables/write.js
-    assert.deepStrictEqual(writeSkill.parseSet("kp=0.5,counter=2"), [
-        { name: "kp", value: "0.5" },
-        { name: "counter", value: "2" }
-    ]);
-    assert.deepStrictEqual(writeSkill.parseSet("sensor.x=-3,buf[0]=255"), [
-        { name: "sensor.x", value: "-3" },
-        { name: "buf[0]", value: "255" }
-    ]);
-    assert.throws(() => writeSkill.parseSet("broken"), /Invalid assignment/);
-    assert.throws(() => writeSkill.parseSet("x="), /Invalid assignment/);
-    assert.deepStrictEqual(writeSkill.parseSet("wide=18446744073709551615"), [
-        { name: "wide", value: "18446744073709551615" }
-    ]);
-    assert.throws(() => writeSkill.parseSet(""), /at least one/);
-    assert.deepStrictEqual(writeSkill.args(["--set", "kp=1", "--confirm", "abc", "--remember"]), {
-        set: "kp=1",
-        confirm: "abc",
-        remember: true
-    });
-    assert.deepStrictEqual(writeSkill.args(["--reset-permission"]), { "reset-permission": true });
-    assert.throws(() => writeSkill.args(["--force"]), /Unknown argument/);
 
     await scenario("Reject overflowing float writes", async () => {
         const { encodeValue } = require("../src/elfSymbols");

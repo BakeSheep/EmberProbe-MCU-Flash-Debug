@@ -1,53 +1,28 @@
 "use strict";
-// Drift check between MCP prompts and skills: content comes from SKILL.md and agent-workflow.md, and the script table
-// points at real files and tools.
-const { scenario } = require("./helpers/scenario");
 
 const assert = require("assert");
-const fs = require("fs");
-const path = require("path");
-const prompts = require("../src/mcp/prompts");
+const { PROMPTS, promptText, listing } = require("../src/mcp/prompts");
 const { TOOLS } = require("../src/mcp/tools");
-
-const root = path.resolve(__dirname, "..", "skills");
+const { scenario } = require("./helpers/scenario");
 const toolNames = new Set(TOOLS.map((tool) => tool.name));
 
-(async () => {
-    await scenario("Build every prompt from its skill and the shared workflow", () => {
-        assert.strictEqual(prompts.skillsRoot(), root);
-        const workflow = fs.readFileSync(path.join(root, "_emberprobe", "agent-workflow.md"), "utf8");
-        const failureHandling = prompts.section(workflow, "Failure handling");
-        assert.ok(failureHandling.startsWith("## Failure handling") && !failureHandling.includes("\n## "));
-        for (const prompt of prompts.PROMPTS) {
-            const skill = fs.readFileSync(path.join(root, prompt.skill, "SKILL.md"), "utf8");
-            const text = prompts.promptText(prompt, "flash the board");
-            assert.ok(text.startsWith("Task: flash the board"));
-            assert.ok(
-                text.includes(prompts.withoutFrontmatter(skill)),
-                `${prompt.name} must embed ${prompt.skill}/SKILL.md`
-            );
-            assert.ok(!text.includes("\nname: " + prompt.skill), "frontmatter is stripped");
-            assert.ok(text.includes(failureHandling));
-            for (const [script, tools] of Object.entries(prompt.scripts)) {
-                assert.ok(fs.existsSync(path.join(root, prompt.skill, script)), `${prompt.skill}/${script} is missing`);
-                assert.ok(skill.includes(script), `${prompt.skill}/SKILL.md no longer names ${script}`);
-                for (const name of tools.match(/[a-z]+(?:_[a-z]+)+/g) || [])
-                    assert.ok(toolNames.has(name), `${prompt.name} maps ${script} to unknown tool ${name}`);
-            }
-            assert.deepStrictEqual(Object.keys(prompts.listing(prompt)), ["name", "title", "description", "arguments"]);
-        }
-        assert.ok(prompts.promptText(prompts.PROMPTS[0]).startsWith(`Task: ${prompts.PROMPTS[0].description}`));
-    });
+scenario("Reference real MCP tools and apply the shared confirmation and failure rules", () => {
+    for (const prompt of PROMPTS) {
+        const text = promptText(prompt, "Work on the selected target");
+        assert.ok(text.startsWith("Task: Work on the selected target"));
+        assert.ok(text.includes("wait for the user's approval"));
+        assert.ok(text.includes("Never automatically resend"));
+        const referenced = [...text.matchAll(/`([a-z]+(?:_[a-z]+)+)`/g)];
+        assert.ok(referenced.length >= 2, prompt.name);
+        for (const [, name] of referenced) assert.ok(toolNames.has(name), `${prompt.name} references ${name}`);
+        assert.deepStrictEqual(Object.keys(listing(prompt)), ["name", "title", "description", "arguments"]);
+        assert.ok(promptText(prompt).startsWith(`Task: ${prompt.description}`));
+    }
+});
 
-    await scenario("Include every workflow in the prompt catalog", () => {
-        assert.deepStrictEqual(
-            prompts.PROMPTS.map((prompt) => prompt.name),
-            ["flash", "fault_triage", "variable_debug", "rtt_logging", "rtos_inspect", "cubemx_generate"]
-        );
-    });
-
-    console.log("MCP prompt tests passed");
-})().catch((error) => {
-    console.error(error);
-    process.exitCode = 1;
+scenario("Expose all six workflow prompts", () => {
+    assert.deepStrictEqual(
+        PROMPTS.map((prompt) => prompt.name),
+        ["flash", "fault_triage", "variable_debug", "rtt_logging", "rtos_inspect", "cubemx_generate"]
+    );
 });

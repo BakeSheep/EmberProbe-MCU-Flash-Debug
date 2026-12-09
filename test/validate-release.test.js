@@ -12,8 +12,8 @@ function writeFixture(root, version = "1.2.3") {
         path.join(root, "package-lock.json"),
         JSON.stringify({ version, packages: { "": { version } } }, null, 2) + "\n"
     );
-    fs.writeFileSync(path.join(root, "README.md"), `当前扩展版本为 \`${version}\`。\n`);
-    fs.writeFileSync(path.join(root, "README_EN.md"), `The current extension version is \`${version}\`.\n`);
+    fs.writeFileSync(path.join(root, "README.md"), `The current extension version is \`${version}\`.\n`);
+    fs.writeFileSync(path.join(root, "README_ZH.md"), `当前扩展版本为 \`${version}\`。\n`);
     fs.writeFileSync(
         path.join(root, "CHANGELOG.md"),
         `# Change Log\n\n## [Unreleased]\n\n## [${version}] - 2026-07-31\n\n### Added\n\n- release\n`

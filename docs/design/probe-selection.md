@@ -118,10 +118,12 @@ J-Link 不走这个后端，因此 J-Link 读取成功与此故障可以同时�
 
 写入确认绑定 ELF 与连接身份；工作区持久授权同样绑定连接，旧的仅绑定 ELF 的授权失效。外部 DAP 写入绑定调试会话与工作区。会话运行中更改连接设置（含对 CMSIS-DAP 探针修改 `emberprobe.cmsisDapQuirk`）后，旧会话通过 `ProbeConnectionService.settingsChanged` 标为过期并禁止继续写入，须停止并重新启动；读取仍使用原连接。
 
+XR-DAP 的独立芯片读取、控制与故障诊断沿用 `chipInfo` 租约。控制前重新核对先前读到的芯片身份和 AP。复位只提交一次，通过 DHCSR 观察复位结果。故障诊断用 DCRSR 和 DCRDR 获取停核寄存器，若该次检查暂停了原本在运行的核，退出前会尝试恢复运行。
+
 ## Agent 与命令行
 
 - `config.get` 返回 `selectedProbe`。`probe.list` 只读取系统 USB 元数据，并用 `selected: true` 标记当前所选设备。
-- Agent 按用户指定的设备，通过 `probe.select` 提交 `probe.list` 返回的准确设备 ID。MCP 入口为 `probe_select`，命令行入口为 `mcu-config --select-probe`。两者复用侧栏选择服务，重新核对设备是否连接、是否可区分及当前连接是否可编辑，再写入工作区记录。选择异族设备时，沿用侧栏更换默认接口脚本的规则。
+- Agent 按用户指定的设备，通过 MCP 的 `probe_select` 提交 `probe_list` 返回的准确设备 ID。该工具复用侧栏选择服务，重新核对设备是否连接、是否可区分及当前连接是否可编辑，再写入工作区记录。选择异族设备时，沿用侧栏更换默认接口脚本的规则。
 - `config.set` 可更新 `adapterSpeedKhz` 和 `cmsisDapQuirk`，MCP 入口为 `config_set`。更改前沿用连接可编辑性检查。`cmsisDapQuirk` 在 `config.get` 快照中可读，支持 `auto`、`enable` 和 `disable`，仅对 `cmsis-dap` 家族在探针与后端参数之后注入 `-c "cmsis-dap quirk enable|disable"`。`auto` 保留脚本默认行为。该设置用于烧录、芯片信息、Fault 与托管或独立会话。烧录、校验脚本的显式序列号、速度和协议参数按单次操作解析。预检记录参数来源与错误，其职责限于检查连接配置。
 
 ## 探针通信失败与退出确认

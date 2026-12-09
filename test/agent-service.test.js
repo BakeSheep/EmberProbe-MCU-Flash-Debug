@@ -2,8 +2,6 @@
 
 const { scenario } = require("./helpers/scenario");
 
-const path = require("path");
-
 const assert = require("assert");
 const { AgentService } = require("../src/services/agentService");
 const { createFixture } = require("./helpers/service-fixture");
@@ -12,25 +10,21 @@ const { createFixture } = require("./helpers/service-fixture");
     const { temp } = fixture;
     try {
         class FakeBridge {
-            constructor(workspace, handler, storageDir) {
+            constructor(workspace, handler) {
                 this.workspace = workspace;
                 this.handler = handler;
-                this.storageDir = storageDir;
                 this.stopped = false;
             }
             async start() {
-                return { workspace: this.workspace, storageDir: this.storageDir };
+                return { workspace: this.workspace };
             }
             async stop() {
                 this.stopped = true;
             }
         }
-        const bridgeCalls = [];
         const agent = new AgentService({
             Bridge: FakeBridge,
             workspaceProvider: () => temp,
-            storageDirProvider: () => path.join(temp, "global-storage"),
-            onCall: (method) => bridgeCalls.push(method),
             onAudit: (entry) => audit.push(entry),
             handlers: {
                 "config.get": async () => ({ ok: true }),
@@ -47,7 +41,6 @@ const { createFixture } = require("./helpers/service-fixture");
         await assert.rejects(agent.call("missing"));
         assert.deepStrictEqual(audit[1], { channel: "", client: "", method: "missing", code: "METHOD_NOT_FOUND" });
         assert.ok(!JSON.stringify(audit).includes("value"));
-        bridgeCalls.length = 0;
         assert.deepStrictEqual(await agent.call("config.get"), { ok: true });
         assert.deepStrictEqual(await agent.call("chip.read", { sections: ["runtime"] }), { pc: "0x1" });
         const capabilities = await agent.call("capabilities");
@@ -56,9 +49,9 @@ const { createFixture } = require("./helpers/service-fixture");
             () => agent.call("missing"),
             (error) => error.code === "METHOD_NOT_FOUND"
         );
-        // The onCall hook runs before every call except capabilities, so the extension can run its safety checks
-        assert.deepStrictEqual(bridgeCalls, ["config.get", "chip.read"]);
-        assert.deepStrictEqual(await agent.start(), { workspace: temp, storageDir: path.join(temp, "global-storage") });
+        await assert.rejects(agent.call("config.get", {}, { channel: "skill" }), { code: "AGENT_SKILLS_RETIRED" });
+        assert.strictEqual(audit.at(-1).code, "AGENT_SKILLS_RETIRED");
+        assert.deepStrictEqual(await agent.start(), { workspace: temp });
         assert.strictEqual(agent.isStarted(), true);
         const bridge = agent.bridge;
         await agent.stop();
@@ -83,34 +76,12 @@ const { createFixture } = require("./helpers/service-fixture");
         assert.strictEqual(attemptedWrites, 0);
     });
 
-    await scenario("Refuse calls in transit and restarts once shutdown closes the service", async () => {
+    await scenario("Refuse calls and restarts once shutdown closes the service", async () => {
         let reads = 0;
-        let releaseCheck;
         const closing = new AgentService({
-            Bridge: class {
-                async start() {
-                    return {};
-                }
-                async stop() {}
-            },
-            workspaceProvider: () => "workspace",
-            // The extension's pre-call check is async; shutdown can begin while it runs.
-            onCall: () =>
-                new Promise((resolve) => {
-                    releaseCheck = resolve;
-                }),
-            handlers: {
-                "variables.read": async () => {
-                    reads++;
-                    return {};
-                }
-            }
+            handlers: { "variables.read": () => reads++ }
         });
-        const inTransit = closing.call("variables.read");
-        await new Promise((resolve) => setImmediate(resolve));
         closing.close();
-        releaseCheck();
-        await assert.rejects(inTransit, { code: "EXTENSION_SHUTTING_DOWN" });
         await assert.rejects(closing.call("variables.read"), { code: "EXTENSION_SHUTTING_DOWN" });
         await assert.rejects(closing.start(), { code: "EXTENSION_SHUTTING_DOWN" });
         assert.strictEqual(reads, 0, "no handler runs after shutdown begins");

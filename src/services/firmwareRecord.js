@@ -1,6 +1,6 @@
 "use strict";
-const { normalizeFileIdentity } = require("../../skills/_emberprobe/file-identity");
-const { inspectElf } = require("../../skills/_emberprobe/elf-file");
+const { normalizeFileIdentity } = require("../fileIdentity");
+const { inspectElf } = require("../elfFile");
 
 const DEFAULT_STORAGE_KEY = "agent.lastFlashedFirmware";
 

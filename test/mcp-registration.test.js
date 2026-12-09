@@ -95,7 +95,7 @@ function setup(vscodeExtra = {}, state = {}) {
         },
         ...vscodeExtra
     };
-    const events = { resolved: 0, configured: 0 };
+    const events = { resolved: 0 };
     const registration = new McpRegistration({
         vscode,
         context,
@@ -106,7 +106,7 @@ function setup(vscodeExtra = {}, state = {}) {
         onResolve: async () => {
             events.resolved++;
         },
-        onConfigured: () => events.configured++,
+
         platform: state.platform || "win32",
         runtime: state.runtime || RUNTIME,
         findExecutable: (name) => (state.executables || {})[name] || "",
@@ -176,7 +176,8 @@ function cursorApi() {
             assert.deepStrictEqual(definition.args, [path.join(context.extensionPath, "dist", "mcp-server.js")]);
             assert.deepStrictEqual(definition.env, {
                 ELECTRON_RUN_AS_NODE: "1",
-                EMBERPROBE_BRIDGE_INSTANCE: "a".repeat(32)
+                EMBERPROBE_BRIDGE_INSTANCE: "a".repeat(32),
+                EMBERPROBE_BRIDGE_REGISTRY: path.join(context.globalStorageUri.fsPath, "agent-bridges")
             });
             assert.strictEqual(definition.version, "0.9.0");
             assert.strictEqual(await provider.resolveMcpServerDefinition(definition), definition);
@@ -769,7 +770,7 @@ function cursorApi() {
 
         await scenario("Install into Claude Code through its CLI after confirmation", async () => {
             const state = { pick: "claude", confirm: "mcp.useCli", executables: { claude: "C:\\npm\\claude.cmd" } };
-            const { registration, cli, messages, clipboard, events, context } = setup({}, state);
+            const { registration, cli, messages, clipboard, context } = setup({}, state);
             const result = await registration.installClient();
             assert.deepStrictEqual(
                 state.picks.map((pick) => pick.client),
@@ -793,7 +794,6 @@ function cursorApi() {
                 ]
             ]);
             assert.strictEqual(result.ok, true);
-            assert.strictEqual(events.configured, 1);
             assert.ok(messages.at(-1)[1].startsWith("mcp.installed"));
             assert.strictEqual(clipboard.length, 0);
         });
@@ -805,21 +805,20 @@ function cursorApi() {
                 executables: { codex: "/usr/bin/codex" },
                 cliResults: [{ ok: false, stdout: "", stderr: "already exists", error: "1" }]
             };
-            const { registration, cli, events, clipboard } = setup({}, state);
+            const { registration, cli, clipboard } = setup({}, state);
             const result = await registration.installClient();
             assert.deepStrictEqual(
                 cli.map((call) => call.slice(1, 3)),
                 [["mcp", "add"]]
             );
             assert.strictEqual(result.ok, false);
-            assert.strictEqual(events.configured, 0);
             assert.deepStrictEqual(clipboard, [result.snippet]);
             assert.ok(result.snippet.startsWith("[mcp_servers.emberprobe]"));
         });
 
         await scenario("Offer native configuration even when a CLI is installed", async () => {
             for (const client of ["claude", "codex", "gemini"]) {
-                const { registration, cli, events, clipboard, messages } = setup(
+                const { registration, cli, clipboard, messages } = setup(
                     {},
                     {
                         pick: client,
@@ -832,7 +831,6 @@ function cursorApi() {
                 assert.deepStrictEqual(cli, []);
                 assert.deepStrictEqual(clipboard, [result.snippet]);
                 assert.ok(!result.snippet.includes("EMBERPROBE_WORKSPACE"));
-                assert.strictEqual(events.configured, 1);
                 assert.strictEqual(messages.at(-1)[1], `mcp.configCopied.${client}`);
             }
         });
@@ -840,7 +838,7 @@ function cursorApi() {
         await scenario("Install every named harness directly after displaying target files", async () => {
             for (const client of ["claude", "codex", "gemini", "opencode", "antigravity", "dsh", "workbuddy"]) {
                 const state = { pick: client, confirm: "mcp.install" };
-                const { registration, clientHome, events, cli, clipboard } = setup({}, state);
+                const { registration, clientHome, cli, clipboard } = setup({}, state);
                 state.onConfirm = (message, options) => {
                     assert.ok(message.startsWith("mcp.nativeConfirm"));
                     assert.ok(options.detail.includes(clientHome), "the exact destination is shown before writing");
@@ -851,7 +849,6 @@ function cursorApi() {
                 assert.strictEqual(result.ok, true);
                 assert.strictEqual(result.files.length, client === "dsh" ? 2 : 1);
                 assert.ok(result.files.every((file) => fs.existsSync(file)));
-                assert.strictEqual(events.configured, 1);
                 assert.deepStrictEqual(cli, []);
                 assert.deepStrictEqual(clipboard, []);
             }
@@ -859,7 +856,7 @@ function cursorApi() {
 
         await scenario("Native planning/write failures export a fallback without claiming installation", async () => {
             for (const error of ["prepareError", "commitError"]) {
-                const { registration, clientHome, clipboard, events, messages } = setup(
+                const { registration, clientHome, clipboard, messages } = setup(
                     {},
                     { pick: "dsh", confirm: "mcp.install", [error]: "configuration unavailable" }
                 );
@@ -867,7 +864,6 @@ function cursorApi() {
                 assert.strictEqual(result.method, "file");
                 assert.strictEqual(result.ok, false);
                 assert.deepStrictEqual(clipboard, [result.snippet]);
-                assert.strictEqual(events.configured, 0);
                 assert.ok(!fs.existsSync(clientHome));
                 assert.ok(messages.at(-1)[1].includes("configuration unavailable"));
             }
@@ -879,7 +875,6 @@ function cursorApi() {
                 const cancelled = setup({}, { pick: "dsh" });
                 assert.strictEqual(await cancelled.registration.installClient(), null);
                 assert.ok(!fs.existsSync(cancelled.clientHome));
-                assert.strictEqual(cancelled.events.configured, 0);
                 const state = { pick: "claude", confirm: "mcp.install" };
                 const concurrent = setup({}, state);
                 fs.mkdirSync(concurrent.clientHome);
@@ -888,7 +883,6 @@ function cursorApi() {
                 state.onConfirm = () => fs.writeFileSync(file, '{"newer":"keep"}');
                 assert.strictEqual((await concurrent.registration.installClient()).ok, false);
                 assert.strictEqual(fs.readFileSync(file, "utf8"), '{"newer":"keep"}');
-                assert.strictEqual(concurrent.events.configured, 0);
             }
         );
 
@@ -912,7 +906,7 @@ function cursorApi() {
             "Do not remove server entries after permission, timeout, parse or invocation failures",
             async () => {
                 for (const error of ["EACCES", "ETIMEDOUT", "ENOENT", "UNSAFE_ARGUMENT", "1"]) {
-                    const { registration, cli, events, clipboard, messages } = setup(
+                    const { registration, cli, clipboard, messages } = setup(
                         {},
                         {
                             pick: "claude",
@@ -924,7 +918,6 @@ function cursorApi() {
                     const result = await registration.installClient();
                     assert.strictEqual(result.ok, false);
                     assert.strictEqual(cli.length, 1);
-                    assert.strictEqual(events.configured, 0);
                     assert.ok(JSON.parse(clipboard[0]).mcpServers.emberprobe.command);
                     assert.ok(
                         messages.at(-1)[1].includes("…" + "x".repeat(300)),
@@ -950,7 +943,6 @@ function cursorApi() {
                 assert.strictEqual(failed.ok, false);
                 assert.deepStrictEqual(failing.clipboard, [failed.snippet]);
                 assert.ok(failing.messages.at(-1)[1].includes("config.toml is read-only"));
-                assert.strictEqual(failing.events.configured, 0);
 
                 const unsafe = setup(
                     {},
@@ -975,7 +967,6 @@ function cursorApi() {
                 const cancelled = setup({}, { pick: "claude", executables: { claude: "/usr/bin/claude" } });
                 assert.strictEqual(await cancelled.registration.installClient(), null);
                 assert.deepStrictEqual(cancelled.cli, []);
-                assert.strictEqual(cancelled.events.configured, 0);
 
                 const dismissed = setup({}, {});
                 assert.strictEqual(
@@ -995,7 +986,6 @@ function cursorApi() {
             assert.ok(
                 result.snippet.startsWith("cursor://anysphere.cursor-deeplink/mcp/install?name=emberprobe&config=")
             );
-            assert.strictEqual(cursor.events.configured, 1);
 
             const blocked = setup({}, { pick: "cursor", openExternal: false });
             const fallback = await blocked.registration.installClient();
@@ -1007,14 +997,13 @@ function cursorApi() {
             assert.strictEqual(copied.method, "clipboard");
             assert.ok(JSON.parse(json.clipboard[0]).mcpServers.emberprobe.command);
             assert.strictEqual(json.messages.at(-1)[0], "info");
-            assert.strictEqual(json.events.configured, 1);
         });
 
         await scenario(
             "Copy named client configurations with setup guidance and no CLI or link side effects",
             async () => {
                 for (const client of ["antigravity", "dsh", "gemini", "opencode", "workbuddy"]) {
-                    const { registration, clipboard, cli, opened, messages, events, state } = setup(
+                    const { registration, clipboard, cli, opened, messages, state } = setup(
                         {},
                         {
                             pick: client,
@@ -1040,7 +1029,6 @@ function cursorApi() {
                             .description.startsWith(`mcp.method.${method}`)
                     );
                     assert.ok(messages.at(-1)[1].includes(`mcp.configCopied.${client}`));
-                    assert.strictEqual(events.configured, 1);
                     assert.deepStrictEqual(cli, []);
                     assert.deepStrictEqual(opened, []);
                 }
@@ -1196,7 +1184,7 @@ function cursorApi() {
             assert.strictEqual(result.state, "connected");
             assert.strictEqual(duplicate, result);
             assert.strictEqual(registration.connectionCheck, null);
-            assert.deepStrictEqual(events, { resolved: 0, configured: 0 });
+            assert.deepStrictEqual(events, { resolved: 0 });
             assert.ok(!fs.existsSync(clientHome));
         });
     } finally {

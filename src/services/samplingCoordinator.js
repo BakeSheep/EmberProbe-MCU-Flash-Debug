@@ -30,7 +30,7 @@ class SamplingCoordinator {
                 !bridge?.conflict
         );
     }
-    status({ intent, bridge, standaloneRunning, managedServer, agentStatus }) {
+    status({ intent, bridge, standaloneRunning, standaloneBackendId, managedServer, agentStatus }) {
         if (agentStatus)
             return withWriteAccessStatus(
                 this.backpressured
@@ -54,10 +54,11 @@ class SamplingCoordinator {
                     !bridge.replBusy;
                 result = {
                     ...result,
-                    source: "openocd",
+                    source: managedServer.options?.backendId || managedServer.options?.samplingBackend || "openocd",
                     canRead,
                     canWrite:
                         canRead &&
+                        managedServer.capabilities?.write !== false &&
                         typeof managedServer.writeAndVerify === "function" &&
                         managedServer.ready !== false &&
                         !managedServer.stopped &&
@@ -73,7 +74,7 @@ class SamplingCoordinator {
                 canRead,
                 canWrite: canRead,
                 snapshotReady: canRead,
-                source: standaloneRunning ? "openocd" : "none",
+                source: standaloneRunning ? standaloneBackendId || "openocd" : "none",
                 mode: canRead ? "standalone-sampling" : intent ? "standalone-pending" : "stopped",
                 key: canRead ? "sb.sampling" : "sb.stopped"
             };

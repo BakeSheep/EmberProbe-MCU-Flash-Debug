@@ -72,17 +72,49 @@ jobs:
       - name: Verify native helper hashes
         run: node scripts/verify-driver-helper.js
 
+      - name: Download native sampling backends
+        uses: actions/download-artifact@v4
+        with:
+          pattern: native-probe-rs-*
+          merge-multiple: true
+          path: resources/probe-rs
+
+      - name: Verify native sampling backend identities and notices
+        run: node scripts/verify-probe-rs.js --release --linux-abi
+
+      - name: Restore native executable permissions after artifact download
+        run: chmod +x resources/probe-rs/linux-*/emberprobe-probe-rs resources/probe-rs/darwin-*/emberprobe-probe-rs
+
       - name: Package VSIX
         run: npm run package
 
       - name: Verify OpenOCD runtimes and corresponding sources
         run: node scripts/verify-openocd-vsix.js dist/emberprobe.vsix
 
+      - name: Verify packaged native sampling programs and notices
+        run: node scripts/verify-probe-rs.js dist/emberprobe.vsix --release
+
       - name: Verify VSIX includes native helper bytes
         run: node scripts/verify-driver-helper.js dist/emberprobe.vsix
 
-      - name: Verify VSIX includes Windows sampling timer binary
+      - name: Verify VSIX includes Windows and Linux native sampling dependencies
         run: node scripts/verify-sampling-timer-vsix.js dist/emberprobe.vsix
+
+      - name: Load Linux XR-DAP from an extracted VSIX
+        run: |
+          mkdir "$RUNNER_TEMP/emberprobe-vsix"
+          unzip -q dist/emberprobe.vsix -d "$RUNNER_TEMP/emberprobe-vsix"
+          node - "$RUNNER_TEMP/emberprobe-vsix/extension" <<'NODE'
+          const assert = require("node:assert/strict");
+          const path = require("node:path");
+          const directory = process.argv[2];
+          const koffi = require(path.join(directory, "dist/sampling-timer/node_modules/koffi"));
+          const library = koffi.load(path.join(directory, "resources/xrdap/linux-x64/libxrdap_ffi.so"));
+          const connect = library.func("int32_t xrdap_connect_swd(void *, uint32_t, void *, void *, size_t)");
+          const error = Buffer.alloc(512);
+          assert.equal(connect(null, 4000000, Buffer.alloc(4), error, error.length), -1);
+          assert.notEqual(error[0], 0);
+          NODE
 
       - name: Upload verified VSIX
         uses: actions/upload-artifact@v7

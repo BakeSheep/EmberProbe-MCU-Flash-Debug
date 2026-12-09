@@ -4,7 +4,7 @@
 // Copyright 2017-2023 Marcel Ball. MIT; see THIRD_PARTY_NOTICES.md.
 const { EventEmitter } = require("events");
 const { spawn } = require("child_process");
-const { decodeLine, createLineDecoder } = require("../../skills/_emberprobe/tool-output");
+const { decodeLine, createLineDecoder } = require("../toolOutput");
 
 function quote(value) {
     return JSON.stringify(String(value));

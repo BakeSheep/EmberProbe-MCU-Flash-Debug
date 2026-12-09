@@ -44,7 +44,7 @@ ${liveWatchCss}
         <small id="samplingClockHint" data-i18n="lw.samplingClockHint">${tr('lw.samplingClockHint')}</small>
     </span>
     <input type="checkbox" class="switch" role="switch" id="samplingClockAuto" data-i18n-aria="lw.samplingClockAuto" aria-label="${tr('lw.samplingClockAuto')}" data-i18n-title="lw.samplingClockAuto" title="${tr('lw.samplingClockAuto')}" checked>
-    <input type="range" class="write-slider" id="samplingClockSlider" min="1000" max="20000" step="1000" value="2000" aria-labelledby="samplingClockLabel" aria-describedby="samplingClockHint" disabled>
+    <input type="range" class="write-slider" id="samplingClockSlider" min="1000" max="50000" step="1000" value="2000" aria-labelledby="samplingClockLabel" aria-describedby="samplingClockHint" disabled>
 </div>
 <div class="chart-settings-option chart-settings-background">
     <div class="chart-settings-text">

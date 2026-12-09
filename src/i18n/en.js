@@ -49,6 +49,7 @@ module.exports = Object.freeze({
     "lw.unlimitedByProbe": "Limited by probe throughput",
     "lw.unlimitedByHost": "Limited by extension processing",
     "lw.unlimitedSuppressed": "Max rate is inactive during debug sessions; using the target frequency",
+    "lw.runtimeSamplingLimit": "With probe-rs, runtime pointers and containers refresh at up to 20 Hz.",
     "sb.samplingRate": "Sidebar target 20 Hz; actual {hz} Hz",
     "memory.title": "Memory usage",
     "memory.refresh": "Refresh",
@@ -370,6 +371,8 @@ module.exports = Object.freeze({
     "rtt.targetLossUnknown": "Old history the host cache dropped; target-side loss is unknown",
     "rtt.telemetryPending": "waiting for a target sample",
     "rtt.err.accessUnsupported": "Target telemetry and mode changes require supported little-endian memory access",
+    "rtt.err.nativeRamRequired":
+        "With probe-rs, the RTT control block and buffers must be in writable RAM defined by the ELF.",
     "rtt.err.targetChanged": "The RTT control block or channel changed during access; restart RTT from the sidebar",
     "rtt.err.targetBudget": "RTT target telemetry or mode access exceeded its transaction budget",
     "rtt.modePending": "Mode pending: requested {desired}, actual {actual}",
@@ -382,6 +385,10 @@ module.exports = Object.freeze({
     "rtt.err.modeTargetChanged": "The RTT target identity changed; restart RTT from the sidebar before applying modes",
     "rtt.err.modeVerifyFailed": "The RTT mode write could not be verified; inspect the actual mode before restarting",
     "rtt.err.inputBusy": "RTT input is still being sent; try again",
+    "rtt.err.inputPartial": "Submitted {written} bytes. Press Enter to send the remaining {remaining} bytes.",
+    "rtt.err.inputPartialRaw": "Submitted {written} bytes. {remaining} bytes were left unsent.",
+    "rtt.err.inputUnknown":
+        "Could not confirm that the firmware received the input. Check the terminal output before retrying.",
     "rtt.err.invalidChannels":
         "Select 1 to 16 unique RTT channels (0–255), as integers or {index, mode} objects; mode may be skip, trim or block",
     "rtt.title": "RTT Log",
@@ -491,6 +498,12 @@ module.exports = Object.freeze({
     "sb.writeVerifiedTitle": "Write verified for {name}",
     "sb.connecting": "Connecting",
     "sb.agentConfig": "Agent Configuration",
+    "agent.legacySkillsFound":
+        "EmberProbe Agent Skills are no longer supported. We recommend deleting them and switching to MCP tools.",
+    "agent.legacySkillsRemove": "Delete",
+    "agent.legacySkillsConfirm": "Delete the legacy EmberProbe Agent Skills files and folders listed below?",
+    "agent.legacySkillsRemovalFailed":
+        "Some legacy EmberProbe Skills could not be removed. Review the paths in the sidebar and retry.",
     "agent.fullAccess": "Allow all Agent operations",
     "agent.settingsTitle": "Allow the Agent to change these EmberProbe settings?",
     "agent.settingsApprove": "Apply Settings",
@@ -501,14 +514,7 @@ module.exports = Object.freeze({
     "agent.settingsRttMode":
         "The next RTT start from VS Code will write these channel modes to target RAM. A full buffer in block mode can stall the firmware.",
     "agent.settingsExternalStop": "Apply this change only after stopping the external GDB server.",
-    "sb.agentSkills": "Agent Skills",
     "sb.mcpServer": "MCP server",
-    "skill.installed": "Installed {installed}/{total}",
-    "skill.partial": "Partial {installed}/{total}",
-    "skill.outdated": "Update available",
-    "skill.modified": "Modified",
-    "skill.notInstalled": "Not installed",
-    "skill.noWorkspace": "No workspace",
     "sb.openocdEnv": "OpenOCD Environment",
     "sb.selectPath": "Select Path",
     "sb.recheck": "Recheck",
@@ -516,10 +522,68 @@ module.exports = Object.freeze({
     "sb.memoryRegions": "Other",
     "sb.autoDetectTitle": "Auto-detect Configuration",
     "sb.autoDetectDesc": "Scan the workspace and fill in the settings below",
+    "sb.autoDetectProbeRsDesc": "Find the probe-rs MCU model in the CubeMX project",
     "sb.manualConfig": "Manual Setup",
     "sb.selectElf": "Select ELF Firmware",
     "sb.selectDebugger": "Select Debugger",
-    "sb.selectMcu": "Select MCU Target",
+    "sb.selectMcu": "OpenOCD MCU Target",
+    "native.backend": "Hardware backend",
+    "backend.configurationChanged": "The backend changed. Start this operation again.",
+    "backend.helperPackageInvalid": "The bundled probe-rs component is incomplete. Reinstall the extension.",
+    "backend.helperAbsolutePath": "Set an absolute path for the probe-rs helper in User settings.",
+    "backend.flash": "Flashing is unavailable for this MCU configuration.",
+    "backend.flashCustomTarget":
+        "probe-rs flashing requires a built-in target. Clear the custom target path to use the built-in definition.",
+    "backend.flashSwd": "probe-rs flashing requires SWD. Change the transport to continue.",
+    "backend.flashHelperOld": "Update the probe-rs component to flash this MCU.",
+    "backend.flashRange": "Image load ranges overlap or extend beyond internal Flash.",
+    "backend.flashElfUnmapped":
+        "An ELF section with load data is outside its PT_LOAD segment. Check the linker script.",
+    "backend.flashWorking": "Checking and programming the ELF…",
+    "backend.flashResetFailed": "Programming and verification completed. Reset failed.",
+    "backend.flashUnknown": "Programming was interrupted. Verify Flash before trying again.",
+    "backend.debugHelperOld": "Update the probe-rs component to enable debugging.",
+    "backend.debugSingleCore": "probe-rs debugging requires a single Cortex-M core.",
+    "backend.debugOpenOcdOption": "This configuration uses OpenOCD commands or settings. Select OpenOCD to run it.",
+    "backend.debugPreLaunch": "probe-rs programs Flash before GDB starts. Remove preLaunchCommands or select OpenOCD.",
+    "backend.debugElfMismatch": "Target Flash differs from the selected ELF. Select the ELF that matches the target.",
+    "live.nativeElfMismatch": "Select the ELF verified by the current probe-rs session to read or write variables.",
+    "backend.rttHelperRequired": "Update the probe-rs helper, then start RTT again.",
+    "backend.nativeWordWrites": "probe-rs supports writes to aligned 32-bit variables at fixed addresses.",
+    "backend.nativeWriteNeedsSampling": "Start probe-rs sampling before writing variables.",
+    "backend.nativeWriteUnavailable": "Update the probe-rs helper and reconnect to enable variable writes.",
+    "backend.nativePeripheralRange":
+        "probe-rs supports 8-, 16-, and 32-bit little-endian registers in the standard Cortex-M peripheral range.",
+    "backend.dataBreakpoints": "Data breakpoints are unavailable with probe-rs.",
+    "backend.rtos": "RTOS task inspection is unavailable with probe-rs.",
+    "backend.chip": "To pause or reset a probe-rs target, use a debug session.",
+    "backend.fault": "Reading fault registers requires OpenOCD.",
+    "backend.switchToOpenOcd": "Switch to OpenOCD",
+    "backend.selectUsb": "Select a USB probe with a verifiable serial number in the sidebar.",
+    "backend.passiveHelperOld":
+        "This probe-rs helper cannot attach passively. Update the configured helper or clear its path to use the bundled version.",
+    "backend.nativeProbeMissing":
+        "probe-rs could not find the selected probe. Check the USB connection and permissions.",
+    "backend.nativeProbeAmbiguous":
+        "Multiple USB probes match the selected device. Connect only the probe you want to use.",
+    "backend.usbRequired": "Select a supported USB probe with a serial number in the sidebar.",
+    "backend.nativeProbeInventoryIncomplete":
+        "USB enumeration could not confirm the selected probe. Refresh Connected probes and try again.",
+    "backend.helperUnavailable": "The probe-rs helper is unavailable. Check the installation or switch to OpenOCD.",
+    "backend.legacy":
+        "The previous probe-rs sampling setting is retired. Choose a hardware backend in MCU Configuration.",
+    "native.chip": "probe-rs MCU model",
+    "native.chooseBackend": "Choose the workspace hardware backend",
+    "native.chooseChip": "Search probe-rs chip models or families (single-core Cortex-M)",
+    "native.pickChip": "Select MCU Model",
+    "native.chipRequired": "Select the exact probe-rs MCU model under MCU Configuration.",
+    "native.detectedChip": "Set the probe-rs MCU model to {chip} from {project}.",
+    "native.detectNoProject": "No CubeMX project was selected.",
+    "native.detectNoModel": "Could not read an MCU model from {project}.",
+    "native.detectNoMatch": "No probe-rs target matches {model} in {project}.",
+    "native.detectAmbiguousChip": "Could not determine a unique probe-rs target from {project}.",
+    "native.openocdFeatures": "Sampling, writes, peripherals, RTT, Flash and debugging",
+    "native.ramFeatures": "Sampling, writes, peripherals, RTT, Flash and single-core debugging on compatible targets",
     "sb.otherConfig": "Other Configuration",
     "sb.debug": "Debug With Reset",
     "sb.attachDebug": "Debug Without Reset",
@@ -559,6 +623,8 @@ module.exports = Object.freeze({
     "peripheral.loading": "Loading SVD peripherals…",
     "peripheral.enableHint": "Choose an SVD under Other Configuration to browse registers.",
     "peripheral.needSampling": "Start sampling or debugging before accessing peripheral registers",
+    "peripheral.nativeHelperRequired":
+        "Update the probe-rs helper and restart sampling to access peripheral registers.",
     "peripheral.sampling": "Sampling active · open registers refresh at up to 20 Hz",
     "peripheral.running": "Debugging · writable, pause to update",
     "peripheral.paused": "Target paused · select a register to read it",
@@ -666,11 +732,11 @@ module.exports = Object.freeze({
     "sb.writeVerifyFailedHalted":
         "The value read back still differs while the target was halted; check RAM accessibility, MPU/cache configuration and the debug connection",
     "sb.writeRisk.subword":
-        "This is a {bits}-bit variable. During standalone sampling, a write briefly halts a running CPU and may affect real-time tasks. If the target is running under a debugger, pause it before writing.",
+        "This is a {bits}-bit variable. During standalone OpenOCD sampling, a write briefly halts a running CPU and may affect real-time tasks. If the target is running under a debugger, pause it before writing.",
     "sb.writeRisk.unaligned":
-        "This variable's address is misaligned for 4-byte access. During standalone sampling, a write briefly halts a running CPU and may affect real-time tasks. If the target is running under a debugger, pause it before writing.",
+        "This variable's address is misaligned for 4-byte access. During standalone OpenOCD sampling, a write briefly halts a running CPU and may affect real-time tasks. If the target is running under a debugger, pause it before writing.",
     "sb.writeRisk.wide":
-        "This is a {bits}-bit variable. During standalone sampling, a write briefly halts a running CPU and may affect real-time tasks. If the target is running under a debugger, pause it before writing.",
+        "This is a {bits}-bit variable. During standalone OpenOCD sampling, a write briefly halts a running CPU and may affect real-time tasks. If the target is running under a debugger, pause it before writing.",
     "sb.invalidWriteValue": "Enter an in-range decimal integer",
     "sb.writeValueOutOfRange": "Not written: {value} is outside the {type} range [{min}, {max}]",
     "sb.writeValueNotInteger": "Not written: {type} accepts integers only, and {value} is not one",
@@ -717,6 +783,7 @@ module.exports = Object.freeze({
     "chip.transport": "Transport",
     "chip.targetVoltage": "Target Voltage",
     "chip.voltageUnsupported": "Not readable",
+    "chip.configuredModel": "Configured MCU model",
     "chip.target": "Target",
     "chip.haltReason": "Halt Reason",
     "chip.regInfo": "Register Info",
@@ -921,8 +988,6 @@ module.exports = Object.freeze({
     "run.downloadSuccess": "Download complete",
     "run.notFound": "OpenOCD not found: {path}",
     "msg.openWorkspaceFirst": "Open a workspace first",
-    "msg.skillsDiffers": "Installed Agent Skills differ from the bundled version; reinstall to upgrade",
-    "msg.skillsManage": "Manage",
     "msg.csvExporting": "Exporting CSV: {file}",
     "msg.revealInFolder": "Show in Folder",
     "msg.noElfFound": "No .elf files found!",
@@ -966,6 +1031,8 @@ module.exports = Object.freeze({
     "live.debugStartTimeout": "Debug startup timed out; OpenOCD was released",
     "live.debugSharedConnecting": "Connecting to the shared OpenOCD service…",
     "live.debugRuntimeSampling": "Sampling",
+    "live.nativeSamplingDegraded":
+        "Runtime sampling stopped. Debugging remains connected. Update the watch list to retry.",
     "live.debugTclDegraded":
         "Sampling is temporarily unavailable while the target is running under the debugger. Pause it to read current values.",
     "live.runtimeAddressRejected": "Runtime watch storage must be in a verified ELF memory range",
@@ -984,6 +1051,11 @@ module.exports = Object.freeze({
     "live.samplingReconnecting": "Sampling timed out. Reconnecting to the same probe and target…",
     "live.needConfig": "Select a debugger and MCU target first",
     "live.needVar": "Add a variable to watch first",
+    "live.xrdapFallbackOpenocd": "XR-DAP sampling could not start. Sampling with OpenOCD.",
+    "live.xrdapClockFallback": "XR-DAP could not access the target at {from} kHz; sampling restarted at {to} kHz",
+    "live.xrdapReadRecovering": "XR-DAP reads keep failing. Reconnecting to the probe and restarting sampling…",
+    "live.xrdapReadFailed": "XR-DAP reads failed and automatic recovery was unsuccessful. Sampling stopped.",
+    "live.xrdapProbeStopped": "The XR-DAP probe stopped sampling.",
     "live.expandToSample": "Sampling starts when a watched variable is expanded",
     "live.notReady":
         'OpenOCD not ready: run "EmberProbe: Check OpenOCD Environment" from the command palette to check the environment or select a usable path',
@@ -992,19 +1064,8 @@ module.exports = Object.freeze({
     "live.probeDisconnected": "Debugger disconnected; live sampling stopped automatically",
     "live.disconnecting": "Sampling stopped; closing the probe connection…",
     "live.connectionClosed": "Sampling connection closed",
-    "approval.denied": "The user did not approve this operation",
-    "approval.skills":
-        "Workspace skills differ from the extension version. Allow the current contents to call the Agent Bridge?",
-    "approval.skillsAllow": "Allow this version for this session",
-    "approval.skillsUpdated":
-        "Workspace EmberProbe skills were updated to the extension's version; this call came from the old scripts and was not run",
-    "approval.skillsUpdatedAction": "Run the same skill command again; it will use the updated scripts.",
-    "approval.skillsCustom":
-        "An agent is running EmberProbe skill scripts from a location the extension does not manage. Allow the current contents to call the Agent Bridge?",
     "agent.auditChannel": "EmberProbe Agent Bridge",
     "agent.workspaceAccess": "Workspace Agent access",
-    "agent.legacyGlobal": "Legacy global EmberProbe skills found (version {version}); they are no longer maintained",
-    "agent.cleanup": "Clean up",
     "mcp.pickClient": "Choose the client to install the EmberProbe MCP server into",
     "mcp.client.copilot": "GitHub Copilot",
     "mcp.client.claude": "Claude Code",
@@ -1064,8 +1125,6 @@ module.exports = Object.freeze({
         "WorkBuddy configuration copied. Merge mcpServers.emberprobe into the active WorkBuddy MCP configuration, then enable EmberProbe in Connectors.",
     "mcp.configCopied.dsh":
         "DSH configuration copied: save as emberprobe.cordis.yml and run dsh web --patch <file-path>; enable Agent access for this workspace in EmberProbe",
-    "agent.cleanupConfirm":
-        "Remove the EmberProbe skills from ~/.agents/skills? Only entries listed in the EmberProbe manifest are deleted.",
     "live.elfFirst": "Select an ELF firmware in the sidebar first",
     "live.elfReadFail": "Cannot read ELF: {path}",
     "live.elfTooLarge": "ELF exceeds the {limit} MiB safety limit and was not parsed: {path}",
@@ -1281,7 +1340,6 @@ module.exports = Object.freeze({
     "err.RUNTIME_WRITE_DISABLED": "This runtime write is not allowed on the current connection.",
     "err.SAMPLING_HOST_BACKLOG":
         "The extension host was busy for too long; the oldest buffered samples were dropped and the waveform shows a gap. Sampling continues.",
-    "err.SKILLS_CHANGED_DURING_APPROVAL": "The skills changed during approval; review them again.",
     "err.STALE_LAYOUT_HANDLE": "The ELF changed; expand it again.",
     "err.STALE_PROBE_LEASE": "The probe lease is no longer active; try again.",
     "err.SVD_BUDGET_EXCEEDED": "SVD expansion exceeded its safety budget.",
@@ -1359,5 +1417,12 @@ module.exports = Object.freeze({
     "egg.v095.creditsTitle": "Special Thanks",
     "egg.v095.githubCredits": "GitHub Issues & PRs",
     "egg.v095.communityCredits": "QQ Issues",
-    "egg.v095.footnote": "And you, right in front of the screen"
+    "egg.v095.footnote": "And you, right in front of the screen",
+    "backend.switchPending": "Backend change is pending; stop the active probe session to apply it.",
+    "backend.externalUnsupported": "This operation is not supported by an external GDB server.",
+    "backend.externalDisabled": "Enable emberprobe.experimental.externalGdb.enabled in Settings first.",
+    "err.BACKEND_UNSUPPORTED": "The active hardware backend does not support this operation.",
+    "err.BACKEND_BLOCKED": "The active hardware backend is not ready for this operation.",
+    "err.BACKEND_NOT_FOUND": "The requested hardware backend is not available.",
+    "err.ENDPOINT_INVALID": "The debug probe endpoint address is invalid."
 });

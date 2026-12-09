@@ -6,9 +6,9 @@ const {
     openOcdEnvironment,
     findScriptsRoot,
     resolveConfigFile
-} = require("../../skills/_emberprobe/openocd-launch");
-const { normalizeProbeSerial } = require("../../skills/_emberprobe/probe-connection");
-const { decodeOutput } = require("../../skills/_emberprobe/tool-output");
+} = require("../hardware/openocdLaunch");
+const { normalizeProbeSerial } = require("../hardware/probeConnection");
+const { decodeOutput } = require("../toolOutput");
 
 function run(executable, args, cwd) {
     return new Promise((resolve, reject) =>

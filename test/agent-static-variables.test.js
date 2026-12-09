@@ -11,17 +11,13 @@ const zlib = require("zlib");
 const elf = require("../src/elfSymbols");
 const { loadProvider } = require("./helpers/load-provider");
 const { createWorkerElfService } = require("./helpers/elf-service");
-const { variableErrorDiagnostics } = require("../skills/_emberprobe/agent-client");
-const { withVariableErrors, parseSymbolsBuffer } = require("../skills/mcu-variables/scripts/read");
 const fixture = require("./fixtures/cpp-static-objects.json");
 
 const buffer = zlib.inflateSync(Buffer.from(fixture.elf, "base64"));
 
 // Untyped .bss statics are visible; mapping symbols and linker markers are not.
-for (const names of [
-    elf.parseElfSymbols(buffer).symbols.map((symbol) => symbol.name),
-    parseSymbolsBuffer(buffer).map((symbol) => symbol.name)
-]) {
+{
+    const names = elf.parseElfSymbols(buffer).symbols.map((symbol) => symbol.name);
     for (const name of ["_ZL3ep7", "_ZN3app6objectE", "_ZL6s_anon", "counter", "c_plain"])
         assert(names.includes(name), `${name} must be listed: ${names.join(",")}`);
     assert(!names.some((name) => name.startsWith("$") || name.startsWith("__bss") || name === "_end"), names.join());
@@ -160,20 +156,6 @@ for (const names of [
         service.layout = layout;
         object.compositeLayout = savedLayout;
 
-        // Skill output enriches each failed variable with the shared diagnostic fields.
-        assert.strictEqual(withVariableErrors(named, "variables.read"), named);
-        const enriched = withVariableErrors(partial, "variables.read");
-        assert.strictEqual(enriched.partial, true);
-        assert.strictEqual(enriched.values.counter.value, 5);
-        assert.deepStrictEqual(
-            enriched.variableErrors.map((entry) => [entry.requestedName, entry.code, entry.category]),
-            [
-                ["does_not_exist", "VARIABLE_NOT_FOUND", "variable_resolution"],
-                ["counter.bad", "INVALID_VARIABLE_PATH", "variable_resolution"]
-            ]
-        );
-        assert(enriched.variableErrors.every((entry) => entry.suggestedActions.length && entry.likelyCause));
-        assert.deepStrictEqual(variableErrorDiagnostics({}), []);
         console.log("agent static variables ok");
     } finally {
         service.invalidate();

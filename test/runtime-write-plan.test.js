@@ -23,7 +23,7 @@ const { WRITE_GUARD } = require("../src/writeAccess");
 const { normalizeWatchList } = require("../src/validation");
 const { RuntimeObjectReader } = require("../src/services/runtimeObjectReader");
 const { WriteAuthorization, fingerprintWritePlan, writeConnectionIdentity } = require("../src/writeAuthorization");
-const { connectionIdentity } = require("../skills/_emberprobe/probe-connection");
+const { connectionIdentity } = require("../src/hardware/probeConnection");
 
 function fixture(rootType = 1) {
     const base = 0x20000000;
