@@ -152,6 +152,12 @@ module.exports = Object.freeze({
     "probe.noDefaultConfig":
         "This kind of probe has no default interface script; choose its cfg under Select debugger first.",
     "probe.noSerialShort": "no serial",
+    "probe.aliasLabel": "Alias",
+    "probe.aliasValue": "Alias: {alias}",
+    "probe.editAlias": "Edit probe alias",
+    "probe.aliasUnavailable": "An alias requires a unique, reliable USB serial number.",
+    "probe.aliasPrompt": "Enter up to {max} characters. Submit an empty alias to clear it.",
+    "probe.aliasTooLong": "Use at most {max} characters.",
     "probe.otherFamily": "selecting it switches to {name}",
     "probe.driverManual": "Driver: manual",
     "probe.driverManualHint":

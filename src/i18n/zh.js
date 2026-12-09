@@ -141,6 +141,12 @@ module.exports = Object.freeze({
     "probe.selectionGone": "所选调试器已断开。",
     "probe.noDefaultConfig": "这类调试器没有默认接口脚本，请先在“选择调试器”中选择对应的 cfg。",
     "probe.noSerialShort": "无序列号",
+    "probe.aliasLabel": "备注",
+    "probe.aliasValue": "备注：{alias}",
+    "probe.editAlias": "编辑调试器备注",
+    "probe.aliasUnavailable": "只有具备唯一且可靠的 USB 序列号的调试器才能设置备注。",
+    "probe.aliasPrompt": "最多输入 {max} 个字符。提交空白内容可清除备注。",
+    "probe.aliasTooLong": "请输入不超过 {max} 个字符的备注。",
     "probe.otherFamily": "选择后将切换为 {name}",
     "probe.driverManual": "驱动需手动处理",
     "probe.driverManualHint":

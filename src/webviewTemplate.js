@@ -35,6 +35,7 @@ const PAGE_PRELUDE = {
     sidebar: [
         "configuration.js",
         "chipView.js",
+        "probeCard.js",
         "memoryView.js",
         "openocdCard.js",
         "peripherals.js",

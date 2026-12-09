@@ -3,7 +3,7 @@ const validation = require("../validation");
 const { resolveJlinkDriverTarget } = require("./jlinkDriverChoice");
 const { ProbeSelectionStore } = require("./probeSelectionStore");
 const { ProbeInventoryService } = require("./probeInventoryService");
-const { probeFamily } = require("../hardware/probeConnection");
+const { normalizeProbeSerial, probeFamily, trustedSerial } = require("../hardware/probeConnection");
 const {
     describeTargetIdentity,
     describeTargetCore,
@@ -15,6 +15,33 @@ const { PROBE_OPERATIONS } = require("../probeCoordinator");
 // Operations that hold the workspace's probe; the refresh's own chip reads do not.
 const PROBE_OPERATIONS_IN_USE = PROBE_OPERATIONS.filter((name) => name !== "targetScan");
 const JLINK_DRIVER_WARNING_IGNORED_KEY = "mcu.jlinkDriverWarningIgnored";
+const ALIAS_MAX_LENGTH = 80;
+
+// Only unique, reliable USB serials identify a probe across sessions. An OS path is only a card locator.
+function probeAliasKeys(inventory) {
+    const keys = new Map();
+    const counts = new Map();
+    for (const device of inventory?.available ? inventory.devices || [] : []) {
+        if (!device.family) continue;
+        let serial;
+        try {
+            serial = normalizeProbeSerial(trustedSerial(device, device.family), device.family);
+        } catch {
+            continue;
+        }
+        if (!serial) continue;
+        const key = "mcu.probeAlias." + JSON.stringify([device.family, serial]);
+        keys.set(device.id, key);
+        // The native catalog may collapse duplicate entries to one row and mark it ambiguous.
+        counts.set(key, (counts.get(key) || 0) + (device.nativeAmbiguous ? 2 : 1));
+    }
+    for (const [id, key] of keys) if (counts.get(key) !== 1) keys.delete(id);
+    return keys;
+}
+
+function normalizeProbeAlias(value) {
+    return value.replace(/\s+/gu, " ").trim();
+}
 
 // The sidebar's connected probe list: the inventory monitor, the chip each listed probe reads, the workspace's probe
 // selection, and the J-Link USB driver warning and switch. host is the MainViewProvider.
@@ -119,6 +146,14 @@ class ConnectedProbes {
             debugger: debuggerCfg,
             ...this.inventory().describe({ probe: debuggerCfg, probeSerial, successfulConnection }, inventory)
         };
+        const aliasKeys = probeAliasKeys(inventory);
+        const globalState = this.host._context.globalState;
+        view.devices = view.devices.map((device) => {
+            const key = aliasKeys.get(device.id);
+            if (!key) return { ...device, canEditAlias: false };
+            const alias = globalState?.get(key);
+            return { ...device, canEditAlias: true, ...(typeof alias === "string" && alias ? { alias } : {}) };
+        });
         // Target chips come from operations; without the connection service there are none to show.
         if (!service) return view;
         Object.assign(view, service.describeTargetState(mcuCore));
@@ -267,8 +302,15 @@ class ConnectedProbes {
     async refresh() {
         if (this.driverSwitching) return null;
         const revision = (this._revision = (this._revision || 0) + 1);
+        const configuration = this.host._samplingConfiguration;
+        const generation = configuration?.currentGeneration();
         const inventory = await this.scan();
-        if (this.driverSwitching || revision !== this._revision) return null;
+        if (this.driverSwitching || revision !== this._revision || generation !== configuration?.currentGeneration())
+            return null;
+        this.aliasInventory = { inventory, generation };
+        return this.publish(inventory);
+    }
+    publish(inventory) {
         const view = this.view(inventory);
         const message = JSON.stringify({ type: "connectedProbes", ...view });
         // Rebuilding the list would close a dropdown the user has open; only post changes.
@@ -285,6 +327,45 @@ class ConnectedProbes {
             }
         }
         return view;
+    }
+    async editAlias(deviceId) {
+        const configuration = this.host._samplingConfiguration;
+        const generation = configuration?.currentGeneration();
+        const latest = () => {
+            const snapshot = this.aliasInventory;
+            if (!snapshot || snapshot.generation !== generation || configuration?.currentGeneration() !== generation)
+                return undefined;
+            return snapshot.inventory;
+        };
+        const unavailable = () =>
+            Object.assign(new Error("A unique USB serial is required to label this probe"), {
+                i18nKey: "probe.aliasUnavailable"
+            });
+        if (!validation.connectedProbeId(deviceId)) throw unavailable();
+        const key = probeAliasKeys(latest()).get(deviceId);
+        if (!key) throw unavailable();
+        const storage = this.host._context.globalState;
+        const value = await this._vscode.window.showInputBox({
+            title: this.host._t("probe.editAlias"),
+            prompt: this.host._t("probe.aliasPrompt", { max: ALIAS_MAX_LENGTH }),
+            value: storage.get(key, ""),
+            validateInput: (input) => {
+                if (normalizeProbeAlias(input).length > ALIAS_MAX_LENGTH)
+                    return this.host._t("probe.aliasTooLong", { max: ALIAS_MAX_LENGTH });
+                return undefined;
+            }
+        });
+        if (value === undefined) return;
+        const alias = normalizeProbeAlias(value);
+        if (alias.length > ALIAS_MAX_LENGTH)
+            throw Object.assign(new Error("Probe alias is too long"), {
+                i18nKey: "probe.aliasTooLong",
+                i18nParams: { max: ALIAS_MAX_LENGTH }
+            });
+        if (probeAliasKeys(latest()).get(deviceId) !== key) throw unavailable();
+        await storage.update(key, alias || undefined);
+        const inventory = latest();
+        if (inventory) this.publish(inventory);
     }
     // Opens the sidebar's connected probe list where the user picks the probe an operation could not choose.
     reveal() {

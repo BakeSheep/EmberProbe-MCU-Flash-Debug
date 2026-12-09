@@ -130,9 +130,15 @@
         // Auto forgets the saved device; the mock then uses the first probe as the automatic choice.
         var probeAutomatic = false;
         var probeDrivers = {};
+        const probeAliases = new Map();
+        const normalizeAlias = (value) => value.replace(/\s+/gu, " ").trim();
 
         function publishProbes() {
             const devices = data.connectedProbes(selectedProbe, probeDrivers, probeAutomatic, probesRead);
+            for (const device of devices.devices) {
+                device.canEditAlias = !!device.trustedSerial;
+                device.alias = probeAliases.get(device.id) || "";
+            }
             devices.debugger = configuration.values.debugger;
             if (!selectedProbe) {
                 devices.state = "none";
@@ -995,6 +1001,28 @@
                     configuration.publish();
                     publishProbes();
                     send({ type: "commandSuccess", cmd: "selectConnectedProbe" });
+                    break;
+                }
+                case "editProbeAlias": {
+                    const device = probes.find((probe) => probe.id === message.deviceId);
+                    if (!device?.serial) break;
+                    const max = 80;
+                    inputBox(
+                        {
+                            title: tr("probe.editAlias"),
+                            prompt: tr("probe.aliasPrompt", { max }),
+                            value: probeAliases.get(device.id) || "",
+                            validate: (value) =>
+                                normalizeAlias(value).length > max ? tr("probe.aliasTooLong", { max }) : ""
+                        },
+                        (value) => {
+                            if (value === undefined) return;
+                            const alias = normalizeAlias(value);
+                            if (alias) probeAliases.set(device.id, alias);
+                            else probeAliases.delete(device.id);
+                            publishProbes();
+                        }
+                    );
                     break;
                 }
                 case "refreshConnectedProbes":
