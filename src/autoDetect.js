@@ -151,6 +151,10 @@ async function detectMcu(vscode, options = {}) {
     const resolved = targets.resolveTarget(entries, { preferred: options.ioc });
     const available = Array.isArray(options.targets) && options.targets.length ? new Set(options.targets) : null;
     if (!available) return { ...resolved, unavailable: "" };
+    if (!resolved.target && resolved.family && !resolved.candidates.length) {
+        const matched = targets.matchAvailableTargets(resolved, options.targets);
+        if (matched.candidates.length) return { ...resolved, ...matched, unavailable: "" };
+    }
     const candidates = resolved.candidates.filter((cfg) => available.has(cfg));
     if (resolved.target && !available.has(resolved.target))
         return { ...resolved, target: "", candidates, unavailable: resolved.target };
@@ -177,7 +181,8 @@ async function detectWorkspace(vscode, options = {}) {
         detectDebugger(options)
     ]);
     const { elf, rejected } = targets.chooseElf(images, {
-        target: mcu.target || options.mcu || "",
+        target: mcu.target || (mcu.arch ? "" : options.mcu || ""),
+        arch: mcu.arch || "",
         projectDir: mcu.projectDir
     });
     return {

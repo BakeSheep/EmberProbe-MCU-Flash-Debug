@@ -381,6 +381,79 @@ const noProbe = async () => ({ probe: "", candidates: [], notes: [] });
             );
             fs.rmSync(cubeRoot, { recursive: true });
         });
+        await scenario(
+            "Recognize HPMicro projects without misidentifying them as ESP32 and match available HPM scripts",
+            async () => {
+                const hpmRoot = path.join(root, "hpm6750-app");
+                const cmake = write(
+                    hpmRoot,
+                    "CMakeLists.txt",
+                    [
+                        "cmake_minimum_required(VERSION 3.13)",
+                        "set(BOARD hpm6750evk2)",
+                        "find_package(hpm-sdk REQUIRED HINTS $ENV{HPM_SDK_BASE})",
+                        "project(hello_world)"
+                    ].join("\n")
+                );
+                // Nested middleware mentioning esp32 must never hijack an HPM project.
+                write(
+                    hpmRoot,
+                    "middleware/esp_hosted_mcu/CMakeLists.txt",
+                    "set(IDF_TARGET esp32)\nadd_definitions(-DESP32)\n"
+                );
+                const riscvElf = write(hpmRoot, "build/demo.elf", elfHeader(243), 100);
+                write(hpmRoot, "tools/other.elf", elfHeader(40), 200);
+                const v = fakeVscode(hpmRoot);
+
+                // Bundled OpenOCD without HPM scripts leaves MCU empty (never esp32.cfg) and still picks RISC-V ELF.
+                const bundled = await autoDetect.detectWorkspace(v, {
+                    detectProbe: noProbe,
+                    mcu: "esp32.cfg",
+                    targets: ["stm32f4x.cfg", "esp32.cfg"]
+                });
+                assert.strictEqual(bundled.mcu, "");
+                assert.strictEqual(bundled.mcuUnavailable, "");
+                assert.deepStrictEqual(bundled.mcuCandidates, []);
+                assert.strictEqual(bundled.mcuSource, cmake);
+                assert.strictEqual(bundled.elf, riscvElf);
+
+                // Custom OpenOCD with a matching single HPM script selects it automatically.
+                const single = await autoDetect.detectWorkspace(v, {
+                    detectProbe: noProbe,
+                    targets: ["stm32f4x.cfg", "esp32.cfg", "hpm6750-single-core.cfg"]
+                });
+                assert.strictEqual(single.mcu, "hpm6750-single-core.cfg");
+                assert.strictEqual(single.elf, riscvElf);
+
+                // Multiple matching HPM scripts are offered as candidates instead of guessing.
+                const multi = await autoDetect.detectWorkspace(v, {
+                    detectProbe: noProbe,
+                    targets: ["esp32.cfg", "hpm6750-dual-core.cfg", "hpm6750-single-core.cfg"]
+                });
+                assert.strictEqual(multi.mcu, "");
+                assert.deepStrictEqual(multi.mcuCandidates, ["hpm6750-dual-core.cfg", "hpm6750-single-core.cfg"]);
+
+                // HPM5361 matches a series script such as hpmicro/hpm5300.cfg.
+                write(hpmRoot, "CMakeLists.txt", "set(BOARD hpm5361evk)\nfind_package(hpm-sdk REQUIRED)\n");
+                const series = await autoDetect.detectWorkspace(v, {
+                    detectProbe: noProbe,
+                    targets: ["esp32.cfg", "hpmicro/hpm5300.cfg"]
+                });
+                assert.strictEqual(series.mcu, "hpmicro/hpm5300.cfg");
+                assert.strictEqual(targets.targetArch("hpmicro/hpm5300.cfg"), "riscv");
+
+                // Generic hpm-sdk root CMake without BOARD still suppresses nested esp32 references.
+                write(hpmRoot, "CMakeLists.txt", "find_package(hpm-sdk REQUIRED)\nproject(app)\n");
+                const genericSdk = await autoDetect.detectWorkspace(v, {
+                    detectProbe: noProbe,
+                    targets: ["esp32.cfg", "hpmicro/hpm5300.cfg"]
+                });
+                assert.strictEqual(genericSdk.mcu, "");
+                assert.strictEqual(genericSdk.mcuUnavailable, "");
+                assert.strictEqual(genericSdk.elf, riscvElf);
+                fs.rmSync(hpmRoot, { recursive: true });
+            }
+        );
         await scenario("Read the CubeMX part number and match exact probe-rs targets or package variants", async () => {
             const project = write(
                 root,

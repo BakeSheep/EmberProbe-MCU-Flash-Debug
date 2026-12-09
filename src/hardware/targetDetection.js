@@ -150,6 +150,10 @@ const TARGET_RULES = Object.freeze([
     rule(`${B}rp2040`, "rp2040.cfg", "rp2040", "arm"),
     // RP2350 boots either Cortex-M33 or Hazard3 RISC-V images.
     rule(`${B}rp2350`, "rp2350.cfg", "rp2350", ""),
+    // HPMicro RISC-V MCUs (HPM5xxx / HPM6xxx) and hpm-sdk projects. OpenOCD target scripts are
+    // matched dynamically against the configured OpenOCD when present; otherwise target stays empty.
+    rule(`${B}hpm[56][0-9a-z]{3}`, "", "hpm", "riscv", true),
+    rule(`${B}hpm(?:[-_]sdk|icro)(?![a-z0-9])`, "", "hpm", "riscv"),
     rule(`${B}esp32[-_]?s3`, "esp32s3.cfg", "esp32s3", "xtensa"),
     rule(`${B}esp32[-_]?s2`, "esp32s2.cfg", "esp32s2", "xtensa"),
     // RISC-V ESP32 variants; their scripts ship with Espressif's OpenOCD only.
@@ -254,7 +258,8 @@ const DEVICE_FIELDS = Object.freeze([
     /OGChipSelectEditMenu<\/name>\s*<state>([^<\t]+)/i,
     /option\.target_mcu"[^>]*?\bvalue="([^"]+)"/i,
     /^\s*board_build\.mcu\s*=\s*(\S+)/im,
-    /^CONFIG_IDF_TARGET\s*=\s*"([^"]+)"/m
+    /^CONFIG_IDF_TARGET\s*=\s*"([^"]+)"/m,
+    /^\s*set\(\s*(?:BOARD|HPM_SOC)\s+"?(hpm[56][0-9a-z_-]+)"?\b/im
 ]);
 
 function deviceField(text) {
@@ -293,13 +298,70 @@ function candidatesFor(rules) {
     return [...new Set([...byFamily.values()].map((rule) => rule.cfg).filter(Boolean))];
 }
 
+function pathDepth(file) {
+    return String(file || "").split(/[\\/]/).length;
+}
+
+const HPM_CHIP_PATTERN = new RegExp(`${B}(hpm[56][0-9a-z]{3})`, "gi");
+
+function extractFamilyChips(family, sources) {
+    if (family !== "hpm") return [];
+    const chips = new Set();
+    for (const entry of sources) {
+        const text = entry.device || `${path.basename(String(entry.file || ""))}\n${String(entry.text || "")}`;
+        for (const match of text.matchAll(HPM_CHIP_PATTERN)) chips.add(match[1].toLowerCase());
+    }
+    return [...chips];
+}
+
+function matchesScriptPrefix(stem, prefix) {
+    return stem === prefix || stem.startsWith(`${prefix}-`) || stem.startsWith(`${prefix}_`);
+}
+
+function matchAvailableTargets(resolved, availableTargets) {
+    if (!resolved || resolved.family !== "hpm" || !Array.isArray(availableTargets) || !availableTargets.length)
+        return { target: "", candidates: [] };
+    const chips = Array.isArray(resolved.chips) ? resolved.chips : [];
+    if (!chips.length) return { target: "", candidates: [] };
+    const stemOf = (cfg) => path.posix.basename(String(cfg || ""), ".cfg").toLowerCase();
+    let matched = [];
+    if (chips.length === 1) {
+        matched = availableTargets.filter((cfg) => matchesScriptPrefix(stemOf(cfg), chips[0]));
+    }
+    if (!matched.length) {
+        const seriesList = [...new Set(chips.map((chip) => chip.slice(0, 5)))];
+        if (seriesList.length === 1) {
+            const series = seriesList[0];
+            matched = availableTargets.filter((cfg) => {
+                const stem = stemOf(cfg);
+                return (
+                    matchesScriptPrefix(stem, `${series}00`) ||
+                    matchesScriptPrefix(stem, `${series}xx`) ||
+                    matchesScriptPrefix(stem, `${series}x`) ||
+                    matchesScriptPrefix(stem, series)
+                );
+            });
+        }
+    }
+    return { target: matched.length === 1 ? matched[0] : "", candidates: matched };
+}
+
 /**
  * @param {Array<{ file: string, text: string }>} entries ordered by orderProjectFiles
  * @param {{ preferred?: string }} [options] a user-selected project file that decides alone
- * @returns {{ target: string, source: string, device: string, candidates: string[], projectDir: string }}
+ * @returns {{ target: string, source: string, device: string, family: string, arch: string, chips: string[], candidates: string[], projectDir: string }}
  */
 function resolveTarget(entries, options = {}) {
-    const empty = { target: "", source: "", device: "", candidates: [], projectDir: "" };
+    const empty = {
+        target: "",
+        source: "",
+        device: "",
+        family: "",
+        arch: "",
+        chips: [],
+        candidates: [],
+        projectDir: ""
+    };
     const analyzed = entries.map((entry) => ({ ...entry, ...analyzeProjectFile(entry.file, entry.text) }));
     const preferred = options.preferred && analyzed.find((entry) => samePath(entry.file, options.preferred));
     if (preferred) {
@@ -314,10 +376,12 @@ function resolveTarget(entries, options = {}) {
         for (const entry of members) for (const cfg of entry.ambiguous) ambiguous.add(cfg);
         const deciding = members.filter((entry) => entry.rules.length);
         if (!deciding.length) continue;
-        const rules = deciding.flatMap((entry) => entry.rules);
+        const minDepth = Math.min(...deciding.map((entry) => pathDepth(entry.file)));
+        const shallowest = deciding.filter((entry) => pathDepth(entry.file) === minDepth);
+        const rules = shallowest.flatMap((entry) => entry.rules);
         const { rule } = mergeRules(rules);
         if (!rule) return { ...empty, candidates: candidatesFor(rules) };
-        return decidedTarget(rule, deciding);
+        return decidedTarget(rule, shallowest);
     }
     return { ...empty, candidates: [...ambiguous] };
 }
@@ -329,6 +393,9 @@ function decidedTarget(rule, sources) {
         target: rule.cfg,
         source: sources[0].file,
         device: sources.find((entry) => entry.device)?.device || "",
+        family: rule.family,
+        arch: rule.arch,
+        chips: extractFamilyChips(rule.family, sources),
         candidates: rule.cfg ? [rule.cfg] : [],
         projectDir: projectDirs.length === 1 ? projectDirs[0] : ""
     };
@@ -350,7 +417,11 @@ function targetArch(cfg) {
     if (!value) return "";
     const rule = TARGET_RULES.find((candidate) => candidate.cfg === value);
     if (rule) return rule.arch;
-    return /riscv|esp32[chp]\d/i.test(value) ? "riscv" : /esp32|xtensa/i.test(value) ? "xtensa" : "";
+    return /riscv|esp32[chp]\d|(?:^|\/)hpm[56][0-9a-z]/i.test(value)
+        ? "riscv"
+        : /esp32|xtensa/i.test(value)
+          ? "xtensa"
+          : "";
 }
 
 const ELF_MACHINES = Object.freeze({ 40: "arm", 94: "xtensa", 243: "riscv" });
@@ -375,11 +446,11 @@ function isInside(file, dir) {
  * then images with debug info win over newer stripped (Release) images. `dwarf` is only
  * `false` when the section headers were checked; unknown ranks like an image with DWARF.
  * @param {Array<{ file: string, mtimeMs: number, arch: string, dwarf?: boolean }>} images
- * @param {{ target?: string, projectDir?: string }} [options]
+ * @param {{ target?: string, arch?: string, projectDir?: string }} [options]
  * @returns {{ elf: string, rejected: string[] }}
  */
 function chooseElf(images, options = {}) {
-    const expected = targetArch(options.target);
+    const expected = targetArch(options.target) || options.arch || "";
     const compatible = images.filter((image) => !expected || !image.arch || image.arch === expected);
     const rejected = images.filter((image) => !compatible.includes(image)).map((image) => image.file);
     const ranked = compatible
@@ -416,6 +487,7 @@ module.exports = {
     deviceField,
     analyzeProjectFile,
     resolveTarget,
+    matchAvailableTargets,
     targetFromText,
     targetArch,
     elfHeaderInfo,

@@ -374,7 +374,7 @@ async function preflight(options, deps = {}) {
             notes.push(`Multiple MCU targets detected (${inferred.candidates.join(", ")}). Specify target explicitly.`);
     }
     if (!elf) {
-        elf = findNewestElf(root, { target, projectDir: inferred.projectDir });
+        elf = findNewestElf(root, { target, arch: target ? "" : inferred.arch, projectDir: inferred.projectDir });
         sources.elf = elf ? "auto" : "none";
     }
     if (!probe) {
