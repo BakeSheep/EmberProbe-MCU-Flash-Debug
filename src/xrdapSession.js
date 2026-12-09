@@ -318,7 +318,13 @@ class XrDapSamplingSession {
             xrdapSkippedTicks: this._lastSkipped,
             xrdapFailedValues: this._lastFailedValues,
             xrdapBacklogBytes: this._backlogBytes,
-            xrdapRingBytes: this._ringBytes
+            xrdapRingBytes: this._ringBytes,
+            xrdapMaxItems: this._maxReadItems,
+            xrdapOverflowCount: compiled
+                ? compiled.hostItems.filter(
+                      (item) => !item.runtimeLayout && !item.runtimeExpanded && !item.runtimeSeparateRead
+                  ).length
+                : 0
         };
     }
 

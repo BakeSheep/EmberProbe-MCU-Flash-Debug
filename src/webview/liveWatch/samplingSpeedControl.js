@@ -9,7 +9,23 @@
     const DEFAULT_MANUAL_KHZ = 2000;
     const MIN_FREQUENCY_HZ = 0.1;
     const MAX_FREQUENCY_HZ = 200;
+    const DEFAULT_XRDAP_MAX_ITEMS = 32;
     const ADAPTIVE_STATES = new Set(["tuned", "unchanged", "fallback"]);
+
+    function countXrDapWatchItems(watch) {
+        if (!Array.isArray(watch) || !watch.length) return 0;
+        const compositeParents = new Set();
+        for (const item of watch) {
+            if (item && (item.isComposite || item.compositeLayout) && item.name) compositeParents.add(item.name);
+        }
+        let count = 0;
+        for (const item of watch) {
+            if (!item || item.runtimeLayout || item.runtimeExpanded || item.runtimeSeparateRead) continue;
+            if (item.parentName && compositeParents.has(item.parentName)) continue;
+            count++;
+        }
+        return count;
+    }
 
     function resolveClockBounds(limits) {
         const minKhz = Number.isFinite(limits?.minClockKhz) && limits.minClockKhz > 0 ? limits.minClockKhz : MIN_KHZ;
@@ -98,7 +114,7 @@
         return title;
     }
 
-    function create({ document, post, t }) {
+    function create({ document, post, t, noticeArea }) {
         const option = document.getElementById("samplingClockOption");
         const autoSwitch = document.getElementById("samplingClockAuto");
         const slider = document.getElementById("samplingClockSlider");
@@ -115,6 +131,11 @@
             locked: false,
             previewKhz: null,
             backend: null,
+            xrdapAvailable: false,
+            xrdapMaxItems: DEFAULT_XRDAP_MAX_ITEMS,
+            xrdapOverflowCount: 0,
+            xrdapWatchCount: 0,
+            xrdapNoticeMax: 0,
             xrdapDropped: 0,
             xrdapSkipped: 0,
             xrdapFailed: 0,
@@ -174,6 +195,29 @@
 
         function usesAdaptiveClock() {
             return state.limits.supportsAdaptiveClock && state.adaptive;
+        }
+
+        function syncXrDapNotice() {
+            const area = noticeArea?.("sideNotice");
+            if (!area) return;
+            const relevant = state.backend === "xrdap" || state.xrdapAvailable;
+            const max = state.xrdapMaxItems || DEFAULT_XRDAP_MAX_ITEMS;
+            const exceeded =
+                relevant &&
+                ((state.backend === "xrdap" && state.xrdapOverflowCount > 0) || state.xrdapWatchCount > max);
+            const nextKey = exceeded ? max : 0;
+            if (nextKey === state.xrdapNoticeMax) return;
+            state.xrdapNoticeMax = nextKey;
+            if (exceeded) {
+                area.set("xrdap-limit", {
+                    level: "warning",
+                    text: { key: "lw.xrdapItemLimit", params: { max } },
+                    compact: true,
+                    dismissible: false
+                });
+            } else {
+                area.clear("xrdap-limit");
+            }
         }
 
         function render() {
@@ -291,19 +335,39 @@
                 } else if (m.running === false) {
                     state.effectiveKhz = null;
                 }
+                if (m.xrdapAvailable !== undefined) {
+                    state.xrdapAvailable = Boolean(m.xrdapAvailable);
+                } else if (
+                    m.running === false ||
+                    m.backend !== undefined ||
+                    m.backendId !== undefined ||
+                    m.activeBackend !== undefined
+                ) {
+                    state.xrdapAvailable = false;
+                }
                 if (m.backend === "xrdap") {
                     state.backend = "xrdap";
                     if (m.xrdapDroppedFrames !== undefined) state.xrdapDropped = Number(m.xrdapDroppedFrames) || 0;
                     if (m.xrdapSkippedTicks !== undefined) state.xrdapSkipped = Number(m.xrdapSkippedTicks) || 0;
                     if (m.xrdapFailedValues !== undefined) state.xrdapFailed = Number(m.xrdapFailedValues) || 0;
+                    if (Number.isInteger(m.xrdapMaxItems) && m.xrdapMaxItems > 0) state.xrdapMaxItems = m.xrdapMaxItems;
+                    if (Number.isInteger(m.xrdapOverflowCount) && m.xrdapOverflowCount >= 0)
+                        state.xrdapOverflowCount = m.xrdapOverflowCount;
                 } else if (m.running === false || m.backend !== undefined) {
                     state.backend = m.backend || null;
                     state.xrdapDropped = 0;
                     state.xrdapSkipped = 0;
                     state.xrdapFailed = 0;
+                    state.xrdapOverflowCount = 0;
+                    state.xrdapMaxItems = DEFAULT_XRDAP_MAX_ITEMS;
                 }
                 if (state.locked) state.previewKhz = null;
+                syncXrDapNotice();
                 render();
+            },
+            setWatchItems(watch) {
+                state.xrdapWatchCount = countXrDapWatchItems(watch);
+                syncXrDapNotice();
             },
             formatRateText(hz, bytesPerSecond, running) {
                 const value = (Number.isFinite(hz) ? hz : 0).toFixed(1);

@@ -790,6 +790,7 @@ function createCurveToggle(swatch, content, onClick) {
     return button;
 }
 function renderVars() {
+    samplingSpeedControl?.setWatchItems(state.watch);
     valueTree.reset();
     state.dirty = true;
     if (analysis.focused)
@@ -2400,7 +2401,7 @@ var chartBackground = window.EmberProbeBackgroundIconController.create({
         state.dirty = true;
     }
 });
-var samplingSpeedControl = window.EmberProbeSamplingSpeedControl.create({ document, post, t });
+var samplingSpeedControl = window.EmberProbeSamplingSpeedControl.create({ document, post, t, noticeArea });
 $("chartSettingsToggle").onclick = function () {
     setChartSettings($("chartSettingsPopup").hidden);
 };

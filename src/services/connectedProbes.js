@@ -275,6 +275,14 @@ class ConnectedProbes {
         if (message !== this.lastMessage) {
             this.lastMessage = message;
             this.host._webviewView?.webview.postMessage(JSON.parse(message));
+            if (this.host._livePanels?.size && this.host._samplingCoordinator && this.host._sampling?.status) {
+                const status = this.host._sampling.status();
+                const xrdapAvailable = Boolean(status?.xrdapAvailable);
+                if (xrdapAvailable !== Boolean(this._lastXrdapAvailable)) {
+                    this._lastXrdapAvailable = xrdapAvailable;
+                    for (const entry of this.host._livePanels.values()) entry.post({ type: "liveStatus", ...status });
+                }
+            }
         }
         return view;
     }

@@ -5,7 +5,7 @@ const fs = require("fs");
 const path = require("path");
 const { resolveOpenOcdLaunch, buildOpenOcdConfigArgs } = require("./openocdScripts");
 const { getXrDapNative } = require("./xrdapNative");
-const { compileXrDapPlan, isXrDapMemoryAp, isXrDapProbeCandidate } = require("./xrdapPlan");
+const { MAX_XRDAP_ITEMS, compileXrDapPlan, isXrDapMemoryAp, isXrDapProbeCandidate } = require("./xrdapPlan");
 const { collectRuntimeHistoryLeaves, writableRamSectionRanges } = require("./services/liveWatchService");
 const { runOpenOcdOnce } = require("./services/openocdExec");
 const { serializeError } = require("./services/errorEnvelope");
@@ -406,8 +406,43 @@ function deliverRawSampleFrames(controller, frames, consumers) {
     }
 }
 
+function applyXrDapStatusFields(status, stats, session, fallbackIntervalMs) {
+    if (stats?.backend !== "xrdap" && session?.options?.backend !== "xrdap") return;
+    status.backend = "xrdap";
+    status.canWrite = status.canWrite && stats?.canWrite === true;
+    status.targetIntervalMs = stats?.targetIntervalMs ?? fallbackIntervalMs;
+    status.xrdapFrameHz = stats?.xrdapFrameHz ?? 0;
+    status.xrdapFailedReads = stats?.xrdapFailedReads ?? 0;
+    status.xrdapReadRecovery = stats?.xrdapReadRecovery ?? null;
+    status.xrdapClockFallback = stats?.xrdapClockFallback ?? null;
+    status.xrdapDroppedFrames = stats?.xrdapDroppedFrames ?? 0;
+    status.xrdapSkippedTicks = stats?.xrdapSkippedTicks ?? 0;
+    status.xrdapFailedValues = stats?.xrdapFailedValues ?? 0;
+    status.xrdapBacklogBytes = stats?.xrdapBacklogBytes ?? 0;
+    status.xrdapRingBytes = stats?.xrdapRingBytes ?? 0;
+    status.xrdapMaxItems = stats?.xrdapMaxItems ?? MAX_XRDAP_ITEMS;
+    status.xrdapOverflowCount = stats?.xrdapOverflowCount ?? 0;
+}
+
+function xrdapChartTelemetry(status) {
+    if (status?.backend !== "xrdap") return {};
+    return {
+        backend: status.backend,
+        targetIntervalMs: status.targetIntervalMs,
+        xrdapDroppedFrames: status.xrdapDroppedFrames,
+        xrdapSkippedTicks: status.xrdapSkippedTicks,
+        xrdapFailedValues: status.xrdapFailedValues,
+        xrdapBacklogBytes: status.xrdapBacklogBytes,
+        xrdapRingBytes: status.xrdapRingBytes,
+        xrdapMaxItems: status.xrdapMaxItems,
+        xrdapOverflowCount: status.xrdapOverflowCount
+    };
+}
+
 module.exports = {
     XRDAP_SAMPLING_LIMITS,
+    applyXrDapStatusFields,
+    xrdapChartTelemetry,
     canFallbackXrDap,
     xrDapSessionConfig,
     prepareXrDapConnection,

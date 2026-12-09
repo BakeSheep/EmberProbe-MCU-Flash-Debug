@@ -408,3 +408,55 @@ try {
     columnsView.close();
 }
 console.log("Independent variable columns, responsive order, focus and live updates passed");
+
+const xrdapNoticeView = render(getLiveWatchContent({}, "zh"), {});
+try {
+    const { document } = xrdapNoticeView;
+    const sideNotice = document.getElementById("sideNotice");
+    assert.strictEqual(sideNotice.parentElement, document.getElementById("valuePane"));
+    assert.strictEqual(sideNotice.hidden, true);
+    const makeItems = (count) =>
+        Array.from({ length: count }, (_, index) => ({
+            name: `sig_${index}`,
+            address: 0x20000000 + index * 4,
+            type: "u32",
+            size: 4
+        }));
+    // Without XR-DAP, >32 items do not show the XR-DAP limit notice.
+    xrdapNoticeView.send({ type: "watchList", items: makeItems(35) });
+    assert.strictEqual(sideNotice.hidden, true);
+    // When XR-DAP is connected, >32 items show the unified warning card inside the variable sidebar.
+    xrdapNoticeView.send({ type: "liveStatus", running: false, xrdapAvailable: true });
+    assert.strictEqual(sideNotice.hidden, false);
+    const card = sideNotice.querySelector('.notice--warning[data-notice-id="xrdap-limit"]');
+    assert(card, "expected unified warning notice card for XR-DAP limit");
+    assert(card.textContent.includes("32"));
+    assert(!card.querySelector(".notice-close"), "state-driven limit notice is not manually dismissible");
+    // Language switching updates the sidebar notice in place.
+    xrdapNoticeView.send({ type: "setLang", lang: "en" });
+    assert(sideNotice.textContent.includes("XR-DAP hardware sampling supports up to 32 items"));
+    // Dropping back to <=32 items clears the notice.
+    xrdapNoticeView.send({ type: "watchList", items: makeItems(32) });
+    assert.strictEqual(sideNotice.hidden, true);
+    // Active XR-DAP overflow (e.g. combined with sidebar items or custom max) also triggers the notice.
+    xrdapNoticeView.send({
+        type: "liveStatus",
+        running: true,
+        backend: "xrdap",
+        xrdapMaxItems: 32,
+        xrdapOverflowCount: 2
+    });
+    assert.strictEqual(sideNotice.hidden, false);
+    xrdapNoticeView.send({
+        type: "liveStatus",
+        running: true,
+        backend: "xrdap",
+        xrdapMaxItems: 32,
+        xrdapOverflowCount: 0
+    });
+    assert.strictEqual(sideNotice.hidden, true);
+    xrdapNoticeView.assertHealthy();
+} finally {
+    xrdapNoticeView.close();
+}
+console.log("XR-DAP 32-item sidebar notice passed");

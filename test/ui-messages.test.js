@@ -346,7 +346,10 @@ function views(errorMessage) {
         assert(overlay.classList.contains("hidden"), "notices do not interrupt the waveform with a dialog");
         assert.strictEqual(graph.document.querySelector(".lw-notices, #elfDiagnostics"), null);
         for (const notice of graph.document.querySelectorAll(".notice-area")) {
-            assert(notice.closest(".overlay, .ac-dropdown"), "notices belong to a dialog or variable picker");
+            assert(
+                notice.closest(".overlay, .ac-dropdown, #valuePane"),
+                "notices belong to a dialog, variable picker or value sidebar"
+            );
         }
         assert.match(overlay.querySelector('#lwNotice [data-notice-id="live"]').textContent, /Sampling read failed/);
         const historyNotice = overlay.querySelector('#lwNotice [data-notice-id="history-limited"]');

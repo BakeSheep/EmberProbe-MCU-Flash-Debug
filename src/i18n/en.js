@@ -50,6 +50,8 @@ module.exports = Object.freeze({
     "lw.unlimitedByHost": "Limited by extension processing",
     "lw.unlimitedSuppressed": "Max rate is inactive during debug sessions; using the target frequency",
     "lw.runtimeSamplingLimit": "With probe-rs, runtime pointers and containers refresh at up to 20 Hz.",
+    "lw.xrdapItemLimit":
+        "XR-DAP hardware sampling supports up to {max} items; extra items fall back to host polling at up to 20 Hz.",
     "sb.samplingRate": "Sidebar target 20 Hz; actual {hz} Hz",
     "memory.title": "Memory usage",
     "memory.refresh": "Refresh",

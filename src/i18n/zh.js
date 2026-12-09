@@ -48,6 +48,7 @@ module.exports = Object.freeze({
     "lw.unlimitedByHost": "受插件处理速度限制",
     "lw.unlimitedSuppressed": "调试会话中不限速不生效，按目标频率采样",
     "lw.runtimeSamplingLimit": "使用 probe-rs 时，运行时指针和容器最高以 20 Hz 刷新。",
+    "lw.xrdapItemLimit": "XR-DAP 硬件采样最多支持 {max} 项，超出部分将以最高 20 Hz 由主机轮询。",
     "sb.samplingRate": "侧栏目标 20 Hz；实际 {hz} Hz",
     "memory.title": "内存占用",
     "memory.refresh": "刷新",

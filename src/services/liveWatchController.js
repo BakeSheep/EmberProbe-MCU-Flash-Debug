@@ -11,6 +11,8 @@ const {
 } = require("../samplingFrequency");
 const {
     XRDAP_SAMPLING_LIMITS,
+    applyXrDapStatusFields,
+    xrdapChartTelemetry,
     hasConnectedXrDapProbe,
     canKeepXrDapSession,
     canUpgradeToXrDapSession,
@@ -855,17 +857,7 @@ class LiveWatchController {
                         ...(status.telemetryMetrics ? { telemetryMetrics: status.telemetryMetrics } : {}),
                         archive: this.host._samplingArchiveBudget(),
                         ...(status.xrdapAvailable ? { xrdapAvailable: true } : {}),
-                        ...(status.backend === "xrdap"
-                            ? {
-                                  backend: status.backend,
-                                  targetIntervalMs: status.targetIntervalMs,
-                                  xrdapDroppedFrames: status.xrdapDroppedFrames,
-                                  xrdapSkippedTicks: status.xrdapSkippedTicks,
-                                  xrdapFailedValues: status.xrdapFailedValues,
-                                  xrdapBacklogBytes: status.xrdapBacklogBytes,
-                                  xrdapRingBytes: status.xrdapRingBytes
-                              }
-                            : {})
+                        ...xrdapChartTelemetry(status)
                     });
                 if (composites.length)
                     entry.post({
@@ -1226,20 +1218,7 @@ class LiveWatchController {
             status.telemetryMetrics = normalizeTelemetryMetrics(stats.telemetryMetrics);
         }
         if (hasConnectedXrDapProbe(this)) status.xrdapAvailable = true;
-        if (stats?.backend === "xrdap" || session?.options?.backend === "xrdap") {
-            status.backend = "xrdap";
-            status.canWrite = status.canWrite && stats?.canWrite === true;
-            status.targetIntervalMs = stats?.targetIntervalMs ?? this.intervalMs;
-            status.xrdapFrameHz = stats?.xrdapFrameHz ?? 0;
-            status.xrdapFailedReads = stats?.xrdapFailedReads ?? 0;
-            status.xrdapReadRecovery = stats?.xrdapReadRecovery ?? null;
-            status.xrdapClockFallback = stats?.xrdapClockFallback ?? null;
-            status.xrdapDroppedFrames = stats?.xrdapDroppedFrames ?? 0;
-            status.xrdapSkippedTicks = stats?.xrdapSkippedTicks ?? 0;
-            status.xrdapFailedValues = stats?.xrdapFailedValues ?? 0;
-            status.xrdapBacklogBytes = stats?.xrdapBacklogBytes ?? 0;
-            status.xrdapRingBytes = stats?.xrdapRingBytes ?? 0;
-        }
+        applyXrDapStatusFields(status, stats, session, this.intervalMs);
         if (!this.host._debugBridge?.hasSession && stats) this.captureAdaptiveSpeed(stats);
         // The event-loop monitor wakes the host periodically, so it runs only while sampling is requested.
         if (status.running) status.hostLoopDelayMs = (this._hostLoopDelay ||= new HostLoopDelay()).maxMs();

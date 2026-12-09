@@ -973,6 +973,55 @@ function testRateTitleXrDapFormatting() {
     assert.strictEqual(ctrl.formatRateText(4900, 19600, true), "XR-DAP | 19.6kb/s | 4900.0Hz | drop:1 skip:5 fail:12");
 }
 
+async function testSessionStatsReportsXrDapItemLimitAndOverflow() {
+    const clock = new FakeClock();
+    const native = {
+        available: true,
+        async open() {
+            return { handle: 1 };
+        },
+        async connectSwd() {
+            return 0x2ba01477;
+        },
+        async info() {
+            return { version: 2, features: 0x7f, maxItems: 32, maxDepth: 8, ringBytes: 4096, packetSize: 1024 };
+        },
+        async subConfigure() {},
+        async subStart() {},
+        async subStop() {},
+        async poll() {
+            return { bytes: 0, dropped: 0, skipped: 0, fail: 0, backlogBytes: 0, ringBytes: 4096 };
+        },
+        async readStatic(_handle, items) {
+            return items.map((it) => ({
+                id: it.id,
+                status: 0,
+                value: 0,
+                bytes: Buffer.alloc(it.size)
+            }));
+        },
+        async readMem(_handle, _ap, size) {
+            return Buffer.alloc(size);
+        },
+        async close() {}
+    };
+    const session = new XrDapSamplingSession({ spec: "usb:1", xrdapMemoryAp: 0, clock, native });
+    await session.start();
+    const mk = (count) =>
+        Array.from({ length: count }, (_, index) => ({
+            name: `v${index}`,
+            address: 0x2000_0000 + index * 4,
+            size: 4
+        }));
+    session.setSamplingPlan({ graphItems: mk(32), sidebarItems: [], ramSectionRanges: [], graphIntervalMs: 10 });
+    assert.strictEqual(session.stats().xrdapMaxItems, 32);
+    assert.strictEqual(session.stats().xrdapOverflowCount, 0);
+    session.setSamplingPlan({ graphItems: mk(35), sidebarItems: [], ramSectionRanges: [], graphIntervalMs: 10 });
+    assert.strictEqual(session.stats().xrdapMaxItems, 32);
+    assert.strictEqual(session.stats().xrdapOverflowCount, 3);
+    await session.stop();
+}
+
 async function testSessionReadOnce64AndWriteAndVerify() {
     const clock = new FakeClock();
     const memory = new Map([[0x2000_0000, Buffer.from([1, 2, 3, 4, 5, 6, 7, 8])]]);
@@ -1317,6 +1366,10 @@ async function testWriteRejectsStaleTargetAndMissingCapability() {
     await scenario(
         "XR-DAP rateTitle includes backend, period, drop/skip/fail, ring stats",
         testRateTitleXrDapFormatting
+    );
+    await scenario(
+        "XR-DAP stats exposes max items and host-polled overflow count beyond 32 items",
+        testSessionStatsReportsXrDapItemLimitAndOverflow
     );
     console.log("XRDAP session tests passed");
 })().catch((err) => {

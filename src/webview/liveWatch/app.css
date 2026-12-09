@@ -126,6 +126,11 @@ input[type="number"] {
     border-right: 1px solid var(--vscode-panel-border, transparent);
     overflow: auto;
 }
+.side-notices {
+    margin: 0;
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--vscode-panel-border, transparent);
+}
 .side-head {
     display: flex;
     align-items: center;
@@ -566,7 +571,8 @@ body.debug-stale .member-value {
     outline: 1px solid var(--vscode-focusBorder);
     outline-offset: -1px;
 }
-.panel-floating .side > .side-curve-tools {
+.panel-floating .side > .side-curve-tools,
+.panel-floating .side > .side-notices {
     flex: none;
 }
 .panel-floating .side > .var-list {
