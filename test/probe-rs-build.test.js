@@ -52,11 +52,77 @@ scenario("Prepare APM32 targets and preserve the GD32 and WCH package layouts", 
             if (chip) doc.getIn(["variants", 0, "memory_map", 0], true).tag = "!Nvm";
             fs.writeFileSync(path.join(destination, `${name}_Series.yaml`), doc.toString());
         };
+        const customFamily = (name, variants, flashAlgorithms) => {
+            const doc = new Document({ name, variants, flash_algorithms: flashAlgorithms });
+            for (const variant of doc.get("variants", true).items) {
+                for (const region of variant.get("memory_map", true).items) region.tag = "!Nvm";
+            }
+            fs.writeFileSync(path.join(destination, `${name}_Series.yaml`), doc.toString());
+        };
         family("GD32F10x", "GD32F103RG", "gd32f10x_xd", 0x08100000);
         family("GD32F1x0");
         family("GD32F3x0", "GD32F350CB", "gd32f3x0", 0x08020000, [core, { ...core }]);
         family("GD32F30x", "GD32F303ZG", "gd32f30x_xd", 0x08100000);
+        family("GD32F4xx", "GD32F403ZG", "gd32f403", 0x08100000);
         family("CH32F1", "CH32F103C8T6", "ch32-v1-usr", 0x08010000);
+        customFamily(
+            "STM32U3",
+            [
+                {
+                    name: "STM32U375CE",
+                    cores: [core],
+                    memory_map: [
+                        { name: "BANK_1", range: { start: 0x08000000, end: 0x08040000 }, cores: ["main"] },
+                        { name: "BANK_2", range: { start: 0x08010000, end: 0x08050000 }, cores: ["main"] }
+                    ],
+                    flash_algorithms: ["stm32u3xx_1m_0800"]
+                },
+                {
+                    name: "STM32U375CG",
+                    cores: [core],
+                    memory_map: [
+                        { name: "BANK_1", range: { start: 0x08000000, end: 0x08080000 }, cores: ["main"] },
+                        { name: "BANK_2", range: { start: 0x08010000, end: 0x08090000 }, cores: ["main"] }
+                    ],
+                    flash_algorithms: ["stm32u3xx_1m_0800"]
+                }
+            ],
+            [{ name: "stm32u3xx_1m_0800" }]
+        );
+        customFamily(
+            "STM32U5",
+            ["STM32U5F7VI", "STM32U5F9VI", "STM32U5F9ZI"].map((name) => ({
+                name,
+                cores: [core],
+                memory_map: [
+                    { name: "BANK_1", range: { start: 0x08000000, end: 0x08100000 }, cores: ["main"] },
+                    { name: "BANK_2", range: { start: 0x08200000, end: 0x08300000 }, cores: ["main"] }
+                ],
+                flash_algorithms: ["stm32u5fx_2m_0800"]
+            })),
+            [{ name: "stm32u5fx_2m_0800" }]
+        );
+        customFamily(
+            "AT32F4",
+            [
+                {
+                    name: "AT32F437ZDT7",
+                    cores: [core],
+                    memory_map: [{ name: "IROM1", range: { start: 0x08000000, end: 0x08070000 }, cores: ["main"] }],
+                    flash_algorithms: ["at32f435_256", "at32f435_usd_512"]
+                }
+            ],
+            [{ name: "at32f435_256" }, { name: "at32f435_448" }, { name: "at32f435_usd_512" }]
+        );
+        customFamily(
+            "STM32WL",
+            ["STM32WLE4C8", "STM32WLE4J8", "STM32WLE5C8", "STM32WLE5J8"].map((name) => ({
+                name,
+                cores: [core],
+                memory_map: [{ name: "BANK_1", range: { start: 0x08000000, end: 0x08010000 }, cores: ["main"] }]
+            })),
+            [{ name: "stm32wlxx_cm4" }]
+        );
         prepareTargets(root, root);
         const generated = (name) =>
             parseDocument(fs.readFileSync(path.join(destination, `${name}_Series.yaml`), "utf8")).toJS();
@@ -70,7 +136,8 @@ scenario("Prepare APM32 targets and preserve the GD32 and WCH package layouts", 
         );
         for (const [name, algorithm] of [
             ["GD32F10x", "gd32f10x_dual"],
-            ["GD32F30x", "gd32f303_dual"]
+            ["GD32F30x", "gd32f303_dual"],
+            ["GD32F4xx", "gd32f403_dual"]
         ]) {
             const target = generated(name);
             assert.deepEqual(target.variants[0].flash_algorithms, [algorithm]);
@@ -86,6 +153,32 @@ scenario("Prepare APM32 targets and preserve the GD32 and WCH package layouts", 
                 { size: 4096, address: 512 * 1024 }
             ]);
         }
+        assert.deepEqual(
+            generated("STM32U3").variants.map((chip) => chip.memory_map.map(({ range }) => range)),
+            [
+                [
+                    { start: 0x08000000, end: 0x08040000 },
+                    { start: 0x08040000, end: 0x08080000 }
+                ],
+                [
+                    { start: 0x08000000, end: 0x08080000 },
+                    { start: 0x08080000, end: 0x08100000 }
+                ]
+            ]
+        );
+        for (const chip of generated("STM32U5").variants) {
+            assert.deepEqual(
+                chip.memory_map.map(({ range }) => range),
+                [
+                    { start: 0x08000000, end: 0x08100000 },
+                    { start: 0x08100000, end: 0x08200000 }
+                ]
+            );
+        }
+        assert.deepEqual(generated("AT32F4").variants[0].flash_algorithms, ["at32f435_448", "at32f435_usd_512"]);
+        for (const chip of generated("STM32WL").variants) {
+            assert.deepEqual(chip.flash_algorithms, ["stm32wlxx_cm4"]);
+        }
         assert.deepEqual(generated("CH32F1").variants[0].package_variants, ["CH32F103C8U6"]);
         const apm = generated("APM32").variants;
         assert.deepEqual(apm.find((chip) => chip.name === "APM32F407VG").flash_algorithms, ["apm32_f4_sector"]);
@@ -96,7 +189,7 @@ scenario("Prepare APM32 targets and preserve the GD32 and WCH package layouts", 
     }
 });
 
-scenario("Compare patched dependency contents against the validated archive and patch on every build", () => {
+scenario("Compare patched dependency contents against the validated archive and patches on every build", () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-native-source-"));
     try {
         const cargoHome = path.join(root, "cargo");
@@ -108,13 +201,17 @@ scenario("Compare patched dependency contents against the validated archive and 
         const archive = path.join(cache, "probe-rs-0.32.0.crate");
         tar.c({ file: archive, cwd: root, gzip: true, sync: true }, [path.basename(source)]);
         const archiveSha256 = crypto.createHash("sha256").update(fs.readFileSync(archive)).digest("hex");
-        const patch = path.join(native, "0001-cmsis-dap-read-interface-string.patch");
-        fs.writeFileSync(patch, "--- a/source.rs\n+++ b/source.rs\n@@ -1 +1 @@\n-original\n+patched\n");
+        const first = path.join(native, "0001-cmsis-dap-read-interface-string.patch");
+        const second = path.join(native, "0002-configure-ahb-ap-cacheability.patch");
+        fs.writeFileSync(first, "--- a/source.rs\n+++ b/source.rs\n@@ -1 +1 @@\n-original\n+patched\n");
+        fs.writeFileSync(second, "--- a/source.rs\n+++ b/source.rs\n@@ -1 +1 @@\n-patched\n+final\n");
         const patchSource = (staging, file) => {
-            assert.equal(file, patch);
+            assert.ok([first, second].includes(file));
             const stagedFile = path.join(staging, "source.rs");
-            assert.equal(fs.readFileSync(stagedFile, "utf8"), "original\n");
-            const replacement = /^\+(?!\+)(.+)$/m.exec(fs.readFileSync(file, "utf8"))[1];
+            const contents = fs.readFileSync(file, "utf8");
+            const original = /^-(?!-)(.+)$/m.exec(contents)[1];
+            const replacement = /^\+(?!\+)(.+)$/m.exec(contents)[1];
+            assert.equal(fs.readFileSync(stagedFile, "utf8"), original + "\n");
             fs.writeFileSync(stagedFile, replacement + "\n");
         };
         const options = { root, cargoHome, archiveSha256, patchSource, addTargets: () => {} };
@@ -126,11 +223,11 @@ scenario("Compare patched dependency contents against the validated archive and 
         assert.equal(fs.statSync(cachedSource).mtimeMs, cachedMtime);
         fs.writeFileSync(cachedSource, "modified\n");
         prepare(options);
-        assert.equal(fs.readFileSync(cachedSource, "utf8"), "patched\n");
+        assert.equal(fs.readFileSync(cachedSource, "utf8"), "final\n");
         fs.writeFileSync(path.join(cached, "extra.rs"), "untracked\n");
         prepare(options);
         assert.deepEqual(fs.readdirSync(cached), ["source.rs"]);
-        fs.writeFileSync(patch, fs.readFileSync(patch, "utf8").replace("+patched", "+updated"));
+        fs.writeFileSync(second, fs.readFileSync(second, "utf8").replace("+final", "+updated"));
         prepare(options);
         assert.equal(fs.readFileSync(cachedSource, "utf8"), "updated\n");
         fs.appendFileSync(archive, "changed");

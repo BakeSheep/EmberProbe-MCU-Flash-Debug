@@ -9,7 +9,7 @@ probe-rs 原生采样程序独立构建，不需要 Node 原生插件。安装 R
 `node scripts/verify-probe-rs.js`。源码和锁文件位于 `native/probe-rs/`，输出位于被忽略的
 `resources/probe-rs/<platform>-<arch>/`，包括程序、协议版本/SHA-256 清单和依赖许可证正文。
 开发环境也可在 VS Code 用户设置中将 `emberprobe.probeRsNativePath` 设为已构建程序的绝对路径。
-构建和 `npm run test:probe-rs` 会校验 crates.io 的 probe-rs 0.32.0 源码包 SHA-256，并重新应用 CMSIS-DAP 补丁以比较缓存中的实际源码。直接运行 Cargo 前，用 `node scripts/prepare-probe-rs.js` 准备该源码。
+构建和 `npm run test:probe-rs` 会校验 crates.io 的 probe-rs 0.32.0 源码包 SHA-256，按顺序应用 CMSIS-DAP 与 AHB AP 缓存属性补丁，再比较构建缓存中的实际源码。直接运行 Cargo 前，用 `node scripts/prepare-probe-rs.js` 准备该源码。
 
 常规构建使用仓库随附的 APM32 Flash 算法。修改 `native/probe-rs/apm32-flash.c` 后，使用 Arm GNU Toolchain 15.2.Rel1 运行 `node scripts/build-apm32-flash.js` 更新算法数据。加 `--check` 可复现并比较字节。`node scripts/build-apm32-flash.js --test` 使用主机 C 编译器执行寄存器模型测试，支持用 `CC` 指定编译器。
 CI 在 Windows x64、Linux x64 和 macOS ARM64 上构建及测试。Release 汇集产物并检查平台矩阵、哈希和 Linux 的 glibc 基线。

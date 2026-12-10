@@ -211,7 +211,7 @@ impl FlashPlan {
         ensure!(probe.protocol == "swd", "Native Flash requires SWD");
         let (probe, probe_label, speed_khz) = probe.open()?;
         let mut session = probe.attach_with_registry(
-            self.target.clone(),
+            crate::arm_access::managed_target(self.target.clone()),
             Permissions::default(),
             &self.registry,
         )?;

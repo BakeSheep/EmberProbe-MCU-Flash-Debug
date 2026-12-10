@@ -4,10 +4,13 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { Document, parseDocument, isMap, isSeq, isScalar } = require("yaml");
-const GD32 = ["GD32F10x", "GD32F1x0", "GD32F3x0", "GD32F30x"];
+const GD32 = ["GD32F10x", "GD32F1x0", "GD32F3x0", "GD32F30x", "GD32F4xx"];
+const UPSTREAM_FIXES = ["STM32U3", "STM32U5", "AT32F4", "STM32WL"];
 const BANK1 = 0x08080000;
 const FLASH = 0x08000000;
 const RAM = 0x20000000;
+const STM32U5_FX_2M = new Set(["STM32U5F7VI", "STM32U5F9VI", "STM32U5F9ZI"]);
+const STM32WLE_64K = new Set(["STM32WLE4C8", "STM32WLE4J8", "STM32WLE5C8", "STM32WLE5J8"]);
 
 function readTarget(file) {
     const doc = parseDocument(fs.readFileSync(file, "utf8"));
@@ -77,6 +80,96 @@ function fixGd32DualBank(doc, upstream, name, series) {
         memoryMap.items.splice(memoryMap.items.indexOf(bank) + 1, 0, secondBank);
         chip.set("flash_algorithms", doc.createNode([name]));
     }
+}
+
+function nvmRegion(chip, name) {
+    const memoryMap = chip.get("memory_map", true);
+    assert(isSeq(memoryMap));
+    const region = memoryMap.items.find((entry) => isMap(entry) && entry.tag === "!Nvm" && entry.get("name") === name);
+    assert(isMap(region), `Missing !Nvm region ${name} on ${chip.get("name")}`);
+    return region;
+}
+
+function fixStm32U3Banks(doc) {
+    // Upstream probe-rs 0.32.0 placed STM32U3 BANK_2 at 0x08010000, overlapping BANK_1.
+    // RM0487 and stm32u3xx_1m_0800 place BANK_2 immediately after BANK_1 (0x08040000 or 0x08080000).
+    let fixed = 0;
+    for (const chip of variants(doc)) {
+        const bank1 = nvmRegion(chip, "BANK_1");
+        const bank2 = nvmRegion(chip, "BANK_2");
+        const start = bank1.getIn(["range", "start"]);
+        const end = bank1.getIn(["range", "end"]);
+        assert(start === FLASH && typeof end === "number" && end > start);
+        const size = end - start;
+        assert.equal(bank2.getIn(["range", "start"]), 0x08010000);
+        assert.equal(bank2.getIn(["range", "end"]), 0x08010000 + size);
+        bank2.setIn(["range", "start"], end);
+        bank2.setIn(["range", "end"], end + size);
+        fixed += 1;
+    }
+    assert(fixed > 0, "No STM32U3 variants updated");
+}
+
+function fixStm32U5Fx2mBanks(doc) {
+    // RM0456 and stm32u5fx_2m_0800 place 2 MiB STM32U5Fx BANK_2 at 0x08100000..0x08200000.
+    const seen = new Set();
+    for (const chip of variants(doc)) {
+        const name = chip.get("name");
+        assert(typeof name === "string");
+        if (!STM32U5_FX_2M.has(name)) continue;
+        const algorithms = chip.get("flash_algorithms", true);
+        assert(isSeq(algorithms) && algorithms.toJSON().includes("stm32u5fx_2m_0800"));
+        const bank1 = nvmRegion(chip, "BANK_1");
+        const bank2 = nvmRegion(chip, "BANK_2");
+        assert.equal(bank1.getIn(["range", "start"]), FLASH);
+        assert.equal(bank1.getIn(["range", "end"]), 0x08100000);
+        assert.equal(bank2.getIn(["range", "start"]), 0x08200000);
+        assert.equal(bank2.getIn(["range", "end"]), 0x08300000);
+        bank2.setIn(["range", "start"], 0x08100000);
+        bank2.setIn(["range", "end"], 0x08200000);
+        seen.add(name);
+    }
+    assert.equal(seen.size, STM32U5_FX_2M.size, "Missing expected STM32U5Fx 2M variants");
+}
+
+function fixAt32F437Zdt7(doc) {
+    const algorithms = doc.get("flash_algorithms", true);
+    assert(isSeq(algorithms) && algorithms.items.some((item) => isMap(item) && item.get("name") === "at32f435_448"));
+    const chip = variants(doc).find((entry) => entry.get("name") === "AT32F437ZDT7");
+    assert(chip, "Missing AT32F437ZDT7 variant");
+    const flash = nvmRegion(chip, "IROM1");
+    assert.equal(flash.getIn(["range", "start"]), FLASH);
+    assert.equal(flash.getIn(["range", "end"]), 0x08070000);
+    const assigned = chip.get("flash_algorithms", true);
+    assert(isSeq(assigned));
+    const names = assigned.toJSON();
+    const index = names.indexOf("at32f435_256");
+    assert(index >= 0, "Unexpected flash algorithms on AT32F437ZDT7");
+    names[index] = "at32f435_448";
+    chip.set("flash_algorithms", doc.createNode(names));
+}
+
+function fixStm32Wle64k(doc) {
+    // 64 KiB STM32WLEx parts have 20 KiB SRAM (0x20000000..0x20005000), so they require
+    // stm32wlxx_cm4 (load_address 0x20000020) rather than stm32wlexx_128 (0x20008020).
+    const algorithms = doc.get("flash_algorithms", true);
+    assert(isSeq(algorithms) && algorithms.items.some((item) => isMap(item) && item.get("name") === "stm32wlxx_cm4"));
+    const seen = new Set();
+    for (const chip of variants(doc)) {
+        const name = chip.get("name");
+        assert(typeof name === "string");
+        if (!STM32WLE_64K.has(name)) continue;
+        const cores = chip.get("cores", true);
+        assert(isSeq(cores) && cores.items.length === 1);
+        const bank1 = nvmRegion(chip, "BANK_1");
+        assert.equal(bank1.getIn(["range", "start"]), FLASH);
+        assert.equal(bank1.getIn(["range", "end"]), 0x08010000);
+        const assigned = chip.get("flash_algorithms", true);
+        assert(assigned === undefined || (isSeq(assigned) && assigned.items.length === 0));
+        chip.set("flash_algorithms", doc.createNode(["stm32wlxx_cm4"]));
+        seen.add(name);
+    }
+    assert.equal(seen.size, STM32WLE_64K.size, "Missing expected STM32WLE 64 KiB variants");
 }
 
 function apm32Target(source, destination, flashTargets) {
@@ -171,12 +264,17 @@ function prepareTargets(root, staging) {
         .sort())
         fs.copyFileSync(path.join(source, file), path.join(destination, file));
     apm32Target(source, destination, flashTargets);
-    for (const name of [...GD32, "CH32F1", "APM32"]) {
+    for (const name of [...GD32, "CH32F1", "APM32", ...UPSTREAM_FIXES]) {
         const file = path.join(destination, `${name}_Series.yaml`);
         const doc = readTarget(file);
         if (name === "GD32F3x0") fixGd32F3x0(doc);
         if (name === "GD32F10x") fixGd32DualBank(doc, "gd32f10x_xd", "gd32f10x_dual", /^GD32F10[13][A-Z][FGIK]$/);
         if (name === "GD32F30x") fixGd32DualBank(doc, "gd32f30x_xd", "gd32f303_dual", /^GD32F303[A-Z][GIK]$/);
+        if (name === "GD32F4xx") fixGd32DualBank(doc, "gd32f403", "gd32f403_dual", /^GD32F403[A-Z][GIK]$/);
+        if (name === "STM32U3") fixStm32U3Banks(doc);
+        if (name === "STM32U5") fixStm32U5Fx2mBanks(doc);
+        if (name === "AT32F4") fixAt32F437Zdt7(doc);
+        if (name === "STM32WL") fixStm32Wle64k(doc);
         for (const key of addAliases(doc, aliases)) delete aliases[key];
         fs.writeFileSync(file, stringifyTarget(doc));
     }

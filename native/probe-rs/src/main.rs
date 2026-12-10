@@ -1,3 +1,4 @@
+mod arm_access;
 mod catalog;
 mod clock;
 mod engine;

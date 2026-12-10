@@ -5,14 +5,17 @@ use probe_rs::{
     Core, CoreStatus, HaltReason, MemoryInterface,
     architecture::arm::{
         ApV2Address, ArmDebugInterface, FullyQualifiedApAddress, dp::DpAddress,
-        memory::ArmMemoryInterface, sequences::DefaultArmSequence,
+        memory::ArmMemoryInterface, sequences::ArmDebugSequence,
     },
     config::Target,
     probe::{Probe, WireProtocol},
 };
 use probe_rs_target::{ApAddress, CoreAccessOptions};
 use serde_json::{Value, json};
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 const CPUID_ADDRESS: u64 = 0xE000_ED00;
 const CPUID_BASELINE_SAMPLES: usize = 5;
@@ -64,6 +67,7 @@ impl LiveMemory for Core<'_> {
 pub(crate) struct PassivePort {
     interface: Option<Box<dyn ArmDebugInterface>>,
     reconnect_probe: Option<Probe>,
+    sequence: Arc<dyn ArmDebugSequence>,
     dp: DpAddress,
     ap: FullyQualifiedApAddress,
 }
@@ -106,13 +110,15 @@ impl PassivePort {
         }
         // Only initialize the transport. Vendor unlock, reset and core-start/stop
         // sequences may change firmware execution and belong to managed debugging.
+        let sequence = crate::arm_access::passive_sequence(target);
         let mut interface = probe
-            .try_into_arm_debug_interface(DefaultArmSequence::create())
+            .try_into_arm_debug_interface(sequence.clone())
             .map_err(|(_, error)| error)?;
         interface.select_debug_port(dp)?;
         Ok(Self {
             interface: Some(interface),
             reconnect_probe: None,
+            sequence,
             dp,
             ap,
         })
@@ -145,7 +151,7 @@ impl PassivePort {
                 return Err(error);
             }
         };
-        let mut restored = match probe.try_into_arm_debug_interface(DefaultArmSequence::create()) {
+        let mut restored = match probe.try_into_arm_debug_interface(self.sequence.clone()) {
             Ok(interface) => interface,
             Err((probe, error)) => {
                 self.reconnect_probe = Some(probe);

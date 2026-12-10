@@ -1310,6 +1310,7 @@
     "native/probe-rs/Cargo.toml",
     "native/probe-rs/Cargo.lock",
     "native/probe-rs/0001-cmsis-dap-read-interface-string.patch",
+    "native/probe-rs/0002-configure-ahb-ap-cacheability.patch",
     "native/probe-rs/apm32-flash.c",
     "native/probe-rs/src/*.rs",
     "native/probe-rs/src/*.xml",

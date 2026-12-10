@@ -9,7 +9,7 @@ const { prepareTargets } = require("./probe-rs-targets");
 
 const ARCHIVE = "probe-rs-0.32.0.crate";
 const ARCHIVE_SHA256 = "b86561c00e5b857b2807ff4c41059666d8168aea45c180d02dceaa3d6df32f02";
-const PATCH = "0001-cmsis-dap-read-interface-string.patch";
+const PATCHES = ["0001-cmsis-dap-read-interface-string.patch", "0002-configure-ahb-ap-cacheability.patch"];
 
 function sha256(file) {
     return crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
@@ -67,7 +67,6 @@ function prepare({
     addTargets = prepareTargets
 } = {}) {
     const native = path.join(root, "native", "probe-rs");
-    const patch = path.join(native, PATCH);
     const target = path.join(native, "target");
     const destination = path.join(target, "patched-probe-rs");
     let archive = findArchive(cargoHome);
@@ -84,7 +83,7 @@ function prepare({
     const staging = fs.mkdtempSync(path.join(target, "probe-rs-source-"));
     try {
         tar.x({ file: archive, cwd: staging, strip: 1, sync: true });
-        patchSource(staging, patch);
+        for (const patch of PATCHES) patchSource(staging, path.join(native, patch));
         addTargets(root, staging);
         if (sameSource(staging, destination)) return;
         fs.rmSync(destination, { recursive: true, force: true });

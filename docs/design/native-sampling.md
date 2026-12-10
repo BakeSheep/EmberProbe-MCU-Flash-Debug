@@ -42,13 +42,14 @@ probe-rs 的自动检测优先读取已选 CubeMX 工程，从 `.ioc` 的料号�
 ## 随附目标和烧录算法
 
 `scripts/prepare-probe-rs.js` 从校验过的 probe-rs 0.32.0 源包生成构建目录。`scripts/probe-rs-targets.js`
-将 STM32C5、APM32 及补齐的 GD32/CH32 目录编译进同一个 registry。`src/hardware/native-flash-targets.json`
-登记具备芯片身份/UID 校验的型号、料号别名、容量和算法；扩展、Agent 和 helper 使用同一份数据。除这些已登记型号外，probe-rs 内置目录中的其余单核 Cortex-M 型号以及通过 `probeRsTargetDescription` 提供的自定义目标 YAML，只要目标定义包含 NVM 区域和可用 Flash 算法即可直接烧录（附着与执行前通过 CPUID 校验目标），未定义 Flash 算法的目标仍会拒绝烧录。
+将 STM32C5、APM32、补齐的 GD32/CH32 目录以及上游目标修正（GD32F403 > 512 KiB 双 Bank 2 KiB/4 KiB 扇区、STM32U3 重叠 Bank 2 地址、STM32U5Fx 2M Bank 2 映射、AT32F437ZDT7 448 KiB 算法、STM32WLE 64 KiB `stm32wlxx_cm4` 算法）编译进同一个 registry。`src/hardware/native-flash-targets.json`
+登记具备芯片身份/UID 校验的型号、料号别名、容量和算法；扩展、Agent 和 helper 使用同一份数据。除这些已登记型号外，probe-rs 内置目录中的其余单核 Cortex-M 型号以及通过 `probeRsTargetDescription` 提供的自定义目标 YAML，只要目标定义包含非重叠 NVM 区域且可用 Flash 算法完整覆盖所写 NVM 区域即可直接烧录（附着与执行前通过 CPUID 校验目标），算法未完整覆盖 NVM 区域或未定义 Flash 算法的目标会在预检阶段拒绝烧录。
 
 | 系列 | 资料和实现 |
 | --- | --- |
 | STM32C5 | [STMicroelectronics STM32C5 DFP 2.1.0](https://github.com/STMicroelectronics/stm32c5xx-dfp/tree/a5f65bc64535cfa723e9d25f58d7ce23d0937aed) 的设备与 Flash 算法，由 probe-rs `target-gen` 0.32.0 转换。C53x/C54x、C55x/C56x 与 C59x/C5Ax 分别绑定对应的算法。`STM32C593RET6` 为 512 KiB，`STM32C593RGT6` 为 1 MiB。随包 `STM32C5-LICENSE.md` 和各平台的依赖声明保留 ST 许可证。 |
-| GD32 | 料号来自 GigaDevice 各系列数据手册。根据 [GD32F10x 用户手册](https://www.gd32mcu.com/data/documents/userManual/GD32F10x_User_Manual_Rev3.0.pdf) 与 [GD32F30x 用户手册](https://www.gd32mcu.com/data/documents/userManual/GD32F30x_User_Manual_Rev3.0.pdf#page=43) 修正 XD 算法的扇区描述。原算法已按 `0x08080000` 选控制器，Bank 0 和 Bank 1 分别以 2 KiB 和 4 KiB 擦除。F10x XD 校验 GigaDevice CoreSight 标识、只读容量和 `0x430` 设备 ID，设备 ID 以 [GD32F103VK 的寄存器读数](https://mecrisp-stellaris-folkdoc.sourceforge.io/bluepill-diagnostics-v1.6.html#table-device-info) 为依据。GD32F3x0 目录合并重复的同核描述，并补入数据手册明确的 GD32F310CB 与 GD32F350KB。 |
+| GD32 | 料号来自 GigaDevice 各系列数据手册。根据 [GD32F10x 用户手册](https://www.gd32mcu.com/data/documents/userManual/GD32F10x_User_Manual_Rev3.0.pdf) 与 [GD32F30x 用户手册](https://www.gd32mcu.com/data/documents/userManual/GD32F30x_User_Manual_Rev3.0.pdf#page=43) 修正 XD 算法及同构 `GD32F403`（> 512 KiB）的扇区描述。原算法已按 `0x08080000` 选控制器，Bank 0 和 Bank 1 分别以 2 KiB 和 4 KiB 擦除。F10x XD 校验 GigaDevice CoreSight 标识、只读容量和 `0x430` 设备 ID，设备 ID 以 [GD32F103VK 的寄存器读数](https://mecrisp-stellaris-folkdoc.sourceforge.io/bluepill-diagnostics-v1.6.html#table-device-info) 为依据。GD32F3x0 目录合并重复的同核描述，并补入数据手册明确的 GD32F310CB 与 GD32F350KB。 |
+| 上游目录修正 | `scripts/probe-rs-targets.js` 在打包内置目录前同步修正上游 probe-rs 0.32.0 的已知目标缺陷：将 `STM32U3` 全系列重叠的 `BANK_2` 起点（`0x08010000`）修正为紧接 `BANK_1`（`0x08040000` / `0x08080000`）；将 2 MiB `STM32U5F7VI` / `STM32U5F9VI` / `STM32U5F9ZI` 的 `BANK_2` 修正为 `0x08100000..0x08200000` 以匹配 `stm32u5fx_2m_0800`；将 448 KiB `AT32F437ZDT7` 的算法从 `at32f435_256` 改为 `at32f435_448`；为 64 KiB `STM32WLE4C8/J8` / `STM32WLE5C8/J8` 绑定适配其 20 KiB SRAM 的 `stm32wlxx_cm4`。通用烧录预检按 `FlashLoader` 规则校验每个被写入的 `NvmRegion` 均有完整算法覆盖、无重叠区域且无多算法冲突。 |
 | CH32F103 | 按 [CH32F103 数据手册](https://www.wch.cn/downloads/CH32F103DS0_PDF.html) 补入 `CH32F103C8U6`，与 C8T6 共用 64 KiB 主 Flash、20 KiB SRAM 和 `ch32-v1-usr`。检查 `FLASH_CTLR.FLOCK` 和保留位以区分相同 `DBGMCU_IDCODE` 的 APM32F103。寄存器定义见 [CH32F103 快速应用手册](https://www.lcdwiki.com/res/CH3202/CH32F103DS1.PDF#page=23)。 |
 | APM32 | 目标内存来自 Geehy E030 1.0.5、E1xx 1.0.5、F0xx 1.1.4、F1xx 1.2.2、F4xx 1.0.12、F00x 1.0.7、F035 1.0.4 和 F445/F446 1.0.0 DFP，以及[厂商数据手册和用户手册](https://global.geehy.com/design/document)。F465 使用厂商 V1.1 用户手册和 V1.3 数据手册交叉核对。`native/probe-rs/apm32-flash.c` 按手册实现页式半字编程和扇区式字节编程。启用的算法核对只读容量和保护状态，只擦写主 Flash。共享 STM32 器件编号的 APM32 目标还要求 ROM 表报告 Geehy，只有 Arm 内核标识的版本会被拒绝烧录。 |
 
@@ -59,6 +60,7 @@ STM32F407VG 和共用器件编号的 APM32F4 在烧录前各自核对 CoreSight 
 
 `NativeSamplingService` 从原生探针目录复核 USB 身份，系统枚举用于补充系统设备信息。打开前 helper 再枚举并要求 VID/PID/序列号唯一匹配。
 probe-rs 0.32.0 的本地补丁优先使用系统缓存的 USB 接口字符串。Windows 上对候选 CMSIS-DAP 接口回退到设备读取，保留 WinUSB Bulk 单接口探针的支持。接口字符串查询每次最多 200 ms，每轮最多 16 次和 2 秒。枚举超限时保留已识别探针，并标记结果不完整。实际打开时仅查询匹配所选身份的设备，无法确认唯一性则拒绝连接。
+STM32C5、STM32H5 与 STM32WBA 的 Cortex-M33 AP1 使用不可缓存的 AHB 访问。probe-rs 通过调试序列在创建内存接口时配置 `CSW.Cacheable`（`AmbaAhb3` / `AmbaAhb5Hprot`）并在关闭缓存时清除 `AmbaAhb5` 的 `CombinedHPROT346`；被动读取、重连和托管会话都应用该设置，托管会话通过委托包装保留目标原有的厂商调试序列（如 `Stm32Armv8`）。实测 STM32C5 带缓存属性的 AP1 事务会在读取工厂 Flash 区的容量与 UID 时返回 FAULT；STM32H5 与 STM32WBA 具有同构的 AP1 不可缓存工厂/OTP 区域。STM32C5 容量按 [RM0522 第 50.2 节](https://www.st.com/resource/en/reference_manual/rm0522-stm32c5-series-armbased-32bit-mcus-stmicroelectronics.pdf#page=2559) 读取低 16 位，烧录前仍核对实测容量、设备 ID 和 UID。
 采样启动前检查配置和 ELF 指纹，预检无需解析 OpenOCD 路径、接口、目标脚本或 Tcl 端口。
 随附 helper 的 SHA-256 通过异步流计算，同时验证同一路径的调用共享一次校验，下一次独立调用重新核对文件。
 自定义程序只能通过 VS Code 用户设置指定绝对路径。Agent 不能指定可执行程序或 YAML。

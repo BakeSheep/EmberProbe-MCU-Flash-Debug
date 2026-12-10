@@ -127,8 +127,10 @@ pub(crate) fn registry(description: Option<&str>) -> Result<Registry> {
 }
 
 fn chip_info(core: &mut dyn LiveMemory, chip: &str) -> Result<Value> {
-    let cpuid = core.read_word_32(0xE000_ED00)?;
-    let target_state = match core.status()? {
+    let cpuid = core
+        .read_word_32(0xE000_ED00)
+        .context("Read Cortex-M CPUID at 0xe000ed00")?;
+    let target_state = match core.status().context("Read Cortex-M run state")? {
         CoreStatus::Running => "running",
         CoreStatus::Sleeping => "sleeping",
         CoreStatus::Halted(_) => "halted",
@@ -625,7 +627,7 @@ fn run_with_clock(
             let (probe, label, link_speed, kind) = usb.open_with_kind()?;
             connection = if debugging {
                 Connection::Debug(probe.attach_with_registry(
-                    target,
+                    crate::arm_access::managed_target(target),
                     Permissions::default(),
                     &registry,
                 )?)

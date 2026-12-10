@@ -1,0 +1,135 @@
+diff --git a/src/architecture/arm/traits.rs b/src/architecture/arm/traits.rs
+index 3704be7..f341db0 100644
+--- a/src/architecture/arm/traits.rs
++++ b/src/architecture/arm/traits.rs
+@@ -314,6 +314,11 @@ pub trait RawDapAccess {
+ /// are responsible for bank switching and AP selection, so one method call can result
+ /// in multiple transactions on the wire, if necessary.
+ pub trait DapAccess {
++    /// Returns whether AHB memory accesses through this AP should be cacheable.
++    fn ahb_ap_cacheable(&self, _ap: &FullyQualifiedApAddress) -> bool {
++        true
++    }
++
+     /// Read a Debug Port register.
+     ///
+     /// Highest 4 bits of `addr` are interpreted as the bank number, implementations
+diff --git a/src/architecture/arm/sequences.rs b/src/architecture/arm/sequences.rs
+index cb0b80c..6e634be 100644
+--- a/src/architecture/arm/sequences.rs
++++ b/src/architecture/arm/sequences.rs
+@@ -442,6 +442,11 @@ pub(crate) fn cortex_m_wait_for_reset(
+ ///
+ /// Should be implemented on a custom handle for chips that require special sequence code.
+ pub trait ArmDebugSequence: Send + Sync + Debug {
++    /// Returns whether AHB memory accesses through this AP should be cacheable.
++    fn ahb_ap_cacheable(&self, _ap: &FullyQualifiedApAddress) -> bool {
++        true
++    }
++
+     /// Assert a system-wide reset line nRST. This is based on the
+     /// `ResetHardwareAssert` function from the [ARM SVD Debug Description].
+     ///
+diff --git a/src/architecture/arm/communication_interface.rs b/src/architecture/arm/communication_interface.rs
+index 2ab399a..2354248 100644
+--- a/src/architecture/arm/communication_interface.rs
++++ b/src/architecture/arm/communication_interface.rs
+@@ -542,6 +542,10 @@ impl SwoAccess for ArmCommunicationInterface {
+ }
+ 
+ impl DapAccess for ArmCommunicationInterface {
++    fn ahb_ap_cacheable(&self, ap: &FullyQualifiedApAddress) -> bool {
++        self.sequence.ahb_ap_cacheable(ap)
++    }
++
+     fn read_raw_dp_register(
+         &mut self,
+         dp: DpAddress,
+diff --git a/src/architecture/arm/ap/memory_ap/amba_ahb3.rs b/src/architecture/arm/ap/memory_ap/amba_ahb3.rs
+index fba100b..ed866c4 100644
+--- a/src/architecture/arm/ap/memory_ap/amba_ahb3.rs
++++ b/src/architecture/arm/ap/memory_ap/amba_ahb3.rs
+@@ -32,7 +32,7 @@ impl AmbaAhb3 {
+         csw.set_DbgSwEnable(true);
+         csw.set_HNONSEC(!csw.SPIDEN());
+         csw.set_MasterType(true);
+-        csw.set_Cacheable(true);
++        csw.set_Cacheable(probe.ahb_ap_cacheable(&me.address));
+         csw.set_Privileged(true);
+         csw.set_Data(true);
+         csw.set_AddrInc(AddressIncrement::Single);
+diff --git a/src/architecture/arm/ap/memory_ap/amba_ahb5.rs b/src/architecture/arm/ap/memory_ap/amba_ahb5.rs
+index e922f68..a29f469 100644
+--- a/src/architecture/arm/ap/memory_ap/amba_ahb5.rs
++++ b/src/architecture/arm/ap/memory_ap/amba_ahb5.rs
+@@ -33,6 +33,9 @@ impl AmbaAhb5 {
+         csw.set_DbgSwEnable(true);
+         csw.set_HNONSEC(!me.csw.SPIDEN());
+         csw.set_MasterType(true);
++        if !probe.ahb_ap_cacheable(&me.address) {
++            csw.set_CombinedHPROT346(false);
++        }
+         csw.set_Privileged(true);
+         csw.set_Data(true);
+         csw.set_AddrInc(AddressIncrement::Single);
+diff --git a/src/architecture/arm/ap/memory_ap/amba_ahb5_hprot.rs b/src/architecture/arm/ap/memory_ap/amba_ahb5_hprot.rs
+index b47193e..1b878bc 100644
+--- a/src/architecture/arm/ap/memory_ap/amba_ahb5_hprot.rs
++++ b/src/architecture/arm/ap/memory_ap/amba_ahb5_hprot.rs
+@@ -32,7 +32,7 @@ impl AmbaAhb5Hprot {
+         csw.set_DbgSwEnable(true);
+         csw.set_HNONSEC(!me.csw.SPIDEN());
+         csw.set_MasterType(true);
+-        csw.set_Cacheable(true);
++        csw.set_Cacheable(probe.ahb_ap_cacheable(&me.address));
+         csw.set_Privileged(true);
+         csw.set_Data(true);
+         csw.set_AddrInc(AddressIncrement::Single);
+diff --git a/src/probe/stlink/mod.rs b/src/probe/stlink/mod.rs
+index 6e1e378..729d0d7 100644
+--- a/src/probe/stlink/mod.rs
++++ b/src/probe/stlink/mod.rs
+@@ -305,9 +305,9 @@ impl DebugProbe for StLink<StLinkUsbDevice> {
+ 
+     fn try_get_arm_debug_interface<'probe>(
+         self: Box<Self>,
+-        _sequence: Arc<dyn ArmDebugSequence>,
++        sequence: Arc<dyn ArmDebugSequence>,
+     ) -> Result<Box<dyn ArmDebugInterface + 'probe>, (Box<dyn DebugProbe>, ArmError)> {
+-        let interface = StlinkArmDebug::new(self);
++        let interface = StlinkArmDebug::new(self, sequence);
+ 
+         Ok(Box::new(interface))
+     }
+@@ -1254,6 +1254,7 @@ impl ProbeError for StlinkError {}
+ #[derive(Debug)]
+ struct StlinkArmDebug {
+     probe: Box<StLink<StLinkUsbDevice>>,
++    sequence: Arc<dyn ArmDebugSequence>,
+ 
+     /// The ST-Link probes don't support SWD multidrop, so we always use the default DP.
+     ///
+@@ -1266,10 +1267,11 @@ struct StlinkArmDebug {
+ }
+ 
+ impl StlinkArmDebug {
+-    fn new(probe: Box<StLink<StLinkUsbDevice>>) -> Self {
++    fn new(probe: Box<StLink<StLinkUsbDevice>>, sequence: Arc<dyn ArmDebugSequence>) -> Self {
+         // Determine the number and type of available APs.
+         Self {
+             probe,
++            sequence,
+             access_ports: BTreeSet::new(),
+             connected_to_dp: false,
+         }
+@@ -1334,6 +1336,10 @@ impl StlinkArmDebug {
+ }
+ 
+ impl DapAccess for StlinkArmDebug {
++    fn ahb_ap_cacheable(&self, ap: &FullyQualifiedApAddress) -> bool {
++        self.sequence.ahb_ap_cacheable(ap)
++    }
++
+     #[tracing::instrument(skip(self), fields(value))]
+     fn read_raw_dp_register(
+         &mut self,
