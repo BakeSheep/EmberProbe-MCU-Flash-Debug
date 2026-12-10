@@ -236,7 +236,7 @@ jobs:
           npm run package
           node scripts/verify-stl-vsix.js
           node scripts/verify-openocd-vsix.js
-          node scripts/verify-sampling-timer-vsix.js
+          node scripts/verify-sampling-timer-vsix.js --host
       - name: Upload failure diagnostics
         if: failure()
         uses: actions/upload-artifact@v7

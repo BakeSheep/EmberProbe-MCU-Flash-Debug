@@ -8,6 +8,7 @@ const { KOFFI_FILES, KOFFI_BINARIES } = require("./sampling-timer-package");
 const { includesPlatformFile } = require("./platform-vsix");
 
 const XR_DAP_LIBRARIES = ["win32-x64/xrdap_ffi.dll", "linux-x64/libxrdap_ffi.so"];
+const KOFFI_PLATFORM_DIR = "dist/sampling-timer/node_modules/@koromix/";
 const REQUIRED = [
     ...[...KOFFI_FILES, ...KOFFI_BINARIES].map((name) => `extension/dist/sampling-timer/node_modules/${name}`),
     "extension/THIRD_PARTY_NOTICES.md",
@@ -17,11 +18,22 @@ const REQUIRED = [
 ];
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
-async function verifySamplingTimerVsix(file, root = path.resolve(__dirname, ".."), target = "") {
+function selectRequired(
+    target = "",
+    { hostKoffiOnly = false, hostPlatform = `${process.platform}-${process.arch}` } = {}
+) {
+    return REQUIRED.filter((name) => {
+        const relative = name.slice("extension/".length);
+        if (target) return includesPlatformFile(relative, target);
+        if (hostKoffiOnly && relative.startsWith(KOFFI_PLATFORM_DIR))
+            return relative.startsWith(`${KOFFI_PLATFORM_DIR}koffi-${hostPlatform}/`);
+        return true;
+    });
+}
+
+async function verifySamplingTimerVsix(file, root = path.resolve(__dirname, ".."), target = "", options = {}) {
     const { artifactFiles } = JSON.parse(fs.readFileSync(path.join(root, "resources/xrdap/manifest.json"), "utf8"));
-    const required = REQUIRED.filter(
-        (name) => !target || includesPlatformFile(name.slice("extension/".length), target)
-    );
+    const required = selectRequired(target, options);
     const expected = new Map();
     for (const name of required) {
         const local = path.resolve(root, name.slice("extension/".length));
@@ -68,12 +80,18 @@ async function verifySamplingTimerVsix(file, root = path.resolve(__dirname, ".."
         if (!found.has(name)) throw new Error(`VSIX is missing native sampling dependency or provenance: ${name}`);
 }
 
-if (require.main === module)
-    verifySamplingTimerVsix(path.resolve(process.argv[2] || "dist/emberprobe.vsix"))
-        .then(() => console.log("Windows and Linux Koffi and XR-DAP resources verified in VSIX"))
+if (require.main === module) {
+    const args = process.argv.slice(2);
+    const hostKoffiOnly = args.includes("--host");
+    const positional = args.filter((arg) => !arg.startsWith("-"));
+    verifySamplingTimerVsix(path.resolve(positional[0] || "dist/emberprobe.vsix"), undefined, positional[1] || "", {
+        hostKoffiOnly
+    })
+        .then(() => console.log("Koffi and XR-DAP resources verified in VSIX"))
         .catch((error) => {
             console.error(error);
             process.exitCode = 1;
         });
+}
 
-module.exports = { verifySamplingTimerVsix, REQUIRED };
+module.exports = { verifySamplingTimerVsix, selectRequired, REQUIRED };

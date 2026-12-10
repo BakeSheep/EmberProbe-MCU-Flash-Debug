@@ -220,7 +220,10 @@ pub(crate) fn resolve_generic_target(
     if banks.is_empty() || target.flash_algorithms.is_empty() {
         return Err(FlashError(
             "PROBE_RS_FLASH_NO_ALGORITHM",
-            format!("Target {} does not define a native Flash algorithm", target.name),
+            format!(
+                "Target {} does not define a native Flash algorithm",
+                target.name
+            ),
         )
         .into());
     }
@@ -324,7 +327,10 @@ pub(crate) fn select_algorithms<'a>(
     if usable.is_empty() {
         return Err(FlashError(
             "PROBE_RS_FLASH_NO_ALGORITHM",
-            format!("Target {} has no usable native Flash algorithm", target.name),
+            format!(
+                "Target {} has no usable native Flash algorithm",
+                target.name
+            ),
         )
         .into());
     }
@@ -981,8 +987,8 @@ mod tests {
     }
 
     #[test]
-    fn select_algorithms_rejects_overlapping_regions_and_deduplicates_superseded_algos() -> Result<()>
-    {
+    fn select_algorithms_rejects_overlapping_regions_and_deduplicates_superseded_algos()
+    -> Result<()> {
         use probe_rs_target::{MemoryRegion, NvmRegion};
 
         let registry = Registry::from_builtin_families();
@@ -1064,36 +1070,40 @@ mod tests {
     #[test]
     fn patched_builtin_targets_plan_and_dry_run_commit_cleanly() -> Result<()> {
         let registry = Registry::from_builtin_families();
-        let dry_run = |name: &str, segments: &[(u64, &[u8])], expected_algo: &str| -> Result<Target> {
-            let (target, _) = resolve_generic_target(name, &registry)?;
-            let data = vec![
-                segments
-                    .iter()
-                    .map(|(addr, bytes)| (*addr, bytes.to_vec()))
-                    .collect(),
-            ];
-            let selected = select_algorithms(&target, &data)?;
-            assert_eq!(
-                selected.iter().map(|algo| algo.name.as_str()).collect::<Vec<_>>(),
-                vec![expected_algo],
-                "{name}"
-            );
-            let mut loader = target.flash_loader();
-            for (addr, bytes) in segments {
-                loader.add_data(*addr, bytes)?;
-            }
-            let mut session = FakeProbe::with_mocked_core()
-                .into_probe()
-                .attach_with_registry(target.clone(), Permissions::default(), &registry)?;
-            let mut options = DownloadOptions::new();
-            options.dry_run = true;
-            options.keep_unwritten_bytes = true;
-            options
-                .preferred_algos
-                .extend(selected.into_iter().map(|algo| algo.name.clone()));
-            loader.commit(&mut session, options)?;
-            Ok(target)
-        };
+        let dry_run =
+            |name: &str, segments: &[(u64, &[u8])], expected_algo: &str| -> Result<Target> {
+                let (target, _) = resolve_generic_target(name, &registry)?;
+                let data = vec![
+                    segments
+                        .iter()
+                        .map(|(addr, bytes)| (*addr, bytes.to_vec()))
+                        .collect(),
+                ];
+                let selected = select_algorithms(&target, &data)?;
+                assert_eq!(
+                    selected
+                        .iter()
+                        .map(|algo| algo.name.as_str())
+                        .collect::<Vec<_>>(),
+                    vec![expected_algo],
+                    "{name}"
+                );
+                let mut loader = target.flash_loader();
+                for (addr, bytes) in segments {
+                    loader.add_data(*addr, bytes)?;
+                }
+                let mut session = FakeProbe::with_mocked_core()
+                    .into_probe()
+                    .attach_with_registry(target.clone(), Permissions::default(), &registry)?;
+                let mut options = DownloadOptions::new();
+                options.dry_run = true;
+                options.keep_unwritten_bytes = true;
+                options
+                    .preferred_algos
+                    .extend(selected.into_iter().map(|algo| algo.name.clone()));
+                loader.commit(&mut session, options)?;
+                Ok(target)
+            };
 
         for name in [
             "GD32F403RG",

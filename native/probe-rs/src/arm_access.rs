@@ -116,7 +116,10 @@ impl ArmDebugSequence for NonCacheableAp1 {
             .debug_device_unlock(interface, default_ap, permissions)
     }
 
-    fn recover_support_start(&self, interface: &mut dyn ArmMemoryInterface) -> Result<(), ArmError> {
+    fn recover_support_start(
+        &self,
+        interface: &mut dyn ArmMemoryInterface,
+    ) -> Result<(), ArmError> {
         self.inner.recover_support_start(interface)
     }
 
@@ -215,7 +218,8 @@ mod tests {
     }
 
     #[test]
-    fn disables_cacheability_on_stm32c5_h5_wba_ap1_and_preserves_vendor_sequence() -> anyhow::Result<()> {
+    fn disables_cacheability_on_stm32c5_h5_wba_ap1_and_preserves_vendor_sequence()
+    -> anyhow::Result<()> {
         let registry = Registry::from_builtin_families();
         let ap0 = FullyQualifiedApAddress::v1_with_default_dp(0);
         let ap1 = FullyQualifiedApAddress::v1_with_default_dp(1);

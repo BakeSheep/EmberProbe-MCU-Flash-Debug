@@ -130,9 +130,7 @@ pub(crate) fn plan_images_with_registry(
     custom_description: bool,
 ) -> Result<FlashPlan> {
     let (plan_target, target, data, algorithm_name, preferred_algos, algorithm_sha256) =
-        if !custom_description
-            && let Some(chip) = Chip::find(chip_name)
-        {
+        if !custom_description && let Some(chip) = Chip::find(chip_name) {
             let data = flash_images::read(images, &[chip.range()])?;
             let target = chip.target(&registry)?;
             let raw = chip.flash_algorithm(&target)?;

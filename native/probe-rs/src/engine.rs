@@ -606,7 +606,10 @@ fn run_with_clock(
         if let Some(debug) = &init.debug
             && !debug.images.is_empty()
         {
-            ensure!(debug.launch, "Native debug programming requires the launch request");
+            ensure!(
+                debug.launch,
+                "Native debug programming requires the launch request"
+            );
             let plan = flash::plan_images_with_registry(
                 &init.chip,
                 &debug.images,
