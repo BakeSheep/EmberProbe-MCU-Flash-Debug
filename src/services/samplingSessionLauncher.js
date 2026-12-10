@@ -185,6 +185,7 @@ async function startStandaloneSamplingSession(controller, params) {
         controller.exitUnconfirmed = false;
         session = create(options, handlers);
         controller.session = session;
+        controller.host._historyFeed?.resetSessionTimestamps?.();
         controller.clearAdaptiveSpeedMemory();
         controller.broadcastSamplingSpeedState();
         if (isCancelled()) return null;
@@ -355,7 +356,10 @@ function stopStandaloneSampling(controller, options = {}) {
     );
     const pending = controller._startPromise;
     if (!pending && !controller.session) {
-        if (!controller.intent) controller._clearStoppedConsumers();
+        if (!controller.intent) {
+            controller._clearStoppedConsumers();
+            controller.host._historyFeed?.resetSessionTimestamps?.();
+        }
         controller._startLease?.release();
         controller._lease?.release();
         Promise.resolve(controller.host._historyFeed.flushPending()).catch((error) =>
@@ -393,6 +397,7 @@ function stopStandaloneSampling(controller, options = {}) {
             } finally {
                 if (!exitError) {
                     if (controller.session === session) controller.session = null;
+                    controller.host._historyFeed?.resetSessionTimestamps?.();
                     controller.exitUnconfirmed = false;
                     controller._startLease?.release();
                     controller._lease?.release();

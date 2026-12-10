@@ -7,6 +7,10 @@ const { SYSTEM_CLOCK } = require("../samplingClock");
 // Backoff before each chart-history worker restart attempt (at most three per run/clear).
 const CHART_HISTORY_RECOVERY_DELAYS_MS = Object.freeze([250, 1000, 3000]);
 
+function afterTimestamp(ts) {
+    return ts + Math.max(0.0005, Math.abs(ts) * Number.EPSILON * 2);
+}
+
 // Feeds each chart panel's samples to the chart history cache and restores panels from the sampling archive: batched
 // appends within the shared backlog budget, per-panel history items, archive restores, worker restarts after a failure,
 // and the one-time "history limited" notice. host is the MainViewProvider.
@@ -28,6 +32,35 @@ class ChartHistoryFeed {
         this.recoveryAttempts = 0;
         this.limitedWarned = false;
         this.recoveryErrorWarned = false;
+        this.lastSampleTimestamp = undefined;
+    }
+    noteSampleTime(timestamp, entry = null) {
+        if (!Number.isFinite(timestamp)) return;
+        if (this.lastSampleTimestamp === undefined || timestamp > this.lastSampleTimestamp)
+            this.lastSampleTimestamp = timestamp;
+        if (entry && (entry.lastSampleTimestamp === undefined || timestamp > entry.lastSampleTimestamp))
+            entry.lastSampleTimestamp = timestamp;
+    }
+    resetSessionTimestamps() {
+        this.lastSampleTimestamp = undefined;
+        for (const entry of this.host._livePanels?.values() || []) {
+            entry.historyClearedAt = undefined;
+            entry.lastSampleTimestamp = undefined;
+        }
+    }
+    _currentSampleCutoff(entry, scope) {
+        const archiveStatus = this.host._samplingArchive?.status?.(scope);
+        const archiveLast =
+            archiveStatus?.rows > 0 && Number.isFinite(archiveStatus.lastTimestampMs)
+                ? archiveStatus.lastTimestampMs
+                : -Infinity;
+        const cutoff = Math.max(
+            Number.isFinite(entry.historyClearedAt) ? entry.historyClearedAt : -Infinity,
+            Number.isFinite(entry.lastSampleTimestamp) ? entry.lastSampleTimestamp : -Infinity,
+            Number.isFinite(this.lastSampleTimestamp) ? this.lastSampleTimestamp : -Infinity,
+            archiveLast
+        );
+        return Number.isFinite(cutoff) ? cutoff : undefined;
     }
     resetWarnings() {
         this.limitedWarned = false;
@@ -41,10 +74,16 @@ class ChartHistoryFeed {
         const { _chartHistory: history, _samplingArchive: archive } = this.host;
         const scope = this.host._debugSamplingScope(entry.watchKey);
         const revision = Math.max((entry.historyRevision || 0) + 1, requestedRevision);
+        const cutoff = this._currentSampleCutoff(entry, scope);
+        const needsRecovery = !!(history?.failed && !history.disposed && !this.host._shutdownPromise);
         this.resetWarnings();
         this.discardAppend(entry);
-        entry.historyClearedAt = this.clock.now();
+        entry.historyClearedAt = cutoff;
         entry.historyRevision = revision;
+        if (entry.historyItems) {
+            entry.historyItems = entry.historyItems.map(({ historyFromMs: _from, ...item }) => item);
+            this.itemsByScope.set(scope, entry.historyItems);
+        }
         archive.clear(scope);
         entry.latestSamples.clear();
         if (entry._batchTimer) clearTimeout(entry._batchTimer);
@@ -52,13 +91,18 @@ class ChartHistoryFeed {
         entry._pendingScalars = [];
         entry._pendingComposites = [];
         try {
-            if (history && !history.failed)
+            if (history && !history.failed) {
                 await history.request("clear", [scope, archive.generations?.get(scope) || 0]);
+                if (entry.historyRevision === revision) {
+                    entry._historyRecoveryReady = true;
+                    entry._historyRestoreGapTick = null;
+                }
+            }
             await archive.reclaimCleared?.();
         } finally {
             if (!entry.disposed && entry.historyRevision === revision)
                 entry.post({ type: "samplingHistoryCleared", historyRevision: revision });
-            history?.archiveProgress(
+            history?.archiveProgress?.(
                 {
                     dataPath: archive.dataPath,
                     bytes: archive.indexedBytes,
@@ -66,6 +110,7 @@ class ChartHistoryFeed {
                 },
                 true
             );
+            if (needsRecovery && history?.failed) void this.recover();
         }
         return revision;
     }
@@ -174,7 +219,7 @@ class ChartHistoryFeed {
         for (const entry of this.host._livePanels?.values() || []) this.flushAppend(entry);
         return Promise.all([...(this.pendingAppends || [])]);
     }
-    configure(entry, acquisitionTime = Date.now()) {
+    configure(entry, acquisitionTime) {
         if (!this.host._chartHistory) return;
         if (this.host._watchListsReady?.() === false) return;
         const scope = this.host._debugSamplingScope(entry.watchKey);
@@ -203,16 +248,28 @@ class ChartHistoryFeed {
         const signature = JSON.stringify([scope, items]);
         if (entry.historySignature === signature && entry.historyItems === previousItems) return;
         const previous = new Map((previousItems || []).map((item) => [item.name, item]));
+        let defaultFromMs;
+        if (Number.isFinite(acquisitionTime)) {
+            defaultFromMs = acquisitionTime;
+        } else {
+            const archiveStatus = this.host._samplingArchive?.status?.(scope);
+            if (archiveStatus?.rows > 0) {
+                const last = this._currentSampleCutoff(entry, scope);
+                if (Number.isFinite(last)) defaultFromMs = afterTimestamp(last);
+            }
+        }
         this.flushAppend(entry);
         entry.historySignature = signature;
-        entry.historyItems = items.map((item) => ({
-            ...item,
-            historyIdentity: identity(item),
-            historyFromMs:
-                previous.has(item.name) && previous.get(item.name).historyIdentity === identity(item)
-                    ? previous.get(item.name).historyFromMs
-                    : acquisitionTime
-        }));
+        entry.historyItems = items.map((item) => {
+            const prev = previous.get(item.name);
+            const itemIdentity = identity(item);
+            const historyFromMs = prev && prev.historyIdentity === itemIdentity ? prev.historyFromMs : defaultFromMs;
+            return {
+                ...item,
+                historyIdentity: itemIdentity,
+                ...(historyFromMs !== undefined ? { historyFromMs } : {})
+            };
+        });
         entry.historyIdentities = new Map(entry.historyItems.map((item) => [item.name, item.historyIdentity]));
         entry.historyTypes = new Map(entry.historyItems.map((item) => [item.name, item.type]));
         entry.archiveNames = new Map(entry.historyItems.map((item) => [item.name, `${item.name} [${item.type}]`]));

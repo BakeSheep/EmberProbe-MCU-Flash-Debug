@@ -7,6 +7,8 @@ const path = require("path");
 const { randomUUID } = require("crypto");
 const vm = require("vm");
 const { ChartHistoryStore, INITIAL_BLOCK_POINTS, blockBytes } = require("../src/services/chartHistoryStore");
+const { ArchiveChartHistoryStore } = require("../src/services/archiveChartHistoryStore");
+const { deliverRawSampleFrames } = require("../src/xrdapControllerHelper");
 const { MAX_BACKLOG_BYTES, ChartHistoryService, estimateHistoryBytes } = require("../src/services/chartHistoryService");
 const { WatchListStore } = require("../src/services/watchListStore");
 const { t } = require("../src/i18n");
@@ -1591,6 +1593,221 @@ async function transport() {
             } finally {
                 page.close();
             }
+        }
+    );
+    await scenario(
+        "Clearing history keeps plotting when sampler clock lags host wall time or restarts on an earlier clock",
+        async () => {
+            const host = Object.create(loadProvider().prototype);
+            let wallNow = 1_700_000_030_000;
+            host._historyFeed.clock = { now: () => wallNow };
+            const posted = [];
+            const entry = {
+                ready: true,
+                panelId: 1,
+                watchKey: "watch",
+                latestSamples: new Map(),
+                post: (msg) => posted.push(msg)
+            };
+            let items = [{ name: "a", type: "u32", address: 0x20000000, size: 4 }];
+            const store = new ArchiveChartHistoryStore();
+            let archiveRows = 0;
+            let archiveLastMs = null;
+            const generations = new Map();
+            host._livePanels = new Map([[1, entry]]);
+            host._liveWatchService = new LiveWatchService(elf);
+            host._latestSidebarSamples = new Map();
+            host._scalarWatchList = () => items;
+            host._debugSamplingScope = (key) => key;
+            host._context = { workspaceState: { get: () => [] } };
+            host._samplingArchive = {
+                generations,
+                status: () => ({ rows: archiveRows, lastTimestampMs: archiveLastMs }),
+                append: (samples, t) => {
+                    if (!samples.length) return;
+                    archiveRows++;
+                    archiveLastMs = Math.max(archiveLastMs ?? -Infinity, t);
+                },
+                appendFrames: (rows) => {
+                    for (const row of rows) {
+                        archiveRows++;
+                        archiveLastMs = Math.max(archiveLastMs ?? -Infinity, row.timestampMs);
+                    }
+                },
+                clear: (scope) => {
+                    generations.set(scope, (generations.get(scope) || 0) + 1);
+                    archiveRows = 0;
+                    archiveLastMs = null;
+                }
+            };
+            host._chartHistory = {
+                request: async (method, args) => store[method](...args),
+                fail: assert.fail,
+                archiveProgress() {}
+            };
+            host._sampling._postWebviewBatch = () => {};
+            host._sampling._postSidebarBatch = () => {};
+            host._sampling.nativeElfMatches = () => true;
+            const u32 = (v) => {
+                const buf = Buffer.alloc(4);
+                buf.writeUInt32LE(v);
+                return buf;
+            };
+            // Panel opens when host wall clock is 30s ahead of the sampler clock.
+            host._historyFeed.configure(entry);
+            assert.strictEqual(entry.historyItems[0].historyFromMs, undefined);
+            const samplerT0 = wallNow - 30_000;
+            host._sampling.handleRawSamples([{ name: "a", bytes: u32(10), t: samplerT0 }], samplerT0);
+            await host._historyFeed.flushPending();
+            assert.strictEqual(store.status("watch").bounds.min, samplerT0);
+
+            // Re-adding a variable mid-run anchors historyFromMs in the sampler's own clock domain.
+            items = [
+                { name: "a", type: "u32", address: 0x20000000, size: 4 },
+                { name: "b", type: "u32", address: 0x20000004, size: 4 }
+            ];
+            host._sampling.invalidateConsumerTypes();
+            host._historyFeed.configure(entry);
+            const bFrom = entry.historyItems.find((item) => item.name === "b").historyFromMs;
+            assert.ok(bFrom > samplerT0 && bFrom < samplerT0 + 0.01, "historyFromMs stays in sampler clock domain");
+            host._sampling.handleRawSamples(
+                [
+                    { name: "a", bytes: u32(11), t: samplerT0 + 10 },
+                    { name: "b", bytes: u32(21), t: samplerT0 + 10 }
+                ],
+                samplerT0 + 10
+            );
+            await host._historyFeed.flushPending();
+            assert.strictEqual(store.status("watch").bounds.max, samplerT0 + 10);
+
+            // Wall clock jumps another +60s (sleep/NTP), then user clears history.
+            wallNow += 60_000;
+            await host._historyFeed.clear(entry, 1);
+            assert.strictEqual(entry.historyClearedAt, samplerT0 + 10);
+            assert.strictEqual(entry.historyItems.find((item) => item.name === "b").historyFromMs, undefined);
+
+            // Stale pre-clear cached sample is still dropped.
+            host._sampling.handleRawSamples([{ name: "a", bytes: u32(11), t: samplerT0 + 10 }], samplerT0 + 20);
+            await host._historyFeed.flushPending();
+            assert.strictEqual(store.status("watch").bounds, null);
+
+            // Post-clear sample still behind Date.now() plots immediately.
+            host._sampling.handleRawSamples([{ name: "a", bytes: u32(12), t: samplerT0 + 20 }], samplerT0 + 20);
+            await host._historyFeed.flushPending();
+            assert.strictEqual(store.status("watch").bounds.min, samplerT0 + 20);
+
+            // XR-DAP batch delivery lagging Date.now() also survives Clear.
+            await host._historyFeed.clear(entry, 2);
+            deliverRawSampleFrames(
+                host._sampling,
+                [
+                    { t: samplerT0 + 20, samples: [{ name: "a", bytes: u32(99), graph: true, sidebar: false }] },
+                    { t: samplerT0 + 30, samples: [{ name: "a", bytes: u32(13), graph: true, sidebar: false }] }
+                ],
+                { graphNames: ["a"], sidebarNames: [] }
+            );
+            await host._historyFeed.flushPending();
+            assert.strictEqual(store.status("watch").bounds.min, samplerT0 + 30);
+            assert.strictEqual(store.scopes.get("watch").series.get("a").count, 1);
+
+            // Clear -> Stop/session reset clears the cutoff so a new session on an earlier clock plots.
+            await host._historyFeed.clear(entry, 3);
+            host._historyFeed.resetSessionTimestamps();
+            assert.strictEqual(entry.historyClearedAt, undefined);
+            host._sampling.handleRawSamples([{ name: "a", bytes: u32(14), t: 500 }], 500);
+            await host._historyFeed.flushPending();
+            assert.strictEqual(store.status("watch").bounds.min, 500);
+        }
+    );
+    await scenario(
+        "Clearing history recovers a failed history worker and marks cleared panels ready during multi-panel recovery",
+        async () => {
+            const host = Object.create(loadProvider().prototype);
+            host._historyFeed.recoveryDelaysMs = [0, 0, 0];
+            const postedA = [];
+            const postedB = [];
+            const entryA = {
+                ready: true,
+                panelId: 1,
+                watchKey: "panelA",
+                latestSamples: new Map(),
+                historyItems: [{ name: "x", type: "u32", address: 0x20000000 }],
+                historySignature: "sigA",
+                post: (msg) => postedA.push(msg)
+            };
+            const entryB = {
+                ready: true,
+                panelId: 2,
+                watchKey: "panelB",
+                latestSamples: new Map(),
+                historyItems: [{ name: "y", type: "u32", address: 0x20000004 }],
+                historySignature: "sigB",
+                post: (msg) => postedB.push(msg)
+            };
+            const store = new ArchiveChartHistoryStore();
+            const generations = new Map();
+            let restarts = 0;
+            let restoreGateB = null;
+            let restoreStartedB = null;
+            host._livePanels = new Map([
+                [1, entryA],
+                [2, entryB]
+            ]);
+            host._scalarWatchList = (key) => (key === "panelA" ? entryA.historyItems : entryB.historyItems);
+            host._debugSamplingScope = (key) => key;
+            host._samplingArchive = {
+                generations,
+                status: () => ({ rows: 0, lastTimestampMs: null }),
+                clear: (scope) => generations.set(scope, (generations.get(scope) || 0) + 1),
+                historySource: async (scope) => {
+                    if (scope === "panelB" && restoreGateB) {
+                        restoreStartedB?.resolve();
+                        await restoreGateB.promise;
+                    }
+                    return { scope, generation: generations.get(scope) || 0, cutoff: 0, lastTimestampMs: null };
+                }
+            };
+            host._chartHistory = {
+                failed: new Error("Worker crashed"),
+                disposed: false,
+                restart: async () => {
+                    restarts++;
+                    host._chartHistory.failed = null;
+                },
+                request: async (method, args) => {
+                    if (method === "restore") return store.status(args[0].scope);
+                    return store[method](...args);
+                },
+                fail: (err) => {
+                    host._chartHistory.failed = err;
+                },
+                archiveProgress() {}
+            };
+            // Simulate exhausted automatic retries prior to Clear.
+            host._historyFeed.recoveryAttempts = 3;
+            await host._historyFeed.clear(entryA, 1);
+            assert.ok(host._historyFeed.recovery, "Clear starts worker recovery when worker is failed");
+            await host._historyFeed.recovery;
+            assert.strictEqual(restarts, 1);
+            assert.strictEqual(host._chartHistory.failed, null);
+            host._historyFeed.queueAppend(entryA, [{ name: "x", value: 42, t: 1000 }], 1000);
+            await host._historyFeed.flushPending();
+            assert.strictEqual(store.status("panelA").bounds.min, 1000);
+
+            // Clearing panel A while panel B is still restoring marks panel A ready for new samples immediately.
+            restoreGateB = Promise.withResolvers();
+            restoreStartedB = Promise.withResolvers();
+            host._chartHistory.failed = new Error("Second crash");
+            const recovering = host._historyFeed.recover();
+            await restoreStartedB.promise;
+            assert.ok(host._historyFeed.recovery && !host._chartHistory.failed);
+            await host._historyFeed.clear(entryA, (entryA.historyRevision || 0) + 1);
+            assert.strictEqual(entryA._historyRecoveryReady, true);
+            host._historyFeed.queueAppend(entryA, [{ name: "x", value: 99, t: 2000 }], 2000);
+            await host._historyFeed.flushPending();
+            assert.strictEqual(store.status("panelA").bounds.min, 2000);
+            restoreGateB.resolve();
+            await recovering;
         }
     );
     await scenario("Panel identity, hidden tabs and restore isolation", identity);

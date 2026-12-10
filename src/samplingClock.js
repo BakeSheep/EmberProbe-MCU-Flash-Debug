@@ -5,6 +5,27 @@ const WINDOWS_TIMER_GRID_MS = 15.6;
 const WINDOWS_ACTIVE_WAIT_MS = 12;
 const HIGH_RESOLUTION_LEAD_MS = 1.5;
 const STANDALONE_READ_BUDGET_RATIO = 0.85;
+const SAMPLE_CLOCK_REANCHOR_MS = 250;
+
+// Monotonic sub-millisecond sample timestamps anchored to wall time; re-anchors forward after OS
+// sleep/hibernate or forward NTP jumps without moving backward on backward wall-clock steps.
+function createWallAnchoredSampleClock(now = () => Date.now(), monotonicMs = () => performance.now()) {
+    let offset = null;
+    let last = -Infinity;
+    return () => {
+        const mono = monotonicMs();
+        const wall = now();
+        if (offset === null) offset = wall - mono;
+        let t = mono + offset;
+        if (wall - t > SAMPLE_CLOCK_REANCHOR_MS) {
+            offset = wall - mono;
+            t = wall;
+        }
+        if (t < last) t = last;
+        last = t;
+        return t;
+    };
+}
 
 function intervalForReadCost(target, duration, threshold = STANDALONE_READ_BUDGET_RATIO) {
     return Math.min(10000, Math.max(target, duration / threshold));
@@ -48,7 +69,7 @@ function nextStandaloneSamplingInterval(current, target, durations, required, su
 const SYSTEM_CLOCK = Object.freeze({
     now: () => Date.now(),
     monotonicMs: () => Number(process.hrtime.bigint()) / 1e6,
-    sampleNow: () => performance.timeOrigin + performance.now(),
+    sampleNow: createWallAnchoredSampleClock(),
     schedule: (callback, delayMs) => setTimeout(callback, delayMs),
     cancel: (timer) => clearTimeout(timer),
     immediate: (callback) => setImmediate(callback),
@@ -111,6 +132,7 @@ module.exports = {
     SYSTEM_CLOCK,
     STANDALONE_READ_BUDGET_RATIO,
     adaptiveReadCost,
+    createWallAnchoredSampleClock,
     intervalForReadCost,
     nextDebugSamplingInterval,
     nextStandaloneSamplingInterval,

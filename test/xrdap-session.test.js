@@ -1371,6 +1371,144 @@ async function testWriteRejectsStaleTargetAndMissingCapability() {
         "XR-DAP stats exposes max items and host-polled overflow count beyond 32 items",
         testSessionStatsReportsXrDapItemLimitAndOverflow
     );
+    await scenario(
+        "XR-DAP anchors probe timestamps when clockValid is false and handles probe timer reset",
+        async () => {
+            const clock = new FakeClock(1_700_000_000_000);
+            const { native } = createSubStartNative(() => {});
+            const poll = native.subPoll;
+            let call = 0;
+            native.subPoll = async (_handle, buffer) => {
+                call++;
+                const frames =
+                    call === 1
+                        ? [
+                              {
+                                  tick: 0,
+                                  probeUs: 1000n,
+                                  hostUnixUs: 1000n,
+                                  presentBitmap: 1,
+                                  failBitmap: 0,
+                                  values: [1]
+                              },
+                              {
+                                  tick: 1,
+                                  probeUs: 2000n,
+                                  hostUnixUs: 2000n,
+                                  presentBitmap: 1,
+                                  failBitmap: 0,
+                                  values: [2]
+                              }
+                          ]
+                        : [
+                              // Probe counter reset to 500 us while host advanced 10 ms.
+                              {
+                                  tick: 2,
+                                  probeUs: 500n,
+                                  hostUnixUs: 500n,
+                                  presentBitmap: 1,
+                                  failBitmap: 0,
+                                  values: [3]
+                              }
+                          ];
+                packTestFrames(frames, 1).copy(buffer);
+                return {
+                    ...(await poll()),
+                    writtenFrames: frames.length,
+                    suggestedWaitMs: 10,
+                    samplingOnProbe: true,
+                    clockValid: false
+                };
+            };
+            const delivered = [];
+            const session = new XrDapSamplingSession(
+                { native, clock, xrdapMemoryAp: 0 },
+                { onSampleFrames: (frames) => delivered.push(...frames) }
+            );
+            session.setSamplingPlan({
+                graphItems: [{ name: "a", address: 0x20000000, size: 4 }],
+                graphIntervalMs: 1
+            });
+            session.setSamplingEnabled(true);
+            await session.start();
+            await clock.advance(1);
+            assert.strictEqual(delivered.length, 2);
+            assert.strictEqual(delivered[1].t - delivered[0].t, 1);
+            assert.ok(Math.abs(delivered[1].t - clock.now()) < 1, "anchored to host clock instead of raw probeUs");
+            await clock.advance(10);
+            assert.strictEqual(delivered.length, 3);
+            assert.ok(delivered[2].t > delivered[1].t && Math.abs(delivered[2].t - clock.now()) < 1);
+            await session.stop({ discardPending: true });
+        }
+    );
+    await scenario(
+        "XR-DAP aligns host-polled overflow frames with lagging probe timestamps without clamping probe frames",
+        async () => {
+            const clock = new FakeClock(1_700_000_010_000);
+            const device = fakeXrDap({ features: 7, maxItems: 1 });
+            const base = 0x20000000;
+            device.word(base, 1);
+            device.word(base + 4, 2);
+            const poll = device.probe.subPoll;
+            let tick = 0;
+            const LAG_US = 5_000_000n;
+            device.probe.subPoll = async (handle, buffer) => {
+                const nowUs = BigInt(Math.round(clock.now() * 1000));
+                const frames = [
+                    {
+                        tick: tick++,
+                        probeUs: BigInt(tick * 10_000),
+                        hostUnixUs: nowUs - LAG_US - 10_000n,
+                        presentBitmap: 1,
+                        failBitmap: 0,
+                        values: [tick]
+                    },
+                    {
+                        tick: tick++,
+                        probeUs: BigInt(tick * 10_000),
+                        hostUnixUs: nowUs - LAG_US,
+                        presentBitmap: 1,
+                        failBitmap: 0,
+                        values: [tick]
+                    }
+                ];
+                packTestFrames(frames, 1).copy(buffer);
+                return {
+                    ...(await poll(handle)),
+                    writtenFrames: frames.length,
+                    suggestedWaitMs: 20,
+                    samplingOnProbe: true,
+                    clockValid: true
+                };
+            };
+            const delivered = [];
+            const session = new XrDapSamplingSession(
+                { clock, native: device.probe, xrdapMemoryAp: 0 },
+                { onSampleFrames: (frames) => delivered.push(...frames) }
+            );
+            session.setSamplingPlan({
+                graphItems: [
+                    { name: "probeVar", address: base, size: 4 },
+                    { name: "hostVar", address: base + 4, size: 4 }
+                ],
+                graphIntervalMs: 10
+            });
+            session.setSamplingEnabled(true);
+            await session.start();
+            await clock.advance(120);
+            const probeFrames = delivered.filter((frame) => frame.samples.some((s) => s.name === "probeVar"));
+            const hostFrames = delivered.filter((frame) => frame.samples.some((s) => s.name === "hostVar"));
+            assert.ok(probeFrames.length >= 6);
+            assert.ok(hostFrames.length >= 1);
+            const probeSpanMs = probeFrames.at(-1).t - probeFrames[0].t;
+            assert.ok(probeSpanMs >= 60, `probe timestamps must advance normally, got span ${probeSpanMs} ms`);
+            assert.ok(
+                Math.abs(hostFrames.at(-1).t - probeFrames.at(-1).t) < 200,
+                "host-polled items align with probe timeline"
+            );
+            await session.stop({ discardPending: true });
+        }
+    );
     console.log("XRDAP session tests passed");
 })().catch((err) => {
     console.error(err);

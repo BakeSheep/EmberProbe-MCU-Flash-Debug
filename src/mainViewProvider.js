@@ -595,6 +595,7 @@ class MainViewProvider {
         this._latestSidebarSamples?.clear();
         this._sampling.flushSidebarSamples(true);
         this._webviewView?.webview.postMessage({ type: "debugSessionChanged", sessionId });
+        this._historyFeed?.resetSessionTimestamps?.();
         for (const entry of this._livePanels?.values() || []) {
             entry.latestSamples?.clear();
             if (entry._batchTimer) clearTimeout(entry._batchTimer);

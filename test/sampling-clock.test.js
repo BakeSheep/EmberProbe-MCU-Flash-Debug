@@ -1,7 +1,7 @@
 "use strict";
 
 const assert = require("assert");
-const { scheduleSamplingTick } = require("../src/samplingClock");
+const { scheduleSamplingTick, createWallAnchoredSampleClock } = require("../src/samplingClock");
 const { createWindowsTimerResolution } = require("../src/windowsTimerResolution");
 const { FakeClock } = require("./helpers/fake-clock");
 const { scenario } = require("./helpers/scenario");
@@ -96,6 +96,35 @@ const { scenario } = require("./helpers/scenario");
             await fake.advance(10);
         }
     });
+    await scenario(
+        "Wall-anchored sample clock keeps sub-ms monotonic precision and re-anchors forward after wall jumps",
+        async () => {
+            let wall = 1_700_000_000_000;
+            let mono = 100.25;
+            const sampleNow = createWallAnchoredSampleClock(
+                () => wall,
+                () => mono
+            );
+            const t0 = sampleNow();
+            assert.strictEqual(t0, wall);
+            // Normal sub-millisecond advance ignores coarse wall ticks.
+            mono += 0.375;
+            assert.strictEqual(sampleNow(), t0 + 0.375);
+            // Small wall jitter (<250 ms) keeps smooth monotonic timestamps.
+            wall += 15;
+            mono += 0.625;
+            assert.strictEqual(sampleNow(), t0 + 1);
+            // Forward jump (OS sleep / NTP step >250 ms) re-anchors forward.
+            wall += 30_000;
+            mono += 2;
+            const afterSleep = sampleNow();
+            assert.strictEqual(afterSleep, wall);
+            // Backward wall jump (NTP step back) never moves timestamps backward.
+            wall -= 10_000;
+            mono += 0.5;
+            assert.strictEqual(sampleNow(), afterSleep + 0.5);
+        }
+    );
     console.log("Sampling clock lifecycle and cancellation tests passed");
 })().catch((error) => {
     console.error(error);

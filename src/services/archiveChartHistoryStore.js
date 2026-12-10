@@ -122,9 +122,17 @@ class ArchiveChartHistoryStore extends ChartHistoryStore {
     clear(scope, generation) {
         this.epochs.set(scope, (this.epochs.get(scope) || 0) + 1);
         const state = this._scope(scope);
-        state.generation = generation ?? (state.generation || 0) + 1;
+        const previousGeneration = state.generation || 0;
+        state.generation = generation ?? previousGeneration + 1;
         this.archive.generations.set(scope, state.generation);
-        for (const s of state.series.values()) delete s.archiveBounds;
+        const dropFilter = generation !== undefined && generation !== previousGeneration;
+        for (const s of state.series.values()) {
+            delete s.archiveBounds;
+            if (dropFilter && s.item?.historyFromMs !== undefined) {
+                const { historyFromMs: _from, ...rest } = s.item;
+                s.item = rest;
+            }
+        }
         return super.clear(scope);
     }
     remove(scope) {

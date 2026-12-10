@@ -115,6 +115,10 @@ class ProbeRsSamplingSession {
             this.linkSpeedKhz = ready.speedKhz;
             this.adaptiveSpeed =
                 ready.adaptiveSpeed && typeof ready.adaptiveSpeed === "object" ? ready.adaptiveSpeed : null;
+            const now = this.clock.now?.();
+            const mono = this.clock.monotonicMs?.();
+            this._wallMonoBaseline = Number.isFinite(now) && Number.isFinite(mono) ? now - mono : undefined;
+            this._wallTimeShift = 0;
             this.ready = true;
             await this.publishPlan();
             this.handlers.onConnectionConfirmed?.();
@@ -302,16 +306,27 @@ class ProbeRsSamplingSession {
         const graphNames = message.recipe & 1 ? this.plan.rate.graphItems.map((item) => item.name) : [];
         const sidebarNames = message.recipe & 2 ? this.plan.rate.sidebarItems.map((item) => item.name) : [];
         try {
+            if (this._wallMonoBaseline !== undefined) {
+                const now = this.clock.now?.();
+                const mono = this.clock.monotonicMs?.();
+                if (Number.isFinite(now) && Number.isFinite(mono)) {
+                    const drift = now - mono - this._wallMonoBaseline;
+                    if (drift - (this._wallTimeShift || 0) > 250) this._wallTimeShift = drift;
+                }
+            }
+            const shift = this._wallTimeShift || 0;
             for (const entry of message.samples) {
-                if (this.lastTimestamp !== undefined && entry.t < this.lastTimestamp)
+                if (this.lastRawTimestamp !== undefined && entry.t < this.lastRawTimestamp)
                     throw new Error("Native time moved backwards");
-                this.lastTimestamp = entry.t;
-                const samples = unpackRecipe(recipe, entry.bytes, entry.t);
-                const due = { clock: entry.t, graphNames, sidebarNames };
-                const delivered = this.plan.rate.deliver(samples, entry.t, due);
+                this.lastRawTimestamp = entry.t;
+                const t = entry.t + shift;
+                this.lastTimestamp = t;
+                const samples = unpackRecipe(recipe, entry.bytes, t);
+                const due = { clock: t, graphNames, sidebarNames };
+                const delivered = this.plan.rate.deliver(samples, t, due);
                 this.totalBytes = (this.totalBytes || 0) + message.byteCount;
-                this.points.push({ t: entry.t, duration: entry.durationMs, totalBytes: this.totalBytes });
-                this.handlers.onSample?.(delivered, entry.t, due);
+                this.points.push({ t, duration: entry.durationMs, totalBytes: this.totalBytes });
+                this.handlers.onSample?.(delivered, t, due);
             }
             const minimum = this.points.at(-1).t - 3000;
             const first = this.points.findIndex((point) => point.t >= minimum);

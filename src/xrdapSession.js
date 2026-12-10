@@ -536,7 +536,7 @@ class XrDapSamplingSession {
             }
         }
         if (!samples.length || !current() || epoch !== this.targetEpoch) return;
-        const us = BigInt(Math.round((this.clock.sampleNow?.() ?? this.clock.now()) * 1000));
+        const us = this._hostNowUs();
         const valid = samples.filter((sample) => sample.bytes || sample.runtimeTree);
         const bytes = samples.reduce((sum, sample) => sum + (sample.bytes?.length || 0), 0);
         const subscribedGraph = plan.reads.some((read) => read.graphDiv > 0);
@@ -593,6 +593,9 @@ class XrDapSamplingSession {
             delivery,
             lastTick: null,
             lastT: null,
+            lastProbeUs: null,
+            fallbackOffsetUs: null,
+            hostToProbeDeltaUs: null,
             hostFrames: []
         };
         this._schedulePoll(Math.max(1, Math.min(10, Math.round(compiled.periodUs / 1000))));
@@ -695,6 +698,7 @@ class XrDapSamplingSession {
         this._lastSkipped = meta.skipped;
 
         const frames = decodePackedFrames(this._pollBuffer, meta.writtenFrames, plan.items);
+        const frameTimestamps = this._resolveFrameTimestamps(frames, meta, subscription);
         const dropDelta = meta.dropped > this._lastDropped ? meta.dropped - this._lastDropped : 0;
         this._lastDropped = meta.dropped;
         this._lastFailedValues = Number(meta.failedValues) || 0;
@@ -705,11 +709,13 @@ class XrDapSamplingSession {
         let frameBytes = 10 * frames.length;
         let persistentFailure = false;
         let drops = dropDelta;
+        const hostTimestampUs = (us) =>
+            subscription.hostToProbeDeltaUs === null ? us : us - subscription.hostToProbeDeltaUs;
         const mergeHostFrames = (before = null) => {
             const pending = subscription.hostFrames;
-            while (pending.length && (before === null || pending[0].us <= before)) {
+            while (pending.length && (before === null || hostTimestampUs(pending[0].us) <= before)) {
                 const { us, samples, epoch } = pending.shift();
-                if (epoch === this.targetEpoch) outFrames.push({ t: this._sampleTime(us), samples });
+                if (epoch === this.targetEpoch) outFrames.push({ t: this._sampleTime(hostTimestampUs(us)), samples });
             }
         };
         const hasSequenceGap = frames.some((frame, index) => {
@@ -717,14 +723,16 @@ class XrDapSamplingSession {
             return previous !== null && hasMissingTick(plan.reads, previous, frame.tick);
         });
         if (drops && !hasSequenceGap) {
-            const t = frames.length ? Number(frames[0].hostUnixUs) / 1000 : this.clock.now();
+            const t = frameTimestamps.length ? Number(frameTimestamps[0]) / 1000 : this.clock.now();
             this.handlers.onSampleGap?.(
                 { startT: t, endT: t, reason: "probe_ring_overflow", droppedFrames: drops },
                 delivery
             );
             drops = 0;
         }
-        for (const frame of frames) {
+        for (let frameIndex = 0; frameIndex < frames.length; frameIndex++) {
+            const frame = frames[frameIndex];
+            const frameUs = frameTimestamps[frameIndex];
             const samples = decodeSubscriptionValues(frame, plan.reads);
             let reads = 0;
             let failed = 0;
@@ -740,8 +748,8 @@ class XrDapSamplingSession {
             this._failedReads += failed;
             persistentFailure = this._trackReadFailures(Number(frame.probeUs) / 1000, failed > 0 && failed === reads);
 
-            mergeHostFrames(frame.hostUnixUs);
-            const t = this._sampleTime(frame.hostUnixUs);
+            mergeHostFrames(frameUs);
+            const t = this._sampleTime(frameUs);
             if (subscription.lastTick !== null && hasMissingTick(plan.reads, subscription.lastTick, frame.tick)) {
                 this._deliverFrames(outFrames, plan, delivery);
                 outFrames = [];
@@ -764,6 +772,41 @@ class XrDapSamplingSession {
         this._updateThroughput(frameBytes, frames.length, graphFrames, sidebarFrames);
         this._deliverFrames(outFrames, plan, delivery);
         return { hasData: graphFrames > 0 || sidebarFrames > 0, persistentFailure };
+    }
+
+    _hostNowUs() {
+        return BigInt(Math.round((this.clock.sampleNow?.() ?? this.clock.now()) * 1000));
+    }
+
+    _resolveFrameTimestamps(frames, meta, subscription) {
+        if (!frames.length) return [];
+        const useFallback = meta.clockValid === false || frames.some((frame) => frame.hostUnixUs < 0n);
+        const caughtUp = !meta.pendingFrames && !meta.remainingBytes;
+        const pollHostUs = useFallback || caughtUp || subscription.hostToProbeDeltaUs === null ? this._hostNowUs() : 0n;
+        if (useFallback) {
+            const lastFrame = frames[frames.length - 1];
+            const needsAnchor =
+                subscription.fallbackOffsetUs === null ||
+                (subscription.lastProbeUs !== null && frames[0].probeUs < subscription.lastProbeUs) ||
+                (caughtUp && pollHostUs - (lastFrame.probeUs + subscription.fallbackOffsetUs) > 250_000n);
+            if (needsAnchor) subscription.fallbackOffsetUs = pollHostUs - lastFrame.probeUs;
+            const timestamps = frames.map((frame) => {
+                if (subscription.lastProbeUs !== null && frame.probeUs < subscription.lastProbeUs) {
+                    subscription.fallbackOffsetUs = pollHostUs - frame.probeUs;
+                }
+                subscription.lastProbeUs = frame.probeUs;
+                return frame.probeUs + subscription.fallbackOffsetUs;
+            });
+            subscription.hostToProbeDeltaUs = 0n;
+            return timestamps;
+        }
+        subscription.fallbackOffsetUs = null;
+        subscription.lastProbeUs = frames[frames.length - 1].probeUs;
+        const timestamps = frames.map((frame) => frame.hostUnixUs);
+        if (caughtUp || subscription.hostToProbeDeltaUs === null) {
+            subscription.hostToProbeDeltaUs = pollHostUs - timestamps[timestamps.length - 1];
+        }
+        return timestamps;
     }
 
     _sampleTime(rawUs) {

@@ -292,6 +292,9 @@ function deliverRawSampleFrames(controller, frames, consumers) {
     const graphNames = consumers && new Set(consumers.graphNames);
     const sidebarNames = consumers && new Set(consumers.sidebarNames);
     const lastFrame = frames[frames.length - 1];
+    let maxFrameT = -Infinity;
+    for (const frame of frames) if (Number.isFinite(frame.t) && frame.t > maxFrameT) maxFrameT = frame.t;
+    if (Number.isFinite(maxFrameT)) controller.host._historyFeed?.noteSampleTime?.(maxFrameT);
 
     for (const entry of controller.chartConsumers()) {
         if (
@@ -309,6 +312,7 @@ function deliverRawSampleFrames(controller, frames, consumers) {
         const archiveRows = [];
         let lastDecoded = null;
         let lastDecodedT = null;
+        let entryMaxT = -Infinity;
 
         for (const frame of frames) {
             const t = frame.t;
@@ -317,6 +321,7 @@ function deliverRawSampleFrames(controller, frames, consumers) {
                 (sample) => sample.graph !== false && (!graphNames || graphNames.has(sample.name))
             );
             if (!rawSamples.length) continue;
+            if (Number.isFinite(t) && t > entryMaxT) entryMaxT = t;
             const decoded = controller.host._liveWatchService.decodeConsumerSamples(
                 rawSamples,
                 t,
@@ -366,6 +371,7 @@ function deliverRawSampleFrames(controller, frames, consumers) {
             });
         }
 
+        if (Number.isFinite(entryMaxT)) controller.host._historyFeed?.noteSampleTime?.(entryMaxT, entry);
         if (entry.ready && lastDecoded) {
             controller._postWebviewBatch(entry, lastDecoded.scalarSamples, lastDecoded.compositeSamples, lastDecodedT);
         }

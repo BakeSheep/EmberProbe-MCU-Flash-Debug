@@ -189,7 +189,8 @@ class LiveWatchController {
         const deniedKey = itemKey(plan.denied);
         if (deniedKey && deniedKey !== this._runtimeDeniedKey) {
             this._runtimeDeniedKey = deniedKey;
-            const t = Date.now();
+            const last = this.host._historyFeed?.lastSampleTimestamp;
+            const t = Number.isFinite(last) ? last + Math.max(0.0005, Math.abs(last) * Number.EPSILON * 2) : Date.now();
             this.handleRawSamples(
                 plan.denied.map((item) => ({ name: item.name, bytes: null, t })),
                 t
@@ -202,7 +203,8 @@ class LiveWatchController {
         } else if (!deniedKey) this._runtimeDeniedKey = "";
         // Re-mark rejected items on every configuration: a paused snapshot may have filled them meanwhile.
         if (plan.overBudget.length) {
-            const t = Date.now();
+            const last = this.host._historyFeed?.lastSampleTimestamp;
+            const t = Number.isFinite(last) ? last + Math.max(0.0005, Math.abs(last) * Number.EPSILON * 2) : Date.now();
             const message = `Runtime read exceeds the per-cycle budget (${MAX_DEBUG_READ_BYTES} bytes / ${MAX_DEBUG_READ_COMMANDS} commands)`;
             this.handleRawSamples(
                 plan.overBudget.map((item) => ({
@@ -975,6 +977,12 @@ class LiveWatchController {
         // Every source (managed sampling, worker, paused DAP reads) passes the same hold, so a runtime
         // object keeps its last consistent tree through transient misses (see runtimeSampleHold.js).
         samples = (this.host._runtimeSampleHold ||= new RuntimeSampleHold()).apply(samples, t);
+        let maxSampleT = -Infinity;
+        for (const sample of samples) {
+            const sampleT = sample.t ?? t;
+            if (Number.isFinite(sampleT) && sampleT > maxSampleT) maxSampleT = sampleT;
+        }
+        if (Number.isFinite(maxSampleT)) this.host._historyFeed?.noteSampleTime?.(maxSampleT);
         const types = this.cachedConsumerTypes();
         const graphNames = consumers && new Set(consumers.graphNames);
         const sidebarNames = consumers && new Set(consumers.sidebarNames);
@@ -989,6 +997,12 @@ class LiveWatchController {
                 entry.historyClearedAt === undefined
                     ? graphSamples
                     : graphSamples.filter((sample) => (sample.t ?? t) > entry.historyClearedAt);
+            let entryMaxT = -Infinity;
+            for (const sample of currentSamples) {
+                const sampleT = sample.t ?? t;
+                if (Number.isFinite(sampleT) && sampleT > entryMaxT) entryMaxT = sampleT;
+            }
+            if (Number.isFinite(entryMaxT)) this.host._historyFeed?.noteSampleTime?.(entryMaxT, entry);
             const decoded = this.host._liveWatchService.decodeConsumerSamples(
                 currentSamples,
                 t,

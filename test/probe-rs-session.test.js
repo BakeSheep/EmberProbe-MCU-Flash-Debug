@@ -923,6 +923,53 @@ async function main() {
             }
         }
     );
+    await scenario(
+        "probe-rs shifts sample timestamps forward after a wall-clock jump while rejecting backward native time",
+        async () => {
+            const clock = new FakeClock(1_700_000_000_000);
+            let wallOffset = 0;
+            const skewedClock = {
+                ...clock,
+                now: () => clock.now() + wallOffset,
+                monotonicMs: () => clock.now(),
+                sampleNow: () => clock.now() + wallOffset
+            };
+            const fixture = nativeSamplerFixture({ clock: skewedClock });
+            const delivered = [];
+            const disconnects = [];
+            const session = new ProbeRsSamplingSession(
+                { clock: skewedClock, nativeExecutable: "fake", native: { elfSha256: "digest" } },
+                {
+                    onSample: (_samples, t) => delivered.push(t),
+                    onDisconnect: (error) => disconnects.push(error)
+                },
+                { spawn: fixture.spawn }
+            );
+            await session.setSamplingPlan(input);
+            await session.start();
+            try {
+                const msg = (t) => ({
+                    generation: session.generation,
+                    recipe: 3,
+                    byteCount: 4,
+                    samples: [{ t, durationMs: 0.5, bytes: Buffer.from([1, 2, 3, 4]) }]
+                });
+                const baseT = clock.now();
+                session.onSamples(msg(baseT));
+                // Simulate 30s OS sleep / NTP forward jump while helper's monotonic clock stays continuous.
+                wallOffset = 30_000;
+                session.onSamples(msg(baseT + 10));
+                assert.strictEqual(delivered[0], baseT);
+                assert.strictEqual(delivered[1], baseT + 30_010);
+                // Raw native timestamps moving backwards still fail the session.
+                session.onSamples(msg(baseT + 5));
+                assert.strictEqual(disconnects.length, 1);
+                assert.match(disconnects[0].message, /Native time moved backwards/);
+            } finally {
+                await session.stop();
+            }
+        }
+    );
 }
 main()
     .then(() => console.log("probe-rs session tests passed"))
