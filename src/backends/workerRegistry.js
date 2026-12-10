@@ -82,6 +82,11 @@ registerWorkerSessionFactory("xrdap", (config, handlers) => {
     return new XrDapSamplingSession(config, handlers);
 });
 
+registerWorkerSessionFactory("near-dap", (config, handlers) => {
+    const { NearDapSamplingSession } = require("../nearDapSession");
+    return new NearDapSamplingSession(config, handlers);
+});
+
 module.exports = {
     registerWorkerSessionFactory,
     unregisterWorkerSessionFactory,

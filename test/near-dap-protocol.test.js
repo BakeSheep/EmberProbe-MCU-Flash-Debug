@@ -1,0 +1,840 @@
+"use strict";
+
+const assert = require("assert");
+const { scenario } = require("./helpers/scenario");
+const {
+    BIN_CMD_PING,
+    BIN_CMD_STREAM_DATA,
+    BIN_HEADER_SIZE,
+    BIN_HOST_STATS_PAYLOAD_SIZE,
+    BIN_SCAN_ENTRY_SIZE,
+    BIN_STATUS_OK,
+    BIN_STATUS_PAYLOAD_SIZE,
+    BIN_STATUS_V2_EXT_PAYLOAD_SIZE,
+    BIN_STATUS_V2_FULL_PAYLOAD_SIZE,
+    BIN_STATUS_V2_WIFI_PAYLOAD_SIZE,
+    BIN_STREAM_MAX_PAYLOAD,
+    FW_FEAT_HIGH_RATE_STOP_SAFE,
+    FW_FEAT_STREAM_MEM_OP,
+    FW_FEAT_WIRED_SESSION_PAUSE,
+    STREAM_BATCH_FLAG_DELTA_TS,
+    STREAM_BATCH_FLAG_FINAL,
+    STREAM_BATCH_FLAG_OVERRUN,
+    STREAM_BATCH_FLAG_RING_DROP,
+    STREAM_BATCH_FLAG_SWD_ERR,
+    STREAM_BATCH_HDR_SIZE,
+    STREAM_FLAG_AUTO_ATTACH,
+    STREAM_FLAG_DELTA_TS,
+    STREAM_FLAG_SKIP_SWD_ERR,
+    STREAM_MAX_VARS,
+    STREAM_MEM_OP_READ,
+    STREAM_MEM_OP_RSP_SIZE,
+    STREAM_MEM_OP_WRITE,
+    STREAM_PROTO_VERSION,
+    STREAM_START_RSP_SIZE,
+    STREAM_STATS_RSP_SIZE,
+    STREAM_SUBCMD_MEM_OP,
+    STREAM_SUBCMD_START,
+    DAP_PACKET_SIZE,
+    BinFrameParser,
+    classifyRssiLevel,
+    crc16Ccitt,
+    dapCommandLength,
+    encodeBinFrame,
+    encodeStreamMemOpReq,
+    encodeStreamStartReq,
+    parseAtVerLine,
+    parseAtWifiInfoLine,
+    parseBinScanResponse,
+    parseBinStatus,
+    parseStreamBatch,
+    parseStreamHostStats,
+    parseStreamMemOpRsp,
+    parseStreamStartRsp,
+    parseStreamTargetStats,
+    parseWifiDiscoveryReply
+} = require("../src/nearDapProtocol");
+const { compileNearDapPlan, decodeStreamBatchToFrames } = require("../src/nearDapPlan");
+
+function buildBatchPayload({
+    flags = 0,
+    sessionId = 1,
+    frameSeq = 0,
+    firstSampleIdx = 0,
+    baseTsUs = 1000000n,
+    varSizes = [4],
+    records = []
+}) {
+    const delta = (flags & STREAM_BATCH_FLAG_DELTA_TS) !== 0;
+    const recBytes = (delta ? 2 : 4) + varSizes.reduce((a, b) => a + b, 0);
+    const buf = Buffer.alloc(STREAM_BATCH_HDR_SIZE + records.length * recBytes);
+    buf[0] = STREAM_PROTO_VERSION;
+    buf[1] = flags;
+    buf.writeUInt16LE(sessionId, 2);
+    buf.writeUInt32LE(frameSeq, 4);
+    buf.writeUInt32LE(firstSampleIdx, 8);
+    buf.writeBigUInt64LE(baseTsUs, 12);
+    buf.writeUInt16LE(records.length, 20);
+    buf[22] = recBytes;
+    buf[23] = varSizes.length;
+    let off = STREAM_BATCH_HDR_SIZE;
+    for (const rec of records) {
+        if (delta) {
+            buf.writeUInt16LE(rec.ts & 0xffff, off);
+            off += 2;
+        } else {
+            buf.writeUInt32LE(rec.ts >>> 0, off);
+            off += 4;
+        }
+        for (let i = 0; i < varSizes.length; i++) {
+            const sz = varSizes[i];
+            const val = rec.values[i] >>> 0;
+            if (sz === 4) buf.writeUInt32LE(val, off);
+            else if (sz === 2) buf.writeUInt16LE(val & 0xffff, off);
+            else buf[off] = val & 0xff;
+            off += sz;
+        }
+    }
+    return buf;
+}
+
+scenario("CRC-16/CCITT-FALSE, binary framing, stray log skipping, and CRC resync", () => {
+    assert.strictEqual(crc16Ccitt(Buffer.from("123456789", "ascii")), 0x29b1);
+
+    const frame1 = encodeBinFrame(BIN_CMD_PING, 7, Buffer.from([1, 2, 3]), BIN_STATUS_OK);
+    const frame2 = encodeBinFrame(BIN_CMD_STREAM_DATA, 8, Buffer.alloc(1200, 0xab), 0, 1360);
+    const bad = Buffer.from(encodeBinFrame(BIN_CMD_PING, 9, Buffer.from([9, 9])));
+    bad[bad.length - 1] ^= 0xff; // corrupt CRC
+
+    const crcFailures = [];
+    const parser = new BinFrameParser({
+        onCrcFail: (type, seq) => crcFailures.push({ type, seq })
+    });
+    parser.push(Buffer.from("[SDK] boot log line\r\n", "ascii"));
+    parser.push(bad);
+    parser.push(frame1.subarray(0, 5));
+    assert.strictEqual(parser.popFrame(), null);
+    assert.strictEqual(crcFailures.length, 1);
+    assert.deepStrictEqual(crcFailures[0], { type: BIN_CMD_PING, seq: 9 });
+
+    const incomplete = parser.peekIncompleteHeader();
+    assert.strictEqual(incomplete, null);
+    parser.push(frame1.subarray(5));
+    parser.push(frame2);
+
+    const f1 = parser.popFrame();
+    assert.ok(f1);
+    assert.strictEqual(f1.msgType, BIN_CMD_PING);
+    assert.strictEqual(f1.seq, 7);
+    assert.deepStrictEqual(f1.payload, Buffer.from([1, 2, 3]));
+
+    const f2 = parser.popFrame();
+    assert.ok(f2);
+    assert.strictEqual(f2.msgType, BIN_CMD_STREAM_DATA);
+    assert.strictEqual(f2.seq, 8);
+    assert.strictEqual(f2.payload.length, 1200);
+    assert.strictEqual(parser.popFrame(), null);
+
+    // Partial frame header inspection on idle timeout
+    const partial = encodeBinFrame(BIN_CMD_PING, 42, Buffer.alloc(20));
+    parser.push(partial.subarray(0, BIN_HEADER_SIZE + 4));
+    assert.deepStrictEqual(parser.peekIncompleteHeader(), {
+        msgType: BIN_CMD_PING,
+        flags: 0,
+        seq: 42,
+        payloadLen: 20
+    });
+    assert.throws(() => encodeBinFrame(BIN_CMD_PING, 1, Buffer.alloc(600), 0, 512), { code: "NEARDAP_PROTOCOL" });
+});
+
+scenario("Status, DAP command trimming, and stream control structs decode faithfully", () => {
+    const statusBuf = Buffer.alloc(BIN_STATUS_PAYLOAD_SIZE);
+    statusBuf[0] = 1;
+    statusBuf[1] = 0xc7; // sle_enabled | connected | host_ready | pipelined | stream_supported
+    statusBuf.writeUInt16LE(512, 2);
+    statusBuf.writeUInt32LE(2000000, 4);
+    statusBuf[8] = 0; // AUTO
+    statusBuf[9] = 1; // HOST
+    statusBuf[10] = 5; // READY
+    statusBuf[11] = 2; // 4M
+    statusBuf[12] = 10; // MCS10
+    statusBuf.writeUInt16LE(12, 13); // 1.50 ms
+    statusBuf.writeUInt16LE(1500, 15);
+    Buffer.from("E2BB006329A6", "hex").copy(statusBuf, 17);
+    Buffer.from("E2826BF1714E", "hex").copy(statusBuf, 23);
+
+    const status = parseBinStatus(statusBuf);
+    assert.strictEqual(status.streamSupported, true);
+    assert.strictEqual(status.pipelined, true);
+    assert.strictEqual(status.linkState, "READY");
+    assert.strictEqual(status.txPhy, "4M");
+    assert.strictEqual(status.mcs, 10);
+    assert.strictEqual(status.connIntervalMs, 1.5);
+    assert.strictEqual(status.localMac, "E2BB006329A6");
+    assert.strictEqual(status.peerMac, "E2826BF1714E");
+
+    assert.strictEqual(dapCommandLength(Buffer.from([0x00, 0x03, 0, 0])), 2);
+    assert.strictEqual(dapCommandLength(Buffer.from([0x05, 0x00, 0x02, 0x05, 1, 2, 3, 4, 0x0f, 0, 0])), 9);
+    assert.strictEqual(dapCommandLength(Buffer.from([0x06, 0x00, 0x04, 0x00, 0x0f, 0, 0])), 5);
+    assert.strictEqual(dapCommandLength(Buffer.from([0x06, 0x00, 0x02, 0x00, 0x0d, 1, 2, 3, 4, 5, 6, 7, 8, 9])), 13);
+    assert.strictEqual(dapCommandLength(Buffer.from([0x12, 16, 0x9e, 0xe7, 0xff])), 4);
+
+    const req = encodeStreamStartReq(
+        [
+            { addr: 0xe0001004, size: 4 },
+            { addr: 0x20000010, size: 2 },
+            { addr: 0x20000012, size: 1, isDpReg: true }
+        ],
+        10000,
+        { swdClockHz: 8000000, flags: STREAM_FLAG_AUTO_ATTACH | STREAM_FLAG_DELTA_TS }
+    );
+    assert.strictEqual(req.length, 24 + 3 * 8);
+    assert.strictEqual(req[0], STREAM_SUBCMD_START);
+    assert.strictEqual(req[3], 3);
+    assert.strictEqual(req.readUInt32LE(4), 10000);
+    assert.strictEqual(req.readUInt32LE(24), 0xe0001004);
+    assert.strictEqual(req[24 + 16 + 5], 1);
+
+    const rspBuf = Buffer.alloc(STREAM_START_RSP_SIZE);
+    rspBuf[0] = STREAM_SUBCMD_START;
+    rspBuf[1] = 0;
+    rspBuf[2] = 9;
+    rspBuf.writeUInt16LE(130, 4);
+    rspBuf.writeUInt16LE(1194, 6);
+    rspBuf.writeUInt16LE(42, 8);
+    rspBuf.writeUInt32LE(0x6ba02477, 12);
+    rspBuf.writeUInt32LE(40000000, 16);
+    rspBuf.writeUInt32LE(4000, 20);
+    rspBuf.writeUInt32LE(10000000, 24);
+    rspBuf.writeUInt32LE(0x23000002, 28);
+    const startRsp = parseStreamStartRsp(rspBuf);
+    assert.strictEqual(startRsp.sessionId, 42);
+    assert.strictEqual(startRsp.dpidr, 0x6ba02477);
+    assert.strictEqual(startRsp.actualRateHz, 10000);
+
+    const statsBuf = Buffer.alloc(STREAM_STATS_RSP_SIZE);
+    statsBuf[2] = 1;
+    statsBuf.writeUInt32LE(50000, 8);
+    statsBuf.writeUInt32LE(18, 40);
+    statsBuf.writeBigUInt64LE(1000n, 48);
+    statsBuf.writeBigUInt64LE(5001000n, 56);
+    const tgtStats = parseStreamTargetStats(statsBuf);
+    assert.strictEqual(tgtStats.running, true);
+    assert.strictEqual(tgtStats.samplesCaptured, 50000);
+    assert.strictEqual(tgtStats.swdReadUsAvg, 18);
+
+    const hostBuf = Buffer.alloc(BIN_HOST_STATS_PAYLOAD_SIZE);
+    hostBuf.writeUInt32LE(200, 4);
+    hostBuf.writeUInt32LE(240000, 8);
+    hostBuf.writeBigUInt64LE(1000000n, 32);
+    hostBuf.writeBigUInt64LE(2000000n, 40);
+    const hostStats = parseStreamHostStats(hostBuf);
+    assert.strictEqual(hostStats.sleRxFrames, 200);
+    assert.ok(hostStats.sleRxKibPerSec > 230);
+});
+
+scenario("Stream batch decoder handles u32 wraparound, delta16 timestamps, and mixed variable widths", () => {
+    // 32-bit wraparound across 0xFFFFFFFF -> 0x00000020
+    const baseWrap = 0x00000001ffffffe0n;
+    const rawU32 = buildBatchPayload({
+        flags: STREAM_BATCH_FLAG_FINAL,
+        sessionId: 5,
+        frameSeq: 10,
+        firstSampleIdx: 100,
+        baseTsUs: baseWrap,
+        varSizes: [4, 2, 1],
+        records: [
+            { ts: 0xffffffe0, values: [0x11223344, 0x5566, 0x77] },
+            { ts: 0x00000020, values: [0x8899aabb, 0xccdd, 0xee] }
+        ]
+    });
+    const decodedU32 = parseStreamBatch(rawU32, [4, 2, 1]);
+    assert.strictEqual(decodedU32.isFinal, true);
+    assert.strictEqual(decodedU32.samples.length, 2);
+    assert.strictEqual(decodedU32.samples[0].tsUs, 0x00000001ffffffe0n);
+    assert.strictEqual(decodedU32.samples[1].tsUs, 0x0000000200000020n);
+    assert.strictEqual(decodedU32.samples[1].rawValues[0].readUInt32LE(0), 0x8899aabb);
+    assert.strictEqual(decodedU32.samples[1].rawValues[1].readUInt16LE(0), 0xccdd);
+    assert.strictEqual(decodedU32.samples[1].rawValues[2][0], 0xee);
+
+    // Delta16 timestamp accumulation
+    const rawDelta = buildBatchPayload({
+        flags: STREAM_BATCH_FLAG_DELTA_TS,
+        sessionId: 5,
+        frameSeq: 11,
+        firstSampleIdx: 102,
+        baseTsUs: 5000000n,
+        varSizes: [4],
+        records: [
+            { ts: 0, values: [10] },
+            { ts: 100, values: [20] },
+            { ts: 105, values: [30] }
+        ]
+    });
+    const decodedDelta = parseStreamBatch(rawDelta, [4]);
+    assert.strictEqual(decodedDelta.deltaTs, true);
+    assert.deepStrictEqual(
+        decodedDelta.samples.map((s) => s.tsUs),
+        [5000000n, 5000100n, 5000205n]
+    );
+});
+
+scenario(
+    "compileNearDapPlan packs 8-byte scalars, merges overlaps, routes runtime vars to hostItems, and decodes batches",
+    () => {
+        const plan = compileNearDapPlan({
+            graphItems: [
+                { name: "counter", address: 0x20000000, size: 4 },
+                { name: "dbl", address: 0x20000008, size: 8 },
+                { name: "ptrObj", address: 0x20000100, size: 4, runtimeLayout: { kind: "pointer" } }
+            ],
+            sidebarItems: [
+                { name: "counter", address: 0x20000000, size: 4 },
+                { name: "byteVal", address: 0x20000001, size: 1 }
+            ],
+            ramSectionRanges: [{ start: 0x20000000, end: 0x20020000 }],
+            frequencyHz: 1000,
+            unlimited: false
+        });
+        assert.strictEqual(plan.supported, true);
+        assert.strictEqual(plan.sampleRateHz, 1000);
+        assert.strictEqual(plan.useDeltaTs, true);
+        // counter(0x20000000..4) + byteVal(0x20000001..2) merge into one 4-byte slot; dbl splits into two 4-byte slots -> 3 slots total
+        assert.strictEqual(plan.streamVars.length, 3);
+        assert.strictEqual(plan.hostItems.length, 1);
+        assert.strictEqual(plan.hostItems[0].name, "ptrObj");
+
+        const sync = {
+            probeBaseUs: null,
+            hostBaseMs: null,
+            lastDeliveredUs: null,
+            lastFrameSeq: null,
+            lastEndSampleIdx: null
+        };
+        const batch1 = parseStreamBatch(
+            buildBatchPayload({
+                flags: STREAM_BATCH_FLAG_DELTA_TS,
+                sessionId: 1,
+                frameSeq: 0,
+                firstSampleIdx: 0,
+                baseTsUs: 100000n,
+                varSizes: plan.varSizes,
+                records: [
+                    { ts: 0, values: [0x11223344, 0x00000000, 0x3ff00000] },
+                    { ts: 1000, values: [0x55667788, 0x00000000, 0x40000000] }
+                ]
+            }),
+            plan.varSizes
+        );
+        const out1 = decodeStreamBatchToFrames(batch1, plan, sync, 5000);
+        assert.strictEqual(out1.gaps.length, 0);
+        assert.strictEqual(out1.frames.length, 2);
+        assert.ok(Math.abs(out1.frames[1].t - out1.frames[0].t - 1.0) < 0.002);
+        const f0 = Object.fromEntries(out1.frames[0].samples.map((s) => [s.name, s]));
+        assert.strictEqual(f0.counter.bytes.readUInt32LE(0), 0x11223344);
+        assert.strictEqual(f0.byteVal.bytes[0], 0x33); // byte offset 1 inside 0x11223344 LE
+        assert.strictEqual(f0.dbl.bytes.readDoubleLE(0), 1.0);
+        // Sidebar decimated (sidebarDiv = 50 at 1000 Hz -> due at idx 0, not at idx 1)
+        assert.strictEqual(f0.counter.sidebar, true);
+        const f1 = Object.fromEntries(out1.frames[1].samples.map((s) => [s.name, s]));
+        assert.strictEqual(f1.counter.sidebar, false);
+        assert.strictEqual(f1.byteVal, undefined);
+
+        // Contiguous batch with benign timer overrun preserves continuous waveform (no chart gap)
+        const batchOvr = parseStreamBatch(
+            buildBatchPayload({
+                flags: STREAM_BATCH_FLAG_DELTA_TS | STREAM_BATCH_FLAG_OVERRUN,
+                sessionId: 1,
+                frameSeq: 1,
+                firstSampleIdx: 2,
+                baseTsUs: 102500n,
+                varSizes: plan.varSizes,
+                records: [{ ts: 0, values: [0x11223344, 0, 0x3ff00000] }]
+            }),
+            plan.varSizes
+        );
+        const outOvr = decodeStreamBatchToFrames(batchOvr, plan, sync, 5003);
+        assert.strictEqual(outOvr.gaps.length, 0);
+        assert.strictEqual(outOvr.frames.length, 1);
+
+        // Sequence gap + overrun + SWD error handling
+        const batchGap = parseStreamBatch(
+            buildBatchPayload({
+                flags: STREAM_BATCH_FLAG_DELTA_TS | STREAM_BATCH_FLAG_OVERRUN | STREAM_BATCH_FLAG_SWD_ERR,
+                sessionId: 1,
+                frameSeq: 3,
+                firstSampleIdx: 12,
+                baseTsUs: 112000n,
+                varSizes: plan.varSizes,
+                records: [{ ts: 0, values: [0, 0, 0] }]
+            }),
+            plan.varSizes
+        );
+        const outGap = decodeStreamBatchToFrames(batchGap, plan, sync, 5015);
+        assert.strictEqual(outGap.gaps.length, 1);
+        assert.strictEqual(outGap.gaps[0].reason, "neardap_frame_loss");
+        assert.strictEqual(outGap.gaps[0].droppedFrames, 9);
+        assert.strictEqual(outGap.frames[0].samples[0].failed, true);
+
+        // Single-variable fast path produces zero-copy Buffer views sharing the exact unpooled payload backing store
+        const fastPlan = compileNearDapPlan({
+            graphItems: [{ name: "uwTick", address: 0x20000000, size: 4 }],
+            sidebarItems: [{ name: "uwTick", address: 0x20000000, size: 4 }],
+            frequencyHz: 25000
+        });
+        assert.strictEqual(fastPlan.supported, true);
+        assert.strictEqual(fastPlan.useDeltaTs, true);
+        const fastRaw = buildBatchPayload({
+            flags: STREAM_BATCH_FLAG_DELTA_TS,
+            sessionId: 7,
+            frameSeq: 0,
+            firstSampleIdx: 0,
+            baseTsUs: 500000n,
+            varSizes: fastPlan.varSizes,
+            records: [
+                { ts: 0, values: [1234] },
+                { ts: 40, values: [1235] }
+            ]
+        });
+        const fastParser = new BinFrameParser();
+        fastParser.push(encodeBinFrame(BIN_CMD_STREAM_DATA, 1, fastRaw, 0, BIN_STREAM_MAX_PAYLOAD));
+        const fastFrame = fastParser.popFrame();
+        assert.strictEqual(fastFrame.payload.buffer.byteLength, fastRaw.length, "unpooled exact-size ArrayBuffer");
+        const fastBatch = parseStreamBatch(fastFrame.payload, fastPlan.varSizes);
+        const fastSync = {
+            probeBaseUs: null,
+            hostBaseMs: null,
+            lastDeliveredUs: null,
+            lastFrameSeq: null,
+            lastEndSampleIdx: null
+        };
+        const fastOut = decodeStreamBatchToFrames(fastBatch, fastPlan, fastSync, 1000);
+        assert.strictEqual(fastOut.frames.length, 2);
+        assert.strictEqual(fastOut.frames[0].samples[0].bytes.readUInt32LE(0), 1234);
+        assert.strictEqual(fastOut.frames[1].samples[0].bytes.readUInt32LE(0), 1235);
+        assert.strictEqual(
+            fastOut.frames[0].samples[0].bytes.buffer,
+            fastFrame.payload.buffer,
+            "zero-copy view into shared batch payload"
+        );
+        assert.strictEqual(fastOut.frames[1].samples[0].bytes.buffer, fastFrame.payload.buffer);
+
+        // Unlimited mode & sub-1 Hz decimation & invalid plan checks
+        const unlim = compileNearDapPlan({
+            graphItems: [{ name: "a", address: 0x20000000, size: 4 }],
+            unlimited: true,
+            unlimitedFrequencyHz: 15000
+        });
+        assert.strictEqual(unlim.supported, true);
+        assert.strictEqual(unlim.unlimitedActive, true);
+        assert.strictEqual(unlim.sampleRateHz, 15000);
+
+        const slow = compileNearDapPlan({
+            graphItems: [{ name: "a", address: 0x20000000, size: 4 }],
+            frequencyHz: 0.5
+        });
+        assert.strictEqual(slow.supported, true);
+        assert.strictEqual(slow.sampleRateHz, 1);
+        assert.strictEqual(slow.useDeltaTs, false);
+        assert.strictEqual(slow.reads[0].graphDiv, 2);
+
+        assert.strictEqual(compileNearDapPlan({ graphItems: [] }).supported, false);
+        assert.strictEqual(
+            compileNearDapPlan({ graphItems: [{ name: "bad", address: 0xfffffffc, size: 8 }] }).supported,
+            false
+        );
+
+        // Non-RAM-section (Flash/custom), unaligned scalars, odd widths, and zero-size runtime objects compile cleanly
+        const flexible = compileNearDapPlan({
+            graphItems: [
+                { name: "uwTick", address: 0x20000000, size: 4 },
+                { name: "roConst", address: 0x08001000, size: 4 },
+                { name: "packedU32", address: 0x20000101, size: 4 },
+                { name: "odd3B", address: 0x20000200, size: 3 },
+                { name: "cppObj", address: 0x20000300, size: 0, runtimeLayout: { root: 0, types: [] } }
+            ],
+            ramSectionRanges: [{ start: 0x20000000, end: 0x20020000 }],
+            frequencyHz: 1000
+        });
+        assert.strictEqual(flexible.supported, true);
+        assert.strictEqual(flexible.reads.length, 4);
+        assert.strictEqual(flexible.hostItems.length, 1);
+        assert.strictEqual(flexible.hostItems[0].name, "cppObj");
+
+        // Unlimited mode auto-scales target rate for multi-variable plans to stay within 2M UART & WS63 SWD budgets
+        const unlim1 = compileNearDapPlan({
+            graphItems: [{ name: "v1", address: 0x20000000, size: 4 }],
+            unlimited: true,
+            unlimitedFrequencyHz: 25000
+        });
+        const unlim2 = compileNearDapPlan({
+            graphItems: [
+                { name: "v1", address: 0x20000000, size: 4 },
+                { name: "v2", address: 0x20000100, size: 4 }
+            ],
+            unlimited: true,
+            unlimitedFrequencyHz: 25000
+        });
+        const unlim4 = compileNearDapPlan({
+            graphItems: [
+                { name: "v1", address: 0x20000000, size: 4 },
+                { name: "v2", address: 0x20000100, size: 4 },
+                { name: "v3", address: 0x20000200, size: 4 },
+                { name: "v4", address: 0x20000300, size: 4 }
+            ],
+            unlimited: true,
+            unlimitedFrequencyHz: 25000
+        });
+        assert.strictEqual(unlim1.sampleRateHz, 25000);
+        assert.ok(unlim2.sampleRateHz >= 15000 && unlim2.sampleRateHz <= 17000, `2-var rate=${unlim2.sampleRateHz}`);
+        assert.ok(unlim4.sampleRateHz >= 8000 && unlim4.sampleRateHz <= 9500, `4-var rate=${unlim4.sampleRateHz}`);
+    }
+);
+
+scenario(
+    "Near-DAP protocol and planner support up to 48 hardware stream slots with overflow spill and batch floor",
+    () => {
+        assert.strictEqual(STREAM_MAX_VARS, 48);
+
+        // 48 contiguous u32 variables fit completely in hardware slots and a single 512 B STREAM_START packet.
+        const vars48Contig = Array.from({ length: 48 }, (_, i) => ({
+            name: `c${i}`,
+            address: 0x20000000 + i * 4,
+            size: 4
+        }));
+        const plan48 = compileNearDapPlan({
+            graphItems: vars48Contig,
+            sidebarItems: vars48Contig,
+            unlimited: true,
+            unlimitedFrequencyHz: 25000,
+            maxBatchBytes: 128 // intentionally smaller than one 194 B record -> must be floored cleanly
+        });
+        assert.strictEqual(plan48.supported, true);
+        assert.strictEqual(plan48.streamVars.length, 48);
+        assert.strictEqual(plan48.hostItems.length, 0);
+        assert.strictEqual(plan48.useDeltaTs, true);
+        assert.ok(
+            plan48.maxBatchBytes >= STREAM_BATCH_HDR_SIZE + 2 + 48 * 4,
+            `batch floored to ${plan48.maxBatchBytes}`
+        );
+        assert.ok(plan48.sampleRateHz >= 800 && plan48.sampleRateHz <= 900, `48-contig rate=${plan48.sampleRateHz}`);
+
+        const req48 = encodeStreamStartReq(plan48.streamVars, plan48.sampleRateHz, {
+            flags: STREAM_FLAG_AUTO_ATTACH | STREAM_FLAG_DELTA_TS,
+            maxBatchBytes: 1200
+        });
+        assert.strictEqual(req48.length, 24 + 48 * 8);
+        assert.ok(req48.length <= DAP_PACKET_SIZE);
+        assert.strictEqual(req48[3], 48);
+
+        // Reject 49 variables at the protocol encoder boundary.
+        assert.throws(() => encodeStreamStartReq([...plan48.streamVars, { addr: 0x20000300, size: 4 }], 500), {
+            code: "NEARDAP_INVALID_ARG"
+        });
+
+        // Decode a 6-sample batch of 48 u32 variables (1188 B <= 1200 B).
+        const raw48 = buildBatchPayload({
+            flags: STREAM_BATCH_FLAG_DELTA_TS,
+            sessionId: 12,
+            frameSeq: 0,
+            firstSampleIdx: 0,
+            baseTsUs: 1000000n,
+            varSizes: plan48.varSizes,
+            records: Array.from({ length: 6 }, (_, s) => ({
+                ts: s === 0 ? 0 : 1200,
+                values: Array.from({ length: 48 }, (_, v) => s * 1000 + v)
+            }))
+        });
+        assert.strictEqual(raw48.length, STREAM_BATCH_HDR_SIZE + 6 * (2 + 48 * 4));
+        const batch48 = parseStreamBatch(raw48, plan48.varSizes);
+        const sync48 = {
+            probeBaseUs: null,
+            hostBaseMs: null,
+            lastDeliveredUs: null,
+            lastFrameSeq: null,
+            lastEndSampleIdx: null
+        };
+        const decoded48 = decodeStreamBatchToFrames(batch48, plan48, sync48, 2000);
+        assert.strictEqual(decoded48.frames.length, 6);
+        assert.strictEqual(decoded48.frames[5].samples.length, 48);
+        assert.strictEqual(decoded48.frames[5].samples[47].bytes.readUInt32LE(0), 5047);
+
+        // 50 discrete u32 variables: 48 hardware slots + 2 overflow items routed to hostItems.
+        const vars50Discrete = Array.from({ length: 50 }, (_, i) => ({
+            name: `d${i}`,
+            address: 0x20000000 + i * 0x40,
+            size: 4
+        }));
+        const plan50 = compileNearDapPlan({
+            graphItems: vars50Discrete,
+            unlimited: true,
+            unlimitedFrequencyHz: 25000
+        });
+        assert.strictEqual(plan50.supported, true);
+        assert.strictEqual(plan50.streamVars.length, 48);
+        assert.strictEqual(plan50.hostItems.length, 2);
+        assert.deepStrictEqual(
+            plan50.hostItems.map((i) => i.name),
+            ["d48", "d49"]
+        );
+        assert.ok(plan50.sampleRateHz >= 650 && plan50.sampleRateHz <= 760, `48-discrete rate=${plan50.sampleRateHz}`);
+    }
+);
+
+scenario(
+    "v0.2+ protocol codecs handle 43/45/53B status, inline MEM_OP, keepalive, RING_DROP, scan, ExecuteCommands, and AT/UDP parsers",
+    () => {
+        // 53-byte full status payload (P1 + Wi-Fi summary + build Git SHA)
+        const s53 = Buffer.alloc(BIN_STATUS_V2_FULL_PAYLOAD_SIZE);
+        s53[0] = 2;
+        s53[1] = 0xcf; // includes peer_pinned + stream_supported
+        s53.writeUInt16LE(512, 2);
+        s53.writeUInt32LE(2000000, 4);
+        s53[8] = 0;
+        s53[9] = 1;
+        s53[10] = 5; // READY
+        s53[11] = 2; // 4M
+        s53[12] = 10;
+        s53.writeUInt16LE(12, 13);
+        s53.writeUInt16LE(1500, 15);
+        Buffer.from("E2BB006329A6", "hex").copy(s53, 17);
+        Buffer.from("E2826BF1714E", "hex").copy(s53, 23);
+        Buffer.from("E2826BF1714E", "hex").copy(s53, 29);
+        s53[35] = 0;
+        s53[36] = 2;
+        s53[37] = 0;
+        s53[38] = 48;
+        s53[39] = 2; // SLE
+        s53.writeInt8(-26, 40);
+        s53.writeUInt16LE(0x007f, 41);
+        s53[43] = 3; // READY
+        s53.writeInt8(-58, 44);
+        Buffer.from("1b1e152\0", "ascii").copy(s53, 45);
+
+        const parsed53 = parseBinStatus(s53);
+        assert.strictEqual(parsed53.fwVersion, "0.2.0");
+        assert.strictEqual(parsed53.maxStreamVars, 48);
+        assert.strictEqual(parsed53.swdOwner, "SLE");
+        assert.strictEqual(parsed53.sleRssi, -26);
+        assert.strictEqual(parsed53.features, 0x007f);
+        assert.ok((parsed53.features & FW_FEAT_STREAM_MEM_OP) !== 0);
+        assert.ok((parsed53.features & FW_FEAT_WIRED_SESSION_PAUSE) !== 0);
+        assert.strictEqual(parsed53.wifiState, "READY");
+        assert.strictEqual(parsed53.wifiRssi, -58);
+        assert.strictEqual(parsed53.gitSha, "1b1e152");
+
+        // 43B and 45B progressive compatibility
+        const parsed43 = parseBinStatus(s53.subarray(0, BIN_STATUS_V2_EXT_PAYLOAD_SIZE));
+        assert.strictEqual(parsed43.fwVersion, "0.2.0");
+        assert.strictEqual(parsed43.wifiState, "");
+        assert.strictEqual(parsed43.wifiRssi, null);
+        assert.strictEqual(parsed43.gitSha, "");
+        const parsed45 = parseBinStatus(s53.subarray(0, BIN_STATUS_V2_WIFI_PAYLOAD_SIZE));
+        assert.strictEqual(parsed45.wifiState, "READY");
+        assert.strictEqual(parsed45.wifiRssi, -58);
+        assert.strictEqual(parsed45.gitSha, "");
+
+        // 0 dBm means unavailable -> null
+        s53.writeInt8(0, 40);
+        s53.writeInt8(0, 44);
+        const parsedZeroRssi = parseBinStatus(s53);
+        assert.strictEqual(parsedZeroRssi.sleRssi, null);
+        assert.strictEqual(parsedZeroRssi.wifiRssi, null);
+
+        // BIN_CMD_SCAN binary response parsing & RSSI sorting
+        const scanBuf = Buffer.alloc(2 + 2 * BIN_SCAN_ENTRY_SIZE);
+        scanBuf[0] = 2;
+        scanBuf[1] = 1;
+        Buffer.from("E2826BF1714E", "hex").copy(scanBuf, 2);
+        scanBuf.writeInt8(-64, 8);
+        scanBuf[9] = 0;
+        scanBuf.writeUInt32LE(90, 16);
+        Buffer.from("A4C138001122", "hex").copy(scanBuf, 20);
+        scanBuf.writeInt8(-38, 26);
+        scanBuf[27] = 1;
+        Buffer.from("E2BB006329A6", "hex").copy(scanBuf, 28);
+        scanBuf.writeUInt32LE(25, 34);
+        const scan = parseBinScanResponse(scanBuf);
+        assert.strictEqual(scan.active, true);
+        assert.strictEqual(scan.targets.length, 2);
+        assert.strictEqual(scan.targets[0].mac, "A4C138001122");
+        assert.strictEqual(scan.targets[0].rssi, -38);
+        assert.strictEqual(scan.targets[0].pinnedTo, "E2BB006329A6");
+        assert.strictEqual(scan.targets[1].mac, "E2826BF1714E");
+        assert.strictEqual(scan.targets[1].pinnedTo, "");
+        assert.throws(() => parseBinScanResponse(scanBuf.subarray(0, 10)), { code: "NEARDAP_PROTOCOL" });
+
+        // STREAM_START keepaliveMs & STREAM_FLAG_SKIP_SWD_ERR
+        const kaReq = encodeStreamStartReq([{ addr: 0x20000000, size: 4 }], 1000, {
+            flags: STREAM_FLAG_AUTO_ATTACH | STREAM_FLAG_SKIP_SWD_ERR,
+            keepaliveMs: 5000
+        });
+        assert.strictEqual(kaReq[2] & STREAM_FLAG_SKIP_SWD_ERR, STREAM_FLAG_SKIP_SWD_ERR);
+        assert.strictEqual(kaReq.readUInt16LE(18), 5000);
+        const clampedKaReq = encodeStreamStartReq([{ addr: 0x20000000, size: 4 }], 1000, { keepaliveMs: 100 });
+        assert.strictEqual(clampedKaReq.readUInt16LE(18), 500);
+
+        // STREAM_SUBCMD_MEM_OP encode/decode & alignment guard
+        const memReq = encodeStreamMemOpReq({
+            op: STREAM_MEM_OP_WRITE,
+            size: 2,
+            apIndex: 1,
+            addr: 0x20000002,
+            value: 0x1234
+        });
+        assert.strictEqual(memReq[0], STREAM_SUBCMD_MEM_OP);
+        assert.strictEqual(memReq[1], STREAM_MEM_OP_WRITE);
+        assert.strictEqual(memReq[2], 2);
+        assert.strictEqual(memReq[3], 1);
+        assert.strictEqual(memReq.readUInt32LE(4), 0x20000002);
+        assert.strictEqual(memReq.readUInt32LE(8), 0x1234);
+        assert.throws(() => encodeStreamMemOpReq({ op: STREAM_MEM_OP_READ, size: 4, addr: 0x20000002 }), {
+            code: "NEARDAP_INVALID_ARG"
+        });
+        const memRspBuf = Buffer.alloc(STREAM_MEM_OP_RSP_SIZE);
+        memRspBuf[0] = STREAM_SUBCMD_MEM_OP;
+        memRspBuf[1] = 0;
+        memRspBuf[2] = 4;
+        memRspBuf[3] = 1;
+        memRspBuf.writeUInt32LE(0x20000000, 4);
+        memRspBuf.writeUInt32LE(0xdeadbeef, 8);
+        assert.deepStrictEqual(parseStreamMemOpRsp(memRspBuf), {
+            subcmd: STREAM_SUBCMD_MEM_OP,
+            status: 0,
+            size: 4,
+            ack: 1,
+            addr: 0x20000000,
+            value: 0xdeadbeef
+        });
+
+        // STREAM_STATS lastErrVarIdx / lastErrAck (including legacy zero-reserved safety)
+        const legacyStats = Buffer.alloc(STREAM_STATS_RSP_SIZE);
+        assert.strictEqual(parseStreamTargetStats(legacyStats).lastErrVarIdx, null);
+        assert.strictEqual(parseStreamTargetStats(legacyStats).lastErrAck, 0);
+        const faultStats = Buffer.alloc(STREAM_STATS_RSP_SIZE);
+        faultStats[6] = 1;
+        faultStats[7] = 4; // FAULT
+        assert.strictEqual(parseStreamTargetStats(faultStats).lastErrVarIdx, 1);
+        assert.strictEqual(parseStreamTargetStats(faultStats).lastErrAck, 4);
+
+        // STREAM_BATCH_FLAG_RING_DROP
+        const ringDropBatch = parseStreamBatch(
+            buildBatchPayload({
+                flags: STREAM_BATCH_FLAG_DELTA_TS | STREAM_BATCH_FLAG_RING_DROP,
+                varSizes: [4],
+                records: [{ ts: 0, values: [99] }]
+            }),
+            [4]
+        );
+        assert.strictEqual(ringDropBatch.hadRingDrop, true);
+
+        // ID_DAP_ExecuteCommands (0x7F): count=2 -> DAP_Info(0x00, 0xF0) [2B] + DAP_Delay(0x09, 10) [3B] = 7B
+        assert.strictEqual(dapCommandLength(Buffer.from([0x7f, 0x02, 0x00, 0xf0, 0x09, 0x0a, 0x00, 0xff, 0xff])), 7);
+
+        // AT+E5VER? (7-field P1 and 10-field #11/#12), +E5WIFIINFO:, UDP NEARDAP!1 discovery, RSSI tiers
+        assert.deepStrictEqual(parseAtVerLine("+E5VER:0.2.0,2,512,48,SLE,-26,003F"), {
+            fwVersion: "0.2.0",
+            protoVer: 2,
+            packetSize: 512,
+            maxStreamVars: 48,
+            swdOwner: "SLE",
+            sleRssi: -26,
+            features: 0x003f,
+            wifiState: "",
+            wifiRssi: null,
+            gitSha: ""
+        });
+        assert.deepStrictEqual(parseAtVerLine("+E5VER:0.2.0,2,512,48,NONE,0,007F,READY,-52,1b1e152"), {
+            fwVersion: "0.2.0",
+            protoVer: 2,
+            packetSize: 512,
+            maxStreamVars: 48,
+            swdOwner: "NONE",
+            sleRssi: null,
+            features: 0x007f,
+            wifiState: "READY",
+            wifiRssi: -52,
+            gitSha: "1b1e152"
+        });
+        assert.deepStrictEqual(parseAtWifiInfoLine("+E5WIFIINFO:AUTH_FAIL,-61,6,192.168.1.100,0,2,1"), {
+            reason: "AUTH_FAIL",
+            rssi: -61,
+            channel: 6,
+            peerIpv4: "192.168.1.100",
+            clientConnected: false,
+            deniedCount: 2,
+            saved: true
+        });
+        assert.deepStrictEqual(
+            parseWifiDiscoveryReply("NEARDAP!1,E2826BF1714E,192.168.1.50,4441,-48,6,0\n", "192.168.1.50"),
+            {
+                mac: "E2826BF1714E",
+                host: "192.168.1.50",
+                port: 4441,
+                rssi: -48,
+                channel: 6,
+                busy: false,
+                state: "READY",
+                endpoint: "192.168.1.50:4441",
+                address: "192.168.1.50"
+            }
+        );
+        assert.strictEqual(parseWifiDiscoveryReply("INVALID", "192.168.1.50"), null);
+
+        assert.strictEqual(classifyRssiLevel(-26), "excellent");
+        assert.strictEqual(classifyRssiLevel(-55), "excellent");
+        assert.strictEqual(classifyRssiLevel(-56), "good");
+        assert.strictEqual(classifyRssiLevel(-70), "good");
+        assert.strictEqual(classifyRssiLevel(-71), "fair");
+        assert.strictEqual(classifyRssiLevel(-82), "fair");
+        assert.strictEqual(classifyRssiLevel(-83), "weak");
+        assert.strictEqual(classifyRssiLevel(0), "unavailable");
+        assert.strictEqual(classifyRssiLevel(null), "unavailable");
+        assert.strictEqual(classifyRssiLevel(undefined), "unavailable");
+    }
+);
+
+scenario("compileNearDapPlan caps unlimited rate on legacy stop-unsafe firmware", () => {
+    const single = compileNearDapPlan({
+        graphItems: [{ name: "a", address: 0x20000000, size: 4 }],
+        unlimited: true,
+        unlimitedFrequencyHz: 25000,
+        legacyStopSafe: true
+    });
+    assert.strictEqual(single.supported, true);
+    assert.strictEqual(single.sampleRateHz, 16000);
+
+    const multi = compileNearDapPlan({
+        graphItems: [
+            { name: "a", address: 0x20000000, size: 4 },
+            { name: "b", address: 0x20000004, size: 4 }
+        ],
+        unlimited: true,
+        unlimitedFrequencyHz: 25000,
+        legacyStopSafe: true
+    });
+    assert.strictEqual(multi.supported, true);
+    assert.strictEqual(multi.sampleRateHz, 9900);
+
+    const safeMulti = compileNearDapPlan({
+        graphItems: [
+            { name: "a", address: 0x20000000, size: 4 },
+            { name: "b", address: 0x20000004, size: 4 }
+        ],
+        unlimited: true,
+        unlimitedFrequencyHz: 25000,
+        legacyStopSafe: false
+    });
+    assert.strictEqual(safeMulti.sampleRateHz, 16800);
+
+    const safeSingle = compileNearDapPlan({
+        graphItems: [{ name: "a", address: 0x20000000, size: 4 }],
+        unlimited: true,
+        unlimitedFrequencyHz: 25000,
+        legacyStopSafe: false
+    });
+    assert.strictEqual(safeSingle.sampleRateHz, 25000);
+    assert.strictEqual(FW_FEAT_HIGH_RATE_STOP_SAFE, 1 << 7);
+});
+
+console.log("Near-DAP protocol and plan tests passed");

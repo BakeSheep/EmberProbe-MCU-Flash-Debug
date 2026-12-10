@@ -1,0 +1,604 @@
+"use strict";
+
+const path = require("path");
+const { createRequire } = require("module");
+const { SYSTEM_CLOCK } = require("./samplingClock");
+
+const loadPackagedDependency = createRequire(path.join(__dirname, "sampling-timer", "entry.cjs"));
+const loadDevelopmentDependency = createRequire(__filename);
+
+const GENERIC_READ = 0x80000000;
+const GENERIC_WRITE = 0x40000000;
+const OPEN_EXISTING = 3;
+const FILE_FLAG_OVERLAPPED = 0x40000000;
+const PURGE_TXABORT = 0x0001;
+const PURGE_RXABORT = 0x0002;
+const PURGE_TXCLEAR = 0x0004;
+const PURGE_RXCLEAR = 0x0008;
+const MAXDWORD = 0xffffffff;
+const ERROR_IO_PENDING = 997;
+const ERROR_OPERATION_ABORTED = 995;
+const NTSTATUS_CANCELLED = 0xc0000120;
+
+const PTR_SIZE = process.arch === "ia32" || process.arch === "arm" ? 4 : 8;
+const INVALID_HANDLE = PTR_SIZE === 8 ? 0xffffffffffffffffn : 0xffffffffn;
+const OVERLAPPED_BYTES = PTR_SIZE * 2 + 8 + PTR_SIZE;
+const OVERLAPPED_EVENT_OFFSET = PTR_SIZE * 2 + 8;
+
+// Linux x86_64/arm64 termios2 constants for arbitrary baud rates (e.g. 2000000).
+const LINUX_O_RDWR = 2;
+const LINUX_O_NOCTTY = 0x100;
+const LINUX_O_NONBLOCK = 0x800;
+const LINUX_TCGETS2 = 0x802c542a;
+const LINUX_TCSETS2 = 0x402c542b;
+const LINUX_TCFLSH = 0x540b;
+const LINUX_TCIFLUSH = 0;
+const LINUX_BOTHER = 0x1000;
+const LINUX_CBAUD = 0x100f;
+const LINUX_CSIZE = 0x0030;
+const LINUX_CS8 = 0x0030;
+const LINUX_CSTOPB = 0x0040;
+const LINUX_CREAD = 0x0080;
+const LINUX_PARENB = 0x0100;
+const LINUX_HUPCL = 0x0400;
+const LINUX_CLOCAL = 0x0800;
+const LINUX_CRTSCTS = 0x80000000;
+const LINUX_POLLIN = 0x0001;
+const LINUX_EAGAIN = 11;
+const LINUX_EINTR = 4;
+
+let cachedWin32Api = null;
+let cachedLinuxApi = null;
+
+function loadKoffi() {
+    try {
+        return loadPackagedDependency("koffi");
+    } catch {
+        return loadDevelopmentDependency("koffi");
+    }
+}
+
+function callAsync(fn, ...args) {
+    return new Promise((resolve, reject) => {
+        fn.async(...args, (err, res) => {
+            if (err) reject(err);
+            else resolve(res);
+        });
+    });
+}
+
+function ioError(message, details = {}) {
+    return Object.assign(new Error(message), { code: "NEARDAP_IO", ...details });
+}
+
+function normalizeSerialPortName(raw) {
+    const trimmed = String(raw || "")
+        .replace(/^serial:/i, "")
+        .trim();
+    if (!trimmed || trimmed.length > 260 || /[\x00-\x1f\x7f]/.test(trimmed)) return "";
+    return trimmed;
+}
+
+function win32DevicePath(port) {
+    const clean = normalizeSerialPortName(port);
+    if (!clean) throw ioError("Invalid serial port name");
+    return clean.startsWith("\\\\.\\") ? clean : `\\\\.\\${clean}`;
+}
+
+function getWin32SerialApi(loadDep = loadKoffi) {
+    if (cachedWin32Api) return cachedWin32Api;
+    const koffi = loadDep();
+    const k32 = koffi.load("kernel32.dll");
+    let winmm = null;
+    try {
+        const lib = koffi.load("winmm.dll");
+        winmm = {
+            timeBeginPeriod: lib.func("uint32 __stdcall timeBeginPeriod(uint32)"),
+            timeEndPeriod: lib.func("uint32 __stdcall timeEndPeriod(uint32)")
+        };
+    } catch {
+        winmm = null;
+    }
+    cachedWin32Api = {
+        CreateFileW: k32.func(
+            "uintptr_t __stdcall CreateFileW(str16, uint32, uint32, void *, uint32, uint32, uintptr_t)"
+        ),
+        CloseHandle: k32.func("int __stdcall CloseHandle(uintptr_t)"),
+        CreateEventW: k32.func("uintptr_t __stdcall CreateEventW(void *, int, int, void *)"),
+        ResetEvent: k32.func("int __stdcall ResetEvent(uintptr_t)"),
+        GetOverlappedResult: k32.func("int __stdcall GetOverlappedResult(uintptr_t, void *, void *, int)"),
+        CancelIoEx: k32.func("int __stdcall CancelIoEx(uintptr_t, void *)"),
+        GetCommState: k32.func("int __stdcall GetCommState(uintptr_t, void *)"),
+        SetCommState: k32.func("int __stdcall SetCommState(uintptr_t, void *)"),
+        SetCommTimeouts: k32.func("int __stdcall SetCommTimeouts(uintptr_t, void *)"),
+        SetupComm: k32.func("int __stdcall SetupComm(uintptr_t, uint32, uint32)"),
+        PurgeComm: k32.func("int __stdcall PurgeComm(uintptr_t, uint32)"),
+        ReadFile: k32.func("int __stdcall ReadFile(uintptr_t, void *, uint32, void *, void *)"),
+        WriteFile: k32.func("int __stdcall WriteFile(uintptr_t, void *, uint32, void *, void *)"),
+        GetLastError: k32.func("uint32 __stdcall GetLastError()"),
+        winmm
+    };
+    return cachedWin32Api;
+}
+
+function getLinuxSerialApi(loadDep = loadKoffi) {
+    if (cachedLinuxApi) return cachedLinuxApi;
+    const koffi = loadDep();
+    const libc = koffi.load("libc.so.6");
+    cachedLinuxApi = {
+        koffi,
+        open: libc.func("int open(const char *, int)"),
+        close: libc.func("int close(int)"),
+        read: libc.func("ssize_t read(int, void *, size_t)"),
+        write: libc.func("ssize_t write(int, const void *, size_t)"),
+        ioctlPtr: libc.func("int ioctl(int, unsigned long, void *)"),
+        ioctlInt: libc.func("int ioctl(int, unsigned long, int)"),
+        poll: libc.func("int poll(void *, unsigned long, int)")
+    };
+    return cachedLinuxApi;
+}
+
+function writeHandleToOverlapped(ovBuf, eventHandle) {
+    ovBuf.fill(0);
+    if (PTR_SIZE === 8) ovBuf.writeBigUInt64LE(BigInt(eventHandle), OVERLAPPED_EVENT_OFFSET);
+    else ovBuf.writeUInt32LE(Number(eventHandle) >>> 0, OVERLAPPED_EVENT_OFFSET);
+}
+
+function isInvalidHandle(handle) {
+    if (handle === null || handle === undefined) return true;
+    const bi = BigInt(handle);
+    return bi === 0n || bi === INVALID_HANDLE;
+}
+
+/**
+ * Full-duplex overlapped Windows serial port backed by Kernel32 via koffi.
+ * Keeps DTR/RTS disabled so CH330N RTS# does not reset the WS63 target.
+ */
+class Win32SerialPort {
+    constructor(port, baudrate = 115200, { api = null, clock = SYSTEM_CLOCK } = {}) {
+        this.port = normalizeSerialPortName(port);
+        this.baudrate = Number(baudrate) || 115200;
+        this.clock = clock;
+        this.api = api || getWin32SerialApi();
+        this._handle = null;
+        this._rxEvent = null;
+        this._txEvent = null;
+        this._rxBuf = Buffer.allocUnsafe(32768);
+        this._rxOv = Buffer.alloc(OVERLAPPED_BYTES);
+        this._txOv = Buffer.alloc(OVERLAPPED_BYTES);
+        this._rxCount = Buffer.alloc(4);
+        this._txCount = Buffer.alloc(4);
+        this._lineBuf = Buffer.alloc(0);
+        this._rxInFlight = null;
+        this._txQueue = Promise.resolve();
+        this._closed = false;
+        this._cancelling = false;
+        this._timer1ms = false;
+        this._open();
+    }
+
+    _configureDcb(handle, baudrate) {
+        const dcb = Buffer.alloc(28);
+        dcb.writeUInt32LE(28, 0);
+        if (!this.api.GetCommState(handle, dcb)) {
+            throw ioError(`GetCommState failed on ${this.port} (Win32 error ${this.api.GetLastError()})`);
+        }
+        dcb.writeUInt32LE(baudrate >>> 0, 4);
+        // fBinary=1, fParity=0, flow control off, fDtrControl=0, fRtsControl=0 (never pulse WS63 EN).
+        dcb.writeUInt32LE(0x00000001, 8);
+        dcb[18] = 8; // ByteSize
+        dcb[19] = 0; // NOPARITY
+        dcb[20] = 0; // ONESTOPBIT
+        if (!this.api.SetCommState(handle, dcb)) {
+            throw ioError(`SetCommState(${baudrate}) failed on ${this.port} (Win32 error ${this.api.GetLastError()})`);
+        }
+    }
+
+    _open() {
+        const device = win32DevicePath(this.port);
+        const handle = this.api.CreateFileW(
+            device,
+            GENERIC_READ | GENERIC_WRITE,
+            0,
+            null,
+            OPEN_EXISTING,
+            FILE_FLAG_OVERLAPPED,
+            0
+        );
+        if (isInvalidHandle(handle)) {
+            throw ioError(`Failed to open serial port ${this.port} (Win32 error ${this.api.GetLastError()})`);
+        }
+        this._handle = handle;
+        try {
+            this._rxEvent = this.api.CreateEventW(null, 1, 0, null);
+            this._txEvent = this.api.CreateEventW(null, 1, 0, null);
+            if (isInvalidHandle(this._rxEvent) || isInvalidHandle(this._txEvent)) {
+                throw ioError(`CreateEventW failed on ${this.port} (Win32 error ${this.api.GetLastError()})`);
+            }
+            this.api.SetupComm(handle, 131072, 32768);
+            this._configureDcb(handle, this.baudrate);
+
+            const timeouts = Buffer.alloc(20);
+            timeouts.writeUInt32LE(MAXDWORD, 0); // ReadIntervalTimeout
+            timeouts.writeUInt32LE(MAXDWORD, 4); // ReadTotalTimeoutMultiplier
+            timeouts.writeUInt32LE(20, 8); // ReadTotalTimeoutConstant (20 ms idle wake)
+            timeouts.writeUInt32LE(0, 12); // WriteTotalTimeoutMultiplier
+            timeouts.writeUInt32LE(1000, 16); // WriteTotalTimeoutConstant
+            if (!this.api.SetCommTimeouts(handle, timeouts)) {
+                throw ioError(`SetCommTimeouts failed on ${this.port} (Win32 error ${this.api.GetLastError()})`);
+            }
+            if (this.api.winmm && this.api.winmm.timeBeginPeriod(1) === 0) {
+                this._timer1ms = true;
+            }
+            this.flushInput();
+        } catch (error) {
+            void this.close();
+            throw error;
+        }
+    }
+
+    async setBaudrate(baudrate) {
+        const target = Number(baudrate);
+        await this._txQueue.catch(() => {});
+        if (this._rxInFlight) {
+            this.cancelIo();
+            await this._rxInFlight.catch(() => {});
+        }
+        if (this._closed || this._handle === null) throw ioError("Serial port is closed");
+        if (target !== this.baudrate) {
+            this._configureDcb(this._handle, target);
+            this.baudrate = target;
+        }
+        this.flushInput();
+    }
+
+    flushInput() {
+        this._lineBuf = Buffer.alloc(0);
+        if (this._handle !== null && !this._closed) {
+            this.api.PurgeComm(this._handle, PURGE_RXCLEAR | PURGE_RXABORT);
+        }
+    }
+
+    cancelIo() {
+        if (this._handle !== null && !this._closed) {
+            this._cancelling = true;
+            this.api.CancelIoEx(this._handle, null);
+        }
+    }
+
+    write(data) {
+        const chunk = Buffer.isBuffer(data) ? Buffer.from(data) : Buffer.from(data || []);
+        if (!chunk.length) return Promise.resolve();
+        const op = this._txQueue.then(() => this._writeLocked(chunk));
+        this._txQueue = op.catch(() => {});
+        return op;
+    }
+
+    async _writeLocked(data) {
+        if (this._closed || this._handle === null || this._txEvent === null) throw ioError("Serial port is closed");
+        let offset = 0;
+        while (offset < data.length) {
+            if (this._closed || this._handle === null) throw ioError("Serial port is closed");
+            const slice = offset === 0 ? data : Buffer.from(data.subarray(offset));
+            this._txCount.writeUInt32LE(0, 0);
+            this.api.ResetEvent(this._txEvent);
+            writeHandleToOverlapped(this._txOv, this._txEvent);
+            const ok = this.api.WriteFile(this._handle, slice, slice.length, this._txCount, this._txOv);
+            if (!ok) {
+                const err = this.api.GetLastError();
+                if (err === ERROR_IO_PENDING) {
+                    const ok2 = await callAsync(
+                        this.api.GetOverlappedResult,
+                        this._handle,
+                        this._txOv,
+                        this._txCount,
+                        1
+                    );
+                    if (!ok2) {
+                        throw ioError(`WriteFile(overlapped) failed on ${this.port}`);
+                    }
+                } else {
+                    throw ioError(`WriteFile failed on ${this.port} (Win32 error ${err})`);
+                }
+            }
+            const written = this._txCount.readUInt32LE(0);
+            if (written === 0) throw ioError(`WriteFile wrote 0 bytes on ${this.port}`);
+            offset += written;
+        }
+    }
+
+    async readSome(maxBytes = 16384) {
+        if (this._closed || this._handle === null || this._rxEvent === null) return Buffer.alloc(0);
+        const task = this._readSomeImpl(maxBytes);
+        this._rxInFlight = task;
+        try {
+            return await task;
+        } finally {
+            if (this._rxInFlight === task) this._rxInFlight = null;
+        }
+    }
+
+    async _readSomeImpl(maxBytes) {
+        if (this._closed || this._handle === null || this._rxEvent === null) return Buffer.alloc(0);
+        const n = Math.max(1, Math.min(maxBytes, this._rxBuf.length));
+        this._rxCount.writeUInt32LE(0, 0);
+        this._cancelling = false;
+        this.api.ResetEvent(this._rxEvent);
+        writeHandleToOverlapped(this._rxOv, this._rxEvent);
+        const ok = this.api.ReadFile(this._handle, this._rxBuf, n, this._rxCount, this._rxOv);
+        if (!ok) {
+            const err = this.api.GetLastError();
+            if (err === ERROR_IO_PENDING) {
+                const ok2 = await callAsync(this.api.GetOverlappedResult, this._handle, this._rxOv, this._rxCount, 1);
+                if (!ok2) {
+                    const ntStatus = this._rxOv.readUInt32LE(0);
+                    if (this._closed || this._cancelling || ntStatus === NTSTATUS_CANCELLED) return Buffer.alloc(0);
+                    throw ioError(`ReadFile(overlapped) failed on ${this.port} (NTSTATUS 0x${ntStatus.toString(16)})`);
+                }
+            } else if (err === ERROR_OPERATION_ABORTED || this._closed || this._cancelling) {
+                return Buffer.alloc(0);
+            } else {
+                throw ioError(`ReadFile failed on ${this.port} (Win32 error ${err})`);
+            }
+        }
+        const count = this._rxCount.readUInt32LE(0);
+        return count > 0 ? Buffer.from(this._rxBuf.subarray(0, count)) : Buffer.alloc(0);
+    }
+
+    async readLine(timeoutMs) {
+        if (this._closed || this._handle === null) throw ioError("Serial port is closed");
+        const now = () => this.clock.monotonicMs?.() ?? this.clock.now();
+        const deadline = now() + timeoutMs;
+        while (!this._closed) {
+            const nl = this._lineBuf.indexOf(0x0a);
+            if (nl >= 0) {
+                const line = this._lineBuf
+                    .subarray(0, nl + 1)
+                    .toString("ascii")
+                    .trim();
+                this._lineBuf =
+                    nl + 1 < this._lineBuf.length ? Buffer.from(this._lineBuf.subarray(nl + 1)) : Buffer.alloc(0);
+                return line;
+            }
+            if (now() >= deadline) return null;
+            const chunk = await this.readSome(1024);
+            if (chunk.length) {
+                this._lineBuf = this._lineBuf.length ? Buffer.concat([this._lineBuf, chunk]) : chunk;
+            }
+        }
+        return null;
+    }
+
+    async close() {
+        if (this._closed) return;
+        this._closed = true;
+        if (this._handle !== null) {
+            this._cancelling = true;
+            try {
+                this.api.CancelIoEx(this._handle, null);
+                this.api.PurgeComm(this._handle, PURGE_RXABORT | PURGE_TXABORT | PURGE_RXCLEAR | PURGE_TXCLEAR);
+            } catch {
+                // Best-effort abort during close.
+            }
+        }
+        await Promise.all([this._rxInFlight?.catch(() => {}), this._txQueue.catch(() => {})]);
+        if (this._timer1ms && this.api.winmm) {
+            try {
+                this.api.winmm.timeEndPeriod(1);
+            } catch {
+                // Ignore timer release errors.
+            }
+            this._timer1ms = false;
+        }
+        if (this._handle !== null) {
+            this.api.CloseHandle(this._handle);
+            this._handle = null;
+        }
+        if (this._rxEvent !== null && !isInvalidHandle(this._rxEvent)) {
+            this.api.CloseHandle(this._rxEvent);
+            this._rxEvent = null;
+        }
+        if (this._txEvent !== null && !isInvalidHandle(this._txEvent)) {
+            this.api.CloseHandle(this._txEvent);
+            this._txEvent = null;
+        }
+    }
+}
+
+/**
+ * POSIX serial port for Linux (termios2 arbitrary baud support up to 2 Mbps) via koffi + libc.
+ */
+class LinuxSerialPort {
+    constructor(port, baudrate = 115200, { api = null, clock = SYSTEM_CLOCK } = {}) {
+        this.port = normalizeSerialPortName(port);
+        this.baudrate = Number(baudrate) || 115200;
+        this.clock = clock;
+        this.api = api || getLinuxSerialApi();
+        this._fd = -1;
+        this._rxBuf = Buffer.allocUnsafe(32768);
+        this._pollFd = Buffer.alloc(8);
+        this._lineBuf = Buffer.alloc(0);
+        this._txQueue = Promise.resolve();
+        this._rxInFlight = null;
+        this._closed = false;
+        this._open();
+    }
+
+    _configureTermios2(fd, baudrate) {
+        // struct termios2 on Linux x86_64/arm64 is 44 bytes:
+        // c_iflag(0), c_oflag(4), c_cflag(8), c_lflag(12), c_line(16), c_cc[19](17..35), c_ispeed(36), c_ospeed(40).
+        const t = Buffer.alloc(44);
+        if (this.api.ioctlPtr(fd, LINUX_TCGETS2, t) < 0) {
+            throw ioError(`TCGETS2 failed on ${this.port} (errno ${this.api.koffi.errno()})`);
+        }
+        t.writeUInt32LE(0, 0); // c_iflag: raw input
+        t.writeUInt32LE(0, 4); // c_oflag: raw output
+        let cflag = t.readUInt32LE(8);
+        cflag &= ~(LINUX_CBAUD | LINUX_CSIZE | LINUX_PARENB | LINUX_CSTOPB | LINUX_CRTSCTS | LINUX_HUPCL);
+        cflag |= LINUX_CS8 | LINUX_CREAD | LINUX_CLOCAL | LINUX_BOTHER;
+        t.writeUInt32LE(cflag >>> 0, 8);
+        t.writeUInt32LE(0, 12); // c_lflag: raw non-canonical
+        t.writeUInt32LE(baudrate >>> 0, 36); // c_ispeed
+        t.writeUInt32LE(baudrate >>> 0, 40); // c_ospeed
+        if (this.api.ioctlPtr(fd, LINUX_TCSETS2, t) < 0) {
+            throw ioError(`TCSETS2(${baudrate}) failed on ${this.port} (errno ${this.api.koffi.errno()})`);
+        }
+    }
+
+    _open() {
+        const fd = this.api.open(this.port, LINUX_O_RDWR | LINUX_O_NOCTTY | LINUX_O_NONBLOCK);
+        if (fd < 0) {
+            throw ioError(`Failed to open serial port ${this.port} (errno ${this.api.koffi.errno()})`);
+        }
+        this._fd = fd;
+        try {
+            this._configureTermios2(fd, this.baudrate);
+            this.flushInput();
+        } catch (error) {
+            void this.close();
+            throw error;
+        }
+    }
+
+    async setBaudrate(baudrate) {
+        const target = Number(baudrate);
+        await this._txQueue.catch(() => {});
+        if (this._rxInFlight) await this._rxInFlight.catch(() => {});
+        if (this._closed || this._fd < 0) throw ioError("Serial port is closed");
+        if (target !== this.baudrate) {
+            this._configureTermios2(this._fd, target);
+            this.baudrate = target;
+        }
+        this.flushInput();
+    }
+
+    flushInput() {
+        this._lineBuf = Buffer.alloc(0);
+        if (this._fd >= 0 && !this._closed) {
+            this.api.ioctlInt(this._fd, LINUX_TCFLSH, LINUX_TCIFLUSH);
+        }
+    }
+
+    cancelIo() {
+        // Poll uses a 20 ms timeout so cancellation completes promptly.
+    }
+
+    write(data) {
+        const chunk = Buffer.isBuffer(data) ? Buffer.from(data) : Buffer.from(data || []);
+        if (!chunk.length) return Promise.resolve();
+        const op = this._txQueue.then(() => this._writeLocked(chunk));
+        this._txQueue = op.catch(() => {});
+        return op;
+    }
+
+    async _writeLocked(data) {
+        if (this._closed || this._fd < 0) throw ioError("Serial port is closed");
+        let offset = 0;
+        while (offset < data.length) {
+            if (this._closed || this._fd < 0) throw ioError("Serial port is closed");
+            const slice = offset === 0 ? data : Buffer.from(data.subarray(offset));
+            const n = await callAsync(this.api.write, this._fd, slice, slice.length);
+            if (n < 0) {
+                const err = this.api.koffi.errno();
+                if (err === LINUX_EAGAIN || err === LINUX_EINTR) {
+                    await new Promise((resolve) => this.clock.schedule(resolve, 1));
+                    continue;
+                }
+                throw ioError(`write failed on ${this.port} (errno ${err})`);
+            }
+            if (n === 0) throw ioError(`write returned 0 bytes on ${this.port}`);
+            offset += n;
+        }
+    }
+
+    async readSome(maxBytes = 16384) {
+        if (this._closed || this._fd < 0) return Buffer.alloc(0);
+        const task = this._readSomeImpl(maxBytes);
+        this._rxInFlight = task;
+        try {
+            return await task;
+        } finally {
+            if (this._rxInFlight === task) this._rxInFlight = null;
+        }
+    }
+
+    async _readSomeImpl(maxBytes) {
+        if (this._closed || this._fd < 0) return Buffer.alloc(0);
+        this._pollFd.writeInt32LE(this._fd, 0);
+        this._pollFd.writeInt16LE(LINUX_POLLIN, 4);
+        this._pollFd.writeInt16LE(0, 6);
+        const ready = await callAsync(this.api.poll, this._pollFd, 1, 20);
+        if (this._closed || this._fd < 0 || ready <= 0) return Buffer.alloc(0);
+        const n = Math.max(1, Math.min(maxBytes, this._rxBuf.length));
+        const got = this.api.read(this._fd, this._rxBuf, n);
+        if (got < 0) {
+            const err = this.api.koffi.errno();
+            if (err === LINUX_EAGAIN || err === LINUX_EINTR || this._closed) return Buffer.alloc(0);
+            throw ioError(`read failed on ${this.port} (errno ${err})`);
+        }
+        return got > 0 ? Buffer.from(this._rxBuf.subarray(0, got)) : Buffer.alloc(0);
+    }
+
+    async readLine(timeoutMs) {
+        if (this._closed || this._fd < 0) throw ioError("Serial port is closed");
+        const now = () => this.clock.monotonicMs?.() ?? this.clock.now();
+        const deadline = now() + timeoutMs;
+        while (!this._closed) {
+            const nl = this._lineBuf.indexOf(0x0a);
+            if (nl >= 0) {
+                const line = this._lineBuf
+                    .subarray(0, nl + 1)
+                    .toString("ascii")
+                    .trim();
+                this._lineBuf =
+                    nl + 1 < this._lineBuf.length ? Buffer.from(this._lineBuf.subarray(nl + 1)) : Buffer.alloc(0);
+                return line;
+            }
+            if (now() >= deadline) return null;
+            const chunk = await this.readSome(1024);
+            if (chunk.length) {
+                this._lineBuf = this._lineBuf.length ? Buffer.concat([this._lineBuf, chunk]) : chunk;
+            }
+        }
+        return null;
+    }
+
+    async close() {
+        if (this._closed) return;
+        this._closed = true;
+        await Promise.all([this._rxInFlight?.catch(() => {}), this._txQueue.catch(() => {})]);
+        if (this._fd >= 0) {
+            this.api.close(this._fd);
+            this._fd = -1;
+        }
+    }
+}
+
+function isSerialTransportAvailable(platform = process.platform, loadDep = loadKoffi) {
+    if (platform !== "win32" && platform !== "linux") return false;
+    try {
+        loadDep();
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+function openNearDapSerialPort(port, baudrate = 115200, options = {}) {
+    const platform = options.platform || process.platform;
+    if (platform === "win32") return new Win32SerialPort(port, baudrate, options);
+    if (platform === "linux") return new LinuxSerialPort(port, baudrate, options);
+    throw Object.assign(new Error(`Near-DAP native serial transport is unsupported on ${platform}`), {
+        code: "NEARDAP_UNSUPPORTED_PLATFORM"
+    });
+}
+
+module.exports = {
+    Win32SerialPort,
+    LinuxSerialPort,
+    loadKoffi,
+    normalizeSerialPortName,
+    win32DevicePath,
+    isSerialTransportAvailable,
+    openNearDapSerialPort
+};

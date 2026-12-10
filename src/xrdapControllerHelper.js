@@ -303,20 +303,50 @@ function deliverRawSampleFrames(controller, frames, consumers) {
         const scope = controller.host._debugSamplingScope(entry.watchKey);
         const graphTypeMap = types.graphs.get(entry.watchKey);
         const compMap = controller.compositeMap(entry.watchKey);
-        const historyTypeMap = entry.historyTypes || graphTypeMap;
-        const archiveNames = entry.archiveNames;
+        let historyTypeMap = entry.historyTypes || graphTypeMap;
+        let archiveNames = entry.archiveNames;
+        let historyIdentities = entry.historyIdentities;
+        let hasHistoryItems = Boolean(entry.historyItems);
         const historyBatch = [];
         const archiveRows = [];
         let lastDecoded = null;
         let lastDecodedT = null;
 
-        for (const frame of frames) {
+        const archiveNameCache = new Map();
+        const resolveArchiveName = (name) => {
+            let resolved = archiveNameCache.get(name);
+            if (resolved !== undefined) return resolved;
+            resolved = archiveNames?.get(name);
+            if (!resolved) {
+                const spec = historyTypeMap?.get(name);
+                const type = typeof spec === "string" ? spec : spec?.type;
+                resolved = `${name} [${type}]`;
+            }
+            archiveNameCache.set(name, resolved);
+            return resolved;
+        };
+        const clearedAt = entry.historyClearedAt;
+
+        for (let fi = 0; fi < frames.length; fi++) {
+            const frame = frames[fi];
             const t = frame.t;
-            if (entry.historyClearedAt !== undefined && t <= entry.historyClearedAt) continue;
-            const rawSamples = frame.samples.filter(
-                (sample) => sample.graph !== false && (!graphNames || graphNames.has(sample.name))
-            );
-            if (!rawSamples.length) continue;
+            if (clearedAt !== undefined && t <= clearedAt) continue;
+            const srcSamples = frame.samples;
+            let rawSamples;
+            if (srcSamples.length === 1) {
+                const only = srcSamples[0];
+                if (only.graph === false || (graphNames && !graphNames.has(only.name))) continue;
+                rawSamples = srcSamples;
+            } else {
+                rawSamples = [];
+                for (let si = 0; si < srcSamples.length; si++) {
+                    const sample = srcSamples[si];
+                    if (sample.graph !== false && (!graphNames || graphNames.has(sample.name))) {
+                        rawSamples.push(sample);
+                    }
+                }
+                if (!rawSamples.length) continue;
+            }
             const decoded = controller.host._liveWatchService.decodeConsumerSamples(
                 rawSamples,
                 t,
@@ -336,34 +366,36 @@ function deliverRawSampleFrames(controller, frames, consumers) {
                       (entry.runtimeHistoryLeaves ||= new Map())
                   )
                 : { samples: [], added: false };
-            if (runtimeLeaves.added) controller.host._historyFeed.configure(entry, t);
-            const recorded = entry.historyItems
+            if (runtimeLeaves.added) {
+                controller.host._historyFeed.configure(entry, t);
+                historyTypeMap = entry.historyTypes || graphTypeMap;
+                archiveNames = entry.archiveNames;
+                historyIdentities = entry.historyIdentities;
+                hasHistoryItems = Boolean(entry.historyItems);
+                archiveNameCache.clear();
+            }
+            const recorded = hasHistoryItems
                 ? controller.host._liveWatchService.decodeHistorySamples(
                       rawSamples,
                       t,
                       entry.historyItems,
-                      runtimeLeaves.samples.concat(decoded.scalarSamples)
+                      runtimeLeaves.samples.length
+                          ? runtimeLeaves.samples.concat(decoded.scalarSamples)
+                          : decoded.scalarSamples
                   )
                 : decoded.scalarSamples;
             if (!recorded.length) continue;
-            for (const s of recorded) historyBatch.push(s);
-            archiveRows.push({
-                timestampMs: t,
-                samples: recorded.map((sample) => {
-                    let archiveName = archiveNames?.get(sample.name);
-                    if (!archiveName) {
-                        const spec = historyTypeMap?.get(sample.name);
-                        const type = typeof spec === "string" ? spec : spec?.type;
-                        archiveName = `${sample.name} [${type}]`;
-                    }
-                    const historyIdentity = entry.historyIdentities?.get(sample.name);
-                    return {
-                        ...sample,
-                        name: archiveName,
-                        ...(historyIdentity ? { historyIdentity } : {})
-                    };
-                })
-            });
+            const archiveSamples = new Array(recorded.length);
+            for (let ri = 0; ri < recorded.length; ri++) {
+                const sample = recorded[ri];
+                historyBatch.push(sample);
+                const archiveName = resolveArchiveName(sample.name);
+                const historyIdentity = historyIdentities?.get(sample.name);
+                archiveSamples[ri] = historyIdentity
+                    ? { ...sample, name: archiveName, historyIdentity }
+                    : { ...sample, name: archiveName };
+            }
+            archiveRows.push({ timestampMs: t, samples: archiveSamples });
         }
 
         if (entry.ready && lastDecoded) {

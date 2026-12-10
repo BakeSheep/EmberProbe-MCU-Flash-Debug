@@ -13,6 +13,7 @@ const { PassThrough } = require("stream");
 const {
     FLASH_SPEED_KHZ,
     CMSIS_DAP_HID_FLASH_SPEED_KHZ,
+    NEAR_DAP_FLASH_SPEED_KHZ,
     flashSpeedKhz,
     flashTimeoutMs,
     flashBridgeTimeoutMs,
@@ -24,6 +25,7 @@ const {
     flashPhaseFromLine,
     isTentativeFlashPhase
 } = require("../src/hardware/openocdFlash");
+const { buildOpenOcdConfigArgs } = require("../src/hardware/openocdLaunch");
 const { diagnoseOpenOcdFailure } = require("../src/hardware/openocdDiagnostics");
 const { ProbeCoordinator } = require("../src/probeCoordinator");
 const { FlashAuthorization } = require("../src/flashAuthorization");
@@ -49,6 +51,73 @@ function speedPolicy() {
         0
     );
     assert.strictEqual(flashSpeedKhz({ probe: "cmsis-dap.cfg", backendKind: "tcp", adapterSpeedKhz: 2000 }), 2000);
+    assert.strictEqual(NEAR_DAP_FLASH_SPEED_KHZ, 8000);
+    assert.strictEqual(
+        flashSpeedKhz({
+            probe: "cmsis-dap-tcp.cfg",
+            backendKind: "tcp",
+            allowFlashSpeedBoost: true,
+            flashSpeedKhz: NEAR_DAP_FLASH_SPEED_KHZ
+        }),
+        8000
+    );
+    assert.strictEqual(
+        flashSpeedKhz({
+            probe: "cmsis-dap-tcp.cfg",
+            backendKind: "tcp",
+            allowFlashSpeedBoost: true,
+            flashSpeedKhz: NEAR_DAP_FLASH_SPEED_KHZ,
+            adapterSpeedKhz: 2000
+        }),
+        2000
+    );
+    assert(
+        buildFlashProgramCommand('"fw.elf"', NEAR_DAP_FLASH_SPEED_KHZ, undefined, { allowHighRtt: true }).includes(
+            "_ep_flash_boost $::_ep_flash_khz ::_ep_flash_cpuid 1"
+        )
+    );
+    assert(
+        buildDownloadBoostCommand(NEAR_DAP_FLASH_SPEED_KHZ, { allowHighRtt: true }).includes(
+            "_ep_flash_boost 8000 ::_ep_download_cpuid 1"
+        )
+    );
+    const tcpArgs = buildOpenOcdConfigArgs(
+        {
+            scriptsRoot: "/scripts",
+            probePath: "/scripts/interface/cmsis-dap-tcp.cfg",
+            targetPath: "/scripts/target/stm32h7x.cfg"
+        },
+        "swd",
+        {
+            probe: "cmsis-dap-tcp.cfg",
+            cmsisDapTcp: { host: "127.0.0.1", port: 4441, minTimeoutMs: 400 },
+            resetConfig: "none"
+        }
+    );
+    assert.ok(tcpArgs.includes("cmsis-dap tcp host 127.0.0.1"));
+    assert.ok(tcpArgs.includes("cmsis-dap tcp port 4441"));
+    assert.ok(tcpArgs.includes("cmsis-dap tcp min_timeout 400"));
+    assert.ok(tcpArgs.includes("reset_config none"));
+    for (const badTcp of [
+        { host: "127.0.0.1; shutdown", port: 4441 },
+        { host: "127.0.0.1", port: 0 },
+        { host: "127.0.0.1", port: 4441, minTimeoutMs: 99999 }
+    ]) {
+        assert.throws(
+            () =>
+                buildOpenOcdConfigArgs({ scriptsRoot: "/scripts", probePath: "/p.cfg", targetPath: "/t.cfg" }, "swd", {
+                    cmsisDapTcp: badTcp
+                }),
+            { code: "OPENOCD_TCP_INVALID" }
+        );
+    }
+    assert.throws(
+        () =>
+            buildOpenOcdConfigArgs({ scriptsRoot: "/scripts", probePath: "/p.cfg", targetPath: "/t.cfg" }, "swd", {
+                resetConfig: "srst_only; shutdown"
+            }),
+        { code: "OPENOCD_RESET_CONFIG_INVALID" }
+    );
     assert.strictEqual(flashTimeoutMs({ probe: "cmsis-dap.cfg" }), 120000);
     assert.strictEqual(flashTimeoutMs({ probe: "cmsis-dap.cfg", backendKind: "tcp" }), 240000);
     assert.strictEqual(flashBridgeTimeoutMs({ probe: "cmsis-dap.cfg" }), 150000);
@@ -441,12 +510,63 @@ async function failedFallbackRun() {
     );
 }
 
+async function tcpDrainFilterRun() {
+    // Windows cmsis_dap_tcp startup flush emits pairs of `CMSIS-DAP: error reading header` + `WSAGetLastError==10035`.
+    // Those must not spam red errors in the download terminal or pollute progress events.
+    const cleanRunner = loadRunner(
+        [
+            "EP_FLASH_STAGE=init",
+            "Info : CMSIS-DAP: Connecting to 127.0.0.1:50000 using TCP backend",
+            "Error: CMSIS-DAP: error reading header",
+            "Error: Error on socket 'peek_socket': WSAGetLastError==10035, message: 无法立即完成一个非阻止性套接字操作。",
+            "Error: CMSIS-DAP: error reading header",
+            "Error: Error on socket 'peek_socket': WSAGetLastError==10035, message: A non-blocking socket operation could not be completed immediately.",
+            "EP_FLASH_STAGE=reset_init",
+            "EP_FLASH_SPEED=8000",
+            "EP_FLASH_STAGE=program_boost",
+            "wrote 65536 bytes from file /fw.elf in 0.800s (80.000 KiB/s)",
+            "** Verified OK **"
+        ],
+        0
+    );
+    const events = [];
+    const result = await cleanRunner.run(cleanRunner.vscode, options, (event) => events.push(event));
+    assert.strictEqual(result.code, 0);
+    assert.strictEqual(result.flashClock, "8000 kHz");
+    assert.deepStrictEqual(
+        events.filter((e) => e.level === "error"),
+        [],
+        "benign Windows peek_socket 10035 drain pairs must be suppressed"
+    );
+    const output = cleanRunner.written.join("");
+    assert(!output.includes("error reading header"));
+    assert(!output.includes("10035"));
+
+    // Real TCP disconnect (WSAGetLastError==10054) must still surface both lines as errors.
+    const brokenRunner = loadRunner(
+        [
+            "EP_FLASH_STAGE=init",
+            "Error: CMSIS-DAP: error reading header",
+            "Error: Error on socket 'peek_socket': WSAGetLastError==10054, message: Connection reset by peer."
+        ],
+        1
+    );
+    const brokenEvents = [];
+    await assert.rejects(brokenRunner.run(brokenRunner.vscode, options, (event) => brokenEvents.push(event)));
+    assert.ok(brokenEvents.some((e) => e.level === "error" && e.message.includes("error reading header")));
+    assert.ok(brokenEvents.some((e) => e.level === "error" && e.message.includes("10054")));
+}
+
 (async () => {
     speedPolicy();
     await scenario("Always generate a normal erase, write, verify and reset command", command);
     await scenario("Report a completed firmware write through the sidebar runner", normalRun);
     await fallbackRun();
     await failedFallbackRun();
+    await scenario(
+        "Suppress benign Windows cmsis_dap_tcp peek_socket 10035 drain while keeping real errors",
+        tcpDrainFilterRun
+    );
     console.log("Flash clock policy, mandatory programming and speed fallback tests passed");
 })().catch((error) => {
     console.error(error);

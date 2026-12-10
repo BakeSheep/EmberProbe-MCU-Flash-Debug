@@ -45,7 +45,13 @@ function createSessionHandlers(controller, getSession, startingLease) {
     return {
         onConnectionConfirmed: () => {
             const session = getSession();
-            if (!isCurrent() || controller.closing || session.options?.samplingBackend === "probe-rs") return;
+            if (
+                !isCurrent() ||
+                controller.closing ||
+                session.options?.samplingBackend === "probe-rs" ||
+                session.options?.backendId === "near-dap"
+            )
+                return;
             if (!startingLease.released || controller.running)
                 void controller.host._probeConnectionService.recordSuccess(session.options);
         },

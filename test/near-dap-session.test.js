@@ -1,0 +1,1604 @@
+"use strict";
+
+const assert = require("assert");
+const { scenario } = require("./helpers/scenario");
+const { FakeClock } = require("./helpers/fake-clock");
+const { waitFor } = require("./helpers/wait");
+const {
+    BIN_CMD_DAP_SLE,
+    BIN_CMD_DAP_WIRED,
+    BIN_CMD_EXIT_BIN,
+    BIN_CMD_IDENTIFY,
+    BIN_CMD_NEW_SESSION,
+    BIN_CMD_PING,
+    BIN_CMD_REBOOT,
+    BIN_CMD_SCAN,
+    BIN_CMD_SET_INTV,
+    BIN_CMD_SET_ROLE,
+    BIN_CMD_STREAM_CTRL_SLE,
+    BIN_CMD_STREAM_CTRL_WIRED,
+    BIN_CMD_STREAM_DATA,
+    BIN_CMD_STREAM_HOST_CTRL,
+    BIN_CMD_TRANSFER_ABORT,
+    BIN_HOST_STATS_PAYLOAD_SIZE,
+    BIN_SCAN_ENTRY_SIZE,
+    BIN_SESSION_FLAG_WIRED,
+    BIN_STATUS_CRC_ERR,
+    BIN_STATUS_OK,
+    BIN_STATUS_PARAM_ERR,
+    BIN_STATUS_PAYLOAD_SIZE,
+    BIN_STATUS_V2_FULL_PAYLOAD_SIZE,
+    FW_FEAT_BIN_SELF_RECOVERY,
+    FW_FEAT_HIGH_RATE_STOP_SAFE,
+    FW_FEAT_STREAM_MEM_OP,
+    FW_FEAT_WIRED_SESSION_PAUSE,
+    STREAM_BATCH_FLAG_DELTA_TS,
+    STREAM_BATCH_FLAG_FINAL,
+    STREAM_BATCH_FLAG_OVERRUN,
+    STREAM_BATCH_FLAG_RING_DROP,
+    STREAM_BATCH_FLAG_SWD_ERR,
+    STREAM_BATCH_HDR_SIZE,
+    STREAM_FLAG_SKIP_SWD_ERR,
+    STREAM_MEM_OP_READ,
+    STREAM_MEM_OP_RSP_SIZE,
+    STREAM_MEM_OP_WRITE,
+    STREAM_PROTO_VERSION,
+    STREAM_START_RSP_SIZE,
+    STREAM_STATS_RSP_SIZE,
+    STREAM_STATUS_PARAM_ERR,
+    STREAM_STATUS_SWD_FAIL,
+    STREAM_SUBCMD_MEM_OP,
+    STREAM_SUBCMD_START,
+    STREAM_SUBCMD_STATS,
+    STREAM_SUBCMD_STOP,
+    BinFrameParser,
+    encodeBinFrame
+} = require("../src/nearDapProtocol");
+const { Win32SerialPort, LinuxSerialPort, normalizeSerialPortName } = require("../src/nearDapSerial");
+const { NearDapTransport } = require("../src/nearDapTransport");
+const { NearDapSwd } = require("../src/nearDapSwd");
+const { NearDapSamplingSession } = require("../src/nearDapSession");
+
+/**
+ * In-memory full-duplex WS63 Near-DAP simulator supporting AT upgrade, binary framing,
+ * autonomous timer streaming batches, and Cortex-M SWD MEM-AP memory reads/writes.
+ */
+class FakeNearDapDevice {
+    constructor(options = {}) {
+        this.binaryMode = options.startInBinary === true;
+        this.protoVer = options.protoVer ?? 1;
+        this.maxStreamVars = options.maxStreamVars ?? 48;
+        this.advertiseExtendedStatus = options.advertiseExtendedStatus === true;
+        this.features = options.features ?? 0;
+        this.fwVersion = options.fwVersion || [0, 2, 0];
+        this.gitSha = options.gitSha || "1b1e152";
+        this.sleRssi = options.sleRssi ?? -30;
+        this.rejectWiredSessionFlag = options.rejectWiredSessionFlag === true;
+        this.failInlineMemOpStatus = options.failInlineMemOpStatus ?? 0;
+        this.failInlineWriteOnAddr = options.failInlineWriteOnAddr ?? null;
+        this.lastErrVarIdx = options.lastErrVarIdx ?? 0xff;
+        this.lastErrAck = options.lastErrAck ?? 0;
+        this.dropFirstAtQueries = options.dropFirstAtQueries ?? 0;
+        this.scanTargets = options.scanTargets || [];
+        this.identifyCalls = [];
+        this.rebootCalls = 0;
+        this.streamStopCount = 0;
+        this.dropStreamStop = options.dropStreamStop === true;
+        this.dapDisconnectSeen = false;
+        this.streamStatsCount = 0;
+        this.pingCount = 0;
+        this.inlineMemOps = [];
+        this.swdReadsSeen = [];
+        this.streamSupported = options.streamSupported !== false;
+        this.wireless = options.wireless !== false;
+        this.linkState = options.linkState ?? 5; // READY
+        this.activeRole = options.activeRole ?? 1; // HOST
+        this.txPhy = options.txPhy ?? 2; // 4M
+        this.connInterval = options.connInterval ?? 0x0c;
+        this.baudrate = this.binaryMode ? 2000000 : 115200;
+        this.dpidr = options.dpidr ?? 0x6ba02477;
+        this.crcErrNextDap = options.crcErrNextDap ?? 0;
+        this.dapSeqsSeen = [];
+        this.streamStartCountsSeen = [];
+        this.newSessionNonces = [];
+        this.abortsSeen = [];
+        this.memory = new Map();
+        // Default STM32H7 Cortex-M7 CPUID & running DHCSR
+        this.writeWord(0xe000ed00, 0x411fc271);
+        this.writeWord(0xe000edf0, 0x00000001);
+        this.writeWord(0xe000ed28, 0x00000000); // CFSR
+        this.writeWord(0xe000ed2c, 0x00000000); // HFSR
+        this.writeWord(0x20000000, 100);
+        this.writeWord(0x20000004, 200);
+        this.writeWord(0x40020000, 0x12345678); // peripheral reg
+
+        this.tar = 0;
+        this.csw = 0x23000002;
+        this.faultAddresses = new Set(options.faultAddresses || []);
+        this.sessionId = 0;
+        this.streamConfig = null;
+        this.streamSeq = 0;
+        this.rxChunks = [];
+        this.rxWaiters = [];
+        this.parser = new BinFrameParser();
+        this.atBuf = "";
+        this.closed = false;
+        this.commandsSeen = [];
+        this.exitBinSeen = false;
+    }
+
+    writeWord(addr, val) {
+        const b = Buffer.alloc(4);
+        b.writeUInt32LE(val >>> 0, 0);
+        for (let i = 0; i < 4; i++) this.memory.set((addr + i) >>> 0, b[i]);
+    }
+
+    readWord(addr) {
+        const b = Buffer.alloc(4);
+        for (let i = 0; i < 4; i++) b[i] = this.memory.get((addr + i) >>> 0) ?? 0;
+        return b.readUInt32LE(0);
+    }
+
+    enqueueRx(buf) {
+        if (this.closed) return;
+        const copy = Buffer.from(buf);
+        if (this.rxWaiters.length) {
+            this.rxWaiters.shift()(copy);
+        } else {
+            this.rxChunks.push(copy);
+        }
+    }
+
+    buildStatusPayload() {
+        const size = this.advertiseExtendedStatus ? BIN_STATUS_V2_FULL_PAYLOAD_SIZE : BIN_STATUS_PAYLOAD_SIZE;
+        const p = Buffer.alloc(size);
+        p[0] = this.protoVer;
+        p[1] = 0x47 | (this.streamSupported ? 0x80 : 0);
+        p.writeUInt16LE(512, 2);
+        p.writeUInt32LE(this.baudrate, 4);
+        p[8] = 0;
+        p[9] = this.activeRole;
+        p[10] = this.linkState;
+        p[11] = this.txPhy;
+        p[12] = 10;
+        p.writeUInt16LE(this.connInterval, 13);
+        p.writeUInt16LE(1500, 15);
+        Buffer.from("E2BB006329A6", "hex").copy(p, 17);
+        Buffer.from("E2826BF1714E", "hex").copy(p, 23);
+        if (this.advertiseExtendedStatus) {
+            p[35] = this.fwVersion[0] || 0;
+            p[36] = this.fwVersion[1] || 0;
+            p[37] = this.fwVersion[2] || 0;
+            p[38] = this.maxStreamVars;
+            p[39] = this.wireless ? 2 : 1;
+            p.writeInt8(this.sleRssi, 40);
+            p.writeUInt16LE(this.features, 41);
+            p[43] = 0;
+            p.writeInt8(0, 44);
+            Buffer.from(this.gitSha, "ascii").copy(p, 45, 0, Math.min(8, this.gitSha.length));
+        }
+        return p;
+    }
+
+    pushStreamBatch(
+        sampleCount,
+        startIdx,
+        baseTsUs,
+        { final = false, overrun = false, swdErr = false, ringDrop = false } = {}
+    ) {
+        const cfg = this.streamConfig;
+        if (!cfg) return;
+        const delta = (cfg.flags & 1) !== 0;
+        const recBytes = (delta ? 2 : 4) + cfg.vars.reduce((s, v) => s + v.size, 0);
+        const payload = Buffer.alloc(STREAM_BATCH_HDR_SIZE + sampleCount * recBytes);
+        payload[0] = STREAM_PROTO_VERSION;
+        payload[1] =
+            (delta ? STREAM_BATCH_FLAG_DELTA_TS : 0) |
+            (final ? STREAM_BATCH_FLAG_FINAL : 0) |
+            (overrun ? STREAM_BATCH_FLAG_OVERRUN : 0) |
+            (swdErr ? STREAM_BATCH_FLAG_SWD_ERR : 0) |
+            (ringDrop ? STREAM_BATCH_FLAG_RING_DROP : 0);
+        payload.writeUInt16LE(this.sessionId, 2);
+        payload.writeUInt32LE(this.streamSeq++, 4);
+        payload.writeUInt32LE(startIdx, 8);
+        payload.writeBigUInt64LE(baseTsUs, 12);
+        payload.writeUInt16LE(sampleCount, 20);
+        payload[22] = recBytes;
+        payload[23] = cfg.vars.length;
+        const stepUs = Math.max(20, Math.round(1000000 / cfg.rateHz));
+        let off = STREAM_BATCH_HDR_SIZE;
+        for (let i = 0; i < sampleCount; i++) {
+            if (delta) {
+                payload.writeUInt16LE(i === 0 ? 0 : stepUs, off);
+                off += 2;
+            } else {
+                payload.writeUInt32LE(Number((baseTsUs + BigInt(i * stepUs)) & 0xffffffffn), off);
+                off += 4;
+            }
+            for (const v of cfg.vars) {
+                for (let b = 0; b < v.size; b++) {
+                    payload[off++] = this.memory.get((v.addr + b) >>> 0) ?? 0;
+                }
+            }
+        }
+        this.enqueueRx(encodeBinFrame(BIN_CMD_STREAM_DATA, this.streamSeq & 0xffff, payload, 0, 1360));
+    }
+
+    _handleDap(req) {
+        const cmd = req[0];
+        if (cmd === 0x02) return Buffer.from([0x02, 0x01]);
+        if (cmd === 0x03) {
+            this.dapDisconnectSeen = true;
+            return Buffer.from([0x03, 0x00]);
+        }
+        if ([0x04, 0x08, 0x11, 0x12, 0x13].includes(cmd)) return Buffer.from([cmd, 0x00]);
+        if (cmd === 0x05) {
+            const count = req[2];
+            let idx = 3;
+            const reads = [];
+            for (let i = 0; i < count; i++) {
+                const op = req[idx++];
+                const isAp = (op & 0x01) !== 0;
+                const isRead = (op & 0x02) !== 0;
+                const reg = op & 0x0c;
+                if (!isRead) {
+                    const val = req.readUInt32LE(idx);
+                    idx += 4;
+                    if (!isAp && reg === 0x04) {
+                        // CTRL/STAT
+                    } else if (isAp && reg === 0x00) {
+                        this.csw = val;
+                    } else if (isAp && reg === 0x04) {
+                        this.tar = val >>> 0;
+                    } else if (isAp && reg === 0x0c) {
+                        const szCode = this.csw & 7;
+                        const lane = (this.tar & 3) * 8;
+                        const raw = val >>> lane;
+                        if (szCode === 2) this.writeWord(this.tar, val);
+                        else if (szCode === 1) {
+                            this.memory.set(this.tar, raw & 0xff);
+                            this.memory.set((this.tar + 1) >>> 0, (raw >>> 8) & 0xff);
+                        } else {
+                            this.memory.set(this.tar, raw & 0xff);
+                        }
+                        // Reflect DHCSR C_HALT into S_HALT and AIRCR SYSRESETREQ into S_RESET_ST
+                        if (this.tar === 0xe000edf0) {
+                            const halt = (val & 2) !== 0;
+                            this.writeWord(0xe000edf0, (halt ? 1 << 17 : 0) | (1 << 16) | 1);
+                        } else if (this.tar === 0xe000ed0c && (val & 4) !== 0) {
+                            this.writeWord(0xe000edf0, (1 << 25) | 1);
+                        }
+                    }
+                } else {
+                    if (!isAp && reg === 0x00) reads.push(this.dpidr);
+                    else if (!isAp && reg === 0x04) reads.push(0xf0000000);
+                    else if (!isAp && reg === 0x0c) reads.push(0);
+                    else if (isAp && reg === 0x00) reads.push(this.csw);
+                    else if (isAp && reg === 0x0c) {
+                        this.swdReadsSeen.push(this.tar >>> 0);
+                        if (this.faultAddresses.has(this.tar >>> 0)) {
+                            return Buffer.from([0x05, i, 0x04]);
+                        }
+                        const szCode = this.csw & 7;
+                        const aligned = this.tar & ~3;
+                        const word = this.readWord(aligned);
+                        reads.push(szCode === 2 ? this.readWord(this.tar) : word);
+                    } else {
+                        reads.push(0);
+                    }
+                }
+            }
+            const rsp = Buffer.alloc(3 + reads.length * 4);
+            rsp[0] = 0x05;
+            rsp[1] = count;
+            rsp[2] = 0x01;
+            for (let i = 0; i < reads.length; i++) rsp.writeUInt32LE(reads[i] >>> 0, 3 + i * 4);
+            return rsp;
+        }
+        if (cmd === 0x06) {
+            const count = req.readUInt16LE(2);
+            const rsp = Buffer.alloc(4 + count * 4);
+            rsp[0] = 0x06;
+            rsp.writeUInt16LE(count, 1);
+            rsp[3] = 0x01;
+            for (let i = 0; i < count; i++) {
+                rsp.writeUInt32LE(this.readWord((this.tar + i * 4) >>> 0), 4 + i * 4);
+            }
+            this.tar = (this.tar + count * 4) >>> 0;
+            return rsp;
+        }
+        return Buffer.from([cmd, 0xff]);
+    }
+
+    _handleStreamCtrl(payload) {
+        const sub = payload[0];
+        if (sub === STREAM_SUBCMD_START) {
+            const flags = payload[2];
+            const varCount = payload[3];
+            this.streamStartCountsSeen.push(varCount);
+            if (varCount === 0 || varCount > this.maxStreamVars) {
+                const errRsp = Buffer.alloc(STREAM_START_RSP_SIZE);
+                errRsp[0] = STREAM_SUBCMD_START;
+                errRsp[1] = STREAM_STATUS_PARAM_ERR;
+                return errRsp;
+            }
+            this.sessionId++;
+            this.streamSeq = 0;
+            const rateHz = payload.readUInt32LE(4);
+            const swdClockHz = payload.readUInt32LE(8);
+            const keepaliveMs = payload.readUInt16LE(18);
+            const vars = [];
+            for (let i = 0; i < varCount; i++) {
+                vars.push({
+                    addr: payload.readUInt32LE(24 + i * 8),
+                    size: payload[24 + i * 8 + 4]
+                });
+            }
+            this.streamConfig = { flags, rateHz, swdClockHz, keepaliveMs, vars };
+            const rsp = Buffer.alloc(STREAM_START_RSP_SIZE);
+            rsp[0] = STREAM_SUBCMD_START;
+            rsp[1] = 0;
+            rsp[2] = (flags & 1 ? 2 : 4) + vars.reduce((s, v) => s + v.size, 0);
+            rsp.writeUInt16LE(10, 4);
+            rsp.writeUInt16LE(1200, 6);
+            rsp.writeUInt16LE(this.sessionId, 8);
+            rsp.writeUInt32LE(this.dpidr, 12);
+            rsp.writeUInt32LE(40000000, 16);
+            rsp.writeUInt32LE(Math.round(40000000 / rateHz), 20);
+            rsp.writeUInt32LE(rateHz * 1000, 24);
+            rsp.writeUInt32LE(this.csw, 28);
+            return rsp;
+        }
+        if (sub === STREAM_SUBCMD_STOP) {
+            this.streamStopCount++;
+            if (this.dropStreamStop) return null;
+            if (this.streamConfig) {
+                this.pushStreamBatch(2, 100, 2000000n, { final: true });
+            }
+            this.streamConfig = null;
+            const rsp = Buffer.alloc(STREAM_STATS_RSP_SIZE);
+            rsp[0] = STREAM_SUBCMD_STOP;
+            rsp[1] = 0;
+            rsp[6] = this.lastErrVarIdx;
+            rsp[7] = this.lastErrAck;
+            rsp.writeUInt32LE(102, 8);
+            rsp.writeUInt32LE(17, 40);
+            return rsp;
+        }
+        if (sub === STREAM_SUBCMD_STATS) {
+            this.streamStatsCount++;
+            const rsp = Buffer.alloc(STREAM_STATS_RSP_SIZE);
+            rsp[0] = STREAM_SUBCMD_STATS;
+            rsp[1] = 0;
+            rsp[2] = this.streamConfig ? 1 : 0;
+            rsp[6] = this.lastErrVarIdx;
+            rsp[7] = this.lastErrAck;
+            rsp.writeUInt32LE(18, 40);
+            return rsp;
+        }
+        if (sub === STREAM_SUBCMD_MEM_OP) {
+            const op = payload[1];
+            const size = payload[2];
+            const apIndex = payload[3];
+            const addr = payload.readUInt32LE(4);
+            const value = payload.readUInt32LE(8);
+            this.inlineMemOps.push({ op, size, apIndex, addr, value });
+            const rsp = Buffer.alloc(STREAM_MEM_OP_RSP_SIZE);
+            rsp[0] = STREAM_SUBCMD_MEM_OP;
+            rsp[2] = size;
+            rsp.writeUInt32LE(addr >>> 0, 4);
+            if (this.failInlineMemOpStatus) {
+                rsp[1] = this.failInlineMemOpStatus;
+                rsp[3] = 0;
+                return rsp;
+            }
+            if (op === STREAM_MEM_OP_WRITE && this.failInlineWriteOnAddr === addr) {
+                rsp[1] = STREAM_STATUS_SWD_FAIL;
+                rsp[3] = 4;
+                return rsp;
+            }
+            if (op === STREAM_MEM_OP_READ) {
+                const raw = Buffer.alloc(4);
+                for (let i = 0; i < size; i++) raw[i] = this.memory.get((addr + i) >>> 0) ?? 0;
+                rsp[1] = 0;
+                rsp[3] = 1;
+                rsp.writeUInt32LE(raw.readUInt32LE(0), 8);
+                return rsp;
+            }
+            if (op === STREAM_MEM_OP_WRITE) {
+                const raw = Buffer.alloc(4);
+                raw.writeUInt32LE(value >>> 0, 0);
+                for (let i = 0; i < size; i++) this.memory.set((addr + i) >>> 0, raw[i]);
+                rsp[1] = 0;
+                rsp[3] = 1;
+                rsp.writeUInt32LE(value >>> 0, 8);
+                return rsp;
+            }
+        }
+        return Buffer.from([sub, 1]);
+    }
+
+    createPort() {
+        const self = this;
+        let lineBuf = "";
+        return {
+            port: "COM17",
+            get baudrate() {
+                return self.baudrate;
+            },
+            async setBaudrate(b) {
+                self.baudrate = b;
+            },
+            flushInput() {
+                self.rxChunks = [];
+                lineBuf = "";
+            },
+            cancelIo() {
+                while (self.rxWaiters.length) self.rxWaiters.shift()(Buffer.alloc(0));
+            },
+            async write(data) {
+                if (!self.binaryMode) {
+                    self.atBuf += data.toString("ascii");
+                    let nl;
+                    while ((nl = self.atBuf.indexOf("\n")) >= 0) {
+                        const cmd = self.atBuf.slice(0, nl).trim();
+                        self.atBuf = self.atBuf.slice(nl + 1);
+                        if (cmd === "AT+E5ROLE?") {
+                            if (self.dropFirstAtQueries > 0) {
+                                self.dropFirstAtQueries--;
+                            } else {
+                                self.enqueueRx(
+                                    Buffer.from("+E5ROLE:AUTO,TARGET,IDLE,E2BB006329A6,E2826BF1714E\r\nOK\r\n")
+                                );
+                            }
+                        } else if (cmd === "AT+E5ROLE=HOST") {
+                            self.activeRole = 1;
+                            self.enqueueRx(Buffer.from("+E5ROLE:AUTO,HOST,READY,E2BB006329A6,E2826BF1714E\r\nOK\r\n"));
+                        } else if (cmd.startsWith("AT+E5BIN=")) {
+                            const baud = Number(cmd.slice("AT+E5BIN=".length));
+                            self.binaryMode = true;
+                            self.enqueueRx(Buffer.from(`+E5BIN:OK,${baud},512\r\nOK\r\n`));
+                        }
+                    }
+                    return;
+                }
+                self.parser.push(data);
+                let frame;
+                while ((frame = self.parser.popFrame())) {
+                    self.commandsSeen.push(frame.msgType);
+                    if (frame.msgType === BIN_CMD_PING) {
+                        self.pingCount++;
+                        self.enqueueRx(
+                            encodeBinFrame(BIN_CMD_PING, frame.seq, self.buildStatusPayload(), BIN_STATUS_OK)
+                        );
+                    } else if (frame.msgType === BIN_CMD_SET_ROLE) {
+                        self.activeRole = frame.payload[0];
+                        self.enqueueRx(
+                            encodeBinFrame(BIN_CMD_SET_ROLE, frame.seq, self.buildStatusPayload(), BIN_STATUS_OK)
+                        );
+                    } else if (frame.msgType === BIN_CMD_SET_INTV) {
+                        self.connInterval = frame.payload.readUInt16LE(0);
+                        self.enqueueRx(
+                            encodeBinFrame(BIN_CMD_SET_INTV, frame.seq, self.buildStatusPayload(), BIN_STATUS_OK)
+                        );
+                    } else if (frame.msgType === BIN_CMD_NEW_SESSION) {
+                        self.newSessionNonces.push(Buffer.from(frame.payload));
+                        if (self.rejectWiredSessionFlag && frame.payload.length === 9) {
+                            self.enqueueRx(
+                                encodeBinFrame(BIN_CMD_NEW_SESSION, frame.seq, Buffer.alloc(0), BIN_STATUS_PARAM_ERR)
+                            );
+                        } else {
+                            self.enqueueRx(
+                                encodeBinFrame(
+                                    BIN_CMD_NEW_SESSION,
+                                    frame.seq,
+                                    frame.payload.subarray(0, 8),
+                                    BIN_STATUS_OK
+                                )
+                            );
+                        }
+                    } else if (frame.msgType === BIN_CMD_SCAN) {
+                        const active = frame.payload.length > 0 && frame.payload[0] !== 0 ? 1 : 0;
+                        const out = Buffer.alloc(2 + self.scanTargets.length * BIN_SCAN_ENTRY_SIZE);
+                        out[0] = self.scanTargets.length;
+                        out[1] = active;
+                        for (let i = 0; i < self.scanTargets.length; i++) {
+                            const t = self.scanTargets[i];
+                            const off = 2 + i * BIN_SCAN_ENTRY_SIZE;
+                            Buffer.from(t.mac, "hex").copy(out, off);
+                            out.writeInt8(t.rssi, off + 6);
+                            out[off + 7] = t.pinnedTo ? 1 : 0;
+                            if (t.pinnedTo) Buffer.from(t.pinnedTo, "hex").copy(out, off + 8);
+                            out.writeUInt32LE(t.ageMs || 10, off + 14);
+                        }
+                        self.enqueueRx(encodeBinFrame(BIN_CMD_SCAN, frame.seq, out, BIN_STATUS_OK));
+                    } else if (frame.msgType === BIN_CMD_IDENTIFY) {
+                        const dur = frame.payload.length >= 2 ? frame.payload.readUInt16LE(0) : 3000;
+                        self.identifyCalls.push(dur);
+                        self.enqueueRx(encodeBinFrame(BIN_CMD_IDENTIFY, frame.seq, Buffer.alloc(0), BIN_STATUS_OK));
+                    } else if (frame.msgType === BIN_CMD_REBOOT) {
+                        self.rebootCalls++;
+                        self.binaryMode = false;
+                        self.enqueueRx(encodeBinFrame(BIN_CMD_REBOOT, frame.seq, Buffer.alloc(0), BIN_STATUS_OK));
+                    } else if (frame.msgType === BIN_CMD_TRANSFER_ABORT) {
+                        self.abortsSeen.push({ seq: frame.seq, route: frame.payload[0] });
+                    } else if (frame.msgType === BIN_CMD_EXIT_BIN) {
+                        self.exitBinSeen = true;
+                        self.binaryMode = false;
+                        self.enqueueRx(encodeBinFrame(BIN_CMD_EXIT_BIN, frame.seq, Buffer.alloc(0), BIN_STATUS_OK));
+                    } else if (frame.msgType === BIN_CMD_DAP_SLE || frame.msgType === BIN_CMD_DAP_WIRED) {
+                        self.dapSeqsSeen.push(frame.seq);
+                        if (self.crcErrNextDap > 0) {
+                            self.crcErrNextDap--;
+                            self.enqueueRx(
+                                encodeBinFrame(frame.msgType, frame.seq, Buffer.alloc(0), BIN_STATUS_CRC_ERR)
+                            );
+                        } else {
+                            const rsp = self._handleDap(frame.payload);
+                            self.enqueueRx(encodeBinFrame(frame.msgType, frame.seq, rsp, BIN_STATUS_OK));
+                        }
+                    } else if (
+                        frame.msgType === BIN_CMD_STREAM_CTRL_SLE ||
+                        frame.msgType === BIN_CMD_STREAM_CTRL_WIRED
+                    ) {
+                        const rsp = self._handleStreamCtrl(frame.payload);
+                        if (rsp) self.enqueueRx(encodeBinFrame(frame.msgType, frame.seq, rsp, BIN_STATUS_OK));
+                    } else if (frame.msgType === BIN_CMD_STREAM_HOST_CTRL) {
+                        const rsp = Buffer.alloc(BIN_HOST_STATS_PAYLOAD_SIZE);
+                        rsp.writeUInt32LE(self.streamSeq, 4);
+                        self.enqueueRx(encodeBinFrame(BIN_CMD_STREAM_HOST_CTRL, frame.seq, rsp, BIN_STATUS_OK));
+                    }
+                }
+            },
+            async readSome() {
+                if (self.closed) return Buffer.alloc(0);
+                if (self.rxChunks.length) return self.rxChunks.shift();
+                return new Promise((resolve) => {
+                    let done = false;
+                    const waiter = (buf) => {
+                        if (done) return;
+                        done = true;
+                        clearTimeout(timer);
+                        resolve(buf);
+                    };
+                    const timer = setTimeout(() => {
+                        if (done) return;
+                        done = true;
+                        const idx = self.rxWaiters.indexOf(waiter);
+                        if (idx >= 0) self.rxWaiters.splice(idx, 1);
+                        resolve(Buffer.alloc(0));
+                    }, 5);
+                    self.rxWaiters.push(waiter);
+                });
+            },
+            async readLine() {
+                while (!self.closed) {
+                    const nl = lineBuf.indexOf("\n");
+                    if (nl >= 0) {
+                        const line = lineBuf.slice(0, nl).trim();
+                        lineBuf = lineBuf.slice(nl + 1);
+                        return line;
+                    }
+                    const chunk = await this.readSome();
+                    if (!chunk.length) return null;
+                    lineBuf += chunk.toString("ascii");
+                }
+                return null;
+            },
+            async close() {
+                self.closed = true;
+                this.cancelIo();
+            }
+        };
+    }
+}
+
+(async () => {
+    await scenario(
+        "Win32SerialPort keeps DTR/RTS inactive, handles overlapped IO_PENDING, and closes cleanly",
+        async () => {
+            assert.strictEqual(normalizeSerialPortName("serial:COM17"), "COM17");
+            assert.strictEqual(normalizeSerialPortName("  "), "");
+            let capturedDcb = null;
+            let readCalls = 0;
+            let closedHandles = 0;
+            const fakeApi = {
+                CreateFileW: () => 101,
+                CreateEventW: () => 201,
+                ResetEvent: () => 1,
+                SetupComm: () => 1,
+                GetCommState: (_h, dcb) => {
+                    dcb.writeUInt32LE(28, 0);
+                    return 1;
+                },
+                SetCommState: (_h, dcb) => {
+                    capturedDcb = Buffer.from(dcb);
+                    return 1;
+                },
+                SetCommTimeouts: () => 1,
+                PurgeComm: () => 1,
+                CancelIoEx: () => 1,
+                CloseHandle: () => {
+                    closedHandles++;
+                    return 1;
+                },
+                GetLastError: () => 997, // ERROR_IO_PENDING
+                ReadFile: (_h, buf, _n, countBuf) => {
+                    readCalls++;
+                    if (readCalls === 1) {
+                        Buffer.from("OK\r\n").copy(buf, 0);
+                        countBuf.writeUInt32LE(4, 0);
+                        return 0; // pending -> resolved via GetOverlappedResult
+                    }
+                    countBuf.writeUInt32LE(0, 0);
+                    return 1;
+                },
+                WriteFile: (_h, data, len, countBuf) => {
+                    countBuf.writeUInt32LE(len, 0);
+                    return 1;
+                },
+                GetOverlappedResult: {
+                    async: (_h, _ov, countBuf, _wait, cb) => {
+                        setImmediate(() => cb(null, 1));
+                    }
+                },
+                winmm: { timeBeginPeriod: () => 0, timeEndPeriod: () => 0 }
+            };
+            const port = new Win32SerialPort("COM17", 2000000, { api: fakeApi });
+            assert.ok(capturedDcb);
+            assert.strictEqual(capturedDcb.readUInt32LE(4), 2000000);
+            // fBinary=1, fDtrControl=0, fRtsControl=0 (never resets WS63)
+            assert.strictEqual(capturedDcb.readUInt32LE(8), 0x00000001);
+            await port.write(Buffer.from("AT\r\n"));
+            assert.strictEqual(await port.readLine(200), "OK");
+            await port.setBaudrate(115200);
+            assert.strictEqual(port.baudrate, 115200);
+            await port.close();
+            assert.strictEqual(closedHandles, 3);
+        }
+    );
+
+    await scenario(
+        "LinuxSerialPort configures termios2 BOTHER arbitrary baud and reads/writes asynchronously",
+        async () => {
+            let termiosBuf = null;
+            let readOnce = false;
+            const fakeLinuxApi = {
+                koffi: { errno: () => 0 },
+                open: () => 7,
+                close: () => 0,
+                ioctlPtr: (_fd, req, buf) => {
+                    if (req === 0x402c542b) termiosBuf = Buffer.from(buf);
+                    return 0;
+                },
+                ioctlInt: () => 0,
+                poll: {
+                    async: (_pfd, _n, _ms, cb) => setImmediate(() => cb(null, readOnce ? 0 : 1))
+                },
+                read: (_fd, buf) => {
+                    readOnce = true;
+                    Buffer.from("HI\n").copy(buf, 0);
+                    return 3;
+                },
+                write: {
+                    async: (_fd, _buf, len, cb) => setImmediate(() => cb(null, len))
+                }
+            };
+            const port = new LinuxSerialPort("/dev/ttyUSB0", 2000000, { api: fakeLinuxApi });
+            assert.ok(termiosBuf);
+            assert.strictEqual(termiosBuf.readUInt32LE(36), 2000000);
+            assert.strictEqual(termiosBuf.readUInt32LE(40), 2000000);
+            await port.write(Buffer.from("AT\r\n"));
+            assert.strictEqual(await port.readLine(200), "HI");
+            await port.close();
+        }
+    );
+
+    await scenario(
+        "NearDapTransport upgrades AT to 2M binary mode, negotiates SLE interval, and exits cleanly",
+        async () => {
+            const device = new FakeNearDapDevice({ startInBinary: false, activeRole: 0, connInterval: 0x14 });
+            const clock = new FakeClock(1000);
+            const autoTick = setInterval(() => clock.advance(50), 2);
+            try {
+                const transport = new NearDapTransport({
+                    port: "COM17",
+                    wireless: true,
+                    highBaudrate: 2000000,
+                    sleInterval: 0x0c,
+                    clock,
+                    portFactory: () => device.createPort()
+                });
+                const status = await transport.open();
+                assert.strictEqual(transport.binaryMode, true);
+                assert.strictEqual(status.streamSupported, true);
+                assert.strictEqual(status.connInterval, 0x0c);
+                assert.strictEqual(transport.serialNumber, "NEARDAP-E2BB006329A6");
+
+                const hostStats = await transport.streamHostCtrl();
+                assert.strictEqual(hostStats.sleRxFrames, 0);
+
+                const swd = new NearDapSwd(transport);
+                const conn = await swd.connect(8000000, 0);
+                assert.strictEqual(conn.dpidr, 0x6ba02477);
+                const word = await swd.readMemory(0x20000000, 4, 0);
+                assert.strictEqual(word.readUInt32LE(0), 100);
+                await swd.writeMemory(0x20000000, Buffer.from([42, 0, 0, 0]), 0);
+                assert.strictEqual((await swd.readMemory(0x20000000, 4, 0)).readUInt32LE(0), 42);
+
+                await transport.close();
+                assert.strictEqual(device.exitBinSeen, true);
+            } finally {
+                clearInterval(autoTick);
+            }
+        }
+    );
+
+    await scenario(
+        "NearDapSamplingSession streams batches, pauses for SWD read/write/peripherals/chipInfo, and drains final batch on stop",
+        async () => {
+            const device = new FakeNearDapDevice({ startInBinary: true });
+            const clock = new FakeClock(10000);
+            const autoTick = setInterval(() => clock.advance(20), 2);
+            const deliveredFrames = [];
+            const gaps = [];
+            let confirmed = 0;
+
+            try {
+                const session = new NearDapSamplingSession(
+                    {
+                        port: "COM17",
+                        wireless: true,
+                        clockHz: 8000000,
+                        target: "stm32h7x.cfg",
+                        clock,
+                        portFactory: () => device.createPort()
+                    },
+                    {
+                        onConnectionConfirmed: () => confirmed++,
+                        onSampleFrames: (frames) => deliveredFrames.push(...frames),
+                        onSampleGap: (gap) => gaps.push(gap)
+                    }
+                );
+
+                session.setSamplingPlan({
+                    graphItems: [
+                        { name: "v0", address: 0x20000000, size: 4 },
+                        { name: "v1", address: 0x20000004, size: 4 }
+                    ],
+                    sidebarItems: [{ name: "v0", address: 0x20000000, size: 4 }],
+                    ramSectionRanges: [{ start: 0x20000000, end: 0x20020000 }],
+                    graphIntervalMs: 1, // 1000 Hz
+                    unlimited: false
+                });
+                session.setSamplingEnabled(true);
+
+                assert.strictEqual(await session.start(), true);
+                assert.strictEqual(confirmed, 1);
+                assert.ok(device.streamConfig);
+                assert.strictEqual(device.streamConfig.rateHz, 1000);
+
+                // Simulate Target WS63 pushing a batch of 5 samples
+                device.pushStreamBatch(5, 0, 1000000n);
+                await new Promise((r) => setTimeout(r, 25));
+                assert.strictEqual(deliveredFrames.length, 5);
+                assert.strictEqual(deliveredFrames[0].samples[0].bytes.readUInt32LE(0), 100);
+                assert.strictEqual(deliveredFrames[0].samples[1].bytes.readUInt32LE(0), 200);
+
+                // Verify writeAndVerify pauses stream, writes via SWD, verifies readback, and resumes stream
+                const writeRes = await session.writeAndVerify([
+                    { name: "v0", address: 0x20000000, bytes: Buffer.from([77, 0, 0, 0]) }
+                ]);
+                assert.strictEqual(writeRes.before[0].bytes.readUInt32LE(0), 100);
+                assert.strictEqual(writeRes.after[0].bytes.readUInt32LE(0), 77);
+                assert.ok(device.streamConfig, "stream resumed automatically after write");
+
+                // Verify readOnce & peripheralTransaction work during active session
+                const readRes = await session.readOnce([{ name: "v0", address: 0x20000000, size: 4 }]);
+                assert.strictEqual(readRes[0].bytes.readUInt32LE(0), 77);
+
+                const periph = await session.peripheralTransaction({
+                    endian: "little",
+                    reads: [{ address: 0x40020000, size: 4 }],
+                    writes: [
+                        {
+                            address: 0x40020000,
+                            size: 4,
+                            expected: [0x78, 0x56, 0x34, 0x12],
+                            bytes: [0x01, 0x02, 0x03, 0x04]
+                        }
+                    ]
+                });
+                assert.deepStrictEqual(periph.reads[0], [0x78, 0x56, 0x34, 0x12]);
+                assert.deepStrictEqual(periph.writes[0].readBack, [0x01, 0x02, 0x03, 0x04]);
+
+                // Verify chip info, fault info, and Cortex-M target control
+                const chip = await session.readChipInfo();
+                assert.strictEqual(chip.probeName, "Near-DAP (SLE)");
+                assert.strictEqual(chip.core, "Cortex-M7");
+                const fault = await session.readFaultInfo();
+                assert.strictEqual(fault.targetState, "running");
+                const halted = await session.controlTarget("pause");
+                assert.strictEqual(halted.state, "halted");
+                const resumed = await session.controlTarget("continue");
+                assert.strictEqual(resumed.state, "running");
+
+                // Verify stats include generic telemetryMetrics
+                const stats = session.stats();
+                assert.strictEqual(stats.backend, "near-dap");
+                assert.strictEqual(stats.adapterSpeedKhz, 8000);
+                assert.ok(stats.telemetryMetrics.some((m) => m.id === "link" && m.value.includes("SLE 4M")));
+
+                const beforeStop = deliveredFrames.length;
+                assert.strictEqual(await session.stop(), true);
+                assert.ok(deliveredFrames.length > beforeStop, "final batch drained on stop");
+                assert.strictEqual(device.exitBinSeen, true);
+            } finally {
+                clearInterval(autoTick);
+            }
+        }
+    );
+
+    await scenario("NearDapSamplingSession rejects firmware without streamSupported flag", async () => {
+        const device = new FakeNearDapDevice({ startInBinary: true, streamSupported: false });
+        const clock = new FakeClock(1000);
+        const autoTick = setInterval(() => clock.advance(20), 2);
+        try {
+            const session = new NearDapSamplingSession({
+                port: "COM17",
+                wireless: true,
+                clock,
+                portFactory: () => device.createPort()
+            });
+            session.setSamplingEnabled(true);
+            await assert.rejects(session.start(), { code: "NEARDAP_UNSUPPORTED_FIRMWARE" });
+        } finally {
+            clearInterval(autoTick);
+        }
+    });
+
+    await scenario(
+        "NearDapSamplingSession sliding 1s rate window stays smooth across 1s boundaries and decays when idle",
+        async () => {
+            const clock = new FakeClock();
+            const session = new NearDapSamplingSession({ port: "COM17", wireless: true, clock });
+            session.samplingEnabled = true;
+            session.setSamplingPlan({
+                graphItems: [{ name: "uwTick", address: 0x20000000, size: 4 }],
+                sidebarItems: [{ name: "uwTick", address: 0x20000000, size: 4 }],
+                graphIntervalMs: 0.05 // 20 kHz
+            });
+            session._resetThroughput();
+
+            // Feed steady 196-sample batches at a non-divisor interval (9.382 ms ~= 20,891 Hz) for 2.2 seconds.
+            // With an exact monotonic anchor span, rate stays tightly centered on 20,891 Hz instead of bouncing
+            // between two quantized integer multiples of 196 Hz (20,776 vs 20,972).
+            const ratesAfterWarmup = [];
+            for (let step = 1; step <= 230; step++) {
+                await clock.advance(9.382);
+                session._updateThroughput(1200, 196, 196, 1);
+                if (step >= 20) ratesAfterWarmup.push(session.stats().actualHz);
+            }
+            const minHz = Math.min(...ratesAfterWarmup);
+            const maxHz = Math.max(...ratesAfterWarmup);
+            assert.ok(
+                minHz >= 20850 && maxHz <= 20930,
+                `Expected continuous ~20,891 Hz sliding window without 196 Hz quantization, got [${minHz}, ${maxHz}]`
+            );
+            assert.ok(session.stats().bytesPerSecond >= 127000 && session.stats().bytesPerSecond <= 129000);
+
+            // If stream stalls > 1 s, reported rate decays to 0 cleanly
+            await clock.advance(1200);
+            assert.strictEqual(session.stats().actualHz, 0);
+            assert.strictEqual(session.stats().bytesPerSecond, 0);
+        }
+    );
+
+    await scenario(
+        "NearDapSamplingSession seamlessly reconfigures when adding a second variable (including unaligned/non-RAM)",
+        async () => {
+            const device = new FakeNearDapDevice({ startInBinary: true, wireless: true });
+            device.writeWord(0x20000000, 0x11223344);
+            device.writeWord(0x20000021, 0x55667788); // unaligned 32-bit value
+            device.writeWord(0x08001000, 0xdeadbeef); // read-only Flash const outside writable RAM sections
+            const clock = new FakeClock();
+            const autoTick = setInterval(() => clock.advance(10), 2);
+            try {
+                const seen = new Map();
+                const errors = [];
+                const session = new NearDapSamplingSession(
+                    {
+                        port: "COM17",
+                        wireless: true,
+                        clock,
+                        portFactory: () => device.createPort()
+                    },
+                    {
+                        onSampleFrames: (frames) => {
+                            for (const f of frames) {
+                                for (const s of f.samples) seen.set(s.name, s.bytes);
+                            }
+                        },
+                        onError: (err) => errors.push(err)
+                    }
+                );
+                session.setSamplingPlan({
+                    graphItems: [{ name: "uwTick", address: 0x20000000, size: 4 }],
+                    sidebarItems: [{ name: "uwTick", address: 0x20000000, size: 4 }],
+                    ramSectionRanges: [{ start: 0x20000000, end: 0x20001000 }],
+                    graphIntervalMs: 1,
+                    unlimited: true
+                });
+                await session.start();
+                session.setSamplingEnabled(true);
+                await session.waitForIdle();
+                assert.strictEqual(device.streamConfig.rateHz, 25000);
+                device.pushStreamBatch(4, 0, 1000n);
+                await new Promise((r) => setTimeout(r, 25));
+                assert.strictEqual(seen.get("uwTick")?.readUInt32LE(0), 0x11223344);
+
+                // Add an unaligned scalar + a Flash const outside writable RAM and verify seamless reconfigure
+                seen.clear();
+                session.setSamplingPlan({
+                    graphItems: [
+                        { name: "uwTick", address: 0x20000000, size: 4 },
+                        { name: "packedVar", address: 0x20000021, size: 4 },
+                        { name: "roConst", address: 0x08001000, size: 4 }
+                    ],
+                    sidebarItems: [
+                        { name: "uwTick", address: 0x20000000, size: 4 },
+                        { name: "packedVar", address: 0x20000021, size: 4 },
+                        { name: "roConst", address: 0x08001000, size: 4 }
+                    ],
+                    ramSectionRanges: [{ start: 0x20000000, end: 0x20001000 }],
+                    graphIntervalMs: 1,
+                    unlimited: true
+                });
+                await session.waitForIdle();
+                assert.strictEqual(errors.length, 0, `Unexpected errors: ${errors.map((e) => e.message)}`);
+                assert.strictEqual(
+                    device.streamConfig.vars.length,
+                    5,
+                    "1 aligned u32 + 3 aligned chunks for unaligned u32 + 1 Flash const u32"
+                );
+                assert.ok(
+                    device.streamConfig.rateHz < 25000 && device.streamConfig.rateHz >= 5000,
+                    `Expected auto-scaled multi-var Unlimited Hz, got ${device.streamConfig.rateHz}`
+                );
+                device.pushStreamBatch(4, 0, 2000n);
+                await new Promise((r) => setTimeout(r, 25));
+                assert.strictEqual(seen.get("uwTick")?.readUInt32LE(0), 0x11223344);
+                assert.strictEqual(seen.get("packedVar")?.readUInt32LE(0), 0x55667788);
+                assert.strictEqual(seen.get("roConst")?.readUInt32LE(0), 0xdeadbeef);
+
+                assert.strictEqual(await session.stop({ discardPending: true }), true);
+            } finally {
+                clearInterval(autoTick);
+            }
+        }
+    );
+
+    await scenario(
+        "NearDapSamplingSession auto-recovers SWD error lockup by stepping down 20 MHz SWD clock and isolating faulting addresses",
+        async () => {
+            // Case 1: Transient SWD line desync at 20 MHz -> auto-recovers with Line Reset + step-down to 8 MHz
+            const device1 = new FakeNearDapDevice({ startInBinary: true, wireless: true });
+            device1.writeWord(0x20000000, 0x12345678);
+            const clock1 = new FakeClock();
+            const autoTick1 = setInterval(() => clock1.advance(10), 2);
+            try {
+                const values = [];
+                const session = new NearDapSamplingSession(
+                    {
+                        port: "COM17",
+                        wireless: true,
+                        clockHz: 20000000,
+                        clock: clock1,
+                        portFactory: () => device1.createPort()
+                    },
+                    {
+                        onSampleFrames: (frames) => {
+                            for (const f of frames) {
+                                for (const s of f.samples) {
+                                    if (s.bytes) values.push(s.bytes.readUInt32LE(0));
+                                }
+                            }
+                        }
+                    }
+                );
+                session.setSamplingPlan({
+                    graphItems: [{ name: "uwTick", address: 0x20000000, size: 4 }],
+                    sidebarItems: [{ name: "uwTick", address: 0x20000000, size: 4 }],
+                    graphIntervalMs: 1,
+                    unlimited: true
+                });
+                await session.start();
+                session.setSamplingEnabled(true);
+                await session.waitForIdle();
+                assert.strictEqual(device1.streamConfig.swdClockHz, 20000000);
+
+                // Emit 5 consecutive SWD_ERR batches to trigger auto-recovery
+                for (let b = 0; b < 5; b++) device1.pushStreamBatch(4, b * 4, BigInt(1000 + b * 200), { swdErr: true });
+                await new Promise((r) => setTimeout(r, 40));
+                await session.waitForIdle();
+                assert.strictEqual(device1.streamConfig.swdClockHz, 8000000, "clock stepped down 20 MHz -> 8 MHz");
+                assert.strictEqual(session.stats().adapterSpeedKhz, 8000);
+                const streamMetric = session.stats().telemetryMetrics.find((m) => m.id === "stream");
+                assert.ok(streamMetric.value.includes("swd:5"), `Expected swd:5 in ${streamMetric.value}`);
+
+                // Healthy batch after recovery yields real values again
+                device1.pushStreamBatch(4, 0, 5000n);
+                await new Promise((r) => setTimeout(r, 25));
+                assert.ok(values.includes(0x12345678));
+                assert.strictEqual(await session.stop({ discardPending: true }), true);
+            } finally {
+                clearInterval(autoTick1);
+            }
+
+            // Case 2: One variable faults on SWD (0x30000000) -> isolated & reported while uwTick resumes streaming
+            const device2 = new FakeNearDapDevice({
+                startInBinary: true,
+                wireless: true,
+                faultAddresses: [0x30000000]
+            });
+            device2.writeWord(0x20000000, 0xabcdef01);
+            const clock2 = new FakeClock();
+            const autoTick2 = setInterval(() => clock2.advance(10), 2);
+            try {
+                const errors = [];
+                const validSamples = new Map();
+                const session = new NearDapSamplingSession(
+                    {
+                        port: "COM17",
+                        wireless: true,
+                        clockHz: 8000000,
+                        clock: clock2,
+                        portFactory: () => device2.createPort()
+                    },
+                    {
+                        onSampleFrames: (frames) => {
+                            for (const f of frames) {
+                                for (const s of f.samples) {
+                                    if (s.bytes) validSamples.set(s.name, s.bytes.readUInt32LE(0));
+                                }
+                            }
+                        },
+                        onError: (err) => errors.push(err)
+                    }
+                );
+                session.setSamplingPlan({
+                    graphItems: [
+                        { name: "uwTick", address: 0x20000000, size: 4 },
+                        { name: "badD2Var", address: 0x30000000, size: 4 }
+                    ],
+                    sidebarItems: [
+                        { name: "uwTick", address: 0x20000000, size: 4 },
+                        { name: "badD2Var", address: 0x30000000, size: 4 }
+                    ],
+                    graphIntervalMs: 1,
+                    unlimited: true
+                });
+                await session.start();
+                session.setSamplingEnabled(true);
+                await session.waitForIdle();
+                assert.strictEqual(device2.streamConfig.vars.length, 2);
+
+                for (let b = 0; b < 5; b++) device2.pushStreamBatch(4, b * 4, BigInt(1000 + b * 200), { swdErr: true });
+                await new Promise((r) => setTimeout(r, 40));
+                await session.waitForIdle();
+
+                assert.strictEqual(errors.length, 1);
+                assert.ok(errors[0].message.includes("badD2Var") && errors[0].message.includes("30000000"));
+                assert.strictEqual(device2.streamConfig.vars.length, 1, "faulting var excluded from hardware stream");
+                assert.strictEqual(device2.streamConfig.vars[0].addr, 0x20000000);
+
+                device2.pushStreamBatch(4, 0, 5000n);
+                await new Promise((r) => setTimeout(r, 25));
+                assert.strictEqual(validSamples.get("uwTick"), 0xabcdef01);
+                assert.strictEqual(await session.stop({ discardPending: true }), true);
+            } finally {
+                clearInterval(autoTick2);
+            }
+        }
+    );
+
+    await scenario(
+        "NearDapTransport sends v2 NEW_SESSION, reuses the same seq on dapExchange retry, and supports transferAbort",
+        async () => {
+            const device = new FakeNearDapDevice({ startInBinary: true, protoVer: 2, crcErrNextDap: 2 });
+            const clock = new FakeClock(1000);
+            const autoTick = setInterval(() => clock.advance(20), 2);
+            try {
+                const transport = new NearDapTransport({
+                    port: "COM17",
+                    wireless: true,
+                    sleInterval: 0x0c,
+                    clock,
+                    portFactory: () => device.createPort()
+                });
+                await transport.open();
+                assert.strictEqual(device.newSessionNonces.length, 1);
+                assert.strictEqual(device.newSessionNonces[0].length, 8);
+
+                // First two attempts return BIN_STATUS_CRC_ERR; retries must reuse the exact same seq for Go-Back-N.
+                const rsp = await transport.dapExchange(Buffer.from([0x02, 0x01]));
+                assert.deepStrictEqual(rsp, Buffer.from([0x02, 0x01]));
+                assert.strictEqual(device.dapSeqsSeen.length, 3);
+                assert.strictEqual(new Set(device.dapSeqsSeen).size, 1, "all retries must reuse the same seq");
+
+                await transport.transferAbort();
+                assert.deepStrictEqual(device.abortsSeen, [{ seq: 0, route: BIN_CMD_DAP_SLE }]);
+                await transport.close();
+            } finally {
+                clearInterval(autoTick);
+            }
+        }
+    );
+
+    await scenario(
+        "NearDapSamplingSession streams 48 hardware variables and auto-steps down (48 -> 32 -> 16) on older firmware",
+        async () => {
+            const makeVars = (count) =>
+                Array.from({ length: count }, (_, i) => ({
+                    name: `v${i}`,
+                    address: 0x20000000 + i * 4,
+                    size: 4
+                }));
+
+            // 1. 48-variable capable firmware streams all 48 items in hardware with zero overflow.
+            const dev48 = new FakeNearDapDevice({ startInBinary: true, maxStreamVars: 48 });
+            for (let i = 0; i < 48; i++) dev48.writeWord(0x20000000 + i * 4, 1000 + i);
+            const clock48 = new FakeClock(5000);
+            const tick48 = setInterval(() => clock48.advance(20), 2);
+            try {
+                const seen = new Map();
+                const session = new NearDapSamplingSession(
+                    { port: "COM17", wireless: true, clock: clock48, portFactory: () => dev48.createPort() },
+                    {
+                        onSampleFrames: (frames) => {
+                            for (const f of frames) {
+                                for (const s of f.samples) seen.set(s.name, s.bytes?.readUInt32LE(0));
+                            }
+                        }
+                    }
+                );
+                const vars48 = makeVars(48);
+                session.setSamplingPlan({ graphItems: vars48, sidebarItems: vars48, graphIntervalMs: 2 });
+                session.setSamplingEnabled(true);
+                await session.start();
+                assert.strictEqual(dev48.streamConfig.vars.length, 48);
+                assert.deepStrictEqual(dev48.streamStartCountsSeen, [48]);
+                const st48 = session.stats();
+                assert.strictEqual(st48.nearDapMaxItems, 48);
+                assert.strictEqual(st48.nearDapOverflowCount, 0);
+                assert.ok(st48.telemetryMetrics.some((m) => m.id === "slots" && m.value === "48/48"));
+
+                dev48.pushStreamBatch(2, 0, 1000000n);
+                await new Promise((r) => setTimeout(r, 25));
+                assert.strictEqual(seen.get("v0"), 1000);
+                assert.strictEqual(seen.get("v47"), 1047);
+                await session.stop({ discardPending: true });
+            } finally {
+                clearInterval(tick48);
+            }
+
+            // 2. Legacy 32-var firmware steps down 40 -> 32 and host-polls the remaining 8 items.
+            const dev32 = new FakeNearDapDevice({ startInBinary: true, maxStreamVars: 32 });
+            const clock32 = new FakeClock(5000);
+            const tick32 = setInterval(() => clock32.advance(20), 2);
+            try {
+                const session = new NearDapSamplingSession({
+                    port: "COM17",
+                    wireless: true,
+                    clock: clock32,
+                    portFactory: () => dev32.createPort()
+                });
+                const vars40 = makeVars(40);
+                session.setSamplingPlan({ graphItems: vars40, sidebarItems: vars40, graphIntervalMs: 5 });
+                session.setSamplingEnabled(true);
+                await session.start();
+                assert.deepStrictEqual(dev32.streamStartCountsSeen, [40, 32]);
+                assert.strictEqual(dev32.streamConfig.vars.length, 32);
+                const st32 = session.stats();
+                assert.strictEqual(st32.nearDapMaxItems, 32);
+                assert.strictEqual(st32.nearDapOverflowCount, 8);
+                assert.ok(
+                    st32.telemetryMetrics.some(
+                        (m) => m.id === "slots" && m.value === "32/32 (+8 host)" && m.severity === "warning"
+                    )
+                );
+                assert.ok(session._hostPolling, "overflow items must be scheduled for host polling after step-down");
+                await session.stop({ discardPending: true });
+            } finally {
+                clearInterval(tick32);
+            }
+
+            // 3. Legacy 16-var firmware steps down 40 -> 32 -> 16 and host-polls the remaining 24 items.
+            const dev16 = new FakeNearDapDevice({ startInBinary: true, maxStreamVars: 16 });
+            const clock16 = new FakeClock(5000);
+            const tick16 = setInterval(() => clock16.advance(20), 2);
+            try {
+                const session = new NearDapSamplingSession({
+                    port: "COM17",
+                    wireless: true,
+                    clock: clock16,
+                    portFactory: () => dev16.createPort()
+                });
+                const vars40 = makeVars(40);
+                session.setSamplingPlan({ graphItems: vars40, sidebarItems: vars40, graphIntervalMs: 5 });
+                session.setSamplingEnabled(true);
+                await session.start();
+                assert.deepStrictEqual(dev16.streamStartCountsSeen, [40, 32, 16]);
+                assert.strictEqual(dev16.streamConfig.vars.length, 16);
+                assert.strictEqual(session.stats().nearDapMaxItems, 16);
+                assert.strictEqual(session.stats().nearDapOverflowCount, 24);
+                await session.stop({ discardPending: true });
+            } finally {
+                clearInterval(tick16);
+            }
+        }
+    );
+
+    await scenario(
+        "NearDapSamplingSession executes zero-gap inline stream writes (1/2/4/8B + preconditions) and falls back safely on legacy firmware",
+        async () => {
+            const dev = new FakeNearDapDevice({
+                startInBinary: true,
+                protoVer: 2,
+                advertiseExtendedStatus: true,
+                features: FW_FEAT_STREAM_MEM_OP | FW_FEAT_BIN_SELF_RECOVERY,
+                maxStreamVars: 48
+            });
+            dev.writeWord(0x20000000, 100);
+            dev.writeWord(0x20000004, 0x11223344);
+            dev.writeWord(0x20000008, 0x55667788);
+            dev.writeWord(0x20000100, 0x20000000);
+            const clock = new FakeClock(10000);
+            const tick = setInterval(() => clock.advance(10), 2);
+            const session = new NearDapSamplingSession({
+                port: "COM17",
+                wireless: true,
+                clock,
+                portFactory: () => dev.createPort()
+            });
+            try {
+                session.setSamplingPlan({
+                    graphItems: [{ name: "v0", address: 0x20000000, size: 4 }],
+                    sidebarItems: [{ name: "v0", address: 0x20000000, size: 4 }],
+                    graphIntervalMs: 1
+                });
+                session.setSamplingEnabled(true);
+                await session.start();
+                assert.strictEqual(dev.streamStopCount, 0);
+
+                // 4B + 8B inline write with non-overlapping pointer descriptor precondition -> ZERO stream stops!
+                const bytes8 = Buffer.alloc(8);
+                bytes8.writeUInt32LE(0xaabbccdd, 0);
+                bytes8.writeUInt32LE(0x12345678, 4);
+                const res = await session.writeAndVerify(
+                    [
+                        { name: "v0", address: 0x20000000, bytes: Buffer.from([99, 0, 0, 0]) },
+                        { name: "v8", address: 0x20000004, bytes: bytes8 }
+                    ],
+                    5000,
+                    [{ address: 0x20000100, bytes: [0x00, 0x00, 0x00, 0x20] }]
+                );
+                assert.strictEqual(res.inline, true);
+                assert.strictEqual(dev.streamStopCount, 0, "inline write must not stop the active hardware stream");
+                assert.strictEqual(res.before[0].bytes.readUInt32LE(0), 100);
+                assert.strictEqual(res.after[0].bytes.readUInt32LE(0), 99);
+                assert.strictEqual(res.after[1].bytes.readUInt32LE(0), 0xaabbccdd);
+                assert.strictEqual(res.after[1].bytes.readUInt32LE(4), 0x12345678);
+                assert.strictEqual(session.stats().nearDapStreamStats.inlineWrites, 1);
+                assert.ok(dev.inlineMemOps.some((op) => op.op === STREAM_MEM_OP_WRITE && op.addr === 0x20000000));
+
+                // Mid-write SWD fault must NOT silently fall back or retry
+                dev.failInlineWriteOnAddr = 0x20000000;
+                await assert.rejects(
+                    session.writeAndVerify([{ name: "v0", address: 0x20000000, bytes: Buffer.from([5, 0, 0, 0]) }]),
+                    (err) => err.code === "NEARDAP_SWD_FAULT" && err.details?.resultUnknown === true
+                );
+                assert.strictEqual(dev.streamStopCount, 0, "mid-write fault must not blindly stop and retry");
+
+                // Pre-write PARAM_ERR (unsupported on older firmware) falls back cleanly to stop-write-restart
+                dev.failInlineWriteOnAddr = null;
+                dev.failInlineMemOpStatus = STREAM_STATUS_PARAM_ERR;
+                const fallbackRes = await session.writeAndVerify([
+                    { name: "v0", address: 0x20000000, bytes: Buffer.from([55, 0, 0, 0]) }
+                ]);
+                assert.strictEqual(fallbackRes.inline, undefined);
+                assert.strictEqual(dev.streamStopCount, 1, "fell back to stop-write-restart");
+                assert.strictEqual(fallbackRes.after[0].bytes.readUInt32LE(0), 55);
+            } finally {
+                await session.stop({ discardPending: true }).catch(() => {});
+                clearInterval(tick);
+            }
+        }
+    );
+
+    await scenario(
+        "NearDapSamplingSession honors dynamic maxStreamVars, SKIP_SWD_ERR, lastErrVarIdx isolation, RING_DROP, and keepalive",
+        async () => {
+            const dev = new FakeNearDapDevice({
+                startInBinary: true,
+                protoVer: 2,
+                wireless: false,
+                advertiseExtendedStatus: true,
+                features: FW_FEAT_STREAM_MEM_OP | FW_FEAT_BIN_SELF_RECOVERY | FW_FEAT_WIRED_SESSION_PAUSE,
+                maxStreamVars: 24,
+                faultAddresses: [0x30000000],
+                lastErrVarIdx: 1,
+                lastErrAck: 4
+            });
+            dev.writeWord(0x20000000, 0x11111111);
+            const clock = new FakeClock(10000);
+            const tick = setInterval(() => clock.advance(25), 2);
+            const gaps = [];
+            const errors = [];
+            const session = new NearDapSamplingSession(
+                {
+                    port: "COM17",
+                    mode: "wired",
+                    clock,
+                    portFactory: () => dev.createPort()
+                },
+                {
+                    onSampleGap: (gap) => gaps.push(gap),
+                    onError: (err) => errors.push(err)
+                }
+            );
+            try {
+                session.setSamplingPlan({
+                    graphItems: [
+                        { name: "okVar", address: 0x20000000, size: 4 },
+                        { name: "badVar", address: 0x30000000, size: 4 }
+                    ],
+                    sidebarItems: [
+                        { name: "okVar", address: 0x20000000, size: 4 },
+                        { name: "badVar", address: 0x30000000, size: 4 }
+                    ],
+                    graphIntervalMs: 1
+                });
+                session.setSamplingEnabled(true);
+                await session.start();
+
+                assert.strictEqual(session.stats().nearDapMaxItems, 24, "reads maxStreamVars directly from status");
+                assert.strictEqual(dev.streamConfig.flags & STREAM_FLAG_SKIP_SWD_ERR, STREAM_FLAG_SKIP_SWD_ERR);
+                assert.strictEqual(dev.streamConfig.keepaliveMs, 5000);
+                assert.strictEqual(session.stats().nearDapLink.fwVersion, "0.2.0");
+                assert.strictEqual(session.stats().nearDapLink.gitSha, "1b1e152");
+
+                // Wired mode keepalive sends STREAM_SUBCMD_STATS periodically when clock advances past keepalive/3
+                await clock.advance(1700);
+                await waitFor(() => dev.streamStatsCount >= 1, 1000, "wired keepalive STREAM_STATS");
+
+                // RING_DROP batch increments ringDrops & surfaces neardap_ring_drop sample gap
+                dev.pushStreamBatch(2, 0, 1000000n, { ringDrop: true });
+                await waitFor(() => session.stats().nearDapStreamStats.ringDrops === 1, 1000, "ring drop metric");
+                assert.ok(gaps.some((g) => g.reason === "neardap_ring_drop"));
+                assert.ok(
+                    session
+                        .stats()
+                        .telemetryMetrics.find((m) => m.id === "stream")
+                        .value.includes("drop:1")
+                );
+
+                // SWD recovery uses lastErrVarIdx=1 to probe 0x30000000 FIRST and includes ACK=4 in report
+                dev.swdReadsSeen.length = 0;
+                for (let b = 0; b < 5; b++) {
+                    dev.pushStreamBatch(2, 2 + b * 2, BigInt(1010000 + b * 500), { swdErr: true });
+                }
+                await waitFor(() => errors.length >= 1, 1000, "SWD fault isolation error");
+                await session.waitForIdle();
+                assert.strictEqual(dev.swdReadsSeen[0], 0x30000000, "probed lastErrVarIdx=1 slot first");
+                assert.ok(errors.some((e) => e.message.includes("badVar") && e.message.includes("ACK=4")));
+                assert.strictEqual(dev.streamConfig.vars.length, 1);
+
+                await session.stop({ discardPending: true });
+                const statsAfterStop = dev.streamStatsCount;
+                await clock.advance(3500);
+                assert.strictEqual(dev.streamStatsCount, statsAfterStop, "keepalive cancelled cleanly on stop");
+            } finally {
+                await session.stop({ discardPending: true }).catch(() => {});
+                clearInterval(tick);
+            }
+        }
+    );
+
+    await scenario(
+        "NearDapTransport sends 9B wired NEW_SESSION with 8B fallback, retries AT wake, and runs scan/identify/reboot",
+        async () => {
+            const clock = new FakeClock(1000);
+            const tick = setInterval(() => clock.advance(20), 2);
+            try {
+                // 1. Wired mode with FW_FEAT_WIRED_SESSION_PAUSE sends 9B NEW_SESSION (flag=0x01) + scan/identify/reboot
+                const devWired = new FakeNearDapDevice({
+                    startInBinary: true,
+                    protoVer: 2,
+                    wireless: false,
+                    advertiseExtendedStatus: true,
+                    features: FW_FEAT_WIRED_SESSION_PAUSE,
+                    scanTargets: [{ mac: "E2826BF1714E", rssi: -44, pinnedTo: "E2BB006329A6", ageMs: 30 }]
+                });
+                const tWired = new NearDapTransport({
+                    port: "COM17",
+                    wireless: false,
+                    clock,
+                    portFactory: () => devWired.createPort()
+                });
+                await tWired.open();
+                assert.strictEqual(devWired.newSessionNonces.length, 1);
+                assert.strictEqual(devWired.newSessionNonces[0].length, 9);
+                assert.strictEqual(devWired.newSessionNonces[0][8], BIN_SESSION_FLAG_WIRED);
+
+                const scanRes = await tWired.scanTargets({ active: true, durationMs: 400 });
+                assert.strictEqual(scanRes.active, true);
+                assert.strictEqual(scanRes.targets[0].mac, "E2826BF1714E");
+                await tWired.identify(2500);
+                assert.deepStrictEqual(devWired.identifyCalls, [2500]);
+                await tWired.reboot();
+                assert.strictEqual(devWired.rebootCalls, 1);
+                await tWired.close();
+
+                // 2. Older firmware rejecting 9B NEW_SESSION with PARAM_ERR falls back cleanly to 8B nonce
+                const devFallback = new FakeNearDapDevice({
+                    startInBinary: true,
+                    protoVer: 2,
+                    wireless: false,
+                    advertiseExtendedStatus: true,
+                    features: FW_FEAT_WIRED_SESSION_PAUSE,
+                    rejectWiredSessionFlag: true
+                });
+                const tFallback = new NearDapTransport({
+                    port: "COM17",
+                    wireless: false,
+                    clock,
+                    portFactory: () => devFallback.createPort()
+                });
+                await tFallback.open();
+                assert.strictEqual(devFallback.newSessionNonces.length, 2);
+                assert.strictEqual(devFallback.newSessionNonces[0].length, 9);
+                assert.strictEqual(devFallback.newSessionNonces[1].length, 8);
+                await tFallback.close();
+
+                // 3. UART framing-error AT wake retry recovers when the first AT+E5ROLE? receives no response
+                const devWake = new FakeNearDapDevice({
+                    startInBinary: false,
+                    wireless: true,
+                    dropFirstAtQueries: 1
+                });
+                const tWake = new NearDapTransport({
+                    port: "COM17",
+                    wireless: true,
+                    clock,
+                    portFactory: () => devWake.createPort()
+                });
+                const wakeStatus = await tWake.open();
+                assert.strictEqual(wakeStatus.localMac, "E2BB006329A6");
+                await tWake.close();
+            } finally {
+                clearInterval(tick);
+            }
+        }
+    );
+
+    await scenario(
+        "NearDapSamplingSession applies legacy stop-safe rate cap, bounds host-hold backlog, and avoids duplicate stop retries",
+        async () => {
+            const clock = new FakeClock(1000);
+            const tick = setInterval(() => clock.advance(50), 2);
+            try {
+                // 1. Firmware with WIRED_SESSION_PAUSE but without HIGH_RATE_STOP_SAFE caps 1x u32 at 16 kHz
+                const devLegacy = new FakeNearDapDevice({
+                    startInBinary: true,
+                    protoVer: 2,
+                    wireless: true,
+                    advertiseExtendedStatus: true,
+                    features: FW_FEAT_WIRED_SESSION_PAUSE
+                });
+                const sLegacy = new NearDapSamplingSession({
+                    port: "COM17",
+                    wireless: true,
+                    clock,
+                    portFactory: () => devLegacy.createPort()
+                });
+                sLegacy.setSamplingPlan({
+                    graphItems: [{ name: "a", address: 0x20000000, size: 4 }],
+                    sidebarItems: [],
+                    graphIntervalMs: 1,
+                    unlimited: true
+                });
+                await sLegacy.start();
+                sLegacy.setSamplingEnabled(true);
+                await sLegacy.waitForIdle();
+                assert.strictEqual(devLegacy.streamConfig.rateHz, 16000);
+                await sLegacy.stop({ discardPending: true });
+
+                // 2. Fixed firmware advertising HIGH_RATE_STOP_SAFE runs full 25 kHz and respects setHostHold()
+                const devSafe = new FakeNearDapDevice({
+                    startInBinary: true,
+                    protoVer: 2,
+                    wireless: true,
+                    advertiseExtendedStatus: true,
+                    features: FW_FEAT_WIRED_SESSION_PAUSE | FW_FEAT_HIGH_RATE_STOP_SAFE
+                });
+                const deliveredBatches = [];
+                const gaps = [];
+                const sSafe = new NearDapSamplingSession(
+                    {
+                        port: "COM17",
+                        wireless: true,
+                        clock,
+                        portFactory: () => devSafe.createPort()
+                    },
+                    {
+                        onSampleFrames: (frames) => deliveredBatches.push(frames.length),
+                        onSampleGap: (gap) => gaps.push(gap)
+                    }
+                );
+                sSafe.setSamplingPlan({
+                    graphItems: [{ name: "a", address: 0x20000000, size: 4 }],
+                    sidebarItems: [],
+                    graphIntervalMs: 1,
+                    unlimited: true
+                });
+                await sSafe.start();
+                sSafe.setSamplingEnabled(true);
+                await sSafe.waitForIdle();
+                assert.strictEqual(devSafe.streamConfig.rateHz, 25000);
+
+                devSafe.pushStreamBatch(4, 0, 1000n);
+                await waitFor(() => deliveredBatches.length === 1);
+                sSafe.setHostHold(true);
+                devSafe.pushStreamBatch(4, 4, 2000n); // dropped while host is backed up
+                await new Promise((r) => setTimeout(r, 15));
+                assert.strictEqual(deliveredBatches.length, 1);
+
+                sSafe.setHostHold(false);
+                devSafe.pushStreamBatch(4, 8, 3000n);
+                await waitFor(() => deliveredBatches.length === 2);
+                assert.strictEqual(gaps.length, 1);
+                assert.strictEqual(gaps[0].reason, "neardap_sample_gap");
+                assert.strictEqual(gaps[0].droppedFrames, 4);
+                assert.strictEqual(sSafe.stats().nearDapStreamStats.seqGaps, 0);
+                await sSafe.stop({ discardPending: true });
+
+                // 3. Timed-out STREAM_STOP clears _streamActive so close() does not retry stop again or hang on disconnect
+                const devHung = new FakeNearDapDevice({
+                    startInBinary: true,
+                    protoVer: 2,
+                    wireless: true,
+                    dropStreamStop: true
+                });
+                const sHung = new NearDapSamplingSession({
+                    port: "COM17",
+                    wireless: true,
+                    clock,
+                    portFactory: () => devHung.createPort()
+                });
+                sHung.setSamplingPlan({
+                    graphItems: [{ name: "a", address: 0x20000000, size: 4 }],
+                    sidebarItems: [],
+                    graphIntervalMs: 10
+                });
+                await sHung.start();
+                sHung.setSamplingEnabled(true);
+                await sHung.waitForIdle();
+                assert.strictEqual(await sHung.stop(), true);
+                assert.strictEqual(
+                    devHung.streamStopCount,
+                    3,
+                    "stop() retries once (3 attempts), never doubled by close()"
+                );
+                assert.strictEqual(devHung.dapDisconnectSeen, false, "skips DAP_Disconnect when STREAM_STOP timed out");
+            } finally {
+                clearInterval(tick);
+            }
+        }
+    );
+
+    console.log("Near-DAP session and transport tests passed");
+})().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+});

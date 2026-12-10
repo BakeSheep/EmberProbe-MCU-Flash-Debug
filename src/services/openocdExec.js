@@ -1,7 +1,12 @@
 "use strict";
 const { buildOpenOcdConfigArgs, openOcdEnvironment, resolveOpenOcdLaunch } = require("../openocdScripts");
 
-const { diagnoseOpenOcdFailure, connectionDetails } = require("../hardware/openocdDiagnostics");
+const {
+    diagnoseOpenOcdFailure,
+    connectionDetails,
+    isCmsisDapTcpHeaderError,
+    isBenignTcpPeekWouldBlock
+} = require("../hardware/openocdDiagnostics");
 const { effectiveFlashDiagnosticLines } = require("../hardware/openocdFlash");
 const { spawn } = require("child_process");
 const { createLineDecoder } = require("../toolOutput");
@@ -71,6 +76,7 @@ function runOpenOcdOnce(options) {
 
         const openocdTail = [];
         const diagnosticLines = [];
+        let pendingTcpHeaderError = null;
         const pending = {
             stdout: createLineDecoder((line) => handleLine(line)),
             stderr: createLineDecoder((line) => handleLine(line))
@@ -110,14 +116,28 @@ function runOpenOcdOnce(options) {
                     })
                 });
         };
-        const handleLine = (raw) => {
-            const clean = String(raw).replace(ANSI_RE, "").replace(/\r/g, "").trim();
-            if (!clean) return;
+        const recordLine = (clean) => {
             targetCheck.line(clean);
             diagnosticLines.push(clean);
             openocdTail.push(clean.slice(0, 500));
             if (openocdTail.length > tailLimit) openocdTail.shift();
             if (typeof options.onLine === "function") options.onLine(clean);
+        };
+        const handleLine = (raw) => {
+            const clean = String(raw).replace(ANSI_RE, "").replace(/\r/g, "").trim();
+            if (!clean) return;
+            if (pendingTcpHeaderError !== null) {
+                const held = pendingTcpHeaderError;
+                pendingTcpHeaderError = null;
+                if (isBenignTcpPeekWouldBlock(clean)) return;
+                recordLine(held);
+            }
+            if (isCmsisDapTcpHeaderError(clean)) {
+                pendingTcpHeaderError = clean;
+                return;
+            }
+            if (isBenignTcpPeekWouldBlock(clean)) return;
+            recordLine(clean);
         };
         const consume = (stream, chunk) => {
             if (terminalError) return;
@@ -168,6 +188,11 @@ function runOpenOcdOnce(options) {
         });
         child.on("close", (code, signal) => {
             for (const stream of ["stdout", "stderr"]) pending[stream].end();
+            if (pendingTcpHeaderError !== null) {
+                const held = pendingTcpHeaderError;
+                pendingTcpHeaderError = null;
+                recordLine(held);
+            }
             finish(terminalError, code, signal);
         });
     });

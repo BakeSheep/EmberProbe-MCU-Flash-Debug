@@ -63,6 +63,7 @@ const { ChartHistoryService } = require("./services/chartHistoryService");
 const { RttController } = require("./services/rttController");
 const { RttTerminalService } = require("./services/rttTerminalService");
 const { NativeSamplingService } = require("./services/nativeSamplingService");
+const { NearDapActions } = require("./services/nearDapActions");
 const { SamplingConfiguration } = require("./services/samplingConfiguration");
 const { createDefaultBackendRegistry, BackendRouter } = require("./backends");
 
@@ -598,6 +599,7 @@ function createServices(host, context, { vscode }) {
     return {
         ...probe,
         ...sampling,
+        nearDapActions: new NearDapActions(host, { vscode }),
         samplingConfiguration: new SamplingConfiguration({ host, vscode }),
         nativeSamplingService: new NativeSamplingService({
             extensionPath: context.extensionPath,

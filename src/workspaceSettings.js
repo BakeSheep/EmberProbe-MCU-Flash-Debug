@@ -11,7 +11,7 @@ const SETTINGS = Object.freeze(
 );
 
 function settingSchema(definition) {
-    const { order, scope, default: defaultValue, markdownDescription, ...schema } = definition;
+    const { order, scope, default: defaultValue, markdownDescription, enumDescriptions, ...schema } = definition;
     if (markdownDescription) schema.description = markdownDescription;
     if (schema.properties) {
         schema.properties = Object.fromEntries(
@@ -52,7 +52,12 @@ const HOST_CONFIRMATION_KEYS = new Set([
     "experimental.externalGdb.enabled",
     "experimental.externalGdb.target",
     "experimental.externalGdb.connectionMode",
-    "xrdap.spec"
+    "xrdap.spec",
+    "nearDap.port",
+    "nearDap.mode",
+    "nearDap.peer",
+    "nearDap.peerSave",
+    "nearDap.wifiHost"
 ]);
 
 module.exports = { SETTINGS, SETTING_SCHEMAS, HOST_CONFIRMATION_KEYS };

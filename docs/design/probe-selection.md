@@ -106,6 +106,16 @@ J-Link 不走这个后端，因此 J-Link 读取成功与此故障可以同时�
 
 后端命令语义见 [OpenOCD 适配器文档](https://openocd.org/doc/html/Debug-Adapter-Configuration.html) 和 [ST-Link 后端实现](https://github.com/openocd-org/openocd/blob/master/src/jtag/drivers/stlink_usb.c)。
 
+## Near-DAP
+
+Near-DAP 按已选串口或 Wi-Fi 端点提供独立高速采样与提速烧录。选择 Wi-Fi 端点时保留串口设置，从 Wi-Fi 切回星闪后可继续使用已选串口。自动检测只在串口模式下查找可识别的 Near-DAP 设备。连接配置统一由 `NearDapActions.configureConnection` 按“星闪无线 / USB 有线直连 / Wi-Fi 无线”三种模式入口组织，可从侧栏“硬件后端 → Near-DAP”、命令面板 `mcu-vscode.nearDapConfigure` 或“已连接调试器”中 Near-DAP 卡片右侧的快捷配置按钮进入；卡片按钮通过 `configureNearDap` Webview 消息透传目标板串口/传输类型上下文，并在探针会话活跃或驱动切换期间禁用。
+
+板端自主定时推流上限为 48 项；连接仅支持 32 项或 16 项的旧固件时，会话在收到参数错误（`STREAM_STATUS_PARAM_ERR`）后自动逐级回退（48 → 32 → 16）并将溢出项交由主机轮询。烧录阶段在星闪与有线模式下临时拉起本机 `127.0.0.1` CMSIS-DAP TCP 桥（星闪模式自动将连接间隔降至 `0x0C` / 1.50 ms 以降低请求-应答 RTT），Wi-Fi 模式直连目标板 TCP 端点，均通过内置 `interface/cmsis-dap-tcp.cfg`、`reset_config none` 与 8 MHz 高速 SWD 自动提速（带 3 次 CPUID 校验及自动降速重烧）完成烧录；Agent 烧录与校验将 Near-DAP 端点标记为匿名，仅支持逐次确认。
+
+星闪向导将 MAC 绑定写入选中的板卡，工作区记录本次选择的主机串口。指定 MAC 的启动连接在执行 SWD 操作前核对对端。留空时沿用板端绑定，新固件返回已绑定 MAC 时也执行对端核对。这样切换主机板时，上一块板的向导设置不会被写入另一块板。
+
+串口配置动作通过 `ProbeCoordinator` 持有 `nearDapSetup` 租约，并在设置变更前重新校验活动会话。通过扫描选板时，发送配对或配网指令前再次核对板端 MAC。Wi-Fi 配网先等板卡返回就绪，再保存 TCP 端点和模式。配网失败或取消后尝试通过串口关闭已启动的 Wi-Fi。工作区只保存端点，密码经串口发送给板卡。
+
 ## 写入授权与连接身份
 
 无序列号探针及自动选择的含 `_` Windows 别名，使用当前系统连接身份绑定待确认操作：Windows 最后接入时间、Linux USB 总线/地址及 sysfs inode/变更时间，或匹配的 macOS IORegistry entry ID。重新插拔后，即使端口或实例路径相同，原确认也会失效。无法读取连接身份（包括系统查询未找到匹配设备）时仍可检查设备，但固件下载、下载固件的调试启动、目标暂停/复位及内存写入返回 `PROBE_IDENTITY_UNVERIFIED`，配置准确 USB 序列号后即可使用；不下载固件的 attach 仍可使用。

@@ -86,7 +86,7 @@ async function runDownload(host, vscode, resource) {
             if (!elfPath) return warn("msg.configIncomplete");
             const { cwd } = host._commandContext(resource);
             const options = {
-                backend,
+                backend: flashResolved?.backend.id || backend,
                 elf: cleanWindowsPath(elfPath),
                 cwd,
                 onDownloaded: (image) => host._firmwareRecord.record(image),

@@ -1,0 +1,275 @@
+"use strict";
+
+const { nearDapError } = require("./nearDapTransport");
+const {
+    FW_FEAT_BIN_SELF_RECOVERY,
+    FW_FEAT_STREAM_MEM_OP,
+    STREAM_MIN_KEEPALIVE_MS,
+    STREAM_STATUS_PARAM_ERR,
+    STREAM_STATUS_UNAVAILABLE
+} = require("./nearDapProtocol");
+const { preconditionSpans, verifyWritePreconditions } = require("./writePreconditions");
+
+const ALLOWED_SCALAR_BYTES = new Set([1, 2, 4, 8]);
+const DEFAULT_STREAM_KEEPALIVE_MS = 5000;
+
+/**
+ * Validates and normalizes scalar write requests for Near-DAP (1/2/4/8 B naturally/word-aligned).
+ * @param {Array<{ name?: string, address?: number, bytes?: Uint8Array | Buffer }>} items
+ */
+function validateWriteItems(items) {
+    if (items.length > 64) {
+        throw Object.assign(new Error("At most 64 variables can be written at once"), { code: "INVALID_PARAMS" });
+    }
+    return items.map((item, idx) => {
+        const addr = item?.address;
+        const bytes = item?.bytes ? Buffer.from(item.bytes) : null;
+        const size = bytes ? bytes.length : 0;
+        const align = size === 8 ? 4 : size;
+        if (
+            !item?.name ||
+            !Number.isInteger(addr) ||
+            addr < 0 ||
+            addr + size > 0x100000000 ||
+            !ALLOWED_SCALAR_BYTES.has(size) ||
+            addr % align !== 0
+        ) {
+            throw Object.assign(new Error(`Unsupported Near-DAP write item: ${item?.name || idx}`), {
+                code: "NEARDAP_UNSUPPORTED_WRITE_ITEM"
+            });
+        }
+        return { name: item.name, size, address: addr >>> 0, bytes };
+    });
+}
+
+/**
+ * Returns true when an address/size pair can be executed via 1/2/4-byte naturally aligned inline stream ops.
+ * @param {number} address
+ * @param {number} size
+ */
+function isInlineMemSizeSupported(address, size) {
+    if (!Number.isInteger(address) || address < 0 || !Number.isInteger(size) || size < 1) return false;
+    const addr = address >>> 0;
+    if (size === 1 || size === 2 || size === 4) return addr % size === 0;
+    return size % 4 === 0 && addr % 4 === 0;
+}
+
+/**
+ * Determines whether an active sampling session can execute a writeAndVerify transaction inline
+ * over STREAM_SUBCMD_MEM_OP (0x04) without stopping the hardware stream.
+ * @param {any} session
+ * @param {Array<{ address: number, size: number }>} plan
+ * @param {Array<{ address: number, size: number }>} preconditions
+ */
+function canUseInlineStreamWrite(session, plan, preconditions = []) {
+    if (!session?._stream || session._inlineMemOpSupported === false) return false;
+    if (typeof session.transport?.streamMemRead !== "function") return false;
+    if (typeof session.transport?.streamMemWrite !== "function") return false;
+    if (((session.statusInfo?.features || 0) & FW_FEAT_STREAM_MEM_OP) === 0) return false;
+    for (const item of plan) {
+        if (!isInlineMemSizeSupported(item.address, item.size)) return false;
+    }
+    if (preconditions.length) {
+        for (const span of preconditionSpans(preconditions)) {
+            if (!isInlineMemSizeSupported(span.address, span.bytes.length)) return false;
+        }
+    }
+    return true;
+}
+
+/**
+ * Builds a memory read/write adapter backed by transport.streamMemRead / streamMemWrite.
+ * @param {any} transport
+ * @param {number} memoryAp
+ */
+function createInlineStreamMemory(transport, memoryAp) {
+    const mapInlineError = (error) => {
+        if (error?.code === "NEARDAP_TARGET" && error.ack === 4) {
+            return nearDapError("NEARDAP_SWD_FAULT", error.message, {
+                cause: error,
+                ack: error.ack,
+                streamStatus: error.streamStatus
+            });
+        }
+        return error;
+    };
+
+    return {
+        async readMemory(address, size) {
+            const addr = address >>> 0;
+            try {
+                if (size === 1 || size === 2 || size === 4) {
+                    const res = await transport.streamMemRead(addr, { size, apIndex: memoryAp });
+                    return res.bytes;
+                }
+                const out = Buffer.alloc(size);
+                for (let off = 0; off < size; off += 4) {
+                    const res = await transport.streamMemRead((addr + off) >>> 0, { size: 4, apIndex: memoryAp });
+                    res.bytes.copy(out, off);
+                }
+                return out;
+            } catch (error) {
+                throw mapInlineError(error);
+            }
+        },
+        async writeMemory(address, bytes) {
+            const addr = address >>> 0;
+            try {
+                if (bytes.length === 1 || bytes.length === 2 || bytes.length === 4) {
+                    await transport.streamMemWrite(addr, bytes, { size: bytes.length, apIndex: memoryAp });
+                    return;
+                }
+                for (let off = 0; off < bytes.length; off += 4) {
+                    await transport.streamMemWrite((addr + off) >>> 0, bytes.subarray(off, off + 4), {
+                        size: 4,
+                        apIndex: memoryAp
+                    });
+                }
+            } catch (error) {
+                throw mapInlineError(error);
+            }
+        }
+    };
+}
+
+/**
+ * True only when an inline stream op failed cleanly before mutating any target memory because
+ * the connected firmware does not implement STREAM_SUBCMD_MEM_OP.
+ * @param {any} error
+ */
+function isInlineUnsupportedError(error) {
+    if (!error || error.details?.written !== false || error.details?.resultUnknown) return false;
+    return (
+        error.streamStatus === STREAM_STATUS_PARAM_ERR ||
+        error.streamStatus === STREAM_STATUS_UNAVAILABLE ||
+        error.code === "NEARDAP_PROTOCOL"
+    );
+}
+
+/**
+ * Executes a guarded read-before / write / read-after transaction with precondition and epoch verification.
+ * Shared by both zero-gap inline stream writes and paused SWD-bus writes.
+ * @param {{
+ *   plan: Array<{ name: string, size: number, address: number, bytes: Buffer }>,
+ *   preconditions: Array<any>,
+ *   readMemory: (address: number, size: number) => Promise<Buffer>,
+ *   writeMemory: (address: number, bytes: Buffer) => Promise<void>,
+ *   assertCurrent: () => void,
+ *   clock: { now: () => number }
+ * }} params
+ */
+async function executeWriteTransaction({ plan, preconditions, readMemory, writeMemory, assertCurrent, clock }) {
+    const progress = plan.map(({ name, size }) => ({ name, remaining: size, state: "notWritten" }));
+    const writtenCount = () => progress.filter((item) => item.state === "written").length;
+    const verify = async () => {
+        assertCurrent();
+        await verifyWritePreconditions(
+            preconditions,
+            async (address, size) => {
+                assertCurrent();
+                return readMemory(address, size);
+            },
+            writtenCount()
+        );
+        assertCurrent();
+    };
+    const readStatic = async (entry) => {
+        assertCurrent();
+        try {
+            const bytes = await readMemory(entry.address, entry.size);
+            assertCurrent();
+            return { name: entry.name, bytes };
+        } catch (error) {
+            if (error?.code === "NEARDAP_SWD_FAULT") return { name: entry.name, bytes: null };
+            throw error;
+        }
+    };
+    const readSamples = async () => {
+        const t = clock.now();
+        const out = [];
+        for (const entry of plan) {
+            out.push({ ...(await readStatic(entry)), t });
+        }
+        return out;
+    };
+
+    try {
+        assertCurrent();
+        if (preconditions.length) await verify();
+        const before = await readSamples();
+        if (before.some(({ bytes }) => !bytes)) {
+            throw nearDapError("NEARDAP_WRITE_FAILED", "Could not read all Near-DAP variables before writing");
+        }
+        for (let i = 0; i < plan.length; i++) {
+            if (preconditions.length) await verify();
+            assertCurrent();
+            progress[i].state = "unknown";
+            await writeMemory(plan[i].address, plan[i].bytes);
+            progress[i].remaining = 0;
+            progress[i].state = "written";
+        }
+        assertCurrent();
+        const after = await readSamples();
+        if (preconditions.length) await verify();
+        assertCurrent();
+        return { before, after, halted: false };
+    } catch (error) {
+        const writtenItems = writtenCount();
+        const resultUnknown = progress.some((item) => item.state === "unknown");
+        error.retryable = false;
+        error.details = {
+            ...error.details,
+            written: writtenItems > 0 ? true : resultUnknown ? null : false,
+            writtenItems,
+            totalItems: plan.length,
+            resultUnknown,
+            results: progress.map(({ name, state }) => ({ name, state })),
+            verified: false
+        };
+        throw error;
+    }
+}
+
+/**
+ * Resolves the keepalive timeout to pass in STREAM_START bytes 18..19.
+ * Uses 5000 ms by default on v0.2+ firmware advertising BIN_SELF_RECOVERY, or 0 on legacy firmware.
+ * @param {any} session
+ */
+function resolveStreamKeepaliveMs(session) {
+    if (session?.options?.keepaliveMs !== undefined) {
+        const explicit = Number(session.options.keepaliveMs);
+        if (!Number.isFinite(explicit) || explicit <= 0) return 0;
+        return Math.max(STREAM_MIN_KEEPALIVE_MS, Math.min(65535, Math.round(explicit)));
+    }
+    if (((session?.statusInfo?.features || 0) & FW_FEAT_BIN_SELF_RECOVERY) !== 0) {
+        return DEFAULT_STREAM_KEEPALIVE_MS;
+    }
+    return 0;
+}
+
+/**
+ * Orders stream variable slots for fault isolation so firmware's reported lastErrVarIdx is probed first.
+ * @param {number} varCount
+ * @param {number | null | undefined} lastErrVarIdx
+ */
+function resolveSwdFaultSlotOrder(varCount, lastErrVarIdx) {
+    const order = [];
+    const hint = Number.isInteger(lastErrVarIdx) && lastErrVarIdx >= 0 && lastErrVarIdx < varCount ? lastErrVarIdx : -1;
+    if (hint >= 0) order.push(hint);
+    for (let i = 0; i < varCount; i++) {
+        if (i !== hint) order.push(i);
+    }
+    return order;
+}
+
+module.exports = {
+    DEFAULT_STREAM_KEEPALIVE_MS,
+    validateWriteItems,
+    isInlineMemSizeSupported,
+    canUseInlineStreamWrite,
+    createInlineStreamMemory,
+    isInlineUnsupportedError,
+    executeWriteTransaction,
+    resolveStreamKeepaliveMs,
+    resolveSwdFaultSlotOrder
+};

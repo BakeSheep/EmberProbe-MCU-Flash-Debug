@@ -50,7 +50,7 @@ const { ensureDebugTools, findWarmupDebugTools } = require("./services/debugTool
 const { externalizeWebviewHtml, pruneWebviewAssets } = require("./webviewAssets");
 const fs = require("fs");
 const i18n = require("./i18n");
-const { DEBUGGER_LIST, MCU_CORE_LIST } = require("./services/targetCatalog");
+const { MCU_CORE_LIST } = require("./services/targetCatalog");
 const { CACHE_KEYS } = require("./cacheKeys");
 // Opened runtime paths per chart watch list, so a restarted chart samples the same parts.
 const RUNTIME_EXPANSIONS_STATE_KEY = "liveWatch.runtimeExpansions";
@@ -201,6 +201,7 @@ class MainViewProvider {
         this._probeDriverService = services.probeDriverService;
         this._probeConnectionService = services.probeConnectionService;
         this._nativeSamplingService = services.nativeSamplingService;
+        this._nearDapActions = services.nearDapActions;
         this._samplingConfiguration = services.samplingConfiguration;
         this._cubemxFirmware = services.cubemxFirmware;
         this._cubemxConfiguration = services.cubemxConfiguration;
@@ -401,34 +402,15 @@ class MainViewProvider {
             }
         };
         // Select debug probe
-        this.commandHandlers["mcu-vscode.selectDebugger"] = async () => {
-            this._assertConnectionEditable({ debugger: true });
-            const configured = vscode.workspace.getConfiguration("emberprobe").get("openocdPath", "openocd");
-            const executable = await this._resolveOpenOcdPath(configured);
-            // Offer the interface scripts the current OpenOCD actually ships, including vendor forks such as WCH.
-            // Before OpenOCD is ready manual configuration still works with the built-in list.
-            const discovered = executable ? openocdScripts.discoverInterfaceConfigs(executable) : [];
-            const debuggers = discovered.length ? discovered : DEBUGGER_LIST;
-            const selected = await vscode.window.showQuickPick(
-                debuggers.map((cfg) => ({ label: cfg })),
-                {
-                    placeHolder: this._t("msg.searchDebugger")
-                }
-            );
-            if (!selected) return null;
-            const debuggerCfg = selected.label;
-            this._assertConnectionEditable({ debugger: debuggerCfg });
-            await this._context.workspaceState.update(CACHE_KEYS.debugger, debuggerCfg);
-            this._sampling.clearAdaptiveSpeedMemory();
-            this._sampling.broadcastSamplingSpeedState();
-            await this._showDebuggerConfig();
-            await this._connectedProbes.refresh();
-            return true;
-        };
+        this.commandHandlers["mcu-vscode.selectDebugger"] = () => this._connectedProbes.selectInterface();
         // Select MCU target
         this.commandHandlers["mcu-vscode.selectBackend"] = () => this._samplingConfiguration.selectBackend();
         this.commandHandlers["mcu-vscode.switchToOpenOcd"] = () => this._samplingConfiguration.selectBackend("openocd");
         this.commandHandlers["mcu-vscode.selectProbeRsChip"] = () => this._samplingConfiguration.selectChip();
+        this.commandHandlers["mcu-vscode.nearDapConfigure"] = () => this._nearDapActions.configureConnection();
+        this.commandHandlers["mcu-vscode.nearDapPair"] = () => this._nearDapActions.managePairing();
+        this.commandHandlers["mcu-vscode.nearDapConfigureWifi"] = () => this._nearDapActions.configureWifi();
+        this.commandHandlers["mcu-vscode.nearDapStopWifi"] = () => this._nearDapActions.stopWifi();
         this.commandHandlers["mcu-vscode.selectMcuCore"] = async () => {
             this._assertConnectionEditable({ mcu: true });
             const configured = vscode.workspace.getConfiguration("emberprobe").get("openocdPath", "openocd");
@@ -1342,42 +1324,56 @@ class MainViewProvider {
             targets: scripts.targets,
             interfaces: scripts.interfaces
         });
+        const nearDap = result.debugger ? null : await this._connectedProbes.detectNearDapPort(!!force);
+        const detectedNearDapPort = nearDap?.port || "";
         // Several probe types connected: picking one in the connected probe list also sets its interface script.
-        const pickProbe = !currentDebugger && result.probeCandidates?.length > 1;
+        const pickProbe = (!currentDebugger && result.probeCandidates?.length > 1) || nearDap?.ambiguous;
         if (!result.mcu && result.mcuCandidates?.length > 1 && force) {
             result.mcu =
                 (await vscode.window.showQuickPick(result.mcuCandidates, {
                     placeHolder: this._t("msg.selectDetectedMcu")
                 })) || "";
         }
+        const currentNearDapPort = this._connectedProbes._nearDapPort?.() || "";
         const writeElf = !!result.elf && (force || !currentElf);
         let writeDebugger = !!result.debugger && (force || !currentDebugger);
+        let writeNearDapPort = !!detectedNearDapPort && (force || !currentNearDapPort);
         let writeMcu = !!result.mcu && (force || !currentMcu);
         // Confirm the configuration is editable before storing any field, so it is never half written. When
         // auto-detection meets a busy session it silently skips the connection settings instead of reporting a failure
         // of an operation the user did not start.
-        if (writeDebugger || writeMcu) {
+        if (writeDebugger || writeMcu || writeNearDapPort) {
             try {
-                this._assertConnectionEditable({ debugger: true, mcu: true });
+                this._assertConnectionEditable({
+                    ...(writeDebugger ? { debugger: true } : {}),
+                    ...(writeMcu ? { mcu: true } : {}),
+                    ...(writeNearDapPort ? { "nearDap.port": true } : {})
+                });
             } catch (error) {
                 if (force) throw error;
-                writeDebugger = writeMcu = false;
+                writeDebugger = writeMcu = writeNearDapPort = false;
             }
         }
         if (writeElf)
             await this._context.workspaceState.update(CACHE_KEYS.elfPath, validation.cleanWindowsPath(result.elf));
         if (writeDebugger) await this._context.workspaceState.update(CACHE_KEYS.debugger, result.debugger);
+        if (writeNearDapPort) {
+            await vscode.workspace
+                .getConfiguration("emberprobe")
+                .update("nearDap.port", detectedNearDapPort, vscode.ConfigurationTarget.Workspace);
+        }
         if (writeMcu) await this._context.workspaceState.update(CACHE_KEYS.mcuCore, result.mcu);
-        if (writeDebugger || writeMcu) this.connectionConfigurationChanged();
+        if (writeDebugger || writeMcu || writeNearDapPort) this.connectionConfigurationChanged();
         if (writeElf) await this._elfView.refreshBindings();
         await this.updateView();
-        if (writeDebugger) await this._connectedProbes.refresh();
+        if (writeDebugger || writeNearDapPort) await this._connectedProbes.refresh();
         if (pickProbe && force) this._connectedProbes.reveal();
         const found = [
             detectedIoc && this._t("cubemx.ioc") + ": " + path.basename(detectedIoc),
             result.elf && this._t("msg.foundElf", { name: path.basename(result.elf) }),
             result.mcu && this._t("msg.foundMcu", { name: result.mcu }),
-            result.debugger && this._t("msg.foundDebugger", { name: result.debugger })
+            result.debugger && this._t("msg.foundDebugger", { name: result.debugger }),
+            detectedNearDapPort && this._t("msg.foundDebugger", { name: `Near-DAP (${detectedNearDapPort})` })
         ].filter(Boolean);
         if (force) {
             // One box for the whole result: what was found, plus anything the user still has to sort out.
@@ -1433,6 +1429,10 @@ class MainViewProvider {
                 debugger: this._context.workspaceState.get(CACHE_KEYS.debugger) || "",
                 mcu: this._context.workspaceState.get(CACHE_KEYS.mcuCore) || "",
                 backend: this._samplingConfiguration?.status().backend,
+                nearDapMode: this._samplingConfiguration?.status().nearDapMode || "",
+                nearDapPort: this._samplingConfiguration?.status().nearDapPort || "",
+                nearDapWifiHost: this._samplingConfiguration?.status().nearDapWifiHost || "",
+                nearDapLabel: this._samplingConfiguration?.status().nearDapLabel || "",
                 probeRsChip: vscode.workspace.getConfiguration("emberprobe").get("probeRsChip", "")
             },
             this._lang

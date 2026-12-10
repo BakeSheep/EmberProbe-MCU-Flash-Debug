@@ -5,6 +5,28 @@ const { scenario } = require("./helpers/scenario");
 const assert = require("assert");
 const { parseLine, quoteTclWord, diagnoseOpenOcdFailure, isSafeCfg } = require("../src/openocdRunner");
 
+scenario("Windows cmsis_dap_tcp peek_socket 10035 drain pairs do not mask real diagnostics", () => {
+    const drainPlusTargetFail = diagnoseOpenOcdFailure(
+        [
+            "Error: CMSIS-DAP: error reading header",
+            "Error: Error on socket 'peek_socket': WSAGetLastError==10035, message: 无法立即完成一个非阻止性套接字操作。",
+            "Error: Error connecting DP: cannot read IDR"
+        ],
+        { probe: "cmsis-dap-tcp.cfg", exitCode: 1 }
+    );
+    assert.strictEqual(drainPlusTargetFail.code, "TARGET_NOT_CONNECTED");
+    assert.deepStrictEqual(drainPlusTargetFail.details.openocdTail, ["Error: Error connecting DP: cannot read IDR"]);
+
+    const realReset = diagnoseOpenOcdFailure(
+        [
+            "Error: CMSIS-DAP: error reading header",
+            "Error: Error on socket 'peek_socket': WSAGetLastError==10054, message: Connection reset by peer."
+        ],
+        { probe: "cmsis-dap-tcp.cfg", exitCode: 1 }
+    );
+    assert.ok(realReset.details.openocdTail.some((line) => line.includes("10054")));
+});
+
 scenario("CMSIS-DAP USB timeouts and FIFO mismatches retain their transport diagnosis", () => {
     for (const message of [
         "Debug: 3790 16782 cmsis_dap_usb_bulk.c:523 cmsis_dap_usb_read(): USB timeout @ 0\nDebug: 3791 16782 cmsis_dap.c:922 cmsis_dap_swd_read_process(): error reading adapter response",

@@ -19,6 +19,10 @@ const COMMAND_AREAS = Object.freeze({
     "mcu-vscode.downloadOfficialSvd": "config",
     "mcu-vscode.selectExistingSvd": "config",
     "mcu-vscode.switchWorkspaceSvd": "config",
+    "mcu-vscode.nearDapConfigure": "config",
+    "mcu-vscode.nearDapPair": "config",
+    "mcu-vscode.nearDapConfigureWifi": "config",
+    "mcu-vscode.nearDapStopWifi": "config",
     "mcu-vscode.startRtt": "rtt",
     "mcu-vscode.stopRtt": "rtt",
     "mcu-vscode.showRttTerminals": "rtt",
@@ -33,7 +37,11 @@ const COMMAND_FAILURE_TITLES = Object.freeze({
     "mcu-vscode.attachDebug": "notice.attachFailed",
     "mcu-vscode.selectElf": "notice.selectElfFailed",
     "mcu-vscode.autoDetect": "notice.autoDetectFailed",
-    "mcu-vscode.startRtt": "notice.rttStartFailed"
+    "mcu-vscode.startRtt": "notice.rttStartFailed",
+    "mcu-vscode.nearDapConfigure": "notice.nearDapConfigFailed",
+    "mcu-vscode.nearDapPair": "notice.nearDapPairFailed",
+    "mcu-vscode.nearDapConfigureWifi": "notice.nearDapWifiFailed",
+    "mcu-vscode.nearDapStopWifi": "notice.nearDapWifiFailed"
 });
 
 function commandArea(cmd) {

@@ -20,6 +20,11 @@ const {
 const { imageRanges } = require("./flashImageBounds");
 const { FLASH_CHIPS, nativeFlashOptionsMatch, nativeFlashSpeed } = require("../hardware/native-flash-options");
 const { normalizeProbeSerial } = require("../hardware/probeConnection");
+const {
+    NEAR_DAP_FLASH_PROBE,
+    buildNearDapOpenOcdFlashOptions,
+    nearDapFlashAuthorizationIdentity
+} = require("../nearDapFlash");
 
 class AgentFlashService {
     constructor(options) {
@@ -52,9 +57,9 @@ class AgentFlashService {
         return resolveExecutablePath(executable);
     }
 
-    async request(params) {
+    async request(params, resolvedBackendId = "") {
         const configured = this.getConfig();
-        const backend = configured.backend || "openocd";
+        const backend = resolvedBackendId || configured.backend || "openocd";
         if (params.backend && params.backend !== backend)
             throw Object.assign(new Error("The Flash backend changed"), { code: "PROBE_CONFIGURATION_CHANGED" });
         if (backend === "probe-rs") {
@@ -86,6 +91,18 @@ class AgentFlashService {
                     code: "OPENOCD_EXECUTABLE_MISMATCH"
                 });
         }
+        if (backend === "near-dap") {
+            return {
+                backend,
+                executable,
+                openocd: executable,
+                probe: NEAR_DAP_FLASH_PROBE,
+                target: params.target ?? configured.mcu,
+                transport: "swd",
+                probeSerial: "",
+                adapterSpeedKhz: params.adapterSpeedKhz ?? configured.adapterSpeedKhz
+            };
+        }
         return {
             backend,
             executable,
@@ -103,7 +120,7 @@ class AgentFlashService {
         const router = this.getBackendRouter();
         const resolved = router?.requireOperation(feature, { agent: true });
         // Probe preflight participates in admission even before flash confirmation.
-        const request = await this.request(params);
+        const request = await this.request(params, resolved?.backend.id);
         const elf = await inspectElf(params.elf);
         this.assertDigest(elf.sha256, params.elfSha256);
         const operation = params.operation || "flash.execute";
@@ -120,10 +137,19 @@ class AgentFlashService {
         const lease = this.coordinator.acquire("agentRead");
         try {
             router?.assertOperationCurrent(resolved, feature, { agent: true });
-            await this.request(request);
+            await this.request(request, resolved?.backend.id);
             router?.assertOperationCurrent(resolved, feature, { agent: true });
+            if (request.backend === "near-dap") {
+                const prepared = await resolved.backend.facets.discovery.prepareConnection(request);
+                await this.request(request, resolved.backend.id);
+                router?.assertOperationCurrent(resolved, feature, { agent: true });
+                return this.authorization.authorize(
+                    { ...nearDapFlashAuthorizationIdentity(request, prepared), elf, operation },
+                    params.confirmationId
+                );
+            }
             const connection = await this.prepare(request);
-            await this.request(request);
+            await this.request(request, resolved?.backend.id);
             router?.assertOperationCurrent(resolved, feature, { agent: true });
             return this.authorization.authorize(
                 { ...this.identity(request, connection), elf, operation },
@@ -320,7 +346,7 @@ class AgentFlashService {
         const router = this.getBackendRouter();
         const operation = router?.requireOperation(feature, { agent: true });
         const assertCurrent = () => router?.assertOperationCurrent(operation, feature, { agent: true });
-        const request = await this.request(params);
+        const request = await this.request(params, operation?.backend.id);
         const lease = request.backend === "probe-rs" ? null : await this.acquireDownloadLease(assertCurrent);
         let temporary;
         try {
@@ -334,20 +360,26 @@ class AgentFlashService {
             const inspected = await inspectElf(params.elf, { snapshot });
             const { path: elf, sha256 } = inspected;
             this.assertDigest(sha256, params.elfSha256);
-            await this.request(request);
+            await this.request(request, operation?.backend.id);
             if (request.backend === "probe-rs")
                 return await this.executeNative(request, inspected, snapshot, params, verify, remember, assertCurrent);
+            const isNearDap = request.backend === "near-dap";
             const launch = this.resolveLaunch(request.executable, request.probe, request.target, request.transport);
             const compatible = await this.check(launch.executable);
             if (!compatible.compatible) throw new Error(`Incompatible OpenOCD ${compatible.version}`);
             router?.assertOperationCurrent(operation, feature, { agent: true });
-            const connection = await this.prepare(request, { resolveLaunch: () => launch });
-            await this.request(request);
+            const nearDapPrepared = isNearDap
+                ? await operation.backend.facets.discovery.prepareConnection(request)
+                : null;
+            const connection = isNearDap ? null : await this.prepare(request, { resolveLaunch: () => launch });
+            await this.request(request, operation?.backend.id);
             router?.assertOperationCurrent(operation, feature, { agent: true });
             if (lease.released || this.isDebugActive())
                 throw Object.assign(new Error("The debug probe is busy"), { code: "PROBE_BUSY" });
             const plan = {
-                ...this.identity(request, connection),
+                ...(isNearDap
+                    ? nearDapFlashAuthorizationIdentity(request, nearDapPrepared)
+                    : this.identity(request, connection)),
                 elf: inspected,
                 operation: verify ? "flash.verify" : "flash.execute"
             };
@@ -361,45 +393,67 @@ class AgentFlashService {
                 `if {!$rc} { set rc [catch { verify_image ${word} } msg] }; ` +
                 "if {$h} { set rrc [catch {resume} rmsg]; if {!$rc && $rrc} { set rc $rrc; set msg $rmsg } }; " +
                 'if {$rc} { echo "EP_VERIFY FAIL $msg" } else { echo "EP_VERIFY OK" }; shutdown';
-            const commands = verify
-                ? ["set _ep_target [target current]; $_ep_target configure -work-area-size 0", "init", verifyCommand]
-                : [
-                      "foreach _ep_target [target names] { $_ep_target configure -work-area-backup 1 }",
-                      buildFlashProgramCommand(
-                          word,
-                          flashSpeedKhz(connection),
-                          requiresFlashBounds(request.target) ? imageRanges({ file: snapshot }) : undefined,
-                          { explicitSpeed: Number(connection.adapterSpeedKhz) > 0 }
-                      )
-                  ];
             let verifyResult;
             const programming = { unchanged: false, flashClockKhz: 0, speedFallback: false };
             const trackFlashClock = flashClockTracker();
-            const execution = await this.run({
-                executable: launch.executable,
-                probe: request.probe,
-                target: request.target,
-                transport: connection.transport,
-                probeSerial: connection.probeSerial,
-                adapterSerial: connection.adapterSerial,
-                adapterBackend: connection.adapterBackend,
-                cmsisDapQuirk: connection.cmsisDapQuirk,
-                targetCheck: connection.targetCheck,
-                selectionIdentity: connection.selectionIdentity,
-                profile: connection.profile,
-                adapterSpeedKhz: connection.adapterSpeedKhz,
-                inventory: connection.inventory,
-                resolveLaunch: () => launch,
-                buildCommands: () => commands,
-                timeoutMs: flashTimeoutMs(connection, 120000),
-                waitForCloseOnTimeout: true,
-                onLine: (line) => {
-                    if (/^\s*EP_VERIFY (OK|FAIL)\b/.test(line)) verifyResult = line;
-                    const clock = trackFlashClock(line);
-                    if (clock) programming.flashClockKhz = clock;
-                    if (/^\s*EP_FLASH_STAGE=speed_fallback\s*$/.test(line)) programming.speedFallback = true;
-                }
-            });
+            const runWithConnection = (activeConnection) => {
+                const commands = verify
+                    ? [
+                          "set _ep_target [target current]; $_ep_target configure -work-area-size 0",
+                          "init",
+                          verifyCommand
+                      ]
+                    : [
+                          "foreach _ep_target [target names] { $_ep_target configure -work-area-backup 1 }",
+                          buildFlashProgramCommand(
+                              word,
+                              flashSpeedKhz(activeConnection),
+                              requiresFlashBounds(request.target) ? imageRanges({ file: snapshot }) : undefined,
+                              {
+                                  explicitSpeed: Number(activeConnection.adapterSpeedKhz) > 0,
+                                  allowHighRtt: activeConnection.allowHighRtt === true
+                              }
+                          )
+                      ];
+                return this.run({
+                    executable: launch.executable,
+                    probe: request.probe,
+                    target: request.target,
+                    transport: activeConnection.transport,
+                    probeSerial: activeConnection.probeSerial,
+                    adapterSerial: activeConnection.adapterSerial,
+                    adapterBackend: activeConnection.adapterBackend,
+                    cmsisDapQuirk: activeConnection.cmsisDapQuirk,
+                    cmsisDapTcp: activeConnection.cmsisDapTcp,
+                    resetConfig: activeConnection.resetConfig,
+                    backendKind: activeConnection.backendKind,
+                    allowFlashSpeedBoost: activeConnection.allowFlashSpeedBoost,
+                    flashSpeedKhz: activeConnection.flashSpeedKhz,
+                    allowHighRtt: activeConnection.allowHighRtt,
+                    targetCheck: activeConnection.targetCheck,
+                    selectionIdentity: activeConnection.selectionIdentity,
+                    profile: activeConnection.profile,
+                    adapterSpeedKhz: activeConnection.adapterSpeedKhz,
+                    inventory: activeConnection.inventory,
+                    resolveLaunch: () => launch,
+                    buildCommands: () => commands,
+                    timeoutMs: flashTimeoutMs(activeConnection, 120000),
+                    waitForCloseOnTimeout: true,
+                    onLine: (line) => {
+                        if (/^\s*EP_VERIFY (OK|FAIL)\b/.test(line)) verifyResult = line;
+                        const clock = trackFlashClock(line);
+                        if (clock) programming.flashClockKhz = clock;
+                        if (/^\s*EP_FLASH_STAGE=speed_fallback\s*$/.test(line)) programming.speedFallback = true;
+                    }
+                });
+            };
+            const execution = isNearDap
+                ? await operation.backend.facets.flash.withEndpoint(nearDapPrepared, (endpoint) =>
+                      runWithConnection(
+                          buildNearDapOpenOcdFlashOptions(endpoint, { adapterSpeedKhz: request.adapterSpeedKhz })
+                      )
+                  )
+                : await runWithConnection(connection);
             const resultLines = verifyResult ? [verifyResult] : execution.openocdTail;
             const failed = resultLines.find((line) => /^\s*EP_VERIFY FAIL\b/.test(line));
             const verified =
@@ -407,7 +461,7 @@ class AgentFlashService {
                 (!verify || (!failed && resultLines.some((line) => /^\s*EP_VERIFY OK\b/.test(line))));
             let permissionWarning;
             if (verified && !lease.released) {
-                await this.recordSuccess(connection);
+                if (!isNearDap) await this.recordSuccess(connection);
                 if (!verify) await this.recordFlashed?.({ elf, sha256, connection: plan });
                 if (remember) {
                     try {

@@ -50,6 +50,10 @@ function activate(context) {
         vscode.commands.registerCommand("mcu-vscode.downloadOfficialSvd", () => provider.commandHandlers["mcu-vscode.downloadOfficialSvd"]()),
         vscode.commands.registerCommand("mcu-vscode.selectExistingSvd", () => provider.commandHandlers["mcu-vscode.selectExistingSvd"]()),
         vscode.commands.registerCommand("mcu-vscode.switchWorkspaceSvd", () => provider.commandHandlers["mcu-vscode.switchWorkspaceSvd"]()),
+        vscode.commands.registerCommand("mcu-vscode.nearDapConfigure", () => provider.commandHandlers["mcu-vscode.nearDapConfigure"]()),
+        vscode.commands.registerCommand("mcu-vscode.nearDapPair", () => provider.commandHandlers["mcu-vscode.nearDapPair"]()),
+        vscode.commands.registerCommand("mcu-vscode.nearDapConfigureWifi", () => provider.commandHandlers["mcu-vscode.nearDapConfigureWifi"]()),
+        vscode.commands.registerCommand("mcu-vscode.nearDapStopWifi", () => provider.commandHandlers["mcu-vscode.nearDapStopWifi"]()),
         vscode.commands.registerCommand("mcu-vscode.checkOpenOcd", async () => {
             await vscode.commands.executeCommand("workbench.view.extension.mcu-vscode-container");
             await provider.refreshOpenOcdStatus(true);
@@ -65,6 +69,7 @@ function activate(context) {
                 : ["backend", "openocdPath", "transport", "adapterSpeedKhz", "cmsisDapQuirk"];
             const connectionChanged = backendKeys.some(key => event.affectsConfiguration("emberprobe." + key));
             const samplingSpeedChanged = event.affectsConfiguration("emberprobe.samplingAdapterSpeedKhz");
+            const nearDapChanged = event.affectsConfiguration("emberprobe.nearDap");
             if (connectionChanged || samplingSpeedChanged || event.affectsConfiguration("emberprobe.xrdap.spec")) provider.connectionConfigurationChanged(samplingSpeedChanged, !connectionChanged);
             const backendChanged = event.affectsConfiguration("emberprobe.backend");
             if (backendChanged) {
@@ -77,6 +82,7 @@ function activate(context) {
                 provider._postPeripheralDebugStatus();
                 provider._sampling.broadcastSamplingSpeedState();
             } else if (connectionChanged || samplingSpeedChanged) {
+                if (nearDapChanged) provider._sampling.broadcastSamplingSpeedState();
                 provider._postProbeOperationStatus();
             }
             if (event.affectsConfiguration("emberprobe.sampleFrequencyHz")) provider.samplingFrequencyConfigurationChanged();

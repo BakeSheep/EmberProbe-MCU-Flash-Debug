@@ -1,6 +1,7 @@
 "use strict";
 const { CACHE_KEYS } = require("../cacheKeys");
 const { connectedProbeId } = require("../validation");
+const { normalizeSerialPortName } = require("../nearDapSerial");
 const { commandArea, COMMAND_FAILURE_TITLES } = require("../services/noticeService");
 const { serializeError, toUiError } = require("../services/errorEnvelope");
 const { RtosViewService } = require("../services/rtosViewService");
@@ -146,7 +147,7 @@ const PROBE_ACTIONS = {
     selectConnectedProbe: (host, message) => host._connectedProbes.select(message.deviceId),
     refreshConnectedProbes: async (host) => {
         host._connectedProbes.inventory().resetBackoff();
-        await host._connectedProbes.refresh();
+        await host._connectedProbes.refresh({ force: true });
         if (
             host._samplingConfiguration?.status().backend !== "probe-rs" &&
             (await host._connectedProbes.readTargets("user"))
@@ -212,8 +213,34 @@ async function writeVariable(page, message) {
     }
 }
 
+async function configureNearDap({ host, post }, message) {
+    const cmd = "mcu-vscode.nearDapConfigure";
+    const area = commandArea(cmd);
+    if (!host._notices.get(area, cmd)?.busy) host._notices.clear(area, cmd);
+    const deviceId =
+        typeof message?.deviceId === "string" &&
+        message.deviceId.startsWith("near-dap:") &&
+        connectedProbeId(message.deviceId)
+            ? message.deviceId
+            : "";
+    const port = typeof message?.port === "string" ? normalizeSerialPortName(message.port) : "";
+    const transportKind =
+        message?.transportKind === "tcp" || message?.transportKind === "serial" ? message.transportKind : "";
+    let result;
+    try {
+        result = await host._nearDapActions.configureConnection({ deviceId, port, transportKind });
+    } catch (error) {
+        result = false;
+        console.error("Near-DAP configuration failed:", error.message);
+        if (!error.reported)
+            host._notices.notify(area, cmd, { level: "error", titleKey: COMMAND_FAILURE_TITLES[cmd], error });
+    }
+    post({ type: result === null ? "commandCancelled" : result === false ? "commandError" : "commandSuccess", cmd });
+}
+
 const SIDEBAR_ROUTES = {
     ...SHARED_ROUTES,
+    configureNearDap,
     getAgentPermissions: ({ host, post }) => post(host._agentPermissions.status()),
     setAgentFullAccess: async ({ host, post }, message) => {
         try {

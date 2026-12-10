@@ -42,6 +42,9 @@ async function run() {
         "mcu-vscode.rttToggleTimestamps",
         "mcu-vscode.rttSelectChannels",
         "mcu-vscode.rttClearTerminal",
+        "mcu-vscode.nearDapPair",
+        "mcu-vscode.nearDapConfigureWifi",
+        "mcu-vscode.nearDapStopWifi",
         "mcu-vscode.checkOpenOcd",
         "mcu-vscode.installMcpServer",
         "mcu-vscode.removeLegacySkills",
@@ -97,10 +100,15 @@ async function run() {
     const settings = extension.packageJSON.contributes.configuration.flatMap((group) =>
         Object.entries(group.properties)
     );
-    assert.strictEqual(settings.length, 42);
+    assert.strictEqual(settings.length, 51);
     assert.strictEqual(config.get("backend"), "openocd");
     assert.strictEqual(config.get("probeRsChip"), "");
     assert.strictEqual(config.get("probeRsNativePath"), "");
+    assert.strictEqual(config.get("nearDap.port"), "");
+    assert.strictEqual(config.get("nearDap.mode"), "sle");
+    assert.strictEqual(config.get("nearDap.peer"), "");
+    assert.strictEqual(config.get("nearDap.peerSave"), false);
+    assert.strictEqual(config.get("nearDap.wifiHost"), "");
     for (const [key, setting] of settings)
         assert.deepStrictEqual(
             vscode.workspace.getConfiguration().inspect(key)?.defaultValue,
@@ -127,7 +135,7 @@ async function run() {
     console.log("✓ contributes bounded live-watch defaults");
 
     const { Worker } = require("worker_threads");
-    for (const backend of ["openocd", "probe-rs"]) {
+    for (const backend of ["openocd", "probe-rs", "near-dap"]) {
         const worker = new Worker(path.join(extension.extensionPath, "dist", "samplingWorker.js"), {
             workerData: { samplingBackend: backend }
         });

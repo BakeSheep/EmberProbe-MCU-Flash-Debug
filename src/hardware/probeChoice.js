@@ -7,7 +7,8 @@ const DEFAULT_CONFIGS = Object.freeze({
     "cmsis-dap": "cmsis-dap.cfg",
     stlink: "stlink.cfg",
     xds110: "xds110.cfg",
-    nulink: "nulink.cfg"
+    nulink: "nulink.cfg",
+    "near-dap": "near-dap"
 });
 
 function errorSummary(error) {
@@ -61,9 +62,13 @@ function describeProbeSelection(config, inventory, platform = process.platform, 
         }
     }
     result.devices = devices.map((device) => {
-        const serial = trustedSerial(device, device.family);
+        const isNearDap = device.family === "near-dap";
+        const serial = isNearDap
+            ? device.trustedSerial || device.serial || device.port || ""
+            : trustedSerial(device, device.family);
         // OpenOCD can only be pointed at one of several same-family probes by an exact USB serial.
-        const selectable = familyCounts.get(device.family) === 1 || !!serial;
+        // Near-DAP probes are uniquely addressed by serial port path.
+        const selectable = isNearDap || familyCounts.get(device.family) === 1 || !!serial;
         const driver =
             device.family === "jlink" && platform === "win32"
                 ? classifyJlinkDriver({ adapterFamily: "jlink", deviceId: device.id, inventory }, platform, arch)
@@ -78,6 +83,30 @@ function describeProbeSelection(config, inventory, platform = process.platform, 
             matchesDebugger: !!family && device.family === family,
             selected: !!result.deviceId && device.id === result.deviceId,
             selectable,
+            ...(isNearDap
+                ? {
+                      port: device.port || "",
+                      localMac: device.localMac || "",
+                      linkState: device.linkState || "",
+                      peerMac: device.peerMac || "",
+                      peerPinned: device.peerPinned === true,
+                      pinnedMac: device.pinnedMac || "",
+                      txPhy: device.txPhy || "",
+                      fwVersion: device.fwVersion || "",
+                      gitSha: device.gitSha || "",
+                      maxStreamVars: Number.isInteger(device.maxStreamVars) ? device.maxStreamVars : 0,
+                      swdOwner: device.swdOwner || "NONE",
+                      sleRssi: typeof device.sleRssi === "number" && device.sleRssi < 0 ? device.sleRssi : null,
+                      features: Number.isInteger(device.features) ? device.features : 0,
+                      wifiState: device.wifiState || "",
+                      wifiRssi: typeof device.wifiRssi === "number" && device.wifiRssi < 0 ? device.wifiRssi : null,
+                      wifiHost: device.wifiHost || "",
+                      wifiPort: device.wifiPort || 0,
+                      wifiEndpoint: device.wifiEndpoint || "",
+                      wifiAddress: device.wifiAddress || "",
+                      transportKind: device.transportKind || "serial"
+                  }
+                : {}),
             ...(selectable ? {} : { reasonKey: "probe.noTrustedSerial" }),
             ...(driver
                 ? {

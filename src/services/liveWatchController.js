@@ -968,7 +968,11 @@ class LiveWatchController {
         this.flushSidebarSamples();
     }
     handleRawSampleFrames(frames, consumers) {
-        if (this.session?.options?.backend === "xrdap") {
+        if (
+            this.session?.options?.backend === "xrdap" ||
+            this.session?.options?.backendId === "near-dap" ||
+            this.session?.capabilities?.batchedFrames === true
+        ) {
             deliverRawSampleFrames(this, frames, consumers);
             return;
         }
@@ -1224,6 +1228,13 @@ class LiveWatchController {
         }
         if (Array.isArray(stats?.telemetryMetrics) && stats.telemetryMetrics.length) {
             status.telemetryMetrics = normalizeTelemetryMetrics(stats.telemetryMetrics);
+        }
+        if (stats?.backend === "near-dap" || session?.options?.backendId === "near-dap") {
+            status.backend = "near-dap";
+            status.canWrite = status.canWrite && stats?.canWrite === true;
+            status.targetIntervalMs = stats?.targetIntervalMs ?? this.intervalMs;
+            status.nearDapLink = stats?.nearDapLink ?? null;
+            status.nearDapStreamStats = stats?.nearDapStreamStats ?? null;
         }
         if (hasConnectedXrDapProbe(this)) status.xrdapAvailable = true;
         if (stats?.backend === "xrdap" || session?.options?.backend === "xrdap") {

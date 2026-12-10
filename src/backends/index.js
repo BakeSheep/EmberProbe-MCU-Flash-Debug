@@ -6,6 +6,7 @@ const { BackendRouter } = require("./router");
 const { createOpenOcdBackend } = require("./openocd");
 const { createProbeRsBackend } = require("./probeRs");
 const { createExternalGdbBackend } = require("./externalGdb");
+const { createNearDapBackend } = require("./nearDap");
 
 /**
  * Builds the default hardware backend registry with built-in adapters.
@@ -18,6 +19,7 @@ function createDefaultBackendRegistry(host, modules) {
     registry.register(createOpenOcdBackend(host, modules));
     registry.register(createProbeRsBackend(host, modules));
     registry.register(createExternalGdbBackend(host, modules));
+    registry.register(createNearDapBackend(host, modules));
     return registry;
 }
 
@@ -27,5 +29,6 @@ module.exports = {
     BackendRouter,
     createOpenOcdBackend,
     createExternalGdbBackend,
+    createNearDapBackend,
     createDefaultBackendRegistry
 };

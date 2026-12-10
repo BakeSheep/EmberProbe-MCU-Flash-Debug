@@ -26,7 +26,12 @@ class SamplingSession {
         this.capabilities =
             options.samplingBackend === "probe-rs"
                 ? { read: true, runtimeRead: false, write: false, peripherals: false, rtt: false }
-                : options.capabilities || (this.backendId === "xrdap" ? { drainOnStop: true } : null);
+                : options.capabilities ||
+                  (this.backendId === "xrdap"
+                      ? { drainOnStop: true }
+                      : this.backendId === "near-dap"
+                        ? { drainOnStop: true, batchedFrames: true }
+                        : null);
         this.worker = new Worker(workerPath, {
             workerData: { ...options, isolated: false }
         });

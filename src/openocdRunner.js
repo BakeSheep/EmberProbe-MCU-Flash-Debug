@@ -166,7 +166,9 @@ const {
     diagnoseOpenOcdFailure,
     hintForErrors,
     parseTargetVoltage,
-    connectionDetails
+    connectionDetails,
+    isCmsisDapTcpHeaderError,
+    isBenignTcpPeekWouldBlock
 } = require("./hardware/openocdDiagnostics");
 
 // Reuse one terminal so downloads do not stack up new terminals
@@ -224,7 +226,8 @@ function runOpenOcd(vscode, options, onProgress) {
         launch = resolveOpenOcdLaunch(options.executable, options.probe, options.target, options.transport);
         const ranges = requiresFlashBounds(options.target) ? imageRanges({ file: elfPath }) : undefined;
         programCmd = buildFlashProgramCommand(quoteTclWord(elfPath), flashSpeedKhz(options), ranges, {
-            explicitSpeed: Number(options.adapterSpeedKhz) > 0
+            explicitSpeed: Number(options.adapterSpeedKhz) > 0,
+            allowHighRtt: options.allowHighRtt === true
         });
     } catch (error) {
         return Promise.reject(error);
@@ -257,7 +260,7 @@ function runOpenOcd(vscode, options, onProgress) {
         };
         print("\x1b[1;36mEmberProbe 固件下载\x1b[0m");
         print(`固件 ${displayElfPath}`);
-        print(`探针 ${options.probe} · 目标 ${options.target}\r\n`);
+        print(`探针 ${options.probeDisplay || options.probe} · 目标 ${options.target}\r\n`);
         onProgress({ stage: "start", level: "info", key: "run.starting", message: "正在启动 OpenOCD" });
         let child;
         try {
@@ -330,10 +333,10 @@ function runOpenOcd(vscode, options, onProgress) {
         };
         const rawTail = [];
         const trackFlashClock = flashClockTracker();
+        let pendingTcpHeaderError = null;
         // OpenOCD logs everything to stderr, parsed line by line; unrecognized lines are not shown and only kept for
         // failure diagnosis
-        const flushLine = (line) => {
-            const text = line.replace(/\r/g, "");
+        const processLine = (text) => {
             targetCheck.line(text);
             if (text) {
                 phase = flashPhaseFromLine(text, phase);
@@ -367,6 +370,21 @@ function runOpenOcd(vscode, options, onProgress) {
             if (event.stage === "program" && event.bytes) stats.wrote = event;
             if (event.stage === "verify" && event.bytes) stats.verified = event;
             onProgress(event);
+        };
+        const flushLine = (line) => {
+            const text = line.replace(/\r/g, "");
+            if (pendingTcpHeaderError !== null) {
+                const held = pendingTcpHeaderError;
+                pendingTcpHeaderError = null;
+                if (isBenignTcpPeekWouldBlock(text)) return;
+                processLine(held);
+            }
+            if (isCmsisDapTcpHeaderError(text)) {
+                pendingTcpHeaderError = text;
+                return;
+            }
+            if (isBenignTcpPeekWouldBlock(text)) return;
+            processLine(text);
         };
         let outputBytes = 0;
         const consume = (stream, chunk) => {
@@ -417,6 +435,11 @@ function runOpenOcd(vscode, options, onProgress) {
             clearTimeout(timeout);
             if (sharedChild === child) sharedChild = null;
             for (const stream of ["stdout", "stderr"]) pending[stream].end();
+            if (pendingTcpHeaderError !== null) {
+                const held = pendingTcpHeaderError;
+                pendingTcpHeaderError = null;
+                processLine(held);
+            }
             if (spawnFailed) return; // spawn failures are handled by the error event
             if (terminalError) {
                 reject(terminalError);
@@ -456,7 +479,7 @@ function runOpenOcd(vscode, options, onProgress) {
                     print(
                         `  校验 ${stats.verified.bytes} bytes，耗时 ${stats.verified.seconds}s${stats.verified.speed ? `（${stats.verified.speed}）` : ""}`
                     );
-                print(`  目标 ${options.target} · 探针配置 ${options.probe}`);
+                print(`  目标 ${options.target} · 探针配置 ${options.probeDisplay || options.probe}`);
                 onProgress({ stage: "done", level: "success", key: "run.downloadSuccess", message: "下载成功" });
                 resolve({
                     code,

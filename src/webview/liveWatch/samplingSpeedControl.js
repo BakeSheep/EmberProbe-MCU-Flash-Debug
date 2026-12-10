@@ -291,7 +291,12 @@
                 } else if (m.running === false) {
                     state.effectiveKhz = null;
                 }
-                if (m.backend === "xrdap") {
+                if (m.activeBackend?.id === "near-dap" || m.backend === "near-dap") {
+                    state.backend = "near-dap";
+                    state.xrdapDropped = 0;
+                    state.xrdapSkipped = 0;
+                    state.xrdapFailed = 0;
+                } else if (m.backend === "xrdap") {
                     state.backend = "xrdap";
                     if (m.xrdapDroppedFrames !== undefined) state.xrdapDropped = Number(m.xrdapDroppedFrames) || 0;
                     if (m.xrdapSkippedTicks !== undefined) state.xrdapSkipped = Number(m.xrdapSkippedTicks) || 0;
@@ -307,7 +312,12 @@
             },
             formatRateText(hz, bytesPerSecond, running) {
                 const value = (Number.isFinite(hz) ? hz : 0).toFixed(1);
-                const prefix = running && state.backend === "xrdap" ? "XR-DAP | " : "";
+                const prefix =
+                    running && state.backend === "xrdap"
+                        ? "XR-DAP | "
+                        : running && state.backend === "near-dap"
+                          ? "Near-DAP | "
+                          : "";
                 const showCounters =
                     running &&
                     state.backend === "xrdap" &&

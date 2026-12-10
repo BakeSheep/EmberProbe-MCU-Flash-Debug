@@ -221,7 +221,13 @@ const memoryView = window.EmberProbeMemoryView?.create({ api, t, uiState });
 const agentControls = EmberProbeAgentControls.create({ document, api, state, setNotice, t });
 const easterEgg = window.EmberProbeSidebarEasterEgg?.create({ document, version: window.__APP_VERSION__, t });
 const mcuConfigSection = document.getElementById("mcuConfigSection");
-const configuration = window.EmberProbeSidebarConfiguration.create({ document, t, setNotice, clearNotice });
+const configuration = window.EmberProbeSidebarConfiguration.create({
+    document,
+    t,
+    setNotice,
+    clearNotice,
+    initialNearDap: window.__NEAR_DAP__
+});
 function renderBackendStatus(backend) {
     configuration.renderBackend(backend, state.probeOperationActive);
     dataBreakpoints.renderBackend(backend);
@@ -277,6 +283,7 @@ function setProbeDriverBusy(busy) {
     connectedProbeList?.querySelectorAll("button.probe-target-accept").forEach((button) => {
         button.disabled = busy;
     });
+    configuration.syncNearDapButtons(connectedProbeList, busy, state.probeOperationActive);
     if (connectedProbeAuto) connectedProbeAuto.disabled = busy || (connectedProbeAutomatic && !connectedProbeKeepId);
     if (connectedProbeRefresh) {
         connectedProbeRefresh.disabled = busy || probeTargetScan;
@@ -291,74 +298,13 @@ function setProbeDriverBusy(busy) {
     rttView?.setBusy(busy);
     document.querySelectorAll(".primary-actions [data-command]").forEach((button) => (button.disabled = busy));
 }
-const PROBE_FAMILY_LABELS = {
-    jlink: "J-Link",
-    "cmsis-dap": "CMSIS-DAP",
-    stlink: "ST-Link",
-    xds110: "XDS110",
-    nulink: "Nu-Link"
-};
-const PROBE_CARD_ICONS = {
-    usb: '<path d="M12 3v13"/><circle cx="12" cy="19" r="2.5"/><path d="m9 6 3-3 3 3M12 13l-5-3V8M12 11l5-3V6"/><rect x="5.5" y="6" width="3" height="2"/><circle cx="17" cy="5" r="1.2"/>',
-    info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
-    current: '<path d="m5 12.5 4.5 4.5L19 7.5"/>'
-};
-// Every entry of the list is the same card: a device the user can pick, the saved device that is not connected,
-// or a line explaining why the list cannot pick one. Only a device card holds a button.
-function probeCard({ deviceId, title, detail, tooltip, tag, tagClass, selected, current, selectable, info, warn }) {
-    const card = document.createElement("div");
-    card.className =
-        "tree-row probe-card" +
-        (info ? " probe-info-card" : "") +
-        (warn ? " warn" : "") +
-        (selected ? " selected" : "");
-    const main = document.createElement(info ? "span" : "button");
-    main.className = "probe-card-main";
-    if (!info) {
-        main.type = "button";
-        main.dataset.deviceId = deviceId || "";
-        main.dataset.selectable = selectable ? "1" : "";
-        main.setAttribute("aria-pressed", selected ? "true" : "false");
-    }
-    main.insertAdjacentHTML(
-        "afterbegin",
-        '<svg viewBox="0 0 24 24" aria-hidden="true">' + PROBE_CARD_ICONS[info ? "info" : "usb"] + "</svg>"
-    );
-    const copy = document.createElement("span");
-    copy.className = "row-copy";
-    const name = document.createElement("span");
-    name.textContent = title;
-    copy.append(name);
-    if (detail) {
-        const small = document.createElement("small");
-        small.textContent = detail;
-        copy.append(small);
-    }
-    main.append(copy);
-    card.append(main);
-    // The device in use is marked by a check; its button is pressed and its tooltip says why it is used.
-    if (current)
-        card.insertAdjacentHTML(
-            "beforeend",
-            '<svg class="probe-current" viewBox="0 0 24 24" aria-hidden="true">' + PROBE_CARD_ICONS.current + "</svg>"
-        );
-    if (tag) {
-        const label = document.createElement("span");
-        label.className = "tag " + (tagClass || "");
-        label.textContent = tag;
-        card.append(label);
-    }
-    card.title = tooltip || "";
-    return card;
-}
 // The driver a J-Link's control shows, or "" when the helper cannot switch it.
 function switchableDriver(device) {
     const kind = device?.driver?.kind;
     return kind === "repair" ? "segger" : kind === "ready" ? "winusb" : "";
 }
 // Lists every connected probe whatever interface script is selected, with the chip refresh last read on it;
-// each J-Link card carries its driver control. A device of another family names in its tooltip the interface
-// script choosing it switches to.
+// each J-Link card carries its driver control and each Near-DAP card carries its quick-configuration control.
 function renderConnectedProbes(m) {
     lastConnectedProbes = m;
     if (!connectedProbeList) return;
@@ -372,46 +318,13 @@ function renderConnectedProbes(m) {
     connectedProbeLocked = locked;
     const source = m.state === "script" ? t("probe.scriptDecides") : m.source ? t("probe.source." + m.source) : "";
     const error = m.error ? (m.error.i18nKey ? t(m.error.i18nKey, m.error.i18nParams) : m.error.message) : "";
+    const busyState = { disabled: probeDriverBusy, inUse: state.probeOperationActive };
     const cards = [];
     const cardsById = new Map();
     let selectedCard = null;
-    if (m.state === "absent")
-        cards.push(
-            probeCard({
-                title: PROBE_FAMILY_LABELS[m.family] || m.family || "USB",
-                detail: m.probeSerial || t("probe.noSerialShort"),
-                tooltip: error,
-                tag: t("probe.absentTag"),
-                tagClass: "warn",
-                selected: true
-            })
-        );
+    if (m.state === "absent") cards.push(configuration.createAbsentProbeCard(m, error, busyState));
     for (const device of locked ? (selected ? [selected] : []) : devices) {
-        const switchesScript = m.state !== "unconfigured" && !device.matchesDebugger && device.defaultConfig;
-        const card = probeCard({
-            deviceId: device.id,
-            title: PROBE_FAMILY_LABELS[device.family] || device.family || "USB",
-            detail: [
-                device.trustedSerial || device.serial || t("probe.noSerialShort"),
-                device.targetCore || "",
-                !device.selectable && device.reasonKey ? t(device.reasonKey) : ""
-            ]
-                .filter(Boolean)
-                .join(" · "),
-            tooltip: [
-                device.name,
-                device.id,
-                device.targetLabel ? t("probe.targetFound", { chip: device.targetLabel }) : "",
-                device.selected ? [t("probe.inUse"), source].filter(Boolean).join(" · ") : "",
-                device.reasonKey ? t(device.reasonKey) : "",
-                switchesScript ? t("probe.otherFamily", { name: device.defaultConfig }) : ""
-            ]
-                .filter(Boolean)
-                .join("\n"),
-            selected: device.selected,
-            current: device.selected,
-            selectable: device.selectable
-        });
+        const card = configuration.createDeviceProbeCard(device, m, source, busyState);
         if (device.selected) selectedCard = card;
         cardsById.set(device.id, card);
         cards.push(card);
@@ -430,10 +343,10 @@ function renderConnectedProbes(m) {
                           : "probe.noneConnected"
               );
     const notes = [...new Set([m.state === "absent" ? "" : error, locked ? source : "", status])].filter(Boolean);
-    cards.unshift(...notes.map((note) => probeCard({ title: note, info: true })));
+    cards.unshift(...notes.map((note) => configuration.probeCard({ title: note, info: true })));
     connectedProbeAutomatic = !locked && m.source !== "remembered";
     if (connectedProbeAutomatic && m.targetMismatch) {
-        const card = probeCard({
+        const card = configuration.probeCard({
             title: t("probe.targetChanged"),
             detail: t("probe.targetChangedDetail", m.targetMismatch),
             tooltip: t("probe.targetChangedHint"),
@@ -582,6 +495,7 @@ function rerenderDynamic() {
     chipStatus(lastChip);
     svdStatus(lastSvd);
     if (lastConnectedProbes) renderConnectedProbes(lastConnectedProbes);
+    configuration.render();
     peripheralView?.render();
     rtosView?.render();
     memoryView?.render();
@@ -1254,6 +1168,12 @@ function selectConnectedProbe(deviceId) {
 }
 if (connectedProbeList)
     connectedProbeList.onclick = (e) => {
+        const nearDapMsg = configuration.nearDapConfigMessage(e.target);
+        if (nearDapMsg) {
+            if (!api) return setStat("error", "sb.extNotConnected");
+            setStat("", "sb.executing");
+            return api.postMessage(nearDapMsg);
+        }
         const accept = e.target.closest("button.probe-target-accept");
         if (accept) {
             if (accept.disabled) return;

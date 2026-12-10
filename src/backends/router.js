@@ -215,7 +215,7 @@ class BackendRouter {
         // Agent flash only supports the built-in executors that verify an authorized ELF snapshot.
         if (
             (feature === "flashVerify" || (feature === "flash" && context.agent)) &&
-            !["openocd", "probe-rs"].includes(backend.id)
+            !["openocd", "probe-rs", "near-dap"].includes(backend.id)
         )
             supported = false;
         if (

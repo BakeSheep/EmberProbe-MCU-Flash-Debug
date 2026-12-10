@@ -11,6 +11,7 @@ const { SETTINGS, SETTING_SCHEMAS, HOST_CONFIRMATION_KEYS } = require("../worksp
 const { normalizeRttSettings, resolveControlBlock } = require("../rttControlBlock");
 const { resolvePrettyPrinting } = require("./prettyPrinting");
 const { normalizeExternalTarget } = require("./externalDebugService");
+const { normalizeNearDapPeer, parseNearDapWifiHost } = require("../nearDapProtocol");
 const { configuredBackend, configuredNativeHelper } = require("./hardwareBackend");
 
 const STATE_KEYS = { elf: "elfPath", svd: "svdPath", mcu: "mcuCore", debugger: "debugger", iocPath: "iocPath" };
@@ -54,6 +55,8 @@ function validateSettingBehavior(settings, workspace) {
         throw Object.assign(new Error("The RTT log directory must exist"), { code: "INVALID_CONFIG_VALUE" });
     const externalTarget = settings["experimental.externalGdb.target"];
     if (externalTarget) normalizeExternalTarget(externalTarget);
+    if (settings["nearDap.peer"] !== undefined) normalizeNearDapPeer(settings["nearDap.peer"]);
+    if (settings["nearDap.wifiHost"] !== undefined) parseNearDapWifiHost(settings["nearDap.wifiHost"]);
     if (settings.prettyPrinterFiles)
         resolvePrettyPrinting({}, { prettyPrinterFiles: settings.prettyPrinterFiles }, workspace);
 }

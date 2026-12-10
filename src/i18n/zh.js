@@ -1,5 +1,7 @@
 "use strict";
 
+const { zh: nearDapZh } = require("./nearDap");
+
 module.exports = Object.freeze({
     "sb.dataWrite": "值变化时中断",
     "sb.dataRead": "读取时中断",
@@ -523,6 +525,7 @@ module.exports = Object.freeze({
     "native.detectAmbiguousChip": "无法从 {project} 确定唯一的 probe-rs 目标。",
     "native.openocdFeatures": "采样、写入、外设、RTT、烧录和调试",
     "native.ramFeatures": "采样、写入、外设、RTT，以及兼容目标的烧录和单核调试",
+    "native.nearDapFeatures": "支持星闪无线、USB 有线或 Wi-Fi 无线高速采样（最高 50 kHz）、提速烧录、写入与外设读写",
     "sb.otherConfig": "其他配置",
     "sb.debug": "复位调试",
     "sb.attachDebug": "不复位调试",
@@ -1332,5 +1335,6 @@ module.exports = Object.freeze({
     "err.BACKEND_UNSUPPORTED": "当前硬件后端不支持此操作。",
     "err.BACKEND_BLOCKED": "当前硬件后端尚未就绪，暂不能执行此操作。",
     "err.BACKEND_NOT_FOUND": "未找到请求的硬件后端。",
-    "err.ENDPOINT_INVALID": "调试器端点地址无效。"
+    "err.ENDPOINT_INVALID": "调试器端点地址无效。",
+    ...nearDapZh
 });

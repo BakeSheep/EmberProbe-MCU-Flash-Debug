@@ -3,6 +3,9 @@
 const path = require("path");
 const { CACHE_KEYS } = require("../cacheKeys");
 const { cubeMxChipModels, matchingProbeRsChips } = require("../autoDetect");
+const { normalizeSerialPortName } = require("../nearDapSerial");
+const { parseNearDapWifiHost } = require("../nearDapProtocol");
+const { NearDapActions } = require("./nearDapActions");
 const {
     configuredBackend,
     configuredNativeHelper,
@@ -43,15 +46,49 @@ class SamplingConfiguration {
         this.observeBackend(configuredBackend(this.vscode.workspace.getConfiguration("emberprobe")));
         return this.generation;
     }
+    _nearDapState(config) {
+        const mode = String(config.get("nearDap.mode", "sle") || "sle")
+            .trim()
+            .toLowerCase();
+        const port = normalizeSerialPortName(config.get("nearDap.port", ""));
+        const wifiRaw = String(config.get("nearDap.wifiHost", "") || "").trim();
+        let wifiTarget = null;
+        if (wifiRaw) {
+            try {
+                wifiTarget = parseNearDapWifiHost(wifiRaw);
+            } catch {
+                wifiTarget = null;
+            }
+        }
+        const isWifi = mode === "wifi" && Boolean(wifiTarget);
+        const nearDapPort = isWifi ? "" : port;
+        const nearDapWifiHost = isWifi ? wifiTarget.address : "";
+        const nearDapLabel = isWifi ? `Wi-Fi ${wifiTarget.address}` : port;
+        return {
+            mode: mode === "wired" ? "wired" : mode === "wifi" ? "wifi" : "sle",
+            active: Boolean(nearDapLabel),
+            isWifi,
+            nearDapPort,
+            nearDapWifiHost,
+            nearDapLabel,
+            wifiRaw,
+            wifiTarget
+        };
+    }
     status() {
         const config = this.vscode.workspace.getConfiguration("emberprobe");
         const requested = configuredBackend(config);
         const router = this.host._backendRouter;
         if (router) {
             const status = router.status();
+            const nearDap = this._nearDapState(config);
             return {
                 ...status,
                 chip: config.get("probeRsChip", ""),
+                ...(nearDap.active ? { nearDapMode: nearDap.mode } : {}),
+                ...(nearDap.nearDapPort ? { nearDapPort: nearDap.nearDapPort } : {}),
+                ...(nearDap.nearDapWifiHost ? { nearDapWifiHost: nearDap.nearDapWifiHost } : {}),
+                ...(nearDap.nearDapLabel ? { nearDapLabel: nearDap.nearDapLabel } : {}),
                 capabilities: {
                     ...status.capabilities,
                     chip: status.capabilities.chipInfo,
@@ -142,16 +179,26 @@ class SamplingConfiguration {
             });
         this.assertAvailable(feature);
     }
+    _nearDapActions() {
+        return this.host._nearDapActions || new NearDapActions(this.host, { vscode: this.vscode });
+    }
     async selectBackend(preferred) {
         this.host._assertConnectionEditable({ mcu: true });
         const config = this.vscode.workspace.getConfiguration("emberprobe");
         const current = configuredBackend(config);
+        const nearDap = this._nearDapState(config);
+        const hasNearDap = Boolean(this.host._backendRouter?.getBackend?.("near-dap"));
         const generation = this.currentGeneration();
         const options = [
             { label: "OpenOCD", value: "openocd", description: this.host._t("native.openocdFeatures") },
-            { label: "probe-rs", value: "probe-rs", description: this.host._t("native.ramFeatures") }
+            { label: "probe-rs", value: "probe-rs", description: this.host._t("native.ramFeatures") },
+            ...(hasNearDap
+                ? [{ label: "Near-DAP", value: "near-dap", description: this.host._t("native.nearDapFeatures") }]
+                : [])
         ];
-        for (const option of options) option.picked = option.value === current;
+        for (const option of options) {
+            option.picked = nearDap.active ? option.value === "near-dap" : option.value === current;
+        }
         const selected = preferred
             ? options.find((option) => option.value === preferred)
             : await this.vscode.window.showQuickPick(options, {
@@ -160,7 +207,20 @@ class SamplingConfiguration {
         if (!selected) return null;
         this.host._assertConnectionEditable({ mcu: true });
         if (generation !== this.currentGeneration()) return null;
+        if (selected.value === "near-dap") {
+            return this._nearDapActions().configureConnection();
+        }
+        if (normalizeSerialPortName(config.get("nearDap.port", ""))) {
+            await config.update("nearDap.port", "", this.vscode.ConfigurationTarget.Workspace);
+        }
+        if (nearDap.mode === "wifi") {
+            await config.update("nearDap.mode", "sle", this.vscode.ConfigurationTarget.Workspace);
+        }
         await config.update("backend", selected.value, this.vscode.ConfigurationTarget.Workspace);
+        if (nearDap.active) {
+            this.host.connectionConfigurationChanged?.();
+            await this.host._connectedProbes?.refresh?.();
+        }
         await this.host.updateView();
         return true;
     }

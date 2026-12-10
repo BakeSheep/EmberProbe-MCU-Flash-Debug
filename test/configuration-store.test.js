@@ -23,7 +23,7 @@ scenario("Expose grouped bilingual settings without removed configuration keys",
     );
     assert.deepStrictEqual(
         groups.map((group) => Object.keys(group.properties).length),
-        [7, 7, 10, 15, 3]
+        [7, 7, 19, 15, 3]
     );
     for (const key of ["openocdPath", "gdbPath", "objdumpPath", "cubemxPath", "cubemx2Path"])
         assert.ok(groups[0].properties[`emberprobe.${key}`], `${key} belongs with tools and paths`);
@@ -36,7 +36,7 @@ scenario("Expose grouped bilingual settings without removed configuration keys",
     );
     const entries = groups.flatMap((group) => Object.entries(group.properties));
     const keys = entries.map(([key]) => key);
-    assert.strictEqual(keys.length, 42);
+    assert.strictEqual(keys.length, 51);
     assert.strictEqual(new Set(keys).size, keys.length);
     for (const key of [
         "probeSerial",
@@ -516,6 +516,28 @@ scenario("Native sampling remains opt-in", () => {
             await assert.rejects(store.update({ "experimental.externalGdb.target": "bad endpoint" }), {
                 code: "EXTERNAL_GDB_INVALID"
             });
+            await assert.rejects(store.update({ "nearDap.peer": "000000000000" }), {
+                code: "NEARDAP_PEER_INVALID"
+            });
+            await assert.rejects(store.update({ "nearDap.peer": "0123456789AB" }), {
+                code: "NEARDAP_PEER_INVALID"
+            });
+            await assert.rejects(store.update({ "nearDap.wifiHost": "0.0.0.0:4441" }), {
+                code: "NEARDAP_WIFI_HOST_INVALID"
+            });
+            await assert.rejects(store.update({ "nearDap.wifiHost": "192.168.1.50:99999" }), {
+                code: "NEARDAP_WIFI_HOST_INVALID"
+            });
+            const updatedNearDap = await store.update({
+                "nearDap.mode": "wifi",
+                "nearDap.peer": "E2:82:6B:F1:71:4E",
+                "nearDap.peerSave": true,
+                "nearDap.wifiHost": "192.168.1.50:4441"
+            });
+            assert.strictEqual(updatedNearDap["nearDap.mode"], "wifi");
+            assert.strictEqual(updatedNearDap["nearDap.peer"], "E2:82:6B:F1:71:4E");
+            assert.strictEqual(updatedNearDap["nearDap.peerSave"], true);
+            assert.strictEqual(updatedNearDap["nearDap.wifiHost"], "192.168.1.50:4441");
             const context = { aborted: false };
             vscode.window.showWarningMessage = async (_title, _options, approve) => {
                 context.aborted = true;

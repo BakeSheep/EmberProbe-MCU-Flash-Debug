@@ -1,5 +1,7 @@
 "use strict";
 
+const { en: nearDapEn } = require("./nearDap");
+
 module.exports = Object.freeze({
     "sb.dataWrite": "Break on Value Change",
     "sb.dataRead": "Break on Read",
@@ -578,6 +580,8 @@ module.exports = Object.freeze({
     "native.detectAmbiguousChip": "Could not determine a unique probe-rs target from {project}.",
     "native.openocdFeatures": "Sampling, writes, peripherals, RTT, Flash and debugging",
     "native.ramFeatures": "Sampling, writes, peripherals, RTT, Flash and single-core debugging on compatible targets",
+    "native.nearDapFeatures":
+        "NearLink wireless, USB wired, or Wi-Fi high-speed sampling (up to 50 kHz), boosted Flash, writes and peripherals",
     "sb.otherConfig": "Other Configuration",
     "sb.debug": "Debug With Reset",
     "sb.attachDebug": "Debug Without Reset",
@@ -1418,5 +1422,6 @@ module.exports = Object.freeze({
     "err.BACKEND_UNSUPPORTED": "The active hardware backend does not support this operation.",
     "err.BACKEND_BLOCKED": "The active hardware backend is not ready for this operation.",
     "err.BACKEND_NOT_FOUND": "The requested hardware backend is not available.",
-    "err.ENDPOINT_INVALID": "The debug probe endpoint address is invalid."
+    "err.ENDPOINT_INVALID": "The debug probe endpoint address is invalid.",
+    ...nearDapEn
 });

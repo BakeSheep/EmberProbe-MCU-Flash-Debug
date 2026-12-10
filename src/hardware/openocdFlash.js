@@ -7,10 +7,15 @@ const { isTcpBackend, isCmsisDapHid, HIGH_RTT_CPUID_US, ADAPTER_SPEED_ERROR } = 
 // uses its fastest divider), so these are upper requests rather than promises.
 const FLASH_SPEED_KHZ = Object.freeze({ stlink: 24000, jlink: 15000, "cmsis-dap": 10000 });
 const CMSIS_DAP_HID_FLASH_SPEED_KHZ = 4000;
+// E528H-WS63 enters DAP_Data.fast_clock = 1 above 6.67 MHz, avoiding slow bit-bang delay loops during Flash writes.
+const NEAR_DAP_FLASH_SPEED_KHZ = 8000;
 
 function flashSpeedKhz(connection = {}) {
     const explicit = normalizeAdapterSpeed(connection.adapterSpeedKhz);
     if (explicit) return explicit;
+    const requestedBoost =
+        connection.allowFlashSpeedBoost === true ? normalizeAdapterSpeed(connection.flashSpeedKhz) : 0;
+    if (requestedBoost) return requestedBoost;
     if (isTcpBackend(connection)) return 0;
     return (isCmsisDapHid(connection) ? CMSIS_DAP_HID_FLASH_SPEED_KHZ : FLASH_SPEED_KHZ[probeFamily(connection)]) || 0;
 }
@@ -161,10 +166,16 @@ function buildFlashBoundsCommand(ranges) {
 
 // The file word is already quoted by quoteTclWord. OpenOCD owns reset, writes, verification and
 // target events. Validate Flash bounds before the first write and optionally raise the clock.
-function buildFlashProgramCommand(fileWord, speedKhz = 0, ranges = undefined, { explicitSpeed = false } = {}) {
+function buildFlashProgramCommand(
+    fileWord,
+    speedKhz = 0,
+    ranges = undefined,
+    { explicitSpeed = false, allowHighRtt = false } = {}
+) {
     const khz = normalizeAdapterSpeed(speedKhz);
     const bounds = ranges ? `${buildFlashBoundsCommand(ranges)}; ` : "";
-    const boostArgs = explicitSpeed ? "$::_ep_flash_khz ::_ep_flash_cpuid 1" : "$::_ep_flash_khz ::_ep_flash_cpuid";
+    const boostArgs =
+        explicitSpeed || allowHighRtt ? "$::_ep_flash_khz ::_ep_flash_cpuid 1" : "$::_ep_flash_khz ::_ep_flash_cpuid";
     return (
         BOOST_PROC +
         SLOW_PROC +
@@ -189,9 +200,9 @@ function buildFlashProgramCommand(fileWord, speedKhz = 0, ranges = undefined, { 
 
 // The same raise for a GDB download over `monitor`: the previous clock stays in a Tcl global for
 // DOWNLOAD_CLOCK_RESTORE and is printed, with BOOST_PROC's EP_FLASH_SPEED, for the adapter to read.
-function buildDownloadBoostCommand(speedKhz, { explicitSpeed = false } = {}) {
+function buildDownloadBoostCommand(speedKhz, { explicitSpeed = false, allowHighRtt = false } = {}) {
     const khz = normalizeAdapterSpeed(speedKhz);
-    const boostArgs = explicitSpeed ? `${khz} ::_ep_download_cpuid 1` : `${khz} ::_ep_download_cpuid`;
+    const boostArgs = explicitSpeed || allowHighRtt ? `${khz} ::_ep_download_cpuid 1` : `${khz} ::_ep_download_cpuid`;
     return (
         BOOST_PROC +
         `set ::_ep_download_base [_ep_flash_boost ${boostArgs}]; ` +
@@ -235,6 +246,7 @@ function isTentativeFlashPhase(phase) {
 module.exports = {
     FLASH_SPEED_KHZ,
     CMSIS_DAP_HID_FLASH_SPEED_KHZ,
+    NEAR_DAP_FLASH_SPEED_KHZ,
     flashSpeedKhz,
     flashTimeoutMs,
     flashBridgeTimeoutMs,
