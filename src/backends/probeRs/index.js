@@ -1,6 +1,6 @@
 "use strict";
 
-const { HARDWARE_FEATURES, DEFAULT_SAMPLING_LIMITS } = require("../contract");
+const { HARDWARE_FEATURES, DEFAULT_SAMPLING_LIMITS, normalizeConnectionIdentity } = require("../contract");
 const { SamplingSession } = require("../../samplingSession");
 const { clampSamplingIntervalMs } = require("../../samplingFrequency");
 const { NativeDebugSession } = require("../../services/nativeDebug");
@@ -67,17 +67,87 @@ function createProbeRsBackend(host, { vscode }) {
             return [
                 {
                     id: "probeRsChip",
-                    labelKey: "sb.mcuCore",
+                    labelKey: "native.chip",
                     value: config().get("probeRsChip", ""),
                     required: true,
                     selectCommand: "mcu-vscode.selectProbeRsChip"
                 }
             ];
         },
+        checkHealth() {
+            const issue = host._nativeSamplingService?.helperIssue?.(config());
+            if (!issue) {
+                return { state: "ready", titleKey: "native.backend", key: null, actions: [] };
+            }
+            return {
+                state: issue === "backend.helperUnavailable" ? "missing" : "error",
+                titleKey: "native.backend",
+                key: issue,
+                actions: [
+                    { id: "configureHelper", labelKey: "sb.selectPath", primary: true },
+                    { id: "switchToOpenOcd", labelKey: "backend.switchToOpenOcd", primary: false }
+                ]
+            };
+        },
+        async handleHealthAction(action) {
+            if (action === "switchToOpenOcd") {
+                return host._samplingConfiguration?.selectBackend?.("openocd");
+            }
+            if (action === "configureHelper" || action === "installHelper") {
+                await vscode.commands?.executeCommand?.(
+                    "workbench.action.openSettings",
+                    "emberprobe.probeRsNativePath"
+                );
+                return true;
+            }
+            if (action === "recheck") {
+                return this.checkHealth();
+            }
+            return null;
+        },
+        connectionIdentity(connection) {
+            const native = connection?.native || {};
+            const vid = Number.isInteger(native.vendorId) ? native.vendorId.toString(16).padStart(4, "0") : "";
+            const pid = Number.isInteger(native.productId) ? native.productId.toString(16).padStart(4, "0") : "";
+            const serial = native.serial || native.probe?.serial || connection?.probeSerial || undefined;
+            const probe =
+                vid && pid && serial
+                    ? `${vid}:${pid}:${serial}`
+                    : connection?.probe || (serial ? `usb:${serial}` : undefined);
+            return normalizeConnectionIdentity({
+                backendId: "probe-rs",
+                transportKind: "usb",
+                probe,
+                probeSerial: serial,
+                deviceId: connection?.deviceId || connection?.nativeSelection?.deviceId,
+                target: native.chip || connection?.chip || connection?.target,
+                sessionId: connection?.nativeConnectionId,
+                anonymous: false,
+                ...(connection?.nativeIdentity ? { settingsFingerprint: connection.nativeIdentity } : {})
+            });
+        },
         isConnectionCurrent(session) {
             return host._nativeSamplingService.isCurrent(session.options);
         },
         facets: {
+            discovery: {
+                async prepareConnection(request = {}) {
+                    const cwd = request.cwd || host._commandContext().cwd;
+                    return host._nativeSamplingService.prepareStandalone(
+                        cwd,
+                        !!request.forFlash,
+                        request.debugElf,
+                        !!request.identify
+                    );
+                },
+                async discoverEndpoints() {
+                    return [];
+                },
+                async listTargets(request = {}) {
+                    const cwd = request.cwd || host._commandContext().cwd;
+                    return host._nativeSamplingService.listChips(cwd);
+                }
+            },
             sampling: {
                 workerFactoryId: "probe-rs",
                 limits: () => DEFAULT_SAMPLING_LIMITS,

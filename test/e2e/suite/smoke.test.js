@@ -127,9 +127,9 @@ async function run() {
     console.log("✓ contributes bounded live-watch defaults");
 
     const { Worker } = require("worker_threads");
-    for (const backend of ["openocd", "probe-rs"]) {
+    for (const backend of ["openocd", "probe-rs", "xrdap"]) {
         const worker = new Worker(path.join(extension.extensionPath, "dist", "samplingWorker.js"), {
-            workerData: { samplingBackend: backend }
+            workerData: { backendId: backend }
         });
         try {
             const result = await new Promise((resolve, reject) => {

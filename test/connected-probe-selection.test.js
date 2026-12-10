@@ -548,6 +548,49 @@ async function main() {
     await dispatch({ type: "refreshConnectedProbes" });
     assert.strictEqual(provider._connectedProbes.inventoryService.started, scans + 1);
 
+    await scenario("probe-rs probe selection ignores stale custom OpenOCD interface scripts", async () => {
+        const connected = provider._connectedProbes;
+        const prevConfig = provider._samplingConfiguration;
+        const prevNative = provider._nativeSamplingService;
+        const prevDebugger = state.get("mcu.debugger");
+        const prevSelected = state.get(SELECTED_PROBE_KEY);
+        const nativeProbe = {
+            id: "probe-rs:0483:3748:ST-99",
+            family: "stlink",
+            name: "ST-LINK/V2",
+            serial: "ST-99",
+            descriptorSerial: "ST-99",
+            vid: "0483",
+            pid: "3748"
+        };
+        provider._samplingConfiguration = {
+            status: () => ({ backend: "probe-rs" }),
+            currentGeneration: () => 1,
+            assertGeneration: () => {}
+        };
+        provider._nativeSamplingService = {
+            listProbes: async () => ({ available: true, devices: [nativeProbe] })
+        };
+        state.set("mcu.debugger", "board/custom_openocd.cfg");
+        state.delete(SELECTED_PROBE_KEY);
+        try {
+            const described = connected.view({ available: true, devices: [nativeProbe] });
+            assert.notStrictEqual(described.state, "script");
+            assert.strictEqual(described.debugger, "board/custom_openocd.cfg");
+            const picked = await connected.selectForAgent({ deviceId: nativeProbe.id });
+            assert.strictEqual(picked.deviceId, nativeProbe.id);
+            assert.strictEqual(picked.state, "selected");
+            assert.strictEqual(state.get("mcu.debugger"), "stlink.cfg");
+        } finally {
+            provider._samplingConfiguration = prevConfig;
+            provider._nativeSamplingService = prevNative;
+            if (prevDebugger === undefined) state.delete("mcu.debugger");
+            else state.set("mcu.debugger", prevDebugger);
+            if (prevSelected === undefined) state.delete(SELECTED_PROBE_KEY);
+            else state.set(SELECTED_PROBE_KEY, prevSelected);
+        }
+    });
+
     await scenario(
         "Active ProbeCoordinator leases block probe selection and selectForAgent survives monitor race",
         async () => {

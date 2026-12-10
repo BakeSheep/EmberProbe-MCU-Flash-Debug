@@ -30,6 +30,7 @@ const { collectRuntimeHistoryLeaves } = require("./liveWatchService");
 const { RuntimeSampleHold } = require("./runtimeSampleHold");
 const { HostLoopDelay } = require("./hostLoopDelay");
 const { assertNativeElf, nativeElfMatches } = require("./nativeSamplingService");
+const { isProbeRsOptions } = require("./hardwareBackend");
 const {
     validateManagedReadPlan,
     partitionManagedReadPlan,
@@ -146,7 +147,7 @@ class LiveWatchController {
     }
     nativeVariableSession() {
         const session = this.host.debugLaunch?.managedServer || this.session;
-        return session?.options?.samplingBackend === "probe-rs" ? session : null;
+        return isProbeRsOptions(session?.options) ? session : null;
     }
     nativeElfMatches() {
         return nativeElfMatches(this.nativeVariableSession(), this.host._elfService?.cache?.elf);
@@ -313,7 +314,7 @@ class LiveWatchController {
         try {
             const sections = this.host.readElfSymbols().memory?.sections;
             ramSectionRanges = writableRamSectionRanges(sections);
-            if (session !== this.host.debugLaunch?.managedServer && session.options?.samplingBackend === "probe-rs")
+            if (session !== this.host.debugLaunch?.managedServer && isProbeRsOptions(session.options))
                 readSectionRanges = runtimePointerRanges(sections);
         } catch {
             /* Without an ELF only overlapping or adjacent reads are merged. */
@@ -443,7 +444,7 @@ class LiveWatchController {
                 !this.host._debugBridge.paused
             ) {
                 const server = this.host.debugLaunch.managedServer;
-                const native = server.options?.samplingBackend === "probe-rs";
+                const native = isProbeRsOptions(server.options);
                 try {
                     const allowed = this.configureManagedRuntimeWatch();
                     const enabled = this.host._samplingCoordinator.setRuntimeEnabled(
@@ -502,13 +503,17 @@ class LiveWatchController {
         }
         if (this.session) {
             const waiting = !active.length && this.treesClosed();
-            if (active.length && (!canKeepXrDapSession(this, active) || canUpgradeToXrDapSession(this, active))) {
+            const router = this.host._backendRouter;
+            if (
+                !router &&
+                active.length &&
+                (!canKeepXrDapSession(this, active) || canUpgradeToXrDapSession(this, active))
+            ) {
                 await this.stop({ preserveIntent: true });
                 if (this.intent) return this.start(active, this.intervalMs, "refresh");
                 return;
             }
             if (active.length || waiting) {
-                const router = this.host._backendRouter;
                 if (
                     router &&
                     active.length &&
@@ -525,7 +530,7 @@ class LiveWatchController {
                 this.applySamplingPlan(this.session, active);
                 const resumed =
                     this.intent &&
-                    this.session.options?.samplingBackend === "probe-rs" &&
+                    isProbeRsOptions(this.session.options) &&
                     !this.session.samplingEnabled &&
                     !this.session.stopped &&
                     this.session.setSamplingEnabled(true);
@@ -593,13 +598,14 @@ class LiveWatchController {
         };
     }
     _samplingLimits() {
-        const primary = this.host?._backendRouter?.activeBackend?.().id || "openocd";
+        const router = this.host?._backendRouter;
+        if (router?.samplingLimits) return router.samplingLimits();
         if (
             this.session?.options?.backend === "xrdap" ||
-            (primary === "openocd" && !this.host?._debugBridge?.hasSession && hasConnectedXrDapProbe(this))
+            (!this.host?._debugBridge?.hasSession && hasConnectedXrDapProbe(this))
         )
             return XRDAP_SAMPLING_LIMITS;
-        return this.host?._backendRouter?.samplingLimits?.() || DEFAULT_SAMPLING_LIMITS;
+        return DEFAULT_SAMPLING_LIMITS;
     }
     async configure(params) {
         const invalid = (message) => Object.assign(new Error(message), { code: "INVALID_PARAMS" });
@@ -611,9 +617,14 @@ class LiveWatchController {
         )
             throw invalid("Provide at least one supported sampling setting");
         const { frequencyHz, unlimited, pointerExpandedOnly, clock } = params;
-        if (frequencyHz !== undefined) assertSamplingFrequency(frequencyHz, this._samplingLimits());
+        const limits = this._samplingLimits();
+        if (frequencyHz !== undefined) assertSamplingFrequency(frequencyHz, limits);
         if ([unlimited, pointerExpandedOnly].some((value) => value !== undefined && typeof value !== "boolean"))
             throw invalid("unlimited and pointerExpandedOnly must be booleans");
+        if (unlimited === true && limits.supportsUnlimited === false)
+            throw Object.assign(new Error("Unlimited sampling is not supported by the active backend"), {
+                code: "BACKEND_UNSUPPORTED"
+            });
         if (clock !== undefined) {
             if (
                 !clock ||
@@ -623,6 +634,10 @@ class LiveWatchController {
                 (clock.adaptive === true && clock.speedKhz !== undefined)
             )
                 throw invalid("Clock takes adaptive and an optional manual speedKhz");
+            if (clock.adaptive === true && limits.supportsAdaptiveClock === false)
+                throw Object.assign(new Error("Adaptive sampling clock is not supported by the active backend"), {
+                    code: "BACKEND_UNSUPPORTED"
+                });
             await this.setSamplingSpeed(clock);
         }
         if (frequencyHz !== undefined) await this.saveFrequency(frequencyHz);
@@ -781,8 +796,12 @@ class LiveWatchController {
         if (this.session && !this.host._debugBridge.hasSession) {
             const active = this.activeReadPlan();
             if (active.length) {
-                if (!canKeepXrDapSession(this, active) || canUpgradeToXrDapSession(this, active))
-                    change = this.refreshSamplingPlan();
+                const router = this.host._backendRouter;
+                const needsRestart = router
+                    ? !router.canKeepSamplingSession(this.session, { host: this.host }, active) ||
+                      !!router.shouldUpgradeSamplingSession(this.session, { host: this.host }, active)
+                    : !canKeepXrDapSession(this, active) || canUpgradeToXrDapSession(this, active);
+                if (needsRestart) change = this.refreshSamplingPlan();
                 else this.applySamplingPlan(this.session, active);
             }
         }
@@ -1191,7 +1210,7 @@ class LiveWatchController {
                 canWrite: false,
                 snapshotReady: false
             });
-        if (session?.options?.samplingBackend === "probe-rs" && status.source !== "dap") {
+        if (isProbeRsOptions(session?.options) && status.source !== "dap") {
             status.source = "probe-rs";
             status.guardedWrite = session.capabilities?.guardedWrite === true;
         }
@@ -1292,7 +1311,7 @@ class LiveWatchController {
         }
         this._startPromise = this._start(intervalMs, interactive, generation, consumer === "rtt")
             .catch((error) => {
-                const native = this.session?.options?.samplingBackend === "probe-rs";
+                const native = isProbeRsOptions(this.session?.options);
                 if (generation === this._startGeneration && this.intent && (!this.session || native)) {
                     this.intent = false;
                     this.host._samplingCoordinator.setDebugIntent(this.host._debugBridge, false);
@@ -1511,7 +1530,7 @@ class LiveWatchController {
                     this._lease?.release();
                     this.exitUnconfirmed = false;
                 } catch (cleanupError) {
-                    if (this.session?.options?.samplingBackend !== "probe-rs") error = cleanupError;
+                    if (!isProbeRsOptions(this.session?.options)) error = cleanupError;
                 }
             }
             this.consumers.clear();

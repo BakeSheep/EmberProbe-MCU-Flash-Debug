@@ -3,7 +3,9 @@ const assert = require("assert");
 const fs = require("fs");
 const path = require("path");
 const { SamplingConfiguration } = require("../src/services/samplingConfiguration");
+const { CACHE_KEYS } = require("../src/cacheKeys");
 const { createFixture } = require("./helpers/service-fixture");
+const { buildElf32 } = require("./helpers/elf-fixture");
 const { scenario } = require("./helpers/scenario");
 
 async function main() {
@@ -271,6 +273,34 @@ async function main() {
                 assert.strictEqual(notice, undefined);
             }
         );
+        await scenario("probe-rs workspace auto-detect discovers ARM ELF alongside CubeMX chip selection", async () => {
+            const elfDir = path.join(fixture.temp, "build");
+            fs.mkdirSync(elfDir, { recursive: true });
+            const armElf = path.join(elfDir, "app.elf");
+            fs.writeFileSync(armElf, buildElf32());
+            const originalFindFiles = fixture.vscode.workspace.findFiles;
+            fixture.vscode.workspace.findFiles = async () => [{ fsPath: armElf }];
+            let bound = 0;
+            host._elfView = { refreshBindings: async () => bound++ };
+            fixture.settings.set("backend", "probe-rs");
+            fixture.settings.set("probeRsChip", "STM32H750VB");
+            fixture.state.delete(CACHE_KEYS.elfPath);
+            fixture.state.delete(CACHE_KEYS.iocPath);
+            try {
+                // Chip already configured: background detectWorkspace still finds and binds ELF.
+                assert.strictEqual(await controller.detectWorkspace(false), true);
+                assert.strictEqual(fixture.state.get(CACHE_KEYS.elfPath), armElf.replace(/\\/g, "/"));
+                assert.strictEqual(bound, 1);
+                // Busy probe rejects forced detectWorkspace before modifying ELF.
+                fixture.state.delete(CACHE_KEYS.elfPath);
+                busy = true;
+                await assert.rejects(controller.detectWorkspace(true), /busy/);
+                assert.strictEqual(fixture.state.has(CACHE_KEYS.elfPath), false);
+            } finally {
+                busy = false;
+                fixture.vscode.workspace.findFiles = originalFindFiles;
+            }
+        });
     } finally {
         fixture.dispose();
     }

@@ -57,6 +57,10 @@ class AgentDataBreakpoints {
         const session = this.bridge.activeSession;
         if (session?.type !== "emberprobe" || this.bridge.conflict)
             return { available: false, paused: false, entries: [] };
+        const external = session.configuration?.servertype === "external";
+        const capability = this.host?._samplingConfiguration?.status?.()?.capabilities?.dataBreakpoints?.state;
+        if (!external && capability && capability !== "available")
+            return { available: false, paused: this.bridge.paused, entries: [] };
         // Listing source/function breakpoints must not fail because the adapter could not answer for watchpoints.
         try {
             const snapshot = await this.group.exclusive(() =>

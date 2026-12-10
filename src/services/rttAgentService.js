@@ -232,16 +232,20 @@ class RttAgentService {
             });
         const downChannel = up.downChannel ?? channel;
         const generation = (status.buffers || []).find((entry) => entry.channel === channel)?.generation ?? null;
-        const trust = this._trust(channel);
+        const connection = this.host._rtt.inputConnectionIdentity?.() || null;
+        const anonymous = connection?.anonymous === true;
+        const trust = this._trust(channel, connection);
         const sha256 = crypto.createHash("sha256").update(bytes).digest("hex");
         return {
             channel,
             bytes,
             echo,
+            anonymous,
             trust,
             // A reattachment (new generation or control block) or other bytes need a new confirmation.
             identity: {
                 trust,
+                ...(connection ? { connection } : {}),
                 channel,
                 downChannel,
                 generation,
@@ -270,10 +274,11 @@ class RttAgentService {
         };
     }
 
-    // The firmware identity a remembered grant is bound to; null when the ELF digest is unknown.
-    _trust(channel) {
+    // The firmware identity a remembered grant is bound to; null when the ELF digest is unknown or the endpoint is anonymous.
+    _trust(channel, connection = this.host._rtt.inputConnectionIdentity?.() || null) {
         const native = this.host._rtt.nativeInputIdentity?.();
         if (native) return { channel, ...native };
+        if (connection?.anonymous === true) return null;
         const state = this.host._context?.workspaceState;
         let sha256 = "";
         try {
@@ -285,10 +290,14 @@ class RttAgentService {
         if (!sha256 || !elfPath) return null;
         return {
             channel,
+            ...(connection?.backend ? { backend: connection.backend } : {}),
             elfPath,
             elfSha256: sha256,
-            probe: String(state.get(CACHE_KEYS.debugger) || ""),
-            target: String(state.get(CACHE_KEYS.mcuCore) || "")
+            probe: connection?.probe || String(state.get(CACHE_KEYS.debugger) || ""),
+            ...(connection?.probeSerial ? { probeSerial: connection.probeSerial } : {}),
+            ...(connection?.endpoint ? { endpoint: connection.endpoint } : {}),
+            ...(connection?.deviceId ? { deviceId: connection.deviceId } : {}),
+            target: connection?.target || String(state.get(CACHE_KEYS.mcuCore) || "")
         };
     }
 

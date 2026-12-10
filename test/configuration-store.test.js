@@ -301,7 +301,8 @@ scenario("Native sampling remains opt-in", () => {
     await scenario("Set the CMSIS-DAP mode through the workspace connection guard", async () => {
         const { loadProvider } = require("./helpers/load-provider");
         const { ProbeCoordinator } = require("../src/probeCoordinator");
-        const { store, settings, dispose } = createFixture();
+        const { createDefaultBackendRegistry } = require("../src/backends");
+        const { store, settings, vscode, dispose } = createFixture();
         const coordinator = new ProbeCoordinator();
         const host = {
             _connectedProbes: { assertDriverIdle() {} },
@@ -311,6 +312,7 @@ scenario("Native sampling remains opt-in", () => {
             _probeCoordinator: coordinator,
             _debugBridge: {}
         };
+        host._backendRegistry = createDefaultBackendRegistry(host, { vscode });
         const assertConnectionEditable = loadProvider().prototype._assertConnectionEditable;
         store.beforeChange = (values) => assertConnectionEditable.call(host, values);
         try {
@@ -326,6 +328,9 @@ scenario("Native sampling remains opt-in", () => {
             const lease = coordinator.acquire("liveWatch");
             try {
                 await assert.rejects(store.update({ cmsisDapQuirk: "enable" }), { code: "PROBE_CONFIGURATION_BUSY" });
+                await assert.rejects(store.update({ "xrdap.spec": "serial:COM7" }), {
+                    code: "PROBE_CONFIGURATION_BUSY"
+                });
                 assert.strictEqual(store.snapshot().cmsisDapQuirk, "auto");
                 assert.strictEqual((await store.update({ tclPort: 7777 })).tclPort, 7777);
             } finally {
@@ -516,6 +521,21 @@ scenario("Native sampling remains opt-in", () => {
             await assert.rejects(store.update({ "experimental.externalGdb.target": "bad endpoint" }), {
                 code: "EXTERNAL_GDB_INVALID"
             });
+            for (const validSpec of [
+                "",
+                "usb",
+                "usb:XR-001",
+                "tcp:probe.local:3241",
+                "serial:COM7",
+                "COM5",
+                "/dev/ttyUSB0"
+            ]) {
+                const saved = await store.update({ "xrdap.spec": ` ${validSpec} ` });
+                assert.strictEqual(saved["xrdap.spec"], validSpec);
+            }
+            for (const invalidSpec of ["invalid", "usb:", "tcp:bad", "serial:", "serial:COM 7", "usb:a\nb"]) {
+                await assert.rejects(store.update({ "xrdap.spec": invalidSpec }), { code: "INVALID_CONFIG_VALUE" });
+            }
             const context = { aborted: false };
             vscode.window.showWarningMessage = async (_title, _options, approve) => {
                 context.aborted = true;

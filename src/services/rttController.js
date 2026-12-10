@@ -25,6 +25,8 @@ const {
     nativeOnlyXrDapSpec,
     canFallbackXrDap
 } = require("../xrdapControllerHelper");
+const { backendConnectionIdentity } = require("../backends/contract");
+const { isProbeRsOptions } = require("./hardwareBackend");
 const { NativeRttTransport } = require("../backends/probeRs/rttTransport");
 const { OpenOcdRttTransport, MAX_WRITE_BYTES } = require("../backends/openocd/rttTransport");
 const { XrDapRttTransport } = require("../backends/xrdap/rttTransport");
@@ -141,12 +143,6 @@ class RttController {
 
     _resolveTransport(session) {
         if (this._injectedTransport) return this._injectedTransport;
-        if (session.options?.backend === "xrdap")
-            return new XrDapRttTransport(
-                this.clock,
-                (operation, options) => this._nativeControl(operation, options),
-                (poll) => this._enqueue(poll)
-            );
         const operation = this.host._backendRouter?.requireOperation("rtt", { session });
         if (operation) {
             return operation.facet.createTransport({
@@ -154,11 +150,19 @@ class RttController {
                 net: this.net,
                 findFreePort: this._findFreePort,
                 host: this.host,
-                session
+                session,
+                control: (op, options) => this._nativeControl(op, options),
+                enqueue: (poll) => this._enqueue(poll)
             });
         }
+        if (session.options?.backend === "xrdap" || session.options?.backendId === "xrdap")
+            return new XrDapRttTransport(
+                this.clock,
+                (op, options) => this._nativeControl(op, options),
+                (poll) => this._enqueue(poll)
+            );
         if (
-            session.options?.samplingBackend === "probe-rs" ||
+            isProbeRsOptions(session.options) ||
             (session.capabilities?.rtt === true && !session.capabilities?.rttTransport)
         )
             return new NativeRttTransport(this.clock);
@@ -294,11 +298,11 @@ class RttController {
     }
 
     currentNativeSession() {
-        return this._hostSession?.options?.samplingBackend === "probe-rs" ? this._hostSession : null;
+        return isProbeRsOptions(this._hostSession?.options) ? this._hostSession : null;
     }
     nativeInputIdentity() {
         const options = this._hostSession?.options;
-        const native = options?.samplingBackend === "probe-rs" && options.native;
+        const native = isProbeRsOptions(options) && options.native;
         if (!native) return null;
         return {
             backend: "probe-rs",
@@ -307,6 +311,40 @@ class RttController {
             probe: `${native.vendorId.toString(16)}:${native.productId.toString(16)}:${native.serial}`,
             target: native.chip,
             transport: native.protocol
+        };
+    }
+    inputConnectionIdentity() {
+        const native = this.nativeInputIdentity();
+        if (native) return { ...native, anonymous: false };
+        const options = this._hostSession?.options;
+        if (!options) return null;
+        const backendId = options.backendId || this._hostSession?.backendId || options.backend || "openocd";
+        if (backendId !== "openocd" && backendId !== "xrdap" && backendId !== "probe-rs") {
+            const backend = this.host._backendRouter?.getBackend?.(backendId);
+            const identity = backend ? backendConnectionIdentity(backend, options, { required: false }) : null;
+            if (!identity) return { backend: backendId, anonymous: true };
+            return {
+                backend: identity.backendId,
+                ...(identity.probe ? { probe: identity.probe } : {}),
+                ...(identity.probeSerial ? { probeSerial: identity.probeSerial } : {}),
+                ...(identity.endpoint ? { endpoint: identity.endpoint } : {}),
+                ...(identity.deviceId ? { deviceId: identity.deviceId } : {}),
+                ...(identity.target ? { target: identity.target } : {}),
+                anonymous: identity.anonymous === true
+            };
+        }
+        const backend = options.backend === "xrdap" || backendId === "xrdap" ? "xrdap" : "openocd";
+        const selection = options.selectionIdentity || {};
+        const probeSerial = selection.serial || options.probeSerial || "";
+        const endpoint = selection.endpoint || options.endpoint || "";
+        const anonymous = selection.anonymous === true || options.anonymous === true;
+        return {
+            backend,
+            ...(options.probe ? { probe: String(options.probe) } : {}),
+            ...(probeSerial ? { probeSerial: String(probeSerial) } : {}),
+            ...(endpoint ? { endpoint: String(endpoint) } : {}),
+            ...(options.target ? { target: String(options.target) } : {}),
+            anonymous
         };
     }
 
@@ -587,8 +625,7 @@ class RttController {
                 return null;
             if (session.capabilities?.rtt === false)
                 return {
-                    blocked:
-                        session.options?.samplingBackend === "probe-rs" ? "native-sampling" : "sampling-incompatible"
+                    blocked: isProbeRsOptions(session.options) ? "native-sampling" : "sampling-incompatible"
                 };
             return { session, source: "live-watch" };
         }
@@ -1181,11 +1218,7 @@ class RttController {
             let session;
             const handlers = {
                 onConnectionConfirmed: () => {
-                    if (
-                        session.options?.samplingBackend !== "probe-rs" &&
-                        !lease.released &&
-                        this._ownSession === session
-                    )
+                    if (!isProbeRsOptions(session.options) && !lease.released && this._ownSession === session)
                         void this.host._probeConnectionService.recordSuccess(session.options);
                 },
                 onDisconnect: () => {
@@ -1219,7 +1252,7 @@ class RttController {
                       backendId: resolved.backend.id
                   }
                 : await this._ownSessionOptions();
-            const openOcd = (!resolved || resolved.backend.id === "openocd") && options.samplingBackend !== "probe-rs";
+            const openOcd = (!resolved || resolved.backend.id === "openocd") && !isProbeRsOptions(options);
             if (openOcd) {
                 const config = this._vscode.workspace.getConfiguration("emberprobe");
                 const exact = this._hasExactBlock(this._runSettings);
@@ -1248,8 +1281,7 @@ class RttController {
                 }
                 await start(options);
             }
-            if (session.options?.samplingBackend === "probe-rs" && session.capabilities?.rtt !== true)
-                throw nativeHelperRequired();
+            if (isProbeRsOptions(session.options) && session.capabilities?.rtt !== true) throw nativeHelperRequired();
             this._hostSession = session;
             this.source = "own-session";
         } catch (error) {

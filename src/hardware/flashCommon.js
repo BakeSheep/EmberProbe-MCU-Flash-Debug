@@ -74,10 +74,14 @@ async function nativePreflight(root, config, options) {
     const speed = options["adapter-speed-khz"];
     try {
         if (
-            !nativeFlashOptionsMatch(config, {
-                ...options,
-                adapterSpeedKhz: speed === undefined ? undefined : normalizeAdapterSpeed(speed)
-            })
+            !nativeFlashOptionsMatch(
+                config,
+                {
+                    ...options,
+                    adapterSpeedKhz: speed === undefined ? undefined : normalizeAdapterSpeed(speed)
+                },
+                selection?.family
+            )
         )
             notes.push("Use the workspace's selected MCU, USB probe, SWD transport and speed for probe-rs Flash.");
         if (!selection?.probeSerial || selection.source !== "user" || selection.probe !== probe)
@@ -110,7 +114,7 @@ async function nativePreflight(root, config, options) {
         elfMtimeUtc: inspected ? new Date(inspected.mtimeMs).toISOString() : "",
         transport: "swd",
         probeSerial: overrideSerial ?? selection?.probeSerial,
-        adapterSpeedKhz: nativeFlashSpeed(config),
+        adapterSpeedKhz: nativeFlashSpeed(config, selection?.family),
         ready: !!(target && probe && inspected && !notes.length),
         sources: { probeSerial: options["probe-serial"] === undefined ? "config" : "explicit" },
         notes,

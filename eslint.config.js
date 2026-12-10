@@ -6,8 +6,8 @@
 const MAX_FILE_LINES = 1500;
 const MAX_FUNCTION_LINES = 300;
 const FILE_LINE_CEILINGS = {
-    "src/webview/liveWatch/renderer.js": 2568,
-    "src/webview/sidebar/renderer.js": 1529
+    "src/webview/liveWatch/renderer.js": 2566,
+    "src/webview/sidebar/renderer.js": 1505
 };
 // Webview modules are excluded: their UMD factory function is the whole file.
 const FUNCTION_LINE_CEILINGS = {
@@ -50,6 +50,7 @@ module.exports = [
             "no-import-assign": "error",
             "no-new-native-nonconstructor": "error",
             "no-obj-calls": "error",
+            "no-redeclare": "error",
             "no-self-assign": "error",
             "no-setter-return": "error",
             "no-unreachable": "error",

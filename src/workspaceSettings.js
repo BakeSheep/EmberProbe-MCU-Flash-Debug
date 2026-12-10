@@ -55,4 +55,12 @@ const HOST_CONFIRMATION_KEYS = new Set([
     "xrdap.spec"
 ]);
 
-module.exports = { SETTINGS, SETTING_SCHEMAS, HOST_CONFIRMATION_KEYS };
+const AGENT_FORBIDDEN_KEYS = new Set([
+    "backend",
+    "samplingBackend",
+    "probeRsChip",
+    "probeRsNativePath",
+    "probeRsTargetDescription"
+]);
+
+module.exports = { SETTINGS, SETTING_SCHEMAS, HOST_CONFIRMATION_KEYS, AGENT_FORBIDDEN_KEYS };

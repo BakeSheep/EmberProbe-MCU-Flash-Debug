@@ -217,7 +217,16 @@
                 effectiveKhz: running ? (settings.adaptive ? adaptiveEffectiveKhz : configuredKhz) : null,
                 adaptiveEffectiveKhz: adaptiveActiveKhz,
                 manualSpeedKhz: settings.manualKhz,
-                locked: running
+                locked: running,
+                limits: {
+                    minClockKhz: 1000,
+                    maxClockKhz: 20000,
+                    clockStepKhz: 1000,
+                    minFrequencyHz: 0.1,
+                    maxFrequencyHz: 200,
+                    supportsAdaptiveClock: true,
+                    supportsUnlimited: true
+                }
             };
         }
 

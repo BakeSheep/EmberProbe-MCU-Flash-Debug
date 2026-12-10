@@ -32,7 +32,8 @@ const INSTRUCTIONS = [
     "- For sensitive config_set settings, have the user review and approve the change in the VS Code window.",
     "- After a timeout or an unknown result, query the matching status tool (sampling_status, chart_history_status, debug_status, rtt_status, variables_read, config_get, cubemx_status, svd_list, memory_source_get) before deciding; never resend a state-changing call automatically.",
     "- The probe has a single owner. Stop sampling or debugging before flashing; PROBE_BUSY means wait or ask.",
-    "- Do not bypass these tools by running OpenOCD, GDB or CubeMX yourself.",
+    "- Check config_get for the active backend (OpenOCD, probe-rs, XR-DAP) and its capability matrix.",
+    "- Do not bypass these tools by running OpenOCD, probe-rs, GDB or CubeMX yourself.",
     "- On failure read error.code, retryable and details; the suggested actions are more specific than guesses."
 ].join("\n");
 

@@ -1315,6 +1315,7 @@
                 "live.dapWriting",
                 "live.debugConflict",
                 "live.debugTclDegraded",
+                "live.nativeSamplingDegraded",
                 "live.needVar"
             ].includes(status.key)
         )

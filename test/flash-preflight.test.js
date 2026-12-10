@@ -155,6 +155,13 @@ function simulatedOpenOcd(executable) {
             assert.equal(nativeRequest.target, "STM32H750VB");
             assert.equal(nativeRequest.probeSerial, "ABC");
             assert.equal(nativeRequest.adapterSpeedKhz, 4000);
+            const customScriptStlink = await nativePreflight({
+                debugger: "board/custom_board.cfg",
+                adapterSpeedKhz: 0,
+                selectedProbe: { source: "user", probe: "board/custom_board.cfg", family: "stlink", probeSerial: "ST1" }
+            });
+            assert.equal(customScriptStlink.ready, true);
+            assert.equal(customScriptStlink.adapterSpeedKhz, 8000);
             const unsupported = await nativePreflight({
                 probeRsChip: "STM32C593RGT6",
                 flashUnavailable: { code: "BACKEND_UNSUPPORTED", message: "Flash unavailable" }

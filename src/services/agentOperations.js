@@ -1,4 +1,5 @@
 "use strict";
+const path = require("path");
 const elfSymbols = require("../elfSymbols");
 const validation = require("../validation");
 const agentPlans = require("./agentPlans");
@@ -7,7 +8,9 @@ const { CACHE_KEYS } = require("../cacheKeys");
 const { SYSTEM_CLOCK } = require("../samplingClock");
 const { listSymbols } = require("./agentSymbolList");
 const { livePanelTabId } = require("./livePanelRegistry");
-const { detectWorkspace } = require("../autoDetect");
+const { detectWorkspace, elfImages, cubeMxChipModels, matchingProbeRsChips } = require("../autoDetect");
+const { chooseElf } = require("../hardware/targetDetection");
+const { DEFAULT_CONFIGS } = require("../hardware/probeChoice");
 const { XrDapSamplingSession } = require("../xrdapSession");
 const {
     prepareXrDapConnection,
@@ -18,6 +21,7 @@ const {
 const { reportTargetIdentity, reportTargetMismatch } = require("../chip/targetIdentity");
 const { withXrDapTarget } = require("./xrdapTargetSession");
 const { assertNativeElf } = require("./nativeSamplingService");
+const { isProbeRsOptions } = require("./hardwareBackend");
 
 // What the Agent Bridge routes do on the probe: reads and multi-sample runs on their own short probe session (or the
 // running sampling/debug session), sampling control, watch list additions, CSV export, fault reads, CubeMX runs and
@@ -85,6 +89,8 @@ class AgentOperations {
         return this.host._configurationSnapshot();
     }
     async discoverProject() {
+        const backend = this.host._samplingConfiguration?.status?.().backend || "openocd";
+        if (backend === "probe-rs") return this._discoverProbeRsProject();
         const [projects, scripts] = await Promise.all([
             this.host._cubemxConfiguration.projectChoices(),
             this.host._availableOpenOcdScripts(false)
@@ -97,6 +103,55 @@ class AgentOperations {
             detectProbe: () => this.host._probeConnectionService.detectProbe()
         });
         return { ...projects, ...result };
+    }
+    async _discoverProbeRsProject() {
+        const projects = await this.host._cubemxConfiguration.projectChoices();
+        const cfg = this._vscode?.workspace?.getConfiguration?.("emberprobe");
+        const hasCustomTarget = Boolean(String(cfg?.get?.("probeRsTargetDescription", "") || "").trim());
+        const cwd = this.host._commandContext?.().cwd;
+        const [images, models, inventory] = await Promise.all([
+            elfImages(this._vscode),
+            projects.iocPath ? cubeMxChipModels(projects.iocPath).catch(() => []) : [],
+            this.host._connectedProbes?.scan?.().catch(() => ({ devices: [] })) || { devices: [] }
+        ]);
+        const { elf, rejected } = chooseElf(images, {
+            arch: hasCustomTarget ? "" : "arm",
+            projectDir: projects.iocPath ? path.dirname(projects.iocPath) : ""
+        });
+        const model = models.length === 1 && models[0].length <= 128 ? models[0] : "";
+        let matches = [];
+        let uniqueChip = "";
+        let probeRsCatalogError = "";
+        if (model && this.host._nativeSamplingService?.listChips) {
+            try {
+                const chips = await this.host._nativeSamplingService.listChips(cwd);
+                matches = matchingProbeRsChips(model, chips);
+                const [first] = matches;
+                if (matches.length === 1 && matchingProbeRsChips(first.name.toUpperCase(), chips).length === 1)
+                    uniqueChip = first.name;
+            } catch (error) {
+                probeRsCatalogError = error.message || String(error);
+            }
+        }
+        const probeCandidates = [
+            ...new Set((inventory?.devices || []).map((device) => DEFAULT_CONFIGS[device.family]).filter(Boolean))
+        ];
+        return {
+            ...projects,
+            backend: "probe-rs",
+            elf,
+            elfRejected: rejected,
+            probeRsChip: uniqueChip,
+            probeRsChipCandidates: matches.map((chip) => chip.name),
+            ...(model ? { mcuModel: model } : {}),
+            ...(probeRsCatalogError ? { probeRsCatalogError } : {}),
+            mcu: "",
+            mcuCandidates: [],
+            mcuSource: projects.iocPath || "",
+            mcuUnavailable: "",
+            debugger: probeCandidates.length === 1 ? probeCandidates[0] : "",
+            probeCandidates
+        };
     }
     async exportCsv(params) {
         const panelId = params.panelId === undefined ? undefined : Number(params.panelId);
@@ -698,7 +753,7 @@ class AgentOperations {
                 const sessionHandlers = {
                     onConnectionConfirmed: () => {
                         if (
-                            session.options?.samplingBackend !== "probe-rs" &&
+                            !isProbeRsOptions(session.options) &&
                             !operationLease.released &&
                             this.readSession === session
                         )
@@ -846,7 +901,9 @@ class AgentOperations {
     }
     async _confirmExit(session) {
         if ((await session.stop()) === false)
-            throw Object.assign(new Error("OpenOCD exit has not been confirmed"), { code: "PROBE_EXIT_UNCONFIRMED" });
+            throw Object.assign(new Error("Hardware session exit has not been confirmed"), {
+                code: "PROBE_EXIT_UNCONFIRMED"
+            });
     }
 
     _reserveWriteConfirmation(session, lease, result) {
@@ -997,17 +1054,34 @@ class AgentOperations {
     }
     /** @param {{ intervalMs?: number }} params */
     async controlSampling(action, params = {}) {
+        const limits = this.host._sampling?._samplingLimits?.() || { minIntervalMs: 5, maxIntervalMs: 10000 };
+        const minMs = Number.isFinite(limits.minIntervalMs) && limits.minIntervalMs > 0 ? limits.minIntervalMs : 5;
+        const maxMs =
+            Number.isFinite(limits.maxIntervalMs) && limits.maxIntervalMs >= minMs ? limits.maxIntervalMs : 10000;
+        const intervalValid =
+            params?.intervalMs === undefined ||
+            (typeof params.intervalMs === "number" &&
+                Number.isFinite(params.intervalMs) &&
+                params.intervalMs >= minMs &&
+                params.intervalMs <= maxMs &&
+                (minMs >= 1 ? Number.isInteger(params.intervalMs) : true));
         if (
             !params ||
             typeof params !== "object" ||
             Array.isArray(params) ||
             Object.keys(params).some((key) => action !== "start" || key !== "intervalMs") ||
-            (params.intervalMs !== undefined &&
-                (!Number.isInteger(params.intervalMs) || params.intervalMs < 5 || params.intervalMs > 10000))
+            !intervalValid
         ) {
-            throw Object.assign(new Error("Sampling accepts only an integer intervalMs from 5 to 10000 on start"), {
-                code: "INVALID_PARAMS"
-            });
+            throw Object.assign(
+                new Error(
+                    minMs >= 1
+                        ? `Sampling accepts only an integer intervalMs from ${minMs} to ${maxMs} on start`
+                        : `Sampling accepts only a numeric intervalMs from ${minMs} to ${maxMs} on start`
+                ),
+                {
+                    code: "INVALID_PARAMS"
+                }
+            );
         }
         if (action === "start") {
             // Use the same watch union, probe ownership and UI notifications as the sidebar.
@@ -1043,7 +1117,7 @@ class AgentOperations {
         if (!session) return this._readPreparation || null;
         return Promise.resolve(session.stop()).then((closed) => {
             if (closed === false)
-                throw Object.assign(new Error("OpenOCD exit has not been confirmed"), {
+                throw Object.assign(new Error("Hardware session exit has not been confirmed"), {
                     code: "PROBE_EXIT_UNCONFIRMED"
                 });
             if (this.readSession === session) this.readSession = null;

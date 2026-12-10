@@ -55,13 +55,40 @@ function fieldText(value) {
     if (typeof value.executable === "string")
         return clip(value.version ? `${value.executable} (${value.version})` : value.executable);
     if (value.kind === "dap") return `debugger session ${value.sessionId || "(unknown)"}`;
-    if (value.algorithm)
+    if (value.algorithm) {
+        const parts = [value.algorithm];
+        if (value.targetUid) parts.push(`MCU UID ${value.targetUid}`);
+        if (value.speedKhz) parts.push(`${value.speedKhz} kHz`);
+        if (value.targetDescription) parts.push(`target YAML ${value.targetDescription}`);
+        return clip(parts.join(", "));
+    }
+    if (value.kind === "probe-rs")
         return clip(
-            value.targetUid ? `${value.algorithm}, MCU UID ${value.targetUid}, ${value.speedKhz} kHz` : value.algorithm
+            [
+                "probe-rs",
+                value.target,
+                value.probe && `via ${value.probe}`,
+                value.transport,
+                value.speedKhz && `${value.speedKhz} kHz`,
+                value.targetDescription && `target YAML ${value.targetDescription}`
+            ]
+                .filter(Boolean)
+                .join(" ")
         );
     if (value.kind === "openocd")
         return clip(
             [value.target, value.probe && `via ${value.probe}`, value.probeSerial && `serial ${value.probeSerial}`]
+                .filter(Boolean)
+                .join(" ")
+        );
+    if (value.backendId)
+        return clip(
+            [
+                value.backendId,
+                value.target,
+                (value.endpoint || value.probe) && `via ${value.endpoint || value.probe}`,
+                value.probeSerial && `serial ${value.probeSerial}`
+            ]
                 .filter(Boolean)
                 .join(" ")
         );

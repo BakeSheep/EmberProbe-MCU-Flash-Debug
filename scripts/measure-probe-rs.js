@@ -95,7 +95,7 @@ async function main() {
     const speedKhz = Number(speedText);
     assert.ok(Number.isInteger(speedKhz) && speedKhz > 0 && speedKhz <= 50000);
     const options = {
-        samplingBackend: "probe-rs",
+        backendId: "probe-rs",
         nativeExecutable: path.resolve(helper),
         native: {
             chip: plan.chip,

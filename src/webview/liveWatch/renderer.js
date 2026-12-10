@@ -111,8 +111,16 @@ var statusMsg = { key: "lw.ready" };
 var requestedFrequencyHz = CFG.frequencyHz;
 var unlimitedState = { enabled: false, active: false, limitedBy: null, suppressed: null };
 var frequencyPresets = [20, 50, 100, 200];
-// The slider's last notch (after the presets) is unlimited sampling.
-var UNLIMITED_NOTCH = frequencyPresets.length;
+var frequencySupportsUnlimited = true;
+const maxSliderNotch = () =>
+    frequencySupportsUnlimited ? frequencyPresets.length : Math.max(0, frequencyPresets.length - 1);
+const isUnlimitedNotch = (index) => frequencySupportsUnlimited && index === frequencyPresets.length;
+function syncFrequencyLimits() {
+    if (!samplingSpeedControl) return;
+    frequencyPresets = samplingSpeedControl.frequencyPresets();
+    frequencySupportsUnlimited = samplingSpeedControl.supportsUnlimited();
+    if (!frequencySupportsUnlimited && unlimitedState.enabled) unlimitedState.enabled = unlimitedState.active = false;
+}
 var frequencyDrag = null;
 var frequencyMotion = { selected: false, started: 0, lastFrame: -Infinity, image: null, still: false };
 var samplingBytesPerSecond = 0;
@@ -146,10 +154,11 @@ function applyArchiveBudget(budget) {
 function renderUnlimited(syncInput) {
     // Native pointer tracking owns the range until release; telemetry must not touch its value or bounds.
     if (frequencyDrag) return;
+    syncFrequencyLimits();
     var input = $("frequency"),
         slider = $("frequencyPreset"),
         field = $("frequencyField"),
-        unlimited = unlimitedState.enabled;
+        unlimited = frequencySupportsUnlimited && unlimitedState.enabled;
     if (syncInput === true || document.activeElement !== input)
         input.value = unlimited ? "-" : String(requestedFrequencyHz);
     var nearest = frequencyPresets.reduce(function (best, value, index) {
@@ -157,8 +166,8 @@ function renderUnlimited(syncInput) {
             ? index
             : best;
     }, 0);
-    var index = unlimited ? UNLIMITED_NOTCH : nearest,
-        max = UNLIMITED_NOTCH;
+    var max = maxSliderNotch(),
+        index = unlimited ? max : nearest;
     slider.max = String(max);
     slider.value = String(index);
     slider.setAttribute("aria-valuetext", unlimited ? t("lw.unlimited") : requestedFrequencyHz + " Hz");
@@ -167,12 +176,12 @@ function renderUnlimited(syncInput) {
         ticks.replaceChildren();
         for (var i = 0; i <= max; i++) {
             var tick = document.createElement("i");
-            tick.style.setProperty("--stop", String(i / max));
+            tick.style.setProperty("--stop", String(max > 0 ? i / max : 0));
             ticks.appendChild(tick);
         }
     }
     Array.from(ticks.children).forEach(function (tick, i) {
-        tick.title = i === UNLIMITED_NOTCH ? t("lw.unlimited") : frequencyPresets[i] + " Hz";
+        tick.title = isUnlimitedNotch(i) ? t("lw.unlimited") : frequencyPresets[i] + " Hz";
     });
     paintFrequencyPosition(index, false);
     $("frequencyToggle").setAttribute("aria-label", t("lw.frequencyPresets"));
@@ -185,13 +194,13 @@ function renderUnlimited(syncInput) {
     else field.title = unlimited ? t("lw.unlimitedTitle") : "";
 }
 function paintFrequencyPosition(position, preview) {
-    var max = UNLIMITED_NOTCH;
+    var max = maxSliderNotch();
     position = Math.round(Math.min(max, Math.max(0, position)));
     var index = Math.round(position),
-        unlimited = index === UNLIMITED_NOTCH,
+        unlimited = isUnlimitedNotch(index),
         track = $("frequencySlider");
     // The visible thumb and fill share the same coordinate and animation clock.
-    track.style.setProperty("--frequency-position", String(position / max));
+    track.style.setProperty("--frequency-position", String(max > 0 ? position / max : 0));
     Array.from($("frequencyTicks").children).forEach(function (tick, i) {
         tick.classList.toggle("selected", i <= position);
     });
@@ -211,32 +220,14 @@ function paintFrequencyPosition(position, preview) {
     }
 }
 function drawFrequencyMotion(now) {
-    if (!frequencyMotion.selected || $("frequencyPopup").hidden || document.hidden) return;
-    if (now - frequencyMotion.lastFrame < 1000 / 30) return;
-    var canvas = $("frequencyMotion");
-    var scale = Math.min(1.5, window.devicePixelRatio || 1);
-    var width = Math.min(384, Math.round(canvas.clientWidth * scale));
-    var height = Math.min(64, Math.round(canvas.clientHeight * scale));
-    if (!width || !height) return;
-    var still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
-    var resized = canvas.width !== width || canvas.height !== height;
-    if (frequencyMotion.image && still && frequencyMotion.still && !resized) return;
-    var ctx = canvas.getContext("2d");
-    if (!ctx) return;
-    if (!frequencyMotion.image || resized) {
-        canvas.width = width;
-        canvas.height = height;
-        frequencyMotion.image = ctx.createImageData(width, height);
-    }
-    window.EmberProbeSamplingRateMotion.paint(
-        frequencyMotion.image.data,
-        width,
-        height,
-        still ? 2 : (now - frequencyMotion.started) / 1000
+    if ($("frequencyPopup").hidden || document.hidden) return;
+    window.EmberProbeSamplingRateMotion.drawCanvas(
+        $("frequencyMotion"),
+        frequencyMotion,
+        now,
+        window.devicePixelRatio,
+        window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true
     );
-    ctx.putImageData(frequencyMotion.image, 0, 0);
-    frequencyMotion.lastFrame = now;
-    frequencyMotion.still = still;
 }
 function finishFrequencyDrag(commit) {
     if (!frequencyDrag) return;
@@ -258,9 +249,10 @@ function setFrequencyPopup(open, focusSlider) {
     if (open && focusSlider) $("frequencyPreset").focus();
 }
 function selectFrequencyPreset() {
+    var max = maxSliderNotch();
     var index = Math.round(Number($("frequencyPreset").value));
-    if (!Number.isInteger(index) || index < 0 || index > UNLIMITED_NOTCH) return;
-    if (index === UNLIMITED_NOTCH) {
+    if (!Number.isInteger(index) || index < 0 || index > max) return;
+    if (isUnlimitedNotch(index)) {
         if (!unlimitedState.enabled) {
             unlimitedState.enabled = true;
             post({ type: "setUnlimitedSampling", enabled: true });
@@ -2238,8 +2230,8 @@ window.EmberProbeMessages.connect(window, {
                 $("rate").title = "";
             }
         }
-        applyUnlimitedStatus(m);
         samplingSpeedControl.receiveStatus(m, { running: running, starting: false });
+        applyUnlimitedStatus(m);
         if (typeof m.actualHz === "number" && running) {
             $("rate").textContent = rateText(m.actualHz, m.bytesPerSecond);
         }
@@ -2247,8 +2239,9 @@ window.EmberProbeMessages.connect(window, {
         starting = false;
         updateRun();
         if (m.error && (m.key || m.message != null)) setStatusMsg(m, "error", "live");
+        else if (m.severity === "warning" && (m.key || m.message != null)) setStatusMsg(m, "warning", "live");
         else if (running) panelNotice("live", null);
-        !m.error && (m.key || m.message != null)
+        !m.error && m.severity !== "warning" && (m.key || m.message != null)
             ? setStatusMsg({ key: m.key, params: m.params, message: m.message })
             : setStatusKey(running ? "sb.sampling" : "sb.stopped");
     },
@@ -2330,7 +2323,7 @@ $("frequencyPreset").addEventListener("lostpointercapture", function (e) {
     if (frequencyDrag && e.pointerId === frequencyDrag.pointerId) finishFrequencyDrag(false);
 });
 $("frequencyPreset").addEventListener("keydown", function (e) {
-    var max = UNLIMITED_NOTCH;
+    var max = maxSliderNotch();
     var index = Math.round(Number(this.value));
     if (e.key === "Home") index = 0;
     else if (e.key === "End") index = max;
@@ -2453,7 +2446,10 @@ window.EmberProbeMessages.connect(window, {
         applyUnlimitedStatus(m);
         samplingSpeedControl.receiveStatus(m);
         applyArchiveBudget(m.archive);
-        if (running && Number.isFinite(m.actualHz)) $("rate").textContent = rateText(m.actualHz, m.bytesPerSecond);
+        if (running && Number.isFinite(m.actualHz)) {
+            $("rate").textContent = rateText(m.actualHz, m.bytesPerSecond);
+            $("rate").title = EmberProbeSamplingSpeedControl.rateTitle(m, requestedFrequencyHz, $("rate").title);
+        }
     },
     chartHistoryStatus: function (m) {
         if (historyClearPending || (m.historyRevision ?? 0) !== historyRevision) return;
@@ -2591,6 +2587,7 @@ window.EmberProbeMessages.connect(window, {
     },
     samplingSpeedConfig: function (m) {
         samplingSpeedControl.receiveConfig(m);
+        renderUnlimited();
     }
 });
 EmberProbePageZoom.create({

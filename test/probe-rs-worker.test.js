@@ -107,6 +107,50 @@ async function main() {
             assert.equal(session.ready, false);
         }
     });
+    await scenario("SamplingSession accepts canonical backendId probe-rs without legacy samplingBackend", async () => {
+        const degraded = [];
+        const samples = [];
+        const session = new NativeDebugSession(
+            {
+                backendId: "probe-rs",
+                nativeExecutable: process.execPath,
+                nativeArgs: [path.join(__dirname, "fixtures", "fake-native-sampler.js")],
+                native: { elfSha256: "sampling-fault" }
+            },
+            {
+                onSample: (batch) => samples.push(batch),
+                onDegraded: (error) => degraded.push(error)
+            }
+        );
+        assert.strictEqual(session.backendId, "probe-rs");
+        assert.deepStrictEqual(session.capabilities, {
+            read: true,
+            runtimeRead: false,
+            write: false,
+            peripherals: false,
+            rtt: false
+        });
+        const item = { name: "counter", address: 0x20000000, size: 4 };
+        const plan = {
+            graphItems: [item],
+            graphIntervalMs: 10,
+            ramSectionRanges: [{ start: 0x20000000, end: 0x20001000 }]
+        };
+        try {
+            await session.start();
+            assert.strictEqual(session.nativeDebugCleanupPending, true);
+            session.setSamplingPlan(plan);
+            assert.strictEqual(session.setSamplingEnabled(true), true);
+            await waitFor(() => degraded.length === 1);
+            assert.strictEqual(session.setSamplingEnabled(true), false);
+            session.setSamplingPlan(plan);
+            assert.strictEqual(session.pollingFailed, false);
+            assert.strictEqual(session.setSamplingEnabled(true), true);
+            await waitFor(() => samples.length > 0);
+        } finally {
+            assert.strictEqual(await session.stop(), true);
+        }
+    });
 }
 main()
     .then(() => console.log("probe-rs Worker integration passed"))

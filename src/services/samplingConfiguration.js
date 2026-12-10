@@ -2,7 +2,9 @@
 
 const path = require("path");
 const { CACHE_KEYS } = require("../cacheKeys");
-const { cubeMxChipModels, matchingProbeRsChips } = require("../autoDetect");
+const { cubeMxChipModels, elfImages, matchingProbeRsChips } = require("../autoDetect");
+const { chooseElf } = require("../hardware/targetDetection");
+const { cleanWindowsPath } = require("../validation");
 const {
     configuredBackend,
     configuredNativeHelper,
@@ -24,7 +26,10 @@ class SamplingConfiguration {
     constructor({ host, vscode }) {
         this.host = host;
         this.vscode = vscode;
-        this.requestedBackend = configuredBackend(vscode.workspace.getConfiguration("emberprobe"));
+        this.requestedBackend = configuredBackend(
+            vscode.workspace.getConfiguration("emberprobe"),
+            host?._backendRegistry
+        );
         this.activeBackend = this.requestedBackend;
         this.generation = 0;
     }
@@ -40,12 +45,14 @@ class SamplingConfiguration {
     }
     currentGeneration() {
         if (this.host._backendRouter) return this.host._backendRouter.currentGeneration();
-        this.observeBackend(configuredBackend(this.vscode.workspace.getConfiguration("emberprobe")));
+        this.observeBackend(
+            configuredBackend(this.vscode.workspace.getConfiguration("emberprobe"), this.host?._backendRegistry)
+        );
         return this.generation;
     }
     status() {
         const config = this.vscode.workspace.getConfiguration("emberprobe");
-        const requested = configuredBackend(config);
+        const requested = configuredBackend(config, this.host?._backendRegistry);
         const router = this.host._backendRouter;
         if (router) {
             const status = router.status();
@@ -145,12 +152,24 @@ class SamplingConfiguration {
     async selectBackend(preferred) {
         this.host._assertConnectionEditable({ mcu: true });
         const config = this.vscode.workspace.getConfiguration("emberprobe");
-        const current = configuredBackend(config);
+        const current = configuredBackend(config, this.host?._backendRegistry);
         const generation = this.currentGeneration();
-        const options = [
-            { label: "OpenOCD", value: "openocd", description: this.host._t("native.openocdFeatures") },
-            { label: "probe-rs", value: "probe-rs", description: this.host._t("native.ramFeatures") }
-        ];
+        const descriptions = {
+            openocd: this.host._t("native.openocdFeatures"),
+            "probe-rs": this.host._t("native.ramFeatures")
+        };
+        const registered = this.host._backendRegistry?.listByActivationMode?.("workspace-selected");
+        const options =
+            registered?.length > 0
+                ? registered.map((backend) => ({
+                      label: backend.displayName || backend.id,
+                      value: backend.id,
+                      description: descriptions[backend.id] || (backend.transportKinds || []).join(", ")
+                  }))
+                : [
+                      { label: "OpenOCD", value: "openocd", description: descriptions.openocd },
+                      { label: "probe-rs", value: "probe-rs", description: descriptions["probe-rs"] }
+                  ];
         for (const option of options) option.picked = option.value === current;
         const selected = preferred
             ? options.find((option) => option.value === preferred)
@@ -179,7 +198,8 @@ class SamplingConfiguration {
     }
     async saveChip(config, chip) {
         await config.update("probeRsChip", chip, this.vscode.ConfigurationTarget.Workspace);
-        if (configuredBackend(config) === "probe-rs") this.host._notices?.clear("config", AUTO_DETECT_COMMAND);
+        if (configuredBackend(config, this.host?._backendRegistry) === "probe-rs")
+            this.host._notices?.clear("config", AUTO_DETECT_COMMAND);
         await this.host.updateView();
     }
     canEditChip(interactive) {
@@ -225,6 +245,41 @@ class SamplingConfiguration {
                 params: { chip, project: path.basename(ioc) }
             });
         return true;
+    }
+    async detectElf(interactive, ioc = "") {
+        const workspaceState = this.host._context?.workspaceState;
+        if (!workspaceState || typeof this.vscode?.workspace?.findFiles !== "function") return null;
+        const currentElf = workspaceState.get(CACHE_KEYS.elfPath);
+        if (!interactive && currentElf) return null;
+        const config = this.vscode.workspace.getConfiguration("emberprobe");
+        const hasCustomTarget = Boolean(String(config.get("probeRsTargetDescription", "") || "").trim());
+        const images = await elfImages(this.vscode);
+        const { elf } = chooseElf(images, {
+            arch: hasCustomTarget ? "" : "arm",
+            projectDir: ioc ? path.dirname(ioc) : ""
+        });
+        if (!elf) return null;
+        const normalized = cleanWindowsPath(elf);
+        if (normalized !== currentElf) {
+            await workspaceState.update(CACHE_KEYS.elfPath, normalized);
+            await this.host._elfView?.refreshBindings?.();
+            await this.host.updateView?.();
+        }
+        return normalized;
+    }
+    async detectWorkspace(interactive) {
+        let chipResult = null;
+        let chipError = null;
+        try {
+            chipResult = await this.detectChip(interactive);
+        } catch (error) {
+            if (interactive) throw error;
+            chipError = error;
+        }
+        const ioc = this.host._context?.workspaceState?.get(CACHE_KEYS.iocPath, "") || "";
+        const elf = await this.detectElf(interactive, ioc).catch(() => null);
+        if (chipError) throw chipError;
+        return chipResult || (elf ? true : null);
     }
     reportChipDetectionFallback(ioc, model, ambiguous) {
         const key = !ioc

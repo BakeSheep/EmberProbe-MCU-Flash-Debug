@@ -274,6 +274,21 @@ function unpatchDescriptor() {
         assert.deepStrictEqual(renderSuggestions(["{{unknown}} {{method:}}"]).suggestedActions, [
             "{{unknown}} 对应的状态查询工具"
         ]);
+        for (const code of [
+            "BACKEND_UNSUPPORTED",
+            "BACKEND_BLOCKED",
+            "PROBE_CONFIGURATION_BUSY",
+            "FLASH_CONFIRMATION_REQUIRED",
+            "PROBE_RS_NOT_INSTALLED",
+            "XRDAP_UNSUPPORTED_PLAN",
+            "RTT_XRDAP_UNSUPPORTED"
+        ]) {
+            const diag = diagnosticForError({ code });
+            assert.notStrictEqual(diag.error.category, "unknown", `${code} must have a known diagnostic category`);
+        }
+        const forbidden = diagnosticForError({ code: "CONFIG_KEY_FORBIDDEN" });
+        assert.ok(forbidden.error.likelyCause.includes("probeRsChip"));
+        assert.ok(!forbidden.error.likelyCause.includes("openocdPath"));
 
         console.log("Agent diagnostics tests passed");
     } finally {

@@ -19,8 +19,7 @@ const OPENOCD_SETTING_KEYS = Object.freeze([
     "transport",
     "adapterSpeedKhz",
     "cmsisDapQuirk",
-    "samplingAdapterSpeedKhz",
-    "tclPort"
+    "samplingAdapterSpeedKhz"
 ]);
 
 /**
@@ -81,14 +80,14 @@ function createOpenOcdBackend(host, modules) {
             return [
                 {
                     id: "debugger",
-                    labelKey: "sb.debugger",
+                    labelKey: "sb.selectDebugger",
                     value: state?.get(CACHE_KEYS.debugger) || "",
                     required: true,
                     selectCommand: "mcu-vscode.selectDebugger"
                 },
                 {
                     id: "mcu",
-                    labelKey: "sb.mcuCore",
+                    labelKey: "sb.selectMcu",
                     value: state?.get(CACHE_KEYS.mcuCore) || "",
                     required: true,
                     selectCommand: "mcu-vscode.selectMcuCore"

@@ -12,6 +12,7 @@ const { verify: verifyProbeRs, verifyVsix: verifyProbeRsVsix } = require("./veri
 const { verifyOpenOcdVsix } = require("./verify-openocd-vsix");
 const { expectedFiles: driverFiles, verifyVsix: verifyDriverVsix } = require("./verify-driver-helper");
 const { verifySamplingTimerVsix } = require("./verify-sampling-timer-vsix");
+const { verifyStlVsix } = require("./verify-stl-vsix");
 
 const ROOT = path.resolve(__dirname, "..");
 const PROBE_RS_ROOT = path.join(ROOT, "resources/probe-rs");
@@ -91,6 +92,7 @@ async function packagePlatform(manifest, stageRoot, target, driver) {
     );
     if (target !== "win32-x64" && process.platform === "win32") await restoreUnixMode(file, helper);
     await verifyPlatformContents(file, target, manifest);
+    await verifyStlVsix(file);
     await verifyProbeRsVsix(file, PROBE_RS_ROOT, true, target);
     await verifyOpenOcdVsix(file, ROOT, target);
     await verifySamplingTimerVsix(file, ROOT, target);

@@ -580,6 +580,114 @@ async function fixture(state) {
             await f.close();
         }
     }
+
+    await scenario(
+        "peripheralConfigurationKey tracks probe-rs and xrdap settings and status gates write capabilities",
+        async () => {
+            const baseConfig = {
+                backend: "probe-rs",
+                debugger: "cmsis-dap.cfg",
+                mcu: "stm32h7x.cfg",
+                transport: "swd",
+                adapterSpeedKhz: 4000,
+                samplingAdapterSpeedKhz: 0,
+                probeRsChip: "STM32H750VB",
+                probeRsTargetDescription: "",
+                probeRsNativePath: "",
+                "xrdap.spec": "",
+                cmsisDapQuirk: "auto",
+                svd: "a.svd"
+            };
+            const baseKey = JSON.stringify(peripheralConfigurationKey(baseConfig, "/ws", null));
+            for (const change of [
+                { probeRsChip: "STM32F407VG" },
+                { probeRsTargetDescription: "custom.yaml" },
+                { probeRsNativePath: "/tools/probe-rs" },
+                { "xrdap.spec": "serial:COM7" },
+                { cmsisDapQuirk: "disable" }
+            ]) {
+                const nextKey = JSON.stringify(peripheralConfigurationKey({ ...baseConfig, ...change }, "/ws", null));
+                assert.notStrictEqual(nextKey, baseKey, `expected generation key change for ${JSON.stringify(change)}`);
+            }
+            const f = await fixture("none");
+            try {
+                f.setSampling({ capabilities: { peripherals: true, write: false } });
+                assert.strictEqual(f.access.status().canRead, true);
+                assert.strictEqual(f.access.status().canWrite, false);
+            } finally {
+                await f.close();
+            }
+            const r = await fixture("running");
+            try {
+                r.access.supportsRunningWrite = () => false;
+                assert.strictEqual(r.access.status().canRead, true);
+                assert.strictEqual(r.access.status().canWrite, false);
+            } finally {
+                await r.close();
+            }
+            // Composition assertCurrent enforces customBackend.isConnectionCurrent for probe-rs & custom backends.
+            const { createServices } = require("../src/composition");
+            const { createFixture } = require("./helpers/service-fixture");
+            const svcFixture = createFixture();
+            try {
+                let current = true;
+                const host = {
+                    _commandContext: () => ({
+                        cwd: svcFixture.temp,
+                        folder: svcFixture.vscode.workspace.workspaceFolders[0]
+                    }),
+                    _t: (k) => k,
+                    _lang: "en",
+                    _postProbeOperationStatus() {},
+                    _postConsumerStatuses() {},
+                    _postPeripheralDebugStatus() {},
+                    _syncDebugSampleContext() {},
+                    _postLive() {},
+                    updateView() {},
+                    _livePanels: new Map(),
+                    debugLaunch: {},
+                    _sampling: { intent: false, running: false, peripheralsChanged() {}, invalidateConsumerTypes() {} },
+                    _writes: { assertSessionCurrent() {}, sessionConnection: () => ({ probe: "p", target: "t" }) },
+                    _connectedProbes: {
+                        selection: () => ({ get: () => null }),
+                        assertDriverIdle() {},
+                        reveal() {},
+                        refresh: async () => {}
+                    },
+                    _agentOps: { withProbe: (h) => h({ session: null, source: "test" }) },
+                    readElfSymbols: () => ({ symbols: [], memory: { sections: [] } })
+                };
+                const context = {
+                    ...svcFixture.context,
+                    extensionPath: svcFixture.temp,
+                    globalStorageUri: { fsPath: svcFixture.temp }
+                };
+                const services = createServices(host, context, { vscode: svcFixture.vscode });
+                host._backendRouter = services.backendRouter;
+                host._probeConnectionService = services.probeConnectionService;
+                services.backendRegistry.register({
+                    id: "custom-bus",
+                    displayName: "Custom Bus",
+                    activationMode: "workspace-selected",
+                    transportKinds: ["tcp"],
+                    isConnectionCurrent: () => current,
+                    facets: {}
+                });
+                const customSession = { options: { backendId: "custom-bus" } };
+                services.peripheralAccessService.assertCurrent(customSession, false);
+                current = false;
+                assert.throws(() => services.peripheralAccessService.assertCurrent(customSession, false), {
+                    code: "PROBE_CONFIGURATION_CHANGED"
+                });
+                services.probeConnectionService.dispose();
+                await services.chartHistory.dispose();
+                await services.samplingArchive.dispose();
+            } finally {
+                svcFixture.dispose();
+            }
+        }
+    );
+
     console.log("Peripheral standalone/running/paused access, widths, approval, readback and generations passed");
 })().catch((error) => {
     console.error(error);

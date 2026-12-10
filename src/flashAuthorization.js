@@ -124,7 +124,7 @@ class FlashAuthorization {
         const saved = this._saved();
         const age = this.now() - (saved?.trustedAt ?? NaN);
         if (!saved || age < 0 || age >= this.trustTtlMs) return false;
-        const key = plan.backend === "probe-rs" && !plan.native?.targetUid ? "attachmentIdentity" : "identity";
+        const key = plan.backend === "probe-rs" && !plan.native?.speedKhz ? "attachmentIdentity" : "identity";
         return saved[key] === trustFingerprint(plan);
     }
 
@@ -189,8 +189,7 @@ class FlashAuthorization {
         if (!this.canRemember(plan)) throw invalid("This Flash operation or probe supports one-time permission only");
         const identity = flashTrustIdentity(plan);
         const native = plan.backend === "probe-rs";
-        if (native && (!plan.native?.targetUid || !plan.native.speedKhz))
-            throw invalid("Native Flash permission requires a verified MCU and link");
+        if (native && !plan.native?.speedKhz) throw invalid("Native Flash permission requires a verified link");
         await this.storage.update(this.storageKey, {
             trustedAt: this.now(),
             identity: trustFingerprint(plan),

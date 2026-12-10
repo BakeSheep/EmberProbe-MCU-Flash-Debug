@@ -24,7 +24,7 @@ class SamplingSession {
         this.nextId = 0;
         this.pending = new Map();
         this.capabilities =
-            options.samplingBackend === "probe-rs"
+            this.backendId === "probe-rs"
                 ? { read: true, runtimeRead: false, write: false, peripherals: false, rtt: false }
                 : options.capabilities || (this.backendId === "xrdap" ? { drainOnStop: true } : null);
         this.worker = new Worker(workerPath, {
@@ -32,7 +32,7 @@ class SamplingSession {
         });
         this.worker.on("message", (message) => {
             if (
-                options.samplingBackend === "probe-rs" &&
+                this.backendId === "probe-rs" &&
                 message.state?.generation !== this.generation &&
                 message.event === "onDegraded"
             )
@@ -48,7 +48,7 @@ class SamplingSession {
                 const { childPid } = message.state;
                 if (childPid === null || Number.isSafeInteger(childPid)) this.childPid = childPid;
                 this.stopped = message.state.stopped;
-                if (options.samplingBackend !== "probe-rs" || message.state.generation === this.generation)
+                if (this.backendId !== "probe-rs" || message.state.generation === this.generation)
                     this.pollingFailed = message.state.pollingFailed === true;
                 if (message.state.capabilities) this.capabilities = message.state.capabilities;
                 if (message.state.limits) this.limits = message.state.limits;
@@ -153,7 +153,7 @@ class SamplingSession {
             validateManagedReadPlan(new MultiRatePlan(plan).items);
         }
         this._samplingPlan = plan;
-        if (this.options.samplingBackend === "probe-rs") this.pollingFailed = false;
+        if (this.backendId === "probe-rs") this.pollingFailed = false;
         this.generation++;
         this.notify("setSamplingPlan", [plan]);
     }
@@ -228,7 +228,7 @@ class SamplingSession {
     async start() {
         const response = await this.request("start");
         this.nativeDebugCleanupPending =
-            this.mode === "debug" && this.options.samplingBackend === "probe-rs" && !!response.result?.gdbTarget;
+            this.mode === "debug" && this.backendId === "probe-rs" && !!response.result?.gdbTarget;
         this.samplingEnabled = response.state.samplingEnabled;
         return response.result;
     }
@@ -248,12 +248,7 @@ class SamplingSession {
         return (await this.request("readChip", args)).result;
     }
     async writeAndVerify(...args) {
-        if (
-            this.mode === "debug" &&
-            this.options.samplingBackend !== "probe-rs" &&
-            Array.isArray(args[0]) &&
-            args[0].length
-        )
+        if (this.mode === "debug" && this.backendId !== "probe-rs" && Array.isArray(args[0]) && args[0].length)
             validateManagedWritePlan(args[0]);
         return (await this.request("writeAndVerify", args)).result;
     }

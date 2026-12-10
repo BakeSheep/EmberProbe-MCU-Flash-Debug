@@ -8,7 +8,10 @@ const path = require("path");
 const { READ_ONLY_METHODS, OBSERVATION_METHODS } = require("../agent/client");
 const { workspaceOutputPath } = require("../fileIdentity");
 const { MAX_SERVER_COMMANDS: MAX_RTT_CHANNELS } = require("../rttControl");
-const { SETTING_SCHEMAS } = require("../workspaceSettings");
+const { SETTING_SCHEMAS, AGENT_FORBIDDEN_KEYS } = require("../workspaceSettings");
+const AGENT_CONFIG_SCHEMAS = Object.fromEntries(
+    Object.entries(SETTING_SCHEMAS).filter(([key]) => !AGENT_FORBIDDEN_KEYS.has(key))
+);
 const { MIN_FREQUENCY_HZ, MAX_FREQUENCY_HZ, XRDAP_MAX_FREQUENCY_HZ } = require("../samplingFrequency");
 
 const TOOLSETS = Object.freeze(["core", "debug", "cubemx"]);
@@ -44,11 +47,15 @@ const confirmation = {
 // probeSerial is passed through as a string without case or leading-zero changes.
 const flashPlan = {
     elf: str("ELF path; defaults to the workspace selection or the newest build."),
-    target: str("OpenOCD target script, e.g. target/stm32f4x.cfg; never guess it."),
-    probe: str("OpenOCD interface script, e.g. interface/stlink.cfg; never guess it."),
-    transport: str("Transport override.", { enum: ["auto", "swd", "jtag", "hla_swd", "hla_jtag"] }),
+    target: str(
+        "Target identifier (OpenOCD target script e.g. target/stm32f4x.cfg, or probe-rs MCU model); never guess it."
+    ),
+    probe: str("Interface script (OpenOCD e.g. interface/stlink.cfg) or probe family; never guess it."),
+    transport: str("Transport override (probe-rs flashing requires SWD).", {
+        enum: ["auto", "swd", "jtag", "hla_swd", "hla_jtag"]
+    }),
     probeSerial: str("USB serial exactly as reported; leave empty for a uniquely matched probe."),
-    adapterSpeedKhz: int("Adapter clock in kHz; 0 uses the script default.", 0, 2147483647)
+    adapterSpeedKhz: int("Adapter clock in kHz; 0 uses the backend default.", 0, 2147483647)
 };
 const variableItem = {
     anyOf: [
@@ -171,9 +178,13 @@ const TOOLS = [
         toolset: "core",
         title: "Read EmberProbe configuration",
         description:
-            "Read all EmberProbe settings plus the workspace ELF, debugger, MCU target, SVD and CubeMX project.",
+            "Read all EmberProbe settings plus the workspace ELF, debugger, MCU target, SVD, CubeMX project, and active hardware backend status/capabilities/limits.",
         methods: ["config.get"],
-        inputSchema: object({ resolveOpenOcd: bool("Include the resolved OpenOCD executable path") }),
+        inputSchema: object({
+            resolveOpenOcd: bool(
+                "Include the resolved OpenOCD executable path (or flash availability for non-OpenOCD backends)"
+            )
+        }),
         request: (args) =>
             args.resolveOpenOcd === undefined
                 ? { method: "config.get" }
@@ -184,12 +195,12 @@ const TOOLS = [
         toolset: "core",
         title: "Update EmberProbe configuration",
         description:
-            "Set EmberProbe configuration by key without the emberprobe. prefix. Tool paths, GDB scripts, external GDB, RTT file logging, and RTT channel mode overrides require confirmation in VS Code. Set only the values the user requested.",
+            "Set EmberProbe configuration by key without the emberprobe. prefix. Tool paths, GDB scripts, external GDB, xrdap.spec, RTT file logging, and RTT channel mode overrides require confirmation in VS Code. Backend selection and probe-rs chip/helper paths are edited in VS Code. Set only the values the user requested.",
         methods: ["config.set"],
         inputSchema: object(
             {
                 values: object({
-                    ...SETTING_SCHEMAS,
+                    ...AGENT_CONFIG_SCHEMAS,
                     elf: str("ELF path"),
                     debugger: str("OpenOCD interface script"),
                     mcu: str("OpenOCD target script"),
@@ -206,7 +217,7 @@ const TOOLS = [
         toolset: "core",
         title: "Discover workspace project files and scripts",
         description:
-            "Preview ELF recommendations, CubeMX .ioc/.ioc2 files, and matching OpenOCD target and interface scripts. Review candidates before applying settings with config_set.",
+            "Preview ELF recommendations, CubeMX .ioc/.ioc2 files, and matching target candidates (OpenOCD scripts or probe-rs MCU models/probes depending on the active backend). Review candidates before applying settings.",
         methods: ["project.discover"],
         inputSchema: object(),
         request: () => ({ method: "project.discover", timeoutMs: 60000 })
@@ -214,8 +225,9 @@ const TOOLS = [
     {
         name: "openocd_check",
         toolset: "core",
-        title: "Check the OpenOCD environment",
-        description: "Check the configured or bundled executable, resolved path, and reported version.",
+        title: "Check the hardware backend environment",
+        description:
+            "Check the configured or bundled OpenOCD executable, resolved path, and reported version. When a non-OpenOCD backend (such as probe-rs) is active, returns its backend status and health instead.",
         methods: ["openocd.check"],
         inputSchema: object(),
         request: () => ({ method: "openocd.check", timeoutMs: 60000 })
@@ -225,7 +237,7 @@ const TOOLS = [
         toolset: "core",
         title: "List debug probes",
         description:
-            "List attached USB debug probes with serials and driver state; the workspace's probe has selected: true.",
+            "List attached USB debug probes with serials and driver state (plus discovered network/serial endpoints when configured); the workspace's probe has selected: true.",
         methods: ["probe.list"],
         inputSchema: object({
             family: str("Probe family filter, e.g. stlink, jlink, cmsis-dap; default all"),
@@ -351,7 +363,7 @@ const TOOLS = [
         toolset: "core",
         title: "Verify firmware",
         description:
-            "Compare on-chip Flash with the ELF without programming. OpenOCD briefly halts the target. Requires approval unless covered by the workspace full-access grant.",
+            "Compare on-chip Flash with the ELF without programming. The active backend (OpenOCD or probe-rs) briefly halts the target. Requires approval unless covered by the workspace full-access grant.",
         methods: ["flash.authorize", "flash.verify"],
         kind: "flash",
         operation: "flash.verify",
@@ -422,7 +434,7 @@ const TOOLS = [
         toolset: "core",
         title: "Write variables",
         description:
-            "Write scalar RAM variables or typed dynamic member paths and read them back. Re-resolves pointers and container elements; rejects read-only targets. Requires the user's approval of the returned plan.",
+            "Write scalar RAM variables or typed dynamic member paths and read them back. Re-resolves pointers and container elements; rejects read-only targets. With probe-rs, standalone writes support aligned 32-bit fixed-address variables while sampling is active. Requires the user's approval of the returned plan.",
         methods: ["variables.write"],
         confirm: true,
         destructive: true,
@@ -711,7 +723,7 @@ const TOOLS = [
         toolset: "core",
         title: "Configure Live Watch sampling",
         description:
-            "Set persistent sampling options shared with Live Watch. Unlimited mode takes effect only in standalone sampling. Stop sampling before changing the SWD clock.",
+            "Set persistent sampling options shared with Live Watch. Unlimited mode takes effect only in standalone sampling when supported by the active backend. Stop sampling before changing the SWD clock.",
         methods: ["sampling.configure"],
         inputSchema: {
             ...object({
@@ -719,7 +731,7 @@ const TOOLS = [
                     type: "number",
                     minimum: MIN_FREQUENCY_HZ,
                     maximum: XRDAP_MAX_FREQUENCY_HZ,
-                    description: `Capped frequency in 0.1 Hz steps. OpenOCD supports up to ${MAX_FREQUENCY_HZ} Hz. XR-DAP supports up to ${XRDAP_MAX_FREQUENCY_HZ} Hz.`
+                    description: `Capped frequency in 0.1 Hz steps. OpenOCD and probe-rs support up to ${MAX_FREQUENCY_HZ} Hz. XR-DAP supports up to ${XRDAP_MAX_FREQUENCY_HZ} Hz.`
                 },
                 unlimited: bool("Request unlimited standalone sampling. Set false to return to capped mode."),
                 pointerExpandedOnly: bool("Sample runtime pointer paths only when opened in their waveform panel."),
@@ -742,13 +754,19 @@ const TOOLS = [
         toolset: "core",
         title: "Start or stop live sampling",
         description:
-            "Start persistent sampling, or stop it and cancel temporary Agent reads. intervalMs sets the waveform period in capped mode. Sidebar-only variables target 20 Hz. In unlimited mode, sampling_status reports the measured rate.",
+            "Start persistent sampling, or stop it and cancel temporary Agent reads. intervalMs sets the waveform period in capped mode (5..10000 ms for OpenOCD/probe-rs, down to 0.1 ms for XR-DAP). Sidebar-only variables target 20 Hz. In unlimited mode, sampling_status reports the measured rate.",
         methods: ["sampling.start", "sampling.stop"],
         hardware: true,
         inputSchema: object(
             {
                 action: str("Action", { enum: ["start", "stop"] }),
-                intervalMs: int("Waveform interval for start", 5, 10000)
+                intervalMs: {
+                    type: "number",
+                    description:
+                        "Waveform interval in ms for start (0.1..10000; OpenOCD/probe-rs enforce integer 5..10000).",
+                    minimum: 0.1,
+                    maximum: 10000
+                }
             },
             ["action"]
         ),
@@ -894,7 +912,7 @@ const TOOLS = [
         toolset: "debug",
         title: "Start the debugger",
         description:
-            "Start the built-in EmberProbe debug session for the workspace ELF. attach=true keeps the running firmware: it halts the core without reset or download, for inspecting a hung or misbehaving target.",
+            "Start the built-in EmberProbe debug session for the workspace ELF. attach=true keeps the running firmware: it halts the core without reset or download, for inspecting a hung or misbehaving target. Under probe-rs, non-attach launch is blocked for Agents: run flash_program first, then call debug_start with attach=true.",
         methods: ["debug.start"],
         hardware: true,
         inputSchema: object({

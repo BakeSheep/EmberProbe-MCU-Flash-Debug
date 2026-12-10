@@ -23,6 +23,7 @@ const CHIP_GROUPS = Object.freeze({
         "endian"
     ],
     debug: [
+        "backend",
         "probeName",
         "probeVersion",
         "probeHardwareVersion",

@@ -404,8 +404,8 @@ const DIAGNOSTICS = {
     ],
     CONFIG_KEY_FORBIDDEN: [
         "configuration",
-        "该配置键不允许通过 Agent Bridge 修改（如 openocdPath 可将探针调用引向任意可执行文件）。",
-        ["openocdPath 等安全敏感配置请在 VS Code 设置或 EmberProbe 侧边栏中由用户修改。"],
+        "该配置键不允许通过 Agent Bridge 修改（如 backend、samplingBackend、probeRsChip、probeRsNativePath、probeRsTargetDescription）。",
+        ["硬件后端及 probe-rs 芯片/helper 等安全敏感配置请在 VS Code 设置或 EmberProbe 侧边栏中由用户修改。"],
         false
     ],
     CONFIG_UPDATE_CANCELLED: [
@@ -649,6 +649,199 @@ const DIAGNOSTICS = {
         "没有找到要删除或切换的断点。",
         ["先使用 {{breakpoints}} 列出当前断点。"],
         false
+    ],
+    BACKEND_UNSUPPORTED: [
+        "backend",
+        "当前硬件后端不支持该操作。",
+        ["用 {{config}} 查看当前后端与能力矩阵，必要时由用户在侧边栏切换硬件后端后重试。"],
+        false
+    ],
+    BACKEND_BLOCKED: [
+        "backend",
+        "当前硬件后端尚未满足该操作的前置条件（如缺少芯片型号、helper 不可用或传输协议不匹配）。",
+        ["根据 message 与 details 在侧边栏完成后端配置或修复 helper 后重试。"],
+        false
+    ],
+    BACKEND_NOT_FOUND: [
+        "backend",
+        "请求的硬件后端未注册或不可用。",
+        ["用 {{config}} 确认已注册的硬件后端并重新选择。"],
+        false
+    ],
+    BACKEND_INVALID: ["backend", "硬件后端配置或连接标识无效。", ["检查后端设置与连接参数后重试。"], false],
+    PROBE_SESSION_MISSING: [
+        "probe_session",
+        "当前没有可用于该操作的活动硬件会话。",
+        ["先启动实时采样或调试会话后再重试。"],
+        false
+    ],
+    PROBE_SESSION_STALE: [
+        "probe_session",
+        "当前硬件会话已过期或所属连接已变更。",
+        ["重新读取状态或重连会话后再执行该操作。"],
+        false
+    ],
+    PROBE_CONFIGURATION_BUSY: [
+        "probe_busy",
+        "当前仍有活动的探针会话或待生效的后端切换，暂时不能修改连接配置或启动新操作。",
+        ["先停止当前采样、RTT 或调试会话，再修改配置或重试操作。"],
+        true
+    ],
+    PROBE_CONFIGURATION_CHANGED: [
+        "configuration",
+        "操作执行或准备期间，硬件后端或探针连接配置已发生变化。",
+        ["用 {{config}} 核对当前配置后重新发起操作。"],
+        true
+    ],
+    FLASH_CONFIRMATION_REQUIRED: [
+        "confirmation",
+        "在 probe-rs 后端下，烧录必须走显式 Flash 确认流程，不能通过无 attach 的 debug_start 隐式烧录。",
+        ["先调用 flash_program 完成带确认的烧录，再使用 debug_start（attach: true）附加调试。"],
+        false
+    ],
+    DEBUG_ELF_SESSION_MISMATCH: [
+        "configuration",
+        "当前工作区选中的 ELF 与 probe-rs 会话校验的固件不一致。",
+        ["用 {{config}} 重新选择与目标固件一致的 ELF，或重新烧录并重启会话。"],
+        false
+    ],
+    ENDPOINT_INVALID: [
+        "configuration",
+        "端点地址格式无效（支持 usb、usb:<serial>、tcp:<host>:<port>、serial:<path>）。",
+        ["核对端点格式并在设置中修正后重试。"],
+        false
+    ],
+    PROBE_RS_NOT_INSTALLED: [
+        "backend",
+        "未找到可用的 probe-rs helper 组件。",
+        ["在 VS Code 设置中检查 emberprobe.probeRsNativePath，重新安装对应平台扩展包，或切换回 OpenOCD 后端。"],
+        false
+    ],
+    PROBE_RS_PACKAGE_INVALID: [
+        "backend",
+        "内置 probe-rs helper 包校验失败或清单不完整。",
+        ["重新安装 EmberProbe 扩展，或在用户设置中指定有效的绝对路径 helper。"],
+        false
+    ],
+    PROBE_RS_HELPER_PATH_INVALID: [
+        "configuration",
+        "emberprobe.probeRsNativePath 必须是绝对路径。",
+        ["在用户设置中填入 probe-rs helper 的完整绝对路径，或留空使用内置版本。"],
+        false
+    ],
+    PROBE_RS_CHIP_REQUIRED: [
+        "configuration",
+        "尚未为 probe-rs 后端选择具体的 MCU 型号（emberprobe.probeRsChip）。",
+        ["请用户在 EmberProbe 侧边栏的 MCU 配置中选择精确的 probe-rs 芯片型号。"],
+        false
+    ],
+    PROBE_RS_TARGET_INVALID: [
+        "configuration",
+        "自定义 probe-rs 目标 YAML 文件不可读或超出限制。",
+        ["检查 emberprobe.probeRsTargetDescription 路径与文件大小后重试。"],
+        false
+    ],
+    PROBE_RS_CATALOG_INVALID: [
+        "backend",
+        "probe-rs helper 返回了无效的探针或芯片目录数据。",
+        ["检查 probe-rs helper 版本或切换回内置版本后重试。"],
+        false
+    ],
+    PROBE_RS_PROBE_AMBIGUOUS: [
+        "probe_selection",
+        "多个已连接的探针匹配同一 USB 身份，probe-rs 无法唯一区分。",
+        ["仅保留需要使用的一个探针后重新扫描并选择。"],
+        false
+    ],
+    PROBE_RS_PROBE_INVENTORY_INCOMPLETE: [
+        "probe_selection",
+        "USB 枚举未完成，无法确认所选探针身份。",
+        ["刷新已连接探针列表并确认 USB 连接稳定后重试。"],
+        true
+    ],
+    PROBE_RS_HELPER_OLD: [
+        "backend",
+        "当前 probe-rs helper 版本过旧，不支持该操作。",
+        ["更新扩展自带或用户配置的 probe-rs helper 后重试。"],
+        false
+    ],
+    PROBE_RS_FAILED: [
+        "target_connection",
+        "probe-rs helper 执行硬件操作失败。",
+        ["检查探针连接、芯片型号与目标供电，查看诊断详情后重试。"],
+        true
+    ],
+    PROBE_RS_TIMEOUT: [
+        "timeout",
+        "probe-rs helper 响应超时。",
+        ["先查询当前状态确认硬件状态，再检查探针连接或降低 SWD 时钟。"],
+        true
+    ],
+    XRDAP_NATIVE_UNAVAILABLE: [
+        "backend",
+        "当前平台或扩展包未加载可用的 XR-DAP 原生库。",
+        ["若同时支持 OpenOCD 将自动回退；否则请检查对应平台的扩展安装包。"],
+        false
+    ],
+    XRDAP_OPENOCD_UNAVAILABLE: [
+        "configuration",
+        "当前显式配置的 XR-DAP 端点没有对应的 OpenOCD 接口回退路径。",
+        ["核对 emberprobe.xrdap.spec 与探针连接，或在侧边栏选择匹配的 OpenOCD 接口脚本。"],
+        false
+    ],
+    XRDAP_UNSUPPORTED_FIRMWARE: [
+        "backend",
+        "当前 XR-DAP 探针固件不支持该采样或写入功能。",
+        ["升级 XR-DAP 探针固件，或使用 OpenOCD 回退模式。"],
+        false
+    ],
+    XRDAP_UNSUPPORTED_PLAN: [
+        "sampling",
+        "当前监视计划超出 XR-DAP 硬件采样约束（如超过 32 项或包含非 RAM 地址）。",
+        ["精简监视项至 32 个以内并仅监视可写 RAM 地址，或继续使用 OpenOCD 采样。"],
+        false
+    ],
+    XRDAP_IO: [
+        "target_connection",
+        "XR-DAP 传输层发生 I/O 通信错误。",
+        ["检查 USB/串口/TCP 链路稳定性与供电后重试。"],
+        true
+    ],
+    XRDAP_TIMEOUT: [
+        "timeout",
+        "XR-DAP 探针通信超时。",
+        ["检查探针连接与目标供电，必要时降低采样时钟频率后重试。"],
+        true
+    ],
+    XRDAP_PROTOCOL: [
+        "target_connection",
+        "XR-DAP 协议解析或帧同步异常。",
+        ["重新插拔探针或确认 XR-DAP 固件与扩展版本兼容后重试。"],
+        true
+    ],
+    XRDAP_TARGET: [
+        "target_connection",
+        "XR-DAP 访问目标 MCU 内存或 SWD 链路失败。",
+        ["检查目标供电、SWD 接线与复位状态后重试。"],
+        true
+    ],
+    XRDAP_STATUS: [
+        "target_connection",
+        "XR-DAP 返回了硬件错误状态。",
+        ["查看 details 中的底层状态并检查目标芯片连接。"],
+        true
+    ],
+    XRDAP_SAMPLING_STOPPED: [
+        "sampling",
+        "XR-DAP 探针端采样已停止。",
+        ["检查 sampling_status 并按需重新启动采样。"],
+        true
+    ],
+    RTT_XRDAP_UNSUPPORTED: [
+        "rtt",
+        "当前 XR-DAP 探针固件或 RTT 控制块配置不支持在 XR-DAP 上直接运行 RTT。",
+        ["配置精确 RTT 控制块地址或固件符号，或切换回 OpenOCD 采样后再启动 RTT。"],
+        false
     ]
 };
 
@@ -807,7 +1000,7 @@ function diagnosticForError(error, context = {}) {
     const preset = DIAGNOSTICS[code] || [];
     const details = { ...(error?.details || {}) };
     let retryable = error?.retryable ?? preset[3] ?? false;
-    let suggestedActions = error?.suggestedActions || preset[2] || ["保留本诊断并检查 EmberProbe/OpenOCD 日志。"];
+    let suggestedActions = error?.suggestedActions || preset[2] || ["保留本诊断并检查 EmberProbe 与当前硬件后端日志。"];
     // RTOS snapshots and paused-object inspection need a native emberprobe session; suggested actions must say how to
     // start one.
     if (requiresNativeSession(context.operation || details.method)) {

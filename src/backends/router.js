@@ -127,9 +127,10 @@ class BackendRouter {
             .filter((backend) => backend.facets.sampling && this._isOverlayCompatible(backend, activeOps));
         let merged = { ...base };
         for (const overlay of overlays) {
-            const available = overlay.facets.sampling.isAvailable?.(context);
+            const overlayContext = { ...context, primaryBackend: primary };
+            const available = overlay.facets.sampling.isAvailable?.(overlayContext);
             if (!available) continue;
-            const extra = normalizeSamplingLimits(overlay.facets.sampling.limits?.(context));
+            const extra = normalizeSamplingLimits(overlay.facets.sampling.limits?.(overlayContext));
             merged = {
                 ...merged,
                 minFrequencyHz: Math.min(merged.minFrequencyHz, extra.minFrequencyHz),

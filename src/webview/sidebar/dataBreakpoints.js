@@ -23,6 +23,7 @@
             epoch: null,
             available: false,
             backendAvailable: true,
+            backendReason: "",
             paused: false,
             sequence: 0,
             pending: new Map(),
@@ -252,7 +253,10 @@
             const title = t("sb.dataMenu");
             const card = menuCard(menu, title, s.backendAvailable);
             if (!s.backendAvailable) {
-                button(card, title, "", {}, { disabled: true });
+                const btn = button(card, title, "", {}, { disabled: true });
+                const reasonText = t(s.backendReason || "backend.dataBreakpoints");
+                btn.title = reasonText;
+                btn.setAttribute("aria-description", reasonText);
                 return;
             }
             if (!s.available) {
@@ -309,10 +313,13 @@
         function renderBackend(backend) {
             if (!backend) return;
             const s = get();
-            const capability = backend.capabilities?.dataBreakpoints?.state ?? "available";
-            const available = !backend.pending && backend.backend !== "probe-rs" && capability === "available";
-            if (s.backendAvailable === available) return;
+            const cap = backend.capabilities?.dataBreakpoints;
+            const capability = cap?.state ?? "available";
+            const available = !backend.pending && capability === "available";
+            const reason = backend.pending ? "backend.switchPending" : cap?.reason || "backend.dataBreakpoints";
+            if (s.backendAvailable === available && s.backendReason === reason) return;
             s.backendAvailable = available;
+            s.backendReason = reason;
             s.pending.clear();
             s.info = null;
             draw();

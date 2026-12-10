@@ -13,15 +13,20 @@ class SidebarDataBreakpoints {
     }
     status() {
         const session = this.bridge.activeSession;
+        const external = session?.configuration?.servertype === "external";
+        const capability = this.host?._samplingConfiguration?.status?.()?.capabilities?.dataBreakpoints;
+        const backendAllowed = external || !capability || capability.state === "available";
         return {
             sessionId: session?.type === "emberprobe" ? session.id : null,
             paused: this.bridge.paused,
             epoch: this.bridge.stopEpoch,
             available:
+                backendAllowed &&
                 session?.type === "emberprobe" &&
                 !this.bridge.conflict &&
                 !this.bridge.replBusy &&
-                !this.bridge.transitionKind
+                !this.bridge.transitionKind,
+            ...(backendAllowed ? {} : { backendReason: capability.reason || "backend.dataBreakpoints" })
         };
     }
     post(body = {}) {

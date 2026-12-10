@@ -241,6 +241,71 @@ function makePlan(overrides = {}) {
     assert.strictEqual(fingerprintWritePlan(plan), fingerprintWritePlan(makePlan()));
     assert.notStrictEqual(fingerprintWritePlan(plan), fingerprintWritePlan(makePlan({ bytes: [1, 2, 3, 4] })));
 
+    await scenario(
+        "probe-rs 24h workspace trust survives sampling restarts while one-time confirmations stay session-bound",
+        async () => {
+            const localValues = new Map();
+            const localStorage = {
+                get: (key, fallback) => (localValues.has(key) ? localValues.get(key) : fallback),
+                update: async (key, value) => localValues.set(key, value)
+            };
+            const nativeAuth = new WriteAuthorization(localStorage, { now: () => now });
+            const sessionConn = (overrides = {}) => ({
+                backendId: "probe-rs",
+                nativeConnectionId: overrides.sessionId ?? "session-1",
+                native: {
+                    vendorId: 0x0483,
+                    productId: 0x3748,
+                    serial: overrides.serial ?? "ST-1",
+                    chip: overrides.chip ?? "STM32H750VB",
+                    protocol: overrides.protocol ?? "swd",
+                    speedKhz: overrides.speedKhz ?? 4000,
+                    targetDescription: overrides.targetDescription ?? null
+                }
+            });
+            const plan1 = makePlan({ connection: sessionConn({ sessionId: "session-1" }) });
+            const plan2 = makePlan({ connection: sessionConn({ sessionId: "session-2" }) });
+            // Missing probe/target fails closed even if sessionId is present.
+            assert.throws(
+                () => nativeAuth.authorize(makePlan({ connection: { kind: "probe-rs", sessionId: "only-id" } })),
+                { code: "WRITE_CONNECTION_REQUIRED" }
+            );
+            const pending = nativeAuth.authorize(plan1);
+            assert.strictEqual(pending.authorized, false);
+            assert.deepStrictEqual(pending.response.choices, ["once", "workspace"]);
+            // Pending one-time confirmation stays bound to the originating session.
+            assert.throws(() => nativeAuth.authorize(plan2, { confirmationId: pending.response.confirmationId }), {
+                code: "WRITE_CONFIRMATION_INVALID"
+            });
+            const secondRequest = nativeAuth.authorize(plan1);
+            const approved = nativeAuth.authorize(plan1, {
+                confirmationId: secondRequest.response.confirmationId,
+                remember: true
+            });
+            assert.strictEqual(approved.authorized, true);
+            await nativeAuth.trustWorkspace(plan1);
+            // Restarted probe-rs session with the same physical probe/chip/config reuses 24h trust.
+            assert.strictEqual(nativeAuth.isTrusted(plan2), true);
+            assert.deepStrictEqual(nativeAuth.authorize(plan2), {
+                authorized: true,
+                mode: "workspace",
+                remember: false
+            });
+            for (const changed of [
+                { serial: "ST-2" },
+                { chip: "STM32F407VG" },
+                { protocol: "jtag" },
+                { speedKhz: 1000 },
+                { targetDescription: "custom.yaml" }
+            ]) {
+                assert.strictEqual(
+                    nativeAuth.isTrusted(makePlan({ connection: sessionConn({ sessionId: "session-3", ...changed }) })),
+                    false
+                );
+            }
+        }
+    );
+
     const flash = new FlashAuthorization({ createId: () => "flash-confirm", now: () => now });
     const flashPlan = {
         elf: { path: "firmware.elf", sha256: "abc123" },

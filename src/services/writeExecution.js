@@ -19,6 +19,7 @@ const { SYSTEM_CLOCK } = require("../samplingClock");
 const { prepareXrDapConnection, xrDapSessionConfig } = require("../xrdapControllerHelper");
 const { runtimeWriteRequests, resolveRuntimeWriteTargets, validateRuntimeWritePlan } = require("./runtimeWritePlan");
 const { assertNativeElf } = require("./nativeSamplingService");
+const { isProbeRsOptions } = require("./hardwareBackend");
 
 function nativeWriteUnavailable(key, message, code = "BACKEND_UNSUPPORTED") {
     return Object.assign(new Error(message), { code, i18nKey: key, retryable: false });
@@ -153,7 +154,7 @@ class WriteExecution {
                 ? this.host.debugLaunch.managedServer || this.host._debugBridge.activeSession
                 : session;
         if (!physical) throw Object.assign(new Error("No active write session"), { code: "PROBE_SESSION_MISSING" });
-        const backendId = physical?.options?.backendId || physical?.backendId;
+        const backendId = physical?.options?.backendId || physical?.backendId || physical?.options?.samplingBackend;
         const customBackend =
             backendId && backendId !== "openocd" ? this.host._backendRouter?.getBackend?.(backendId) : null;
         if (typeof customBackend?.isConnectionCurrent === "function") {
@@ -172,7 +173,7 @@ class WriteExecution {
         const physical = session === this.host._debugBridge ? this.host.debugLaunch.managedServer : session;
         const options = physical?.options;
         const backendId = options?.backendId || physical?.backendId;
-        const native = options?.samplingBackend === "probe-rs";
+        const native = isProbeRsOptions(options);
         const custom = backendId && backendId !== "openocd" && backendId !== "xrdap" && !native;
         let identity;
         if (custom) {
@@ -207,10 +208,7 @@ class WriteExecution {
     }
     nativeWriteSession() {
         const managed = this.host.debugLaunch.managedServer;
-        if (
-            managed?.options?.samplingBackend === "probe-rs" &&
-            this.host._debugBridge.agentStatus().state === "running"
-        )
+        if (isProbeRsOptions(managed?.options) && this.host._debugBridge.agentStatus().state === "running")
             return managed;
         return this.host._sampling.running ? this.host._sampling.session : null;
     }
@@ -220,7 +218,7 @@ class WriteExecution {
             return this.sessionConnection(this.host._debugBridge);
         if (this.host._samplingConfiguration?.status().backend === "probe-rs") {
             const session = this.nativeWriteSession();
-            if (session?.options?.samplingBackend !== "probe-rs")
+            if (!isProbeRsOptions(session?.options))
                 throw nativeWriteUnavailable(
                     "backend.nativeWriteNeedsSampling",
                     "Start probe-rs sampling before writing variables",
@@ -381,7 +379,7 @@ class WriteExecution {
             const read = async (address, size) => {
                 guard();
                 const items = [{ name: "dynamic-write-descriptor", address, size }];
-                if (session.options?.samplingBackend === "probe-rs") {
+                if (isProbeRsOptions(session.options)) {
                     const bytes = await session.readDescriptor(address, size);
                     guard();
                     return Buffer.from(bytes);
@@ -460,7 +458,7 @@ class WriteExecution {
                 throw runtimeWriteDisabledError();
             const status = this.host._sampling.status();
             if (status.mode !== "debug-running-sampling" || !status.canWrite)
-                throw Object.assign(new Error("Runtime writes require an active managed OpenOCD sampling session"), {
+                throw Object.assign(new Error("Runtime writes require an active managed sampling session"), {
                     code: "RUNTIME_WRITE_DISABLED"
                 });
             this.assertGroupedReadElf();

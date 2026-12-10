@@ -76,7 +76,9 @@ const RTT_ERROR_KEYS = Object.freeze({
     RTT_TARGET_BUDGET_EXCEEDED: "rtt.err.targetBudget",
     LIVE_READ_BUDGET_EXCEEDED: "rtt.err.targetBudget",
     PROBE_CONNECTION_BUSY_TIMEOUT: "rtt.err.targetBudget",
-    LIVE_READ_CANCELLED: "rtt.err.cancelled"
+    LIVE_READ_CANCELLED: "rtt.err.cancelled",
+    RTT_XRDAP_UNSUPPORTED: "rtt.err.xrdapUnsupported",
+    XRDAP_UNSUPPORTED_FIRMWARE: "rtt.err.xrdapFirmware"
 });
 
 const clampLogBytes = (value) => {

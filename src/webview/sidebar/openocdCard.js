@@ -51,16 +51,25 @@
                 dismissible: false
             });
         }
+        function clearStoredHealth() {
+            lastHealth = null;
+            if (uiState.sidebarStatus && "backendHealth" in uiState.sidebarStatus) {
+                delete uiState.sidebarStatus.backendHealth;
+                api?.setState?.(uiState);
+            }
+            clearNotice("global", "backend-health");
+        }
         function renderHealth(message) {
             const m = message || lastHealth;
             if (!m) return;
+            if (m.backendId && backendStatus?.backend && m.backendId !== backendStatus.backend) return;
+            const k = m.state || "checking",
+                busy = k === "checking" || k === "preparing";
+            if (k === "ready" || k === "hidden") return clearStoredHealth();
             lastHealth = m;
             uiState.sidebarStatus ||= {};
             uiState.sidebarStatus.backendHealth = m;
             api?.setState?.(uiState);
-            const k = m.state || "checking",
-                busy = k === "checking" || k === "preparing";
-            if (k === "ready") return clearNotice("global", "backend-health");
             const actions = busy
                 ? []
                 : (Array.isArray(m.actions) ? m.actions : []).map((entry) => ({
@@ -79,6 +88,7 @@
         }
         function renderBackendStatus(message) {
             if (!message || typeof message !== "object") return;
+            const previousBackend = backendStatus?.backend;
             backendStatus = message;
             uiState.sidebarStatus ||= {};
             uiState.sidebarStatus.backend = message;
@@ -94,8 +104,13 @@
             } else {
                 clearNotice("global", "backend-switch");
             }
-            if (message.backend === "openocd") clearNotice("global", "backend-health");
-            else render();
+            if (
+                message.backend === "openocd" ||
+                (previousBackend && previousBackend !== message.backend) ||
+                (lastHealth?.backendId && lastHealth.backendId !== message.backend)
+            )
+                clearStoredHealth();
+            if (message.backend !== "openocd") render();
         }
         return {
             render() {

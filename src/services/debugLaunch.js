@@ -10,6 +10,7 @@ const { SharedDebugGroup } = require("./sharedDebugGroup");
 const { resolvePrettyPrinting, configuredPrettyPrintingMode } = require("./prettyPrinting");
 const { normalizeDebugImages } = require("./debugImages");
 const { NativeDebugSession, validateNativeDebug, withDebugImages, assertDebugElf } = require("./nativeDebug");
+const { isProbeRsOptions } = require("./hardwareBackend");
 const { resolveExternalSettings } = require("./externalDebugService");
 const path = require("path");
 const { assertWriteIdentity } = require("../hardware/probeConnection");
@@ -63,9 +64,8 @@ class DebugLaunch {
         const mode =
             session.configuration.servertype === "external"
                 ? "external"
-                : session.configuration.__emberprobeNativeDebug === true
-                  ? "probe-rs"
-                  : "openocd";
+                : session.configuration.__emberprobeBackendId ||
+                  (session.configuration.__emberprobeNativeDebug === true ? "probe-rs" : "openocd");
         return new this._vscode.DebugAdapterExecutable(
             executable.command,
             [...(executable.args || []), "--emberprobe-mode=" + mode],
@@ -100,6 +100,7 @@ class DebugLaunch {
             this.startupFailureCleanedUp = false;
             const startup = configuration?.performanceTrace ? startupTrace() : null;
             const serverOptions = normalizeDebugServerOptions(configuration || {});
+            operation?.facet?.validateConfig?.(configuration || {}, serverOptions, undefined, request);
             const backend = this.host._samplingConfiguration;
             const native = (operation?.backend.id || backend?.status?.()?.backend) === "probe-rs";
             const backendGeneration = backend?.currentGeneration?.();
@@ -167,7 +168,19 @@ class DebugLaunch {
             if (this.host._shutdownPromise || this._vscode.workspace.isTrusted === false) return false;
             assertBackend();
             const svdPath = cleanWindowsPath(resolvedSvdPath);
-            if (!native) this._modules.openocdScripts.resolveOpenOcdLaunch(openocdPath, debuggerCfg, mcuCore);
+            if (!native) {
+                if (typeof operation?.facet?.resolveLaunch === "function") {
+                    operation.facet.resolveLaunch(
+                        openocdPath,
+                        debuggerCfg,
+                        mcuCore,
+                        undefined,
+                        this._modules.openocdScripts
+                    );
+                } else {
+                    this._modules.openocdScripts.resolveOpenOcdLaunch(openocdPath, debuggerCfg, mcuCore);
+                }
+            }
             if (serverOptions.serverGroup) {
                 const grouped = await this.prepareGroupedConfiguration({
                     folder: workspaceFolder,
@@ -233,6 +246,7 @@ class DebugLaunch {
                     cwd,
                     executable: elfPath,
                     gdbTarget: managed.gdbTarget,
+                    __emberprobeBackendId: operation?.backend.id || (native ? "probe-rs" : "openocd"),
                     ...(native
                         ? { __emberprobeNativeDebug: true, __emberprobeNativeElfSha256: managed.elfSha256 }
                         : {}),
@@ -870,13 +884,14 @@ class DebugLaunch {
     }
     reportRuntimeDegraded(server, error) {
         if (this.managedServer !== server) return;
-        const native = server.options?.samplingBackend === "probe-rs";
+        const native = isProbeRsOptions(server.options);
+        const source = server.options?.backendId || (native ? "probe-rs" : "openocd");
         this.host._postConsumerStatuses(
             {
                 mode: "debug-running-degraded",
                 key: error?.i18nKey || (native ? "live.nativeSamplingDegraded" : "live.debugTclDegraded"),
                 params: error?.i18nParams,
-                source: native ? "probe-rs" : "openocd",
+                source,
                 canRead: false,
                 canWrite: false,
                 snapshotReady: false,
@@ -892,7 +907,7 @@ class DebugLaunch {
         this.runtimeResumeTimer = null;
         const server = this.managedServer;
         if (!server || server.capabilities?.runtimeRead === false) return;
-        if (server.options?.samplingBackend === "probe-rs") {
+        if (isProbeRsOptions(server.options)) {
             const changingRtt = event.state === "transition" && ["reset", "repl"].includes(event.transition);
             if (changingRtt) this.host._rtt?.suspendForDebugTransition?.(server);
             server.invalidateTarget?.(!changingRtt);
@@ -900,7 +915,7 @@ class DebugLaunch {
         } else server.invalidateTarget?.();
         server.setSamplingEnabled(false);
         if (event.state !== "continued") return;
-        const source = server.options?.samplingBackend === "probe-rs" ? "probe-rs" : "openocd";
+        const source = server.options?.backendId || (isProbeRsOptions(server.options) ? "probe-rs" : "openocd");
         if (event.transition && !["continue", "repl"].includes(event.transition)) return;
         const epoch = event.epoch;
         this.runtimeResumeTimer = setTimeout(() => {
@@ -1099,7 +1114,7 @@ class DebugLaunch {
             this.managedServer
         ) {
             this.managedSessionId = session.id;
-            this.managedServer.invalidateTarget?.(this.managedServer.options?.samplingBackend === "probe-rs");
+            this.managedServer.invalidateTarget?.(isProbeRsOptions(this.managedServer.options));
             this.managedServer.setSamplingEnabled(false);
         }
         this.host._debugBridge.attach(session);
@@ -1153,7 +1168,7 @@ class DebugLaunch {
             matches &&
             message?.type === "response" &&
             message.command === "restart" &&
-            this.managedServer?.options?.samplingBackend === "probe-rs"
+            isProbeRsOptions(this.managedServer?.options)
         )
             this.host._rtt?.resumeAfterDebugTransition?.(this.managedServer);
     }

@@ -237,7 +237,9 @@
             onBackend(message) {
                 if (!message) return;
                 const unsupported =
-                    message.backend === "probe-rs" || message.capabilities?.rtos?.reason === "backend.rtos";
+                    message.capabilities?.rtos?.state === "unsupported" ||
+                    message.capabilities?.rtos?.reason === "backend.rtos" ||
+                    message.backend === "probe-rs";
                 if (unsupported) {
                     clearTimeout(refreshTimer);
                     state.backendUnsupported = true;

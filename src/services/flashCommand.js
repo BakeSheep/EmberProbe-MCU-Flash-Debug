@@ -20,8 +20,11 @@ async function runDownload(host, vscode, resource) {
         notify({ level: "error", titleKey: COMMAND_FAILURE_TITLES[cmd], error, detail });
         throw error;
     };
+    const router = host._backendRouter;
+    let flashResolved;
     try {
-        host._samplingConfiguration?.assertAvailable("flash");
+        if (router) flashResolved = router.requireOperation("flash");
+        else host._samplingConfiguration?.assertAvailable("flash");
     } catch (error) {
         return fail(error);
     }
@@ -39,16 +42,8 @@ async function runDownload(host, vscode, resource) {
     if (host._agentOps.readRunning) return warn("msg.agentReadBusy");
     if (host._chipInfoRunning) return warn("msg.chipBusyForDownload");
     if (host._sampling.starting) return warn("msg.liveBusyForDownload");
-    const router = host._backendRouter;
-    const backend = host._samplingConfiguration?.status?.()?.backend || "openocd";
+    const backend = flashResolved?.backend.id || host._samplingConfiguration?.status?.()?.backend || "openocd";
     const config = vscode.workspace.getConfiguration("emberprobe");
-    let flashResolved;
-    try {
-        flashResolved = router?.requireOperation("flash");
-    } catch (error) {
-        notify({ level: "error", titleKey: COMMAND_FAILURE_TITLES[cmd], error });
-        throw error;
-    }
     // Refuse before RTT and live watch are interrupted: a download that cannot reserve the probe changes nothing.
     try {
         host._probeCoordinator.assertAvailable("download", ["rtt", "liveWatch"]);
@@ -121,42 +116,41 @@ async function runDownload(host, vscode, resource) {
         const cleanElfPath = cleanWindowsPath(elfPath);
         const { cwd } = host._commandContext(resource);
         let connection;
-        await host._flashService.download(
-            vscode,
-            {
-                executable,
-                backend,
-                elf: cleanElfPath,
-                transport: config.get("transport", "auto"),
-                probe: debuggerCfg,
-                target: mcuCore,
-                prepare: async () => {
-                    router?.assertOperationCurrent(flashResolved, "flash");
-                    connection = await host._probeConnectionService.prepare(
-                        { executable, probe: debuggerCfg, target: mcuCore },
-                        true
-                    );
-                    router?.assertOperationCurrent(flashResolved, "flash");
-                    return connection;
-                },
-                onDownloaded: (image) =>
-                    host._firmwareRecord.record({
-                        ...image,
-                        connection: image.connection || { ...connection, probe: debuggerCfg, target: mcuCore }
-                    }),
-                assertActive: () => {
-                    host._samplingConfiguration?.assertAvailable("flash");
-                    if (downloadLease.released || host._debugBridge.hasAnySession)
-                        throw Object.assign(new Error("The debug probe is busy"), { code: "PROBE_BUSY" });
-                    if (host._context.workspaceState.get(CACHE_KEYS.elfPath) !== elfPath)
-                        throw Object.assign(new Error("The selected ELF changed"), {
-                            code: "PROBE_CONFIGURATION_CHANGED"
-                        });
-                },
-                cwd
+        const downloadOptions = {
+            executable,
+            backend,
+            elf: cleanElfPath,
+            transport: config.get("transport", "auto"),
+            probe: debuggerCfg,
+            target: mcuCore,
+            prepare: async () => {
+                router?.assertOperationCurrent(flashResolved, "flash");
+                connection = await host._probeConnectionService.prepare(
+                    { executable, probe: debuggerCfg, target: mcuCore },
+                    true
+                );
+                router?.assertOperationCurrent(flashResolved, "flash");
+                return connection;
             },
-            onProgress
-        );
+            onDownloaded: (image) =>
+                host._firmwareRecord.record({
+                    ...image,
+                    connection: image.connection || { ...connection, probe: debuggerCfg, target: mcuCore }
+                }),
+            assertActive: () => {
+                if (flashResolved) router.assertOperationCurrent(flashResolved, "flash");
+                else host._samplingConfiguration?.assertAvailable("flash");
+                if (downloadLease.released || host._debugBridge.hasAnySession)
+                    throw Object.assign(new Error("The debug probe is busy"), { code: "PROBE_BUSY" });
+                if (host._context.workspaceState.get(CACHE_KEYS.elfPath) !== elfPath)
+                    throw Object.assign(new Error("The selected ELF changed"), {
+                        code: "PROBE_CONFIGURATION_CHANGED"
+                    });
+            },
+            cwd
+        };
+        if (flashResolved) await flashResolved.facet.download(downloadOptions, onProgress);
+        else await host._flashService.download(vscode, downloadOptions, onProgress);
         if (connection && !host._downloadLease?.released) await host._probeConnectionService.recordSuccess(connection);
         downloaded = true;
         notify({ level: "success", key: "msg.downloadSuccess" });

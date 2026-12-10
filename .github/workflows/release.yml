@@ -73,7 +73,7 @@ jobs:
         run: node scripts/verify-driver-helper.js
 
       - name: Download native sampling backends
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: native-probe-rs-*
           merge-multiple: true

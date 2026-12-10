@@ -1,6 +1,6 @@
 {
   "all": true,
-  "include": ["src/**/*.js", "skills/**/*.js", "scripts/**/*.js", "test/hil/run-hil.js"],
+  "include": ["src/**/*.js", "scripts/**/*.js", "test/hil/run-hil.js"],
   "exclude": [
     "test/**",
     "src/extension.js",

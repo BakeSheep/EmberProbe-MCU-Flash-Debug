@@ -7,20 +7,14 @@ const { isDeepStrictEqual } = require("node:util");
 const { AjvJsonSchemaValidator } = require("@modelcontextprotocol/sdk/validation/ajv-provider.js");
 const { normalizeAdapterSpeed, normalizeCmsisDapQuirk } = require("../hardware/probeConnection");
 const { ELF_EXTENSIONS } = require("../hardware/targetDetection");
-const { SETTINGS, SETTING_SCHEMAS, HOST_CONFIRMATION_KEYS } = require("../workspaceSettings");
+const { SETTINGS, SETTING_SCHEMAS, HOST_CONFIRMATION_KEYS, AGENT_FORBIDDEN_KEYS } = require("../workspaceSettings");
 const { normalizeRttSettings, resolveControlBlock } = require("../rttControlBlock");
 const { resolvePrettyPrinting } = require("./prettyPrinting");
 const { normalizeExternalTarget } = require("./externalDebugService");
+const { validateXrDapSpec } = require("../xrdapControllerHelper");
 const { configuredBackend, configuredNativeHelper } = require("./hardwareBackend");
 
 const STATE_KEYS = { elf: "elfPath", svd: "svdPath", mcu: "mcuCore", debugger: "debugger", iocPath: "iocPath" };
-const AGENT_FORBIDDEN_KEYS = new Set([
-    "backend",
-    "samplingBackend",
-    "probeRsChip",
-    "probeRsNativePath",
-    "probeRsTargetDescription"
-]);
 let validateSettings;
 
 function normalizeSetting(key, value) {
@@ -28,6 +22,7 @@ function normalizeSetting(key, value) {
     if (key === "rtos") return normalizeRtos(value);
     if (key === "adapterSpeedKhz") return normalizeAdapterSpeed(value);
     if (key === "cmsisDapQuirk") return normalizeCmsisDapQuirk(value);
+    if (key === "xrdap.spec" && typeof value === "string") return value.trim();
     // Normalize values from callers that serialize these settings as strings.
     if ((key === "sampleFrequencyHz" || key === "tclPort") && typeof value === "string" && value.trim())
         return Number(value);
@@ -54,6 +49,7 @@ function validateSettingBehavior(settings, workspace) {
         throw Object.assign(new Error("The RTT log directory must exist"), { code: "INVALID_CONFIG_VALUE" });
     const externalTarget = settings["experimental.externalGdb.target"];
     if (externalTarget) normalizeExternalTarget(externalTarget);
+    if (settings["xrdap.spec"] !== undefined) validateXrDapSpec(settings["xrdap.spec"]);
     if (settings.prettyPrinterFiles)
         resolvePrettyPrinting({}, { prettyPrinterFiles: settings.prettyPrinterFiles }, workspace);
 }

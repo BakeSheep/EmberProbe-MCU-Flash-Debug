@@ -15,7 +15,10 @@ const modules = [
     "elfService.js",
     "peripheralViewService.js",
     "nativeDebug.js",
-    "nativeFlashService.js"
+    "nativeFlashService.js",
+    "nativeSamplingService.js",
+    "samplingConfiguration.js",
+    "samplingSessionLauncher.js"
 ];
 const thresholds = { lines: 80, statements: 80, functions: 75, branches: 65 };
 for (const name of modules) {
@@ -31,7 +34,20 @@ for (const suffix of [
     "/src/svdWorker.js",
     "/src/probeRsSession.js",
     "/src/probeRsPeripheral.js",
-    "/src/probeRsRtt.js"
+    "/src/probeRsRtt.js",
+    "/src/xrdapCore.js",
+    "/src/xrdapPlan.js",
+    "/src/xrdapRtt.js",
+    "/src/xrdapSession.js",
+    "/src/xrdapControllerHelper.js",
+    "/src/backends/contract.js",
+    "/src/backends/registry.js",
+    "/src/backends/router.js",
+    "/src/backends/workerRegistry.js",
+    "/src/backends/openocd/index.js",
+    "/src/backends/probeRs/index.js",
+    "/src/backends/xrdap/index.js",
+    "/src/backends/externalGdb/index.js"
 ]) {
     const entry = Object.entries(summary).find(([file]) => file.replace(/\\/g, "/").endsWith(suffix));
     if (!entry) throw new Error("Missing safety coverage: " + suffix);

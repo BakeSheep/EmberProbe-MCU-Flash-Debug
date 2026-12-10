@@ -294,7 +294,8 @@ class MainViewProvider {
         this._postProbeOperationStatus();
         if (!this._debugBridge) return;
         this._rtosViewService ||= new RtosViewService(this._debugBridge, {
-            isBackendUnsupported: () => this._samplingConfiguration?.status().backend === "probe-rs"
+            isBackendUnsupported: () =>
+                this._samplingConfiguration?.status().capabilities?.rtos?.state === "unsupported"
         });
         post(this._rtosViewService.status());
         const status = this._debugBridge.agentStatus();
@@ -314,7 +315,7 @@ class MainViewProvider {
         this._openOcdStatusService.post(status);
     }
     async refreshOpenOcdStatus(showChecking = true) {
-        if (this._samplingConfiguration?.status().backend === "probe-rs") {
+        if (this._samplingConfiguration?.status().backend !== "openocd") {
             this._openOcdStatusService.suppress?.();
             return null;
         }
@@ -335,7 +336,7 @@ class MainViewProvider {
         post(status);
         if (status.backend !== "openocd") {
             const health = this._backendRouter.healthStatus(status.backend);
-            if (health) post({ type: "backendHealthStatus", ...health });
+            post({ type: "backendHealthStatus", ...(health || { backendId: status.backend, state: "ready" }) });
         }
     }
     async _handleBackendHealthAction(backendId, action) {
@@ -429,6 +430,19 @@ class MainViewProvider {
         this.commandHandlers["mcu-vscode.selectBackend"] = () => this._samplingConfiguration.selectBackend();
         this.commandHandlers["mcu-vscode.switchToOpenOcd"] = () => this._samplingConfiguration.selectBackend("openocd");
         this.commandHandlers["mcu-vscode.selectProbeRsChip"] = () => this._samplingConfiguration.selectChip();
+        this.commandHandlers["mcu-vscode.configureTransport"] = async () => {
+            await vscode.commands.executeCommand("workbench.action.openSettings", "emberprobe.transport");
+            return true;
+        };
+        this.commandHandlers["mcu-vscode.configureHelper"] = async () => {
+            await vscode.commands.executeCommand("workbench.action.openSettings", "emberprobe.probeRsNativePath");
+            return true;
+        };
+        this.commandHandlers["mcu-vscode.stopProbeSession"] = async () => {
+            await Promise.all([this._sampling?.stop?.(), this._rtt?.stop?.(), this._agentOps?.stopReadIfRunning?.()]);
+            this._postBackendStatus();
+            return true;
+        };
         this.commandHandlers["mcu-vscode.selectMcuCore"] = async () => {
             this._assertConnectionEditable({ mcu: true });
             const configured = vscode.workspace.getConfiguration("emberprobe").get("openocdPath", "openocd");
@@ -478,6 +492,19 @@ class MainViewProvider {
         snapshot.svd = (await this._svdManager.peekBound())?.path || "";
         const selectedProbe = this._context ? this._connectedProbes.selection().get() : null;
         if (selectedProbe) snapshot.selectedProbe = selectedProbe;
+        if (this._backendRouter && this._samplingConfiguration) {
+            const status = this._samplingConfiguration.status();
+            snapshot.backendStatus = {
+                backend: status.backend,
+                requestedBackend: status.requestedBackend,
+                pending: status.pending,
+                displayName: status.displayName,
+                availableBackends: status.availableBackends,
+                samplingLimits: status.samplingLimits,
+                capabilities: status.capabilities,
+                health: status.backend !== "openocd" ? this._backendRouter.healthStatus(status.backend) : null
+            };
+        }
         return snapshot;
     }
     _assertConnectionEditable(values) {
@@ -490,6 +517,7 @@ class MainViewProvider {
             "adapterSpeedKhz",
             "cmsisDapQuirk",
             "samplingAdapterSpeedKhz",
+            "xrdap.spec",
             ...(this._backendRegistry?.allSettingKeys?.() || [])
         ]);
         const changed = Object.keys(values || {});
@@ -1286,8 +1314,13 @@ class MainViewProvider {
             }
             this._connectedProbes.startMonitor();
             // Retained documents do not initialize again. Replay environment changes missed while hidden.
-            sidebarWebview.postMessage({ type: "openocdStatus", ...this._openOcdStatusService.status });
             this._postBackendStatus((message) => sidebarWebview.postMessage(message));
+            if (
+                !this._samplingConfiguration ||
+                this._samplingConfiguration.status().backend === "openocd" ||
+                this._openOcdStatusService.status?.state === "hidden"
+            )
+                sidebarWebview.postMessage({ type: "openocdStatus", ...this._openOcdStatusService.status });
             if (this._lastAgentAccess) sidebarWebview.postMessage({ type: "agentAccess", ...this._lastAgentAccess });
             this.refreshOpenOcdStatus(false);
             this.legacySkillsCleanup().refresh().catch(console.error);
@@ -1308,7 +1341,7 @@ class MainViewProvider {
         const backend = this._samplingConfiguration?.status();
         const configured =
             backend?.backend === "probe-rs"
-                ? backend.chip
+                ? backend.chip && this._context.workspaceState.get(CACHE_KEYS.elfPath)
                 : this._context.workspaceState.get(CACHE_KEYS.elfPath) &&
                   this._context.workspaceState.get(CACHE_KEYS.debugger) &&
                   this._context.workspaceState.get(CACHE_KEYS.mcuCore);
@@ -1329,7 +1362,7 @@ class MainViewProvider {
     }
     async runAutoDetect(force) {
         const backend = this._samplingConfiguration?.status();
-        if (backend?.backend === "probe-rs") return this._samplingConfiguration.detectChip(!!force);
+        if (backend?.backend === "probe-rs") return this._samplingConfiguration.detectWorkspace(!!force);
         if (force) this._assertConnectionEditable({ debugger: true, mcu: true });
         const detectedIoc = await this._cubemxConfiguration.detectIoc({ interactive: !!force });
         const currentElf = this._context.workspaceState.get(CACHE_KEYS.elfPath);

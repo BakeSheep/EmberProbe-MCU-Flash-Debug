@@ -19,7 +19,11 @@ window.EmberProbeSidebarConfiguration = (() => {
     ]);
     const NOTICE_ACTIONS = {
         selectChip: { label: { key: "native.pickChip" }, command: "mcu-vscode.selectProbeRsChip" },
-        switchToOpenOcd: { label: { key: "backend.switchToOpenOcd" }, command: "mcu-vscode.switchToOpenOcd" }
+        switchToOpenOcd: { label: { key: "backend.switchToOpenOcd" }, command: "mcu-vscode.switchToOpenOcd" },
+        configureTransport: { label: { key: "backend.configureTransport" }, command: "mcu-vscode.configureTransport" },
+        configureHelper: { label: { key: "sb.selectPath" }, command: "mcu-vscode.configureHelper" },
+        installHelper: { label: { key: "sb.selectPath" }, command: "mcu-vscode.configureHelper" },
+        stopProbeSession: { label: { key: "sb.stop" }, command: "mcu-vscode.stopProbeSession" }
     };
     const BLOCKED_CONTROL = '[aria-disabled="true"][aria-describedby^="backend-notice-"]';
     function create({ document, t, setNotice, clearNotice }) {
@@ -42,7 +46,7 @@ window.EmberProbeSidebarConfiguration = (() => {
             if (!message) return;
             const backendValue = mcuConfigSection?.querySelector(`${backendRow} small`);
             const native = message.backend === "probe-rs";
-            if (backendValue) backendValue.textContent = native ? "probe-rs" : "OpenOCD";
+            if (backendValue) backendValue.textContent = message.displayName || (native ? "probe-rs" : "OpenOCD");
             const openocdTargetRow = mcuConfigSection?.querySelector('[data-command="mcu-vscode.selectMcuCore"]');
             if (openocdTargetRow) openocdTargetRow.hidden = native;
             const probeRsChipRow = mcuConfigSection?.querySelector('[data-command="mcu-vscode.selectProbeRsChip"]');
@@ -55,27 +59,35 @@ window.EmberProbeSidebarConfiguration = (() => {
             if (message.chip !== undefined)
                 showConfigValue('[data-command="mcu-vscode.selectProbeRsChip"]', message.chip);
             const next = new Map();
-            const addNotice = (area, reason, action) => {
+            const addNotice = (area, reason, action, level = "info") => {
                 const id = `backend-notice-${area}-${reason}`;
-                next.set(id, { area, reason, action });
+                const existing = next.get(id);
+                const resolvedLevel = existing?.level === "warning" || level === "warning" ? "warning" : "info";
+                next.set(id, { area, reason, action: action || existing?.action || null, level: resolvedLevel });
                 return id;
             };
             for (const [feature, featureArea, selector] of FEATURE_CONTROLS) {
                 const capability = message.capabilities?.[feature];
                 const reason = capability?.reason;
+                const skipDuplicatePending = message.pending && reason === "backend.switchPending";
                 const area = CONFIG_REASONS.has(reason) ? "config" : featureArea;
-                const id = reason && addNotice(area, reason, capability.action);
+                const level = capability?.state === "blocked" && reason !== "native.chipRequired" ? "warning" : "info";
+                const id = reason
+                    ? skipDuplicatePending
+                        ? "backend-notice-global-switch"
+                        : addNotice(area, reason, capability.action, level)
+                    : "";
                 const canStop = message.pending && (feature === "rtt" || feature === "sampling");
                 describeControls(selector, canStop ? "" : id);
             }
-            if (message.pending) addNotice("config", "backend.switchPending");
-            else if (message.legacy) addNotice("config", "backend.legacy");
+            if (!message.pending && message.legacy) addNotice("config", "backend.legacy", null, "warning");
             for (const [id, { area }] of state.notices) if (!next.has(id)) clearNotice(area, id);
-            for (const [id, { area, reason, action }] of next) {
-                if (state.notices.has(id) && state.notices.get(id).action === action && state.busy === busy) continue;
+            for (const [id, { area, reason, action, level }] of next) {
+                const prev = state.notices.get(id);
+                if (prev && prev.action === action && prev.level === level && state.busy === busy) continue;
                 const button = NOTICE_ACTIONS[action];
                 setNotice(area, id, {
-                    level: "info",
+                    level,
                     text: { key: reason },
                     actions: button ? [{ ...button, disabled: busy }] : [],
                     dismissible: false,

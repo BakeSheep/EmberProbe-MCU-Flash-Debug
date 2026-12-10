@@ -127,6 +127,61 @@
         // The connected probe the mock workspace uses and the J-Link USB drivers switched in this page.
         var probes = data.PROBES;
         var selectedProbe = probes[0].id;
+        var activeBackend = "openocd";
+        var probeRsChip = "STM32F407VGTx";
+        function mockBackendStatus() {
+            var native = activeBackend === "probe-rs";
+            var available = function () {
+                return { state: "available", backend: activeBackend, reason: null, action: null };
+            };
+            var unsupported = function (reason, action) {
+                return {
+                    state: "unsupported",
+                    backend: activeBackend,
+                    reason: reason,
+                    action: action || "switchToOpenOcd"
+                };
+            };
+            return {
+                type: "backendStatus",
+                backend: activeBackend,
+                displayName: native ? "probe-rs" : "OpenOCD",
+                requestedBackend: activeBackend,
+                pending: false,
+                chip: probeRsChip,
+                availableBackends: [
+                    { id: "openocd", displayName: "OpenOCD", transportKinds: ["usb", "tcp"] },
+                    { id: "probe-rs", displayName: "probe-rs", transportKinds: ["usb"] }
+                ],
+                capabilities: {
+                    sampling: available(),
+                    variables: available(),
+                    peripherals: available(),
+                    rtt: available(),
+                    flash: available(),
+                    debug: available(),
+                    attachDebug: available(),
+                    chip: available(),
+                    chipInfo: available(),
+                    autoDetect: available(),
+                    dataBreakpoints: native ? unsupported("backend.dataBreakpoints") : available(),
+                    rtos: native ? unsupported("backend.rtos") : available(),
+                    targetControl: native ? unsupported("backend.chip") : available(),
+                    fault: native ? unsupported("backend.fault") : available(),
+                    faultRead: native ? unsupported("backend.fault") : available(),
+                    targetScan: native ? unsupported(null, null) : available()
+                }
+            };
+        }
+        function postBackendStatus() {
+            send(mockBackendStatus());
+            if (activeBackend === "openocd") {
+                send({ type: "openocdStatus", state: "ready", key: "oc.readyVer", params: { version: "0.12.0" } });
+            } else {
+                send({ type: "openocdStatus", state: "hidden" });
+                send({ type: "backendHealthStatus", backendId: activeBackend, state: "ready" });
+            }
+        }
         // Auto forgets the saved device; the mock then uses the first probe as the automatic choice.
         var probeAutomatic = false;
         var probeDrivers = {};
@@ -172,8 +227,8 @@
 
         function sendInitialState() {
             configuration.publish();
+            postBackendStatus();
             send({ type: "agentAccess", enabled: agentAccessEnabled });
-            send({ type: "openocdStatus", state: "ready", key: "oc.readyVer", params: { version: "0.12.0" } });
             publishProbes();
             sendVariableList();
             send({ type: "sidebarWatchList", items: watchItems, resetValues: true });
@@ -1736,6 +1791,54 @@
                 case "mcu-vscode.selectMcuCore":
                 case "mcu-vscode.selectIoc":
                     configuration.select(cmd);
+                    break;
+                case "mcu-vscode.selectBackend":
+                    quickPick(
+                        {
+                            placeholder: tr("native.chooseBackend"),
+                            items: [
+                                { label: "OpenOCD", value: "openocd", description: tr("native.openocdFeatures") },
+                                { label: "probe-rs", value: "probe-rs", description: tr("native.ramFeatures") }
+                            ]
+                        },
+                        function (choice) {
+                            if (!choice) return send({ type: "commandCancelled", cmd: cmd });
+                            activeBackend = choice.value;
+                            postBackendStatus();
+                            send({ type: "commandSuccess", cmd: cmd });
+                        }
+                    );
+                    break;
+                case "mcu-vscode.switchToOpenOcd":
+                    activeBackend = "openocd";
+                    postBackendStatus();
+                    send({ type: "commandSuccess", cmd: cmd });
+                    break;
+                case "mcu-vscode.selectProbeRsChip":
+                    quickPick(
+                        {
+                            placeholder: tr("native.chooseChip"),
+                            items: ["STM32F407VGTx", "STM32H750VBTx", "STM32C593RGTx"].map(function (chip) {
+                                return { label: chip, value: chip };
+                            })
+                        },
+                        function (choice) {
+                            if (!choice) return send({ type: "commandCancelled", cmd: cmd });
+                            probeRsChip = choice.value;
+                            postBackendStatus();
+                            send({ type: "commandSuccess", cmd: cmd });
+                        }
+                    );
+                    break;
+                case "mcu-vscode.configureTransport":
+                case "mcu-vscode.configureHelper":
+                    send({ type: "commandSuccess", cmd: cmd });
+                    break;
+                case "mcu-vscode.stopProbeSession":
+                    stopSampling();
+                    stopRtt();
+                    postBackendStatus();
+                    send({ type: "commandSuccess", cmd: cmd });
                     break;
                 case "mcu-vscode.enableAgentAccess":
                 case "mcu-vscode.disableAgentAccess":

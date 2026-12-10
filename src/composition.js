@@ -63,6 +63,7 @@ const { ChartHistoryService } = require("./services/chartHistoryService");
 const { RttController } = require("./services/rttController");
 const { RttTerminalService } = require("./services/rttTerminalService");
 const { NativeSamplingService } = require("./services/nativeSamplingService");
+const { isProbeRsOptions } = require("./services/hardwareBackend");
 const { SamplingConfiguration } = require("./services/samplingConfiguration");
 const { createDefaultBackendRegistry, BackendRouter } = require("./backends");
 
@@ -193,7 +194,7 @@ function createProbeServices(host, context, vscode) {
         nativeSessionCurrent: (session) => host._nativeSamplingService.isCurrent(session.options),
         nativeSession: () =>
             [host.debugLaunch.managedServer, host._sampling.session, host._rtt?.currentNativeSession()].find(
-                (session) => session?.options?.samplingBackend === "probe-rs" && !session.stopped
+                (session) => isProbeRsOptions(session?.options) && !session.stopped
             ),
         nativeRead: (cwd) => host._nativeSamplingService.readChip(cwd),
         coordinator: probeCoordinator,
@@ -401,7 +402,7 @@ function createWorkspaceServices(host, context, vscode, fullAccess) {
         checker: openocdChecker,
         getLang: () => host._lang,
         onStatus: (status) => {
-            if (host._samplingConfiguration?.status().backend === "probe-rs") {
+            if (host._samplingConfiguration?.status().backend !== "openocd") {
                 if (status?.state === "hidden")
                     host._webviewView?.webview.postMessage({ type: "openocdStatus", state: "hidden" });
                 return;
@@ -443,6 +444,7 @@ function createWorkspaceServices(host, context, vscode, fullAccess) {
 function createAgentServices(host, context, vscode, { probeCoordinator, flashAuthorization, nativeFlash }) {
     const agentFlashService = new AgentFlashService({
         getConfig: () => host._configurationStore.snapshot(),
+        getSelectedProbe: () => host._connectedProbes.selection().get(),
         resolveExecutable: (executable) => host._resolveOpenOcdPath(executable),
         coordinator: probeCoordinator,
         authorization: flashAuthorization,
@@ -536,15 +538,37 @@ function createServices(host, context, { vscode }) {
         supportsRunning: () =>
             !!(
                 host.debugLaunch.managedServer?.capabilities?.runtimeRead &&
+                host.debugLaunch.managedServer?.capabilities?.peripherals !== false &&
+                host.debugLaunch.managedSessionId === host._debugBridge.activeSession?.id
+            ),
+        supportsRunningWrite: () =>
+            !!(
+                host.debugLaunch.managedServer?.capabilities?.runtimeRead &&
+                host.debugLaunch.managedServer?.capabilities?.peripherals !== false &&
+                host.debugLaunch.managedServer?.capabilities?.write !== false &&
                 host.debugLaunch.managedSessionId === host._debugBridge.activeSession?.id
             ),
         assertCurrent: (session, write) => {
             if (session === host._debugBridge) {
                 if (write) host._writes.assertSessionCurrent(session);
-            } else {
-                host._probeConnectionService.assertCurrent(session);
-                if (write) assertWriteIdentity(session.options);
+                return;
             }
+            const backendId = session?.options?.backendId || session?.backendId || session?.options?.samplingBackend;
+            const customBackend =
+                backendId && backendId !== "openocd" && backendId !== "xrdap"
+                    ? host._backendRouter?.getBackend?.(backendId)
+                    : null;
+            if (typeof customBackend?.isConnectionCurrent === "function") {
+                if (!customBackend.isConnectionCurrent(session)) {
+                    throw Object.assign(new Error("Backend connection settings changed; reconnect before continuing"), {
+                        code: "PROBE_CONFIGURATION_CHANGED"
+                    });
+                }
+                if (write && backendId !== "probe-rs") host._writes.sessionConnection(session);
+                return;
+            }
+            host._probeConnectionService.assertCurrent(session);
+            if (write) assertWriteIdentity(session.options);
         },
         connectionIdentity: (session) => ({
             workspace: host._commandContext().cwd,
@@ -556,7 +580,7 @@ function createServices(host, context, { vscode }) {
         }),
         quiescePaused: async () => {
             if (host.debugLaunch.managedServer && !(await host.debugLaunch.managedServer.waitForIdle(2000)))
-                throw Object.assign(new Error("OpenOCD access is still in progress"), {
+                throw Object.assign(new Error("Target access is still in progress"), {
                     code: "DEBUG_CONTROL_BUSY"
                 });
         },
@@ -592,6 +616,7 @@ function createServices(host, context, { vscode }) {
             peripheralWriteAuthorization.confirmations.clear();
             rttInputAuthorization.confirmations.clear();
             flashAuthorization.confirmations.clear();
+            host._notices?.clear("config", "mcu-vscode.autoDetect");
         },
         t: (key, params) => host._t(key, params)
     });
@@ -617,7 +642,8 @@ function createServices(host, context, { vscode }) {
         runtimeSampleHold: new RuntimeSampleHold(),
         samplingCoordinator: new SamplingCoordinator(),
         rtosViewService: new RtosViewService(debugBridge, {
-            isBackendUnsupported: () => host._samplingConfiguration?.status().backend === "probe-rs"
+            isBackendUnsupported: () =>
+                host._samplingConfiguration?.status().capabilities?.rtos?.state === "unsupported"
         }),
         agentPermissions,
         writeAuthorization,

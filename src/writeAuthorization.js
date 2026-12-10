@@ -9,14 +9,28 @@ const { normalizeTargetIdentity } = require("./chip/targetIdentity");
 function writeConnectionIdentity(connection) {
     if (!connection) return null;
     assertWriteIdentity(connection);
-    if (connection.samplingBackend === "probe-rs" || connection.kind === "probe-rs") {
+    if (
+        connection.backendId === "probe-rs" ||
+        connection.samplingBackend === "probe-rs" ||
+        connection.kind === "probe-rs"
+    ) {
+        const native = connection.native;
+        const vid = Number.isInteger(native?.vendorId) ? native.vendorId.toString(16).padStart(4, "0") : "";
+        const pid = Number.isInteger(native?.productId) ? native.productId.toString(16).padStart(4, "0") : "";
+        const probe = native && vid && pid ? `${vid}:${pid}:${native.serial}` : connection.probe;
+        const target = native?.chip || connection.target;
+        const transport = native?.protocol || connection.transport;
+        const targetDescription = native?.targetDescription || connection.targetDescription;
+        const speedKhz = native?.speedKhz ?? connection.speedKhz;
+        const sessionId = connection.nativeConnectionId || connection.sessionId;
         return {
             kind: "probe-rs",
-            probe: connection.native
-                ? `${connection.native.vendorId}:${connection.native.productId}:${connection.native.serial}`
-                : connection.probe,
-            target: connection.native?.chip || connection.target,
-            sessionId: connection.nativeConnectionId || connection.sessionId
+            probe: probe ? String(probe) : "",
+            target: target ? String(target) : "",
+            ...(transport ? { transport: String(transport) } : {}),
+            ...(targetDescription ? { targetDescription: String(targetDescription) } : {}),
+            ...(Number.isInteger(speedKhz) && speedKhz > 0 ? { speedKhz } : {}),
+            ...(sessionId ? { sessionId: String(sessionId) } : {})
         };
     }
     if (connection.backendId && connection.backendId !== "openocd" && connection.backendId !== "xrdap") {
@@ -50,11 +64,33 @@ function writeConnectionIdentity(connection) {
 }
 
 function connectionFingerprint(plan) {
+    /** @type {any} */
     const identity = writeConnectionIdentity(plan?.connection);
     if (!identity) return "";
     if ("backendId" in identity) {
         if (!hasConnectionTarget(identity)) return "";
-    } else if ("sessionId" in identity ? !identity.sessionId : !identity.probe || !identity.target) return "";
+    } else if (identity.kind === "dap") {
+        if (!identity.sessionId) return "";
+    } else if (!identity.probe || !identity.target) return "";
+    return JSON.stringify(identity);
+}
+
+// Workspace 24h trust binds to the stable physical probe/target/configuration identity rather than
+// ephemeral per-session UUIDs (such as probe-rs nativeConnectionId), so trust survives sampling restarts.
+function trustConnectionFingerprint(plan) {
+    /** @type {any} */
+    const identity = writeConnectionIdentity(plan?.connection);
+    if (!identity) return "";
+    if ("backendId" in identity) {
+        if (!hasConnectionTarget(identity)) return "";
+        return JSON.stringify(identity);
+    }
+    if (identity.kind === "dap") return identity.sessionId ? JSON.stringify(identity) : "";
+    if (!identity.probe || !identity.target) return "";
+    if (identity.kind === "probe-rs") {
+        const { sessionId: _sessionId, ...stable } = identity;
+        return JSON.stringify(stable);
+    }
     return JSON.stringify(identity);
 }
 
@@ -119,8 +155,8 @@ class WriteAuthorization {
             typeof sha256 === "string" &&
             sha256 &&
             trust.elfSha256 === sha256 &&
-            connectionFingerprint(plan) &&
-            trust.connection === connectionFingerprint(plan)
+            trustConnectionFingerprint(plan) &&
+            trust.connection === trustConnectionFingerprint(plan)
         );
     }
 
@@ -234,7 +270,8 @@ class WriteAuthorization {
                 "WRITE_CONFIRMATION_INVALID"
             );
         const elfSha256 = plan?.elfResult?.elf?.sha256;
-        if (typeof elfSha256 !== "string" || !elfSha256 || !connectionFingerprint(plan)) {
+        const trustConnection = trustConnectionFingerprint(plan);
+        if (typeof elfSha256 !== "string" || !elfSha256 || !trustConnection) {
             throw authorizationError(
                 "ELF fingerprint and connection identity are required to remember write permission",
                 "WRITE_CONFIRMATION_INVALID"
@@ -243,7 +280,7 @@ class WriteAuthorization {
         await this.storage.update(this.storageKey, {
             trustedAt: this.now(),
             elfSha256,
-            connection: connectionFingerprint(plan)
+            connection: trustConnection
         });
         return this.status(plan);
     }

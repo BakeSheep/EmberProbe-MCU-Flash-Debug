@@ -220,6 +220,64 @@ const { scenario } = require("./helpers/scenario");
         }
         assert.throws(() => offline["flash.execute"]({}), { code: "BACKEND_UNSUPPORTED" });
     });
+
+    await scenario(
+        "Non-OpenOCD routes handle openocd.check, config.get, debug.start and single-scan probe.list",
+        async () => {
+            let scans = 0;
+            const asserted = [];
+            const probeRsRoutes = createAgentRoutes({
+                _configurationSnapshot: async () => ({ backend: "probe-rs", openocdPath: "openocd" }),
+                _samplingConfiguration: {
+                    status: () => ({ backend: "probe-rs" }),
+                    assertAvailable: (feature) => {
+                        asserted.push(feature);
+                        if (feature === "flash") {
+                            throw Object.assign(new Error("Pending backend switch"), {
+                                code: "PROBE_CONFIGURATION_BUSY"
+                            });
+                        }
+                    }
+                },
+                _backendRouter: {
+                    healthStatus: (id) => ({ backendId: id, state: "missing", key: "backend.helperUnavailable" }),
+                    discoverEndpoints: async () => [
+                        { backendId: "xrdap", transportKind: "tcp", endpoint: "tcp:192.168.1.9:3240" }
+                    ]
+                },
+                _connectedProbes: {
+                    scan: async () => {
+                        scans++;
+                        return {
+                            available: true,
+                            devices: [{ id: "probe-rs:0483:3748:001", family: "stlink", vid: "0483", pid: "3748" }]
+                        };
+                    },
+                    selectedDeviceId: async (inventory) => inventory?.devices?.[0]?.id || ""
+                },
+                _debugControlService: { start: async (params) => ({ started: params }) }
+            });
+
+            const check = await probeRsRoutes["openocd.check"]();
+            assert.strictEqual(check.state, "not_active");
+            assert.strictEqual(check.backend, "probe-rs");
+            assert.strictEqual(check.health.state, "missing");
+
+            const cfg = await probeRsRoutes["config.get"]({ resolveOpenOcd: true });
+            assert.strictEqual(cfg.flashUnavailable.code, "PROBE_CONFIGURATION_BUSY");
+
+            const listed = await probeRsRoutes["probe.list"]({});
+            assert.strictEqual(scans, 1, "probe-rs probe.list scans once");
+            assert.strictEqual(listed.devices[0].selected, true);
+            assert.strictEqual(listed.endpoints.length, 1);
+
+            assert.throws(() => probeRsRoutes["debug.start"]({ attach: "yes" }), { code: "INVALID_PARAMS" });
+            assert.throws(() => probeRsRoutes["debug.start"]({}), { code: "FLASH_CONFIRMATION_REQUIRED" });
+            asserted.length = 0;
+            await probeRsRoutes["debug.start"]({ attach: true });
+            assert.deepStrictEqual(asserted, ["attachDebug"]);
+        }
+    );
     console.log("Agent route dispatch and peripheral write guards passed");
 })().catch((error) => {
     console.error(error);

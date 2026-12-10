@@ -32,6 +32,7 @@
         LIVE_READ_BUDGET_EXCEEDED: "rtt.err.targetBudget",
         PROBE_CONNECTION_BUSY_TIMEOUT: "rtt.err.targetBudget",
         LIVE_READ_CANCELLED: "rtt.err.cancelled",
+        RTT_TELEMETRY_UNSUPPORTED: "rtt.telemetryUnsupported",
         RTT_TELEMETRY_PENDING: "rtt.telemetryPending",
         RTT_NOT_RUNNING: "rtt.err.notRunning"
     };
@@ -56,7 +57,7 @@
         return svg;
     }
     // Telemetry that only says RTT has not sampled yet is not worth a notice; the cell's hover still says it.
-    const QUIET_TELEMETRY = new Set(["RTT_TELEMETRY_PENDING", "RTT_NOT_RUNNING"]);
+    const QUIET_TELEMETRY = new Set(["RTT_TELEMETRY_PENDING", "RTT_NOT_RUNNING", "RTT_TELEMETRY_UNSUPPORTED"]);
     function create({ api, t, uiState, setNotice, clearNotice }) {
         const section = document.getElementById("rttSection"),
             stateIcon = document.getElementById("rttState"),

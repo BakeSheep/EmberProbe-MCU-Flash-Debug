@@ -14,11 +14,13 @@ const FEATURES = {
     "variables.write": "variables",
     "variables.read": "variables",
     "variables.sample": "sampling",
+    "chip.read": "chip",
     "target.control": "targetControl",
     "fault.read": "fault",
     "peripherals.read": "peripherals",
     "peripherals.write": "peripherals",
-    "debug.start": "debug"
+    "probe.scan.targets": "targetScan",
+    "rtos.snapshot": "rtos"
 };
 
 function createAgentRoutes(host, probes = listProbes) {
@@ -39,15 +41,19 @@ function createAgentRoutes(host, probes = listProbes) {
         "config.get": async (params) => {
             const snapshot = await host._configurationSnapshot();
             if (params?.resolveOpenOcd === true) {
-                if (snapshot.backend === "probe-rs") {
-                    try {
-                        host._samplingConfiguration?.assertAvailable("flash");
-                        return snapshot;
-                    } catch (error) {
+                const isNonOpenOcd = typeof snapshot?.backend === "string" && snapshot.backend !== "openocd";
+                try {
+                    host._samplingConfiguration?.assertAvailable("flash");
+                } catch (error) {
+                    if (
+                        isNonOpenOcd ||
+                        ["PROBE_CONFIGURATION_BUSY", "BACKEND_BLOCKED", "BACKEND_UNSUPPORTED"].includes(error?.code)
+                    ) {
                         return { ...snapshot, flashUnavailable: { code: error.code, message: error.message } };
                     }
+                    throw error;
                 }
-                host._samplingConfiguration?.assertAvailable("flash");
+                if (isNonOpenOcd) return snapshot;
                 return {
                     ...snapshot,
                     resolvedOpenOcdPath: await host._agentFlashService.resolveOpenOcd(snapshot.openocdPath)
@@ -57,37 +63,69 @@ function createAgentRoutes(host, probes = listProbes) {
         },
         "probe.list": async (params = {}) => {
             const query = normalizeInventoryQuery(params);
-            const [inventory, selectedId] = await Promise.all([
-                host._samplingConfiguration?.status().backend === "probe-rs"
-                    ? host._connectedProbes.scan().then((native) => ({
-                          ...native,
-                          devices: native.devices.filter(
-                              (device) =>
-                                  matchesUsbIds(device, query.vidPid) &&
-                                  (query.family === "all" || device.family === query.family)
-                          )
-                      }))
-                    : listProbes(query.vidPid.length ? query : { family: query.family }),
-                // Resolved against every connected probe, so a filtered list cannot make a device look unique.
-                // The marker is informational; failing to resolve it never fails the listing.
-                Promise.resolve()
-                    .then(() => host._connectedProbes.selectedDeviceId?.())
-                    .catch(() => "")
-            ]);
-            if (typeof selectedId !== "string" || !selectedId || !Array.isArray(inventory?.devices)) return inventory;
+            const isProbeRs = host._samplingConfiguration?.status?.()?.backend === "probe-rs";
+            let inventory;
+            let selectedId = "";
+            if (isProbeRs) {
+                const native = await host._connectedProbes.scan();
+                inventory = {
+                    ...native,
+                    devices: (native.devices || []).filter(
+                        (device) =>
+                            matchesUsbIds(device, query.vidPid) &&
+                            (query.family === "all" || device.family === query.family)
+                    )
+                };
+                selectedId = await Promise.resolve()
+                    .then(() => host._connectedProbes.selectedDeviceId?.(native))
+                    .catch(() => "");
+            } else {
+                [inventory, selectedId] = await Promise.all([
+                    listProbes(query.vidPid.length ? query : { family: query.family }),
+                    // Resolved against every connected probe, so a filtered list cannot make a device look unique.
+                    // The marker is informational; failing to resolve it never fails the listing.
+                    Promise.resolve()
+                        .then(() => host._connectedProbes.selectedDeviceId?.())
+                        .catch(() => "")
+                ]);
+            }
+            const endpoints =
+                typeof host._backendRouter?.discoverEndpoints === "function"
+                    ? await Promise.resolve()
+                          .then(() => host._backendRouter.discoverEndpoints())
+                          .catch(() => [])
+                    : [];
+            const hasEndpoints = Array.isArray(endpoints) && endpoints.length > 0;
+            const markSelected = typeof selectedId === "string" && selectedId && Array.isArray(inventory?.devices);
+            if (!markSelected && !hasEndpoints) return inventory;
             return {
                 ...inventory,
-                devices: inventory.devices.map((device) =>
-                    String(device?.id || "").toUpperCase() === selectedId.toUpperCase()
-                        ? { ...device, selected: true }
-                        : device
-                )
+                ...(markSelected
+                    ? {
+                          devices: inventory.devices.map((device) =>
+                              String(device?.id || "").toUpperCase() === selectedId.toUpperCase()
+                                  ? { ...device, selected: true }
+                                  : device
+                          )
+                      }
+                    : {}),
+                ...(hasEndpoints ? { endpoints } : {})
             };
         },
         "probe.select": (params) => host._connectedProbes.selectForAgent(params),
         "probe.scan.targets": (params, context) => host._connectedProbes.scanTargets(params || {}, { context }),
         "project.discover": () => host._agentOps.discoverProject(),
-        "openocd.check": () => host._openOcdStatusService.checkEnvironment(false),
+        "openocd.check": () => {
+            const backend = host._samplingConfiguration?.status?.()?.backend;
+            if (typeof backend === "string" && backend !== "openocd") {
+                return {
+                    state: "not_active",
+                    backend,
+                    health: host._backendRouter?.healthStatus?.(backend) || null
+                };
+            }
+            return host._openOcdStatusService.checkEnvironment(false);
+        },
         "config.set": (params, context) => host._agentOps.setConfiguration(params.values || {}, context),
         "cubemx.detect": async () => {
             // Both generators are reported; the selected project file decides which one runs.
@@ -164,6 +202,10 @@ function createAgentRoutes(host, probes = listProbes) {
         },
         "debug.select": (params) => host._selectDebugSession(params || {}),
         "debug.start": (params) => {
+            if (params?.attach !== undefined && typeof params.attach !== "boolean")
+                throw Object.assign(new Error("attach must be boolean"), { code: "INVALID_PARAMS" });
+            const feature = params?.attach === true ? "attachDebug" : "debug";
+            host._samplingConfiguration?.assertAvailable(feature);
             if (host._samplingConfiguration?.status?.()?.backend === "probe-rs" && params?.attach !== true)
                 throw Object.assign(new Error("Use the Flash confirmation flow before attaching with probe-rs"), {
                     code: "FLASH_CONFIRMATION_REQUIRED",
@@ -187,7 +229,10 @@ function createAgentRoutes(host, probes = listProbes) {
         const handle = routes[method];
         routes[method] = (...args) => {
             const usesExternalDap =
-                (feature === "variables" || feature === "sampling" || feature === "peripherals") &&
+                (feature === "variables" ||
+                    feature === "sampling" ||
+                    feature === "peripherals" ||
+                    feature === "rtos") &&
                 externalDebug() &&
                 host._debugBridge.paused;
             if (!usesExternalDap) host._samplingConfiguration?.assertAvailable(feature);

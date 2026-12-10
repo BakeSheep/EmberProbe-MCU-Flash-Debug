@@ -50,5 +50,27 @@
         }
         return true;
     }
-    return { paint };
+    function drawCanvas(canvas, motion, now, dpr, reducedMotion) {
+        if (!motion.selected || now - motion.lastFrame < 1000 / 30) return false;
+        const scale = Math.min(1.5, dpr || 1);
+        const width = Math.min(384, Math.round(canvas.clientWidth * scale));
+        const height = Math.min(64, Math.round(canvas.clientHeight * scale));
+        if (!width || !height) return false;
+        const still = reducedMotion === true;
+        const resized = canvas.width !== width || canvas.height !== height;
+        if (motion.image && still && motion.still && !resized) return false;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return false;
+        if (!motion.image || resized) {
+            canvas.width = width;
+            canvas.height = height;
+            motion.image = ctx.createImageData(width, height);
+        }
+        paint(motion.image.data, width, height, still ? 2 : (now - motion.started) / 1000);
+        ctx.putImageData(motion.image, 0, 0);
+        motion.lastFrame = now;
+        motion.still = still;
+        return true;
+    }
+    return { paint, drawCanvas };
 });

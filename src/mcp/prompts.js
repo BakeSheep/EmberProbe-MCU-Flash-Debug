@@ -18,7 +18,7 @@ const PROMPTS = Object.freeze([
             "Use `project_discover`, `config_get` and `probe_list` if any input is unclear. Ask the user to resolve ambiguous ELF, device or target candidates.",
             "Check `sampling_status` and `debug_status` when probe ownership is unclear. Arrange for the probe to be released before flashing.",
             "Use `flash_program` for programming. It verifies the write and resets the target. Use `flash_verify` for a separately requested comparison with on-chip Flash, which briefly halts the target.",
-            "Report the selected ELF and SHA-256, target, probe and OpenOCD, then distinguish preflight, approval and the actual operation result. An unresolved hardware result needs investigation before another write."
+            "Report the selected ELF and SHA-256, hardware backend, target, probe (and OpenOCD path or custom target YAML when applicable), then distinguish preflight, approval and the actual operation result. An unresolved hardware result needs investigation before another write."
         ]
     },
     {
@@ -28,7 +28,7 @@ const PROMPTS = Object.freeze([
         toolset: "core",
         steps: [
             "Check the configured ELF with `config_get` if the firmware identity is unclear. Use `debug_status` to identify any active debug session.",
-            "Use `fault_read` for the Cortex-M fault registers and any available PC/LR symbolization. Follow its diagnostic if the selected target, live connection or session cannot provide the requested evidence.",
+            "Use `fault_read` for the Cortex-M fault registers and any available PC/LR symbolization (requires OpenOCD; check `config_get` if another backend is active). Follow its diagnostic if the selected target, live connection or session cannot provide the requested evidence.",
             "Report the registers, decoded fault and symbolized locations separately from your hypotheses. Treat missing or implausible addresses as inconclusive."
         ]
     },
@@ -61,7 +61,7 @@ const PROMPTS = Object.freeze([
         description: "Snapshot FreeRTOS tasks and inspect a task's stack and locals in a paused session.",
         toolset: "debug",
         steps: [
-            "Use `debug_status` and `rtos_status` to check for a supported native EmberProbe session. Ask before starting or pausing a session via `debug_start` or `debug_control`.",
+            "Use `debug_status` and `rtos_status` to check for a supported native EmberProbe session (OpenOCD or external GDB; RTOS inspection is unavailable with probe-rs). Ask before starting or pausing a session via `debug_start` or `debug_control`.",
             "In a paused session, use `rtos_snapshot` for FreeRTOS task state, priorities and estimated stack usage. Report unavailable stack estimates as such.",
             "Use `debug_inspect` to page through the requested task's stack, frame scopes and variable children. Refresh the snapshot and handles after execution resumes or the session changes."
         ]

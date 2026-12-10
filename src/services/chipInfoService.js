@@ -67,14 +67,16 @@ class ChipInfoService {
         return null;
     }
 
-    async readNative(forAgent) {
+    async readNative(forAgent, chipResolved = null) {
         if (this.running) return this.rejectBusy("chip.reading", "CHIP_READ_RUNNING", forAgent);
+        const router = this.getBackendRouter?.();
         const settings = this.nativeSettings();
         const session = this.nativeSession();
         let lease;
         this.readingNative = true;
         try {
             const assertCurrent = () => {
+                if (chipResolved && router) router.assertOperationCurrent(chipResolved, "chipInfo");
                 if (
                     settings !== this.nativeSettings() ||
                     session !== this.nativeSession() ||
@@ -88,7 +90,12 @@ class ChipInfoService {
             assertCurrent();
             if (!session) lease = this.coordinator.acquire("chipInfo");
             this.post({ state: "reading", key: "chip.reading" });
-            const observed = await (session ? session.readChip() : this.nativeRead(this.commandContext().cwd));
+            const cwd = this.commandContext().cwd;
+            const observed = await (session
+                ? session.readChip()
+                : chipResolved?.facet?.read
+                  ? chipResolved.facet.read({ cwd })
+                  : this.nativeRead(cwd));
             assertCurrent();
             const decoded = decodeCpuid(observed.cpuid);
             const info = {
@@ -137,7 +144,24 @@ class ChipInfoService {
     }
 
     async read(forAgent = false) {
-        if (this.nativeBackend?.()) return this.readNative(forAgent);
+        const router = this.getBackendRouter?.();
+        if (!router && this.nativeBackend?.()) return this.readNative(forAgent);
+        let chipResolved;
+        if (router) {
+            try {
+                chipResolved = router.requireOperation("chipInfo");
+            } catch (error) {
+                this.post({
+                    state: "error",
+                    key: error.i18nKey,
+                    message: error.message,
+                    diagnostic: serializeError(error)
+                });
+                if (forAgent) throw error;
+                return null;
+            }
+            if (chipResolved.backend.id === "probe-rs") return this.readNative(forAgent, chipResolved);
+        }
         const startedAt = Date.now();
         if (this.running) return this.rejectBusy("chip.reading", "CHIP_READ_RUNNING", forAgent);
         if (this.coordinator.isActive("download")) return this.rejectBusy("chip.busyDownload", "PROBE_BUSY", forAgent);
@@ -159,8 +183,6 @@ class ChipInfoService {
         });
         let diagnostics = null;
         try {
-            const router = this.getBackendRouter?.();
-            const chipResolved = router?.requireOperation("chipInfo");
             if (chipResolved && chipResolved.backend.id !== "openocd") {
                 await this.yieldRtt?.("chipInfo");
                 lease = this.coordinator.acquire("chipInfo");

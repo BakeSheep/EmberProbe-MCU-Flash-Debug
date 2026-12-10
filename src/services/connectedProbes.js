@@ -87,7 +87,12 @@ class ConnectedProbes {
         } catch (error) {
             const { inventory } = await systemPromise.catch(() => ({ inventory: {} }));
             if (error.code !== "PROBE_RS_NOT_INSTALLED") console.error("probe-rs inventory:", error.message);
-            return { ...inventory, available: false, devices: [] };
+            return {
+                ...inventory,
+                available: false,
+                devices: [],
+                ...(error?.code ? { error: { code: error.code, message: error.message } } : {})
+            };
         }
     }
     selection() {
@@ -137,14 +142,19 @@ class ConnectedProbes {
         void poll();
     }
     view(inventory) {
-        const debuggerCfg = this.host._context.workspaceState.get(CACHE_KEYS.debugger) || "";
+        const native = this.host._samplingConfiguration?.status?.().backend === "probe-rs";
+        const configuredDebugger = this.host._context.workspaceState.get(CACHE_KEYS.debugger) || "";
+        const supportedNativeFamily = ["cmsis-dap", "stlink", "jlink"].includes(
+            probeFamily({ probe: configuredDebugger })
+        );
+        const debuggerCfg = native && !supportedNativeFamily ? "" : configuredDebugger;
         const mcuCore = this.host._context.workspaceState.get(CACHE_KEYS.mcuCore) || "";
         const probeSerial = "";
         const successfulConnection = this.selection().get();
         const service = this.host._probeConnectionService;
         const view = {
-            debugger: debuggerCfg,
-            ...this.inventory().describe({ probe: debuggerCfg, probeSerial, successfulConnection }, inventory)
+            ...this.inventory().describe({ probe: debuggerCfg, probeSerial, successfulConnection }, inventory),
+            debugger: configuredDebugger
         };
         const aliasKeys = probeAliasKeys(inventory);
         const globalState = this.host._context.globalState;
@@ -205,7 +215,15 @@ class ConnectedProbes {
     // operation runs; a probe another program holds cannot be opened and keeps no reading, so neither shows a chip.
     async readTargets(origin = "") {
         if (origin !== "user") return false;
-        if (this.host._samplingConfiguration?.status().backend === "probe-rs") {
+        const status = this.host._samplingConfiguration?.status?.();
+        if (status?.capabilities?.targetScan?.state && status.capabilities.targetScan.state !== "available") {
+            if (status.capabilities?.chipInfo?.state === "available" || status.backend === "probe-rs") {
+                await this.host.readChipInfoAction();
+                return true;
+            }
+            return false;
+        }
+        if (status?.backend === "probe-rs") {
             await this.host.readChipInfoAction();
             return true;
         }
@@ -222,7 +240,11 @@ class ConnectedProbes {
                 code: "PROBE_SELECTION_INVALID"
             });
         const unavailable = (reason) => ({ state: "unavailable", reason, devices: [] });
-        if (this.host._samplingConfiguration?.status().backend === "probe-rs")
+        const status = this.host._samplingConfiguration?.status?.();
+        if (
+            status?.backend === "probe-rs" ||
+            (status?.capabilities?.targetScan?.state && status.capabilities.targetScan.state !== "available")
+        )
             return unavailable("BACKEND_UNSUPPORTED");
         const service = this.host._probeConnectionService;
         const state = this.host._context.workspaceState;
@@ -294,8 +316,8 @@ class ConnectedProbes {
         return this.host._backendRouter.discoverEndpoints(context);
     }
     // The connected device the workspace's next operation would use, or "" when none is selected.
-    async selectedDeviceId() {
-        const view = this.view(await this.scan());
+    async selectedDeviceId(inventory) {
+        const view = this.view(inventory || (await this.scan()));
         return view.state === "selected" ? view.deviceId : "";
     }
     // The list's card shows each J-Link's driver and switches it; only an operation the driver blocks notifies.

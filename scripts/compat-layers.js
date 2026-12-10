@@ -21,7 +21,31 @@ const COMPAT_LAYERS = Object.freeze([
         id: "probe-rs-sampling-backend-setting",
         purpose: "Explains that the previously experimental sampling-only setting requires an explicit backend choice",
         removeIn: "1.0.0",
-        sites: [{ file: "src/services/samplingConfiguration.js", marker: "samplingBackend" }]
+        sites: [
+            { file: "src/services/samplingConfiguration.js", marker: "samplingBackend" },
+            { file: "src/workspaceSettings.js", marker: '"samplingBackend"' }
+        ]
+    },
+    {
+        id: "backend-worker-legacy-id-fields",
+        purpose: "Accepts legacy samplingBackend and backend worker option fields alongside canonical backendId",
+        removeIn: "1.1.0",
+        sites: [
+            { file: "src/backends/workerRegistry.js", marker: "options?.samplingBackend || options?.backend" },
+            { file: "src/services/hardwareBackend.js", marker: "options?.samplingBackend" }
+        ]
+    },
+    {
+        id: "openocd-legacy-status-protocol",
+        purpose: "Retains the openocdStatus Webview message route alongside generic backendHealthStatus",
+        removeIn: "1.1.0",
+        sites: [{ file: "src/webview/sidebar/openocdCard.js", marker: "openocdStatus:" }]
+    },
+    {
+        id: "xrdap-rtt-shared-sampling-alias",
+        purpose: "Keeps the OpenOCD-specific RTT sharing check alongside generic requiresSharedSampling",
+        removeIn: "1.1.0",
+        sites: [{ file: "src/services/rttController.js", marker: "requiresSharedOpenOcdSampling" }]
     },
     {
         id: "legacy-agent-skills-cleanup",

@@ -253,8 +253,10 @@ async function testLiveWatch() {
     for (let i = 0; i < 5; i++) {
         simulator.tick();
         send({
-            type: "liveSample",
+            type: "chartValues",
             samples: simulator.scalarSamples(["g_sensor_temp", "g_motor_rpm", "g_bus_voltage"], Date.now()),
+            actualHz: 30,
+            bytesPerSecond: 1200,
             t: Date.now()
         });
         await sleep(30);

@@ -23,10 +23,14 @@ const { BackendRouter } = require("../src/backends/router");
 const {
     registerWorkerSessionFactory,
     unregisterWorkerSessionFactory,
+    hasWorkerSessionFactory,
+    getWorkerSessionFactory,
     createWorkerSession
 } = require("../src/backends/workerRegistry");
 const { createOpenOcdBackend } = require("../src/backends/openocd");
 const { OpenOcdRttTransport } = require("../src/backends/openocd/rttTransport");
+const { createProbeRsBackend } = require("../src/backends/probeRs");
+const { createXrDapBackend } = require("../src/backends/xrdap");
 const { createExternalGdbBackend } = require("../src/backends/externalGdb");
 const { createDefaultBackendRegistry } = require("../src/backends");
 const samplingWorker = require("../src/samplingWorker");
@@ -1176,15 +1180,62 @@ function mockSession(options, overrides = {}) {
         assert.ok(title.includes("USB Drops: 0"));
     });
 
-    // Run shared contract conformance suite against built-in OpenOCD & External GDB adapters.
-    const defaultHost = createStubHost();
+    // Run shared contract conformance suite against all built-in adapters.
+    const defaultHost = createStubHost({
+        _handleOpenOcdAction: async (action) => ({ action }),
+        _resolveOpenOcdPath: async () => "openocd",
+        _resolveTclPort: async () => 6666,
+        _commandContext: () => ({ cwd: process.cwd() }),
+        _flashService: { download: async (_vscode, options) => ({ downloaded: options.backend || "openocd" }) },
+        _chipInfoService: {
+            chipInfo: {
+                readChipInfo: async () => ({ core: "Cortex-M4" }),
+                controlTarget: async (_opts, action) => ({ action })
+            }
+        },
+        _faultService: { read: async () => ({ fault: true }) },
+        _probeDriverService: { kind: "driver-service" },
+        _externalDebug: { kind: "external-debug" },
+        _samplingConfiguration: {
+            nativeReasons: () => ({}),
+            selectBackend: async (id) => ({ selected: id })
+        },
+        _nativeSamplingService: {
+            helperIssue: () => null,
+            isCurrent: () => true,
+            prepareStandalone: async (cwd) => ({
+                backendId: "probe-rs",
+                cwd,
+                native: { chip: "STM32F407VGTx", vendorId: 0x0483, productId: 0x3748, serial: "066EFF00" }
+            }),
+            listChips: async () => [{ name: "STM32F407VGTx", family: "STM32F4", core: "Cortex-M4" }],
+            readChip: async () => ({ cpuid: 0x410fc241, targetName: "STM32F407VGTx" })
+        }
+    });
     const defaultVscode = createStubVscode({
         "experimental.externalGdb.enabled": true,
-        "experimental.externalGdb.target": "127.0.0.1:2331"
+        "experimental.externalGdb.target": "127.0.0.1:2331",
+        probeRsChip: "STM32F407VGTx",
+        "xrdap.spec": "tcp:192.168.1.25:3240"
     });
+    defaultVscode.commands = { executeCommand: async (...args) => args };
     const defaultRegistry = createDefaultBackendRegistry(defaultHost, { vscode: defaultVscode });
     assert.ok(defaultRegistry.has("openocd"));
+    assert.ok(defaultRegistry.has("probe-rs"));
+    assert.ok(defaultRegistry.has("xrdap"));
     assert.ok(defaultRegistry.has("external-gdb"));
+    for (const id of ["openocd", "probe-rs", "xrdap"]) {
+        assert.strictEqual(hasWorkerSessionFactory(id), true);
+        assert.strictEqual(typeof getWorkerSessionFactory(id), "function");
+    }
+    assert.strictEqual(getWorkerSessionFactory("nonexistent-backend"), null);
+    assert.throws(() => registerWorkerSessionFactory("", () => {}), { code: "BACKEND_INVALID" });
+    assert.throws(() => registerWorkerSessionFactory("bad-factory", /** @type {any} */ ("not-a-fn")), {
+        code: "BACKEND_INVALID"
+    });
+    assert.throws(() => createWorkerSession({ backendId: "missing-worker" }, {}), { code: "BACKEND_NOT_FOUND" });
+    assert.ok(createWorkerSession({ backendId: "probe-rs", native: {} }, {}));
+    assert.ok(createWorkerSession({ backendId: "xrdap" }, {}));
 
     await runBackendContractSuite("openocd", (h, m) => createOpenOcdBackend(h, m), {
         host: defaultHost,
@@ -1195,11 +1246,277 @@ function mockSession(options, overrides = {}) {
         ]
     });
 
+    await runBackendContractSuite("probe-rs", (h, m) => createProbeRsBackend(h, m), {
+        host: defaultHost,
+        modules: { vscode: defaultVscode },
+        sampleEndpoints: [{ transportKind: "usb", serial: "066EFF00", discoverySource: "usb" }]
+    });
+
+    await runBackendContractSuite("xrdap", (h, m) => createXrDapBackend(h, m), {
+        host: defaultHost,
+        modules: { vscode: defaultVscode },
+        sampleEndpoints: [
+            { transportKind: "tcp", endpoint: "192.168.1.25:3240", discoverySource: "manual" },
+            { transportKind: "serial", endpoint: "serial:COM7", discoverySource: "serial" }
+        ]
+    });
+
     await runBackendContractSuite("external-gdb", (h, m) => createExternalGdbBackend(h, m), {
         host: defaultHost,
         modules: { vscode: defaultVscode },
         sampleEndpoints: [{ transportKind: "tcp", endpoint: "192.168.1.10:2331", discoverySource: "manual" }]
     });
+
+    await scenario(
+        "Built-in backend adapters implement health, discovery, connection identity and facets",
+        async () => {
+            const openocd = defaultRegistry.get("openocd");
+            assert.deepStrictEqual(
+                openocd.configFields().map((f) => f.labelKey),
+                ["sb.selectDebugger", "sb.selectMcu"]
+            );
+            assert.strictEqual(openocd.checkHealth().state, "ready");
+            defaultHost._openOcdStatusService.status = { state: "missing" };
+            assert.strictEqual(openocd.checkHealth().actions.length, 2);
+            assert.deepStrictEqual(await openocd.handleHealthAction("check"), { action: "check" });
+            defaultHost._openOcdStatusService.status = { state: "ready" };
+            assert.strictEqual(
+                openocd.connectionIdentity({
+                    probe: "stlink.cfg",
+                    target: "stm32f4x.cfg",
+                    probeSerial: "066EFF",
+                    selectionIdentity: { kind: "usb", serial: "066EFF" }
+                }).backendId,
+                "openocd"
+            );
+            assert.strictEqual(openocd.isConnectionCurrent(null), false);
+            assert.strictEqual(openocd.isConnectionCurrent({ options: {} }), true);
+            defaultHost._resolvedProbeConnection = {
+                selectionIdentity: { kind: "tcp", endpoint: "127.0.0.1:6666" },
+                probe: "remote.cfg"
+            };
+            assert.strictEqual((await openocd.facets.discovery.discoverEndpoints()).length, 1);
+            assert.ok(await openocd.facets.discovery.prepareConnection({ probe: "stlink.cfg" }));
+            assert.ok(Array.isArray(await openocd.facets.discovery.listTargets()));
+            assert.ok(Array.isArray(await openocd.facets.discovery.listInterfaces()));
+            defaultHost._probeConnectionService.readTargetIdentity = () => ({ cpuid: 1 });
+            assert.deepStrictEqual(openocd.facets.discovery.readTargetIdentity({}), { cpuid: 1 });
+            const ocdOpts = await openocd.facets.sampling.prepareOptions({ intervalMs: 50, interactive: false });
+            assert.strictEqual(ocdOpts.backendId, "openocd");
+            class FakeSession {
+                constructor(opts, handlers) {
+                    this.options = opts;
+                    this.handlers = handlers;
+                }
+            }
+            assert.strictEqual(
+                openocd.facets.sampling.createSession({ port: 1 }, {}, FakeSession).options.backendId,
+                "openocd"
+            );
+            assert.deepStrictEqual(await openocd.facets.flash.download({ elf: "a.elf" }), { downloaded: "openocd" });
+            assert.throws(() => openocd.facets.debug.validateConfig({ servertype: "external" }, {}), /external/i);
+            assert.deepStrictEqual(openocd.facets.debug.validateConfig({ servertype: "openocd" }, { ok: 1 }), {
+                ok: 1
+            });
+            assert.strictEqual(
+                openocd.facets.debug.resolveLaunch("openocd", "p.cfg", "t.cfg", "swd", {
+                    resolveOpenOcdLaunch: (e, p, t, tr) => `${e}:${p}:${t}:${tr}`
+                }),
+                "openocd:p.cfg:t.cfg:swd"
+            );
+            assert.strictEqual(
+                openocd.facets.debug.createServer({ port: 1 }, {}, { OpenOcdDebugController: FakeSession }).options
+                    .backendId,
+                "openocd"
+            );
+            assert.deepStrictEqual(
+                openocd.facets.debug.allocatePorts(2, [], (n) => [n]),
+                [2]
+            );
+            const decorated = openocd.facets.debug.decorateLaunchConfig(
+                { request: "launch" },
+                { adapterSpeedKhz: 4000, profile: { kind: "tcp" } },
+                "stm32c5x.cfg"
+            );
+            assert.strictEqual(decorated.__emberprobeExplicitDownloadSpeed, true);
+            assert.strictEqual(decorated.__emberprobeBackendKind, "tcp");
+            const rttOpts = await openocd.facets.rtt.prepareOwnSessionOptions({ deferTclPort: true });
+            assert.strictEqual(rttOpts.backendId, "openocd");
+            assert.strictEqual(openocd.facets.rtt.createOwnSession({}, {}, FakeSession).options.backendId, "openocd");
+            assert.ok(openocd.facets.rtt.createTransport({ clock: new FakeClock() }));
+            assert.deepStrictEqual(await openocd.facets.chipInfo.read({}), { core: "Cortex-M4" });
+            assert.deepStrictEqual(await openocd.facets.chipInfo.control({}, "reset"), { action: "reset" });
+            assert.deepStrictEqual(await openocd.facets.fault.read({}), { fault: true });
+            assert.strictEqual(typeof openocd.facets.driver.isSupported(), "boolean");
+            assert.strictEqual(openocd.facets.driver.service(), defaultHost._probeDriverService);
+
+            const probeRs = defaultRegistry.get("probe-rs");
+            assert.deepStrictEqual(
+                probeRs.configFields().map((f) => f.labelKey),
+                ["native.chip"]
+            );
+            assert.strictEqual(probeRs.checkHealth().state, "ready");
+            defaultHost._nativeSamplingService.helperIssue = () => "backend.helperUnavailable";
+            assert.strictEqual(probeRs.checkHealth().state, "missing");
+            assert.deepStrictEqual(await probeRs.handleHealthAction("switchToOpenOcd"), { selected: "openocd" });
+            assert.strictEqual(await probeRs.handleHealthAction("configureHelper"), true);
+            assert.strictEqual((await probeRs.handleHealthAction("recheck")).state, "missing");
+            assert.strictEqual(await probeRs.handleHealthAction("unknown"), null);
+            defaultHost._nativeSamplingService.helperIssue = () => null;
+            assert.strictEqual(
+                probeRs.connectionIdentity({
+                    native: { vendorId: 0x0483, productId: 0x3748, serial: "066EFF00", chip: "STM32F407VGTx" }
+                }).probe,
+                "0483:3748:066EFF00"
+            );
+            assert.strictEqual(probeRs.isConnectionCurrent({ options: {} }), true);
+            assert.strictEqual((await probeRs.facets.discovery.discoverEndpoints()).length, 0);
+            assert.strictEqual((await probeRs.facets.discovery.listTargets()).length, 1);
+            assert.strictEqual((await probeRs.facets.discovery.prepareConnection()).backendId, "probe-rs");
+            assert.strictEqual(
+                (await probeRs.facets.sampling.prepareOptions({ intervalMs: 25 })).backendId,
+                "probe-rs"
+            );
+            assert.strictEqual(
+                probeRs.facets.sampling.createSession({}, {}, FakeSession).options.backendId,
+                "probe-rs"
+            );
+            assert.deepStrictEqual(await probeRs.facets.flash.download({ elf: "a.elf" }), { downloaded: "probe-rs" });
+            assert.strictEqual(
+                probeRs.facets.debug.createServer({}, {}, { NativeDebugSession: FakeSession }).options.backendId,
+                "probe-rs"
+            );
+            assert.ok(probeRs.facets.rtt.createTransport({ clock: new FakeClock() }));
+            assert.strictEqual((await probeRs.facets.rtt.prepareOwnSessionOptions()).backendId, "probe-rs");
+            assert.strictEqual(probeRs.facets.rtt.createOwnSession({}, {}, FakeSession).options.backendId, "probe-rs");
+            assert.strictEqual(
+                (await probeRs.facets.chipInfo.read({ cwd: process.cwd() })).targetName,
+                "STM32F407VGTx"
+            );
+
+            const xrdap = defaultRegistry.get("xrdap");
+            assert.strictEqual(
+                xrdap.connectionIdentity({
+                    probe: "cmsis-dap.cfg",
+                    target: "stm32f4x.cfg",
+                    spec: "serial:COM7",
+                    selectionIdentity: { kind: "serial", endpoint: "COM7", anonymous: true }
+                }).anonymous,
+                true
+            );
+            assert.strictEqual(
+                xrdap.connectionIdentity({
+                    probe: "cmsis-dap.cfg",
+                    selectionIdentity: {
+                        kind: "tcp",
+                        endpoint: "192.168.1.25:3240",
+                        serial: "XR-1",
+                        deviceId: "dev-1",
+                        sessionId: "sess-1"
+                    }
+                }).transportKind,
+                "tcp"
+            );
+            assert.strictEqual(xrdap.connectionIdentity({}).transportKind, "usb");
+            assert.strictEqual(xrdap.isConnectionCurrent(null), false);
+            assert.strictEqual(xrdap.isConnectionCurrent({ options: {} }), true);
+            const xrEndpoints = await xrdap.facets.discovery.discoverEndpoints();
+            assert.strictEqual(xrEndpoints.length, 1);
+            assert.strictEqual(xrEndpoints[0].endpoint, "tcp:192.168.1.25:3240");
+            assert.strictEqual(xrdap.facets.sampling.limits().maxClockKhz, 50000);
+            assert.strictEqual(xrdap.facets.sampling.isFallbackError({ code: "XRDAP_UNSUPPORTED_PLAN" }), true);
+            assert.strictEqual(xrdap.facets.sampling.isFallbackError({ code: "XRDAP_TIMEOUT" }), true);
+            assert.strictEqual(xrdap.facets.sampling.isFallbackError(null), false);
+            assert.strictEqual(xrdap.facets.sampling.canKeepSession({ activeItems: [] }), true);
+            assert.strictEqual(xrdap.facets.sampling.canUpgradeFrom("probe-rs", { activeItems: [] }), false);
+            assert.strictEqual(xrdap.facets.sampling.createSession({}, {}, FakeSession).options.backendId, "xrdap");
+            assert.ok(
+                xrdap.facets.rtt.createTransport({
+                    clock: new FakeClock(),
+                    control: async () => ({}),
+                    enqueue: (f) => f()
+                })
+            );
+            assert.strictEqual(
+                xrdap.resolveCapabilities({ session: { options: { backendId: "xrdap" } } }).rtt.state,
+                "available"
+            );
+            assert.strictEqual(
+                xrdap.resolveCapabilities({ session: { options: { backend: "xrdap" } } }).flash.state,
+                "unsupported"
+            );
+            const xrRouter = new BackendRouter({
+                registry: defaultRegistry,
+                getConfig: () => defaultVscode.workspace.getConfiguration("emberprobe")
+            });
+            defaultHost._backendRouter = xrRouter;
+            assert.strictEqual(xrdap.facets.sampling.isAvailable({ primaryBackend: { id: "probe-rs" } }), false);
+            defaultHost._debugBridge = { hasSession: true };
+            assert.strictEqual(xrdap.facets.sampling.isAvailable({ primaryBackend: { id: "openocd" } }), false);
+            assert.strictEqual(xrdap.facets.sampling.canHandle({}, { id: "openocd" }), false);
+            defaultHost._debugBridge = { hasSession: false };
+            const oneItem = [{ name: "v", address: 0x20000000, size: 4 }];
+            defaultHost._rtt = { requiresSharedOpenOcdSampling: () => true };
+            assert.strictEqual(xrdap.facets.sampling.canHandle({ activeItems: oneItem }, { id: "openocd" }), false);
+            defaultHost._rtt = { requiresSharedOpenOcdSampling: () => false };
+            assert.strictEqual(xrdap.facets.sampling.canHandle({ activeItems: [] }, { id: "openocd" }), false);
+            assert.strictEqual(xrdap.facets.sampling.canHandle({ activeItems: oneItem }, { id: "probe-rs" }), false);
+            defaultHost._sampling = {
+                host: defaultHost,
+                session: { options: { backend: "xrdap" } },
+                activeReadPlan: () => oneItem,
+                consumerTypes: () => ({ graphs: new Map(), sidebar: new Set() }),
+                unlimitedEnabled: () => false,
+                frequencyHz: 100,
+                intervalMs: 10
+            };
+            assert.strictEqual(xrRouter.samplingLimits().maxClockKhz, 50000);
+            assert.strictEqual(xrdap.facets.sampling.canHandle({ activeItems: oneItem }, { id: "openocd" }), true);
+            assert.strictEqual(typeof xrdap.facets.sampling.canKeepSession({ activeItems: [] }), "boolean");
+            await assert.rejects(xrdap.facets.sampling.prepareOptions({ activeItems: oneItem }), {
+                code: "XRDAP_UNSUPPORTED_PLAN"
+            });
+            const noOpenOcdXrDap = createXrDapBackend(
+                { _backendRouter: { getBackend: () => null } },
+                { vscode: createStubVscode({ "xrdap.spec": "usb:0" }) }
+            );
+            assert.deepStrictEqual(await noOpenOcdXrDap.facets.discovery.discoverEndpoints(), []);
+            await assert.rejects(noOpenOcdXrDap.facets.sampling.prepareOptions({}), { code: "BACKEND_NOT_FOUND" });
+            const serialXrDap = createXrDapBackend(defaultHost, {
+                vscode: createStubVscode({ "xrdap.spec": "serial:COM7" })
+            });
+            assert.strictEqual((await serialXrDap.facets.discovery.discoverEndpoints())[0].transportKind, "serial");
+            const badSpecXrDap = createXrDapBackend(defaultHost, {
+                vscode: createStubVscode({ "xrdap.spec": "tcp:bad host" })
+            });
+            assert.deepStrictEqual(await badSpecXrDap.facets.discovery.discoverEndpoints(), []);
+            const unknownSpecXrDap = createXrDapBackend(defaultHost, {
+                vscode: createStubVscode({ "xrdap.spec": "unknown:spec" })
+            });
+            assert.deepStrictEqual(await unknownSpecXrDap.facets.discovery.discoverEndpoints(), []);
+            delete defaultHost._sampling;
+            delete defaultHost._debugBridge;
+            delete defaultHost._rtt;
+
+            const external = defaultRegistry.get("external-gdb");
+            assert.strictEqual(external.resolveCapabilities().attachDebug.state, "available");
+            assert.strictEqual(
+                external.connectionIdentity({ gdbTarget: "127.0.0.1:2331", sessionId: "s1" }).backendId,
+                "external-gdb"
+            );
+            assert.strictEqual((await external.facets.discovery.discoverEndpoints()).length, 1);
+            assert.strictEqual(external.facets.debug.resolveSettings().gdbTarget, "127.0.0.1:2331");
+            assert.strictEqual(
+                external.facets.debug.normalizeConfiguration({
+                    servertype: "external",
+                    request: "attach",
+                    executable: "a.elf"
+                }).servertype,
+                "external"
+            );
+            assert.strictEqual(external.facets.debug.service(), defaultHost._externalDebug);
+        }
+    );
 
     console.log("Hardware backend contract and decoupling tests passed");
 })().catch((error) => {

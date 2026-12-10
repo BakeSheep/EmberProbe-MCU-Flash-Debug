@@ -12,6 +12,11 @@ function peripheralConfigurationKey(config, workspace, selected) {
             // Status stays inspectable for invalid settings; connection preflight validates the serial.
             probeSerial: String(config.probeSerial || ""),
             backend: config.backend || "openocd",
+            probeRsChip: String(config.probeRsChip || ""),
+            probeRsTargetDescription: String(config.probeRsTargetDescription || ""),
+            probeRsNativePath: String(config.probeRsNativePath || ""),
+            xrdapSpec: String(config["xrdap.spec"] || "").trim(),
+            cmsisDapQuirk: String(config.cmsisDapQuirk || "auto"),
             svd: config.svd || "",
             samplingAdapterSpeedKhz: normalizeAdapterSpeed(config.samplingAdapterSpeedKhz),
             tclPort: config.tclPort
@@ -45,6 +50,7 @@ class PeripheralAccessService {
         this.samplingSession = options.samplingSession || (() => null);
         this.configurationKey = options.configurationKey;
         this.supportsRunning = options.supportsRunning;
+        this.supportsRunningWrite = options.supportsRunningWrite || options.supportsRunning;
         this.assertCurrent = options.assertCurrent;
         this.connectionIdentity = options.connectionIdentity;
         this.withProbe = options.withProbe;
@@ -78,18 +84,18 @@ class PeripheralAccessService {
             this.debugBridge.transitionKind ||
             this.debugBridge.controlInFlight ||
             this.debugBridge.writing;
+        const sessionWriteAllowed = standalone
+            ? sampling?.capabilities?.write !== false && (sampling?.options?.backend !== "xrdap" || sampling.canWrite)
+            : paused
+              ? !!debug.capabilities?.write
+              : this.supportsRunningWrite();
         return {
             state: debug.state,
             epoch: debug.epoch,
             mode: standalone ? "standalone" : paused ? "debug-paused" : "debug-running",
             generation: this.generation,
             canRead: !!(supported && !busy && (!paused || debug.capabilities?.read)),
-            canWrite: !!(
-                supported &&
-                !busy &&
-                (sampling?.options?.backend !== "xrdap" || sampling.canWrite) &&
-                (!paused || debug.capabilities?.write)
-            ),
+            canWrite: !!(supported && !busy && sessionWriteAllowed),
             ...(missingHelperCapability && !busy ? { nativeHelperRequired: true } : {}),
             reason: busy
                 ? "DEBUG_CONTROL_BUSY"

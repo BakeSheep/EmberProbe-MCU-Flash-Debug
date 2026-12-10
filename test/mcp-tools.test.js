@@ -75,20 +75,26 @@ const validator = new AjvJsonSchemaValidator();
         const schema = (name) => validator.getValidator(tools.TOOLS.find((tool) => tool.name === name).inputSchema);
         assert.strictEqual(schema("config_set")({ values: { openocdPath: "/tmp/x" } }).valid, true);
         assert.strictEqual(schema("config_set")({ values: { mcu: "target/stm32f4x.cfg" } }).valid, true);
+        const { AGENT_FORBIDDEN_KEYS } = require("../src/workspaceSettings");
         const configSet = tools.TOOLS.find((tool) => tool.name === "config_set");
         const registered = Object.fromEntries(
-            require("../package.json").contributes.configuration.flatMap((group) =>
-                Object.entries(group.properties).map(([key, definition]) => [
-                    key.slice("emberprobe.".length),
-                    definition.default
-                ])
-            )
+            require("../package.json")
+                .contributes.configuration.flatMap((group) =>
+                    Object.entries(group.properties).map(([key, definition]) => [
+                        key.slice("emberprobe.".length),
+                        definition.default
+                    ])
+                )
+                .filter(([key]) => !AGENT_FORBIDDEN_KEYS.has(key))
         );
         assert.strictEqual(schema("config_set")({ values: registered }).valid, true);
         assert.deepStrictEqual(
             Object.keys(configSet.inputSchema.properties.values.properties).sort(),
             [...Object.keys(registered), "elf", "debugger", "mcu", "svd", "iocPath"].sort()
         );
+        for (const forbidden of AGENT_FORBIDDEN_KEYS) {
+            assert.strictEqual(schema("config_set")({ values: { [forbidden]: "x" } }).valid, false);
+        }
         assert.strictEqual(schema("config_set")({ values: { agentFullAccess: true } }).valid, false);
         assert.strictEqual(
             schema("config_set")({ values: { "rtt.channels": [{ index: 1, unknown: true }] } }).valid,
@@ -492,6 +498,46 @@ const validator = new AjvJsonSchemaValidator();
         assert.ok(names.includes("flash_program") && names.includes("debug_status"));
         assert.ok(names.includes("cubemx_execute"));
         assert.ok(Buffer.byteLength(INSTRUCTIONS, "utf8") <= 1536, "server instructions stay within 1.5 KB");
+    });
+
+    await scenario("Format probe-rs, custom YAML and custom backend connections in confirmation summaries", () => {
+        const confirm = require("../src/mcp/confirm");
+        const probeRsText = confirm.summary({
+            question: "Approve write?",
+            plan: {
+                connection: {
+                    kind: "probe-rs",
+                    target: "STM32F407VGTx",
+                    probe: "0483:3748:066EFF00",
+                    transport: "swd",
+                    speedKhz: 4000,
+                    targetDescription: "targets/custom.yaml"
+                },
+                native: {
+                    algorithm: "stm32f4",
+                    speedKhz: 8000,
+                    targetDescription: "targets/custom.yaml"
+                }
+            }
+        });
+        assert.ok(
+            probeRsText.includes(
+                "Connection: probe-rs STM32F407VGTx via 0483:3748:066EFF00 swd 4000 kHz target YAML targets/custom.yaml"
+            )
+        );
+        assert.ok(probeRsText.includes("Native Flash: stm32f4, 8000 kHz, target YAML targets/custom.yaml"));
+        const customText = confirm.summary({
+            question: "Approve custom write?",
+            plan: {
+                connection: {
+                    backendId: "wireless-dap",
+                    target: "stm32h7x",
+                    endpoint: "tcp:192.168.1.9:3240",
+                    probeSerial: "ABC123"
+                }
+            }
+        });
+        assert.ok(customText.includes("Connection: wireless-dap stm32h7x via tcp:192.168.1.9:3240 serial ABC123"));
     });
 
     console.log("MCP tool catalog tests passed");

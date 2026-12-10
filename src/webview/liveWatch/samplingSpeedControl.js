@@ -139,13 +139,16 @@
             xrdapDropped: 0,
             xrdapSkipped: 0,
             xrdapFailed: 0,
+            activeBackend: null,
+            telemetryMetrics: [],
             limits: {
                 minClockKhz: MIN_KHZ,
                 maxClockKhz: MAX_KHZ,
                 clockStepKhz: STEP_KHZ,
                 minFrequencyHz: MIN_FREQUENCY_HZ,
                 maxFrequencyHz: MAX_FREQUENCY_HZ,
-                supportsAdaptiveClock: true
+                supportsAdaptiveClock: true,
+                supportsUnlimited: true
             }
         };
 
@@ -164,7 +167,8 @@
                     Number.isFinite(raw.maxFrequencyHz) && raw.maxFrequencyHz >= MIN_FREQUENCY_HZ
                         ? raw.maxFrequencyHz
                         : MAX_FREQUENCY_HZ,
-                supportsAdaptiveClock: raw.supportsAdaptiveClock !== false
+                supportsAdaptiveClock: raw.supportsAdaptiveClock !== false,
+                supportsUnlimited: raw.supportsUnlimited !== false
             };
             if (slider) {
                 slider.min = String(state.limits.minClockKhz);
@@ -345,6 +349,16 @@
                 ) {
                     state.xrdapAvailable = false;
                 }
+                if (m.activeBackend && typeof m.activeBackend === "object") {
+                    state.activeBackend = m.activeBackend;
+                } else if (m.running === false) {
+                    state.activeBackend = null;
+                }
+                if (Array.isArray(m.telemetryMetrics)) {
+                    state.telemetryMetrics = m.telemetryMetrics;
+                } else if (m.running === false) {
+                    state.telemetryMetrics = [];
+                }
                 if (m.backend === "xrdap") {
                     state.backend = "xrdap";
                     if (m.xrdapDroppedFrames !== undefined) state.xrdapDropped = Number(m.xrdapDroppedFrames) || 0;
@@ -371,7 +385,13 @@
             },
             formatRateText(hz, bytesPerSecond, running) {
                 const value = (Number.isFinite(hz) ? hz : 0).toFixed(1);
-                const prefix = running && state.backend === "xrdap" ? "XR-DAP | " : "";
+                const backendLabel =
+                    state.backend === "xrdap"
+                        ? "XR-DAP"
+                        : state.activeBackend?.id && state.activeBackend.id !== "openocd"
+                          ? state.activeBackend.label || state.activeBackend.id
+                          : "";
+                const prefix = running && backendLabel ? backendLabel + " | " : "";
                 const showCounters =
                     running &&
                     state.backend === "xrdap" &&
@@ -380,7 +400,17 @@
                 const counters = showCounters
                     ? ` | drop:${state.xrdapDropped} skip:${state.xrdapSkipped}${failText}`
                     : "";
-                return prefix + (bytesPerSecond / 1000).toFixed(1) + "kb/s | " + value + "Hz" + counters;
+                const inlineMetrics =
+                    running && state.telemetryMetrics.length
+                        ? state.telemetryMetrics
+                              .filter((metric) => metric && metric.inline === true && metric.value !== undefined)
+                              .map((metric) =>
+                                  metric.label ? `${metric.label}:${metric.value}` : String(metric.value)
+                              )
+                              .join(" ")
+                        : "";
+                const inlineSuffix = inlineMetrics ? ` | ${inlineMetrics}` : "";
+                return prefix + (bytesPerSecond / 1000).toFixed(1) + "kb/s | " + value + "Hz" + counters + inlineSuffix;
             },
             setRunning(running, starting) {
                 state.locked = Boolean(running || starting);
@@ -392,6 +422,19 @@
             },
             maxFrequencyHz() {
                 return state.limits.maxFrequencyHz;
+            },
+            supportsUnlimited() {
+                return state.limits.supportsUnlimited !== false;
+            },
+            frequencyPresets() {
+                const { minFrequencyHz: minHz, maxFrequencyHz: maxHz } = state.limits;
+                const base = maxHz > 200 ? [20, 100, 500, 2000, Math.min(10000, maxHz)] : [20, 50, 100, 200];
+                const out = [];
+                for (const raw of base) {
+                    const v = Math.min(maxHz, Math.max(minHz, raw));
+                    if (!out.length || out[out.length - 1] !== v) out.push(v);
+                }
+                return out.length ? out : [20, 50, 100, 200];
             },
             clampFrequencyHz(value) {
                 return Math.min(

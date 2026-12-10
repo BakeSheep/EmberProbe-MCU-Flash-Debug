@@ -722,6 +722,144 @@ const { createFixture } = require("./helpers/service-fixture");
             }
         }
     );
+
+    await scenario(
+        "Native Flash supports 24h workspace trust for generic targets without UID and rechecks link speed",
+        async () => {
+            const fixture = createFixture();
+            try {
+                fs.writeFileSync(fixture.elf, minimalElf());
+                const original = await inspectElf(fixture.elf);
+                const customYaml = path.join(fixture.temp, "custom-target.yaml");
+                fs.writeFileSync(customYaml, "name: Custom\n");
+                let speedKhz = 8000;
+                const config = {
+                    backend: "probe-rs",
+                    probeRsChip: "nRF52840_xxAA",
+                    probeRsTargetDescription: customYaml,
+                    transport: "swd",
+                    debugger: "board/custom_board.cfg",
+                    adapterSpeedKhz: 0
+                };
+                const selectedProbe = {
+                    source: "user",
+                    probe: "board/custom_board.cfg",
+                    family: "stlink",
+                    probeSerial: "ST-77",
+                    deviceId: "stlink-1"
+                };
+                const connection = {
+                    chip: config.probeRsChip,
+                    targetDescription: customYaml,
+                    nativeExecutable: fixture.elf,
+                    probe: config.debugger,
+                    probeSerial: "ST-77",
+                    selectionIdentity: {
+                        kind: "usb",
+                        family: "stlink",
+                        vendorId: 0x0483,
+                        productId: 0x3748,
+                        serial: "ST-77"
+                    },
+                    transport: "swd",
+                    adapterSpeedKhz: 8000,
+                    assertCurrent() {}
+                };
+                const commands = [];
+                const native = new NativeFlashService({
+                    getConfig: () => config,
+                    prepareConnection: async () => connection,
+                    createProcess: () => ({
+                        async start(_params, method) {
+                            assert.strictEqual(method, "flash.plan");
+                            return {
+                                chip: config.probeRsChip,
+                                algorithm: "nrf52",
+                                algorithmSha256: "c".repeat(64),
+                                imageBytes: 16
+                            };
+                        },
+                        async request(method) {
+                            commands.push(method);
+                            if (method === "flash.attach") return { uid: null, speedKhz };
+                            return { verifiedBytes: 16, reset: true };
+                        },
+                        async stop() {
+                            return true;
+                        }
+                    })
+                });
+                const storage = new Map();
+                const auth = new FlashAuthorization({
+                    storage: {
+                        get: (key) => storage.get(key),
+                        update: async (key, value) => storage.set(key, value)
+                    }
+                });
+                const agent = new AgentFlashService({
+                    getConfig: () => config,
+                    getSelectedProbe: () => selectedProbe,
+                    cwd: () => fixture.temp,
+                    nativeFlash: native,
+                    coordinator: new ProbeCoordinator(),
+                    authorization: auth,
+                    isDebugActive: () => false
+                });
+                const input = { elf: original.path, elfSha256: original.sha256, adapterSpeedKhz: 8000 };
+                // Non-standard OpenOCD interface script resolves ST-Link 8000 kHz via selectedProbe.family.
+                const planned = await agent.authorize(input);
+                assert.strictEqual(planned.confirmationRequired, true);
+                assert.deepStrictEqual(planned.choices, ["once", "workspace", "deny"]);
+                assert.strictEqual(planned.adapterSpeedKhz, 8000);
+                // Pre-attach plan without speedKhz still cannot be remembered directly.
+                await assert.rejects(auth.remember(planned), { code: "FLASH_CONFIRMATION_INVALID" });
+                const first = await agent.execute({
+                    ...input,
+                    confirmationId: planned.confirmationId,
+                    remember: true
+                });
+                assert.strictEqual(first.verified, true);
+                assert.strictEqual(first.permissionWarning, undefined);
+                assert.strictEqual(first.permission.trusted, true);
+                assert.deepStrictEqual(commands.splice(0), ["flash.attach", "flash.program"]);
+                assert.strictEqual((await agent.authorize(input)).mode, "workspace");
+                const second = await agent.execute(input);
+                assert.strictEqual(second.verified, true);
+                assert.strictEqual(second.permission.mode, "workspace");
+                assert.deepStrictEqual(commands.splice(0), ["flash.attach", "flash.program"]);
+                // Changed post-attach speed invalidates the remembered grant on generic targets too.
+                speedKhz = 2000;
+                await assert.rejects(agent.execute(input), { code: "FLASH_CONFIRMATION_REQUIRED" });
+                assert.deepStrictEqual(commands.splice(0), ["flash.attach"]);
+                // Even without getSelectedProbe, omitting explicit speed still resolves against device.family.
+                const agentWithoutSelection = new AgentFlashService({
+                    getConfig: () => config,
+                    cwd: () => fixture.temp,
+                    nativeFlash: native,
+                    coordinator: new ProbeCoordinator(),
+                    authorization: auth,
+                    isDebugActive: () => false
+                });
+                const fallbackPlan = await agentWithoutSelection.authorize({
+                    elf: original.path,
+                    elfSha256: original.sha256
+                });
+                assert.strictEqual(fallbackPlan.confirmationRequired, true);
+                // Changing adapterSpeedKhz during preparation is still rejected.
+                const origPrepare = native.prepareConnection;
+                native.prepareConnection = async (...args) => {
+                    config.adapterSpeedKhz = 1000;
+                    return origPrepare(...args);
+                };
+                await assert.rejects(
+                    agentWithoutSelection.authorize({ elf: original.path, elfSha256: original.sha256 }),
+                    { code: "PROBE_CONFIGURATION_CHANGED" }
+                );
+            } finally {
+                fixture.dispose();
+            }
+        }
+    );
 })().catch((error) => {
     console.error(error);
     process.exitCode = 1;

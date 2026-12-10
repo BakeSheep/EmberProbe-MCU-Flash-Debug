@@ -1054,6 +1054,8 @@ function liveStatus(m) {
         canWrite: liveCanWrite,
         haltWrite: next.haltWrite,
         native: m.source === "probe-rs",
+        backend: m.backend || m.backendId || m.source || "",
+        debugRunning: String(m.mode || "").startsWith("debug-running"),
         guardedWrite: m.guardedWrite === true,
         writeContext: m.writeContext,
         halted: m.source === "dap" && String(m.mode || "").startsWith("debug-paused"),
@@ -1501,27 +1503,17 @@ window.EmberProbeMessages.connect(window, {
     liveStatus: function (m) {
         if (m.error && (m.key || m.message))
             setNotice("live", "live", window.EmberProbeNotice.hostNotice({ error: m }));
+        else if (m.severity === "warning" && (m.key || m.message))
+            setNotice("live", "live", { level: "warning", text: m.key ? { key: m.key, params: m.params } : m.message });
         else if (m.running) clearNotice("live", "live");
         liveStatus(m);
     },
-    rttStatus: function (m) {
-        rttView?.onStatus(m);
-    },
-    chipInfo: function (m) {
-        renderChip(m.info);
-    },
-    chipInfoStatus: function (m) {
-        chipStatus(m);
-    },
-    svdStatus: function (m) {
-        svdStatus(m);
-    },
-    peripheralCatalog: function (m) {
-        peripheralView?.onCatalog(m);
-    },
-    rtosDebugStatus: function (m) {
-        rtosView?.onDebug(m);
-    },
+    rttStatus: (m) => rttView?.onStatus(m),
+    chipInfo: (m) => renderChip(m.info),
+    chipInfoStatus: (m) => chipStatus(m),
+    svdStatus: (m) => svdStatus(m),
+    peripheralCatalog: (m) => peripheralView?.onCatalog(m),
+    rtosDebugStatus: (m) => rtosView?.onDebug(m),
     probeOperationStatus: function (m) {
         probeTargetScan = !!m.operations?.targetScan;
         state.probeOperationActive = !!m.debugSessionActive || Object.values(m.operations || {}).some(Boolean);
@@ -1529,27 +1521,13 @@ window.EmberProbeMessages.connect(window, {
         renderBackendStatus(m.backend);
     },
     backendStatus: renderBackendStatus,
-    rtosSnapshot: function (m) {
-        rtosView?.onSnapshot(m);
-    },
-    rtosError: function (m) {
-        rtosView?.onError(m);
-    },
-    peripheralRegisters: function (m) {
-        peripheralView?.onRegisters(m);
-    },
-    peripheralReadResult: function (m) {
-        peripheralView?.onRead(m);
-    },
-    peripheralDebugStatus: function (m) {
-        peripheralView?.onDebug(m);
-    },
-    peripheralWriteResult: function (m) {
-        peripheralView?.onWrite(m);
-    },
-    peripheralError: function (m) {
-        peripheralView?.onError(m);
-    },
+    rtosSnapshot: (m) => rtosView?.onSnapshot(m),
+    rtosError: (m) => rtosView?.onError(m),
+    peripheralRegisters: (m) => peripheralView?.onRegisters(m),
+    peripheralReadResult: (m) => peripheralView?.onRead(m),
+    peripheralDebugStatus: (m) => peripheralView?.onDebug(m),
+    peripheralWriteResult: (m) => peripheralView?.onWrite(m),
+    peripheralError: (m) => peripheralView?.onError(m),
     liveError: function (m) {
         setNotice(
             "live",
@@ -1558,13 +1536,11 @@ window.EmberProbeMessages.connect(window, {
         );
         liveStatus({ running: liveRunning, error: true });
     },
-    setLang: function (m) {
-        setLang(m.lang, false);
-    }
+    setLang: (m) => setLang(m.lang, false)
 });
 updateLangToggle();
 if (window.__FIRMWARE_NOTICE__) setNotice("firmware", "cubemx-firmware", window.__FIRMWARE_NOTICE__);
-if (uiState.sidebarStatus?.openocd) openocdCard?.onStatus(uiState.sidebarStatus.openocd);
+openocdCard?.render();
 if (langToggle) langToggle.onclick = () => setLang(LANG === "zh" ? "en" : "zh", true);
 if (api) api.postMessage({ type: "initCheck" });
 else setStat("error", "sb.apiUnavailable");

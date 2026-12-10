@@ -199,7 +199,9 @@
                 const address = item.fromWatch ? item.writeBinding?.address : item.address;
                 return [1, 2, 4].includes(size) && Number.isSafeInteger(address) && address % size === 0
                     ? ""
-                    : "sb.writeNeedHalt";
+                    : access.native && !access.debugRunning
+                      ? "backend.nativeWordWrites"
+                      : "sb.writeNeedHalt";
             }
             return access.native ? "backend.nativeWordWrites" : "sb.writeNeedHalt";
         }
@@ -232,6 +234,7 @@
             icon?.removeAttribute("aria-describedby");
         }
         function riskIcon(item) {
+            if (access.native || access.backend === "xrdap") return null;
             if (item.fromWatch && !item.writeBinding) return null;
             const risk = writeRisk(item);
             if (!risk) return null;
@@ -698,14 +701,23 @@
         // Live status: { canWrite, haltWrite, halted (debugger paused), unavailableKey }.
         function setAccess(next) {
             const contextChanged = watchWrites.setContext(next.canWrite ? (next.writeContext ?? null) : null);
+            const prevNoHaltRisk = !!(access.native || access.backend === "xrdap");
+            const nextNoHaltRisk = !!(next.native || next.backend === "xrdap");
             const changed =
                 next.canWrite !== access.canWrite ||
                 next.haltWrite !== access.haltWrite ||
                 next.native !== access.native ||
+                next.backend !== access.backend ||
+                next.debugRunning !== access.debugRunning ||
                 next.guardedWrite !== access.guardedWrite ||
                 next.unavailableKey !== access.unavailableKey;
             if (!next.canWrite) watchWrites.invalidate();
             access = next;
+            if (prevNoHaltRisk !== nextNoHaltRisk && state.writeList.length) {
+                render();
+                page.refreshMenu?.();
+                return;
+            }
             for (const card of Object.values(cells)) {
                 if (contextChanged && card.item.fromWatch) {
                     cancelPending(card.item.name, true);

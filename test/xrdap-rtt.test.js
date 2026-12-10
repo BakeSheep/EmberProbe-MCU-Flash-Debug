@@ -64,6 +64,14 @@ async function testTransport() {
     };
     await assert.rejects(transact("poll", { channels: [0] }), { code: "RTT_IDENTITY_CHANGED" });
     assert.equal(device.writeBatches.length, count, "invalidated descriptors cannot advance a consumer cursor");
+
+    // Verify retryable header-missing error on start, unsupported operation, and invalid channel bounds.
+    await assert.rejects(transact("unknownOp"), { code: "RTT_ACCESS_UNSUPPORTED" });
+    await assert.rejects(transact("poll", { channels: [0, 1] }), { code: "RTT_INVALID_CHANNEL" });
+    await assert.rejects(transact("input", { channel: 0, data: Buffer.alloc(1025) }), { code: "RTT_WRITE_TOO_LARGE" });
+    await assert.rejects(transact("input", { channel: 0, data: Buffer.alloc(16) }), { code: "RTT_INPUT_BUSY" });
+    device.put(base, Buffer.from("NOT_RTT___"));
+    await assert.rejects(transact("start"), (err) => err.code === "RTT_INVALID_LAYOUT" && err.retryable === true);
     await session.stop({ discardPending: true });
 }
 

@@ -1,12 +1,13 @@
 # Third-Party Notices
 
 The optional native sampling helper directly links probe-rs 0.32.0 (MIT OR Apache-2.0), including its USB and Rust
-runtime dependencies. Each platform package under resources/probe-rs/ retains a generated THIRD_PARTY_NOTICES.txt
-with dependency versions, license declarations and the license/notice files from the locked Cargo packages.
-The Cargo lockfile and helper source are included under native/probe-rs/. The helper uses STM32C5 target
-definitions and Flash algorithms from STMicroelectronics STM32C5 DFP 2.1.0. The BSD 3-Clause license
-and STMicroelectronics copyright notice are provided in resources/probe-rs-targets/STM32C5-LICENSE.md
-and in each native helper's THIRD_PARTY_NOTICES.txt.
+runtime dependencies, with the EmberProbe patches in `native/probe-rs/` (`0001-cmsis-dap-read-interface-string.patch`
+and `0002-configure-ahb-ap-cacheability.patch`) and EmberProbe-authored `native/probe-rs/apm32-flash.c` (MIT). Each
+platform package under resources/probe-rs/ retains a generated THIRD_PARTY_NOTICES.txt with dependency versions,
+license declarations and the license/notice files from the locked Cargo packages. The Cargo lockfile and helper source
+are included under native/probe-rs/. The helper uses STM32C5 target definitions and Flash algorithms from
+STMicroelectronics STM32C5 DFP 2.1.0. The BSD 3-Clause license and STMicroelectronics copyright notice are provided in
+resources/probe-rs-targets/STM32C5-LICENSE.md and in each native helper's THIRD_PARTY_NOTICES.txt.
 
 The bundled extension includes the following npm runtime packages:
 
@@ -14,6 +15,8 @@ The bundled extension includes the following npm runtime packages:
 - `@isaacs/fs-minipass` 4.0.1 — ISC License, Copyright (c) Isaac Z. Schlueter and Contributors
 - `minizlib` 3.1.0 — MIT License, Copyright (c) 2017-2023 Isaac Z. Schlueter and Contributors; Node.js contributors; Joyent, Inc. and other Node contributors
 - `fast-xml-parser` 5.12.1 and its runtime dependencies (`@nodable/entities`, `fast-xml-builder`, `is-unsafe`, `path-expression-matcher`, `strnum`, `anynum`, and `xml-naming`) — MIT License
+- `fzstd` 0.1.1 — MIT License
+- `jsonc-parser` 3.3.1 — MIT License
 - `yauzl` 3.4.0 and `pend` 1.2.0 — MIT License
 - `koffi` 3.3.8 and its Windows and Linux x64 native bindings — MIT License, Copyright (c) 2026 Niels Martignène. The packaged dependencies retain the Koffi license.
 - `yaml` 2.9.1 — ISC License, Copyright Eemeli Aro <eemeli@gmail.com>
@@ -25,18 +28,20 @@ Sidebar MCU configuration icons include SVG path data from Microsoft's `@vscode/
 The MCP server (`dist/mcp-server.js`) bundles:
 
 - `@modelcontextprotocol/sdk` 1.32.2 — MIT License, Copyright (c) 2024 Anthropic, PBC
+- `cross-spawn` 7.0.6, `path-key` 3.1.1, `shebang-command` 2.0.0, and `shebang-regex` 3.0.0 — MIT License
+- `which` 2.0.2 and `isexe` 2.0.0 — ISC License
 - `zod` 4.6.7 — MIT License, Copyright (c) 2025 Colin McDonnell
 - `ajv` 8.20.0 — MIT License, Copyright (c) 2015-2017 Evgeny Poberezkin; `ajv-formats` 3.0.1, `fast-deep-equal` 3.1.3 and `json-schema-traverse` 1.0.0 — MIT License
 - `zod-to-json-schema` 3.25.2 — ISC License, Copyright (c) 2020, Stefan Terdell
 - `fast-uri` 3.1.9 — BSD 3-Clause License, reproduced below
 
-The extension contains Windows x64 and Linux x64 EmberProbe-modified OpenOCD builds based on xPack 0.12.0-7 (upstream revision e5888bda38f4952e2ae92f7dc5b25fc9a2d1c2b3), with the GPL-2.0-or-later patches in native/openocd/: the EmberProbe scatter patch, STMicroelectronics' `stldr` flash driver and `stm32c5x.cfg` from pending upstream reviews 9697 and 9699, and an EmberProbe change selecting bundled flash loaders. These are not official xPack binaries. Complete component license sets remain inside both runtime archives under distro-info/licenses/. The matching emberprobe-openocd-source.tar.gz is provided beside the VSIX in the same GitHub Release and includes the actual OpenOCD/submodule sources, dependency source inputs and build recipes. The resource manifest pins the runtime, patch, build and corresponding-source identities. See native/openocd/README.md for build and source instructions.
+The extension contains Windows x64 and Linux x64 EmberProbe-modified OpenOCD builds based on xPack 0.12.0-7 (upstream revision e5888bda38f4952e2ae92f7dc5b25fc9a2d1c2b3), with the GPL-2.0-or-later patches in native/openocd/: the EmberProbe scatter patch, STMicroelectronics' `stldr` flash driver and `stm32c5x.cfg` from pending upstream reviews 9697 and 9699, an EmberProbe change selecting bundled flash loaders, and dual-bank flash patches for GD32F30x (`0005-gd32f30x-dual-bank.patch`) and Artery AT32 (`0006-artery-dual-bank.patch`). These are not official xPack binaries. Complete component license sets remain inside both runtime archives under distro-info/licenses/. The matching emberprobe-openocd-source.tar.gz is provided beside the VSIX in the same GitHub Release and includes the actual OpenOCD/submodule sources, dependency source inputs and build recipes. The resource manifest pins the runtime, patch, build and corresponding-source identities. See native/openocd/README.md for build and source instructions.
 
 The extension includes the unmodified Windows and Linux x64 `xrdap-ffi` libraries from XRDAP-Host 0.6.4 by Jiu-xiao and contributors, under the Apache License 2.0. The [source revision](https://github.com/Jiu-xiao/XRDAP-Host/tree/07cc6f69c128da5fb55595ce2e286e254fd24ee9) and [upstream build](https://github.com/Jiu-xiao/XRDAP-Host/actions/runs/46668471602) produced the libraries with `cargo build --release -p xrdap-ffi`. `resources/xrdap/manifest.json` records the Cargo lock digest, build artifacts and library hashes. `resources/xrdap/LICENSE` contains the upstream license. `resources/xrdap/THIRD_PARTY_LICENSES.txt` records the bundled Rust dependencies and their license and copyright texts.
 
 The Windows driver helper dynamically loads libwdi 1.5.1 (GNU LGPL v3 or later). The exact upstream revision is `9b23b82a2dd1cbffc16d46c212f92c6bf8c0c602`. Its source is vendored in `native/vendor/libwdi/` (with unused sample applications, upstream CI workflows, and release scripts removed); EmberProbe generates `msvc/config.h` from `msvc/config.h.in` to embed only WinUSB support and use a local WDK redistributable path. The LGPL and accompanying GPL terms are in `native/vendor/libwdi/COPYING-LGPL` and `native/vendor/libwdi/COPYING`. The dedicated EmberProbe helper source is in `native/driver-helper/` and remains under EmberProbe's MIT license. To use a modified libwdi, rebuild the DLL and helper from these sources; the helper's generated `libwdi_hash.h` pins the chosen DLL bytes for elevated loading. `scripts/build-driver-helper.ps1` and `scripts/sign-driver-helper.ps1` document the build and signing sequence, and may be run with your own signing certificate.
 
-The xPack archives additionally contain six EmberProbe compatibility wrappers under GPL-2.0-or-later. They source the original OpenOCD target scripts without adding flash drivers. Reviewable wrapper sources are in `resources/openocd-targets/target/`; `resources/openocd-targets-manifest.json` and the archived `distro-info/emberprobe-targets.json` record canonical script URLs, reviewed build/source identities and wrapper hashes. See `docs/design/openocd-build.md` for the mappings and rebuild procedure.
+The xPack archives additionally contain 33 EmberProbe compatibility wrappers and 3 target helpers under GPL-2.0-or-later. They source the original OpenOCD target scripts without adding flash drivers. Reviewable wrapper sources are in `resources/openocd-targets/target/`; `resources/openocd-targets-manifest.json` and the archived `distro-info/emberprobe-targets.json` record canonical script URLs, reviewed build/source identities and wrapper hashes. See `docs/design/openocd-build.md` for the mappings and rebuild procedure.
 
 Both OpenOCD archives also contain three STM32C5 flash loaders (`openocd/scripts/flash_loaders/stm32c5/*.xldr`), Copyright STMicroelectronics, distributed unmodified under the BSD 3-Clause License from the `stm32c5xx-dfp` repository (tag 2.1.0, commit `a5f65bc64535cfa723e9d25f58d7ce23d0937aed`). Only the file names were changed to drop shell-glob brackets. The upstream license text accompanies them as `LICENSE.html`; reviewable copies and source URLs are in `resources/openocd-targets/flash_loaders/stm32c5/` and `resources/openocd-targets-manifest.json`.
 

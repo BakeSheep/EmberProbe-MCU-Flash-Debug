@@ -47,7 +47,8 @@ function initCheck({ host, post }) {
     host._sidebarDataBreakpoints?.changed();
     // Acknowledge the webview's init check directly
     post({ type: "initSuccess" });
-    if (host._samplingConfiguration) post(host._samplingConfiguration.status());
+    if (host._postBackendStatus && host._backendRouter) host._postBackendStatus(post);
+    else if (host._samplingConfiguration) post(host._samplingConfiguration.status());
     if (host._connectedProbes.driverSwitching) post({ type: "probeDriverSwitch", busy: true });
     host._connectedProbes.lastMessage = "";
     host._connectedProbes.startMonitor();
@@ -58,8 +59,12 @@ function initCheck({ host, post }) {
     host._svdManager.syncStatus().catch((error) => console.error("SVD status check failed:", error.message));
     host._postPeripheralDebugStatus(post);
     host._rttTerminals.postStatus(post);
-    post({ type: "openocdStatus", ...host._openOcdStatusService.status });
-    host._postBackendStatus?.(post);
+    if (
+        !host._samplingConfiguration ||
+        host._samplingConfiguration.status().backend === "openocd" ||
+        host._openOcdStatusService.status?.state === "hidden"
+    )
+        post({ type: "openocdStatus", ...host._openOcdStatusService.status });
     host.refreshOpenOcdStatus(false);
     if (host._lastAgentAccess) post({ type: "agentAccess", ...host._lastAgentAccess });
 }
@@ -147,11 +152,11 @@ const PROBE_ACTIONS = {
     refreshConnectedProbes: async (host) => {
         host._connectedProbes.inventory().resetBackoff();
         await host._connectedProbes.refresh();
-        if (
-            host._samplingConfiguration?.status().backend !== "probe-rs" &&
-            (await host._connectedProbes.readTargets("user"))
-        )
-            await host._connectedProbes.refresh();
+        const status = host._samplingConfiguration?.status?.();
+        const canScan = status?.capabilities?.targetScan
+            ? status.capabilities.targetScan.state === "available"
+            : status?.backend !== "probe-rs";
+        if (canScan && (await host._connectedProbes.readTargets("user"))) await host._connectedProbes.refresh();
     }
 };
 

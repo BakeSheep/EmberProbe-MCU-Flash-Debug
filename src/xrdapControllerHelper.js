@@ -10,8 +10,8 @@ const { collectRuntimeHistoryLeaves, writableRamSectionRanges } = require("./ser
 const { runOpenOcdOnce } = require("./services/openocdExec");
 const { serializeError } = require("./services/errorEnvelope");
 const { CACHE_KEYS } = require("./cacheKeys");
-const { probeFamily, trustedSerial } = require("./hardware/probeConnection");
-const { normalizeSamplingLimits } = require("./backends/contract");
+const { normalizeProbeSerial, probeFamily, trustedSerial } = require("./hardware/probeConnection");
+const { normalizeSamplingLimits, parseTcpTarget } = require("./backends/contract");
 const { XRDAP_MAX_FREQUENCY_HZ } = require("./samplingFrequency");
 
 const XRDAP_SAMPLING_LIMITS = normalizeSamplingLimits({ maxFrequencyHz: XRDAP_MAX_FREQUENCY_HZ, maxClockKhz: 50000 });
@@ -48,6 +48,52 @@ function readActivePlanContext(controller, activeItems) {
 
 function configuredXrDapSpec(cfg) {
     return String(cfg?.get?.("xrdap.spec", "") || "").trim();
+}
+
+function validateXrDapSpec(value) {
+    const spec = String(value ?? "").trim();
+    if (!spec) return "";
+    if (spec.length > 300 || /[\x00-\x1f\x7f]/.test(spec))
+        throw Object.assign(new Error("XR-DAP spec must not contain control characters"), {
+            code: "INVALID_CONFIG_VALUE"
+        });
+    if (spec === "usb") return spec;
+    if (/^usb:/i.test(spec)) {
+        const serial = spec.slice(4);
+        if (!serial)
+            throw Object.assign(new Error("XR-DAP usb spec requires a serial number"), {
+                code: "INVALID_CONFIG_VALUE"
+            });
+        try {
+            normalizeProbeSerial(serial);
+        } catch (error) {
+            throw Object.assign(new Error(error.message), { code: "INVALID_CONFIG_VALUE" });
+        }
+        return spec;
+    }
+    if (/^tcp:/i.test(spec)) {
+        try {
+            parseTcpTarget(spec);
+        } catch (error) {
+            throw Object.assign(new Error(error.message), { code: "INVALID_CONFIG_VALUE" });
+        }
+        return spec;
+    }
+    if (/^serial:/i.test(spec)) {
+        const device = spec.slice(7);
+        if (!device || /\s/.test(device))
+            throw Object.assign(new Error("XR-DAP serial spec requires a device path without whitespace"), {
+                code: "INVALID_CONFIG_VALUE"
+            });
+        return spec;
+    }
+    if (/^COM\d+$/i.test(spec) || /^\/dev\/\S+$/.test(spec)) return spec;
+    throw Object.assign(
+        new Error(
+            'XR-DAP spec must be "", "usb", "usb:<serial>", "tcp:<host>:<port>", "serial:<port>", or a COM/dev path'
+        ),
+        { code: "INVALID_CONFIG_VALUE" }
+    );
 }
 
 function allowsXrDapTransport(transport = "auto") {
@@ -453,6 +499,7 @@ module.exports = {
     xrDapSessionConfig,
     prepareXrDapConnection,
     selectXrDapSessionConfig,
+    validateXrDapSpec,
     nativeOnlyXrDapSpec,
     hasConnectedXrDapProbe,
     canKeepXrDapSession,

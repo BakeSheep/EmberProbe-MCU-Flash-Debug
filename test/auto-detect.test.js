@@ -382,6 +382,53 @@ const noProbe = async () => ({ probe: "", candidates: [], notes: [] });
             fs.rmSync(cubeRoot, { recursive: true });
         });
         await scenario(
+            "project.discover uses probe-rs catalog without probing OpenOCD when probe-rs is active",
+            async () => {
+                const nativeRoot = path.join(root, "probe-rs-project");
+                const ioc = write(nativeRoot, "app.ioc", "Mcu.CPN=STM32H750VBT6\n");
+                const armElf = write(nativeRoot, "build/app.elf", elfHeader(40), 100);
+                const v = fakeVscode(nativeRoot);
+                v.workspace.workspaceFolders = [{ uri: { fsPath: nativeRoot } }];
+                v.workspace.getConfiguration = () => ({ get: (_k, fallback) => fallback });
+                const state = new Map();
+                const host = {
+                    _context: { workspaceState: state },
+                    _commandContext: () => ({ cwd: nativeRoot }),
+                    _samplingConfiguration: { status: () => ({ backend: "probe-rs" }) },
+                    _availableOpenOcdScripts: async () =>
+                        assert.fail("probe-rs project.discover must not probe OpenOCD"),
+                    _nativeSamplingService: {
+                        listChips: async () => [
+                            {
+                                name: "STM32H750VB",
+                                family: "STM32H7",
+                                core: "armv7em",
+                                packageVariants: ["STM32H750VBTx"]
+                            }
+                        ]
+                    },
+                    _connectedProbes: {
+                        scan: async () => ({
+                            available: true,
+                            devices: [{ id: "p1", family: "stlink", serial: "ST-1" }]
+                        })
+                    }
+                };
+                host._cubemxConfiguration = new CubeMxConfiguration({ context: host._context, vscode: v });
+                host._agentOps = new AgentOperations(host, { vscode: v, ManagedOpenOcdSession: null });
+                const result = await createAgentRoutes(host)["project.discover"]();
+                assert.strictEqual(result.backend, "probe-rs");
+                assert.strictEqual(result.iocPath, ioc);
+                assert.strictEqual(result.elf, armElf);
+                assert.strictEqual(result.probeRsChip, "STM32H750VB");
+                assert.deepStrictEqual(result.probeRsChipCandidates, ["STM32H750VB"]);
+                assert.strictEqual(result.mcu, "");
+                assert.strictEqual(result.debugger, "stlink.cfg");
+                assert.deepStrictEqual(result.probeCandidates, ["stlink.cfg"]);
+                fs.rmSync(nativeRoot, { recursive: true });
+            }
+        );
+        await scenario(
             "Recognize HPMicro projects without misidentifying them as ESP32 and match available HPM scripts",
             async () => {
                 const hpmRoot = path.join(root, "hpm6750-app");

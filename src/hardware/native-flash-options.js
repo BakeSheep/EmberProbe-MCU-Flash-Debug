@@ -29,7 +29,7 @@ function normalizeNativeFlashChip(chip, hasCustomTarget = false) {
     return hasCustomTarget ? trimmed : FLASH_CHIPS.get(trimmed) || trimmed;
 }
 
-function nativeFlashOptionsMatch(config, params) {
+function nativeFlashOptionsMatch(config, params, family) {
     const customTarget = Boolean(config.probeRsTargetDescription);
     const target = normalizeNativeFlashChip(config.probeRsChip, customTarget);
     return (
@@ -39,7 +39,7 @@ function nativeFlashOptionsMatch(config, params) {
         (!params.target || normalizeNativeFlashChip(params.target, customTarget) === target) &&
         (!params.probe || params.probe === config.debugger) &&
         (!params.transport || ["auto", "swd", config.transport].includes(params.transport)) &&
-        (!params.adapterSpeedKhz || params.adapterSpeedKhz === nativeFlashSpeed(config))
+        (!params.adapterSpeedKhz || params.adapterSpeedKhz === nativeFlashSpeed(config, family))
     );
 }
 
@@ -51,6 +51,7 @@ const NATIVE_FLASH_SPEED_KHZ = Object.freeze({
 
 function inferProbeFamily(config, family) {
     if (family) return family;
+    if (config?.selectedProbe?.family) return config.selectedProbe.family;
     const probe = String(config?.debugger || "").toLowerCase();
     if (/stlink|st-link/.test(probe)) return "stlink";
     if (/jlink|j-link/.test(probe)) return "jlink";

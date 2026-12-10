@@ -482,6 +482,100 @@ function writeFixture() {
         );
     });
 
+    await scenario(
+        "RTT input isolates backends and serials and blocks 24h trust and fullAccess on anonymous endpoints",
+        async () => {
+            const { host, routes, writes } = writeFixture();
+            let activeIdentity = {
+                backend: "xrdap",
+                probe: "cmsis-dap.cfg",
+                endpoint: "COM7",
+                target: "target/stm32h7x.cfg",
+                anonymous: true
+            };
+            host._rtt.inputConnectionIdentity = () => activeIdentity;
+            host.fullAccess = true;
+            // Anonymous serial endpoints cannot bypass confirmation via fullAccess or remember 24h trust.
+            const anonPlan = await routes["rtt.write"]({ text: "help" });
+            assert.strictEqual(anonPlan.confirmationRequired, true);
+            assert.deepStrictEqual(anonPlan.choices, ["once", "deny"]);
+            assert.strictEqual(writes.length, 0);
+            await assert.rejects(
+                routes["rtt.write"]({ text: "help", confirmationId: anonPlan.confirmationId, remember: true }),
+                { code: "RTT_INPUT_CONFIRMATION_INVALID" }
+            );
+            const anonRetry = await routes["rtt.write"]({ text: "help" });
+            // Changing endpoint invalidates the pending one-time confirmation.
+            activeIdentity = { ...activeIdentity, endpoint: "COM8" };
+            await assert.rejects(routes["rtt.write"]({ text: "help", confirmationId: anonRetry.confirmationId }), {
+                code: "RTT_INPUT_CONFIRMATION_INVALID"
+            });
+            const anonConfirm = await routes["rtt.write"]({ text: "help" });
+            const anonDone = await routes["rtt.write"]({ text: "help", confirmationId: anonConfirm.confirmationId });
+            assert.strictEqual(anonDone.authorization.mode, "once");
+            assert.strictEqual(writes.length, 1);
+
+            // Non-anonymous XR-DAP USB serial binds 24h trust to backend + serial; switching serial/backend invalidates it.
+            host.fullAccess = false;
+            activeIdentity = {
+                backend: "xrdap",
+                probe: "cmsis-dap.cfg",
+                probeSerial: "XR-1",
+                target: "target/stm32h7x.cfg",
+                anonymous: false
+            };
+            const usbPlan = await routes["rtt.write"]({ text: "status" });
+            assert.deepStrictEqual(usbPlan.choices, ["once", "workspace", "deny"]);
+            await routes["rtt.write"]({ text: "status", confirmationId: usbPlan.confirmationId, remember: true });
+            assert.strictEqual((await routes["rtt.write"]({ text: "next" })).authorization.mode, "workspace");
+            activeIdentity = { ...activeIdentity, probeSerial: "XR-2" };
+            assert.strictEqual((await routes["rtt.write"]({ text: "next" })).confirmationRequired, true);
+            activeIdentity = { ...activeIdentity, probeSerial: "XR-1", backend: "openocd" };
+            assert.strictEqual((await routes["rtt.write"]({ text: "next" })).confirmationRequired, true);
+
+            // Real RttController.inputConnectionIdentity marks anonymous XR-DAP serial & unverified custom backends anonymous.
+            const { controller } = fixture();
+            controller._hostSession = {
+                options: {
+                    backend: "xrdap",
+                    probe: "cmsis-dap.cfg",
+                    target: "target/stm32h7x.cfg",
+                    selectionIdentity: { kind: "serial", endpoint: "COM7", anonymous: true }
+                }
+            };
+            assert.deepStrictEqual(controller.inputConnectionIdentity(), {
+                backend: "xrdap",
+                probe: "cmsis-dap.cfg",
+                endpoint: "COM7",
+                target: "target/stm32h7x.cfg",
+                anonymous: true
+            });
+            controller._hostSession = {
+                options: {
+                    backendId: "probe-rs",
+                    native: {
+                        elf: "C:/fw/app.elf",
+                        elfSha256: "abc",
+                        vendorId: 0x0483,
+                        productId: 0x3748,
+                        serial: "ST-9",
+                        chip: "STM32H750VB",
+                        protocol: "swd"
+                    }
+                }
+            };
+            assert.deepStrictEqual(controller.inputConnectionIdentity(), {
+                backend: "probe-rs",
+                elfPath: "C:/fw/app.elf",
+                elfSha256: "abc",
+                probe: "483:3748:ST-9",
+                target: "STM32H750VB",
+                transport: "swd",
+                anonymous: false
+            });
+        }
+    );
+
     await scenario("Full access writes RTT input directly; raw bytes are sent exactly and not echoed", async () => {
         const { host, routes, writes, raw } = writeFixture();
         host.fullAccess = true;

@@ -23,11 +23,12 @@ const {
     nativeFlashOptionsMatch,
     nativeFlashSpeed
 } = require("../hardware/native-flash-options");
-const { normalizeProbeSerial } = require("../hardware/probeConnection");
+const { normalizeProbeSerial, normalizeAdapterSpeed } = require("../hardware/probeConnection");
 
 class AgentFlashService {
     constructor(options) {
         this.getConfig = options.getConfig;
+        this.getSelectedProbe = options.getSelectedProbe || (() => this.getConfig()?.selectedProbe || null);
         this.resolveExecutable = options.resolveExecutable || resolveExecutablePath;
         this.coordinator = options.coordinator;
         this.authorization = options.authorization;
@@ -67,7 +68,9 @@ class AgentFlashService {
                 configured.probeRsChip,
                 Boolean(configured.probeRsTargetDescription)
             );
-            if (!nativeFlashOptionsMatch(configured, params))
+            const family = configured.selectedProbe?.family || this.getSelectedProbe?.()?.family;
+            const configuredSpeed = normalizeAdapterSpeed(configured.adapterSpeedKhz);
+            if (!nativeFlashOptionsMatch(configured, params, family))
                 throw Object.assign(new Error("Native Flash must use the workspace MCU, USB probe and SWD settings"), {
                     code: "PROBE_CONFIGURATION_CHANGED",
                     retryable: false
@@ -78,7 +81,9 @@ class AgentFlashService {
                 probe: configured.debugger,
                 probeSerial: params.probeSerial,
                 transport: "swd",
-                adapterSpeedKhz: nativeFlashSpeed(configured)
+                adapterSpeedKhz: nativeFlashSpeed(configured, family),
+                configuredAdapterSpeedKhz: configuredSpeed,
+                explicitAdapterSpeedKhz: Boolean(params.adapterSpeedKhz || configuredSpeed)
             };
         }
         const executable = await this.resolveOpenOcd(configured.openocdPath);
@@ -177,10 +182,16 @@ class AgentFlashService {
         return this.nativeFlash.withPlan(
             { cwd: this.cwd(), elf: snapshot, elfSha256: elf.sha256, assertActive },
             (identity, attach) => {
+                const currentConfig = this.getConfig();
+                const expectedSpeed = request.explicitAdapterSpeedKhz
+                    ? request.adapterSpeedKhz
+                    : nativeFlashSpeed(currentConfig, identity.selectionIdentity?.family);
                 if (
                     request.target !== identity.target ||
                     request.probe !== identity.probe ||
-                    request.adapterSpeedKhz !== identity.adapterSpeedKhz
+                    (request.configuredAdapterSpeedKhz !== undefined &&
+                        normalizeAdapterSpeed(currentConfig.adapterSpeedKhz) !== request.configuredAdapterSpeedKhz) ||
+                    expectedSpeed !== identity.adapterSpeedKhz
                 )
                     throw Object.assign(new Error("Native Flash settings changed during preparation"), {
                         code: "PROBE_CONFIGURATION_CHANGED",

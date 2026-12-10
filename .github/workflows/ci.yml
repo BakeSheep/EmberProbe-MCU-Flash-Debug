@@ -28,10 +28,10 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest, macos-latest]
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref || github.sha }}
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
       - uses: dtolnay/rust-toolchain@stable
@@ -78,13 +78,13 @@ jobs:
         run: node test/e2e/runPackaged.js
       - name: Upload native sampler failure diagnostics
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: native-probe-rs-failure-${{ matrix.os }}
           path: native/probe-rs/target/**/build/**/output
           if-no-files-found: warn
           retention-days: 14
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: native-probe-rs-${{ matrix.os }}
           path: resources/probe-rs/
@@ -236,6 +236,7 @@ jobs:
           npm run package
           node scripts/verify-stl-vsix.js
           node scripts/verify-openocd-vsix.js
+          node scripts/verify-sampling-timer-vsix.js
       - name: Upload failure diagnostics
         if: failure()
         uses: actions/upload-artifact@v7

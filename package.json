@@ -1,7 +1,7 @@
 {
   "name": "emberprobe",
   "displayName": "EmberProbe - MCU Flash & Debug",
-  "description": "Modern MCU flashing and debugging with OpenOCD, automatic target detection, live variables, and MCP.",
+  "description": "Modern MCU flashing and debugging with OpenOCD, probe-rs, XR-DAP, automatic target detection, live variables, and MCP.",
   "version": "0.9.5",
   "publisher": "BakeSheep",
   "repository": {
@@ -24,6 +24,8 @@
   "keywords": [
     "MCU",
     "OpenOCD",
+    "probe-rs",
+    "xrdap",
     "flash",
     "debug",
     "ELF",
@@ -37,7 +39,7 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": false,
-      "description": "EmberProbe executes the configured OpenOCD tool and hardware scripts, so the workspace must be trusted."
+      "description": "EmberProbe executes configured hardware backend tools (OpenOCD, probe-rs, GDB) and target scripts, so the workspace must be trusted."
     }
   },
   "activationEvents": [
@@ -281,7 +283,7 @@
             "minimum": 0,
             "maximum": 2147483647,
             "default": 0,
-            "description": "调试和烧录的链路时钟（kHz）。0 使用脚本默认值，烧录时按探针能力提速，失败自动回退；非零值也限制复位事件提速，保留必要降速。 / Debug and flash adapter clock (kHz). 0 uses the script default and allows faster flashing with automatic fallback; nonzero values also cap reset-event speed increases while preserving required slowdowns.",
+            "description": "调试和烧录的链路时钟（kHz），适用于 OpenOCD 与 probe-rs。0 使用后端默认值并按探针能力提速，失败自动回退；非零值也限制复位事件提速，保留必要降速。 / Debug and flash adapter clock (kHz) for OpenOCD and probe-rs. 0 uses the backend default and allows faster flashing with automatic fallback; nonzero values also cap reset-event speed increases while preserving required slowdowns.",
             "order": 2
           },
           "emberprobe.transport": {
@@ -294,7 +296,7 @@
               "hla_jtag"
             ],
             "default": "auto",
-            "description": "覆盖 OpenOCD 传输协议。auto 下 J-Link 对已知 Cortex-M 目标使用 SWD，其他目标使用接口脚本默认协议；不自动切换重试。 / Override the OpenOCD transport. With auto, J-Link uses SWD for known Cortex-M targets and the interface script default for other targets; no automatic transport retry.",
+            "description": "覆盖硬件后端传输协议（OpenOCD 与 probe-rs）。auto 下 J-Link 对已知 Cortex-M 目标使用 SWD，其他目标使用后端默认协议；probe-rs 烧录仅支持 SWD；不自动切换重试。 / Override the hardware backend transport (OpenOCD and probe-rs). With auto, J-Link uses SWD for known Cortex-M targets and other targets use the backend default; probe-rs flashing requires SWD; no automatic transport retry.",
             "order": 3
           },
           "emberprobe.cmsisDapQuirk": {
@@ -636,7 +638,7 @@
             "type": "boolean",
             "default": false,
             "scope": "resource",
-            "markdownDescription": "实验性：允许显式配置的外部 GDB 附加。使用后停止外部服务器并关闭此设置，以释放探针占用；现有调试按钮仍使用 OpenOCD。 / Experimental: allow explicitly configured external GDB attach. Stop the external server and disable this setting after use to release the probe hold; existing debug buttons still use OpenOCD.",
+            "markdownDescription": "实验性：允许显式配置的外部 GDB 附加。使用后停止外部服务器并关闭此设置，以释放探针占用；现有调试按钮仍使用当前工作区硬件后端。 / Experimental: allow explicitly configured external GDB attach. Stop the external server and disable this setting after use to release the probe hold; existing debug buttons still use the active workspace hardware backend.",
             "order": 1
           },
           "emberprobe.experimental.externalGdb.target": {
@@ -1312,10 +1314,14 @@
     "native/probe-rs/0001-cmsis-dap-read-interface-string.patch",
     "native/probe-rs/0002-configure-ahb-ap-cacheability.patch",
     "native/probe-rs/apm32-flash.c",
+    "native/probe-rs/apm32-flash.test.c",
     "native/probe-rs/src/*.rs",
     "native/probe-rs/src/*.xml",
+    "src/hardware/native-flash-targets.json",
     "scripts/build-apm32-flash.js",
+    "scripts/build-probe-rs.js",
     "scripts/prepare-probe-rs.js",
+    "scripts/probe-rs-notices.js",
     "scripts/probe-rs-targets.js",
     "resources/driver-helper/win32-x64/*",
     "resources/xrdap/**/*",

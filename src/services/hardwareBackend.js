@@ -2,8 +2,20 @@
 
 const { FLASH_CHIPS } = require("../hardware/native-flash-options");
 
-function configuredBackend(config) {
-    return config.get("backend", "openocd") === "probe-rs" ? "probe-rs" : "openocd";
+function configuredBackend(config, registry = null) {
+    const raw = String(config?.get?.("backend", "openocd") || "openocd").trim();
+    if (registry && typeof registry.get === "function") {
+        const matched = registry.get(raw);
+        if (matched && matched.activationMode === "workspace-selected") return matched.id;
+        return registry.has?.("openocd")
+            ? "openocd"
+            : registry.listByActivationMode?.("workspace-selected")?.[0]?.id || "openocd";
+    }
+    return raw === "probe-rs" ? "probe-rs" : "openocd";
+}
+
+function isProbeRsOptions(options) {
+    return (options?.backendId || options?.samplingBackend) === "probe-rs";
 }
 
 function configuredNativeHelper(config) {
@@ -45,6 +57,7 @@ const COMMAND_FEATURES = {
 
 module.exports = {
     configuredBackend,
+    isProbeRsOptions,
     configuredNativeHelper,
     NATIVE_LIMITS,
     COMMAND_FEATURES,

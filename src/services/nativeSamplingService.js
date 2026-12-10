@@ -3,7 +3,7 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const { ProbeRsProcess } = require("../probeRsProcess");
-const { configuredNativeHelper } = require("./hardwareBackend");
+const { configuredNativeHelper, isProbeRsOptions } = require("./hardwareBackend");
 const { inspectElf } = require("../elfFile");
 const { trustedSerial, normalizeProbeSerial, normalizeAdapterSpeed } = require("../hardware/probeConnection");
 const { nativeFlashSpeed } = require("../hardware/native-flash-options");
@@ -32,7 +32,7 @@ function nativeProbeSelection(selection) {
 const failure = (code, message) => Object.assign(new Error(message), { code, retryable: false });
 function nativeElfMatches(session, elf) {
     const options = session?.options;
-    return options?.samplingBackend !== "probe-rs" || (!!elf?.sha256 && elf.sha256 === options.native?.elfSha256);
+    return !isProbeRsOptions(options) || (!!elf?.sha256 && elf.sha256 === options.native?.elfSha256);
 }
 
 function assertNativeElf(session, elf) {
@@ -354,6 +354,7 @@ class NativeSamplingService {
               0;
         const adaptiveSpeed = !options.debugElf && manualSpeedKhz === 0 && protocol === "swd";
         return {
+            backendId: "probe-rs",
             samplingBackend: "probe-rs",
             nativeExecutable: executable,
             nativeIdentity: identity,
