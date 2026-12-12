@@ -3349,3 +3349,84 @@ input[type="number"]::-webkit-outer-spin-button {
     top: 8px;
     bottom: 8px;
 }
+
+#fft[aria-expanded="true"] {
+    color: var(--vscode-button-foreground);
+    background: var(--vscode-button-background);
+}
+#fftPanel:not([hidden]) {
+    flex: 1 0 220px;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    margin-top: 10px;
+    border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
+    border-radius: 5px;
+}
+.fft-tools,
+.fft-info {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px 9px;
+    padding: 7px 12px;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+}
+.fft-tools strong {
+    margin-right: 3px;
+    white-space: nowrap;
+}
+.fft-tools select {
+    min-width: 0;
+    max-width: 100%;
+    height: 23px;
+    border-radius: 3px;
+    padding: 1px 5px;
+    background: var(--vscode-dropdown-background);
+    color: var(--vscode-dropdown-foreground);
+    border: 1px solid var(--vscode-dropdown-border, var(--vscode-panel-border));
+}
+#fftSource {
+    flex: 1 1 115px;
+    max-width: min(320px, 100%);
+    text-overflow: ellipsis;
+}
+#fftPeak,
+#fftCursor {
+    margin-left: auto;
+    color: var(--vscode-foreground);
+}
+#fftPeak {
+    font-weight: 600;
+}
+.fft-plot {
+    position: relative;
+    flex: 1;
+    min-height: 140px;
+}
+#fftCanvas,
+#fftEmpty:not([hidden]) {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+}
+#fftCanvas {
+    cursor: crosshair;
+}
+#fftEmpty:not([hidden]) {
+    display: grid;
+    place-items: center;
+    padding: 12px;
+    text-align: center;
+    color: var(--vscode-descriptionForeground);
+}
+.fft-info {
+    min-height: 28px;
+    color: var(--vscode-descriptionForeground);
+    border-top: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
+}
+#fftWarning {
+    color: var(--vscode-editorWarning-foreground);
+}

@@ -8,7 +8,7 @@ const { displayWarnings } = require("../webview/elfDiagnostics");
 const { SHARED_ROUTES, isWebviewMessage, routeFor } = require("./webviewRoutes");
 
 // Requests the chart answers from its history worker, each with a "<type>Result" reply.
-const CHART_HISTORY_REQUESTS = new Set(["chartViewport", "chartFreeze", "chartResume"]);
+const CHART_HISTORY_REQUESTS = new Set(["chartViewport", "chartSpectrum", "chartFreeze", "chartResume"]);
 
 async function ready({ host, entry, post, watchKey }) {
     entry.ready = true;
@@ -59,7 +59,18 @@ async function chartHistoryRequest({ host, entry, post, watchKey }, message) {
     const revision = entry.historyRevision || 0;
     host._historyFeed.flushAppend(entry);
     let result;
-    if (message.type === "chartViewport") {
+    if (message.type === "chartSpectrum") {
+        const items = entry.historyItems || host._scalarWatchList(watchKey);
+        result = items.some((item) => item.name === message.name && !item.isComposite)
+            ? await host._chartHistory.request("spectrumSamples", [
+                  scope,
+                  message.name,
+                  message.size,
+                  message.endMs,
+                  message.snapshotId
+              ])
+            : { available: 0 };
+    } else if (message.type === "chartViewport") {
         const watched = new Set((entry.historyItems || host._scalarWatchList(watchKey)).map((item) => item.name));
         const names = Array.isArray(message.names) ? message.names.filter((name) => watched.has(name)) : [];
         const previousNames = new Set(entry.historyViewportNames || []);

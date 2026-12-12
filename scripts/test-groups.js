@@ -180,6 +180,7 @@ const TEST_GROUPS = Object.freeze({
         "chart-host.test.js",
         "csv-export-progress.test.js",
         "chart-history-store.test.js",
+        "chart-spectrum.test.js",
         "archive-history.test.js",
         "composite-history.test.js",
         "chart-background-icon.test.js",

@@ -51,6 +51,8 @@ const PAGE_PRELUDE = {
     liveWatch: [
         "seriesStyles.js",
         "analysisState.js",
+        "spectrum.js",
+        "spectrumPanel.js",
         "chartInspection.js",
         "seriesGain.js",
         "chartViewportController.js",

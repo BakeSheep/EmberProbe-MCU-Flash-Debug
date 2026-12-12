@@ -34,6 +34,10 @@ function chartHistoryHost(page, scope = "panel") {
                     ...reply,
                     snapshotId: message.snapshotId
                 });
+            } else if (message.type === "chartSpectrum") {
+                const { name, size, endMs, snapshotId } = message;
+                const result = store.spectrumSamples(scope, name, size, endMs, snapshotId);
+                page.send({ type: "chartSpectrumResult", ...result, ...reply, snapshotId });
             } else if (message.type === "chartFreeze") {
                 const result = store.freeze(scope);
                 page.send({ type: "chartFreezeResult", ...result, ...reply, snapshotId: result.snapshotId });

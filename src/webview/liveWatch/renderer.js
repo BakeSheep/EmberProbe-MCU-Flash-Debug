@@ -4,20 +4,12 @@ var api = window.acquireVsCodeApi ? window.acquireVsCodeApi() : null,
 const { fmtNum, isComposite } = EmberProbeValueTree;
 
 function chartHistoryConfig() {
-    var names = state.watch
-        .filter(function (item) {
-            return !state.hidden[item.name] && !isComposite(item);
-        })
-        .map(function (item) {
-            return item.name;
-        });
+    const names = state.watch.filter((item) => !state.hidden[item.name] && !isComposite(item)).map((item) => item.name);
     var configKey = JSON.stringify([
         historyRevision,
         state.remoteHistory.snapshotId,
         names,
-        state.watch.map(function (item) {
-            return [item.name, item.type, item.address, item.bitOffset, item.bitSize];
-        })
+        state.watch.map((item) => [item.name, item.type, item.address, item.bitOffset, item.bitSize])
     ]);
     return { names: names, configKey: configKey };
 }
@@ -84,6 +76,7 @@ function advanceFollowClock(now) {
 }
 // Freeze/resume keep the drawn views until replacements arrive; only outstanding requests are dropped.
 function cancelChartHistoryRequests() {
+    spectrum.reset();
     resetFollowClock();
     state.remoteHistory.inFlight =
         state.remoteHistory.pending =
@@ -620,6 +613,7 @@ function applyI18n() {
 }
 function rerenderLive() {
     applyI18n();
+    spectrum.reset();
     samplingSpeedControl.render();
     Object.keys(noticeAreas).forEach(function (id) {
         noticeAreas[id].relocalize();
@@ -649,20 +643,12 @@ function displayNameFor(item) {
         get: function (name) {
             var symbol = state.symbols.get(name);
             if (symbol && symbol.displayName && symbol.displayName !== symbol.name) return symbol;
-            return (
-                state.watch.find(function (entry) {
-                    return entry.name === name;
-                }) || symbol
-            );
+            return state.watch.find((entry) => entry.name === name) || symbol;
         }
     });
 }
 function curveDisplayName(name) {
-    return displayNameFor(
-        state.watch.find(function (item) {
-            return item.name === name;
-        }) || { name: name }
-    );
+    return displayNameFor(state.watch.find((item) => item.name === name) || { name });
 }
 function addSymbol(sym, resolved = false) {
     if (
@@ -1445,6 +1431,17 @@ var chartState = {
     visibleKey: "[]",
     fastDirty: false
 };
+const spectrum = EmberProbeSpectrumPanel.create({
+    state,
+    chart: chartState,
+    $,
+    t,
+    post,
+    displayNameFor,
+    colorFor,
+    isComposite,
+    revision: () => historyRevision
+});
 function resetChartView() {
     resetFollowClock();
     viewportController?.reset();
@@ -1811,6 +1808,7 @@ function refreshChartTimeline() {
     }
 }
 function draw(now) {
+    spectrum.tick(now);
     var smooth = smoothFollowEnabled();
     if (!smooth) {
         if (chartState.followClock && followingChartHistory() && !state.remoteHistory.operation && chartState.bounds) {
@@ -2479,6 +2477,7 @@ window.EmberProbeMessages.connect(window, {
         }
         if (samplingOrigin === null && m.bounds) samplingOrigin = m.bounds.min;
     },
+    chartSpectrumResult: spectrum.receive,
     chartViewportResult: function (m) {
         var request = state.remoteHistory.inFlight;
         if (!request || request.requestId !== m.requestId) return;

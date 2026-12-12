@@ -1329,6 +1329,7 @@
     "README.md",
     "README_ZH.md",
     "docs/guide/*.md",
+    "docs/images/live-watch-fft.png",
     "docs/design/openocd-build.md",
     "docs/design/native-sampling.md",
     "CHANGELOG.md",

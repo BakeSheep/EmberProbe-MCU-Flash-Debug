@@ -461,6 +461,7 @@
         function handle(message) {
             switch (message.type) {
                 case "chartViewport":
+                case "chartSpectrum":
                 case "chartFreeze":
                 case "chartResume": {
                     if (message.historyRevision !== historyRevision) break;
@@ -473,6 +474,14 @@
                                 message.names,
                                 message.range,
                                 message.width,
+                                message.snapshotId
+                            );
+                        else if (message.type === "chartSpectrum")
+                            result = history.spectrumSamples(
+                                scope,
+                                message.name,
+                                message.size,
+                                message.endMs,
                                 message.snapshotId
                             );
                         else if (message.type === "chartFreeze") result = history.freeze(scope);

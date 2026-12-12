@@ -113,6 +113,7 @@ function run(port, options = {}) {
                     "markGap",
                     "status",
                     "viewport",
+                    "spectrumSamples",
                     "touchViewport",
                     "freeze",
                     "resume",

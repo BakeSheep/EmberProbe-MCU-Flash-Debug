@@ -429,6 +429,54 @@ class ChartHistoryStore {
     *points(series) {
         for (const part of series.parts) for (let i = part.start; i < part.end; i++) yield this.point(part.block, i);
     }
+    // A viewport can contain just the extrema of a column. For FFT, read one bounded, contiguous raw window.
+    spectrumSamples(scope, name, size, endMs, snapshotId) {
+        if (
+            !Number.isInteger(size) ||
+            size < 64 ||
+            size > 4096 ||
+            size & (size - 1) ||
+            (endMs != null && !Number.isFinite(endMs))
+        )
+            throw coded("CHART_SPECTRUM_INVALID", "Invalid FFT window");
+        const series = this._source(scope, snapshotId).series.get(name);
+        if (!series?.count) return { available: 0 };
+        const from = series.item.historyFromMs ?? -Infinity;
+        const data = new Float64Array(2 * size);
+        let available = 0;
+        let origin;
+        for (let p = series.parts.length - 1; p >= 0; p--) {
+            const { block, start, end, gapBefore } = series.parts[p];
+            if (endMs != null && block.times[start] > endMs) continue;
+            let lo = start,
+                hi = end;
+            while (lo < hi) {
+                const mid = (lo + hi) >>> 1;
+                if (block.times[mid] <= (endMs ?? Infinity)) lo = mid + 1;
+                else hi = mid;
+            }
+            for (let i = lo - 1; i >= start; i--) {
+                if (block.times[i] < from) return { available };
+                const value = block.values[i];
+                if (!block.present[i] || !Number.isFinite(value)) return { available, gap: true };
+                const offset = 2 * (size - 1 - available);
+                data[offset] = block.times[i];
+                // Subtract the DC offset before rounding 64-bit counter deltas to doubles.
+                if (series.item.type === "u64" || series.item.type === "i64") {
+                    const text = block.text.get(i);
+                    if (text != null ? !/^-?\d+$/.test(text) : !Number.isInteger(value))
+                        return { available, gap: true };
+                    const exact = BigInt(text ?? value);
+                    origin ??= exact;
+                    data[offset + 1] = Number(exact - origin);
+                } else data[offset + 1] = value;
+                available++;
+                if (available === size) return { available, data };
+            }
+            if (gapBefore) return { available, gap: true };
+        }
+        return { available };
+    }
     viewport(scope, names, range, width, snapshotId) {
         if (
             !range ||
