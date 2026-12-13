@@ -17,6 +17,10 @@ class BackendRegistry {
         const validated = validateBackendDescriptor(descriptor);
         if (this._backends.has(validated.id))
             throw backendError("BACKEND_ALREADY_REGISTERED", `Backend already registered: ${validated.id}`);
+        for (const cmd of validated.commands || []) {
+            if (this.getCommand(cmd.id))
+                throw backendError("BACKEND_INVALID", `Command already registered by another backend: ${cmd.id}`);
+        }
         this._backends.set(validated.id, validated);
         return validated;
     }
@@ -69,6 +73,28 @@ class BackendRegistry {
             for (const key of backend.settingKeys || []) keys.add(key);
         }
         return [...keys];
+    }
+
+    allCommands() {
+        const commands = [];
+        for (const backend of this.list()) {
+            for (const entry of backend.commands || []) {
+                commands.push({ backendId: backend.id, ...entry });
+            }
+        }
+        return commands;
+    }
+
+    /**
+     * @param {string} id
+     */
+    getCommand(id) {
+        if (typeof id !== "string" || !id) return null;
+        for (const backend of this._backends.values()) {
+            const match = (backend.commands || []).find((entry) => entry.id === id);
+            if (match) return { backendId: backend.id, ...match };
+        }
+        return null;
     }
 }
 

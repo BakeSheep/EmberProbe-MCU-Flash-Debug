@@ -1,5 +1,7 @@
 "use strict";
 
+const nearDap = require("./nearDap");
+
 module.exports = Object.freeze({
     "sb.dataWrite": "值变化时中断",
     "sb.dataRead": "读取时中断",
@@ -1342,5 +1344,6 @@ module.exports = Object.freeze({
     "err.BACKEND_UNSUPPORTED": "当前硬件后端不支持此操作。",
     "err.BACKEND_BLOCKED": "当前硬件后端尚未就绪，暂不能执行此操作。",
     "err.BACKEND_NOT_FOUND": "未找到请求的硬件后端。",
-    "err.ENDPOINT_INVALID": "调试器端点地址无效。"
+    "err.ENDPOINT_INVALID": "调试器端点地址无效。",
+    ...nearDap.zh
 });

@@ -11,7 +11,8 @@ const REPOSITORY_URL = "https://github.com/BakeSheep/EmberProbe-MCU-Flash-Debug"
 // Runs a sidebar button's command and tells the view how it ended.
 async function executeCommand({ host, post }, message) {
     const cmd = message.cmd;
-    const area = commandArea(cmd);
+    const backendCmd = host._backendRouter?.getCommand?.(cmd);
+    const area = backendCmd?.area || commandArea(cmd);
     // A new run replaces what this command last reported, but not the progress of a run
     // still in flight (a second click is refused by the handler instead).
     if (!host._notices.get(area, cmd)?.busy) host._notices.clear(area, cmd);
@@ -22,6 +23,8 @@ async function executeCommand({ host, post }, message) {
             result = await host.commandHandlers[cmd]();
         } else if (host._backendRouter?.hasConfigCommand?.(cmd)) {
             result = await host._backendRouter.handleConfigCommand(cmd);
+        } else if (backendCmd) {
+            result = await host._backendRouter.handleCommand(cmd);
         } else {
             throw Object.assign(new Error(host._t("msg.commandNotRegistered", { cmd })), {
                 i18nKey: "msg.commandNotRegistered",
@@ -35,7 +38,11 @@ async function executeCommand({ host, post }, message) {
         result = false;
         console.error("Command failed:", error.message);
         if (!error.reported)
-            host._notices.notify(area, cmd, { level: "error", titleKey: COMMAND_FAILURE_TITLES[cmd], error });
+            host._notices.notify(area, cmd, {
+                level: "error",
+                titleKey: COMMAND_FAILURE_TITLES[cmd] || backendCmd?.failureTitleKey,
+                error
+            });
     }
     // The footer only tracks that the command finished; messages live in the notices.
     post({ type: result === null ? "commandCancelled" : result === false ? "commandError" : "commandSuccess", cmd });

@@ -1,5 +1,7 @@
 "use strict";
 
+const nearDap = require("./nearDap");
+
 module.exports = Object.freeze({
     "sb.dataWrite": "Break on Value Change",
     "sb.dataRead": "Break on Read",
@@ -1431,5 +1433,6 @@ module.exports = Object.freeze({
     "err.BACKEND_UNSUPPORTED": "The active hardware backend does not support this operation.",
     "err.BACKEND_BLOCKED": "The active hardware backend is not ready for this operation.",
     "err.BACKEND_NOT_FOUND": "The requested hardware backend is not available.",
-    "err.ENDPOINT_INVALID": "The debug probe endpoint address is invalid."
+    "err.ENDPOINT_INVALID": "The debug probe endpoint address is invalid.",
+    ...nearDap.en
 });

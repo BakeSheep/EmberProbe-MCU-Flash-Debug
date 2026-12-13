@@ -65,7 +65,8 @@ function normalizeCapabilityEntry(raw, backendId, supported) {
         backend: backendId,
         providerId: backendId,
         reason: raw?.reason || null,
-        action: raw?.action || null
+        action: raw?.action || null,
+        ...(typeof raw?.area === "string" && raw.area ? { area: raw.area } : {})
     };
 }
 
@@ -859,6 +860,26 @@ class BackendRouter {
         if (typeof matched.onSelect === "function") return matched.onSelect(context);
         if (typeof backend.handleConfigCommand === "function") return backend.handleConfigCommand(command, context);
         throw backendError("BACKEND_UNSUPPORTED", `Backend ${backend.id} does not handle config command ${command}`);
+    }
+
+    /**
+     * @param {string} command
+     */
+    getCommand(command) {
+        if (typeof command !== "string" || !command) return null;
+        return this.registry.getCommand?.(command) || null;
+    }
+
+    /**
+     * @param {string} command
+     * @param {...any} args
+     */
+    async handleCommand(command, ...args) {
+        const entry = this.getCommand(command);
+        if (!entry) {
+            throw backendError("BACKEND_UNSUPPORTED", `Backend command ${command} is not registered`);
+        }
+        return entry.handler(...args);
     }
 
     /**

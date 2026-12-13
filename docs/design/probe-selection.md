@@ -118,6 +118,15 @@ J-Link 不走这个后端，因此 J-Link 读取成功与此故障可以同时�
 
 后端命令语义见 [OpenOCD 适配器文档](https://openocd.org/doc/html/Debug-Adapter-Configuration.html) 和 [ST-Link 后端实现](https://github.com/openocd-org/openocd/blob/master/src/jtag/drivers/stlink_usb.c)。
 
+## Near-DAP
+
+Near-DAP 作为 `workspace-selected` 主后端注册在 `src/backends/nearDap/`（`emberprobe.backend = "near-dap"`），对外提供星闪无线（SLE）、USB 有线直连与局域网 Wi-Fi 三种链路模式，不干扰 `openocd` / `probe-rs` 基线，也不受 `xrdap` 叠加层（`overlayTargets: ["openocd"]`）接管。
+
+- **零 I/O 被动发现与显式扫描**：`listPassiveProbes` 与 `discoverEndpoints` 严格保持只读零 I/O，不打开串口、不发送 UDP 广播、不派生枚举子进程，仅基于工作区配置、活跃会话遥测（`nearDapLink`）与后端内存缓存生成标准卡片和 `cardActions`。主动串口探测与局域网 UDP 4441 发现仅由卡片 `scan`/`configure` 动作、刷新按钮（`targetScan` 租约）以及连接/配对/配网向导触发。
+- **采样与流式会话**：`workerRegistry` 注册 `"near-dap"` Worker 工厂（`NearDapSamplingSession`），使用通用 `batchedFrames` / `drainOnStop` / `noWriteHaltRisk` 策略；板端自主定时推流上限为 48 项，遇到旧固件返回 `STREAM_STATUS_PARAM_ERR` 时逐级回退（48 → 32 → 16）并将溢出项交由主机轮询。
+- **桥接 OpenOCD 烧录、调试与 RTT**：通过 `createBridgedOpenOcdFacets` 复用 `BridgedOpenOcdWrapper`、受 `isVerifiedBridgedTcp` 保护的 `cmsis-dap-tcp.cfg`、`reset_config none`、8 MHz 高速 SWD 提速（含 3 次 CPUID 校验与自动降速回退）以及观察端点身份校验。星闪与有线模式按需拉起本机 `127.0.0.1` `NearDapTcpBridge`（串口路径通过 `serialPort` 字段传递，避免与 OpenOCD 数值 Tcl `port` 冲突），Wi-Fi 模式直连目标板 TCP 端点。烧录与校验将 Near-DAP 端点标记为匿名（`anonymous: true`），Agent 仅支持逐次确认并在开桥时核对观察到的端点与绑定 peer。
+- **直接 SWD 控制与向导隔离**：芯片读取、目标控制与故障诊断直接走 `NearDapSamplingSession`；`prepareConnection` 输出确定性连接身份（仅在实时/临时采样会话附加随机 `nearDapSessionId`），确保 `ChipInfoService` 读后控制核对一致。配对、Wi-Fi 配网、LED 定位与重启向导位于 `src/backends/nearDap/actions.js`，通过 `ProbeCoordinator` 持有通用 `backendSetup` 租约，向导提交串口/Wi-Fi 变更前再次核对板端 MAC，Wi-Fi 密码仅经串口发给板卡而不写入工作区设置。
+
 ## 写入授权与连接身份
 
 无序列号探针及自动选择的含 `_` Windows 别名，使用当前系统连接身份绑定待确认操作：Windows 最后接入时间、Linux USB 总线/地址及 sysfs inode/变更时间，或匹配的 macOS IORegistry entry ID。重新插拔后，即使端口或实例路径相同，原确认也会失效。无法读取连接身份（包括系统查询未找到匹配设备）时仍可检查设备，但固件下载、下载固件的调试启动、目标暂停/复位及内存写入返回 `PROBE_IDENTITY_UNVERIFIED`，配置准确 USB 序列号后即可使用；不下载固件的 attach 仍可使用。

@@ -584,6 +584,7 @@ function createBridgedDebugFacet(config, currentConfig) {
             if (debugConfig.request === "launch" && serverOptions) {
                 debugConfig.__emberprobeDownloadSpeedKhz = flashSpeedKhz(serverOptions);
                 if (Number(serverOptions.adapterSpeedKhz) > 0) debugConfig.__emberprobeExplicitDownloadSpeed = true;
+                if (serverOptions.allowHighRtt === true) debugConfig.__emberprobeAllowHighRtt = true;
                 debugConfig.__emberprobeBackendKind = "tcp";
                 if (requiresFlashBounds(target)) debugConfig.__emberprobeFlashBounds = true;
             }
@@ -597,6 +598,7 @@ function createBridgedRttFacet(host, config, currentConfig) {
     if (!openEndpoint) return null;
     return {
         transportKind: "tcp",
+        stopsIncompatibleSampling: true,
         createTransport(options) {
             return new OpenOcdRttTransport(options);
         },

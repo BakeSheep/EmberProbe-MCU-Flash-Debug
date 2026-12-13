@@ -189,6 +189,35 @@ registerWorkerSessionFactory(
     }
 );
 
+registerWorkerSessionFactory(
+    "near-dap",
+    (config, handlers) => {
+        const { NearDapSamplingSession } = require("../nearDapSession");
+        return new NearDapSamplingSession(config, handlers);
+    },
+    {
+        initialCapabilities: {
+            read: true,
+            runtimeRead: true,
+            write: true,
+            peripherals: true,
+            rtt: false,
+            adaptiveSpeed: false,
+            batchedFrames: true,
+            drainOnStop: true,
+            noWriteHaltRisk: true,
+            nonHaltingWordWrite: true,
+            requiresDynamicCanWrite: true
+        },
+        sessionPolicy: {
+            recordConnectionSuccess: false,
+            batchedFrames: true,
+            requiresDynamicCanWrite: true,
+            tracksTargetEpoch: true
+        }
+    }
+);
+
 module.exports = {
     DEFAULT_WORKER_POLICY,
     registerWorkerSessionFactory,

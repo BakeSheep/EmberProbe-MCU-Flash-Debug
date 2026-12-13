@@ -377,14 +377,19 @@ class RttController {
             if (selection?.blocked === "sampling-incompatible") {
                 const sampling = this.host._sampling;
                 const currentId = this._sessionBackendId(sampling.session);
-                if (router.getBackend(currentId)?.activationMode !== "auto-overlay")
-                    throw rttError("BACKEND_UNSUPPORTED", "The active sampling session cannot share RTT");
                 const rttRoute = router.resolveFacet("rtt");
-                if (rttRoute.backend?.id === currentId && typeof rttRoute.facet?.createOwnSession === "function") {
+                const isOverlay = router.getBackend(currentId)?.activationMode === "auto-overlay";
+                if (
+                    rttRoute.backend?.id === currentId &&
+                    typeof rttRoute.facet?.createOwnSession === "function" &&
+                    (isOverlay || rttRoute.facet?.stopsIncompatibleSampling === true)
+                ) {
                     await sampling.stop();
                     selection = null;
                     if (interrupts !== this._interrupts) return this.status();
                 } else {
+                    if (!isOverlay)
+                        throw rttError("BACKEND_UNSUPPORTED", "The active sampling session cannot share RTT");
                     router.assertAvailable("rtt", { allowOverlay: false });
                     router.assertAvailable("sampling", {
                         allowOverlay: false,
