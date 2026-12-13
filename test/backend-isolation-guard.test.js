@@ -1164,7 +1164,7 @@ function createMockBridgedBackend(host, vscode, tracker, policy = {}) {
             );
             const fakeOpenOcdBin = path.join(tempDir, "bin", process.platform === "win32" ? "openocd.exe" : "openocd");
             fs.mkdirSync(path.dirname(fakeOpenOcdBin), { recursive: true });
-            fs.writeFileSync(fakeOpenOcdBin, "");
+            fs.writeFileSync(fakeOpenOcdBin, "", { mode: 0o755 });
             fs.mkdirSync(path.join(tempDir, "share", "openocd", "scripts", "interface"), { recursive: true });
             fs.mkdirSync(path.join(tempDir, "share", "openocd", "scripts", "target"), { recursive: true });
             fs.writeFileSync(path.join(tempDir, "share", "openocd", "scripts", "interface", "cmsis-dap.cfg"), "");
