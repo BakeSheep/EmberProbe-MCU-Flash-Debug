@@ -185,6 +185,167 @@ const { loadProvider } = require("./helpers/load-provider");
     host.debugLaunch.managedGroup = null;
     assert.strictEqual(host._debugSamplingScope("watch"), "watch");
     host._syncDebugSampleContext();
+    const { scenario } = require("./helpers/scenario");
+    await scenario(
+        "Batch 6B: non-OpenOCD third debug backend routes through its own facet instead of probe-rs",
+        async () => {
+            const { BackendRegistry } = require("../src/backends/registry");
+            const { BackendRouter } = require("../src/backends/router");
+            const { ProbeCoordinator } = require("../src/probeCoordinator");
+            const { DebugLaunch } = require("../src/services/debugLaunch");
+            const { DebugLifecycle } = require("../src/services/debugLifecycle");
+            const { FakeClock } = require("./helpers/fake-clock");
+
+            const postedStatuses = [];
+            let prepareCalls = 0;
+            let createCalls = 0;
+            let stopCalls = 0;
+            const registry = new BackendRegistry();
+            registry.register({
+                id: "mock-gdb-server",
+                displayName: "Mock GDB Server",
+                activationMode: "workspace-selected",
+                transportKinds: ["tcp"],
+                facets: {
+                    debug: {
+                        usesOpenOcd: false,
+                        capabilities: {
+                            multicore: false,
+                            rtos: true,
+                            preProgrammedByServer: false,
+                            runtimeRead: true,
+                            supportsMonitorCommands: false,
+                            degradedI18nKey: "live.customDebugDegraded"
+                        },
+                        prepareConnection: async ({ executable, request }) => {
+                            prepareCalls++;
+                            return { customEndpoint: "tcp:127.0.0.1:4567", executable, request };
+                        },
+                        createServer: (options, handlers) => {
+                            createCalls++;
+                            return {
+                                options,
+                                handlers,
+                                ready: false,
+                                capabilities: {
+                                    runtimeRead: true,
+                                    write: true,
+                                    degradedI18nKey: "live.customDebugDegraded"
+                                },
+                                async start() {
+                                    this.ready = true;
+                                    return { gdbTarget: "127.0.0.1:4567" };
+                                },
+                                async stop() {
+                                    stopCalls++;
+                                    return true;
+                                },
+                                setSamplingEnabled() {}
+                            };
+                        }
+                    }
+                }
+            });
+            const mockVscode = {
+                workspace: {
+                    isTrusted: true,
+                    getConfiguration: () => ({
+                        get: (key, fb) => (key === "backend" ? "mock-gdb-server" : fb)
+                    })
+                },
+                debug: { activeDebugSession: null }
+            };
+            const router = new BackendRouter({
+                registry,
+                getConfig: () => mockVscode.workspace.getConfiguration("emberprobe")
+            });
+            const mockHost = {
+                _context: {
+                    workspaceState: {
+                        get: (key) => (key === "mcu.elfPath" ? path.resolve("core0.elf") : undefined)
+                    }
+                },
+                _t: (k) => k,
+                _commandContext: () => ({ folder }),
+                _backendRouter: router,
+                _probeCoordinator: new ProbeCoordinator(),
+                _notices: { notify() {} },
+                _agentOps: { readRunning: false, stopReadIfRunning: () => null },
+                _connectedProbes: { assertDriverIdle() {} },
+                _debugBridge: {
+                    hasAnySession: false,
+                    setWorkspace() {},
+                    status: () => ({ mode: "stopped" })
+                },
+                _sampling: {
+                    inUse: false,
+                    intent: true,
+                    intervalMs: 50,
+                    resetRuntimeNotices() {},
+                    start: async () => {}
+                },
+                _svdManager: { pathForDebug: async () => "" },
+                _postProbeOperationStatus() {},
+                _postConsumerStatuses: (status) => postedStatuses.push(status),
+                _resolveOpenOcdPath: async () => assert.fail("non-OpenOCD third backend must not resolve OpenOCD"),
+                _nativeSamplingService: {
+                    prepareStandalone: async () => assert.fail("non-OpenOCD third backend must not run probe-rs flow")
+                }
+            };
+            const debugLaunch = new DebugLaunch(
+                mockHost,
+                {
+                    vscode: mockVscode,
+                    ensureDebugTools: async () => ({ gdbPath: "fake-gdb" }),
+                    findWarmupDebugTools: async () => null,
+                    openocdScripts: {
+                        resolveOpenOcdLaunch: () => assert.fail("non-OpenOCD backend must not resolve OpenOCD launch")
+                    },
+                    OpenOcdDebugController: class {
+                        constructor() {
+                            assert.fail("non-OpenOCD backend must not construct OpenOcdDebugController");
+                        }
+                    },
+                    NativeDebugSession: class {
+                        constructor() {
+                            assert.fail("non-OpenOCD backend must not construct NativeDebugSession");
+                        }
+                    },
+                    allocateDebugPorts: async () => assert.fail("non-OpenOCD backend must not allocate OpenOCD ports")
+                },
+                new FakeClock()
+            );
+            debugLaunch.lifecycle = new DebugLifecycle(new FakeClock());
+            mockHost.debugLaunch = debugLaunch;
+
+            const resolvedConfig = await debugLaunch.start(undefined, {
+                request: "launch",
+                executable: path.resolve("core0.elf")
+            });
+            assert.strictEqual(prepareCalls, 1);
+            assert.strictEqual(createCalls, 1);
+            assert.strictEqual(resolvedConfig.gdbTarget, "127.0.0.1:4567");
+            assert.strictEqual(resolvedConfig.__emberprobeBackendId, "mock-gdb-server");
+            assert.strictEqual(
+                resolvedConfig.__emberprobeNativeDebug,
+                undefined,
+                "third non-OpenOCD backend must not be stamped as __emberprobeNativeDebug"
+            );
+
+            // Runtime degraded status derives source and key from backend capabilities/server, not probe-rs.
+            debugLaunch.reportRuntimeDegraded(debugLaunch.managedServer, new Error("link dropped"));
+            assert.strictEqual(postedStatuses.at(-1).source, "mock-gdb-server");
+            assert.strictEqual(postedStatuses.at(-1).key, "live.customDebugDegraded");
+
+            await debugLaunch.stopManagedServer();
+            assert.strictEqual(stopCalls, 1);
+            await debugLaunch.restoreSampling();
+            assert.ok(
+                postedStatuses.some((s) => s.mode === "restoring" && s.source === "mock-gdb-server"),
+                "restoreSampling must report active backend ID rather than hardcoding openocd/probe-rs"
+            );
+        }
+    );
     console.log(
         "Explicit per-session routing: independent states, stale reads/tasks, writes, stop and ELF guards passed"
     );

@@ -43,6 +43,10 @@ function createExternalGdbBackend(host, { vscode }) {
         priority: 50,
         transportKinds: ["tcp"],
         settingKeys: EXTERNAL_GDB_SETTING_KEYS,
+        validateSettings(settings) {
+            const externalTarget = settings["experimental.externalGdb.target"];
+            if (externalTarget) normalizeExternalTarget(externalTarget);
+        },
         exclusivity: {
             holdsPhysicalProbe: true,
             persistentHold: true,
@@ -101,6 +105,7 @@ function createExternalGdbBackend(host, { vscode }) {
 
         facets: {
             discovery: {
+                staticEndpoints: true,
                 async discoverEndpoints(context = {}) {
                     const cfg = resourceConfig(context.folder);
                     if (cfg.get("experimental.externalGdb.enabled", false) !== true) return [];

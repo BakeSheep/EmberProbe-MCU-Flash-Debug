@@ -56,8 +56,10 @@
                 : info.authenticity === "genuine"
                   ? t("chip.authGenuine")
                   : "";
+        const fallbackSub =
+            info.titleFallbackField && info[info.titleFallbackField] ? info[info.titleFallbackField] : info.targetName;
         const sub =
-            (info.chip || info.series || (info.backend === "probe-rs" ? info.deviceId : info.targetName) || "—") +
+            (info.chip || info.series || fallbackSub || "—") +
             (info.authenticity === "compatible" ? " · " + t("chip.compatTag") : "");
         const stt = CHIP_STATE_TEXT[info.targetState] || info.targetState || "—";
         const icons = {
@@ -79,8 +81,9 @@
                 "</svg></button>"
             );
         }
-        const isProbeRs = info.backend === "probe-rs";
-        const allowControl = !isProbeRs && canControlTarget !== false && info.capabilities?.targetControl !== false;
+        const omitTargetState = info.omitTargetState === true;
+        const allowControl =
+            !omitTargetState && canControlTarget !== false && info.capabilities?.targetControl !== false;
         const toggle =
             info.targetState === "running"
                 ? controlButton("pause", t("chip.pause"))
@@ -103,7 +106,7 @@
         const grid = [
             chipStat(t("chip.adapterClock"), info.clock),
             chipStat(t("chip.designer"), info.designer),
-            isProbeRs ? "" : stateCard,
+            omitTargetState ? "" : stateCard,
             chipStat(t("chip.debugProbe"), chipProbe(info))
         ].join("");
         const en = info.endian
@@ -140,10 +143,10 @@
                 always: true,
                 muted: !info.voltage
             }),
-            chipRow(t(info.backend === "probe-rs" ? "chip.configuredModel" : "chip.target"), info.targetName)
+            chipRow(t(info.targetLabelKey || "chip.target"), info.targetName)
         ].join("");
         let g3 = "";
-        if (!isProbeRs) {
+        if (!omitTargetState) {
             if (info.targetState === "halted") {
                 g3 = [
                     chipRow(t("chip.targetState"), stt, { always: true }),

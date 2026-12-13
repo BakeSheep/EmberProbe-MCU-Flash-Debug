@@ -20,6 +20,8 @@ async function executeCommand({ host, post }, message) {
     try {
         if (Object.hasOwn(host.commandHandlers, cmd) && typeof host.commandHandlers[cmd] === "function") {
             result = await host.commandHandlers[cmd]();
+        } else if (host._backendRouter?.hasConfigCommand?.(cmd)) {
+            result = await host._backendRouter.handleConfigCommand(cmd);
         } else {
             throw Object.assign(new Error(host._t("msg.commandNotRegistered", { cmd })), {
                 i18nKey: "msg.commandNotRegistered",
@@ -59,11 +61,9 @@ function initCheck({ host, post }) {
     host._svdManager.syncStatus().catch((error) => console.error("SVD status check failed:", error.message));
     host._postPeripheralDebugStatus(post);
     host._rttTerminals.postStatus(post);
-    if (
-        !host._samplingConfiguration ||
-        host._samplingConfiguration.status().backend === "openocd" ||
-        host._openOcdStatusService.status?.state === "hidden"
-    )
+    const backendStatus = host._samplingConfiguration?.status?.();
+    const usesLegacyHealth = !backendStatus || backendStatus.usesLegacyHealthChannel !== false;
+    if (usesLegacyHealth || host._openOcdStatusService.status?.state === "hidden")
         post({ type: "openocdStatus", ...host._openOcdStatusService.status });
     host.refreshOpenOcdStatus(false);
     if (host._lastAgentAccess) post({ type: "agentAccess", ...host._lastAgentAccess });
@@ -149,13 +149,12 @@ const PROBE_ACTIONS = {
             connectedProbeId(message.deviceId) ? { deviceId: message.deviceId } : null
         ),
     selectConnectedProbe: (host, message) => host._connectedProbes.select(message.deviceId),
+    probeCardAction: (host, message) => host._connectedProbes.runCardAction(message),
     refreshConnectedProbes: async (host) => {
         host._connectedProbes.inventory().resetBackoff();
         await host._connectedProbes.refresh();
         const status = host._samplingConfiguration?.status?.();
-        const canScan = status?.capabilities?.targetScan
-            ? status.capabilities.targetScan.state === "available"
-            : status?.backend !== "probe-rs";
+        const canScan = status?.capabilities?.targetScan?.state === "available";
         if (canScan && (await host._connectedProbes.readTargets("user"))) await host._connectedProbes.refresh();
     }
 };
@@ -278,7 +277,8 @@ const SIDEBAR_ROUTES = {
     },
     rtosRefresh: async ({ host, post }, message) => {
         host._rtosViewService ||= new RtosViewService(host._debugBridge, {
-            isBackendUnsupported: () => host._samplingConfiguration?.status().backend === "probe-rs"
+            isBackendUnsupported: () =>
+                host._samplingConfiguration?.status().capabilities?.rtos?.state === "unsupported"
         });
         const identity = host._rtosViewService.status();
         try {

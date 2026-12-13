@@ -163,7 +163,7 @@ class XrDapSamplingSession {
         this._pauseReason = null;
         this._hostHold = false;
         this._deliveryHold = false;
-        this.capabilities = { drainOnStop: true };
+        this.capabilities = { drainOnStop: true, noWriteHaltRisk: true, requiresDynamicCanWrite: true };
     }
 
     get targetEpoch() {

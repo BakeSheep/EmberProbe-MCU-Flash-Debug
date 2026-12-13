@@ -16,28 +16,33 @@
 | Wi-Fi / 无线 / 网络调试器 | `"workspace-selected"` 或 `"auto-overlay"` | `["tcp"]` | `discovery`（含 `discoverEndpoints`）、`sampling` / `flash` / `debug` / `rtt` |
 | 串口探针 / Bootloader / 遥测桥 | `"workspace-selected"` 或 `"auto-overlay"` | `["serial"]` | `discovery`、`sampling` / `flash` / `rtt` |
 
-## 第二步：PR 文件清单
+## 第二步：新增后端的最小改动文件清单
 
-标准后端 PR 按以下位置组织文件（以 `<id>` 为例，使用小写 kebab-case，如 `probe-rs`、`xrdap`、`wifi-dap`）：
+得益于核心编排与通用 Webview 全面去后端硬编码，新增一个硬件后端（以 `<id>` 为例，使用小写 kebab-case，如 `wifi-dap`、`near-dap`）**无需修改核心业务服务（`src/services/`）、控制器（`src/controllers/`）、`src/composition.js`、`src/extension.js`、`src/mainViewProvider.js`、`src/modernView.js` 或通用 Webview（`src/webview/`）**，最小改动范围如下：
 
-1. **后端实现目录**：`src/backends/<id>/`
-   - `index.js`：导出 `create<Name>Backend(host, modules)`，返回符合 `validateBackendDescriptor` 契约的描述对象。
-   - 可选拆分模块：如 `samplingSession.js`（Worker 内运行）、`rttTransport.js`（实现 `IRttTransport`）、`endpointDiscovery.js`（mDNS / TCP / 串口发现）。
-2. **注册后端**：
-   - 在 `src/backends/index.js` 的 `createDefaultBackendRegistry(host, modules)` 中注册该后端。
-   - 若该后端在独立采样 Worker 中运行会话，在 `src/backends/workerRegistry.js` 中注册对应 `workerFactoryId` 的工厂函数（优先惰性 `require`，避免启动开销与未用依赖加载）。
-3. **配置项与贡献点（`package.json`）**：
-   - 若为 `"workspace-selected"` 主后端，向 `emberprobe.backend` 枚举加入 `<id>`（如有）并添加后端专属设置项。
-   - **安全要求**：所有指向本机可执行文件、脚本或动态库路径的设置项**必须**声明 `"scope": "machine"`，防止不受信任的工作区配置注入任意二进制执行。
-   - 将后端所有影响连接的设置键写入描述符的 `settingKeys`，`extension.js` 与 `MainViewProvider._assertConnectionEditable` 会自动监听这些键并保护活跃会话。
-4. **打包与第三方声明**：
-   - 若包含原生二进制或动态库，更新 `scripts/esbuild.js`（确保外部原生依赖正确打包或排除）、平台资源清单以及 `THIRD_PARTY_NOTICES.md`。
-   - 若引入临时升级兼容层，在 `scripts/compat-layers.js` 登记移除版本。
-5. **契约测试与单元测试**：
-   - 在 `test/<id>-backend.test.js` 中调用 `runBackendContractSuite`（`test/helpers/backend-contract-suite.js`）并覆盖核心逻辑。
-   - 将新测试文件登记到 `scripts/test-groups.js`。
-6. **国际化文案**：
-   - 同步在 `src/i18n/en.js` 与 `src/i18n/zh.js` 添加新键，确保 `node test/i18n-keys.test.js` 通过。
+1. **后端适配器目录**：`src/backends/<id>/`
+   - `index.js`：导出 `create<Name>Backend(host, modules)`，返回符合 `validateBackendDescriptor` 契约的描述符（含 `usesOpenOcdEnvironment`、`usesLegacyHealthChannel`、`hideDebuggerRow`、`configFields`、`handleConfigCommand`、`checkHealth`、`connectionIdentity`、`assertSessionCurrent` / `isConnectionCurrent` 及所需 `facets`）。
+   - 可选拆分模块：如 `samplingSession.js`（Worker 内运行）、`rttTransport.js`（实现 `IRttTransport`）、`endpointDiscovery.js`（只读发现）。若需通过本地 TCP CMSIS-DAP 桥接 OpenOCD，直接调用 `createBridgedOpenOcdFacets`（`src/backends/openocd/bridgedFacets.js`）。
+2. **注册后端与 Worker 工厂**：
+   - `src/backends/index.js`：在 `createDefaultBackendRegistry(host, modules)` 中注册该后端。
+   - `src/backends/workerRegistry.js`（仅独立采样 Worker 需要）：注册对应 `workerFactoryId` 工厂及 `sessionPolicy`（无需修改 `samplingSession.js` / `samplingWorker.js`）。
+3. **配置项与贡献点（`package.json` + `src/workspaceSettings.js`，仅引入新设置项时需要）**：
+   - 若为 `"workspace-selected"` 主后端，向 `emberprobe.backend` 枚举加入 `<id>` 并添加后端专属设置项。
+   - **安全要求**：所有指向本机可执行文件、脚本或动态库路径的设置项**必须**声明 `"scope": "machine"`，防止不受信任的工作区配置注入任意二进制执行；严禁将高危路径或后端切换键开放给 Agent 写入（遵循 `AGENT_FORBIDDEN_KEYS`）。
+   - 将后端所有影响连接的设置键写入描述符的 `settingKeys`，`extension.js` 与 `MainViewProvider._assertConnectionEditable` 会自动监听并保护活跃会话。
+4. **国际化文案（`src/i18n/en.js`、`src/i18n/zh.js`）**：
+   - 添加新后端专属提示/标签键，确保 `node test/i18n-keys.test.js` 通过。
+5. **契约与单元测试（`test/<id>-backend.test.js` + `scripts/test-groups.js`）**：
+   - 调用 `runBackendContractSuite`（`test/helpers/backend-contract-suite.js`）并覆盖核心逻辑；登记到 `scripts/test-groups.js`。
+6. **原生二进制/打包（仅含原生依赖时需要）**：
+   - 更新 `scripts/esbuild.js`、平台资源清单、`THIRD_PARTY_NOTICES.md`；如引入临时升级兼容层，在 `scripts/compat-layers.js` 登记移除版本。
+
+### 不可绕过的宿主约束
+
+- **被动发现只读隔离**：`listPassiveProbes()` 不得打开串口/Socket 或启动子进程，非活动后端仅贡献展示卡片（`cards`），不得污染主后端物理库存（`devices`）。带独立配置或配对流程的后端必须注册为 `workspace-selected` 主后端；`auto-overlay` 仅限同一物理连接上的透明加速，且必须显式限定 `overlayTargets`。
+- **资源租约与停机确认**：占用物理硬件必须持有 `ProbeCoordinator` 租约；`stop()` 无法确认释放底层资源时必须返回 `false` 或抛出 `PROBE_EXIT_UNCONFIRMED`，保持租约与重试句柄。
+- **烧录与写入安全边界**：Agent 烧录必须完整实现 `supportsAgentFlash` + `prepareAgentRequest` + `prepareAgentIdentity` + `executeAgentFlash`；确认与执行统一由宿主持有 `FlashAuthorization`、私有 ELF 快照、代次复核与开桥后身份核对；匿名端点不得跳过单次确认。
+- **ESLint AST 隔离防线**：`scripts/backend-boundaries.js` 在 `npm run lint` 中强制禁止核心编排与通用 Webview 按后端 ID 分支或导入私有适配器模块。
 
 ## 第三步：后端描述符与 SPI 参考
 
@@ -48,10 +53,15 @@ function createMyBackend(host, { vscode }) {
     return {
         id: "my-backend",
         displayName: "My Backend",
+        descriptionKey: "myBackend.description", // 可选：工作区后端选择器说明 i18n 键
+        autoDetectDescriptionKey: "sb.autoDetectDesc", // 可选：侧栏自动检测行描述 i18n 键
         activationMode: "workspace-selected", // "workspace-selected" | "auto-overlay" | "explicit-external"
+        // 切换为 auto-overlay 后必须填写非空主后端名单，例如 overlayTargets: ["openocd"]。
         priority: 100, // auto-overlay 优先级仲裁，越大越优先
         transportKinds: ["usb", "tcp"],
         settingKeys: ["myBackendPath", "myBackendEndpoint"],
+        normalizeSetting(key, value) { return value; }, // 可选：ConfigurationStore 委托归一化
+        validateSettings(settings, workspace) {}, // 可选：ConfigurationStore 委托语义校验
         exclusivity: {
             holdsPhysicalProbe: true,
             persistentHold: false,
@@ -109,6 +119,9 @@ function createMyBackend(host, { vscode }) {
 
 #### 1. `facets.discovery`（设备与端点发现）
 
+- `listPassiveProbes(context)`：**必须为只读被动发现**（例如读取本机 USB 枚举快照或静态配置，严禁打开串口/Socket 或发起射频探测）。返回对象数组（或 `{ available, devices }`），每项经 `normalizeProbeCardItem()` 校验，可声明 `icon`（`"usb" | "wireless" | "wifi" | "serial" | "info"`）及 `cardActions`（声明式按钮列表）。
+- `selectProbe(deviceId, context)`：可选，处理用户在侧栏点击该后端提供的探针卡片时的选择与配置保存。
+- `autoDetectWorkspace(context)` / `discoverProject(context)`：可选，为侧栏“自动检测”与 Agent 项目发现提供后端专属实现。
 - `prepareConnection(request, interactive)`：校验并解析当前连接参数。
 - `discoverEndpoints(context)`：异步返回非 USB 端点数组（Wi-Fi / TCP / mDNS / 串口等），每个元素经 `normalizeEndpoint()` 校验。
 - `listTargets()` / `listInterfaces()`：可选，返回可选目标芯片或接口列表。
@@ -116,16 +129,18 @@ function createMyBackend(host, { vscode }) {
 
 #### 2. `facets.sampling`（实时变量采样）
 
-- `workerFactoryId`：在 `src/backends/workerRegistry.js` 注册的工厂 ID。
+- `workerFactoryId`：在 `src/backends/workerRegistry.js` 注册的工厂 ID。注册时可通过第 3 参数 `{ initialCapabilities, sessionPolicy }` 声明 `batchedFrames`、`recordConnectionSuccess`、`deferStartupDisconnect`、`preservePendingOnDisconnectCodes`、`requiresElfIdentityCheck` 等宿主策略，无需修改 `SamplingSession` 或 `SamplingSessionLauncher`。
 - `limits(context)`：返回采样边界（由 `normalizeSamplingLimits` 补全默认值）：
   `{ minFrequencyHz, maxFrequencyHz, minIntervalMs, maxIntervalMs, minClockKhz, maxClockKhz, clockStepKhz, supportsAdaptiveClock, supportsUnlimited }`。
 - `prepareOptions(ctx)`：异步准备会话启动参数。`ctx` 提供 `{ host, probe, target, activeItems, intervalMs, fallbackIntervalMs, interactive, adaptiveAdapterSpeed, assertActive }`；在每个耗时 `await` 之后调用 `ctx.assertActive?.()` 以响应中途取消。
 - `createSession(options, handlers, FallbackCtor)`：返回会话实例（通常复用 `SamplingSession` / `ManagedOpenOcdSession` 走统一 Worker）。
+- `augmentStatus(status, stats, session, fallbackIntervalMs)` / `chartTelemetry(status)` / `startupNotices(session)` / `recoveringKey`：可选，用于向 `liveStatus` 注入后端遥测（含 `telemetryMetrics`、`noWriteHaltRisk`、`watchLimitNotice`）或启动提示。
 - **叠加层专用钩子**：
   - `isAvailable(context)`：用于合并计算 `samplingLimits` 时判断叠加层当前是否可用。
   - `canHandle(context, primary)` / `canKeepSession(context, primary)`：判断当前变量计划（`context.activeItems`）是否允许启动或继续保留叠加层会话。
   - `canUpgradeFrom(currentBackendId, context)`：判断主后端会话在计划简化后是否可自动升级到本叠加层。
-  - `isFallbackError(error)` 或 `fallbackErrorCodes: [...]`：声明哪些启动/预检错误应静默回退到主后端，而不是直接失败。
+  - `tryAdoptPrepared(preparedOptions, ctx)`：在主后端完成连接预检后按实际硬件身份尝试接管采样会话。
+  - `isFallbackError(error)` / `extractFallbackContext(error, preparedOptions)` / `fallbackErrorCodes`：声明可回退的启动/预检错误及回退上下文，控制平滑切回主后端。
 
 **Worker 会话实例接口**（注册在 `workerRegistry.js`）：
 
@@ -137,10 +152,12 @@ function createMyBackend(host, { vscode }) {
   - 高频批量帧：`handlers.onSampleFrames([{ t, samples }, ...], consumers, delivery)`
   - 其余：`onSampleGap`、`onStatus`、`onError`、`onDisconnect`、`onConnectionConfirmed`、`onStats`。
 
-#### 3. `facets.flash`（烧录与校验）
+#### 3. `facets.flash`（烧录与校验）与桥接 OpenOCD 工厂
 
-- 侧栏下载调用 `download(options, onProgress)`。通过 `onProgress({ level, key, params, message })` 上报进度，在成功后调用 `options.onDownloaded(image)` 记录固件指纹。
-- Agent 烧录与校验目前由内置 OpenOCD 执行。它按 `FlashAuthorization` 核对许可、连接和 ELF 的 SHA-256，执行时读取私有快照。选中自定义烧录分面时，Agent 在让出 RTT 或预检前返回 `BACKEND_UNSUPPORTED`。
+- 侧栏下载调用 `prepareDownload`（可选）与 `download(options, onProgress)`。通过 `onProgress({ level, key, params, message })` 上报进度，在成功后调用 `options.onDownloaded(image)` 记录固件指纹。
+- Agent 烧录分面必须同时声明 `supportsAgentFlash: true` 并实现 `prepareAgentRequest`、`prepareAgentIdentity` 和 `executeAgentFlash`。缺项在请求让出探针前返回 `BACKEND_UNSUPPORTED`。需要先离线规划、后附加设备时，声明 `agentLeaseMode: "on-attach"` 并实现 `withAgentAttachment(ctx, use)`，在辅助进程有效期间等待一次 `use(identity, attach)`。宿主先校验授权、获取租约，再调用 `attach` 并核对实连计划，最后才交给执行器。
+- 桥接后端应让 `withEndpoint` 返回实测的设备标识或逻辑端点，使用 `finally` 释放连接。不要从待确认的计划回填观测值。实现可选的 `verifyEndpointIdentity` 时，只有明确返回 `true` 才能继续，宿主仍会逐项核对证据。用缺失身份、设备更换、校验失败和临时转发端口变化覆盖成功与拒绝路径。
+- **OpenOCD-over-Bridge 复用工厂（`createBridgedOpenOcdFacets`）**：若新后端通过本机 TCP CMSIS-DAP 桥接器（`cmsis-dap-tcp.cfg`）连接 OpenOCD（如无线/串口桥接调试器），直接调用 `src/backends/openocd/bridgedFacets.js` 导出的 `createBridgedOpenOcdFacets(host, { vscode, backendId, prepareConnection, withEndpoint, openEndpoint, flashPolicy, debugPolicy, rttPolicy })`，即可一次性获得完整的 `flash`（含侧栏 + Agent 烧录/校验）、`debug`（含 `BridgedOpenOcdWrapper` 生命周期管理）与 `rtt` 分面，严禁为了适配桥接器去修改默认 USB OpenOCD 路径。
 
 #### 4. `facets.debug`（托管或外部调试）
 
@@ -216,9 +233,9 @@ const serialEndpoint = normalizeEndpoint({
 });
 ```
 
-### 2. 主动发现（`discovery.discoverEndpoints`）
+### 2. 只读端点列表（`discovery.discoverEndpoints`）
 
-在 `facets.discovery.discoverEndpoints(ctx)` 中实现只读发现（如读取静态配置列表、mDNS/DNS-SD 浏览缓存或串口枚举）：
+`probe.list` 只读取当前主后端及适用叠加层的静态配置或缓存。外部 GDB 这类 `explicit-external` 后端须声明 `discovery.staticEndpoints: true` 才能提供已配置端点。主动查询串口、连接设备和配对应通过显式操作获取租约。非活动卡片提供方只接收主后端 ID、工作目录、只读标记和可用的系统库存副本。
 
 - **必须是只读且有界超时**：发现阶段严禁对未确认设备发起连接、halt、reset 或写内存操作。
 - **独立容错**：单个局域网探测失败或超时返回空数组，不阻断 USB 探针列表。
@@ -261,7 +278,10 @@ const serialEndpoint = normalizeEndpoint({
 接入新后端时，**禁止**在 `src/webview/` 中添加 `if (backend === "my-backend")` 类判断。检查以下对接点是否已全部通过数据驱动：
 
 - [ ] **采样频率与 SWD 时钟范围**：在 `facets.sampling.limits()` 返回准确上下限，Live Watch 滑块与频率输入框会自动更新范围。
-- [ ] **采样状态与自定义遥测**：在 Worker `stats()` 中返回 `telemetryMetrics: [{ id, label, value, severity }]`，Live Watch 速率悬停提示会自动展示，无需改动 `samplingSpeedControl.js`。
+- [ ] **采样状态、自定义遥测与槽位提醒**：在 Worker `stats()` 中返回 `telemetryMetrics: [{ id, label, value, severity, inline }]`（`inline: true` 自动显示在速率条），或在 `augmentStatus()` 中返回 `watchLimitNotice: { maxItems, overflowCount, key?, params?, message? }`，Live Watch 自动渲染提示，无需改动 `samplingSpeedControl.js`。
+- [ ] **写入风险与配置项**：若后端执行内存写入时不会暂停 CPU，在会话能力或 `augmentStatus()` 中设置 `noWriteHaltRisk: true`；通过 `configFields()`（支持省略 `debugger` 字段、空数组、`hideDebuggerRow: true` 与 `handleConfigCommand`）、`autoDetectDescriptionKey` 与结构化阻塞提示 `action: { labelKey?, label?, command }` 声明侧栏配置与引导操作，无需修改 `configuration.js`、`writeList.js` 或 `mainViewProvider.js`。
+- [ ] **探针卡片图标与动作**：在 `listPassiveProbes()` 返回项中声明 `icon`（如 `"wireless"` / `"serial"`）与 `cardActions`，由后端 `facets.discovery.handleCardAction` 响应，宿主负责动作白名单、忙状态与租约复核。
+- [ ] **隔离守卫与 AST 门禁通过**：运行 `npm run lint`（含 `scripts/backend-boundaries.js`）与 `node test/backend-isolation-guard.test.js`，确认未向核心编排层、OpenOCD 基线或前端引入新的后端名称硬编码、私有模块导入或默认 OpenOCD 路径干扰。
 - [ ] **实时值新鲜度标记**：`LiveWatchController` 与 `SamplingCoordinator` 自动将 `source` 设为后端 ID，`src/webview/runtime.js` 对任意非 `"none"` 且 `canRead === true` 的来源均标记为新鲜数据。
 - [ ] **环境健康横幅与操作按钮**：通过描述符的 `checkHealth()` 与 `handleHealthAction(action)` 驱动侧栏 `backendHealthStatus` 通知，无需新建侧栏卡片。
 - [ ] **不可用功能降级**：在 `resolveCapabilities()` 中将不支持的特性标记为 `unsupported`（例如 `targetControl`），侧栏与宿主会自动隐藏控制按钮或返回结构化 `BACKEND_UNSUPPORTED`。
@@ -285,11 +305,12 @@ await runBackendContractSuite("my-backend", (host, modules) => createMyBackend(h
 
 契约套件会自动验证：
 
-1. 描述符元数据与 `validateBackendDescriptor` 合规性；
+1. 描述符元数据与 `validateBackendDescriptor` 合规性（`auto-overlay` 必须声明非空 `overlayTargets`，其他模式不得声明）；
 2. 能力矩阵覆盖全部 `HARDWARE_FEATURES` 且字段结构完整；
-3. 缺失分面的特性在 `BackendRouter.assertAvailable()` 下抛出 `BACKEND_UNSUPPORTED`；
-4. 端点归一化对合法 USB / Wi-Fi TCP / mDNS / 串口地址与非法输入的处理；
-5. Worker 会话工厂注册、启动/采样（含 `onSampleFrames`）、`drainOnStop` 停机排空与退出确认。
+3. 缺失分面的特性在 `BackendRouter.assertAvailable()` 下抛出 `BACKEND_UNSUPPORTED`，叠加层不越界劫持 `overlayTargets` 之外的主后端及采样上限；
+4. 配置校验（`validateSettings`）、连接身份（`connectionIdentity`）与端点归一化对合法/非法输入的错误码；
+5. 被动发现 `listPassiveProbes()` 严格保持只读、不抛错且在阻断 `net` / `child_process` 桩下零主动 I/O；
+6. Worker 会话工厂注册、启动/采样（含 `onSampleFrames`）、`drainOnStop` 停机排空与退出确认。
 
 ### 提交 PR 前的本地验证命令
 
@@ -307,5 +328,6 @@ await runBackendContractSuite("my-backend", (host, modules) => createMyBackend(h
 | --- | --- | --- |
 | `openocd`（内置） | `src/backends/openocd/index.js` | `workspace-selected`，全分面支持，`OpenOcdRttTransport` 封装本地 TCP 端口与停滞恢复，支持 USB 与 TCP 远程 OpenOCD |
 | `external-gdb`（内置） | `src/backends/externalGdb/index.js` | `explicit-external`，`exclusivity.persistentHold: true`，`debug.mode: "external-gdb"`，通过 `discovery.discoverEndpoints` 暴露已配置的外部 TCP 端点 |
-| `probe-rs`（规划迁移） | `src/backends/probeRs/index.js` | `workspace-selected`，Rust helper 子进程通过 stdio 二进制/JSON IPC 接入 Worker；`rtt` 使用原生 push-stream `IRttTransport`（`supportsStallWatchdog: false`）；`checkHealth` 校验 helper 清单与 SHA-256 |
-| `xrdap`（规划迁移） | `src/backends/xrdap/index.js` | `auto-overlay`，`priority: 200`，`exclusivity.incompatibleWithActive: ["rtt", "debug"]`。`sampling.limits` 声明最高 100 kHz / 50 MHz，通过 `onSampleFrames` 与 `drainOnStop` 交付数据。计划超出能力或启动遇到声明的可回退错误时切回主后端。 |
+| `probe-rs`（内置） | `src/backends/probeRs/index.js` | `workspace-selected`，Rust helper 子进程通过 stdio 二进制/JSON IPC 接入 Worker；`rtt` 使用原生 push-stream `IRttTransport`（`supportsStallWatchdog: false`）；`checkHealth` 校验 helper 清单与 SHA-256 |
+| `xrdap`（内置） | `src/backends/xrdap/index.js` | `auto-overlay`（`overlayTargets: ["openocd"]`），`priority: 120`，`exclusivity.incompatibleWithActive: ["debug"]`。`sampling.limits` 声明最高 100 kHz / 50 MHz，通过通用 `batchedFrameDelivery` 与 `drainOnStop` 交付数据，支持采样与 RTT 按条件接管和回退主后端。 |
+| 无线 / 串口桥接 DAP（模板） | `src/backends/<id>/index.js` | `workspace-selected`，独立实现 `listPassiveProbes`（只读卡片）与高速采样 Worker（`batchedFrames: true`），并通过 `createBridgedOpenOcdFacets` 复用 OpenOCD-over-Bridge 的烧录、GDB 调试与 RTT，对默认 USB OpenOCD 零干扰。 |

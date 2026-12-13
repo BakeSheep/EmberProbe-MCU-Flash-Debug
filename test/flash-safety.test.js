@@ -14,6 +14,9 @@ const { ProbeCoordinator } = require("../src/probeCoordinator");
 const { FlashAuthorization } = require("../src/flashAuthorization");
 const { BackendRegistry } = require("../src/backends/registry");
 const { BackendRouter } = require("../src/backends/router");
+const { createBridgedOpenOcdFacets } = require("../src/backends/openocd/bridgedFacets");
+const { createOpenOcdAgentFlashHandlers } = require("../src/hardware/openocdFlashExec");
+const { FirmwareRecord } = require("../src/services/firmwareRecord");
 
 (async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "emberprobe-flash-safety-"));
@@ -132,7 +135,13 @@ const { BackendRouter } = require("../src/backends/router");
                         displayName: id,
                         activationMode: "workspace-selected",
                         transportKinds: ["virtual"],
-                        facets: { flash: { download: () => assert.fail("Agent flash used a sidebar route") } }
+                        facets: {
+                            flash: {
+                                supportsAgentFlash: id === "openocd",
+                                ...(id === "openocd" ? createOpenOcdAgentFlashHandlers() : {}),
+                                download: () => assert.fail("Agent flash used a sidebar route")
+                            }
+                        }
                     });
                 }
                 const authorization = new FlashAuthorization();
@@ -422,6 +431,302 @@ const { BackendRouter } = require("../src/backends/router");
         await service.execute({}).catch((error) => assert.notStrictEqual(error.code, "PROBE_BUSY"));
         assert.deepStrictEqual(yields, ["agentDownload"]);
     });
+
+    await scenario(
+        "Step 3 (B3 & bridged flash): rejects incomplete Agent executors before RTT yield and blocks post-confirmation swaps",
+        async () => {
+            // 1. B3: supportsAgentFlash + download alone (or partial Agent methods) is rejected before any side effects.
+            for (const incompleteFlash of [
+                { supportsAgentFlash: true, download() {} },
+                { supportsAgentFlash: true, download() {}, prepareAgentRequest: async () => ({}) },
+                {
+                    supportsAgentFlash: true,
+                    download() {},
+                    prepareAgentRequest: async () => ({}),
+                    prepareAgentIdentity: async () => ({})
+                }
+            ]) {
+                const registry = new BackendRegistry();
+                registry.register({
+                    id: "incomplete-wireless",
+                    displayName: "Incomplete Wireless",
+                    activationMode: "workspace-selected",
+                    transportKinds: ["tcp"],
+                    facets: { flash: incompleteFlash }
+                });
+                const router = new BackendRouter({
+                    registry,
+                    defaultBackendId: "incomplete-wireless",
+                    getConfig: () => ({ backend: "incomplete-wireless" })
+                });
+                assert.throws(() => router.requireOperation("flash", { agent: true }), {
+                    code: "BACKEND_UNSUPPORTED"
+                });
+                assert.throws(() => router.requireOperation("flashVerify", { agent: true }), {
+                    code: "BACKEND_UNSUPPORTED"
+                });
+                const coordinator = new ProbeCoordinator();
+                let rttYields = 0;
+                let ownRttYields = 0;
+                let runs = 0;
+                let recorded = 0;
+                const svc = new AgentFlashService({
+                    getConfig: () => ({ backend: "incomplete-wireless", openocdPath: process.execPath }),
+                    getBackendRouter: () => router,
+                    coordinator,
+                    authorization: new FlashAuthorization(),
+                    isDebugActive: () => false,
+                    yieldRtt: () => {
+                        rttYields++;
+                    },
+                    yieldOwnRtt: () => {
+                        ownRttYields++;
+                    },
+                    run: async () => {
+                        runs++;
+                        return { exitCode: 0, openocdTail: [], commands: [] };
+                    },
+                    recordFlashed: () => {
+                        recorded++;
+                    }
+                });
+                await assert.rejects(svc.authorize({ elf: "missing.elf", elfSha256: "0".repeat(64) }), {
+                    code: "BACKEND_UNSUPPORTED"
+                });
+                await assert.rejects(svc.execute({ elf: "missing.elf", elfSha256: "0".repeat(64) }), {
+                    code: "BACKEND_UNSUPPORTED"
+                });
+                await assert.rejects(svc.execute({ elf: "missing.elf", elfSha256: "0".repeat(64) }, true), {
+                    code: "BACKEND_UNSUPPORTED"
+                });
+                assert.strictEqual(rttYields, 0);
+                assert.strictEqual(ownRttYields, 0);
+                assert.strictEqual(runs, 0);
+                assert.strictEqual(recorded, 0);
+                assert.strictEqual(coordinator.anyActive(), false);
+            }
+
+            // 2. Bridged Agent flash: single prepareConnection per execute, endpoint identity verification,
+            // same-port device swap rejection, token replay rejection, ELF change rejection, failure cleanup.
+            const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "emberprobe-bridged-flash-"));
+            try {
+                const elfPath = path.join(tempRoot, "app.elf");
+                const elfBytes = minimalElf();
+                const elfSha = crypto.createHash("sha256").update(elfBytes).digest("hex");
+                await fs.writeFile(elfPath, elfBytes);
+
+                let prepareCalls = 0;
+                let openCalls = 0;
+                let closeCalls = 0;
+                let runCalls = 0;
+                let recordCalls = 0;
+                let evidence = "present";
+                let invalidateDuringRun = false;
+                let openedDeviceId = "wireless:dev-A";
+                let openedSerial = "WL-A";
+                let openedTarget = "stm32f4x.cfg";
+                let failOpen = false;
+                let lastTempSnapshot = "";
+
+                const storageValues = new Map();
+                const storage = {
+                    get: (k, d) => (storageValues.has(k) ? storageValues.get(k) : d),
+                    update: async (k, v) => {
+                        if (v === undefined) storageValues.delete(k);
+                        else storageValues.set(k, v);
+                    }
+                };
+                const firmwareRecord = new FirmwareRecord(storage);
+                const bridgeFacets = createBridgedOpenOcdFacets(
+                    {},
+                    {
+                        backendId: "mock-wireless",
+                        prepareConnection: async (req) => {
+                            prepareCalls++;
+                            return {
+                                deviceId: "wireless:dev-A",
+                                probeSerial: "WL-A",
+                                endpoint: "gw.local:5511",
+                                host: "127.0.0.1",
+                                port: 5511,
+                                target: req.target
+                            };
+                        },
+                        verifyEndpointIdentity: async () => evidence !== "negative",
+                        withEndpoint: async (prepared, fn) => {
+                            openCalls++;
+                            if (failOpen)
+                                throw Object.assign(new Error("bridge open cancelled"), { code: "CANCELLED" });
+                            try {
+                                if (evidence === "missing") return fn({ host: prepared.host, port: prepared.port });
+                                return await fn({
+                                    host: prepared.host,
+                                    port: prepared.port,
+                                    deviceId: openedDeviceId,
+                                    probeSerial: openedSerial,
+                                    target: openedTarget,
+                                    selectionIdentity: {
+                                        kind: "tcp",
+                                        endpoint: prepared.endpoint,
+                                        deviceId: openedDeviceId,
+                                        serial: openedSerial,
+                                        anonymous: false
+                                    }
+                                });
+                            } finally {
+                                closeCalls++;
+                            }
+                        }
+                    }
+                );
+                const registry = new BackendRegistry();
+                registry.register({
+                    id: "mock-wireless",
+                    displayName: "Mock Wireless",
+                    activationMode: "workspace-selected",
+                    transportKinds: ["tcp"],
+                    connectionIdentity: (conn) => ({
+                        backendId: "mock-wireless",
+                        transportKind: "tcp",
+                        endpoint: conn?.endpoint || "gw.local:5511",
+                        deviceId: conn?.deviceId || "wireless:dev-A",
+                        probeSerial: conn?.probeSerial || "WL-A",
+                        target: conn?.target || "stm32f4x.cfg",
+                        anonymous: false
+                    }),
+                    facets: { flash: bridgeFacets.flash }
+                });
+                const coordinator = new ProbeCoordinator();
+                const router = new BackendRouter({
+                    registry,
+                    defaultBackendId: "mock-wireless",
+                    getConfig: () => ({ backend: "mock-wireless" }),
+                    isBusy: () => coordinator.anyActive()
+                });
+                const authorization = new FlashAuthorization({ storage });
+                const service = new AgentFlashService({
+                    getConfig: () => ({
+                        backend: "mock-wireless",
+                        openocdPath: process.execPath,
+                        mcu: "stm32f4x.cfg",
+                        adapterSpeedKhz: 0
+                    }),
+                    getBackendRouter: () => router,
+                    coordinator,
+                    authorization,
+                    isDebugActive: () => false,
+                    resolveLaunch: (exe, probe, target, transport) => ({ executable: exe, probe, target, transport }),
+                    check: async () => ({ compatible: true, version: "0.12.0" }),
+                    recordFlashed: async (entry) => {
+                        recordCalls++;
+                        return firmwareRecord.record(entry);
+                    },
+                    run: async (opts) => {
+                        runCalls++;
+                        if (invalidateDuringRun) router.invalidateGeneration();
+                        const cmds = opts.buildCommands().join(" ");
+                        lastTempSnapshot = cmds.match(/program\s+"([^"]+)"/)?.[1] || "";
+                        return { exitCode: 0, openocdTail: [], commands: opts.buildCommands() };
+                    }
+                });
+
+                const reqParams = { elf: elfPath, elfSha256: elfSha, target: "stm32f4x.cfg" };
+
+                // Happy path: prepareConnection called once in authorize and once in execute (no post-confirm second prepare).
+                const ticket1 = await service.authorize(reqParams);
+                assert.strictEqual(ticket1.confirmationRequired, true);
+                assert.strictEqual(prepareCalls, 1);
+                const res1 = await service.execute({ ...reqParams, confirmationId: ticket1.confirmationId });
+                assert.strictEqual(res1.verified, true);
+                assert.strictEqual(prepareCalls, 2, "execute must not run an unconstrained second prepareConnection");
+                assert.strictEqual(openCalls, 1);
+                assert.strictEqual(closeCalls, 1);
+                assert.strictEqual(runCalls, 1);
+                assert.strictEqual(recordCalls, 1);
+                assert.strictEqual(coordinator.anyActive(), false);
+                if (lastTempSnapshot) await assert.rejects(fs.stat(lastTempSnapshot), { code: "ENOENT" });
+
+                // Replay of consumed confirmation token fails with 0 executor/record calls.
+                await assert.rejects(service.execute({ ...reqParams, confirmationId: ticket1.confirmationId }), {
+                    code: "FLASH_CONFIRMATION_INVALID"
+                });
+                assert.strictEqual(runCalls, 1);
+                assert.strictEqual(recordCalls, 1);
+
+                // Same-port physical device swap after confirmation is blocked before OpenOCD runs!
+                const ticket2 = await service.authorize(reqParams);
+                openedDeviceId = "wireless:dev-B";
+                openedSerial = "WL-B";
+                await assert.rejects(service.execute({ ...reqParams, confirmationId: ticket2.confirmationId }), {
+                    code: "FLASH_CONFIRMATION_INVALID"
+                });
+                assert.strictEqual(runCalls, 1, "swapped device must never reach OpenOCD executor");
+                assert.strictEqual(recordCalls, 1, "swapped device must never record firmware");
+                assert.strictEqual(closeCalls, openCalls, "bridge endpoint must close on identity mismatch");
+                assert.strictEqual(coordinator.anyActive(), false);
+
+                // Target mismatch on opened endpoint is blocked before OpenOCD runs.
+                openedDeviceId = "wireless:dev-A";
+                openedSerial = "WL-A";
+                openedTarget = "stm32h7x.cfg";
+                const ticket3 = await service.authorize(reqParams);
+                await assert.rejects(service.execute({ ...reqParams, confirmationId: ticket3.confirmationId }), {
+                    code: "FLASH_CONFIRMATION_INVALID"
+                });
+                assert.strictEqual(runCalls, 1);
+                assert.strictEqual(recordCalls, 1);
+                assert.strictEqual(closeCalls, openCalls);
+                assert.strictEqual(coordinator.anyActive(), false);
+
+                // Bridge open failure/cancellation cleans up lease and never records firmware.
+                openedTarget = "stm32f4x.cfg";
+                failOpen = true;
+                const ticket4 = await service.authorize(reqParams);
+                await assert.rejects(service.execute({ ...reqParams, confirmationId: ticket4.confirmationId }), {
+                    code: "CANCELLED"
+                });
+                assert.strictEqual(runCalls, 1);
+                assert.strictEqual(recordCalls, 1);
+                assert.strictEqual(coordinator.anyActive(), false);
+                failOpen = false;
+
+                for (evidence of ["missing", "negative"]) {
+                    const denied = await service.authorize(reqParams);
+                    await assert.rejects(service.execute({ ...reqParams, confirmationId: denied.confirmationId }), {
+                        code: evidence === "missing" ? "PROBE_IDENTITY_UNVERIFIED" : "FLASH_CONFIRMATION_INVALID"
+                    });
+                    assert.strictEqual(runCalls, 1);
+                    assert.strictEqual(recordCalls, 1);
+                    assert.strictEqual(coordinator.anyActive(), false);
+                }
+                evidence = "present";
+                // ELF changed between authorize and execute fails cleanly with 0 executor/record calls.
+                const ticket5 = await service.authorize(reqParams);
+                await fs.writeFile(elfPath, Buffer.concat([elfBytes, Buffer.from([1, 2, 3, 4])]));
+                await assert.rejects(service.execute({ ...reqParams, confirmationId: ticket5.confirmationId }), {
+                    code: "ELF_CHANGED_DURING_FLASH_CONFIRMATION"
+                });
+                assert.strictEqual(runCalls, 1);
+                assert.strictEqual(recordCalls, 1);
+                assert.strictEqual(coordinator.anyActive(), false);
+                await fs.writeFile(elfPath, elfBytes);
+                const stale = await service.authorize(reqParams);
+                invalidateDuringRun = true;
+                const finished = await service.execute({
+                    ...reqParams,
+                    confirmationId: stale.confirmationId,
+                    remember: true
+                });
+                assert.strictEqual(finished.verified, true);
+                assert.ok(finished.permissionWarning);
+                assert.strictEqual(authorization.status().saved, false);
+                assert.strictEqual(recordCalls, 1);
+                assert.strictEqual(coordinator.anyActive(), false);
+            } finally {
+                await fs.rm(tempRoot, { recursive: true, force: true });
+            }
+        }
+    );
 
     console.log("Flash executable policy and bounded ELF tests passed");
 })().catch((error) => {

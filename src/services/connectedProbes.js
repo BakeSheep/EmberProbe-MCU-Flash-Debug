@@ -1,5 +1,6 @@
 "use strict";
 const validation = require("../validation");
+const { hostCardAction, normalizeProbeCardItem } = require("../backends/contract");
 const { resolveJlinkDriverTarget } = require("./jlinkDriverChoice");
 const { ProbeSelectionStore } = require("./probeSelectionStore");
 const { ProbeInventoryService } = require("./probeInventoryService");
@@ -22,7 +23,7 @@ function probeAliasKeys(inventory) {
     const keys = new Map();
     const counts = new Map();
     for (const device of inventory?.available ? inventory.devices || [] : []) {
-        if (!device.family) continue;
+        if (!device.family || device.contributed === true || (device.icon && device.icon !== "usb")) continue;
         let serial;
         try {
             serial = normalizeProbeSerial(trustedSerial(device, device.family), device.family);
@@ -37,6 +38,57 @@ function probeAliasKeys(inventory) {
     }
     for (const [id, key] of keys) if (counts.get(key) !== 1) keys.delete(id);
     return keys;
+}
+
+function publicActions(card) {
+    if (!Array.isArray(card.cardActions) || !card.cardActions.length) return {};
+    const { cardActions } = normalizeProbeCardItem(card);
+    return cardActions ? { cardActions } : {};
+}
+
+function actionKey(backendId, deviceId, actionId) {
+    return JSON.stringify([backendId, deviceId, actionId]);
+}
+
+function preserveCardMetadata(raw, described) {
+    if (!raw) return described;
+    const explicitSelectable = typeof raw.selectable === "boolean" ? raw.selectable : described.selectable;
+    return {
+        ...described,
+        ...(raw.backendId ? { backendId: raw.backendId } : {}),
+        ...(raw.icon ? { icon: raw.icon } : {}),
+        ...(raw.title ? { title: raw.title } : {}),
+        ...(raw.detail ? { detail: raw.detail } : {}),
+        ...(raw.tooltip ? { tooltip: raw.tooltip } : {}),
+        ...publicActions(raw),
+        ...(raw.badges ? { badges: raw.badges } : {}),
+        selectable: explicitSelectable,
+        ...(raw.reasonKey ? { reasonKey: raw.reasonKey } : {})
+    };
+}
+
+function displayContributedCard(card) {
+    return {
+        id: card.id,
+        ...(card.backendId ? { backendId: card.backendId } : {}),
+        family: card.family || "",
+        name: card.name || card.title || "",
+        title: card.title || card.name || card.id,
+        ...(card.detail ? { detail: card.detail } : {}),
+        ...(card.tooltip ? { tooltip: card.tooltip } : {}),
+        serial: card.serial || "",
+        trustedSerial: "",
+        defaultConfig: "",
+        icon: card.icon || "usb",
+        matchesDebugger: false,
+        selected: card.selected === true,
+        selectable: card.selectable === true,
+        canEditAlias: false,
+        contributed: true,
+        ...(card.reasonKey ? { reasonKey: card.reasonKey } : {}),
+        ...(card.badges ? { badges: card.badges } : {}),
+        ...publicActions(card)
+    };
 }
 
 function normalizeProbeAlias(value) {
@@ -69,10 +121,24 @@ class ConnectedProbes {
             });
         return this.inventoryService;
     }
+    _usesLegacyNativeCatalog() {
+        return (
+            !this.host._backendRouter &&
+            Boolean(
+                this.host._nativeSamplingService &&
+                (typeof this.host._nativeSamplingService.listProbes === "function" ||
+                    typeof this.host._nativeSamplingService.listProbesWithSystem === "function")
+            )
+        );
+    }
     async scan() {
-        if (this.host._samplingConfiguration?.status().backend !== "probe-rs")
-            return (await this.inventory().scan()).inventory;
+        const router = this.host._backendRouter;
         const systemPromise = this.inventory().scan();
+        if (router && typeof router.listPassiveProbes === "function") {
+            const cwd = this.host._commandContext?.().cwd;
+            return router.listPassiveProbes({ systemInventoryPromise: systemPromise, cwd });
+        }
+        if (!this._usesLegacyNativeCatalog()) return (await systemPromise).inventory;
         try {
             const cwd = this.host._commandContext().cwd;
             const listProbes = this.host._nativeSamplingService.listProbes;
@@ -142,36 +208,50 @@ class ConnectedProbes {
         void poll();
     }
     view(inventory) {
-        const native = this.host._samplingConfiguration?.status?.().backend === "probe-rs";
+        const router = this.host._backendRouter;
         const configuredDebugger = this.host._context.workspaceState.get(CACHE_KEYS.debugger) || "";
-        const supportedNativeFamily = ["cmsis-dap", "stlink", "jlink"].includes(
-            probeFamily({ probe: configuredDebugger })
-        );
-        const debuggerCfg = native && !supportedNativeFamily ? "" : configuredDebugger;
+        const supportedFamilies = router?.activeBackend?.()?.facets?.discovery?.supportedFamilies;
+        const familyRestricted = Array.isArray(supportedFamilies)
+            ? !supportedFamilies.includes(probeFamily({ probe: configuredDebugger }))
+            : this._usesLegacyNativeCatalog() &&
+              !["cmsis-dap", "stlink", "jlink"].includes(probeFamily({ probe: configuredDebugger }));
+        const debuggerCfg = familyRestricted ? "" : configuredDebugger;
         const mcuCore = this.host._context.workspaceState.get(CACHE_KEYS.mcuCore) || "";
         const probeSerial = "";
         const successfulConnection = this.selection().get();
         const service = this.host._probeConnectionService;
+        const physicalDevices = Array.isArray(inventory?.devices) ? inventory.devices : [];
+        const physicalInventory = { ...inventory, devices: physicalDevices };
+        const rawById = new Map(physicalDevices.map((device) => [device.id, device]));
+        const contributedCards = Array.isArray(inventory?.cards) ? inventory.cards : [];
         const view = {
-            ...this.inventory().describe({ probe: debuggerCfg, probeSerial, successfulConnection }, inventory),
+            ...this.inventory().describe({ probe: debuggerCfg, probeSerial, successfulConnection }, physicalInventory),
             debugger: configuredDebugger
         };
-        const aliasKeys = probeAliasKeys(inventory);
+        const aliasKeys = probeAliasKeys(physicalInventory);
         const globalState = this.host._context.globalState;
         view.devices = view.devices.map((device) => {
+            const merged = preserveCardMetadata(rawById.get(device.id), device);
             const key = aliasKeys.get(device.id);
-            if (!key) return { ...device, canEditAlias: false };
+            if (!key) return { ...merged, canEditAlias: false };
             const alias = globalState?.get(key);
-            return { ...device, canEditAlias: true, ...(typeof alias === "string" && alias ? { alias } : {}) };
+            return { ...merged, canEditAlias: true, ...(typeof alias === "string" && alias ? { alias } : {}) };
         });
+        const appendContributed = () => {
+            if (!contributedCards.length) return view;
+            const seen = new Set(view.devices.map((device) => device.id));
+            const extras = contributedCards
+                .filter((card) => card?.id && !seen.has(card.id))
+                .map(displayContributedCard);
+            if (extras.length) view.devices = [...view.devices, ...extras];
+            return view;
+        };
         // Target chips come from operations; without the connection service there are none to show.
-        if (!service) return view;
+        if (!service) return appendContributed();
         Object.assign(view, service.describeTargetState(mcuCore));
         const automatic = service.isAutomatic({ probeSerial, debugger: debuggerCfg }, successfulConnection);
         const expected = automatic ? service.expectedTarget(mcuCore, successfulConnection) : null;
-        const readings = new Map(
-            (inventory?.devices || []).map((device) => [device.id, service.targetReading(device)])
-        );
+        const readings = new Map(physicalDevices.map((device) => [device.id, service.targetReading(device)]));
         view.devices = view.devices.map((device) =>
             readings.get(device.id)
                 ? {
@@ -209,21 +289,22 @@ class ConnectedProbes {
                     ? { ...device, targetLabel: "", targetCore: "" }
                     : device
             );
-        return view;
+        return appendContributed();
     }
     // Refresh reads the chip on each listed probe the extension can open on its own. Nothing is read while a probe
     // operation runs; a probe another program holds cannot be opened and keeps no reading, so neither shows a chip.
     async readTargets(origin = "") {
         if (origin !== "user") return false;
         const status = this.host._samplingConfiguration?.status?.();
-        if (status?.capabilities?.targetScan?.state && status.capabilities.targetScan.state !== "available") {
-            if (status.capabilities?.chipInfo?.state === "available" || status.backend === "probe-rs") {
+        const targetScanState = status?.capabilities?.targetScan?.state;
+        if (targetScanState && targetScanState !== "available") {
+            if (status.capabilities?.chipInfo?.state === "available") {
                 await this.host.readChipInfoAction();
                 return true;
             }
             return false;
         }
-        if (status?.backend === "probe-rs") {
+        if (!targetScanState && this._usesLegacyNativeCatalog()) {
             await this.host.readChipInfoAction();
             return true;
         }
@@ -241,63 +322,69 @@ class ConnectedProbes {
             });
         const unavailable = (reason) => ({ state: "unavailable", reason, devices: [] });
         const status = this.host._samplingConfiguration?.status?.();
+        const targetScanState = status?.capabilities?.targetScan?.state;
         if (
-            status?.backend === "probe-rs" ||
-            (status?.capabilities?.targetScan?.state && status.capabilities.targetScan.state !== "available")
+            (targetScanState && targetScanState !== "available") ||
+            (!targetScanState && this._usesLegacyNativeCatalog())
         )
             return unavailable("BACKEND_UNSUPPORTED");
-        const service = this.host._probeConnectionService;
-        const state = this.host._context.workspaceState;
-        const target = state.get(CACHE_KEYS.mcuCore) || "";
-        if (!target) return unavailable("CONFIG_INCOMPLETE");
-        if (!service?.identifyTarget) return unavailable("PROBE_TARGET_SCAN_UNAVAILABLE");
-        if (this.driverSwitching) return unavailable("PROBE_DRIVER_BUSY");
-        if (this.host._probeCoordinator.anyActive()) return unavailable("PROBE_BUSY");
-        const { inventory } = await this.inventory().scan();
-        const view = this.view(inventory);
-        // A custom interface script opens its own device; that script shows only the selected one.
-        const scriptChooses = view.state === "script";
-        const listed = scriptChooses ? view.devices.filter((device) => device.selected) : view.devices;
-        const devices = new Map((inventory?.devices || []).map((device) => [device.id, device]));
-        const probes = listed.flatMap((device) => {
-            if (params.deviceId !== undefined && params.deviceId !== device.id) return [];
-            const probe = scriptChooses || device.matchesDebugger ? view.debugger : device.defaultConfig;
-            if (!probe || !devices.has(device.id) || !(scriptChooses || device.selectable)) return [];
-            const probeSerial = scriptChooses ? "" : device.trustedSerial || "";
-            return [{ device: devices.get(device.id), probe, probeSerial }];
-        });
-        if (!probes.length) return unavailable("NO_ELIGIBLE_PROBES");
-        if (this.host._probeCoordinator.anyActive()) return unavailable("PROBE_BUSY");
-        const configuredPath = () =>
-            this._vscode.workspace.getConfiguration("emberprobe").get("openocdPath", "openocd");
-        const configured = configuredPath();
-        const executable = await this.host._resolveOpenOcdPath(configured, interactive);
-        if (!executable) return unavailable("OPENOCD_NOT_READY");
-        if (context?.aborted) return unavailable("PROBE_TARGET_SCAN_CANCELLED");
-        if (
-            state.get(CACHE_KEYS.mcuCore) !== target ||
-            (state.get(CACHE_KEYS.debugger) || "") !== view.debugger ||
-            configuredPath() !== configured
-        )
-            return unavailable("PROBE_CONFIGURATION_CHANGED");
+        const router =
+            this.host._backendRouter ||
+            require("../backends").createDefaultBackendRouter(this.host, { vscode: this._vscode });
+        const operation = router.requireOperation("targetScan", { allowOverlay: false });
         let lease;
+        const assertCurrent = () => {
+            if (context?.aborted || lease?.released)
+                throw Object.assign(new Error("Target scan cancelled"), { code: "PROBE_TARGET_SCAN_CANCELLED" });
+            router.assertOperationCurrent(operation, "targetScan", { allowOverlay: false });
+        };
+        const withLease = async (read) => {
+            assertCurrent();
+            try {
+                this.assertDriverIdle();
+                lease = this.host._probeCoordinator.acquire("targetScan");
+            } catch (error) {
+                return unavailable(error.code || "PROBE_BUSY");
+            }
+            try {
+                assertCurrent();
+                const result = await read();
+                assertCurrent();
+                return result;
+            } finally {
+                lease.release();
+                lease = null;
+            }
+        };
+        let result;
         try {
-            this.assertDriverIdle();
-            lease = this.host._probeCoordinator.acquire("targetScan");
-        } catch (error) {
-            return unavailable(error.code || "PROBE_BUSY");
-        }
-        let readings;
-        try {
-            readings = await service.readListedTargets(probes, {
-                executable,
-                target,
-                cwd: this.host._commandContext().cwd
+            result = await operation.facet.scanTargets({
+                params,
+                interactive,
+                context,
+                assertCurrent,
+                withLease,
+                connected: this,
+                unavailable
             });
-        } finally {
-            lease.release();
+            assertCurrent();
+            if (result.state === "unavailable") return result;
+            if (!interactive) await this.refresh();
+            assertCurrent();
+        } catch (error) {
+            if (
+                [
+                    "PROBE_CONFIGURATION_CHANGED",
+                    "PROBE_TARGET_SCAN_CANCELLED",
+                    "PROBE_CONFIGURATION_BUSY",
+                    "BACKEND_UNSUPPORTED",
+                    "BACKEND_BLOCKED"
+                ].includes(error.code)
+            )
+                return unavailable(error.code);
+            throw error;
         }
-        if (!interactive) await this.refresh();
+        const { target, readings } = result;
         return {
             state: "complete",
             target,
@@ -329,21 +416,90 @@ class ConnectedProbes {
         const inventory = await this.scan();
         if (this.driverSwitching || revision !== this._revision || generation !== configuration?.currentGeneration())
             return null;
-        this.aliasInventory = { inventory, generation };
         return this.publish(inventory);
+    }
+    async runCardAction(request) {
+        const invalid = (code, message) => Object.assign(new Error(message), { code });
+        if (!request || typeof request !== "object" || Array.isArray(request))
+            throw invalid("PROBE_ACTION_INVALID", "Card action request must be an object");
+        const allowedKeys = new Set(["type", "backendId", "deviceId", "actionId"]);
+        if (Object.keys(request).some((key) => !allowedKeys.has(key)))
+            throw invalid("PROBE_ACTION_INVALID", "Card action request contains unsupported fields");
+        const backendId = typeof request.backendId === "string" ? request.backendId.trim() : "";
+        const deviceId = typeof request.deviceId === "string" ? request.deviceId.trim() : "";
+        const actionId = typeof request.actionId === "string" ? request.actionId.trim() : "";
+        if (!backendId || !deviceId || !actionId || !validation.connectedProbeId(deviceId))
+            throw invalid("PROBE_ACTION_INVALID", "Card action requires backendId, deviceId, and actionId");
+        const snapshot = this._latestSnapshot;
+        if (!snapshot) throw invalid("PROBE_ACTION_STALE", "Refresh the probe list before running card actions");
+        const configuration = this.host._samplingConfiguration;
+        if (configuration && snapshot.generation !== configuration.currentGeneration())
+            throw invalid("PROBE_CONFIGURATION_CHANGED", "Backend configuration changed; refresh the probe list");
+        const { device, action } = snapshot.actions.get(actionKey(backendId, deviceId, actionId)) || {};
+        if (!action || action.disabled)
+            throw invalid("PROBE_ACTION_FORBIDDEN", "This action is unavailable on the current probe card");
+        const backend = this.host._backendRouter?.getBackend?.(backendId);
+        if (!backend) throw invalid("PROBE_ACTION_FORBIDDEN", `Backend ${backendId} is not registered`);
+        if (action.disabledWhenBusy !== false) {
+            if (this.driverSwitching || this.host._probeCoordinator?.anyActive?.())
+                throw invalid("PROBE_BUSY", "Wait for the active probe operation to finish");
+        }
+        if (action.requiresEditableConnection !== false) {
+            this.assertDriverIdle();
+            this.host._assertConnectionEditable?.({ probeSerial: true });
+        }
+        let lease = null;
+        if (action.leaseOperation) {
+            if (!this.host._probeCoordinator?.acquire)
+                throw invalid("PROBE_ACTION_FORBIDDEN", "Probe lease unavailable");
+            lease = this.host._probeCoordinator.acquire(action.leaseOperation);
+        }
+        try {
+            if (typeof backend.facets?.discovery?.handleCardAction === "function") {
+                return await backend.facets.discovery.handleCardAction({
+                    actionId: action.id,
+                    device,
+                    action,
+                    host: this.host
+                });
+            }
+            throw invalid(
+                "PROBE_ACTION_UNSUPPORTED",
+                `Backend ${backendId} does not implement card action ${actionId}`
+            );
+        } finally {
+            lease?.release?.();
+        }
     }
     publish(inventory) {
         const view = this.view(inventory);
+        const generation = this.host._samplingConfiguration?.currentGeneration();
+        const actions = new Map();
+        for (const device of view.devices) {
+            for (const display of device.cardActions || []) {
+                const key = actionKey(device.backendId, device.id, display.id);
+                const action = hostCardAction(display);
+                actions.set(key, actions.has(key) || !action ? null : { device, action });
+            }
+        }
         const message = JSON.stringify({ type: "connectedProbes", ...view });
+        this._revision = (this._revision || 0) + 1;
+        this.aliasInventory = { inventory, generation };
+        this._latestSnapshot = { actions, generation };
         // Rebuilding the list would close a dropdown the user has open; only post changes.
         if (message !== this.lastMessage) {
             this.lastMessage = message;
             this.host._webviewView?.webview.postMessage(JSON.parse(message));
             if (this.host._livePanels?.size && this.host._samplingCoordinator && this.host._sampling?.status) {
                 const status = this.host._sampling.status();
-                const xrdapAvailable = Boolean(status?.xrdapAvailable);
-                if (xrdapAvailable !== Boolean(this._lastXrdapAvailable)) {
-                    this._lastXrdapAvailable = xrdapAvailable;
+                const overlayKey =
+                    typeof this.host._backendRouter?.overlayAvailabilityKey === "function"
+                        ? this.host._backendRouter.overlayAvailabilityKey()
+                        : status?.xrdapAvailable
+                          ? "overlay"
+                          : "";
+                if (overlayKey !== (this._lastOverlayAvailability || "")) {
+                    this._lastOverlayAvailability = overlayKey;
                     for (const entry of this.host._livePanels.values()) entry.post({ type: "liveStatus", ...status });
                 }
             }
@@ -445,6 +601,19 @@ class ConnectedProbes {
                 code: "PROBE_SELECTED_NOT_FOUND",
                 i18nKey: "probe.selectionGone"
             });
+        const deviceBackend = device.backendId
+            ? this.host._backendRouter?.getBackend?.(device.backendId)
+            : this.host._backendRouter?.activeBackend?.();
+        if (typeof deviceBackend?.facets?.discovery?.selectProbe === "function") {
+            if (!device.selectable)
+                throw Object.assign(new Error("This probe cannot be selected"), {
+                    code: "PROBE_SELECTION_REQUIRED",
+                    i18nKey: device.reasonKey || "probe.noDefaultConfig"
+                });
+            await deviceBackend.facets.discovery.selectProbe(device, { host: this.host, store, inventory, view });
+            this._selectionChanged();
+            return (await this.refresh()) || this.view(inventory);
+        }
         if (view.state === "script")
             throw Object.assign(new Error("The interface script selects its own device"), {
                 code: "PROBE_SELECTION_LOCKED",
@@ -486,6 +655,7 @@ class ConnectedProbes {
         return (await this.refresh()) || this.view(inventory);
     }
     _selectionChanged() {
+        this.host._backendRouter?.invalidateGeneration?.();
         this.host._resolvedProbeConnection = null;
         this.host._probeConnectionService?.markConfigurationChanged?.([
             this.host._sampling?.session,

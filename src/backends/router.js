@@ -2,13 +2,41 @@
 
 const {
     HARDWARE_FEATURES,
+    hasCompleteAgentFlashFacet,
     DEFAULT_SAMPLING_LIMITS,
+    assertBackendSessionCurrent,
     backendError,
     normalizeEndpoint,
+    normalizePassiveInventory,
     normalizeSamplingLimits
 } = require("./contract");
+const { SYSTEM_CLOCK } = require("../samplingClock");
 
 const DEFAULT_PRIMARY_BACKEND_ID = "openocd";
+const DEFAULT_CONTRIBUTOR_TIMEOUT_MS = 1500;
+
+function freezeSnapshot(value) {
+    if (value && typeof value === "object" && !Object.isFrozen(value)) {
+        Object.freeze(value);
+        for (const nested of Object.values(value)) freezeSnapshot(nested);
+    }
+    return value;
+}
+
+function passiveInventorySnapshot(inventory) {
+    if (!inventory || typeof inventory !== "object") return undefined;
+    try {
+        return freezeSnapshot(
+            structuredClone({
+                available: inventory.available !== false,
+                devices: Array.isArray(inventory.devices) ? inventory.devices : []
+            })
+        );
+    } catch {
+        // An inventory containing executable or uncloneable values stays host-side.
+        return undefined;
+    }
+}
 
 // Features without a standalone facet (e.g. paused DAP reads) require an explicit capability.
 const OPERATIONS = {
@@ -19,6 +47,7 @@ const OPERATIONS = {
     attachDebug: ["debug", "createServer"],
     rtt: ["rtt", "createTransport"],
     chipInfo: ["chipInfo", "read"],
+    targetScan: ["discovery", "scanTargets"],
     targetControl: ["chipInfo", "read", "control"],
     faultRead: ["fault", "read"]
 };
@@ -49,7 +78,8 @@ class BackendRouter {
      *   isBusy?: () => boolean,
      *   getActiveOperations?: () => string[],
      *   onGenerationChanged?: (generation: number, info: { previous: string, requested: string }) => void,
-     *   t?: (key: string, params?: Record<string, any>) => string
+     *   t?: (key: string, params?: Record<string, any>) => string,
+     *   clock?: any
      * }} options
      */
     constructor(options) {
@@ -60,9 +90,11 @@ class BackendRouter {
         this.getActiveOperations = options.getActiveOperations || (() => []);
         this.onGenerationChanged = options.onGenerationChanged || (() => {});
         this.t = options.t || ((key) => key);
+        this.clock = options.clock || SYSTEM_CLOCK;
         this.requestedBackendId = this._readRequestedBackendId();
         this.activeBackendId = this.requestedBackendId;
         this.generation = 0;
+        this.pendingDiscovery = new Map();
     }
 
     _readRequestedBackendId() {
@@ -116,6 +148,20 @@ class BackendRouter {
     }
 
     /**
+     * @param {any} session
+     * @param {{ probeConnectionService?: any, purpose?: string }} [options]
+     */
+    assertSessionCurrent(session, { probeConnectionService, purpose = "write" } = {}) {
+        const backendId =
+            session?.options?.backendId ||
+            session?.backendId ||
+            session?.options?.samplingBackend ||
+            session?.options?.backend;
+        const backend = backendId ? this.getBackend(backendId) : null;
+        return assertBackendSessionCurrent(backend, session, { probeConnectionService, purpose });
+    }
+
+    /**
      * @param {Record<string, any>} [context]
      */
     samplingLimits(context = {}) {
@@ -124,7 +170,12 @@ class BackendRouter {
         const activeOps = new Set(context.activeOperations || this.getActiveOperations());
         const overlays = this.registry
             .listByActivationMode("auto-overlay")
-            .filter((backend) => backend.facets.sampling && this._isOverlayCompatible(backend, activeOps));
+            .filter(
+                (backend) =>
+                    backend.facets.sampling &&
+                    this._isOverlayAllowedForPrimary(backend, primary) &&
+                    this._isOverlayCompatible(backend, activeOps)
+            );
         let merged = { ...base };
         for (const overlay of overlays) {
             const overlayContext = { ...context, primaryBackend: primary };
@@ -181,8 +232,16 @@ class BackendRouter {
             availableBackends: this.registry.listByActivationMode("workspace-selected").map((entry) => ({
                 id: entry.id,
                 displayName: entry.displayName,
+                descriptionKey: entry.descriptionKey || "",
                 transportKinds: [...entry.transportKinds]
             })),
+            descriptionKey: backend.descriptionKey || "",
+            autoDetectDescriptionKey: backend.autoDetectDescriptionKey || "",
+            usesOpenOcdEnvironment: backend.usesOpenOcdEnvironment === true,
+            usesLegacyHealthChannel: backend.usesLegacyHealthChannel === true,
+            hideDebuggerRow: backend.hideDebuggerRow === true,
+            debugRequiresFlashConfirmation:
+                backend.facets?.debug?.capabilities?.requiresFlashConfirmationBeforeLaunch === true,
             configFields: typeof backend.configFields === "function" ? backend.configFields(context) || [] : [],
             samplingLimits: this.samplingLimits(context),
             capabilities
@@ -197,37 +256,50 @@ class BackendRouter {
         const spec = Object.hasOwn(OPERATIONS, feature) && OPERATIONS[feature];
         let route;
         if (feature === "rtt" && context.session) {
-            const id =
+            const explicitId =
                 context.session.options?.backendId ||
                 context.session.backendId ||
                 context.session.options?.backend ||
-                context.session.options?.samplingBackend ||
-                this.activeBackend().id;
-            const backend = this.getBackend(id);
-            if (!backend) throw backendError("BACKEND_NOT_FOUND", `Session backend ${id} is not registered`);
+                context.session.options?.samplingBackend;
+            let backend;
+            if (explicitId) {
+                backend = this.getBackend(explicitId);
+                if (!backend)
+                    throw backendError("BACKEND_NOT_FOUND", `Session backend ${explicitId} is not registered`);
+            } else if (context.session.capabilities?.rtt === true && !context.session.capabilities?.rttTransport) {
+                backend =
+                    this.registry
+                        .list()
+                        .find(
+                            (entry) =>
+                                entry.activationMode !== "auto-overlay" &&
+                                entry.facets?.rtt?.transportKind === "native-stream"
+                        ) || this.activeBackend();
+            } else {
+                backend = this.activeBackend();
+            }
             route = { backend, facet: backend.facets.rtt };
         } else {
-            route = spec ? this.resolveFacet(spec[0], context) : { backend: this.activeBackend(), facet: null };
+            route = spec
+                ? this.resolveFacet(spec[0], feature === "targetScan" ? { ...context, allowOverlay: false } : context)
+                : { backend: this.activeBackend(), facet: null };
         }
         const { backend, facet } = route;
         if (!declarations.has(backend)) declarations.set(backend, backend.resolveCapabilities?.(context) || {});
         const raw = declarations.get(backend)[feature];
         let supported = spec ? spec.slice(1).every((method) => typeof facet?.[method] === "function") : !!raw;
-        // Agent flash only supports the built-in executors that verify an authorized ELF snapshot.
-        if (
-            (feature === "flashVerify" || (feature === "flash" && context.agent)) &&
-            !["openocd", "probe-rs"].includes(backend.id)
-        )
-            supported = false;
+        // Agent flash requires explicit opt-in AND the full request/identity/execution contract.
+        if (feature === "flashVerify" || (feature === "flash" && context.agent)) {
+            if (!hasCompleteAgentFlashFacet(facet)) supported = false;
+        }
         if (
             feature === "targetControl" &&
-            backend.id !== "openocd" &&
             typeof backend.connectionIdentity !== "function" &&
             typeof backend.facets.discovery?.prepareConnection !== "function"
         )
             supported = false;
         const capability = normalizeCapabilityEntry(raw, backend.id, HARDWARE_FEATURES.includes(feature) && supported);
-        return { ...route, generation: this.generation, capability };
+        return { ...route, feature, generation: this.generation, capability };
     }
 
     requireOperation(feature, context = {}) {
@@ -255,7 +327,8 @@ class BackendRouter {
 
     assertOperationCurrent(operation, feature, context = {}) {
         this.assertGeneration(operation.generation);
-        if (this.requireOperation(feature, context).backend !== operation.backend)
+        const active = this.requireOperation(feature, context);
+        if (active.backend !== operation.backend || active.facet !== operation.facet)
             throw backendError("PROBE_CONFIGURATION_CHANGED", "The backend for this operation changed");
     }
 
@@ -269,6 +342,12 @@ class BackendRouter {
             throw backendError("PROBE_CONFIGURATION_CHANGED", "Backend configuration changed; retry the operation");
         }
         if (feature) this.assertAvailable(feature, context);
+    }
+
+    _isOverlayAllowedForPrimary(backend, primary) {
+        const targets = backend?.overlayTargets;
+        if (!Array.isArray(targets) || !targets.length) return false;
+        return !!primary?.id && targets.includes(primary.id);
     }
 
     _isOverlayCompatible(backend, activeOperations) {
@@ -298,18 +377,20 @@ class BackendRouter {
                     (backend) =>
                         !skipBackends.has(backend.id) &&
                         !!backend.facets?.[facetName] &&
+                        this._isOverlayAllowedForPrimary(backend, primary) &&
                         (facetName !== "sampling" ||
                             !activeOps.has("rtt") ||
                             typeof backend.facets.rtt?.createTransport === "function") &&
                         this._isOverlayCompatible(backend, activeOps)
                 );
+            const matchContext = { ...operationContext, activeOperations: [...activeOps] };
             let best = null;
             for (const overlay of overlays) {
                 const match =
                     typeof overlay.match === "function"
-                        ? overlay.match(facetName, operationContext, primary)
+                        ? overlay.match(facetName, matchContext, primary)
                         : typeof overlay.facets[facetName].canHandle === "function"
-                          ? overlay.facets[facetName].canHandle(operationContext, primary)
+                          ? overlay.facets[facetName].canHandle(matchContext, primary)
                           : { eligible: true };
                 const eligible = typeof match === "boolean" ? match : match?.eligible === true;
                 if (!eligible) continue;
@@ -361,6 +442,7 @@ class BackendRouter {
         if (!backendId) return true;
         const backend = this.registry.get(backendId);
         if (!backend || backend.activationMode !== "auto-overlay") return true;
+        if (!this._isOverlayAllowedForPrimary(backend, this.activeBackend())) return false;
         const activeOps = new Set(context.activeOperations || this.getActiveOperations());
         if (activeOps.has("rtt") && session.capabilities?.rtt === false) return false;
         if (!this._isOverlayCompatible(backend, activeOps)) return false;
@@ -391,14 +473,160 @@ class BackendRouter {
     /**
      * @param {string} backendId
      * @param {any} error
+     * @param {Record<string, any> | null} [preparedOptions]
      */
-    isFallbackSamplingError(backendId, error) {
+    isFallbackSamplingError(backendId, error, preparedOptions = null) {
         const backend = this.registry.get(backendId);
         if (!backend || backend.activationMode !== "auto-overlay") return false;
         const checker = backend.facets.sampling?.isFallbackError;
-        if (typeof checker === "function") return checker(error) === true;
+        if (typeof checker === "function") return checker(error, preparedOptions) === true;
         const codes = backend.facets.sampling?.fallbackErrorCodes;
         return Array.isArray(codes) && !!error?.code && codes.includes(error.code);
+    }
+
+    /**
+     * Lets the active session backend and allowed auto-overlays augment Live Watch status generically.
+     * @param {Record<string, any>} status
+     * @param {Record<string, any> | null} stats
+     * @param {any} session
+     * @param {{ activeBackendId?: string, intervalMs?: number }} [context]
+     */
+    augmentSamplingStatus(status, stats, session, context = {}) {
+        const primary = this.activeBackend();
+        const activeId = context.activeBackendId || primary.id;
+        const activeBackend = this.getBackend(activeId) || primary;
+        if (typeof activeBackend?.facets?.sampling?.augmentStatus === "function") {
+            activeBackend.facets.sampling.augmentStatus(status, stats, session, context.intervalMs);
+        }
+        const overlays = this.registry
+            .listByActivationMode("auto-overlay")
+            .filter(
+                (overlay) =>
+                    overlay.id !== activeBackend.id &&
+                    this._isOverlayAllowedForPrimary(overlay, primary) &&
+                    typeof overlay.facets?.sampling?.augmentPrimaryStatus === "function"
+            );
+        for (const overlay of overlays) {
+            overlay.facets.sampling.augmentPrimaryStatus(status, stats, session, context);
+        }
+        return status;
+    }
+
+    /**
+     * Returns optional backend-specific chart telemetry fields for chartValues payloads.
+     * @param {string} backendId
+     * @param {Record<string, any>} status
+     */
+    chartTelemetry(backendId, status) {
+        const backend = this.getBackend(backendId);
+        if (typeof backend?.facets?.sampling?.chartTelemetry === "function") {
+            return backend.facets.sampling.chartTelemetry(status) || {};
+        }
+        return {};
+    }
+
+    /**
+     * Allows eligible auto-overlay backends to adopt a connection prepared by the primary backend
+     * (for example, when hardware identity was only discovered during probe preflight).
+     * @param {any} primary
+     * @param {Record<string, any>} preparedOptions
+     * @param {Record<string, any>} [context]
+     */
+    async tryAdoptPreparedSampling(primary, preparedOptions, context = {}) {
+        if (context.allowOverlay === false) return null;
+        const activeOps = new Set(context.activeOperations || this.getActiveOperations());
+        const skipBackends = new Set(context.skipBackends || []);
+        const overlays = this.registry
+            .listByActivationMode("auto-overlay")
+            .filter(
+                (backend) =>
+                    !skipBackends.has(backend.id) &&
+                    typeof backend.facets?.sampling?.tryAdoptPrepared === "function" &&
+                    this._isOverlayAllowedForPrimary(backend, primary) &&
+                    (!activeOps.has("rtt") || typeof backend.facets.rtt?.createTransport === "function") &&
+                    this._isOverlayCompatible(backend, activeOps)
+            );
+        for (const overlay of overlays) {
+            const adopted = await overlay.facets.sampling.tryAdoptPrepared(preparedOptions, context, primary);
+            if (adopted) {
+                return {
+                    backend: overlay,
+                    facet: overlay.facets.sampling,
+                    isOverlay: true,
+                    fallbackBackend: primary,
+                    options: adopted.options,
+                    fallbackStatus: adopted.fallbackStatus || null
+                };
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Allows eligible auto-overlay backends to adopt a temporary Agent sampling/write probe session
+     * prepared by the primary backend.
+     * @param {any} primary
+     * @param {Record<string, any>} preparedOptions
+     * @param {Record<string, any>} [context]
+     */
+    async tryAdoptPreparedTemporarySampling(primary, preparedOptions, context = {}) {
+        if (context.allowOverlay === false) return null;
+        const activeOps = new Set(context.activeOperations || this.getActiveOperations());
+        const skipBackends = new Set(context.skipBackends || []);
+        const overlays = this.registry
+            .listByActivationMode("auto-overlay")
+            .filter(
+                (backend) =>
+                    !skipBackends.has(backend.id) &&
+                    typeof backend.facets?.sampling?.tryAdoptTemporary === "function" &&
+                    this._isOverlayAllowedForPrimary(backend, primary) &&
+                    this._isOverlayCompatible(backend, activeOps)
+            );
+        for (const overlay of overlays) {
+            const adopted = await overlay.facets.sampling.tryAdoptTemporary(preparedOptions, context, primary);
+            if (adopted?.options) {
+                return {
+                    backend: overlay,
+                    facet: overlay.facets.sampling,
+                    isOverlay: true,
+                    fallbackBackend: primary,
+                    options: adopted.options,
+                    fallbackConnection: adopted.fallbackConnection || null,
+                    isFallbackError: adopted.isFallbackError || null
+                };
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Allows eligible auto-overlay backends to adopt a standalone RTT session prepared by the primary backend.
+     * @param {any} primary
+     * @param {Record<string, any>} options
+     * @param {Record<string, any>} [context]
+     */
+    async tryAdoptPreparedRtt(primary, options, context = {}) {
+        const activeOps = new Set(context.activeOperations || this.getActiveOperations());
+        const overlays = this.registry
+            .listByActivationMode("auto-overlay")
+            .filter(
+                (backend) =>
+                    typeof backend.facets?.rtt?.tryAdoptPreparedOwnSession === "function" &&
+                    this._isOverlayAllowedForPrimary(backend, primary) &&
+                    this._isOverlayCompatible(backend, activeOps)
+            );
+        for (const overlay of overlays) {
+            const adopted = await overlay.facets.rtt.tryAdoptPreparedOwnSession(options, context, primary);
+            if (adopted?.options) {
+                return {
+                    backend: overlay,
+                    facet: overlay.facets.rtt,
+                    options: adopted.options,
+                    isFallbackError: adopted.isFallbackError || null
+                };
+            }
+        }
+        return null;
     }
 
     /**
@@ -415,11 +643,27 @@ class BackendRouter {
      * @param {Record<string, any>} [context]
      */
     async discoverEndpoints(context = {}) {
+        const primary = this.activeBackend();
+        const generation = this.generation;
+        const passive = Object.freeze({ activeBackendId: primary.id, readOnly: true, cwd: context.cwd });
+        const eligible = this.registry.listWithFacet("discovery").filter((backend) => {
+            const discovery = backend.facets.discovery;
+            if (typeof discovery.discoverEndpoints !== "function") return false;
+            if (backend.activationMode === "auto-overlay") return this._isOverlayAllowedForPrimary(backend, primary);
+            return (
+                backend.id === primary.id ||
+                (backend.activationMode === "explicit-external" && discovery.staticEndpoints === true)
+            );
+        });
+        const results = await Promise.all(
+            eligible.map((backend) =>
+                this._boundedDiscovery(backend, "discoverEndpoints", passive, context.contributorTimeoutMs)
+            )
+        );
+        if (generation !== this.currentGeneration() || primary !== this.activeBackend()) return [];
         const endpoints = [];
-        for (const backend of this.registry.listWithFacet("discovery")) {
-            const discover = backend.facets.discovery.discoverEndpoints;
-            if (typeof discover !== "function") continue;
-            const found = await discover(context).catch(() => []);
+        for (const [index, found] of results.entries()) {
+            const backend = eligible[index];
             if (!Array.isArray(found)) continue;
             for (const item of found) {
                 try {
@@ -433,6 +677,188 @@ class BackendRouter {
             }
         }
         return endpoints;
+    }
+
+    // A timeout cannot cancel an arbitrary adapter promise. Keep its slot occupied until
+    // it settles, so repeated refreshes cannot accumulate jobs or reuse a stale result.
+    async _boundedDiscovery(backend, method, context, timeoutMs) {
+        const key = backend.id + ":" + method;
+        if (this.pendingDiscovery.has(key)) return null;
+        const timeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_CONTRIBUTOR_TIMEOUT_MS;
+        const job = Promise.resolve()
+            .then(() => backend.facets.discovery[method](context))
+            .catch(() => null)
+            .finally(() => this.pendingDiscovery.delete(key));
+        this.pendingDiscovery.set(key, job);
+        let timer;
+        const limit = new Promise((resolve) => {
+            timer = this.clock.schedule(() => resolve(null), timeout);
+            timer?.unref?.();
+        });
+        try {
+            return await Promise.race([job, limit]);
+        } finally {
+            if (timer != null) this.clock.cancel(timer);
+        }
+    }
+
+    /**
+     * Collects passive (read-only, zero active probing) probe inventory for the active primary backend
+     * and keeps inactive backend display cards separate from physical inventory.
+     * @param {{
+     *   systemInventory?: any,
+     *   systemInventoryPromise?: Promise<any>,
+     *   cwd?: string,
+     *   contributorTimeoutMs?: number
+     * }} [context]
+     */
+    async listPassiveProbes(context = {}) {
+        const primary = this.activeBackend();
+        const generation = this.generation;
+        const passiveContext = Object.freeze({
+            activeBackendId: primary.id,
+            cwd: context.cwd,
+            readOnly: true,
+            systemInventory: context.systemInventory,
+            systemInventoryPromise: context.systemInventoryPromise
+        });
+        let rawPrimary;
+        if (typeof primary.facets?.discovery?.listPassiveProbes === "function") {
+            rawPrimary = await Promise.resolve().then(() => primary.facets.discovery.listPassiveProbes(passiveContext));
+        } else if (context.systemInventoryPromise) {
+            const scanned = await context.systemInventoryPromise;
+            rawPrimary = scanned?.inventory ?? scanned;
+        } else {
+            rawPrimary = context.systemInventory || { available: true, devices: [] };
+        }
+        const base = normalizePassiveInventory(rawPrimary, { backendId: primary.id, isPrimary: true });
+        const existing = Array.isArray(base.devices) ? base.devices : [];
+        const baseCards = Array.isArray(base.cards) ? [...base.cards] : [];
+        const seen = new Set([...existing, ...baseCards].map((device) => device?.id).filter(Boolean));
+        const extra = [...baseCards];
+        const scanned = context.systemInventory || (await context.systemInventoryPromise?.catch(() => null));
+        const contributorContext = Object.freeze({
+            activeBackendId: primary.id,
+            cwd: context.cwd,
+            readOnly: true,
+            systemInventory: passiveInventorySnapshot(scanned?.inventory ?? scanned)
+        });
+        const contributors = this.registry.listWithFacet("discovery").filter((backend) => {
+            if (backend.id === primary.id) return false;
+            if (backend.activationMode === "auto-overlay" && !this._isOverlayAllowedForPrimary(backend, primary))
+                return false;
+            return typeof backend.facets.discovery.listPassiveProbes === "function";
+        });
+        const results = await Promise.all(
+            contributors.map(async (backend) => ({
+                backend,
+                contributed: await this._boundedDiscovery(
+                    backend,
+                    "listPassiveProbes",
+                    contributorContext,
+                    context.contributorTimeoutMs
+                )
+            }))
+        );
+        if (generation !== this.currentGeneration() || primary !== this.activeBackend())
+            return { available: false, devices: [] };
+        for (const { backend, contributed } of results) {
+            if (!contributed) continue;
+            for (const card of normalizePassiveInventory(contributed, { backendId: backend.id, isPrimary: false })) {
+                if (seen.has(card.id)) continue;
+                seen.add(card.id);
+                extra.push(card);
+            }
+        }
+        if (!extra.length) return base;
+        return {
+            ...base,
+            cards: Object.freeze(extra)
+        };
+    }
+
+    /**
+     * Normalizes a single configuration value through registered backends that declare a normalizer.
+     * @param {string} key
+     * @param {any} value
+     */
+    normalizeSetting(key, value) {
+        let current = value;
+        for (const backend of this.registry.list()) {
+            if (typeof backend.normalizeSetting === "function") {
+                current = backend.normalizeSetting(key, current);
+            }
+        }
+        return current;
+    }
+
+    /**
+     * Runs semantic validation hooks declared by registered backends.
+     * @param {Record<string, any>} settings
+     * @param {string} [workspace]
+     */
+    validateSettings(settings, workspace) {
+        for (const backend of this.registry.list()) {
+            if (typeof backend.validateSettings === "function") {
+                backend.validateSettings(settings, workspace);
+            }
+        }
+    }
+
+    /**
+     * Computes a compact availability key across eligible sampling overlays so probe refreshes
+     * know when overlay availability (e.g. a connected accelerator) changed.
+     * @param {Record<string, any>} [context]
+     */
+    overlayAvailabilityKey(context = {}) {
+        const primary = this.activeBackend();
+        const activeOps = new Set(context.activeOperations || this.getActiveOperations());
+        const parts = [];
+        for (const overlay of this.registry.listByActivationMode("auto-overlay")) {
+            if (!overlay.facets.sampling) continue;
+            if (!this._isOverlayAllowedForPrimary(overlay, primary)) continue;
+            if (!this._isOverlayCompatible(overlay, activeOps)) continue;
+            const available = Boolean(overlay.facets.sampling.isAvailable?.({ ...context, primaryBackend: primary }));
+            if (available) parts.push(overlay.id);
+        }
+        return parts.join(",");
+    }
+
+    /**
+     * @param {string} [backendId]
+     */
+    usesOpenOcdEnvironment(backendId = this.activeBackend().id) {
+        const backend = this.registry.get(backendId);
+        return backend?.usesOpenOcdEnvironment === true;
+    }
+
+    /**
+     * @param {string} command
+     * @param {Record<string, any>} [context]
+     */
+    hasConfigCommand(command, context = {}) {
+        if (typeof command !== "string" || !command) return false;
+        const backend = this.activeBackend();
+        const fields = typeof backend.configFields === "function" ? backend.configFields(context) || [] : [];
+        const matched = fields.find((field) => field?.selectCommand === command);
+        if (!matched) return false;
+        return typeof matched.onSelect === "function" || typeof backend.handleConfigCommand === "function";
+    }
+
+    /**
+     * @param {string} command
+     * @param {Record<string, any>} [context]
+     */
+    async handleConfigCommand(command, context = {}) {
+        const backend = this.activeBackend();
+        const fields = typeof backend.configFields === "function" ? backend.configFields(context) || [] : [];
+        const matched = fields.find((field) => field?.selectCommand === command);
+        if (!matched) {
+            throw backendError("BACKEND_UNSUPPORTED", `Config command ${command} is not declared by ${backend.id}`);
+        }
+        if (typeof matched.onSelect === "function") return matched.onSelect(context);
+        if (typeof backend.handleConfigCommand === "function") return backend.handleConfigCommand(command, context);
+        throw backendError("BACKEND_UNSUPPORTED", `Backend ${backend.id} does not handle config command ${command}`);
     }
 
     /**

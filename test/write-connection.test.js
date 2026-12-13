@@ -543,6 +543,177 @@ const { writePlan } = require("../src/services/agentPlans");
     await prompting._writes.writeUiVariable("word", 9);
     assert.strictEqual(prompts.length, 3, "matching firmware writes without a prompt");
     runtimeElf.elf.sha256 = "runtime";
+
+    await scenario(
+        "A1: real registry, composition, WriteExecution and LiveWatch block stale OpenOCD and XR-DAP sessions after A->B->A",
+        async () => {
+            const { createServices } = require("../src/composition");
+            const { WriteExecution } = require("../src/services/writeExecution");
+            const { LiveWatchController } = require("../src/services/liveWatchController");
+            const { createFixture } = require("./helpers/service-fixture");
+            const svcFixture = createFixture();
+            try {
+                const cfg = {
+                    backend: "openocd",
+                    probe: "cmsis-dap.cfg",
+                    debugger: "cmsis-dap.cfg",
+                    target: "stm32f4x.cfg",
+                    mcu: "stm32f4x.cfg",
+                    transport: "swd",
+                    probeSerial: "SER01",
+                    adapterSpeedKhz: 1000,
+                    "xrdap.spec": ""
+                };
+                const vscode = {
+                    ...svcFixture.vscode,
+                    workspace: {
+                        ...svcFixture.vscode.workspace,
+                        getConfiguration: () => ({
+                            get: (key, fallback) => (Object.hasOwn(cfg, key) ? cfg[key] : fallback)
+                        })
+                    }
+                };
+                const host = {
+                    _commandContext: () => ({ cwd: svcFixture.temp, folder: vscode.workspace.workspaceFolders[0] }),
+                    _t: (k) => k,
+                    _lang: "en",
+                    _postProbeOperationStatus() {},
+                    _postConsumerStatuses() {},
+                    _postPeripheralDebugStatus() {},
+                    _syncDebugSampleContext() {},
+                    _postLive() {},
+                    updateView() {},
+                    _livePanels: new Map(),
+                    debugLaunch: {},
+                    _sampling: { intent: false, running: false, peripheralsChanged() {}, invalidateConsumerTypes() {} },
+                    _connectedProbes: {
+                        selection: () => ({ get: () => null }),
+                        assertDriverIdle() {},
+                        reveal() {},
+                        refresh: async () => {}
+                    },
+                    _agentOps: { withProbe: (h) => h({ session: null, source: "test" }) },
+                    readElfSymbols: () => ({ symbols: [], memory: { sections: [] } })
+                };
+                const context = {
+                    ...svcFixture.context,
+                    extensionPath: svcFixture.temp,
+                    globalStorageUri: { fsPath: svcFixture.temp }
+                };
+                const realServices = createServices(host, context, { vscode });
+                host._configurationStore = realServices.configurationStore;
+                host._backendRouter = realServices.backendRouter;
+                host._backendRegistry = realServices.backendRegistry;
+                host._probeConnectionService = realServices.probeConnectionService;
+                host._debugBridge = realServices.debugBridge;
+                host._samplingCoordinator = realServices.samplingCoordinator;
+                host._writes = new WriteExecution(host, { vscode });
+                await context.workspaceState.update("mcu.debugger", "cmsis-dap.cfg");
+                await context.workspaceState.update("mcu.core", "stm32f4x.cfg");
+
+                const makeSession = (extraOptions = {}) => {
+                    let transportCalls = 0;
+                    const snap = realServices.probeConnectionService.getConfig();
+                    const session = {
+                        options: {
+                            backendId: "openocd",
+                            probe: snap.debugger,
+                            target: snap.mcu,
+                            transport: snap.transport,
+                            probeSerial: snap.probeSerial,
+                            adapterSpeedKhz: snap.adapterSpeedKhz,
+                            openocd: snap.openocdPath,
+                            settingsIdentity: connectionIdentity(snap),
+                            ...extraOptions
+                        },
+                        targetEpoch: 1,
+                        writeAndVerify: async () => {
+                            transportCalls++;
+                            return { before: [], after: [] };
+                        },
+                        get transportCalls() {
+                            return transportCalls;
+                        }
+                    };
+                    return session;
+                };
+
+                const oldOpenOcd = makeSession();
+                const oldPlan = {
+                    elfResult: { elf: { sha256: "e1" } },
+                    items: [],
+                    connection: writeConnectionIdentity(oldOpenOcd.options)
+                };
+                await host._writes.execute(oldOpenOcd, "test", oldPlan);
+                assert.strictEqual(oldOpenOcd.transportCalls, 1);
+
+                const oldXrDap = makeSession({
+                    backendId: "xrdap",
+                    backend: "xrdap",
+                    configuredXrDapSpec: "",
+                    xrdapSessionId: "xr-1",
+                    xrdapMemoryAp: 0
+                });
+                const oldXrPlan = {
+                    elfResult: { elf: { sha256: "e1" } },
+                    items: [],
+                    connection: writeConnectionIdentity(oldXrDap.options),
+                    runtimeContext: host._writes.runtimeContext(oldXrDap)
+                };
+                await host._writes.execute(oldXrDap, "test", oldXrPlan);
+                assert.strictEqual(oldXrDap.transportCalls, 1);
+
+                // Transition A (1000) -> B (2000), mark stale, check while B, then restore B -> A (1000).
+                cfg.adapterSpeedKhz = 2000;
+                realServices.probeConnectionService.markConfigurationChanged([oldOpenOcd, oldXrDap]);
+                await assert.rejects(host._writes.execute(oldOpenOcd, "test", oldPlan), {
+                    code: "PROBE_SESSION_STALE"
+                });
+                assert.throws(() => realServices.peripheralAccessService.assertCurrent(oldOpenOcd, true), {
+                    code: "PROBE_SESSION_STALE"
+                });
+
+                cfg.adapterSpeedKhz = 1000;
+                assert.throws(() => host._writes.sessionConnection(oldOpenOcd), { code: "PROBE_SESSION_STALE" });
+                await assert.rejects(host._writes.execute(oldOpenOcd, "test", oldPlan), {
+                    code: "PROBE_SESSION_STALE"
+                });
+                assert.throws(() => realServices.peripheralAccessService.assertCurrent(oldOpenOcd, true), {
+                    code: "PROBE_SESSION_STALE"
+                });
+                assert.throws(() => host._writes.sessionConnection(oldXrDap), { code: "PROBE_SESSION_STALE" });
+                await assert.rejects(host._writes.execute(oldXrDap, "test", oldXrPlan), {
+                    code: "PROBE_SESSION_STALE"
+                });
+                assert.throws(() => realServices.peripheralAccessService.assertCurrent(oldXrDap, true), {
+                    code: "PROBE_SESSION_STALE"
+                });
+                assert.strictEqual(oldOpenOcd.transportCalls, 1, "stale OpenOCD write must not reach transport");
+                assert.strictEqual(oldXrDap.transportCalls, 1, "stale XR-DAP write must not reach transport");
+
+                // UI LiveWatchController status agrees with Agent WriteExecution.
+                const lw = new LiveWatchController(host, { vscode });
+                host._sampling = lw;
+                lw.session = oldOpenOcd;
+                const uiStatus = lw.status();
+                assert.strictEqual(uiStatus.canWrite, false);
+                assert.strictEqual(uiStatus.connectionStale, true);
+                assert.strictEqual(uiStatus.diagnostic?.code, "PROBE_SESSION_STALE");
+
+                // Reconnecting creates a fresh session that succeeds cleanly with restored config A.
+                const freshOpenOcd = makeSession();
+                await host._writes.execute(freshOpenOcd, "test", oldPlan);
+                assert.strictEqual(freshOpenOcd.transportCalls, 1);
+                assert.doesNotThrow(() => realServices.peripheralAccessService.assertCurrent(freshOpenOcd, true));
+
+                realServices.probeConnectionService.dispose();
+                await realServices.chartHistory.dispose();
+                await realServices.samplingArchive.dispose();
+            } finally {
+                svcFixture.dispose();
+            }
+        }
+    );
     console.log("Write connection binding, verification, managed routing and approval tests passed");
 })().catch((error) => {
     console.error(error);

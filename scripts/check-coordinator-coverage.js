@@ -18,7 +18,8 @@ const modules = [
     "nativeFlashService.js",
     "nativeSamplingService.js",
     "samplingConfiguration.js",
-    "samplingSessionLauncher.js"
+    "samplingSessionLauncher.js",
+    "batchedFrameDelivery.js"
 ];
 const thresholds = { lines: 80, statements: 80, functions: 75, branches: 65 };
 for (const name of modules) {
@@ -45,6 +46,8 @@ for (const suffix of [
     "/src/backends/router.js",
     "/src/backends/workerRegistry.js",
     "/src/backends/openocd/index.js",
+    "/src/backends/openocd/bridgedFacets.js",
+    "/src/hardware/openocdFlashExec.js",
     "/src/backends/probeRs/index.js",
     "/src/backends/xrdap/index.js",
     "/src/backends/externalGdb/index.js"

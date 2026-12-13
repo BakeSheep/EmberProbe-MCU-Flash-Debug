@@ -1,16 +1,48 @@
 "use strict";
 
-const { clampSamplingIntervalMs } = require("../samplingFrequency");
 const { serializeError, toUiError } = require("./errorEnvelope");
-const { backendError } = require("../backends/contract");
-const { isProbeRsOptions } = require("./hardwareBackend");
-const {
-    prepareXrDapConnection,
-    selectXrDapSessionConfig,
-    nativeOnlyXrDapSpec,
-    canFallbackXrDap,
-    xrdapFallbackStatus
-} = require("../xrdapControllerHelper");
+const { backendError, normalizeSessionPolicy } = require("../backends/contract");
+const { getWorkerSessionDefaults, resolveWorkerBackendId } = require("../backends/workerRegistry");
+
+function sessionPolicyFor(session) {
+    if (!session) return normalizeSessionPolicy();
+    if (session.sessionPolicy) return normalizeSessionPolicy(session.sessionPolicy);
+    const id = session.workerFactoryId || session.options?.backend || resolveWorkerBackendId(session.options);
+    const defaults = getWorkerSessionDefaults(id).sessionPolicy;
+    if (typeof session.options?.recordConnectionSuccess === "boolean") {
+        return normalizeSessionPolicy({
+            ...defaults,
+            recordConnectionSuccess: session.options.recordConnectionSuccess
+        });
+    }
+    return defaults;
+}
+
+function sessionRequiresElfIdentityCheck(session) {
+    if (!session) return false;
+    const policy = sessionPolicyFor(session);
+    return policy.requiresElfIdentityCheck === true || session.capabilities?.requiresElfIdentityCheck === true;
+}
+
+function sessionElfMatches(session, elf) {
+    if (!sessionRequiresElfIdentityCheck(session)) return true;
+    const expectedSha = session.options?.native?.elfSha256 || session.options?.elfSha256;
+    return !!elf?.sha256 && !!expectedSha && elf.sha256 === expectedSha;
+}
+
+function assertSessionElfMatches(session, elf) {
+    if (!sessionElfMatches(session, elf)) {
+        throw backendError("DEBUG_ELF_SESSION_MISMATCH", "Select the ELF verified by the active sampling session", {
+            i18nKey: "live.nativeElfMismatch"
+        });
+    }
+}
+
+function sessionRequiresDynamicCanWrite(session) {
+    if (!session) return false;
+    const policy = sessionPolicyFor(session);
+    return policy.requiresDynamicCanWrite === true || session.capabilities?.requiresDynamicCanWrite === true;
+}
 
 function exitUnconfirmed(cause = undefined) {
     return backendError("PROBE_EXIT_UNCONFIRMED", "Sampling session exit has not been confirmed", {
@@ -46,7 +78,14 @@ function createSessionHandlers(controller, getSession, startingLease) {
     return {
         onConnectionConfirmed: () => {
             const session = getSession();
-            if (!isCurrent() || controller.closing || isProbeRsOptions(session.options)) return;
+            if (!isCurrent() || controller.closing) return;
+            const policy = sessionPolicyFor(session);
+            if (
+                policy.recordConnectionSuccess !== true ||
+                session.options?.recordConnectionSuccess === false ||
+                session.capabilities?.recordConnectionSuccess === false
+            )
+                return;
             if (!startingLease.released || controller.running)
                 void controller.host._probeConnectionService.recordSuccess(session.options);
         },
@@ -72,12 +111,14 @@ function createSessionHandlers(controller, getSession, startingLease) {
         onDisconnect: (err) => {
             const session = getSession();
             if (!session || controller.session !== session) return;
-            if (isProbeRsOptions(session.options) && !controller.running) {
+            const policy = sessionPolicyFor(session);
+            if (policy.deferStartupDisconnect && !controller.running) {
                 session.startupDisconnect ??= err;
                 return;
             }
             controller.lastDisconnect = serializeError(err);
-            const stopped = controller.stop({ discardPending: err?.code !== "XRDAP_SAMPLING_STOPPED" });
+            const preserveCodes = policy.preservePendingOnDisconnectCodes || [];
+            const stopped = controller.stop({ discardPending: !preserveCodes.includes(err?.code) });
             const stoppedGeneration = controller._startGeneration;
             void Promise.resolve(stopped)
                 .then(() => {
@@ -98,72 +139,9 @@ function createSessionHandlers(controller, getSession, startingLease) {
     };
 }
 
-async function startOpenOcdSampling(controller, prepared, params, start, assertCurrent, isCancelled) {
-    const cfg = controller._vscode.workspace.getConfiguration("emberprobe");
-    const skipXrDap =
-        params.sharedWithRtt ||
-        params.skipBackends?.includes("xrdap") ||
-        !!params.xrdapFallbackReason ||
-        !!params.xrdapFallbackError;
-    let connection = params.preparedOpenOcdConnection || prepared;
-    let selection = null;
-    let failure = params.xrdapFallbackError || null;
-    if (!skipXrDap) {
-        connection = await prepareXrDapConnection(connection, cfg, controller.host._probeConnectionService.runOpenOcd);
-        if (isCancelled()) return null;
-        assertCurrent();
-        selection = selectXrDapSessionConfig({
-            controller,
-            cfg,
-            connection,
-            activeItems: controller.activeReadPlan(),
-            intervalMs: params.intervalMs ?? controller.intervalMs
-        });
-        const xr = selection?.config;
-        if (!xr && nativeOnlyXrDapSpec(connection, cfg))
-            throw backendError(
-                "XRDAP_OPENOCD_UNAVAILABLE",
-                "The XR-DAP endpoint requires a matching OpenOCD interface",
-                {
-                    details: selection?.reason ? { reason: selection.reason } : undefined
-                }
-            );
-        if (xr) {
-            try {
-                return await start({ ...xr, backendId: "xrdap" });
-            } catch (error) {
-                if (isCancelled() || !canFallbackXrDap(xr, error)) throw error;
-                controller.exitUnconfirmed = true;
-                await stopSamplingSession(controller.session, true);
-                controller.session = null;
-                controller.exitUnconfirmed = false;
-                if (isCancelled()) return null;
-                assertCurrent();
-                failure = error;
-            }
-        }
-    }
-    const port = connection.port ?? (await controller.host._resolveTclPort(cfg));
-    if (isCancelled()) return null;
-    assertCurrent();
-    const session = await start({
-        ...connection,
-        backendId: "openocd",
-        port,
-        ...(failure && connection.selectionIdentity?.kind === "usb"
-            ? { adapterSerial: connection.selectionIdentity.serial }
-            : {}),
-        xrdapStartFailed: !!failure
-    });
-    if (session)
-        session.xrdapFallbackStatus = xrdapFallbackStatus(selection?.reason || params.xrdapFallbackReason, failure);
-    return session;
-}
-
 /**
  * Starts a standalone sampling session via the active BackendRouter (including automatic overlay
- * selection and fallback on recoverable overlay errors), or falls back directly to OpenOCD when a
- * unit test constructs LiveWatchController without a BackendRouter.
+ * selection, preflight adoption, and fallback on recoverable overlay errors).
  * @param {any} controller
  * @param {{
  *   activeItems: any[],
@@ -176,9 +154,12 @@ async function startOpenOcdSampling(controller, prepared, params, start, assertC
  *   sharedWithRtt?: boolean,
  *   skipBackends?: string[],
  *   overlayFallbackFailed?: boolean,
- *   preparedOpenOcdConnection?: any,
- *   xrdapFallbackReason?: string | null,
- *   xrdapFallbackError?: any
+ *   overlayFallback?: {
+ *     fromBackendId?: string,
+ *     reusedOptions?: any,
+ *     extraOptions?: Record<string, any>,
+ *     fallbackStatus?: any
+ *   } | null
  * }} params
  */
 async function startStandaloneSamplingSession(controller, params) {
@@ -190,10 +171,12 @@ async function startStandaloneSamplingSession(controller, params) {
         startingLease,
         debuggerCfg,
         mcuCore,
+        sharedWithRtt = false,
         skipBackends = [],
-        overlayFallbackFailed = false
+        overlayFallbackFailed = false,
+        overlayFallback = null
     } = params;
-    const router = controller.host._backendRouter;
+    const router = controller._router();
     const isCancelled = () => startingLease.released || generation !== controller._startGeneration;
     const start = async (options, create) => {
         let session = null;
@@ -206,139 +189,119 @@ async function startStandaloneSamplingSession(controller, params) {
         controller.broadcastSamplingSpeedState();
         if (isCancelled()) return null;
         controller.applySamplingPlan(session, controller.activeReadPlan());
+        // Preflight may have adopted an overlay. Re-resolving now would select a different route.
+        router.assertGeneration?.(resolved.generation);
         await session.start();
+        router.assertGeneration?.(resolved.generation);
         if (session.startupDisconnect) throw session.startupDisconnect;
         return session;
     };
 
-    if (router) {
-        const context = {
-            host: controller.host,
-            activeItems,
-            interactive,
-            skipBackends,
-            allowOverlay: !controller.host._rtt?.switchingSamplingHost
-        };
-        const resolved = router.requireOperation("sampling", context);
-        const retryWithoutOverlay = (extra = {}) =>
-            startStandaloneSamplingSession(controller, {
-                ...params,
-                ...extra,
-                skipBackends: [...skipBackends, resolved.backend.id],
-                overlayFallbackFailed: true
-            });
-        const CANCELLED = Symbol("cancelled");
-        let prepared;
-        try {
-            if (resolved.backend.id === "openocd" && params.preparedOpenOcdConnection) {
-                prepared = params.preparedOpenOcdConnection;
-            } else {
-                prepared = await resolved.facet.prepareOptions({
-                    host: controller.host,
-                    probe: debuggerCfg,
-                    target: mcuCore,
-                    activeItems,
-                    intervalMs: intervalMs ?? controller.intervalMs,
-                    fallbackIntervalMs: controller.intervalMs,
-                    interactive,
-                    adaptiveAdapterSpeed: "sampling",
-                    deferTclPort: resolved.backend.id === "openocd",
-                    assertActive: () => {
-                        if (isCancelled()) throw CANCELLED;
-                    }
-                });
-            }
-        } catch (error) {
-            if (error === CANCELLED) return null;
-            if (
-                resolved.isOverlay &&
-                resolved.fallbackBackend &&
-                router.isFallbackSamplingError(resolved.backend.id, error)
-            ) {
-                return retryWithoutOverlay(
-                    resolved.backend.id === "xrdap"
-                        ? {
-                              preparedOpenOcdConnection: error.xrdapConnection || null,
-                              xrdapFallbackReason: error.fallbackReason || error.details?.reason || null
-                          }
-                        : {}
-                );
-            }
-            throw error;
+    const context = {
+        host: controller.host,
+        activeItems,
+        interactive,
+        sharedWithRtt,
+        skipBackends,
+        allowOverlay: !sharedWithRtt && !controller.host._rtt?.switchingSamplingHost
+    };
+    const resolved = router.requireOperation("sampling", context);
+    const retryWithoutOverlay = (failedBackend, error, preparedOptions) => {
+        router.assertGeneration?.(resolved.generation);
+        const fallbackContext = failedBackend?.facets?.sampling?.extractFallbackContext?.(error, preparedOptions);
+        return startStandaloneSamplingSession(controller, {
+            ...params,
+            overlayFallback: fallbackContext || null,
+            skipBackends: [...skipBackends, failedBackend.id],
+            overlayFallbackFailed: true
+        });
+    };
+    const CANCELLED = Symbol("cancelled");
+    const prepareCtx = {
+        host: controller.host,
+        router,
+        probe: debuggerCfg,
+        target: mcuCore,
+        activeItems,
+        intervalMs: intervalMs ?? controller.intervalMs,
+        fallbackIntervalMs: controller.intervalMs,
+        interactive,
+        sharedWithRtt,
+        adaptiveAdapterSpeed: "sampling",
+        assertActive: () => {
+            if (isCancelled()) throw CANCELLED;
         }
+    };
+    let prepared;
+    try {
+        if (overlayFallback?.reusedOptions && typeof resolved.facet.applyFallbackContext === "function") {
+            prepared = await resolved.facet.applyFallbackContext(overlayFallback, prepareCtx);
+        }
+        if (!prepared) {
+            prepared = await resolved.facet.prepareOptions(prepareCtx);
+        }
+    } catch (error) {
+        if (error === CANCELLED) return null;
+        if (
+            resolved.isOverlay &&
+            resolved.fallbackBackend &&
+            router.isFallbackSamplingError(resolved.backend.id, error, null)
+        ) {
+            return retryWithoutOverlay(resolved.backend, error, null);
+        }
+        throw error;
+    }
+    if (isCancelled()) return null;
+    const assertCurrent = () => router.assertOperationCurrent(resolved, "sampling", context);
+    assertCurrent();
+
+    let activeRoute = resolved;
+    let preparedOptions = {
+        ...prepared,
+        ...(overlayFallbackFailed ? { overlayFallbackFailed: true } : {}),
+        backendId: resolved.backend.id
+    };
+    let fallbackStatus = overlayFallback?.fallbackStatus || null;
+
+    if (!resolved.isOverlay && !overlayFallback && typeof router.tryAdoptPreparedSampling === "function") {
+        const adopted = await router.tryAdoptPreparedSampling(resolved.backend, preparedOptions, {
+            ...context,
+            intervalMs: prepareCtx.intervalMs,
+            assertActive: prepareCtx.assertActive
+        });
         if (isCancelled()) return null;
-        const assertCurrent = () => router.assertOperationCurrent(resolved, "sampling", context);
-        assertCurrent();
-        const create = (options, handlers) =>
-            resolved.facet.createSession(options, handlers, controller._ManagedOpenOcdSession);
-        const preparedOptions = {
-            ...prepared,
-            ...(overlayFallbackFailed ? { overlayFallbackFailed: true } : {}),
-            backendId: resolved.backend.id
-        };
-        try {
-            if (resolved.backend.id === "openocd")
-                return await startOpenOcdSampling(
-                    controller,
-                    preparedOptions,
-                    params,
-                    (options) => start(options, create),
-                    assertCurrent,
-                    isCancelled
-                );
-            return await start(preparedOptions, create);
-        } catch (error) {
-            if (controller.session?.startupDisconnect) throw controller.session.startupDisconnect;
-            if (resolved.backend.id === "xrdap" && error && typeof error === "object") {
-                error.xrdapOptions = preparedOptions;
-            }
-            if (
-                controller.session &&
-                resolved.isOverlay &&
-                resolved.fallbackBackend &&
-                router.isFallbackSamplingError(resolved.backend.id, error)
-            ) {
-                // An explicit Stop owns cancellation. Never start a second backend until the first has exited.
-                if (isCancelled()) throw error;
-                controller.exitUnconfirmed = true;
-                await stopSamplingSession(controller.session, true);
-                controller.session = null;
-                controller.exitUnconfirmed = false;
-                if (!isCancelled())
-                    return retryWithoutOverlay(resolved.backend.id === "xrdap" ? { xrdapFallbackError: error } : {});
-            }
-            throw error;
+        if (adopted?.options) {
+            activeRoute = adopted;
+            preparedOptions = { ...adopted.options, backendId: adopted.backend.id };
+        } else if (adopted?.fallbackStatus) {
+            fallbackStatus = adopted.fallbackStatus;
         }
     }
 
-    const cfg = controller._vscode.workspace.getConfiguration("emberprobe");
-    const executable = await controller.host._resolveOpenOcdPath(cfg.get("openocdPath", "openocd"));
-    if (isCancelled()) return null;
-    if (!executable) throw Object.assign(new Error(controller.host._t("live.notReady")), { i18nKey: "live.notReady" });
-    const { cwd } = controller.host._commandContext();
-    const connection = await controller.host._probeConnectionService.prepare(
-        { executable, probe: debuggerCfg, target: mcuCore, sampling: true },
-        interactive
-    );
-    if (isCancelled()) return null;
-    return startOpenOcdSampling(
-        controller,
-        {
-            executable,
-            isolated: true,
-            transport: controller._vscode.workspace.getConfiguration("emberprobe").get("transport", "auto"),
-            probe: debuggerCfg,
-            target: mcuCore,
-            ...connection,
-            adaptiveAdapterSpeed: "sampling",
-            cwd,
-            intervalMs: clampSamplingIntervalMs(intervalMs ?? controller.intervalMs, controller.intervalMs)
-        },
-        params,
-        (options) => start(options, (options, handlers) => new controller._ManagedOpenOcdSession(options, handlers)),
-        () => {},
-        isCancelled
-    );
+    const create = (options, handlers) =>
+        activeRoute.facet.createSession(options, handlers, controller._ManagedOpenOcdSession);
+    try {
+        const session = await start(preparedOptions, create);
+        if (session && fallbackStatus) session.overlayFallbackStatus = fallbackStatus;
+        return session;
+    } catch (error) {
+        if (controller.session?.startupDisconnect) throw controller.session.startupDisconnect;
+        if (
+            controller.session &&
+            activeRoute.isOverlay &&
+            activeRoute.fallbackBackend &&
+            router.isFallbackSamplingError(activeRoute.backend.id, error, preparedOptions)
+        ) {
+            // An explicit Stop owns cancellation. Never start a second backend until the first has exited.
+            if (isCancelled()) throw error;
+            controller.exitUnconfirmed = true;
+            await stopSamplingSession(controller.session, true);
+            controller.session = null;
+            controller.exitUnconfirmed = false;
+            if (!isCancelled()) return retryWithoutOverlay(activeRoute.backend, error, preparedOptions);
+        }
+        throw error;
+    }
 }
 
 function stopStandaloneSampling(controller, options = {}) {
@@ -460,4 +423,14 @@ function stopStandaloneSampling(controller, options = {}) {
     return controller.stopPromise;
 }
 
-module.exports = { startStandaloneSamplingSession, stopStandaloneSampling, stopSamplingSession, exitUnconfirmed };
+module.exports = {
+    sessionPolicyFor,
+    sessionRequiresElfIdentityCheck,
+    sessionElfMatches,
+    assertSessionElfMatches,
+    sessionRequiresDynamicCanWrite,
+    startStandaloneSamplingSession,
+    stopStandaloneSampling,
+    stopSamplingSession,
+    exitUnconfirmed
+};

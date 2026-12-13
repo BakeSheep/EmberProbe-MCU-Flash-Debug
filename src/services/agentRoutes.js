@@ -4,6 +4,7 @@ const { matchesUsbIds, normalizeInventoryQuery } = require("../hardware/probePro
 const { AgentDebugInspection } = require("./agentDebugInspection");
 const { RttAgentService } = require("./rttAgentService");
 const { AgentDataBreakpoints } = require("./agentDataBreakpoints");
+const { createDefaultBackendRegistry } = require("../backends");
 
 const FEATURES = {
     "flash.authorize": "flash",
@@ -26,6 +27,31 @@ const FEATURES = {
 function createAgentRoutes(host, probes = listProbes) {
     const listProbes = probes;
     const externalDebug = () => host._debugBridge?.activeSession?.configuration?.servertype === "external";
+    let fallbackRegistry = null;
+    const resolveDescriptor = (backendId) => {
+        if (typeof backendId !== "string" || !backendId) return null;
+        if (typeof host._backendRouter?.getBackend === "function") return host._backendRouter.getBackend(backendId);
+        if (typeof host._backendRegistry?.get === "function") return host._backendRegistry.get(backendId);
+        fallbackRegistry ||= createDefaultBackendRegistry(host, { vscode: null });
+        return fallbackRegistry.get(backendId) || null;
+    };
+    const usesOpenOcdEnvironment = (statusOrSnapshot) => {
+        if (typeof statusOrSnapshot?.usesOpenOcdEnvironment === "boolean")
+            return statusOrSnapshot.usesOpenOcdEnvironment;
+        const id = statusOrSnapshot?.backend;
+        if (typeof id !== "string" || !id) return true;
+        const descriptor = resolveDescriptor(id);
+        return descriptor ? descriptor.usesOpenOcdEnvironment === true : false;
+    };
+    const requiresFlashConfirmationForDebugLaunch = () => {
+        const status = host._samplingConfiguration?.status?.();
+        if (typeof status?.debugRequiresFlashConfirmation === "boolean") return status.debugRequiresFlashConfirmation;
+        const active =
+            typeof host._backendRouter?.activeBackend === "function"
+                ? host._backendRouter.activeBackend()
+                : resolveDescriptor(status?.backend);
+        return active?.facets?.debug?.capabilities?.requiresFlashConfirmationBeforeLaunch === true;
+    };
     let inspection;
     const rtt = new RttAgentService(host);
     // One instance keeps the handle table shared by inspect, evaluate and memory reads.
@@ -41,7 +67,7 @@ function createAgentRoutes(host, probes = listProbes) {
         "config.get": async (params) => {
             const snapshot = await host._configurationSnapshot();
             if (params?.resolveOpenOcd === true) {
-                const isNonOpenOcd = typeof snapshot?.backend === "string" && snapshot.backend !== "openocd";
+                const isNonOpenOcd = !usesOpenOcdEnvironment(snapshot);
                 try {
                     host._samplingConfiguration?.assertAvailable("flash");
                 } catch (error) {
@@ -63,10 +89,13 @@ function createAgentRoutes(host, probes = listProbes) {
         },
         "probe.list": async (params = {}) => {
             const query = normalizeInventoryQuery(params);
-            const isProbeRs = host._samplingConfiguration?.status?.()?.backend === "probe-rs";
+            const activeBackend = host._backendRouter?.activeBackend?.();
+            const usePassiveInventory =
+                activeBackend?.facets?.discovery?.usesPassiveInventoryForAgent === true ||
+                (!activeBackend && typeof host._connectedProbes?.scan === "function");
             let inventory;
             let selectedId = "";
-            if (isProbeRs) {
+            if (usePassiveInventory) {
                 const native = await host._connectedProbes.scan();
                 inventory = {
                     ...native,
@@ -88,6 +117,18 @@ function createAgentRoutes(host, probes = listProbes) {
                         .then(() => host._connectedProbes.selectedDeviceId?.())
                         .catch(() => "")
                 ]);
+            }
+            // Discovery cards are sidebar-only. Never expose host action data through the Agent inventory.
+            if (inventory?.cards || inventory?.devices?.some?.((device) => device?.cardActions)) {
+                const { cards: _cards, ...physical } = inventory;
+                inventory = {
+                    ...physical,
+                    devices: (physical.devices || []).map((device) => {
+                        if (!device?.cardActions) return device;
+                        const { cardActions: _actions, payload: _payload, command: _command, ...details } = device;
+                        return details;
+                    })
+                };
             }
             const endpoints =
                 typeof host._backendRouter?.discoverEndpoints === "function"
@@ -116,12 +157,12 @@ function createAgentRoutes(host, probes = listProbes) {
         "probe.scan.targets": (params, context) => host._connectedProbes.scanTargets(params || {}, { context }),
         "project.discover": () => host._agentOps.discoverProject(),
         "openocd.check": () => {
-            const backend = host._samplingConfiguration?.status?.()?.backend;
-            if (typeof backend === "string" && backend !== "openocd") {
+            const status = host._samplingConfiguration?.status?.();
+            if (status && !usesOpenOcdEnvironment(status)) {
                 return {
                     state: "not_active",
-                    backend,
-                    health: host._backendRouter?.healthStatus?.(backend) || null
+                    backend: status.backend,
+                    health: host._backendRouter?.healthStatus?.(status.backend) || null
                 };
             }
             return host._openOcdStatusService.checkEnvironment(false);
@@ -206,8 +247,8 @@ function createAgentRoutes(host, probes = listProbes) {
                 throw Object.assign(new Error("attach must be boolean"), { code: "INVALID_PARAMS" });
             const feature = params?.attach === true ? "attachDebug" : "debug";
             host._samplingConfiguration?.assertAvailable(feature);
-            if (host._samplingConfiguration?.status?.()?.backend === "probe-rs" && params?.attach !== true)
-                throw Object.assign(new Error("Use the Flash confirmation flow before attaching with probe-rs"), {
+            if (requiresFlashConfirmationForDebugLaunch() && params?.attach !== true)
+                throw Object.assign(new Error("Use the Flash confirmation flow before attaching with this backend"), {
                     code: "FLASH_CONFIRMATION_REQUIRED",
                     retryable: false
                 });

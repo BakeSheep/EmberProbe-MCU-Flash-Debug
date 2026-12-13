@@ -1,6 +1,7 @@
 "use strict";
 
 const { FLASH_CHIPS } = require("../hardware/native-flash-options");
+const { HARDWARE_FEATURES: SPI_HARDWARE_FEATURES } = require("../backends/contract");
 
 function configuredBackend(config, registry = null) {
     const raw = String(config?.get?.("backend", "openocd") || "openocd").trim();
@@ -30,19 +31,23 @@ const NATIVE_LIMITS = Object.freeze({
     fault: "backend.fault"
 });
 
+// Legacy feature-key projection derived from contract.js (keeps "chip"/"fault" aliases for older callers).
 const HARDWARE_FEATURES = Object.freeze([
-    "sampling",
-    "variables",
-    "peripherals",
-    "rtt",
-    "flash",
-    "debug",
-    "dataBreakpoints",
-    "rtos",
+    ...SPI_HARDWARE_FEATURES.filter(
+        (feature) =>
+            ![
+                "variableWrite",
+                "runtimeVariables",
+                "flashVerify",
+                "attachDebug",
+                "multicoreDebug",
+                "chipInfo",
+                "faultRead",
+                "targetScan"
+            ].includes(feature)
+    ),
     "chip",
-    "targetControl",
-    "fault",
-    "autoDetect"
+    "fault"
 ]);
 
 function nativeFlashLimit(chip, _description, transport = "auto") {

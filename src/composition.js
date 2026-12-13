@@ -63,7 +63,6 @@ const { ChartHistoryService } = require("./services/chartHistoryService");
 const { RttController } = require("./services/rttController");
 const { RttTerminalService } = require("./services/rttTerminalService");
 const { NativeSamplingService } = require("./services/nativeSamplingService");
-const { isProbeRsOptions } = require("./services/hardwareBackend");
 const { SamplingConfiguration } = require("./services/samplingConfiguration");
 const { createDefaultBackendRegistry, BackendRouter } = require("./backends");
 
@@ -182,19 +181,26 @@ function createProbeServices(host, context, vscode) {
                 .catch((error) => console.error("Probe list refresh failed:", error.message)),
         onDriverUnsupported: (error) => host._connectedProbes.showDriverWarning(error.details || {}),
         beforePrepare: () => host._connectedProbes.assertDriverIdle(),
-        onSelectionRequired: () => host._connectedProbes.reveal()
+        onSelectionRequired: () => host._connectedProbes.reveal(),
+        getBackendRouter: () => host._backendRouter
     });
     const chipInfoService = new ChipInfoService({
         vscode,
         context,
         cacheKeys: CACHE_KEYS,
         chipInfo,
-        nativeBackend: () => host._samplingConfiguration?.status().backend === "probe-rs",
+        nativeBackend: () => host._backendRouter?.activeBackend?.()?.facets?.chipInfo?.usesNativeReadFlow === true,
         nativeSettings: () => JSON.stringify(host._samplingConfiguration.chipChoiceSettings()),
         nativeSessionCurrent: (session) => host._nativeSamplingService.isCurrent(session.options),
         nativeSession: () =>
             [host.debugLaunch.managedServer, host._sampling.session, host._rtt?.currentNativeSession()].find(
-                (session) => isProbeRsOptions(session?.options) && !session.stopped
+                (session) => {
+                    const id = session?.options?.backendId || session?.backendId || session?.options?.samplingBackend;
+                    return (
+                        Boolean(id && host._backendRouter?.getBackend?.(id)?.facets?.chipInfo?.usesNativeReadFlow) &&
+                        !session.stopped
+                    );
+                }
             ),
         nativeRead: (cwd) => host._nativeSamplingService.readChip(cwd),
         coordinator: probeCoordinator,
@@ -348,6 +354,8 @@ function createWorkspaceServices(host, context, vscode, fullAccess) {
         cleanPath: validation.cleanWindowsPath,
         isSafeCfg: openocdRunner.isSafeCfg,
         t: (key) => host._t(key),
+        getBackendRouter: () => host._backendRouter,
+        getBackendRegistry: () => host._backendRegistry,
         beforeChange: (values) => host._assertConnectionEditable(values),
         onChanged: async () => {
             host.connectionConfigurationChanged();
@@ -402,7 +410,10 @@ function createWorkspaceServices(host, context, vscode, fullAccess) {
         checker: openocdChecker,
         getLang: () => host._lang,
         onStatus: (status) => {
-            if (host._samplingConfiguration?.status().backend !== "openocd") {
+            const usesOpenOcd = host._backendRouter
+                ? host._backendRouter.usesOpenOcdEnvironment()
+                : host._samplingConfiguration?.status()?.usesOpenOcdEnvironment !== false;
+            if (!usesOpenOcd) {
                 if (status?.state === "hidden")
                     host._webviewView?.webview.postMessage({ type: "openocdStatus", state: "hidden" });
                 return;
@@ -454,6 +465,7 @@ function createAgentServices(host, context, vscode, { probeCoordinator, flashAut
         prepare: (options, settings) => host._probeConnectionService.prepare(options, settings),
         recordSuccess: (connection) => host._probeConnectionService.recordSuccess(connection),
         recordFlashed: (entry) => host._firmwareRecord.record(entry),
+        forgetFirmware: () => host._firmwareRecord.forget(),
         isDebugActive: () => host._debugBridge.hasAnySession || !!host.debugLaunch.liveSession(),
         yieldRtt: (operation) => host._rtt?.yieldForRestart(operation),
         yieldOwnRtt: (operation) => host._rtt?.yieldOwnSession(operation),
@@ -553,22 +565,30 @@ function createServices(host, context, { vscode }) {
                 if (write) host._writes.assertSessionCurrent(session);
                 return;
             }
-            const backendId = session?.options?.backendId || session?.backendId || session?.options?.samplingBackend;
-            const customBackend =
-                backendId && backendId !== "openocd" && backendId !== "xrdap"
-                    ? host._backendRouter?.getBackend?.(backendId)
-                    : null;
-            if (typeof customBackend?.isConnectionCurrent === "function") {
-                if (!customBackend.isConnectionCurrent(session)) {
-                    throw Object.assign(new Error("Backend connection settings changed; reconnect before continuing"), {
-                        code: "PROBE_CONFIGURATION_CHANGED"
-                    });
-                }
-                if (write && backendId !== "probe-rs") host._writes.sessionConnection(session);
-                return;
+            if (host._backendRouter?.assertSessionCurrent) {
+                host._backendRouter.assertSessionCurrent(session, {
+                    probeConnectionService: host._probeConnectionService,
+                    purpose: write ? "write" : "read"
+                });
+            } else {
+                host._probeConnectionService.assertCurrent(session);
             }
-            host._probeConnectionService.assertCurrent(session);
-            if (write) assertWriteIdentity(session.options);
+            if (write) {
+                assertWriteIdentity(session.options);
+                const backendId =
+                    session?.options?.backendId ||
+                    session?.backendId ||
+                    session?.options?.samplingBackend ||
+                    session?.options?.backend;
+                const registeredBackend = backendId ? host._backendRouter?.getBackend?.(backendId) : null;
+                if (
+                    registeredBackend &&
+                    !session?.options?.settingsIdentity &&
+                    registeredBackend.facets?.sampling?.requiresActiveSessionForWrite !== true
+                ) {
+                    host._writes.sessionConnection(session);
+                }
+            }
         },
         connectionIdentity: (session) => ({
             workspace: host._commandContext().cwd,

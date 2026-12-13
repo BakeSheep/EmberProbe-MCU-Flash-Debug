@@ -18,6 +18,7 @@ const TEST_GROUPS = Object.freeze({
         "agent-watch-identity.test.js",
         "attach-debug-command.test.js",
         "auto-detect.test.js",
+        "backend-isolation-guard.test.js",
         "build-info.test.js",
         "card-reorder.test.js",
         "chip-control.test.js",

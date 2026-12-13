@@ -1,12 +1,15 @@
 "use strict";
 
 const assert = require("assert");
+const childProcess = require("child_process");
+const net = require("net");
 const { EventEmitter } = require("events");
 const { scenario } = require("./scenario");
 const {
     HARDWARE_FEATURES,
     CAPABILITY_STATES,
     validateBackendDescriptor,
+    normalizeConnectionIdentity,
     normalizeEndpoint
 } = require("../../src/backends/contract");
 const { BackendRegistry } = require("../../src/backends/registry");
@@ -40,6 +43,8 @@ function createFakeWorkerPort() {
  *   host?: any,
  *   modules?: any,
  *   sampleEndpoints?: any[],
+ *   invalidSettings?: Array<{ settings: Record<string, any>, code: string }>,
+ *   sampleConnection?: Record<string, any>,
  *   workerFactoryId?: string,
  *   createMockWorkerSession?: (options: any, handlers: any) => any
  * }} [options]
@@ -103,7 +108,120 @@ async function runBackendContractSuite(name, createBackend, options = {}) {
                 assert.throws(() => router.assertAvailable(feature), { code: "BACKEND_UNSUPPORTED" });
             }
         }
+
+        if (descriptor.activationMode === "auto-overlay" && Array.isArray(descriptor.overlayTargets)) {
+            const otherRegistry = new BackendRegistry();
+            otherRegistry.register(descriptor);
+            otherRegistry.register({
+                id: "other-primary",
+                displayName: "Other Primary",
+                activationMode: "workspace-selected",
+                transportKinds: ["usb"],
+                resolveCapabilities: () => ({}),
+                facets: {
+                    sampling: {
+                        limits: () => ({ maxFrequencyHz: 200 }),
+                        prepareOptions: async () => ({}),
+                        createSession: () => ({})
+                    }
+                }
+            });
+            const otherRouter = new BackendRouter({
+                registry: otherRegistry,
+                defaultBackendId: "other-primary",
+                getConfig: () => ({ get: (key, fallback) => (key === "backend" ? "other-primary" : fallback) })
+            });
+            const resolved = otherRouter.resolveFacet("sampling", { activeItems: [{ name: "x" }] });
+            assert.strictEqual(
+                resolved?.backend?.id,
+                "other-primary",
+                `${name} overlay must not hijack primaries outside overlayTargets`
+            );
+            const otherLimits = otherRouter.samplingLimits({});
+            assert.strictEqual(
+                otherLimits.maxFrequencyHz,
+                200,
+                `${name} overlay must not alter samplingLimits for primaries outside overlayTargets`
+            );
+        }
+
+        if (typeof descriptor.normalizeSetting === "function") {
+            const sentinel = "__contract_sentinel__";
+            assert.strictEqual(router.normalizeSetting("__unrelated_key__", sentinel), sentinel);
+        }
+
+        if (typeof descriptor.validateSettings === "function") {
+            assert.doesNotThrow(() => router.validateSettings({}));
+            for (const entry of options.invalidSettings || []) {
+                assert.throws(() => router.validateSettings(entry.settings), { code: entry.code });
+            }
+        }
+
+        if (typeof descriptor.connectionIdentity === "function" && options.sampleConnection) {
+            const identity = normalizeConnectionIdentity(descriptor.connectionIdentity(options.sampleConnection));
+            assert.strictEqual(identity.backendId, descriptor.id);
+        }
+        assert.throws(() => normalizeEndpoint({ transportKind: "tcp", endpoint: "bad host:notaport" }), {
+            code: "ENDPOINT_INVALID"
+        });
+        assert.throws(() => normalizeEndpoint({ transportKind: "serial", path: "bad\npath" }), {
+            code: "ENDPOINT_INVALID"
+        });
     });
+
+    await scenario(
+        `[contract:${name}] passive probe discovery stays read-only, non-throwing, and I/O-free`,
+        async () => {
+            const descriptor = createBackend(host, modules);
+            if (typeof descriptor.facets?.discovery?.listPassiveProbes !== "function") return;
+            const origConnect = net.connect;
+            const origCreateConn = net.createConnection;
+            const origSpawn = childProcess.spawn;
+            const origExecFile = childProcess.execFile;
+            const attemptedIo = [];
+            const blockIo = (op) => () => {
+                attemptedIo.push(op);
+                throw Object.assign(new Error(`Unexpected active I/O (${op}) during passive discovery of ${name}`), {
+                    code: "PASSIVE_IO_VIOLATION"
+                });
+            };
+            net.connect = blockIo("net.connect");
+            net.createConnection = blockIo("net.createConnection");
+            childProcess.spawn = blockIo("child_process.spawn");
+            childProcess.execFile = blockIo("child_process.execFile");
+            try {
+                const inactiveResult = await descriptor.facets.discovery.listPassiveProbes({
+                    activeBackendId: "__other-primary__",
+                    readOnly: true,
+                    systemInventory: { available: true, devices: [] }
+                });
+                const inactiveValid =
+                    Array.isArray(inactiveResult) ||
+                    (inactiveResult &&
+                        typeof inactiveResult === "object" &&
+                        Array.isArray(inactiveResult.devices || []));
+                assert.ok(
+                    inactiveValid,
+                    `${name}.facets.discovery.listPassiveProbes must return an array or inventory object when inactive`
+                );
+                const result = await descriptor.facets.discovery.listPassiveProbes({
+                    activeBackendId: descriptor.id,
+                    readOnly: true,
+                    systemInventory: { available: true, devices: [] }
+                });
+                const valid =
+                    Array.isArray(result) ||
+                    (result && typeof result === "object" && Array.isArray(result.devices || []));
+                assert.ok(valid, `${name}.facets.discovery.listPassiveProbes must return an array or inventory object`);
+                assert.deepStrictEqual(attemptedIo, [], `${name} attempted active I/O during passive discovery`);
+            } finally {
+                net.connect = origConnect;
+                net.createConnection = origCreateConn;
+                childProcess.spawn = origSpawn;
+                childProcess.execFile = origExecFile;
+            }
+        }
+    );
 
     if (Array.isArray(options.sampleEndpoints) && options.sampleEndpoints.length) {
         await scenario(`[contract:${name}] sample endpoints normalize cleanly`, () => {

@@ -1,6 +1,7 @@
 "use strict";
 
 const fs = require("fs");
+const net = require("net");
 const path = require("path");
 const {
     normalizeProbeSerial,
@@ -122,6 +123,85 @@ function buildOpenOcdTargetArgs(config, ports) {
     ];
 }
 
+const CMSIS_DAP_TCP_HOST_RE = /^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$/;
+
+function normalizeCmsisDapTcp(value) {
+    if (value === undefined || value === null) return null;
+    if (typeof value !== "object" || Array.isArray(value)) {
+        throw Object.assign(new Error("CMSIS-DAP TCP target must be an object with host and port"), {
+            code: "OPENOCD_TCP_INVALID"
+        });
+    }
+    const host = typeof value.host === "string" ? value.host.trim() : "";
+    if (!host || (!net.isIP(host) && !CMSIS_DAP_TCP_HOST_RE.test(host))) {
+        throw Object.assign(new Error(`Invalid CMSIS-DAP TCP host: ${value.host}`), {
+            code: "OPENOCD_TCP_INVALID"
+        });
+    }
+    const port = Number(value.port);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        throw Object.assign(new Error(`Invalid CMSIS-DAP TCP port: ${value.port}`), {
+            code: "OPENOCD_TCP_INVALID"
+        });
+    }
+    let minTimeoutMs;
+    if (value.minTimeoutMs !== undefined && value.minTimeoutMs !== null) {
+        const parsed = Number(value.minTimeoutMs);
+        if (!Number.isInteger(parsed) || parsed < 1 || parsed > 60000) {
+            throw Object.assign(new Error(`Invalid CMSIS-DAP TCP min_timeout: ${value.minTimeoutMs}`), {
+                code: "OPENOCD_TCP_INVALID"
+            });
+        }
+        minTimeoutMs = parsed;
+    }
+    return { host, port, ...(minTimeoutMs ? { minTimeoutMs } : {}) };
+}
+
+function normalizeResetConfig(value = "") {
+    if (value === undefined || value === null || value === "") return "";
+    if (value === "none") return "none";
+    throw Object.assign(new Error(`Unsupported OpenOCD reset_config: ${value}`), {
+        code: "OPENOCD_RESET_CONFIG_INVALID"
+    });
+}
+
+function isTcpInterfacePath(probePath) {
+    const normalized = String(probePath || "").replace(/\\/g, "/");
+    if (!normalized) return false;
+    const base = path.posix.basename(normalized);
+    return /tcp/i.test(base) && /\.cfg$/i.test(base);
+}
+
+/**
+ * @param {Record<string, any>} [connection]
+ * @param {{ probePath?: string } | null} [launch]
+ */
+function isVerifiedBridgedTcp(connection = {}, launch = null) {
+    if (!connection || typeof connection !== "object" || !connection.cmsisDapTcp) return false;
+    let tcp;
+    try {
+        tcp = normalizeCmsisDapTcp(connection.cmsisDapTcp);
+    } catch {
+        return false;
+    }
+    if (!tcp) return false;
+    const probePath = String(launch?.probePath || connection.probe || "").replace(/\\/g, "/");
+    if (probePath) return isTcpInterfacePath(probePath);
+    const family = probeFamily(connection);
+    if (family && family !== "cmsis-dap") return false;
+    return connection.backendKind === "tcp" || connection.bridgedTcp === true;
+}
+
+/**
+ * @param {Record<string, any>} [connection]
+ * @param {{ probePath?: string } | null} [launch]
+ */
+function isTcpPeekDrainContext(connection = {}, launch = null) {
+    if (isVerifiedBridgedTcp(connection, launch)) return true;
+    const probePath = String(launch?.probePath || connection?.probe || "").replace(/\\/g, "/");
+    return isTcpInterfacePath(probePath);
+}
+
 function buildOpenOcdConfigArgs(launch, transport = "auto", connection = {}) {
     normalizeTransport(transport);
     const family =
@@ -129,11 +209,23 @@ function buildOpenOcdConfigArgs(launch, transport = "auto", connection = {}) {
     const serial = normalizeProbeSerial(connection.adapterSerial ?? connection.probeSerial, family);
     const speed = normalizeAdapterSpeed(connection.adapterSpeedKhz);
     const cmsisDapQuirk = normalizeCmsisDapQuirk(connection.cmsisDapQuirk);
+    const cmsisDapTcp = normalizeCmsisDapTcp(connection.cmsisDapTcp);
+    const resetConfig = normalizeResetConfig(connection.resetConfig);
+    const verifiedBridgedTcp = Boolean(cmsisDapTcp) && isVerifiedBridgedTcp(connection, launch);
     return [
         "-s",
         launch.scriptsRoot,
         "-f",
         launch.probePath,
+        ...(verifiedBridgedTcp
+            ? [
+                  "-c",
+                  `cmsis-dap tcp host ${cmsisDapTcp.host}`,
+                  "-c",
+                  `cmsis-dap tcp port ${cmsisDapTcp.port}`,
+                  ...(cmsisDapTcp.minTimeoutMs ? ["-c", `cmsis-dap tcp min_timeout ${cmsisDapTcp.minTimeoutMs}`] : [])
+              ]
+            : []),
         // Set by the probe preflight only for a CMSIS-DAP that the interface script leaves on its automatic backend.
         ...(connection.adapterBackend === "hid" ? ["-c", "cmsis-dap backend hid"] : []),
         ...(family === "cmsis-dap" && cmsisDapQuirk !== "auto" ? ["-c", `cmsis-dap quirk ${cmsisDapQuirk}`] : []),
@@ -141,6 +233,7 @@ function buildOpenOcdConfigArgs(launch, transport = "auto", connection = {}) {
         ...(transport === "auto" ? [] : ["-c", `transport select ${transport}`]),
         "-f",
         launch.targetPath,
+        ...(verifiedBridgedTcp && resetConfig ? ["-c", `reset_config ${resetConfig}`] : []),
         ...(speed
             ? [
                   "-c",
@@ -159,6 +252,21 @@ function buildOpenOcdConfigArgs(launch, transport = "auto", connection = {}) {
                       `[list _ep_speed_event $_ep_speed_body] } } }`
               ]
             : [])
+    ];
+}
+
+function buildOpenOcdOneShotArgs(launch, transport = "auto", connection = {}, commands = []) {
+    return [
+        ...buildOpenOcdConfigArgs(launch, transport, connection),
+        "-c",
+        "bindto 127.0.0.1",
+        "-c",
+        "tcl_port disabled",
+        "-c",
+        "gdb_port disabled",
+        "-c",
+        "telnet_port disabled",
+        ...commands.flatMap((command) => ["-c", command])
     ];
 }
 
@@ -371,8 +479,14 @@ function discoverInterfaceConfigs(executable) {
 module.exports = {
     normalizeTransport,
     normalizeRtos,
+    normalizeCmsisDapTcp,
+    normalizeResetConfig,
+    isTcpInterfacePath,
+    isVerifiedBridgedTcp,
+    isTcpPeekDrainContext,
     OPENOCD_RTOS_NAMES,
     buildOpenOcdConfigArgs,
+    buildOpenOcdOneShotArgs,
     buildOpenOcdRtosArgs,
     normalizeTargetSelection,
     buildOpenOcdTargetArgs,

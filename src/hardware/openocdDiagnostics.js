@@ -1,5 +1,6 @@
 "use strict";
 const { flashPhaseFromLine } = require("./openocdFlash");
+const { isTcpPeekDrainContext } = require("./openocdLaunch");
 function connectionDetails(options) {
     return {
         probe: options.probe,
@@ -22,6 +23,75 @@ function parseTargetVoltage(line) {
 function isBenignUsbTimeoutDrain(line) {
     const text = String(line || "");
     return /\busb timeout @\s*\d+/i.test(text) && !/\b(?:command write usb|usb write) timeout @\s*\d+/i.test(text);
+}
+
+const CMSIS_DAP_TCP_HEADER_ERROR_RE = /^(?:Error\s*:\s*)?CMSIS-DAP:\s*error reading header\s*$/i;
+const CMSIS_DAP_TCP_PEEK_WOULDBLOCK_RE = /(?:^|\b)Error on socket ['"]peek_socket['"]\s*:\s*WSAGetLastError==10035\b/i;
+
+function isCmsisDapTcpHeaderError(line) {
+    return CMSIS_DAP_TCP_HEADER_ERROR_RE.test(String(line || "").trim());
+}
+
+function isBenignTcpPeekWouldBlock(line) {
+    return CMSIS_DAP_TCP_PEEK_WOULDBLOCK_RE.test(String(line || "").trim());
+}
+
+// Upstream OpenOCD cmsis_dap_tcp.c on Windows logs this pair on every cmsis_dap_flush_read() timeout
+// because peekall_socket() sets WSASetLastError(WSAEWOULDBLOCK=10035) while cmsis_dap_tcp_read() checks errno.
+// Only strip `error reading header` when paired with WSAGetLastError==10035 so real socket errors survive.
+// Each OpenOCD process uses its own filter instance so lines never pair across connections.
+/**
+ * @param {{ enabled?: boolean, onLine?: (line: string) => void }} [options]
+ */
+function createTcpPeekDrainFilter({ enabled = false, onLine } = {}) {
+    const emit = typeof onLine === "function" ? onLine : () => {};
+    let pendingHeader = null;
+    let sawWouldBlock = false;
+    return {
+        get hadTcpPeekWouldBlock() {
+            return sawWouldBlock;
+        },
+        feed(line) {
+            if (!enabled) {
+                emit(line);
+                return;
+            }
+            if (pendingHeader !== null) {
+                const held = pendingHeader;
+                pendingHeader = null;
+                if (isBenignTcpPeekWouldBlock(line)) {
+                    sawWouldBlock = true;
+                    return;
+                }
+                emit(held);
+            }
+            if (isCmsisDapTcpHeaderError(line)) {
+                pendingHeader = line;
+                return;
+            }
+            if (isBenignTcpPeekWouldBlock(line)) {
+                sawWouldBlock = true;
+                return;
+            }
+            emit(line);
+        },
+        flush() {
+            if (pendingHeader !== null) {
+                const held = pendingHeader;
+                pendingHeader = null;
+                emit(held);
+            }
+        }
+    };
+}
+
+function stripBenignTcpPeekDrainLines(lines) {
+    const list = Array.isArray(lines) ? lines : [];
+    const kept = [];
+    const filter = createTcpPeekDrainFilter({ enabled: true, onLine: (line) => kept.push(line) });
+    for (const line of list) filter.feed(line);
+    filter.flush();
+    return kept;
 }
 
 // Matches OpenOCD log lines that report an error (excluding Info/Warn/Debug chatter and version banners
@@ -139,14 +209,19 @@ function fallbackOpenOcdCause(tail, retained = tail) {
 // Normalizes raw OpenOCD logs into stable machine-readable diagnostics shared by the UI and MCP. Match order
 // matters: an unconnected target chip and a missing debug probe are different faults.
 function diagnoseOpenOcdFailure(lines, details = {}) {
-    const retained = (Array.isArray(lines) ? lines : [lines])
+    const rawRetained = (Array.isArray(lines) ? lines : [lines])
         .map((line) =>
             String(line || "")
                 .replace(/\x1b\[[0-9;]*m/g, "")
                 .trim()
         )
         .filter(Boolean);
-    const tail = retained.slice(-8).map((line) => line.slice(0, 500));
+    const tcpContext = isTcpPeekDrainContext(details) || (!details.probe && details.backendKind === "tcp");
+    const retained = tcpContext ? stripBenignTcpPeekDrainLines(rawRetained) : rawRetained;
+    const hadTcpPeekWouldBlock =
+        (tcpContext && details.hadTcpPeekWouldBlock === true) ||
+        (tcpContext && rawRetained.some(isBenignTcpPeekWouldBlock));
+    const tail = (retained.length ? retained : rawRetained).slice(-8).map((line) => line.slice(0, 500));
     const text = retained.join("\n").toLowerCase();
     const platform = details.platform || process.platform;
     const usbActions = ["检查探针 USB 连接、所选序列号与实际接口。"];
@@ -396,7 +471,7 @@ function diagnoseOpenOcdFailure(lines, details = {}) {
         .filter((line) => !isBenignUsbTimeoutDrain(line))
         .join("\n")
         .toLowerCase();
-    if (/timed? ?out|timeout/.test(timeoutText)) {
+    if (/timed? ?out|timeout/.test(timeoutText) || (!retained.length && hadTcpPeekWouldBlock)) {
         return make("OPENOCD_CONNECTION_TIMEOUT", "connection_timeout", "OpenOCD 与探针或目标 MCU 通信超时。", [
             "检查 USB、目标供电和调试接线。",
             "降低 adapter speed 后重试。"
@@ -451,5 +526,9 @@ module.exports = {
     connectionDetails,
     isProbeCommunicationFailure,
     isBenignUsbTimeoutDrain,
+    isCmsisDapTcpHeaderError,
+    isBenignTcpPeekWouldBlock,
+    createTcpPeekDrainFilter,
+    stripBenignTcpPeekDrainLines,
     isOpenOcdErrorLine
 };

@@ -14,7 +14,11 @@ const {
 } = require("./openocdScripts");
 const { withTargetCheck } = require("./chip/targetIdentity");
 const { SYSTEM_CLOCK } = require("./samplingClock");
-const { isProbeCommunicationFailure } = require("./hardware/openocdDiagnostics");
+const {
+    isProbeCommunicationFailure,
+    createTcpPeekDrainFilter,
+    connectionDetails
+} = require("./hardware/openocdDiagnostics");
 const { isTcpBackend } = require("./hardware/probeSpeedPolicy");
 
 function isTransportProbeFailure(line) {
@@ -87,7 +91,7 @@ function managedServerLaunch(options, mode, port, gdbPort) {
             ? ["-c", "if {[llength [info commands poll_interval]]} { poll_interval 500 }"]
             : [])
     ];
-    return { executable: launch.executable, cwd: launch.cwd, args };
+    return { executable: launch.executable, cwd: launch.cwd, probePath: launch.probePath, args };
 }
 
 function notFoundError(error, executable) {
@@ -117,13 +121,15 @@ class OpenOcdProcess {
         this._rawTail = "";
         this._readyPattern = null;
         this.listening = false;
+        this.hadTcpPeekWouldBlock = false;
     }
 
     // Spawns OpenOCD; throws when it cannot. `onLine` receives each non-empty trimmed log line, `onError` a process
     // error after spawn, and `onClose(code)` the exit once its output is drained. `executable` is the configured path,
     // for the not-found message.
-    start(launch, { port, executable, onLine, onError, onClose }) {
+    start(launch, { port, executable, tcpPeekDrain = false, onLine, onError, onClose }) {
         this._readyPattern = new RegExp(`Listening on port\\s+${port}\\s+for tcl connections`, "i");
+        this.hadTcpPeekWouldBlock = false;
         try {
             this.child = spawn(launch.executable, launch.args, {
                 cwd: launch.cwd,
@@ -136,15 +142,25 @@ class OpenOcdProcess {
         }
         const child = this.child;
         child.on("error", (error) => onError(notFoundError(error, executable)));
+        const tcpDrainFilter = createTcpPeekDrainFilter({
+            enabled: tcpPeekDrain === true,
+            onLine: (clean) => {
+                if (clean) onLine(clean);
+            }
+        });
         const deliver = (line) => {
             const clean = line.trim();
-            if (clean) onLine(clean);
+            if (!clean) return;
+            tcpDrainFilter.feed(clean);
+            if (tcpDrainFilter.hadTcpPeekWouldBlock) this.hadTcpPeekWouldBlock = true;
         };
         const decoders = { stdout: createLineDecoder(deliver), stderr: createLineDecoder(deliver) };
         child.stdout.on("data", (chunk) => decoders.stdout.write(chunk));
         child.stderr.on("data", (chunk) => decoders.stderr.write(chunk));
         child.on("close", (code) => {
             for (const stream of ["stdout", "stderr"]) decoders[stream].end();
+            tcpDrainFilter.flush();
+            if (tcpDrainFilter.hadTcpPeekWouldBlock) this.hadTcpPeekWouldBlock = true;
             if (this.child === child) this.child = null;
             onClose(code);
         });
@@ -156,6 +172,15 @@ class OpenOcdProcess {
         if (!this.listening && this._readyPattern?.test(this._rawTail)) this.listening = true;
         this.logTail.push(line.slice(0, 500));
         if (this.logTail.length > 4096) this.logTail.shift();
+    }
+
+    diagnosticDetails(options, extra = {}) {
+        return {
+            ...connectionDetails(options),
+            ...(options?.backendKind ? { backendKind: options.backendKind } : {}),
+            ...(this.hadTcpPeekWouldBlock ? { hadTcpPeekWouldBlock: true } : {}),
+            ...extra
+        };
     }
 
     // "exit" already proves the process released the probe; "close" can lag while stdio drains.

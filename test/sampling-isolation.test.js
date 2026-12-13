@@ -10,6 +10,8 @@ const { wait, waitFor } = require("./helpers/wait");
 const { scenario } = require("./helpers/scenario");
 const { loadModule } = require("./helpers/load-module");
 const { WRITE_GUARD } = require("../src/writeAccess");
+const { createBridgedOpenOcdFacets } = require("../src/backends/openocd/bridgedFacets");
+const { OpenOcdDebugController } = require("../src/services/debugServerController");
 
 async function testTargetEpochDelivery() {
     const outbound = [];
@@ -359,6 +361,197 @@ function testRuntimeAccounting() {
     local.setSamplingEnabled(false);
     local.tcl.socket = null;
     await local.stop();
+
+    await scenario(
+        "Step 4 (B6): Real Worker dispatch routes standalone mock-wireless sampling to its own factory while bridged RTT and Debug route to OpenOCD Worker",
+        async () => {
+            const routingWorker = path.join(__dirname, "helpers/worker-routing-fixture.js");
+            const bridgeId = "mock-wireless";
+            const standalone = new SamplingSession(
+                { backendId: bridgeId, workerFactoryId: bridgeId },
+                {},
+                routingWorker
+            );
+            try {
+                assert.strictEqual(standalone.backendId, bridgeId);
+                assert.strictEqual(standalone.workerFactoryId, bridgeId);
+                await standalone.start();
+                const standaloneStats = (await standalone.request("stats")).result;
+                assert.strictEqual(standaloneStats.factoryUsed, bridgeId);
+                assert.strictEqual(standaloneStats.businessBackendId, bridgeId);
+                assert.strictEqual(standaloneStats.workerFactoryId, bridgeId);
+            } finally {
+                await standalone.stop();
+            }
+
+            let openedEndpoints = 0;
+            let closedEndpoints = 0;
+            const facets = createBridgedOpenOcdFacets(
+                {},
+                {
+                    backendId: bridgeId,
+                    prepareConnection: async () => ({}),
+                    withEndpoint: async (_p, fn) => fn({ host: "127.0.0.1", port: 5511 }),
+                    openEndpoint: async () => {
+                        openedEndpoints++;
+                        return {
+                            host: "127.0.0.1",
+                            port: 5512,
+                            close: async () => {
+                                closedEndpoints++;
+                                return true;
+                            }
+                        };
+                    }
+                }
+            );
+
+            // Real Worker path for bridged RTT own session (isolated: true).
+            class IsolatedRttSession {
+                constructor(options, handlers) {
+                    return new SamplingSession(options, handlers, routingWorker);
+                }
+            }
+            const bridgedRtt = facets.rtt.createOwnSession(
+                { backendId: bridgeId, isolated: true },
+                {},
+                IsolatedRttSession
+            );
+            try {
+                await bridgedRtt.start();
+                const rttStats = (await bridgedRtt._inner.request("stats")).result;
+                assert.strictEqual(rttStats.factoryUsed, "openocd");
+                assert.strictEqual(rttStats.businessBackendId, bridgeId);
+                assert.strictEqual(rttStats.workerFactoryId, "openocd");
+                assert.strictEqual(bridgedRtt._inner.backendId, bridgeId);
+                assert.strictEqual(bridgedRtt._inner.workerFactoryId, "openocd");
+            } finally {
+                await bridgedRtt.stop();
+            }
+
+            // Real Worker path for bridged Debug controller (OpenOcdDebugController + isolated SamplingSession).
+            class IsolatedDebugController extends OpenOcdDebugController {
+                constructor(options, handlers) {
+                    super(options, handlers, {
+                        resolveLaunch: () => ({
+                            executable: "openocd",
+                            scriptsRoot: "/scripts",
+                            probePath: "/scripts/interface/cmsis-dap-tcp.cfg",
+                            targetPath: "/scripts/target/stm32f4x.cfg"
+                        }),
+                        createRuntime: (settings, callbacks) => new SamplingSession(settings, callbacks, routingWorker)
+                    });
+                }
+            }
+            const bridgedDebug = facets.debug.createServer(
+                {
+                    backendId: bridgeId,
+                    isolated: true,
+                    executable: "openocd",
+                    probe: "cmsis-dap-tcp.cfg",
+                    target: "stm32f4x.cfg",
+                    port: 6666,
+                    gdbPort: 3333
+                },
+                {},
+                { OpenOcdDebugController: IsolatedDebugController }
+            );
+            try {
+                await bridgedDebug.start();
+                const debugStats = (await bridgedDebug._inner.runtime.request("stats")).result;
+                assert.strictEqual(debugStats.factoryUsed, "openocd");
+                assert.strictEqual(debugStats.businessBackendId, bridgeId);
+                assert.strictEqual(debugStats.workerFactoryId, "openocd");
+                assert.strictEqual(bridgedDebug._inner.runtime.backendId, bridgeId);
+                assert.strictEqual(bridgedDebug._inner.runtime.workerFactoryId, "openocd");
+            } finally {
+                await bridgedDebug.stop();
+            }
+            assert.strictEqual(openedEndpoints, 2);
+            assert.strictEqual(closedEndpoints, 2);
+
+            // Unknown workerFactoryId fails cleanly inside Worker dispatch with BACKEND_NOT_FOUND.
+            const invalid = new SamplingSession(
+                { backendId: bridgeId, workerFactoryId: "missing-factory" },
+                {},
+                routingWorker
+            );
+            await assert.rejects(invalid.start(), { code: "BACKEND_NOT_FOUND" });
+            if (!invalid.exited) await invalid.stop().catch(() => {});
+        }
+    );
+
+    await scenario(
+        "Step 6A: Worker policy defaults disable recordConnectionSuccess and incremental Worker capabilities cannot wipe host policy",
+        async () => {
+            const { DEFAULT_SESSION_CAPABILITIES, normalizeSessionCapabilities } = require("../src/backends/contract");
+            const { DEFAULT_WORKER_POLICY, getWorkerSessionDefaults } = require("../src/backends/workerRegistry");
+
+            assert.strictEqual(DEFAULT_SESSION_CAPABILITIES.recordConnectionSuccess, false);
+            assert.strictEqual(normalizeSessionCapabilities({}).recordConnectionSuccess, false);
+            assert.strictEqual(
+                normalizeSessionCapabilities({ recordConnectionSuccess: true }).recordConnectionSuccess,
+                true
+            );
+            assert.strictEqual(DEFAULT_WORKER_POLICY.recordConnectionSuccess, false);
+            assert.strictEqual(getWorkerSessionDefaults("openocd").sessionPolicy.recordConnectionSuccess, true);
+            assert.strictEqual(getWorkerSessionDefaults("xrdap").sessionPolicy.recordConnectionSuccess, true);
+            assert.strictEqual(getWorkerSessionDefaults("probe-rs").sessionPolicy.recordConnectionSuccess, false);
+            assert.strictEqual(getWorkerSessionDefaults("unknown-custom").sessionPolicy.recordConnectionSuccess, false);
+
+            const routingWorker = path.join(__dirname, "helpers/worker-routing-fixture.js");
+            const session = new SamplingSession(
+                {
+                    backendId: "mock-wireless",
+                    workerFactoryId: "mock-wireless",
+                    mode: "debug",
+                    capabilities: { drainOnStop: true, noWriteHaltRisk: true },
+                    sessionPolicy: {
+                        recordConnectionSuccess: false,
+                        validateManagedWrites: true,
+                        requiresElfIdentityCheck: true,
+                        runtimePointerRanges: true,
+                        batchedFrames: true
+                    },
+                    workerCapabilitiesUpdate: {
+                        read: true,
+                        write: true,
+                        recordConnectionSuccess: true,
+                        validateManagedWrites: false,
+                        requiresElfIdentityCheck: false
+                    }
+                },
+                {},
+                routingWorker
+            );
+            try {
+                await session.start();
+                assert.strictEqual(session.capabilities.read, true);
+                assert.strictEqual(session.capabilities.write, true);
+                assert.strictEqual(
+                    session.capabilities.drainOnStop,
+                    true,
+                    "incremental worker capabilities must not wipe host initial capabilities"
+                );
+                assert.strictEqual(
+                    session.capabilities.noWriteHaltRisk,
+                    true,
+                    "incremental worker capabilities must not wipe noWriteHaltRisk"
+                );
+                assert.strictEqual(session.sessionPolicy.recordConnectionSuccess, false);
+                assert.strictEqual(session.capabilities.recordConnectionSuccess, false);
+                assert.strictEqual(session.sessionPolicy.validateManagedWrites, true);
+                assert.strictEqual(session.capabilities.validateManagedWrites, true);
+                // validateManagedWrites: true rejects invalid debug write plan before sending to Worker.
+                await assert.rejects(
+                    session.writeAndVerify([{ name: "bad", address: 0x20000001, bytes: [1, 2, 3, 4] }]),
+                    { code: "RUNTIME_WRITE_DISABLED" }
+                );
+            } finally {
+                await session.stop();
+            }
+        }
+    );
 })().catch((error) => {
     console.error(error);
     process.exitCode = 1;

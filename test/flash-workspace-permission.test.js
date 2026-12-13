@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { scenario } = require("./helpers/scenario");
 const fs = require("fs/promises");
 const path = require("path");
 const os = require("os");
@@ -12,6 +13,7 @@ const { FirmwareRecord } = require("../src/services/firmwareRecord");
 const { ProbeCoordinator } = require("../src/probeCoordinator");
 const { FlashAuthorization, DEFAULT_TRUST_TTL_MS } = require("../src/flashAuthorization");
 const { WriteAuthorization } = require("../src/writeAuthorization");
+const { createBridgedOpenOcdFacets } = require("../src/backends/openocd/bridgedFacets");
 
 function memoryStorage() {
     const values = new Map();
@@ -41,6 +43,35 @@ const sha = (text) => crypto.createHash("sha256").update(text).digest("hex");
         probeSerial: "ABC123",
         transport: "swd"
     };
+    await scenario(
+        "workspace Flash grants use the canonical router identity and discard unversioned records",
+        async () => {
+            const state = memoryStorage();
+            const first = { ...plan, backendId: "radio-one", deviceId: "dev", transportKind: "tcp" };
+            const other = { ...first, backendId: "radio-two" };
+            const permissions = new FlashAuthorization({ storage: state });
+            const ticket = permissions.authorize(first);
+            assert.throws(() => permissions.authorize(other, ticket.confirmationId), {
+                code: "FLASH_CONFIRMATION_INVALID"
+            });
+            assert.throws(() => permissions.authorize({ ...first, backend: other.backendId }), {
+                code: "FLASH_CONFIRMATION_INVALID"
+            });
+            await permissions.remember(first);
+            assert.strictEqual(permissions.isTrusted(other), false);
+            assert.strictEqual(permissions.isTrusted({ ...first, backend: first.backendId }), true);
+            const saved = state.get("agent.flashTrusted");
+            assert.strictEqual(saved.schemaVersion, 2);
+            await state.update("unrelated", 1);
+            await state.update("agent.flashTrusted", { ...saved, schemaVersion: undefined });
+            const upgraded = new FlashAuthorization({ storage: state });
+            assert.strictEqual(upgraded.status().saved, false);
+            assert.strictEqual(upgraded.authorize(first).confirmationRequired, true);
+            await upgraded._writes;
+            assert.strictEqual(state.get("agent.flashTrusted"), undefined);
+            assert.strictEqual(state.get("unrelated"), 1);
+        }
+    );
     const request = auth.authorize(plan);
     assert.strictEqual(request.authorized, false);
     assert.deepStrictEqual(request.choices, ["once", "workspace", "deny"]);
@@ -48,6 +79,26 @@ const sha = (text) => crypto.createHash("sha256").update(text).digest("hex");
     const granted = auth.authorize(plan, request.confirmationId, { remember: true });
     assert.strictEqual(granted.mode, "workspace");
     assert.strictEqual(auth.isTrusted(plan), false, "trust is stored only after a successful program");
+    await scenario("a generation change during persistence rolls back only the pending Flash grant", async () => {
+        const state = memoryStorage();
+        const permissions = new FlashAuthorization({ storage: state });
+        const save = state.update;
+        let current = true;
+        state.update = async (key, value) => {
+            await save(key, value);
+            if (value?.schemaVersion === 2) current = false;
+        };
+        await state.update("unrelated", true);
+        await assert.rejects(
+            permissions.remember(plan, () => {
+                if (!current) throw Object.assign(new Error("changed"), { code: "PROBE_CONFIGURATION_CHANGED" });
+            }),
+            { code: "PROBE_CONFIGURATION_CHANGED" }
+        );
+        assert.strictEqual(permissions.status().saved, false);
+        assert.strictEqual(permissions.isTrusted(plan), false);
+        assert.strictEqual(state.get("unrelated"), true);
+    });
     await auth.remember(plan);
     const rebuilt = { ...plan, elf: { ...plan.elf, sha256: sha("v2") } };
     const trusted = auth.authorize(rebuilt);
@@ -203,6 +254,132 @@ const sha = (text) => crypto.createHash("sha256").update(text).digest("hex");
     const suppressed = writes.authorize(writePlan, { allowTrusted: false });
     assert.strictEqual(suppressed.authorized, false);
     assert.strictEqual(suppressed.response.confirmationRequired, true);
+
+    // Step 3 (B1/B2): Bridged & non-USB plans bind backend/endpoint/device identity, forbid remembering
+    // anonymous or ephemeral forward targets, and refuse execution when no target identity can be confirmed.
+    {
+        const bridgeStorage = memoryStorage();
+        const bridgeAuth = new FlashAuthorization({
+            storage: bridgeStorage,
+            fullAccess: () => true
+        });
+        const bridgeRequest = {
+            probe: "cmsis-dap-tcp.cfg",
+            transport: "swd",
+            target: "stm32f4x.cfg",
+            openocd: "/usr/bin/openocd"
+        };
+        const bridgeFacet = createBridgedOpenOcdFacets(
+            {},
+            {
+                backendId: "mock-wireless",
+                prepareConnection: async () => ({}),
+                withEndpoint: async (_p, fn) => fn({ host: "127.0.0.1", port: 5511 })
+            }
+        ).flash;
+
+        // B1: Changing an anonymous remote endpoint invalidates the confirmation; one-time only (no remember/full).
+        const anonA = {
+            ...(await bridgeFacet.prepareAgentIdentity(bridgeRequest, {
+                backend: {
+                    connectionIdentity: () => ({
+                        transportKind: "tcp",
+                        endpoint: "fixture-a:5511",
+                        anonymous: true
+                    })
+                }
+            })),
+            elf: { path: "/ws/build/app.elf", sha256: sha("v1") }
+        };
+        const anonB = {
+            ...(await bridgeFacet.prepareAgentIdentity(bridgeRequest, {
+                backend: {
+                    connectionIdentity: () => ({
+                        transportKind: "tcp",
+                        endpoint: "fixture-b:5511",
+                        anonymous: true
+                    })
+                }
+            })),
+            elf: { path: "/ws/build/app.elf", sha256: sha("v1") }
+        };
+        assert.strictEqual(bridgeAuth.canRemember(anonA), false);
+        assert.strictEqual(bridgeAuth.isFullyAllowed(anonA), false);
+        const anonTicket = bridgeAuth.authorize(anonA);
+        assert.strictEqual(anonTicket.confirmationRequired, true);
+        assert.deepStrictEqual(anonTicket.choices, ["once", "deny"]);
+        assert.throws(() => bridgeAuth.authorize(anonB, anonTicket.confirmationId), {
+            code: "FLASH_CONFIRMATION_INVALID"
+        });
+        await assert.rejects(bridgeAuth.remember(anonA), { code: "FLASH_CONFIRMATION_INVALID" });
+
+        // B2: Missing bridge identity defaults to anonymous, cannot be remembered, and cannot authorize execution.
+        const emptyBridgePlan = await bridgeFacet.prepareAgentIdentity(bridgeRequest, { backend: {} });
+        assert.strictEqual(emptyBridgePlan.anonymous, true);
+        assert.strictEqual(bridgeAuth.canRemember(emptyBridgePlan), false);
+        assert.strictEqual(bridgeAuth.isFullyAllowed(emptyBridgePlan), false);
+        assert.throws(
+            () => bridgeAuth.authorize({ ...emptyBridgePlan, elf: { path: "/ws/build/app.elf", sha256: sha("v1") } }),
+            { code: "PROBE_IDENTITY_UNVERIFIED" }
+        );
+
+        // Ephemeral local forward port alone cannot serve as remote target identity or remembered trust.
+        const ephemeralForwardPlan = {
+            ...(await bridgeFacet.prepareAgentIdentity(bridgeRequest, {
+                backend: {
+                    connectionIdentity: () => ({
+                        transportKind: "tcp",
+                        endpoint: "127.0.0.1:51234",
+                        endpointEphemeral: true,
+                        anonymous: false
+                    })
+                }
+            })),
+            elf: { path: "/ws/build/app.elf", sha256: sha("v1") }
+        };
+        assert.strictEqual(bridgeAuth.canRemember(ephemeralForwardPlan), false);
+        assert.strictEqual(bridgeAuth.isFullyAllowed(ephemeralForwardPlan), false);
+        assert.throws(() => bridgeAuth.authorize(ephemeralForwardPlan), { code: "PROBE_IDENTITY_UNVERIFIED" });
+
+        // Verified bridged device identity supports workspace trust and invalidates when any identity field changes.
+        const verifiedAuth = new FlashAuthorization({ storage: memoryStorage() });
+        const verifiedBridgePlan = {
+            ...(await bridgeFacet.prepareAgentIdentity(bridgeRequest, {
+                backend: {
+                    connectionIdentity: () => ({
+                        transportKind: "tcp",
+                        endpoint: "gw-1.local:5511",
+                        deviceId: "wireless:node-1",
+                        probeSerial: "WL-001",
+                        remoteIdentity: "node-1@gw-1",
+                        settingsFingerprint: { channel: 11 },
+                        anonymous: false
+                    })
+                }
+            })),
+            elf: { path: "/ws/build/app.elf", sha256: sha("v1") }
+        };
+        assert.strictEqual(verifiedAuth.canRemember(verifiedBridgePlan), true);
+        const ticket = verifiedAuth.authorize(verifiedBridgePlan);
+        assert.deepStrictEqual(ticket.choices, ["once", "workspace", "deny"]);
+        verifiedAuth.authorize(verifiedBridgePlan, ticket.confirmationId, { remember: true });
+        await verifiedAuth.remember(verifiedBridgePlan);
+        assert.strictEqual(verifiedAuth.isTrusted(verifiedBridgePlan), true);
+        for (const mutation of [
+            { backend: "other-wireless" },
+            { deviceId: "wireless:node-2" },
+            { probeSerial: "WL-002" },
+            { remoteIdentity: "node-2@gw-1" },
+            { endpoint: "gw-2.local:5511" },
+            { settingsFingerprint: { channel: 12 } }
+        ]) {
+            assert.strictEqual(
+                verifiedAuth.isTrusted({ ...verifiedBridgePlan, ...mutation }),
+                false,
+                `trust must reject change: ${JSON.stringify(mutation)}`
+            );
+        }
+    }
 
     console.log("Flash workspace permission and firmware consistency tests passed");
 })().catch((error) => {

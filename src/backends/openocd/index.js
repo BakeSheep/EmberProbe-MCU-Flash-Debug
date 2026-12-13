@@ -3,6 +3,7 @@
 const {
     HARDWARE_FEATURES,
     DEFAULT_SAMPLING_LIMITS,
+    backendError,
     normalizeConnectionIdentity,
     normalizeEndpoint
 } = require("../contract");
@@ -10,9 +11,14 @@ const { OpenOcdRttTransport } = require("./rttTransport");
 const { CACHE_KEYS } = require("../../cacheKeys");
 const { writeConnectionIdentity } = require("../../writeAuthorization");
 const { flashSpeedKhz, requiresFlashBounds } = require("../../hardware/openocdFlash");
+const { createOpenOcdAgentFlashHandlers } = require("../../hardware/openocdFlashExec");
 const { isTcpBackend } = require("../../hardware/probeSpeedPolicy");
 const { clampSamplingIntervalMs } = require("../../samplingFrequency");
 const openocdScripts = require("../../openocdScripts");
+const { normalizeAdapterSpeed, normalizeCmsisDapQuirk } = require("../../hardware/probeConnection");
+const { detectWorkspace } = require("../../autoDetect");
+const { prepareXrDapConnection, xrDapSessionConfig } = require("../../xrdapControllerHelper");
+const { withXrDapTarget } = require("../../services/xrdapTargetSession");
 
 const OPENOCD_SETTING_KEYS = Object.freeze([
     "openocdPath",
@@ -22,6 +28,377 @@ const OPENOCD_SETTING_KEYS = Object.freeze([
     "samplingAdapterSpeedKhz"
 ]);
 
+function createOpenOcdDiscoveryFacet(host, currentConfig, vscode) {
+    return {
+        async listPassiveProbes({ activeBackendId, systemInventory, systemInventoryPromise }) {
+            if (activeBackendId && activeBackendId !== "openocd") return [];
+            if (systemInventoryPromise) {
+                const scanned = await systemInventoryPromise;
+                return scanned?.inventory ?? scanned;
+            }
+            return systemInventory || { available: true, devices: [] };
+        },
+        async scanTargets({ params, interactive, context, assertCurrent, withLease, connected, unavailable }) {
+            const service = host._probeConnectionService;
+            const state = host._context.workspaceState;
+            const target = state.get(CACHE_KEYS.mcuCore) || "";
+            if (!target) return unavailable("CONFIG_INCOMPLETE");
+            if (!service?.identifyTarget) return unavailable("PROBE_TARGET_SCAN_UNAVAILABLE");
+            if (connected.driverSwitching) return unavailable("PROBE_DRIVER_BUSY");
+            if (host._probeCoordinator.anyActive()) return unavailable("PROBE_BUSY");
+            const { inventory } = await connected.inventory().scan();
+            assertCurrent();
+            const view = connected.view(inventory);
+            // A custom interface script opens its own device; that script shows only the selected one.
+            const scriptChooses = view.state === "script";
+            const listed = scriptChooses ? view.devices.filter((device) => device.selected) : view.devices;
+            const devices = new Map((inventory?.devices || []).map((device) => [device.id, device]));
+            const probes = listed.flatMap((device) => {
+                if (params.deviceId !== undefined && params.deviceId !== device.id) return [];
+                const probe = scriptChooses || device.matchesDebugger ? view.debugger : device.defaultConfig;
+                if (!probe || !devices.has(device.id) || !(scriptChooses || device.selectable)) return [];
+                const probeSerial = scriptChooses ? "" : device.trustedSerial || "";
+                return [{ device: devices.get(device.id), probe, probeSerial }];
+            });
+            if (!probes.length) return unavailable("NO_ELIGIBLE_PROBES");
+            if (host._probeCoordinator.anyActive()) return unavailable("PROBE_BUSY");
+            const configuredPath = () => currentConfig().get("openocdPath", "openocd");
+            const configured = configuredPath();
+            const executable = await host._resolveOpenOcdPath(configured, interactive);
+            assertCurrent();
+            if (!executable) return unavailable("OPENOCD_NOT_READY");
+            if (context?.aborted) return unavailable("PROBE_TARGET_SCAN_CANCELLED");
+            if (
+                state.get(CACHE_KEYS.mcuCore) !== target ||
+                (state.get(CACHE_KEYS.debugger) || "") !== view.debugger ||
+                configuredPath() !== configured
+            )
+                return unavailable("PROBE_CONFIGURATION_CHANGED");
+
+            return withLease(async () => {
+                const readings = await service.readListedTargets(probes, {
+                    executable,
+                    target,
+                    cwd: host._commandContext().cwd,
+                    assertCurrent
+                });
+                return { target, readings };
+            });
+        },
+        async discoverProject() {
+            const [projects, scripts] = await Promise.all([
+                host._cubemxConfiguration.projectChoices(),
+                host._availableOpenOcdScripts(false)
+            ]);
+            const result = await detectWorkspace(vscode, {
+                ioc: projects.iocPath,
+                mcu: host._context.workspaceState.get(CACHE_KEYS.mcuCore) || "",
+                targets: scripts.targets,
+                interfaces: scripts.interfaces,
+                detectProbe: () => host._probeConnectionService.detectProbe()
+            });
+            return { ...projects, ...result };
+        },
+        async prepareConnection(request, interactive = false) {
+            return host._probeConnectionService.prepare(request, interactive);
+        },
+        async discoverEndpoints() {
+            const resolved = host._resolvedProbeConnection;
+            const id = resolved?.selectionIdentity;
+            if (id?.kind !== "tcp" || !id.endpoint) return [];
+            return [
+                normalizeEndpoint({
+                    transportKind: "tcp",
+                    endpoint: id.endpoint,
+                    discoverySource: "script",
+                    serial: resolved.probeSerial || undefined,
+                    label: resolved.probe || "OpenOCD TCP",
+                    family: resolved.profile?.family || undefined
+                })
+            ];
+        },
+        listWorkspaceScripts: () => host._availableOpenOcdScripts(),
+        async listTargets() {
+            const configured = currentConfig().get("openocdPath", "openocd");
+            const executable = await host._resolveOpenOcdPath(configured);
+            return executable ? openocdScripts.discoverTargetConfigs(executable) : [];
+        },
+        async listInterfaces() {
+            const configured = currentConfig().get("openocdPath", "openocd");
+            const executable = await host._resolveOpenOcdPath(configured);
+            return executable ? openocdScripts.discoverInterfaceConfigs(executable) : [];
+        },
+        readTargetIdentity(request) {
+            return host._probeConnectionService.readTargetIdentity(request);
+        }
+    };
+}
+
+function createOpenOcdSamplingFacet(host, currentConfig, sessionCtor) {
+    return {
+        workerFactoryId: "openocd",
+        deferTemporaryTclPort: true,
+        limits() {
+            return DEFAULT_SAMPLING_LIMITS;
+        },
+        /**
+         * @param {any} connection
+         * @param {{ fromOverlay?: boolean, assertActive?: () => void }} [ctx]
+         */
+        async finalizeTemporaryOptions(connection, { fromOverlay = false, assertActive = undefined } = {}) {
+            const cfg = currentConfig();
+            const port = connection.port ?? (await host._resolveTclPort(cfg));
+            assertActive?.();
+            return {
+                ...connection,
+                backendId: "openocd",
+                port,
+                ...(fromOverlay && connection.selectionIdentity?.kind === "usb"
+                    ? { adapterSerial: connection.selectionIdentity.serial }
+                    : {})
+            };
+        },
+        async prepareTemporaryWriteConnection() {
+            const config = host._configurationStore.snapshot();
+            const executable = await host._resolveOpenOcdPath(config.openocdPath);
+            const probes = host._probeConnectionService;
+            const cfg = currentConfig();
+            const prepared = await probes.prepare({
+                executable,
+                probe: config.debugger,
+                target: config.mcu,
+                sampling: true
+            });
+            const connection = await prepareXrDapConnection(prepared, cfg, probes.runOpenOcd);
+            return writeConnectionIdentity(xrDapSessionConfig(connection, cfg) || connection);
+        },
+        async applyFallbackContext(overlayFallback, ctx = {}) {
+            const reused = overlayFallback?.reusedOptions;
+            if (!reused) return null;
+            const cfg = currentConfig();
+            const port = reused.port ?? (await host._resolveTclPort(cfg));
+            ctx.assertActive?.();
+            return {
+                ...reused,
+                backendId: "openocd",
+                port,
+                ...(overlayFallback.extraOptions || {})
+            };
+        },
+        async prepareOptions(ctx) {
+            const cfg = currentConfig();
+            const debuggerCfg =
+                ctx.probe ||
+                host._context.workspaceState.get(CACHE_KEYS.debugger) ||
+                (await host._probeConnectionService.resolveProbe());
+            const mcuCore = ctx.target || host._context.workspaceState.get(CACHE_KEYS.mcuCore);
+            if (!debuggerCfg || !mcuCore) {
+                throw Object.assign(new Error(host._t("live.needConfig")), {
+                    code: "CONFIG_INCOMPLETE",
+                    i18nKey: "live.needConfig"
+                });
+            }
+            const executable = await host._resolveOpenOcdPath(cfg.get("openocdPath", "openocd"));
+            ctx.assertActive?.();
+            if (!executable) {
+                throw Object.assign(new Error(host._t("live.notReady")), {
+                    code: "OPENOCD_NOT_READY",
+                    i18nKey: "live.notReady"
+                });
+            }
+            const { cwd } = host._commandContext();
+            const connection = await host._probeConnectionService.prepare(
+                { executable, probe: debuggerCfg, target: mcuCore, sampling: true },
+                ctx.interactive === true
+            );
+            ctx.assertActive?.();
+            const port = ctx.deferTclPort ? undefined : await host._resolveTclPort(cfg);
+            ctx.assertActive?.();
+            return {
+                backendId: "openocd",
+                executable,
+                isolated: true,
+                transport: cfg.get("transport", "auto"),
+                probe: debuggerCfg,
+                target: mcuCore,
+                ...connection,
+                adaptiveAdapterSpeed: ctx.adaptiveAdapterSpeed ?? "sampling",
+                cwd,
+                port,
+                intervalMs: clampSamplingIntervalMs(ctx.intervalMs, ctx.fallbackIntervalMs ?? 100)
+            };
+        },
+        createSession(options, handlers, SessionCtor) {
+            const Ctor = sessionCtor(SessionCtor);
+            return new Ctor({ backendId: "openocd", workerFactoryId: "openocd", ...options }, handlers);
+        }
+    };
+}
+
+function createOpenOcdFlashFacet(host, vscode) {
+    return {
+        supportsAgentFlash: true,
+        ...createOpenOcdAgentFlashHandlers(),
+        async prepareDownload({ elfPath, cwd, config, assertActive, assertOperationCurrent }) {
+            const configuredExecutable = config.get("openocdPath", "openocd");
+            const executable = await host._resolveOpenOcdPath(configuredExecutable);
+            if (!executable) return { warnKey: "notice.openocdRequired" };
+            const debuggerCfg =
+                host._context.workspaceState.get(CACHE_KEYS.debugger) ||
+                (await host._probeConnectionService.resolveProbe());
+            const mcuCore = host._context.workspaceState.get(CACHE_KEYS.mcuCore);
+            if (!elfPath || !debuggerCfg || !mcuCore) return { warnKey: "msg.configIncomplete" };
+            let connection;
+            return {
+                options: {
+                    executable,
+                    backend: "openocd",
+                    elf: elfPath,
+                    transport: config.get("transport", "auto"),
+                    probe: debuggerCfg,
+                    target: mcuCore,
+                    prepare: async () => {
+                        assertOperationCurrent?.();
+                        connection = await host._probeConnectionService.prepare(
+                            { executable, probe: debuggerCfg, target: mcuCore },
+                            true
+                        );
+                        assertOperationCurrent?.();
+                        return connection;
+                    },
+                    onDownloaded: (image) =>
+                        host._firmwareRecord.record({
+                            ...image,
+                            connection: image.connection || { ...connection, probe: debuggerCfg, target: mcuCore }
+                        }),
+                    assertActive,
+                    cwd
+                },
+                onComplete: async () => {
+                    if (connection && !host._downloadLease?.released)
+                        await host._probeConnectionService.recordSuccess(connection);
+                }
+            };
+        },
+        async download(options, onProgress) {
+            return host._flashService.download(vscode, options, onProgress);
+        }
+    };
+}
+
+function createOpenOcdDebugFacet(host, debugControllerCtor, portAllocator) {
+    return {
+        mode: "gdb-server",
+        usesOpenOcd: true,
+        capabilities: Object.freeze({
+            multicore: true,
+            rtos: true,
+            runtimeRead: true,
+            supportsMonitorCommands: true,
+            preProgrammedByServer: false
+        }),
+        validateConfig(configuration, serverOptions, _rtos, _request) {
+            if (configuration?.servertype === "external")
+                throw new Error("Use an explicit F5 external attach configuration");
+            return serverOptions;
+        },
+        resolveLaunch(executable, probe, target, transport, scriptsMod = openocdScripts) {
+            return scriptsMod.resolveOpenOcdLaunch(executable, probe, target, transport);
+        },
+        prepareConnection({ executable, probe, target, interactive = true }) {
+            return host._probeConnectionService.prepare({ executable, probe, target }, interactive);
+        },
+        createServer(options, handlers, overrides = {}) {
+            const Controller = debugControllerCtor(overrides.OpenOcdDebugController);
+            return new Controller({ backendId: "openocd", ...options }, handlers);
+        },
+        allocatePorts(count, excluded, allocatorOverride) {
+            return portAllocator(allocatorOverride)(count, excluded);
+        },
+        decorateLaunchConfig(debugConfig, serverOptions, target) {
+            if (debugConfig.request === "launch" && serverOptions) {
+                debugConfig.__emberprobeDownloadSpeedKhz = flashSpeedKhz(serverOptions);
+                if (Number(serverOptions.adapterSpeedKhz) > 0) debugConfig.__emberprobeExplicitDownloadSpeed = true;
+                if (isTcpBackend(serverOptions)) debugConfig.__emberprobeBackendKind = "tcp";
+                if (requiresFlashBounds(target)) debugConfig.__emberprobeFlashBounds = true;
+            }
+            return debugConfig;
+        }
+    };
+}
+
+function createOpenOcdRttFacet(host, currentConfig, sessionCtor) {
+    return {
+        transportKind: "tcp",
+        deferTclPort: true,
+        createTransport(options) {
+            return new OpenOcdRttTransport(options);
+        },
+        inputIdentity(options) {
+            const selection = options?.selectionIdentity || {};
+            const probeSerial = selection.serial || options?.probeSerial || "";
+            const endpoint = selection.endpoint || options?.endpoint || "";
+            const anonymous = selection.anonymous === true || options?.anonymous === true;
+            return {
+                backend: "openocd",
+                ...(options?.probe ? { probe: String(options.probe) } : {}),
+                ...(probeSerial ? { probeSerial: String(probeSerial) } : {}),
+                ...(endpoint ? { endpoint: String(endpoint) } : {}),
+                ...(options?.target ? { target: String(options.target) } : {}),
+                anonymous
+            };
+        },
+        async finalizeOwnSessionOptions(options) {
+            if (options.port !== undefined) return options;
+            const port = await host._resolveTclPort(currentConfig());
+            return { ...options, port };
+        },
+        async prepareOwnSessionOptions(ctx) {
+            const cfg = currentConfig();
+            const debuggerCfg =
+                host._context.workspaceState.get(CACHE_KEYS.debugger) ||
+                (await host._probeConnectionService.resolveProbe());
+            const mcuCore = host._context.workspaceState.get(CACHE_KEYS.mcuCore);
+            if (!debuggerCfg || !mcuCore) {
+                throw Object.assign(new Error("Select the probe and target before starting RTT"), {
+                    code: "CONFIG_INCOMPLETE"
+                });
+            }
+            const executable = await host._resolveOpenOcdPath(cfg.get("openocdPath", "openocd"));
+            if (!executable) {
+                throw Object.assign(new Error("OpenOCD is not available"), {
+                    code: "OPENOCD_NOT_READY"
+                });
+            }
+            const { cwd } = host._commandContext();
+            const connection = await host._probeConnectionService.prepare({
+                executable,
+                probe: debuggerCfg,
+                target: mcuCore,
+                sampling: true
+            });
+            const port = ctx.deferTclPort ? undefined : await host._resolveTclPort(cfg);
+            return {
+                backendId: "openocd",
+                executable,
+                isolated: true,
+                transport: cfg.get("transport", "auto"),
+                probe: debuggerCfg,
+                target: mcuCore,
+                ...connection,
+                adaptiveAdapterSpeed: false,
+                cwd,
+                port,
+                intervalMs: 10000
+            };
+        },
+        createOwnSession(options, handlers, SessionCtor) {
+            const Ctor = sessionCtor(SessionCtor);
+            return new Ctor({ backendId: "openocd", workerFactoryId: "openocd", ...options }, handlers);
+        }
+    };
+}
+
 /**
  * Wraps the existing OpenOCD runtime, flash, debug server, RTT, chip info, and fault implementations
  * behind the unified hardware backend SPI without changing any runtime behavior.
@@ -30,36 +407,34 @@ const OPENOCD_SETTING_KEYS = Object.freeze([
  */
 function createOpenOcdBackend(host, modules) {
     const { vscode } = modules;
-
-    function currentConfig() {
-        return vscode.workspace.getConfiguration("emberprobe");
-    }
-
-    function sessionCtor(override) {
-        return override || modules.ManagedOpenOcdSession || require("../../liveWatch").ManagedOpenOcdSession;
-    }
-
-    function debugControllerCtor(override) {
-        return (
-            override ||
-            modules.OpenOcdDebugController ||
-            require("../../services/debugServerController").OpenOcdDebugController
-        );
-    }
-
-    function portAllocator(override) {
-        return (
-            override || modules.allocateDebugPorts || require("../../services/debugServerController").allocateDebugPorts
-        );
-    }
+    const currentConfig = () => vscode?.workspace?.getConfiguration?.("emberprobe") || { get: (_k, f) => f };
+    const sessionCtor = (override) =>
+        override || modules.ManagedOpenOcdSession || require("../../liveWatch").ManagedOpenOcdSession;
+    const debugControllerCtor = (override) =>
+        override ||
+        modules.OpenOcdDebugController ||
+        require("../../services/debugServerController").OpenOcdDebugController;
+    const portAllocator = (override) =>
+        override || modules.allocateDebugPorts || require("../../services/debugServerController").allocateDebugPorts;
 
     return {
         id: "openocd",
         displayName: "OpenOCD",
+        descriptionKey: "native.openocdFeatures",
+        autoDetectDescriptionKey: "sb.autoDetectDesc",
         activationMode: "workspace-selected",
+        usesOpenOcdEnvironment: true,
+        usesLegacyHealthChannel: true,
         priority: 100,
         transportKinds: ["usb", "tcp"],
         settingKeys: OPENOCD_SETTING_KEYS,
+        normalizeSetting(key, value) {
+            if (key === "transport") return openocdScripts.normalizeTransport(value);
+            if (key === "rtos") return openocdScripts.normalizeRtos(value);
+            if (key === "adapterSpeedKhz") return normalizeAdapterSpeed(value);
+            if (key === "cmsisDapQuirk") return normalizeCmsisDapQuirk(value);
+            return value;
+        },
         exclusivity: {
             holdsPhysicalProbe: true,
             persistentHold: false,
@@ -133,193 +508,29 @@ function createOpenOcdBackend(host, modules) {
             });
         },
 
+        writeConnectionIdentity(options) {
+            return writeConnectionIdentity(options);
+        },
+
+        assertSessionCurrent(session) {
+            if (!session) throw backendError("PROBE_SESSION_MISSING", "No active write session");
+            host._probeConnectionService?.assertCurrent?.(session);
+        },
+
         isConnectionCurrent(session) {
             if (!session) return false;
+            if (host._probeConnectionService?.isStale?.(session)) return false;
             return !host._probeConnectionService?.settingsChanged?.(session);
         },
 
         facets: {
-            discovery: {
-                async prepareConnection(request, interactive = false) {
-                    return host._probeConnectionService.prepare(request, interactive);
-                },
-                async discoverEndpoints() {
-                    const resolved = host._resolvedProbeConnection;
-                    const id = resolved?.selectionIdentity;
-                    if (id?.kind !== "tcp" || !id.endpoint) return [];
-                    return [
-                        normalizeEndpoint({
-                            transportKind: "tcp",
-                            endpoint: id.endpoint,
-                            discoverySource: "script",
-                            serial: resolved.probeSerial || undefined,
-                            label: resolved.probe || "OpenOCD TCP",
-                            family: resolved.profile?.family || undefined
-                        })
-                    ];
-                },
-                async listTargets() {
-                    const configured = currentConfig().get("openocdPath", "openocd");
-                    const executable = await host._resolveOpenOcdPath(configured);
-                    return executable ? openocdScripts.discoverTargetConfigs(executable) : [];
-                },
-                async listInterfaces() {
-                    const configured = currentConfig().get("openocdPath", "openocd");
-                    const executable = await host._resolveOpenOcdPath(configured);
-                    return executable ? openocdScripts.discoverInterfaceConfigs(executable) : [];
-                },
-                readTargetIdentity(request) {
-                    return host._probeConnectionService.readTargetIdentity(request);
-                }
-            },
-
-            sampling: {
-                workerFactoryId: "openocd",
-                limits() {
-                    return DEFAULT_SAMPLING_LIMITS;
-                },
-                async prepareOptions(ctx) {
-                    const cfg = currentConfig();
-                    const debuggerCfg =
-                        ctx.probe ||
-                        host._context.workspaceState.get(CACHE_KEYS.debugger) ||
-                        (await host._probeConnectionService.resolveProbe());
-                    const mcuCore = ctx.target || host._context.workspaceState.get(CACHE_KEYS.mcuCore);
-                    if (!debuggerCfg || !mcuCore) {
-                        throw Object.assign(new Error(host._t("live.needConfig")), {
-                            code: "CONFIG_INCOMPLETE",
-                            i18nKey: "live.needConfig"
-                        });
-                    }
-                    const executable = await host._resolveOpenOcdPath(cfg.get("openocdPath", "openocd"));
-                    ctx.assertActive?.();
-                    if (!executable) {
-                        throw Object.assign(new Error(host._t("live.notReady")), {
-                            code: "OPENOCD_NOT_READY",
-                            i18nKey: "live.notReady"
-                        });
-                    }
-                    const { cwd } = host._commandContext();
-                    const connection = await host._probeConnectionService.prepare(
-                        { executable, probe: debuggerCfg, target: mcuCore, sampling: true },
-                        ctx.interactive === true
-                    );
-                    ctx.assertActive?.();
-                    const port = ctx.deferTclPort ? undefined : await host._resolveTclPort(cfg);
-                    ctx.assertActive?.();
-                    return {
-                        backendId: "openocd",
-                        executable,
-                        isolated: true,
-                        transport: cfg.get("transport", "auto"),
-                        probe: debuggerCfg,
-                        target: mcuCore,
-                        ...connection,
-                        adaptiveAdapterSpeed: ctx.adaptiveAdapterSpeed ?? "sampling",
-                        cwd,
-                        port,
-                        intervalMs: clampSamplingIntervalMs(ctx.intervalMs, ctx.fallbackIntervalMs ?? 100)
-                    };
-                },
-                createSession(options, handlers, SessionCtor) {
-                    const Ctor = sessionCtor(SessionCtor);
-                    return new Ctor({ backendId: "openocd", ...options }, handlers);
-                }
-            },
-
-            flash: {
-                async download(options, onProgress) {
-                    return host._flashService.download(vscode, options, onProgress);
-                }
-            },
-
-            debug: {
-                mode: "gdb-server",
-                capabilities: Object.freeze({
-                    multicore: true,
-                    rtos: true,
-                    runtimeRead: true,
-                    supportsMonitorCommands: true,
-                    preProgrammedByServer: false
-                }),
-                validateConfig(configuration, serverOptions, _rtos, _request) {
-                    if (configuration?.servertype === "external")
-                        throw new Error("Use an explicit F5 external attach configuration");
-                    return serverOptions;
-                },
-                resolveLaunch(executable, probe, target, transport, scriptsMod = openocdScripts) {
-                    return scriptsMod.resolveOpenOcdLaunch(executable, probe, target, transport);
-                },
-                createServer(options, handlers, overrides = {}) {
-                    const Controller = debugControllerCtor(overrides.OpenOcdDebugController);
-                    return new Controller({ backendId: "openocd", ...options }, handlers);
-                },
-                allocatePorts(count, excluded, allocatorOverride) {
-                    return portAllocator(allocatorOverride)(count, excluded);
-                },
-                decorateLaunchConfig(debugConfig, serverOptions, target) {
-                    if (debugConfig.request === "launch" && serverOptions) {
-                        debugConfig.__emberprobeDownloadSpeedKhz = flashSpeedKhz(serverOptions);
-                        if (Number(serverOptions.adapterSpeedKhz) > 0)
-                            debugConfig.__emberprobeExplicitDownloadSpeed = true;
-                        if (isTcpBackend(serverOptions)) debugConfig.__emberprobeBackendKind = "tcp";
-                        if (requiresFlashBounds(target)) debugConfig.__emberprobeFlashBounds = true;
-                    }
-                    return debugConfig;
-                }
-            },
-
-            rtt: {
-                transportKind: "tcp",
-                createTransport(options) {
-                    return new OpenOcdRttTransport(options);
-                },
-                async prepareOwnSessionOptions(ctx) {
-                    const cfg = currentConfig();
-                    const debuggerCfg =
-                        host._context.workspaceState.get(CACHE_KEYS.debugger) ||
-                        (await host._probeConnectionService.resolveProbe());
-                    const mcuCore = host._context.workspaceState.get(CACHE_KEYS.mcuCore);
-                    if (!debuggerCfg || !mcuCore) {
-                        throw Object.assign(new Error("Select the probe and target before starting RTT"), {
-                            code: "CONFIG_INCOMPLETE"
-                        });
-                    }
-                    const executable = await host._resolveOpenOcdPath(cfg.get("openocdPath", "openocd"));
-                    if (!executable) {
-                        throw Object.assign(new Error("OpenOCD is not available"), {
-                            code: "OPENOCD_NOT_READY"
-                        });
-                    }
-                    const { cwd } = host._commandContext();
-                    const connection = await host._probeConnectionService.prepare({
-                        executable,
-                        probe: debuggerCfg,
-                        target: mcuCore,
-                        sampling: true
-                    });
-                    const port = ctx.deferTclPort ? undefined : await host._resolveTclPort(cfg);
-                    return {
-                        backendId: "openocd",
-                        executable,
-                        isolated: true,
-                        transport: cfg.get("transport", "auto"),
-                        probe: debuggerCfg,
-                        target: mcuCore,
-                        ...connection,
-                        adaptiveAdapterSpeed: false,
-                        cwd,
-                        port,
-                        intervalMs: 10000
-                    };
-                },
-                createOwnSession(options, handlers, SessionCtor) {
-                    const Ctor = sessionCtor(SessionCtor);
-                    return new Ctor({ backendId: "openocd", ...options }, handlers);
-                }
-            },
-
+            discovery: createOpenOcdDiscoveryFacet(host, currentConfig, vscode),
+            sampling: createOpenOcdSamplingFacet(host, currentConfig, sessionCtor),
+            flash: createOpenOcdFlashFacet(host, vscode),
+            debug: createOpenOcdDebugFacet(host, debugControllerCtor, portAllocator),
+            rtt: createOpenOcdRttFacet(host, currentConfig, sessionCtor),
             chipInfo: {
+                usesOpenOcdFlow: true,
                 read(options, onEvent) {
                     return host._chipInfoService.chipInfo.readChipInfo(vscode, options, onEvent);
                 },
@@ -327,13 +538,64 @@ function createOpenOcdBackend(host, modules) {
                     return host._chipInfoService.chipInfo.controlTarget(options, action);
                 }
             },
-
             fault: {
-                read(options, functionsProvider) {
-                    return host._faultService.read(options, functionsProvider);
+                async validateConfig() {
+                    const debuggerCfg =
+                        host._context.workspaceState.get(CACHE_KEYS.debugger) ||
+                        (await host._probeConnectionService.resolveProbe());
+                    const mcuCore = host._context.workspaceState.get(CACHE_KEYS.mcuCore);
+                    if (!debuggerCfg || !mcuCore) {
+                        throw Object.assign(new Error(host._t("chip.needConfig")), {
+                            i18nKey: "chip.needConfig",
+                            code: "CONFIG_INCOMPLETE"
+                        });
+                    }
+                    return { debuggerCfg, mcuCore };
+                },
+                async read(options, functionsProvider) {
+                    if (options?.prepareFromWorkspace !== true) {
+                        return host._faultService.read(options, functionsProvider);
+                    }
+                    const cfg = currentConfig();
+                    const debuggerCfg =
+                        options.probe ||
+                        host._context.workspaceState.get(CACHE_KEYS.debugger) ||
+                        (await host._probeConnectionService.resolveProbe());
+                    const mcuCore = options.target || host._context.workspaceState.get(CACHE_KEYS.mcuCore);
+                    if (!debuggerCfg || !mcuCore) {
+                        throw Object.assign(new Error(host._t("chip.needConfig")), {
+                            i18nKey: "chip.needConfig",
+                            code: "CONFIG_INCOMPLETE"
+                        });
+                    }
+                    const executable = await host._resolveOpenOcdPath(cfg.get("openocdPath", "openocd"));
+                    if (!executable) {
+                        throw Object.assign(new Error(host._t("chip.notReady")), {
+                            i18nKey: "chip.notReady",
+                            code: "OPENOCD_NOT_READY"
+                        });
+                    }
+                    const cwd = options.cwd ?? host._commandContext().cwd;
+                    const probes = host._probeConnectionService;
+                    const preparedOptions = {
+                        executable,
+                        transport: cfg.get("transport", "auto"),
+                        probe: debuggerCfg,
+                        target: mcuCore,
+                        ...(await probes.prepare({ executable, probe: debuggerCfg, target: mcuCore })),
+                        cwd
+                    };
+                    return withXrDapTarget(
+                        preparedOptions,
+                        cfg,
+                        probes,
+                        (session) =>
+                            host._faultService.read(preparedOptions, functionsProvider, () => session.readFaultInfo()),
+                        () => host._faultService.read(preparedOptions, functionsProvider),
+                        { assertLease: options.assertLease }
+                    );
                 }
             },
-
             driver: {
                 isSupported() {
                     return process.platform === "win32";

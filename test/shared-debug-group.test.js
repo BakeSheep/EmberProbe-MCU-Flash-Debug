@@ -3,6 +3,7 @@ const assert = require("assert");
 const { SharedDebugGroup } = require("../src/services/sharedDebugGroup");
 const { normalizeDebugServerOptions } = require("../src/services/debugConfiguration");
 const { ProbeCoordinator } = require("../src/probeCoordinator");
+const { BridgedOpenOcdWrapper } = require("../src/backends/openocd/bridgedFacets");
 const { FakeClock } = require("./helpers/fake-clock");
 const { loadProvider } = require("./helpers/load-provider");
 const { DebugSessionBridge } = require("../src/services/debugSessionBridge");
@@ -454,6 +455,65 @@ function bind(group, member) {
     assert.strictEqual(pendingMember.session, pendingSession);
     await untracked.group.release(pendingMember.token);
     assert(a.id && b.id);
+
+    await scenario(
+        "Step 4: SharedDebugGroup retains lease when last bridged member stop fails and releases after retry succeeds",
+        async () => {
+            const coordinator = new ProbeCoordinator();
+            const lease = coordinator.acquire("debugStart").transition("debugServer");
+            let innerOk = false;
+            let endpointOk = false;
+            let innerStops = 0;
+            let endpointCloses = 0;
+            const bridgedController = new BridgedOpenOcdWrapper(
+                { ...options, transport: "swd", backendId: "mock-wireless" },
+                {},
+                {
+                    openEndpoint: async () => ({
+                        host: "127.0.0.1",
+                        port: 5519,
+                        close: async () => {
+                            endpointCloses++;
+                            return endpointOk;
+                        }
+                    }),
+                    createInner: () => ({
+                        start: async () => ({
+                            targetNames: ["chip.cpu0", "chip.cpu1"],
+                            gdbTargets: ["127.0.0.1:30011", "127.0.0.1:30012"]
+                        }),
+                        stop: async () => {
+                            innerStops++;
+                            return innerOk;
+                        }
+                    })
+                }
+            );
+            const conn = await bridgedController.start();
+            const group = new SharedDebugGroup({
+                id: "dual",
+                workspace: folder.uri.toString(),
+                controller: bridgedController,
+                lease,
+                connection: conn
+            });
+            const m0 = reserve(group, 0, "launch", { transport: "swd" });
+            bind(group, m0);
+            await assert.rejects(group.release(m0.token), { code: "PROBE_EXIT_UNCONFIRMED" });
+            assert.strictEqual(coordinator.isActive("debugServer"), true);
+            assert.strictEqual(group.stopped, false);
+            innerOk = true;
+            await assert.rejects(group.stop(), { code: "PROBE_EXIT_UNCONFIRMED" });
+            assert.strictEqual(coordinator.isActive("debugServer"), true);
+            endpointOk = true;
+            await group.stop();
+            assert.strictEqual(innerStops, 2);
+            assert.strictEqual(endpointCloses, 3);
+            assert.strictEqual(group.stopped, true);
+            assert.strictEqual(coordinator.anyActive(), false);
+        }
+    );
+
     console.log(
         "Shared debug groups: core joins, failure isolation, identities, termination and confirmed lease release passed"
     );

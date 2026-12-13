@@ -194,16 +194,17 @@
                     return "sb.writeBindingChanged";
             }
             if (access.haltWrite || !writeRisk(item)) return "";
+            const wordOnly = !!(access.requiresAlignedWordWrite || access.native);
             if (access.guardedWrite) {
                 const size = typeWidth(item);
                 const address = item.fromWatch ? item.writeBinding?.address : item.address;
                 return [1, 2, 4].includes(size) && Number.isSafeInteger(address) && address % size === 0
                     ? ""
-                    : access.native && !access.debugRunning
+                    : wordOnly && !access.debugRunning
                       ? "backend.nativeWordWrites"
                       : "sb.writeNeedHalt";
             }
-            return access.native ? "backend.nativeWordWrites" : "sb.writeNeedHalt";
+            return wordOnly ? "backend.nativeWordWrites" : "sb.writeNeedHalt";
         }
         // The risk note is a custom overlay: a native title cannot limit its width and would stack with the name's
         // title
@@ -234,7 +235,7 @@
             icon?.removeAttribute("aria-describedby");
         }
         function riskIcon(item) {
-            if (access.native || access.backend === "xrdap") return null;
+            if (access.noWriteHaltRisk || access.requiresAlignedWordWrite || access.native) return null;
             if (item.fromWatch && !item.writeBinding) return null;
             const risk = writeRisk(item);
             if (!risk) return null;
@@ -701,13 +702,14 @@
         // Live status: { canWrite, haltWrite, halted (debugger paused), unavailableKey }.
         function setAccess(next) {
             const contextChanged = watchWrites.setContext(next.canWrite ? (next.writeContext ?? null) : null);
-            const prevNoHaltRisk = !!(access.native || access.backend === "xrdap");
-            const nextNoHaltRisk = !!(next.native || next.backend === "xrdap");
+            const prevNoHaltRisk = !!(access.noWriteHaltRisk || access.requiresAlignedWordWrite || access.native);
+            const nextNoHaltRisk = !!(next.noWriteHaltRisk || next.requiresAlignedWordWrite || next.native);
             const changed =
                 next.canWrite !== access.canWrite ||
                 next.haltWrite !== access.haltWrite ||
+                next.requiresAlignedWordWrite !== access.requiresAlignedWordWrite ||
                 next.native !== access.native ||
-                next.backend !== access.backend ||
+                next.noWriteHaltRisk !== access.noWriteHaltRisk ||
                 next.debugRunning !== access.debugRunning ||
                 next.guardedWrite !== access.guardedWrite ||
                 next.unavailableKey !== access.unavailableKey;

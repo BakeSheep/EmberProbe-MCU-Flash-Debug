@@ -16,6 +16,12 @@ let activeProvider = null;
 function activate(context) {
     const provider = new MainViewProvider(context);
     activeProvider = provider;
+    const usesOpenOcdEnv = (status = provider._samplingConfiguration?.status?.()) => {
+        if (typeof status?.usesOpenOcdEnvironment === "boolean") return status.usesOpenOcdEnvironment;
+        if (typeof provider._backendRouter?.usesOpenOcdEnvironment === "function")
+            return provider._backendRouter.usesOpenOcdEnvironment();
+        return true;
+    };
     const replFocus = new ReplFocusRestorer({ focusRepl: () => vscode.commands.executeCommand("workbench.debug.action.focusRepl") });
     const userSelection = [vscode.TextEditorSelectionChangeKind.Keyboard, vscode.TextEditorSelectionChangeKind.Mouse];
 
@@ -53,7 +59,7 @@ function activate(context) {
         vscode.commands.registerCommand("mcu-vscode.checkOpenOcd", async () => {
             await vscode.commands.executeCommand("workbench.view.extension.mcu-vscode-container");
             const status = provider._samplingConfiguration?.status?.();
-            if (status && status.backend !== "openocd") {
+            if (status && !usesOpenOcdEnv(status)) {
                 provider._openOcdStatusService?.suppress?.();
                 provider._postBackendStatus();
                 const health = provider._backendRouter?.healthStatus?.(status.backend);
@@ -76,16 +82,14 @@ function activate(context) {
             if (event.affectsConfiguration("emberprobe.experimental.externalGdb")) provider.debugLaunch.externalSettingsChanged().catch(console.error);
             const backendKeys = provider._backendRegistry
                 ? provider._backendRegistry.allSettingKeys().filter(key => key !== "samplingAdapterSpeedKhz")
-                : ["backend", "openocdPath", "transport", "adapterSpeedKhz", "cmsisDapQuirk"];
-            const connectionChanged =
-                backendKeys.some(key => event.affectsConfiguration("emberprobe." + key)) ||
-                event.affectsConfiguration("emberprobe.xrdap.spec");
+                : ["backend", "openocdPath", "transport", "adapterSpeedKhz", "cmsisDapQuirk", "xrdap.spec"];
+            const connectionChanged = backendKeys.some(key => event.affectsConfiguration("emberprobe." + key));
             const samplingSpeedChanged = event.affectsConfiguration("emberprobe.samplingAdapterSpeedKhz");
             if (connectionChanged || samplingSpeedChanged) provider.connectionConfigurationChanged(samplingSpeedChanged, !connectionChanged);
             const backendChanged = event.affectsConfiguration("emberprobe.backend");
             if (backendChanged) {
                 provider._samplingConfiguration.currentGeneration();
-                if (provider._samplingConfiguration.status().backend !== "openocd") {
+                if (!usesOpenOcdEnv()) {
                     provider._openOcdStatusService?.suppress?.();
                 } else {
                     provider.refreshOpenOcdStatus(false);
@@ -101,7 +105,7 @@ function activate(context) {
             if (["cubemxPath", "cubemx2Path"].some(key => event.affectsConfiguration("emberprobe." + key))) provider.refreshCubeMxStatus().catch(console.error);
             if (event.affectsConfiguration("emberprobe.openocdPath")) {
                 openocdChecker.resetCache();
-                if (provider._samplingConfiguration?.status().backend === "openocd") provider.refreshOpenOcdStatus(true);
+                if (usesOpenOcdEnv()) provider.refreshOpenOcdStatus(true);
             }
         }),
         vscode.workspace.onDidChangeWorkspaceFolders(async () => {
@@ -178,7 +182,7 @@ function activate(context) {
         })
     );
 
-    if (provider._samplingConfiguration?.status().backend !== "openocd") provider._openOcdStatusService?.suppress?.();
+    if (!usesOpenOcdEnv()) provider._openOcdStatusService?.suppress?.();
     else provider.refreshOpenOcdStatus(false);
     provider.debugLaunch.scheduleGdbWarmup();
     provider.refreshCubeMxStatus().catch(console.error);

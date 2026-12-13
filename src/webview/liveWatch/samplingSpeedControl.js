@@ -12,6 +12,18 @@
     const DEFAULT_XRDAP_MAX_ITEMS = 32;
     const ADAPTIVE_STATES = new Set(["tuned", "unchanged", "fallback"]);
 
+    function hasStreamTelemetry(m) {
+        return Boolean(
+            m &&
+            (m.xrdapDroppedFrames !== undefined ||
+                m.xrdapSkippedTicks !== undefined ||
+                m.xrdapFailedValues !== undefined ||
+                m.xrdapRingBytes !== undefined ||
+                m.xrdapMaxItems !== undefined ||
+                m.xrdapOverflowCount !== undefined)
+        );
+    }
+
     function countXrDapWatchItems(watch) {
         if (!Array.isArray(watch) || !watch.length) return 0;
         const compositeParents = new Set();
@@ -86,15 +98,16 @@
                 );
             if (Number.isFinite(m.adapterSpeedKhz) && m.adapterSpeedKhz > 0)
                 extras.push("SWD: " + m.adapterSpeedKhz + " kHz");
-            if (m.activeBackend?.label && m.activeBackend.id !== "openocd")
+            if (m.activeBackend?.label && m.activeBackend.showBadge !== false)
                 extras.push("Backend: " + m.activeBackend.label);
-            if (Array.isArray(m.telemetryMetrics)) {
+            const hasGenericMetrics = Array.isArray(m.telemetryMetrics) && m.telemetryMetrics.length > 0;
+            if (hasGenericMetrics) {
                 for (const metric of m.telemetryMetrics) {
                     if (metric && metric.label && metric.value !== undefined)
                         extras.push(metric.label + ": " + metric.value);
                 }
             }
-            if (m.backend === "xrdap") {
+            if (!hasGenericMetrics && hasStreamTelemetry(m)) {
                 if (!m.activeBackend?.label) extras.push("Backend: XR-DAP");
                 if (Number.isFinite(m.targetIntervalMs) && m.targetIntervalMs > 0)
                     extras.push("Period: " + Math.round(m.targetIntervalMs * 1000) + "us");
@@ -130,7 +143,7 @@
             effectiveKhz: null,
             locked: false,
             previewKhz: null,
-            backend: null,
+            streamTelemetryActive: false,
             xrdapAvailable: false,
             xrdapMaxItems: DEFAULT_XRDAP_MAX_ITEMS,
             xrdapOverflowCount: 0,
@@ -141,6 +154,8 @@
             xrdapFailed: 0,
             activeBackend: null,
             telemetryMetrics: [],
+            watchLimitNotice: null,
+            watchLimitNoticeKey: "",
             limits: {
                 minClockKhz: MIN_KHZ,
                 maxClockKhz: MAX_KHZ,
@@ -204,23 +219,46 @@
         function syncXrDapNotice() {
             const area = noticeArea?.("sideNotice");
             if (!area) return;
-            const relevant = state.backend === "xrdap" || state.xrdapAvailable;
+            const relevant = state.streamTelemetryActive || state.xrdapAvailable;
             const max = state.xrdapMaxItems || DEFAULT_XRDAP_MAX_ITEMS;
             const exceeded =
                 relevant &&
-                ((state.backend === "xrdap" && state.xrdapOverflowCount > 0) || state.xrdapWatchCount > max);
+                ((state.streamTelemetryActive && state.xrdapOverflowCount > 0) || state.xrdapWatchCount > max);
             const nextKey = exceeded ? max : 0;
-            if (nextKey === state.xrdapNoticeMax) return;
-            state.xrdapNoticeMax = nextKey;
-            if (exceeded) {
-                area.set("xrdap-limit", {
-                    level: "warning",
-                    text: { key: "lw.xrdapItemLimit", params: { max } },
-                    compact: true,
-                    dismissible: false
-                });
-            } else {
-                area.clear("xrdap-limit");
+            if (nextKey !== state.xrdapNoticeMax) {
+                state.xrdapNoticeMax = nextKey;
+                if (exceeded) {
+                    area.set("xrdap-limit", {
+                        level: "warning",
+                        text: { key: "lw.xrdapItemLimit", params: { max } },
+                        compact: true,
+                        dismissible: false
+                    });
+                } else {
+                    area.clear("xrdap-limit");
+                }
+            }
+            const generic = state.watchLimitNotice;
+            const genericMax = Number.isInteger(generic?.maxItems) && generic.maxItems > 0 ? generic.maxItems : 0;
+            const genericExceeded =
+                Boolean(generic && genericMax > 0) &&
+                ((Number.isInteger(generic.overflowCount) && generic.overflowCount > 0) ||
+                    state.xrdapWatchCount > genericMax);
+            const genericKey = genericExceeded ? `${generic.key || ""}:${genericMax}` : "";
+            if (genericKey !== state.watchLimitNoticeKey) {
+                state.watchLimitNoticeKey = genericKey;
+                if (genericExceeded) {
+                    area.set("backend-watch-limit", {
+                        level: "warning",
+                        text: generic.key
+                            ? { key: generic.key, params: generic.params || { max: genericMax } }
+                            : generic.message || { key: "lw.xrdapItemLimit", params: { max: genericMax } },
+                        compact: true,
+                        dismissible: false
+                    });
+                } else {
+                    area.clear("backend-watch-limit");
+                }
             }
         }
 
@@ -359,16 +397,21 @@
                 } else if (m.running === false) {
                     state.telemetryMetrics = [];
                 }
-                if (m.backend === "xrdap") {
-                    state.backend = "xrdap";
+                if (m.watchLimitNotice && typeof m.watchLimitNotice === "object") {
+                    state.watchLimitNotice = m.watchLimitNotice;
+                } else if (m.running === false || m.watchLimitNotice === null) {
+                    state.watchLimitNotice = null;
+                }
+                if (hasStreamTelemetry(m)) {
+                    state.streamTelemetryActive = true;
                     if (m.xrdapDroppedFrames !== undefined) state.xrdapDropped = Number(m.xrdapDroppedFrames) || 0;
                     if (m.xrdapSkippedTicks !== undefined) state.xrdapSkipped = Number(m.xrdapSkippedTicks) || 0;
                     if (m.xrdapFailedValues !== undefined) state.xrdapFailed = Number(m.xrdapFailedValues) || 0;
                     if (Number.isInteger(m.xrdapMaxItems) && m.xrdapMaxItems > 0) state.xrdapMaxItems = m.xrdapMaxItems;
                     if (Number.isInteger(m.xrdapOverflowCount) && m.xrdapOverflowCount >= 0)
                         state.xrdapOverflowCount = m.xrdapOverflowCount;
-                } else if (m.running === false || m.backend !== undefined) {
-                    state.backend = m.backend || null;
+                } else if (m.running === false || m.backend !== undefined || m.activeBackend !== undefined) {
+                    state.streamTelemetryActive = false;
                     state.xrdapDropped = 0;
                     state.xrdapSkipped = 0;
                     state.xrdapFailed = 0;
@@ -385,16 +428,15 @@
             },
             formatRateText(hz, bytesPerSecond, running) {
                 const value = (Number.isFinite(hz) ? hz : 0).toFixed(1);
-                const backendLabel =
-                    state.backend === "xrdap"
-                        ? "XR-DAP"
-                        : state.activeBackend?.id && state.activeBackend.id !== "openocd"
-                          ? state.activeBackend.label || state.activeBackend.id
-                          : "";
+                const activeLabel =
+                    state.activeBackend && state.activeBackend.showBadge !== false
+                        ? state.activeBackend.label || state.activeBackend.id || ""
+                        : "";
+                const backendLabel = activeLabel || (state.streamTelemetryActive ? "XR-DAP" : "");
                 const prefix = running && backendLabel ? backendLabel + " | " : "";
                 const showCounters =
                     running &&
-                    state.backend === "xrdap" &&
+                    state.streamTelemetryActive &&
                     (state.xrdapDropped > 0 || state.xrdapSkipped > 0 || state.xrdapFailed > 0);
                 const failText = state.xrdapFailed > 0 ? ` fail:${state.xrdapFailed}` : "";
                 const counters = showCounters

@@ -1,5 +1,4 @@
 "use strict";
-const path = require("path");
 const elfSymbols = require("../elfSymbols");
 const validation = require("../validation");
 const agentPlans = require("./agentPlans");
@@ -8,20 +7,8 @@ const { CACHE_KEYS } = require("../cacheKeys");
 const { SYSTEM_CLOCK } = require("../samplingClock");
 const { listSymbols } = require("./agentSymbolList");
 const { livePanelTabId } = require("./livePanelRegistry");
-const { detectWorkspace, elfImages, cubeMxChipModels, matchingProbeRsChips } = require("../autoDetect");
-const { chooseElf } = require("../hardware/targetDetection");
-const { DEFAULT_CONFIGS } = require("../hardware/probeChoice");
-const { XrDapSamplingSession } = require("../xrdapSession");
-const {
-    prepareXrDapConnection,
-    xrDapSessionConfig,
-    nativeOnlyXrDapSpec,
-    canFallbackXrDap
-} = require("../xrdapControllerHelper");
-const { reportTargetIdentity, reportTargetMismatch } = require("../chip/targetIdentity");
-const { withXrDapTarget } = require("./xrdapTargetSession");
-const { assertNativeElf } = require("./nativeSamplingService");
-const { isProbeRsOptions } = require("./hardwareBackend");
+const { createDefaultBackendRouter, backendError } = require("../backends");
+const { assertSessionElfMatches, sessionPolicyFor } = require("./samplingSessionLauncher");
 
 // What the Agent Bridge routes do on the probe: reads and multi-sample runs on their own short probe session (or the
 // running sampling/debug session), sampling control, watch list additions, CSV export, fault reads, CubeMX runs and
@@ -37,12 +24,21 @@ class AgentOperations {
         this.host = host;
         this._vscode = vscode;
         this._ManagedOpenOcdSession = ManagedOpenOcdSession;
-        this._XrDapSamplingSession = XrDapSamplingSession;
+        this._fallbackRouter = null;
         this.clock = clock;
         this.readSession = null;
         this.readCancelled = false;
         this._sampleRuns = new Set();
         this._samplingStatus = null;
+    }
+    _router() {
+        return (
+            this.host._backendRouter ||
+            (this._fallbackRouter ??= createDefaultBackendRouter(this.host, {
+                vscode: this._vscode,
+                ManagedOpenOcdSession: this._ManagedOpenOcdSession
+            }))
+        );
     }
     get readRunning() {
         return this.host._probeCoordinator?.isActive("agentRead") ?? false;
@@ -89,69 +85,11 @@ class AgentOperations {
         return this.host._configurationSnapshot();
     }
     async discoverProject() {
-        const backend = this.host._samplingConfiguration?.status?.().backend || "openocd";
-        if (backend === "probe-rs") return this._discoverProbeRsProject();
-        const [projects, scripts] = await Promise.all([
-            this.host._cubemxConfiguration.projectChoices(),
-            this.host._availableOpenOcdScripts(false)
-        ]);
-        const result = await detectWorkspace(this._vscode, {
-            ioc: projects.iocPath,
-            mcu: this.host._context.workspaceState.get(CACHE_KEYS.mcuCore) || "",
-            targets: scripts.targets,
-            interfaces: scripts.interfaces,
-            detectProbe: () => this.host._probeConnectionService.detectProbe()
-        });
-        return { ...projects, ...result };
-    }
-    async _discoverProbeRsProject() {
-        const projects = await this.host._cubemxConfiguration.projectChoices();
-        const cfg = this._vscode?.workspace?.getConfiguration?.("emberprobe");
-        const hasCustomTarget = Boolean(String(cfg?.get?.("probeRsTargetDescription", "") || "").trim());
-        const cwd = this.host._commandContext?.().cwd;
-        const [images, models, inventory] = await Promise.all([
-            elfImages(this._vscode),
-            projects.iocPath ? cubeMxChipModels(projects.iocPath).catch(() => []) : [],
-            this.host._connectedProbes?.scan?.().catch(() => ({ devices: [] })) || { devices: [] }
-        ]);
-        const { elf, rejected } = chooseElf(images, {
-            arch: hasCustomTarget ? "" : "arm",
-            projectDir: projects.iocPath ? path.dirname(projects.iocPath) : ""
-        });
-        const model = models.length === 1 && models[0].length <= 128 ? models[0] : "";
-        let matches = [];
-        let uniqueChip = "";
-        let probeRsCatalogError = "";
-        if (model && this.host._nativeSamplingService?.listChips) {
-            try {
-                const chips = await this.host._nativeSamplingService.listChips(cwd);
-                matches = matchingProbeRsChips(model, chips);
-                const [first] = matches;
-                if (matches.length === 1 && matchingProbeRsChips(first.name.toUpperCase(), chips).length === 1)
-                    uniqueChip = first.name;
-            } catch (error) {
-                probeRsCatalogError = error.message || String(error);
-            }
+        const activeBackend = this._router().activeBackend();
+        if (typeof activeBackend?.facets?.discovery?.discoverProject === "function") {
+            return activeBackend.facets.discovery.discoverProject();
         }
-        const probeCandidates = [
-            ...new Set((inventory?.devices || []).map((device) => DEFAULT_CONFIGS[device.family]).filter(Boolean))
-        ];
-        return {
-            ...projects,
-            backend: "probe-rs",
-            elf,
-            elfRejected: rejected,
-            probeRsChip: uniqueChip,
-            probeRsChipCandidates: matches.map((chip) => chip.name),
-            ...(model ? { mcuModel: model } : {}),
-            ...(probeRsCatalogError ? { probeRsCatalogError } : {}),
-            mcu: "",
-            mcuCandidates: [],
-            mcuSource: projects.iocPath || "",
-            mcuUnavailable: "",
-            debugger: probeCandidates.length === 1 ? probeCandidates[0] : "",
-            probeCandidates
-        };
+        throw backendError("BACKEND_UNSUPPORTED", `Backend ${activeBackend.id} does not support project discovery`);
     }
     async exportCsv(params) {
         const panelId = params.panelId === undefined ? undefined : Number(params.panelId);
@@ -588,39 +526,6 @@ class AgentOperations {
             { syncStatus, total: count, allowPausedDebugRead: true, elf: elfResult.elf }
         );
     }
-    async prepareOpenOcdSession(cfg, adaptiveAdapterSpeed, assertActive) {
-        const probes = this.host._probeConnectionService;
-        const probe = this.host._context.workspaceState.get(CACHE_KEYS.debugger) || (await probes.resolveProbe());
-        const target = this.host._context.workspaceState.get(CACHE_KEYS.mcuCore);
-        assertActive();
-        if (!probe || !target)
-            throw Object.assign(new Error(this.host._t("live.needConfig")), {
-                code: "CONFIG_INCOMPLETE",
-                i18nKey: "live.needConfig"
-            });
-        const executable = await this.host._resolveOpenOcdPath(cfg.get("openocdPath", "openocd"));
-        assertActive();
-        if (!executable)
-            throw Object.assign(new Error(this.host._t("live.notReady")), {
-                code: "OPENOCD_NOT_READY",
-                i18nKey: "live.notReady"
-            });
-        const { cwd } = this.host._commandContext();
-        const connection = await probes.prepare({ executable, probe, target, sampling: true });
-        assertActive();
-        return {
-            executable,
-            isolated: true,
-            transport: cfg.get("transport", "auto"),
-            probe,
-            target,
-            ...connection,
-            adaptiveAdapterSpeed,
-            cwd,
-            intervalMs: 10000
-        };
-    }
-
     async withProbe(handler, options = {}) {
         if (this.host._debugBridge.replBusy)
             throw Object.assign(new Error("Wait for the GDB console command before inspecting memory"), {
@@ -639,7 +544,9 @@ class AgentOperations {
         }
 
         let operationLease = null;
-        let startOpenOcd = null;
+        let startFallback = null;
+        let activeRoute = null;
+        let adoptedOverlay = null;
         let reserved = false;
         let session =
             this.host._sampling.running &&
@@ -647,6 +554,7 @@ class AgentOperations {
                 ? this.host._sampling.session
                 : null;
         let temporary = false;
+        let checkRoute = () => {};
         let managed;
         let source = "active-sampling";
         if (!session && options.allowPausedDebugRead) {
@@ -684,8 +592,8 @@ class AgentOperations {
                               return samples;
                           }
                       };
-                const managedBackend = managed.options?.backendId || "openocd";
-                source = managedBackend === "openocd" ? "debug-running-openocd" : `debug-running-${managedBackend}`;
+                const managedBackend = managed.options?.backendId || this._router().activeBackend().id;
+                source = `debug-running-${managedBackend}`;
             }
         }
         if (!session && options.peripheralAccess)
@@ -712,8 +620,9 @@ class AgentOperations {
             }
         }
         if (!session) {
-            const router = this.host._backendRouter;
-            const resolved = router?.requireOperation("sampling", { allowOverlay: false });
+            const router = this._router();
+            const resolved = router.requireOperation("sampling", { allowOverlay: false });
+            checkRoute = () => router.assertOperationCurrent(resolved, "sampling", { allowOverlay: false });
             if (this.readRunning)
                 throw Object.assign(new Error("Another Agent variable read is in progress"), {
                     code: "AGENT_READ_BUSY"
@@ -752,68 +661,64 @@ class AgentOperations {
             try {
                 const sessionHandlers = {
                     onConnectionConfirmed: () => {
+                        const policy = sessionPolicyFor(session);
                         if (
-                            !isProbeRsOptions(session.options) &&
+                            policy.recordConnectionSuccess === true &&
+                            session?.capabilities?.recordConnectionSuccess !== false &&
+                            session?.options?.recordConnectionSuccess !== false &&
                             !operationLease.released &&
                             this.readSession === session
                         )
                             void this.host._probeConnectionService.recordSuccess(session.options);
                     }
                 };
-                const probes = this.host._probeConnectionService;
-                const cfg = this._vscode.workspace?.getConfiguration?.("emberprobe");
                 const adaptiveAdapterSpeed = total > 1 ? "agent" : false;
-                let probeOptions;
-                if (resolved) {
-                    router.assertOperationCurrent(resolved, "sampling", { allowOverlay: false });
-                    const preparedOptions = await resolved.facet.prepareOptions({
-                        host: this.host,
-                        interactive: false,
-                        adaptiveAdapterSpeed,
-                        intervalMs: 10000,
-                        fallbackIntervalMs: 10000,
-                        deferTclPort: resolved.backend.id === "openocd",
-                        assertActive
-                    });
+                router.assertOperationCurrent(resolved, "sampling", { allowOverlay: false });
+                const preparedOptions = await resolved.facet.prepareOptions({
+                    host: this.host,
+                    interactive: false,
+                    adaptiveAdapterSpeed,
+                    intervalMs: 10000,
+                    fallbackIntervalMs: 10000,
+                    deferTclPort: resolved.facet.deferTemporaryTclPort === true,
+                    assertActive
+                });
+                assertActive();
+                router.assertOperationCurrent(resolved, "sampling", { allowOverlay: false });
+                const probeOptions = { ...preparedOptions, backendId: resolved.backend.id };
+                const adopted =
+                    typeof router.tryAdoptPreparedTemporarySampling === "function"
+                        ? await router.tryAdoptPreparedTemporarySampling(resolved.backend, probeOptions, {
+                              assertActive,
+                              clock: this.clock,
+                              requireWrite: !!options.requireWrite
+                          })
+                        : null;
+                assertActive();
+                router.assertOperationCurrent(resolved, "sampling", { allowOverlay: false });
+                const createPrimarySession = async (baseOptions, fromOverlay) => {
+                    const finalOptions =
+                        typeof resolved.facet.finalizeTemporaryOptions === "function"
+                            ? await resolved.facet.finalizeTemporaryOptions(baseOptions, {
+                                  host: this.host,
+                                  fromOverlay,
+                                  assertActive
+                              })
+                            : baseOptions;
                     assertActive();
                     router.assertOperationCurrent(resolved, "sampling", { allowOverlay: false });
-                    probeOptions = { ...preparedOptions, backendId: resolved.backend.id };
+                    if (options.elf) assertSessionElfMatches({ options: finalOptions }, options.elf);
+                    return resolved.facet.createSession(finalOptions, sessionHandlers, this._ManagedOpenOcdSession);
+                };
+                if (adopted?.options) {
+                    adoptedOverlay = adopted;
+                    activeRoute = adopted;
+                    startFallback = () => createPrimarySession(adopted.fallbackConnection || probeOptions, true);
+                    const factory = adopted.facet.createTemporarySession || adopted.facet.createSession;
+                    session = factory.call(adopted.facet, adopted.options, sessionHandlers);
                 } else {
-                    probeOptions = await this.prepareOpenOcdSession(cfg, adaptiveAdapterSpeed, assertActive);
-                }
-                if (!resolved || resolved.backend.id === "openocd") {
-                    const connection = await prepareXrDapConnection(probeOptions, cfg, probes.runOpenOcd);
-                    assertActive();
-                    router?.assertOperationCurrent(resolved, "sampling", { allowOverlay: false });
-                    const xr = xrDapSessionConfig(connection, cfg);
-                    if (!xr && nativeOnlyXrDapSpec(connection, cfg))
-                        throw Object.assign(new Error("The XR-DAP endpoint requires a matching OpenOCD interface"), {
-                            code: "XRDAP_OPENOCD_UNAVAILABLE"
-                        });
-                    startOpenOcd = async () => {
-                        const port = connection.port ?? (await this.host._resolveTclPort(cfg));
-                        assertActive();
-                        router?.assertOperationCurrent(resolved, "sampling", { allowOverlay: false });
-                        const fallback = {
-                            ...connection,
-                            port,
-                            ...(session?.options?.backend === "xrdap" && connection.selectionIdentity?.kind === "usb"
-                                ? { adapterSerial: connection.selectionIdentity.serial }
-                                : {})
-                        };
-                        return resolved
-                            ? resolved.facet.createSession(fallback, sessionHandlers, this._ManagedOpenOcdSession)
-                            : new this._ManagedOpenOcdSession(fallback, sessionHandlers);
-                    };
-                    session = xr
-                        ? new this._XrDapSamplingSession(
-                              { ...xr, backendId: "xrdap", temporaryXrDap: true, clock: this.clock },
-                              { ...sessionHandlers, onTargetIdentity: reportTargetIdentity }
-                          )
-                        : await startOpenOcd();
-                } else {
-                    if (options.elf) assertNativeElf({ options: probeOptions }, options.elf);
-                    session = resolved.facet.createSession(probeOptions, sessionHandlers, this._ManagedOpenOcdSession);
+                    activeRoute = resolved;
+                    session = await createPrimarySession(probeOptions, false);
                 }
                 this.readSession = session;
                 temporary = true;
@@ -831,6 +736,7 @@ class AgentOperations {
         let retain = false;
         let started = reserved || !temporary;
         const assertActive = () => {
+            if (temporary) checkRoute();
             if (temporary && (operationLease.released || this.readCancelled || this.readSession !== session))
                 throw Object.assign(new Error("Agent variable read was cancelled"), { code: "AGENT_READ_CANCELLED" });
         };
@@ -839,29 +745,17 @@ class AgentOperations {
             if (!started) {
                 try {
                     await session.start();
-                    if (options.requireWrite && session.options?.backend === "xrdap" && !session.canWrite)
-                        throw Object.assign(new Error("The XR-DAP probe does not support writes"), {
-                            code: "XRDAP_UNSUPPORTED_FIRMWARE"
-                        });
-                    if (
-                        options.requireWrite &&
-                        session.options?.backend === "xrdap" &&
-                        !/[1-9A-E]/i.test(session.identity?.cpuid || "")
-                    )
-                        throw Object.assign(new Error("Cannot verify the XR-DAP target before writing"), {
-                            code: "PROBE_IDENTITY_UNVERIFIED"
-                        });
+                    activeRoute?.facet?.validateTemporarySession?.(session, {
+                        requireWrite: !!options.requireWrite
+                    });
                 } catch (error) {
-                    reportTargetMismatch(error);
-                    if (
-                        !startOpenOcd ||
-                        session.options?.backend !== "xrdap" ||
-                        !canFallbackXrDap(session.options, error)
-                    )
-                        throw error;
+                    activeRoute?.facet?.onTemporaryStartError?.(error);
+                    if (!startFallback || !adoptedOverlay?.isFallbackError?.(error)) throw error;
                     await this._confirmExit(session);
                     assertActive();
-                    session = this.readSession = await startOpenOcd();
+                    session = this.readSession = await startFallback();
+                    activeRoute = null;
+                    adoptedOverlay = null;
                     await session.start();
                 }
                 started = true;
@@ -871,11 +765,16 @@ class AgentOperations {
         try {
             if (temporary) {
                 if (syncStatus) this._postSampling(true, "live.agentStarting", { total });
-                if (!options.deferOpenOcd || session.options?.backend === "xrdap") await ensureStarted();
+                if (!(options.deferStart || options.deferOpenOcd) || activeRoute?.facet?.startBeforeDefer === true)
+                    await ensureStarted();
             }
-            if (options.elf) assertNativeElf(managed || session, options.elf);
+            if (options.elf) assertSessionElfMatches(managed || session, options.elf);
             const result = await handler({ session, source, temporary, ensureStarted });
-            if (temporary && options.holdWriteConfirmation && session.options?.selectionIdentity?.kind === "serial") {
+            if (
+                temporary &&
+                options.holdWriteConfirmation &&
+                activeRoute?.facet?.retainForWriteConfirmation?.(session) === true
+            ) {
                 assertActive();
                 retain = this._reserveWriteConfirmation(session, operationLease, result);
             }
@@ -952,64 +851,30 @@ class AgentOperations {
         const busy = (key, code) => {
             throw Object.assign(new Error(this.host._t(key)), { i18nKey: key, code });
         };
-        const router = this.host._backendRouter;
-        const faultResolved = router?.requireOperation("faultRead");
+        const router = this._router();
+        const faultResolved = router.requireOperation("faultRead");
         if (this.host._chipInfoRunning) busy("chip.reading", "CHIP_READ_RUNNING");
         if (this.host._downloadRunning) busy("chip.busyDownload", "PROBE_BUSY");
         if (this.host._sampling.running) busy("chip.busyLive", "PROBE_BUSY");
         if (this.readRunning) busy("chip.busyAgent", "PROBE_BUSY");
         if (this.host.debugLaunch.starting || this.host.debugLaunch.liveSession()) busy("chip.busyDebug", "PROBE_BUSY");
         const elfLoad = this.host._elfService.load().catch(() => null);
-        if (faultResolved && faultResolved.backend.id !== "openocd") {
-            await this.host._rtt?.yieldOwnSession("chipInfo");
-            this.host._chipInfoLease = this.host._probeCoordinator.acquire("chipInfo");
-            try {
-                const { cwd } = this.host._commandContext();
-                await elfLoad;
-                router.assertOperationCurrent(faultResolved, "faultRead");
-                return await faultResolved.facet.read({ cwd }, () => this.host.readElfSymbols().functions || []);
-            } finally {
-                this.host._chipInfoLease?.release();
-            }
-        }
-        const debuggerCfg =
-            this.host._context.workspaceState.get(CACHE_KEYS.debugger) ||
-            (await this.host._probeConnectionService.resolveProbe());
-        const mcuCore = this.host._context.workspaceState.get(CACHE_KEYS.mcuCore);
-        if (!debuggerCfg || !mcuCore) busy("chip.needConfig", "CONFIG_INCOMPLETE");
+        await faultResolved.facet.validateConfig?.();
         await this.host._rtt?.yieldOwnSession("chipInfo");
         const lease = this.host._probeCoordinator.acquire("chipInfo");
         this.host._chipInfoLease = lease;
         let exitUnconfirmed = false;
         try {
-            const cfg = this._vscode.workspace.getConfiguration("emberprobe");
-            const executable = await this.host._resolveOpenOcdPath(cfg.get("openocdPath", "openocd"));
-            if (!executable) busy("chip.notReady", "OPENOCD_NOT_READY");
             const { cwd } = this.host._commandContext();
             await elfLoad;
-            router?.assertOperationCurrent(faultResolved, "faultRead");
-            const probes = this.host._probeConnectionService;
-            const options = {
-                executable,
-                transport: cfg.get("transport", "auto"),
-                probe: debuggerCfg,
-                target: mcuCore,
-                ...(await probes.prepare({ executable, probe: debuggerCfg, target: mcuCore })),
-                cwd
+            router.assertOperationCurrent(faultResolved, "faultRead");
+            const assertLease = () => {
+                if (lease.released) busy("chip.busyAgent", "PROBE_BUSY");
+                router.assertOperationCurrent(faultResolved, "faultRead");
             };
-            const functions = () => this.host.readElfSymbols().functions || [];
-            return await withXrDapTarget(
-                options,
-                cfg,
-                probes,
-                (session) => this.host._faultService.read(options, functions, () => session.readFaultInfo()),
-                () => this.host._faultService.read(options, functions),
-                {
-                    assertLease: () => {
-                        if (lease.released) busy("chip.busyAgent", "PROBE_BUSY");
-                        router?.assertOperationCurrent(faultResolved, "faultRead");
-                    }
-                }
+            return await faultResolved.facet.read(
+                { cwd, prepareFromWorkspace: true, assertLease },
+                () => this.host.readElfSymbols().functions || []
             );
         } catch (error) {
             exitUnconfirmed = error.code === "PROBE_EXIT_UNCONFIRMED";

@@ -6,10 +6,10 @@ const path = require("path");
 const { resolveOpenOcdLaunch, buildOpenOcdConfigArgs } = require("./openocdScripts");
 const { getXrDapNative } = require("./xrdapNative");
 const { MAX_XRDAP_ITEMS, compileXrDapPlan, isXrDapMemoryAp, isXrDapProbeCandidate } = require("./xrdapPlan");
-const { collectRuntimeHistoryLeaves, writableRamSectionRanges } = require("./services/liveWatchService");
+const { writableRamSectionRanges } = require("./services/liveWatchService");
+const { deliverRawSampleFrames } = require("./services/batchedFrameDelivery");
 const { runOpenOcdOnce } = require("./services/openocdExec");
 const { serializeError } = require("./services/errorEnvelope");
-const { CACHE_KEYS } = require("./cacheKeys");
 const { normalizeProbeSerial, probeFamily, trustedSerial } = require("./hardware/probeConnection");
 const { normalizeSamplingLimits, parseTcpTarget } = require("./backends/contract");
 const { XRDAP_MAX_FREQUENCY_HZ } = require("./samplingFrequency");
@@ -332,135 +332,10 @@ function xrdapFallbackStatus(reason, startError) {
     };
 }
 
-function deliverRawSampleFrames(controller, frames, consumers) {
-    if (!Array.isArray(frames) || !frames.length) return;
-    const types = controller.cachedConsumerTypes();
-    const graphNames = consumers && new Set(consumers.graphNames);
-    const sidebarNames = consumers && new Set(consumers.sidebarNames);
-    const lastFrame = frames[frames.length - 1];
-    let maxFrameT = -Infinity;
-    for (const frame of frames) if (Number.isFinite(frame.t) && frame.t > maxFrameT) maxFrameT = frame.t;
-    if (Number.isFinite(maxFrameT)) controller.host._historyFeed?.noteSampleTime?.(maxFrameT);
-
-    for (const entry of controller.chartConsumers()) {
-        if (
-            !entry.historySignature ||
-            (entry.archiveOnly && entry.historyScope !== controller.host._debugSamplingScope(entry.watchKey))
-        ) {
-            controller.host._historyFeed.configure(entry, frames[0].t);
-        }
-        const scope = controller.host._debugSamplingScope(entry.watchKey);
-        const graphTypeMap = types.graphs.get(entry.watchKey);
-        const compMap = controller.compositeMap(entry.watchKey);
-        const historyTypeMap = entry.historyTypes || graphTypeMap;
-        const archiveNames = entry.archiveNames;
-        const historyBatch = [];
-        const archiveRows = [];
-        let lastDecoded = null;
-        let lastDecodedT = null;
-        let entryMaxT = -Infinity;
-
-        for (const frame of frames) {
-            const t = frame.t;
-            if (entry.historyClearedAt !== undefined && t <= entry.historyClearedAt) continue;
-            const rawSamples = frame.samples.filter(
-                (sample) => sample.graph !== false && (!graphNames || graphNames.has(sample.name))
-            );
-            if (!rawSamples.length) continue;
-            if (Number.isFinite(t) && t > entryMaxT) entryMaxT = t;
-            const decoded = controller.host._liveWatchService.decodeConsumerSamples(
-                rawSamples,
-                t,
-                graphTypeMap,
-                compMap,
-                entry.latestSamples
-            );
-            if (decoded.scalarSamples.length || decoded.compositeSamples.length) {
-                lastDecoded = decoded;
-                lastDecodedT = t;
-            }
-            const runtimeLeaves = decoded.compositeSamples.length
-                ? collectRuntimeHistoryLeaves(
-                      decoded.compositeSamples,
-                      controller.host._scalarWatchList(entry.watchKey),
-                      controller.panelRuntimeExpansions(entry.watchKey),
-                      (entry.runtimeHistoryLeaves ||= new Map())
-                  )
-                : { samples: [], added: false };
-            if (runtimeLeaves.added) controller.host._historyFeed.configure(entry, t);
-            const recorded = entry.historyItems
-                ? controller.host._liveWatchService.decodeHistorySamples(
-                      rawSamples,
-                      t,
-                      entry.historyItems,
-                      runtimeLeaves.samples.concat(decoded.scalarSamples)
-                  )
-                : decoded.scalarSamples;
-            if (!recorded.length) continue;
-            for (const s of recorded) historyBatch.push(s);
-            archiveRows.push({
-                timestampMs: t,
-                samples: recorded.map((sample) => {
-                    let archiveName = archiveNames?.get(sample.name);
-                    if (!archiveName) {
-                        const spec = historyTypeMap?.get(sample.name);
-                        const type = typeof spec === "string" ? spec : spec?.type;
-                        archiveName = `${sample.name} [${type}]`;
-                    }
-                    const historyIdentity = entry.historyIdentities?.get(sample.name);
-                    return {
-                        ...sample,
-                        name: archiveName,
-                        ...(historyIdentity ? { historyIdentity } : {})
-                    };
-                })
-            });
-        }
-
-        if (Number.isFinite(entryMaxT)) controller.host._historyFeed?.noteSampleTime?.(entryMaxT, entry);
-        if (entry.ready && lastDecoded) {
-            controller._postWebviewBatch(entry, lastDecoded.scalarSamples, lastDecoded.compositeSamples, lastDecodedT);
-        }
-        if (historyBatch.length && controller.host._chartHistory && !entry.archiveOnly) {
-            controller.host._historyFeed.queueAppend(entry, historyBatch, lastFrame.t);
-        }
-        if (archiveRows.length) {
-            controller.host._samplingArchive.appendFrames(archiveRows, scope);
-        }
-    }
-
-    if (!sidebarNames || sidebarNames.size > 0) {
-        const latest = new Map();
-        for (let i = frames.length - 1; i >= 0 && (!sidebarNames || latest.size < sidebarNames.size); i--) {
-            for (const sample of frames[i].samples) {
-                if (
-                    sample.sidebar !== false &&
-                    (!sidebarNames || sidebarNames.has(sample.name)) &&
-                    !latest.has(sample.name)
-                )
-                    latest.set(sample.name, { ...sample, t: frames[i].t });
-            }
-        }
-        const sidebarRaw = [...latest.values()];
-        if (sidebarRaw.length) {
-            const sidebar = controller.host._liveWatchService.decodeConsumerSamples(
-                sidebarRaw,
-                lastFrame.t,
-                types.sidebar,
-                controller.compositeMap(CACHE_KEYS.sidebarWatchList),
-                controller.host._latestSidebarSamples,
-                controller.host._writes?.sidebarWriteContext?.()?.id ?? null
-            );
-            if (sidebar.scalarSamples.length || sidebar.compositeSamples.length) {
-                controller._postSidebarBatch(sidebar.scalarSamples, sidebar.compositeSamples, lastFrame.t);
-            }
-        }
-    }
-}
-
 function applyXrDapStatusFields(status, stats, session, fallbackIntervalMs) {
     if (stats?.backend !== "xrdap" && session?.options?.backend !== "xrdap") return;
     status.backend = "xrdap";
+    status.activeBackend = { id: "xrdap", label: "XR-DAP", showBadge: true };
     status.canWrite = status.canWrite && stats?.canWrite === true;
     status.targetIntervalMs = stats?.targetIntervalMs ?? fallbackIntervalMs;
     status.xrdapFrameHz = stats?.xrdapFrameHz ?? 0;
@@ -480,6 +355,7 @@ function xrdapChartTelemetry(status) {
     if (status?.backend !== "xrdap") return {};
     return {
         backend: status.backend,
+        activeBackend: status.activeBackend || { id: "xrdap", label: "XR-DAP", showBadge: true },
         targetIntervalMs: status.targetIntervalMs,
         xrdapDroppedFrames: status.xrdapDroppedFrames,
         xrdapSkippedTicks: status.xrdapSkippedTicks,

@@ -208,20 +208,41 @@ const chipRead = document.getElementById("chipRead"),
     probeDriverHome = document.getElementById("probeDriverHome"),
     otherConfig = document.getElementById("otherConfig");
 const peripheralView = window.EmberProbePeripheralView?.create({ api, t, uiState });
-const rtosView = window.EmberProbeRtosView?.create({ api, t, uiState, initialBackend: window.__BACKEND__ });
+const rtosView = window.EmberProbeRtosView?.create({
+    api,
+    t,
+    uiState,
+    initialBackendUnsupported: window.__BACKEND_INITIAL__?.rtosUnsupported
+});
 const rttView = window.EmberProbeRttView?.create({ api, t, uiState, setNotice, clearNotice });
 const openocdCard = window.EmberProbeOpenocdCard?.create({
     api,
     uiState,
     setNotice,
     clearNotice,
-    initialBackend: window.__BACKEND__
+    initialUsesLegacyHealth: window.__BACKEND_INITIAL__?.usesLegacyHealthChannel
 });
 const memoryView = window.EmberProbeMemoryView?.create({ api, t, uiState });
 const agentControls = EmberProbeAgentControls.create({ document, api, state, setNotice, t });
 const easterEgg = window.EmberProbeSidebarEasterEgg?.create({ document, version: window.__APP_VERSION__, t });
 const mcuConfigSection = document.getElementById("mcuConfigSection");
-const configuration = window.EmberProbeSidebarConfiguration.create({ document, t, setNotice, clearNotice });
+const configuration = window.EmberProbeSidebarConfiguration.create({
+    document,
+    t,
+    setNotice,
+    clearNotice,
+    initialConfigFields: window.__BACKEND_INITIAL__?.configFields,
+    onCommand: (cmd, event) => executeSidebarCommand(cmd, event)
+});
+function executeSidebarCommand(cmd, event) {
+    if (!api) return setStat("error", "sb.extNotConnected");
+    revealIncompleteConfiguration(event);
+    setStat("", "sb.executing");
+    api.postMessage({ type: "executeCommand", cmd });
+}
+function chipControlDisabled(info, busy) {
+    return openocdCard?.canControlTarget?.() === false || info?.capabilities?.targetControl === false || busy;
+}
 function renderBackendStatus(backend) {
     configuration.renderBackend(backend, state.probeOperationActive);
     dataBreakpoints.renderBackend(backend);
@@ -277,6 +298,7 @@ function setProbeDriverBusy(busy) {
     connectedProbeList?.querySelectorAll("button.probe-target-accept").forEach((button) => {
         button.disabled = busy;
     });
+    window.EmberProbeProbeCard.syncCardActions?.(connectedProbeList, busy || state.probeOperationActive);
     if (connectedProbeAuto) connectedProbeAuto.disabled = busy || (connectedProbeAutomatic && !connectedProbeKeepId);
     if (connectedProbeRefresh) {
         connectedProbeRefresh.disabled = busy || probeTargetScan;
@@ -285,25 +307,19 @@ function setProbeDriverBusy(busy) {
     if (jlinkDriverBusy) jlinkDriverBusy.hidden = !busy;
     if (chipRead) chipRead.disabled = busy || lastChip.state === "reading";
     chipBody?.querySelectorAll(".chip-control").forEach((button) => {
-        button.disabled = lastChipInfo?.backend === "probe-rs" || busy || lastChip.state === "reading";
+        button.disabled = chipControlDisabled(lastChipInfo, busy || lastChip.state === "reading");
     });
     liveToggle.disabled = busy;
     rttView?.setBusy(busy);
     document.querySelectorAll(".primary-actions [data-command]").forEach((button) => (button.disabled = busy));
 }
-const PROBE_FAMILY_LABELS = {
-    jlink: "J-Link",
-    "cmsis-dap": "CMSIS-DAP",
-    stlink: "ST-Link",
-    xds110: "XDS110",
-    nulink: "Nu-Link"
-};
-const probeCard = window.EmberProbeProbeCard.create;
-// The driver a J-Link's control shows, or "" when the helper cannot switch it.
-function switchableDriver(device) {
-    const kind = device?.driver?.kind;
-    return kind === "repair" ? "segger" : kind === "ready" ? "winusb" : "";
-}
+const {
+    PROBE_FAMILY_LABELS,
+    create: probeCard,
+    switchableDriver,
+    buildDeviceCard,
+    buildTargetMismatchCard
+} = window.EmberProbeProbeCard;
 // Lists every connected probe whatever interface script is selected, with the chip refresh last read on it;
 // each J-Link card carries its driver control. A device of another family names in its tooltip the interface
 // script choosing it switches to.
@@ -335,35 +351,7 @@ function renderConnectedProbes(m) {
             })
         );
     for (const device of locked ? (selected ? [selected] : []) : devices) {
-        const alias = device.alias ? t("probe.aliasValue", { alias: device.alias }) : "";
-        const switchesScript = m.state !== "unconfigured" && !device.matchesDebugger && device.defaultConfig;
-        const card = probeCard({
-            deviceId: device.id,
-            title: PROBE_FAMILY_LABELS[device.family] || device.family || "USB",
-            alias: device.alias,
-            detail: [
-                device.trustedSerial || device.serial || t("probe.noSerialShort"),
-                device.targetCore || "",
-                !device.selectable && device.reasonKey ? t(device.reasonKey) : ""
-            ]
-                .filter(Boolean)
-                .join(" · "),
-            tooltip: [
-                device.name,
-                alias,
-                device.id,
-                device.targetLabel ? t("probe.targetFound", { chip: device.targetLabel }) : "",
-                device.selected ? [t("probe.inUse"), source].filter(Boolean).join(" · ") : "",
-                device.reasonKey ? t(device.reasonKey) : "",
-                switchesScript ? t("probe.otherFamily", { name: device.defaultConfig }) : ""
-            ]
-                .filter(Boolean)
-                .join("\n"),
-            selected: device.selected,
-            current: device.selected,
-            selectable: device.selectable
-        });
-        window.EmberProbeProbeCard.appendAliasButton(card, device, t);
+        const card = buildDeviceCard(device, m, source, t, probeDriverBusy || state.probeOperationActive);
         if (device.selected) selectedCard = card;
         cardsById.set(device.id, card);
         cards.push(card);
@@ -384,22 +372,8 @@ function renderConnectedProbes(m) {
     const notes = [...new Set([m.state === "absent" ? "" : error, locked ? source : "", status])].filter(Boolean);
     cards.unshift(...notes.map((note) => probeCard({ title: note, info: true })));
     connectedProbeAutomatic = !locked && m.source !== "remembered";
-    if (connectedProbeAutomatic && m.targetMismatch) {
-        const card = probeCard({
-            title: t("probe.targetChanged"),
-            detail: t("probe.targetChangedDetail", m.targetMismatch),
-            tooltip: t("probe.targetChangedHint"),
-            info: true,
-            warn: true
-        });
-        const accept = document.createElement("button");
-        accept.type = "button";
-        accept.className = "probe-more-button probe-target-accept";
-        accept.textContent = t("probe.useCurrentTarget");
-        accept.disabled = probeDriverBusy;
-        card.append(accept);
-        cards.push(card);
-    }
+    if (connectedProbeAutomatic && m.targetMismatch)
+        cards.push(buildTargetMismatchCard(m.targetMismatch, t, probeDriverBusy));
     connectedProbeList.replaceChildren(...cards);
     // Only a device the extension can save by its serial can be kept.
     connectedProbeKeepId =
@@ -1053,8 +1027,8 @@ function liveStatus(m) {
     writes.setAccess({
         canWrite: liveCanWrite,
         haltWrite: next.haltWrite,
-        native: m.source === "probe-rs",
-        backend: m.backend || m.backendId || m.source || "",
+        requiresAlignedWordWrite: m.requiresAlignedWordWrite === true,
+        noWriteHaltRisk: m.noWriteHaltRisk === true || m.requiresAlignedWordWrite === true,
         debugRunning: String(m.mode || "").startsWith("debug-running"),
         guardedWrite: m.guardedWrite === true,
         writeContext: m.writeContext,
@@ -1099,7 +1073,7 @@ function chipStatus(m) {
         setNotice("chip", "chip", window.EmberProbeNotice.hostNotice({ error: m }));
     else if (st !== "error") clearNotice("chip", "chip");
     chipBody.querySelectorAll(".chip-control").forEach((button) => {
-        button.disabled = lastChipInfo?.backend === "probe-rs" || probeDriverBusy || st === "reading";
+        button.disabled = chipControlDisabled(lastChipInfo, probeDriverBusy || st === "reading");
     });
     // The header owns action errors; keep any previously read chip details without repeating the message.
     if (st === "error" && !chipHasData) chipBody.textContent = "";
@@ -1170,7 +1144,7 @@ function renderChip(info) {
             })
     );
     chipBody.querySelectorAll(".chip-control").forEach((button) => {
-        button.disabled = info.backend === "probe-rs" || probeDriverBusy || lastChip.state === "reading";
+        button.disabled = chipControlDisabled(info, probeDriverBusy || lastChip.state === "reading");
         button.onclick = () => {
             if (!api) return setStat("error", "sb.extNotConnected");
             chipStatus({ state: "reading", key: "chip.controlling" });
@@ -1208,6 +1182,12 @@ function selectConnectedProbe(deviceId) {
 }
 if (connectedProbeList)
     connectedProbeList.onclick = (e) => {
+        const cardAction = window.EmberProbeProbeCard.cardActionMessage?.(e.target);
+        if (cardAction) {
+            if (!api) return setStat("error", "sb.extNotConnected");
+            setStat("", "sb.executing");
+            return api.postMessage(cardAction);
+        }
         const accept = e.target.closest("button.probe-target-accept");
         if (accept) {
             if (accept.disabled) return;
@@ -1247,15 +1227,9 @@ if (svdDownload)
             api.postMessage({ type: "executeCommand", cmd: "mcu-vscode.downloadOfficialSvd" });
     };
 configuration.renderSummary();
-document.querySelectorAll("[data-command]").forEach(
-    (b) =>
-        (b.onclick = (e) => {
-            if (!api) return setStat("error", "sb.extNotConnected");
-            revealIncompleteConfiguration(e);
-            setStat("", "sb.executing");
-            api.postMessage({ type: "executeCommand", cmd: b.dataset.command });
-        })
-);
+document
+    .querySelectorAll("[data-command]")
+    .forEach((b) => (b.onclick = (e) => executeSidebarCommand(b.dataset.command, e)));
 liveToggle.onclick = () => {
     if (api) {
         revealIncompleteConfiguration();

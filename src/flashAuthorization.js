@@ -5,6 +5,7 @@ const { ConfirmationStore } = require("./confirmationStore");
 const { normalizeFileIdentity } = require("./fileIdentity");
 const { normalizeTransport } = require("./openocdScripts");
 const {
+    connectionError,
     normalizeProbeSerial,
     normalizeAdapterSpeed,
     probeFamily,
@@ -19,24 +20,130 @@ const DEFAULT_TTL_MS = 5 * 60 * 1000;
 const DEFAULT_TRUST_TTL_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_STORAGE_KEY = "agent.flashTrusted";
 
+const FLASH_TRUST_SCHEMA = 2;
+// Preserve the two established USB confirmation shapes. Unrecognized owners always
+// require independent device or endpoint evidence, even when the adapter claims USB.
+const USB_CONFIRMATION_FORMATS = new Map([
+    ["openocd", { omitPublicOwner: true }],
+    ["probe-rs", { requiresAttachment: true }]
+]);
+
+// Unrouted legacy USB callers have always used OpenOCD. Routed operations always supply the owner.
+function flashBackendId(plan, owner) {
+    const ids = [owner, plan?.backendId, plan?.backend].filter((value) => value !== undefined && value !== "");
+    if (ids.some((id) => typeof id !== "string" || !id.trim() || id.trim() !== ids[0]))
+        throw invalid("Flash identity does not belong to the selected backend");
+    return ids[0] || "openocd";
+}
+
+function bindFlashPlan(identity, owner, elf, operation) {
+    if (!owner) throw invalid("Missing Flash operation owner");
+    return { ...identity, backendId: flashBackendId(identity, owner), elf, operation };
+}
+
+function isLoopbackEndpoint(value) {
+    const text = String(value || "")
+        .trim()
+        .replace(/^tcp:\/\//i, "")
+        .replace(/^tcp:/i, "");
+    if (!text) return false;
+    const match = /^(?:\[([^\]]+)\]|([^:]+))(?::\d{1,5})?$/.exec(text);
+    const host = (match?.[1] || match?.[2] || "").toLowerCase();
+    return /^(?:127\.|::ffff:127\.)/.test(host) || host === "localhost" || host === "::1" || text === "::1";
+}
+
+function isCustomOrBridgedPlan(plan) {
+    const backend = flashBackendId(plan);
+    return (
+        !USB_CONFIRMATION_FORMATS.get(backend) ||
+        plan?.bridged === true ||
+        plan?.endpointEphemeral === true ||
+        plan?.selectionIdentity?.ephemeral === true
+    );
+}
+
+function stableIdentitySummary(plan = {}) {
+    const selection = plan?.selectionIdentity || {};
+    const serial = String(plan?.probeSerial || selection.serial || "").trim();
+    const deviceId = String(plan?.deviceId || selection.deviceId || "").trim();
+    const remoteIdentity = String(
+        plan?.remoteIdentity || plan?.logicalEndpoint || selection.remoteIdentity || selection.logicalEndpoint || ""
+    ).trim();
+    const endpoint = String(plan?.endpoint || selection.endpoint || "").trim();
+    const ephemeral =
+        plan?.endpointEphemeral === true ||
+        selection.ephemeral === true ||
+        (plan?.bridged === true && isLoopbackEndpoint(endpoint));
+    const distinguishableEndpoint = endpoint && !ephemeral ? endpoint : "";
+    const verifiedDevice = Boolean(serial || deviceId || remoteIdentity);
+    const anonymous =
+        plan?.anonymous === true || selection.anonymous === true || (isCustomOrBridgedPlan(plan) && !verifiedDevice);
+    return {
+        serial,
+        deviceId,
+        remoteIdentity,
+        endpoint,
+        ephemeral,
+        distinguishableEndpoint,
+        verifiedDevice,
+        anonymous
+    };
+}
+
+// Compare independent observations. A missing device field cannot be filled in from the plan.
+function assertObservedFlashIdentity(plan, observed) {
+    const expected = stableIdentitySummary(plan);
+    const actual = stableIdentitySummary({ ...observed, bridged: true });
+    const keys = ["deviceId", "serial", "remoteIdentity", "distinguishableEndpoint"];
+    for (const key of keys) {
+        if (expected[key] && !actual[key])
+            throw connectionError("PROBE_IDENTITY_UNVERIFIED", "Missing bridge identity evidence");
+        if (expected[key] && actual[key] !== expected[key]) throw invalid("Bridge target changed after confirmation");
+    }
+    if (
+        (!expected.verifiedDevice && !expected.distinguishableEndpoint) ||
+        (observed?.anonymous === true && !expected.anonymous) ||
+        (observed?.target && observed.target !== plan.target)
+    )
+        throw invalid("Unverified or changed bridge target");
+}
+
 function flashIdentity(plan) {
     assertWriteIdentity(plan);
     const operation = plan?.operation || "flash.execute";
     if (!["flash.execute", "flash.verify"].includes(operation)) throw invalid("Invalid Flash operation");
+    const customOrBridged = isCustomOrBridgedPlan(plan);
+    const summary = stableIdentitySummary(plan);
+    if (customOrBridged && !summary.verifiedDevice && !summary.distinguishableEndpoint) {
+        throw connectionError(
+            "PROBE_IDENTITY_UNVERIFIED",
+            "Cannot verify the target hardware identity before flashing; bind a verified device or distinguishable endpoint"
+        );
+    }
+    const backend = flashBackendId(plan);
+    const transportKind = String(plan?.transportKind || "").trim();
     return {
+        backendId: backend,
         operation,
         elf: {
             path: normalizeFileIdentity(plan?.elf?.path || ""),
             sha256: String(plan?.elf?.sha256 || "")
         },
         transport: normalizeTransport(plan?.transport),
-        probeSerial: normalizeProbeSerial(plan?.probeSerial, probeFamily(plan || {})),
+        probeSerial: normalizeProbeSerial(plan?.probeSerial || summary.serial, probeFamily(plan || {})),
         ...(plan?.selectionIdentity ? { selectionIdentity: plan.selectionIdentity } : {}),
         adapterSpeedKhz: normalizeAdapterSpeed(plan?.adapterSpeedKhz),
         target: String(plan?.target || ""),
         probe: String(plan?.probe || ""),
         openocd: String(plan?.openocd || ""),
-        ...(plan?.backend === "probe-rs" ? { backend: plan.backend, native: plan.native } : {})
+        ...(!USB_CONFIRMATION_FORMATS.get(backend)?.omitPublicOwner ? { backend } : {}),
+        ...(USB_CONFIRMATION_FORMATS.get(backend)?.requiresAttachment ? { native: plan.native } : {}),
+        ...(transportKind ? { transportKind } : {}),
+        ...(summary.distinguishableEndpoint ? { endpoint: summary.distinguishableEndpoint } : {}),
+        ...(summary.deviceId ? { deviceId: summary.deviceId } : {}),
+        ...(summary.remoteIdentity ? { remoteIdentity: summary.remoteIdentity } : {}),
+        ...(customOrBridged ? { anonymous: summary.anonymous } : {}),
+        ...(plan?.settingsFingerprint !== undefined ? { settingsFingerprint: plan.settingsFingerprint } : {})
     };
 }
 
@@ -60,9 +167,10 @@ function trustFingerprint(plan) {
         .digest("hex");
 }
 
-function nativeAttachmentFingerprint(plan) {
+function attachmentFingerprint(plan, digest = fingerprint) {
+    if (!USB_CONFIRMATION_FORMATS.get(flashBackendId(plan))?.requiresAttachment) return digest(plan);
     const { targetUid: _targetUid, speedKhz: _speedKhz, ...native } = plan.native;
-    return trustFingerprint({ ...plan, native });
+    return digest({ ...plan, native });
 }
 
 function invalid(message) {
@@ -74,7 +182,7 @@ function invalid(message) {
 }
 
 function flashQuestion(identity, rememberable) {
-    if (identity.backend === "probe-rs") {
+    if (USB_CONFIRMATION_FORMATS.get(identity.backendId)?.requiresAttachment) {
         const action =
             identity.operation === "flash.verify"
                 ? "Attach the selected USB probe and verify Flash once?"
@@ -100,6 +208,18 @@ class FlashAuthorization {
         this.createId = options.createId || (() => crypto.randomBytes(16).toString("hex"));
         this.confirmations = new ConfirmationStore({ ttlMs: this.ttlMs, now: this.now, createId: this.createId });
         this.pending = this.confirmations.pending;
+        this._writes = Promise.resolve();
+        const previous = this.storage?.get(this.storageKey, null);
+        if (previous && previous.schemaVersion !== FLASH_TRUST_SCHEMA) {
+            // A legacy digest has no reliable owner. Do not migrate it into a new grant.
+            this._writes = Promise.resolve()
+                .then(async () => {
+                    const current = this.storage.get(this.storageKey, null);
+                    if (current && current.schemaVersion !== FLASH_TRUST_SCHEMA)
+                        await this.storage.update(this.storageKey, undefined);
+                })
+                .catch(() => {});
+        }
     }
 
     _prune() {
@@ -107,16 +227,29 @@ class FlashAuthorization {
     }
 
     canRemember(plan) {
-        return !!this.storage && (plan?.operation || "flash.execute") === "flash.execute" && canRememberWrite(plan);
+        if (!this.storage || (plan?.operation || "flash.execute") !== "flash.execute") return false;
+        if (!canRememberWrite(plan)) return false;
+        const summary = stableIdentitySummary(plan);
+        if (summary.anonymous) return false;
+        if (isCustomOrBridgedPlan(plan) && !summary.verifiedDevice) return false;
+        return true;
     }
 
     isFullyAllowed(plan) {
-        return this.fullAccess() && canRememberWrite(plan);
+        if (!this.fullAccess() || !canRememberWrite(plan)) return false;
+        const summary = stableIdentitySummary(plan);
+        if (summary.anonymous) return false;
+        if (isCustomOrBridgedPlan(plan) && !summary.verifiedDevice) return false;
+        return true;
     }
 
     _saved() {
         const saved = this.storage?.get(this.storageKey, null);
-        return saved && typeof saved === "object" && Number.isFinite(saved.trustedAt) ? saved : null;
+        return saved?.schemaVersion === FLASH_TRUST_SCHEMA &&
+            typeof saved.backendId === "string" &&
+            Number.isFinite(saved.trustedAt)
+            ? saved
+            : null;
     }
 
     isTrusted(plan) {
@@ -124,7 +257,12 @@ class FlashAuthorization {
         const saved = this._saved();
         const age = this.now() - (saved?.trustedAt ?? NaN);
         if (!saved || age < 0 || age >= this.trustTtlMs) return false;
-        const key = plan.backend === "probe-rs" && !plan.native?.speedKhz ? "attachmentIdentity" : "identity";
+        const owner = flashBackendId(plan);
+        if (saved.backendId !== owner) return false;
+        const key =
+            USB_CONFIRMATION_FORMATS.get(owner)?.requiresAttachment && !plan.native?.speedKhz
+                ? "attachmentIdentity"
+                : "identity";
         return saved[key] === trustFingerprint(plan);
     }
 
@@ -153,7 +291,8 @@ class FlashAuthorization {
             throw invalid("This Flash operation or probe supports one-time permission only");
         if (!id) {
             if (remember) throw invalid("--remember requires a valid confirmation ID");
-            const identity = flashIdentity(plan);
+            const canonical = flashIdentity(plan);
+            const { backendId: _owner, ...identity } = canonical;
             if (this.isFullyAllowed(plan))
                 return { authorized: true, confirmationRequired: false, mode: "full", ...identity };
             if (this.isTrusted(plan))
@@ -164,7 +303,7 @@ class FlashAuthorization {
                     trustedExpiresAt: this.status(plan).expiresAt,
                     ...identity
                 };
-            const { confirmationId: nextId, expiresAt } = this.confirmations.request(identity);
+            const { confirmationId: nextId, expiresAt } = this.confirmations.request(canonical);
             const rememberable = this.canRemember(plan);
             return {
                 authorized: false,
@@ -172,7 +311,7 @@ class FlashAuthorization {
                 confirmationId: nextId,
                 expiresAt,
                 choices: rememberable ? ["once", "workspace", "deny"] : ["once", "deny"],
-                question: flashQuestion(identity, rememberable),
+                question: flashQuestion(canonical, rememberable),
                 ...identity
             };
         }
@@ -182,36 +321,62 @@ class FlashAuthorization {
         if (pending.fingerprint !== fingerprint(plan)) {
             throw invalid("The ELF or hardware connection changed after confirmation was requested");
         }
-        return { authorized: true, mode: remember ? "workspace" : "once", remember, ...flashIdentity(plan) };
+        const { backendId: _owner, ...identity } = flashIdentity(plan);
+        return { authorized: true, mode: remember ? "workspace" : "once", remember, ...identity };
     }
 
-    async remember(plan) {
+    _serialize(write) {
+        const next = this._writes.then(write);
+        this._writes = next.catch(() => {});
+        return next;
+    }
+
+    async remember(plan, assertCurrent = () => {}) {
         if (!this.canRemember(plan)) throw invalid("This Flash operation or probe supports one-time permission only");
         const identity = flashTrustIdentity(plan);
-        const native = plan.backend === "probe-rs";
+        const native = USB_CONFIRMATION_FORMATS.get(identity.backendId)?.requiresAttachment;
         if (native && !plan.native?.speedKhz) throw invalid("Native Flash permission requires a verified link");
-        await this.storage.update(this.storageKey, {
+        const entry = {
+            schemaVersion: FLASH_TRUST_SCHEMA,
+            backendId: identity.backendId,
             trustedAt: this.now(),
             identity: trustFingerprint(plan),
-            ...(native ? { attachmentIdentity: nativeAttachmentFingerprint(plan) } : {}),
+            ...(native ? { attachmentIdentity: attachmentFingerprint(plan, trustFingerprint) } : {}),
             target: { elfPath: identity.elfPath, target: identity.target, probe: identity.probe }
+        };
+        return this._serialize(async () => {
+            assertCurrent();
+            await this.storage.update(this.storageKey, entry);
+            try {
+                assertCurrent();
+            } catch (error) {
+                const stored = this._saved();
+                if (stored?.identity === entry.identity && stored.trustedAt === entry.trustedAt)
+                    await this.storage.update(this.storageKey, undefined);
+                throw error;
+            }
+            return this.status(plan);
         });
-        return this.status(plan);
     }
 
     async revokeTrust(plan) {
-        if (this.isTrusted(plan)) await this.storage.update(this.storageKey, undefined);
+        await this._serialize(async () => {
+            if (this.isTrusted(plan)) await this.storage.update(this.storageKey, undefined);
+        });
     }
 
     async reset() {
         this.pending.clear();
-        if (this.storage) await this.storage.update(this.storageKey, undefined);
+        if (this.storage) await this._serialize(() => this.storage.update(this.storageKey, undefined));
         return { scope: "workspace", trusted: false, saved: false };
     }
 }
 
 module.exports = {
     FlashAuthorization,
+    bindFlashPlan,
+    attachmentFingerprint,
+    assertObservedFlashIdentity,
     flashIdentity,
     flashTrustIdentity,
     fingerprint,

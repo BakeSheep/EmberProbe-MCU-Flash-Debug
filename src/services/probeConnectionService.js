@@ -67,6 +67,7 @@ class ProbeConnectionService {
         this.beforePrepare = options.beforePrepare || (() => {});
         this.onDriverUnsupported = options.onDriverUnsupported || (() => {});
         this.staleSessions = new WeakSet();
+        this.getBackendRouter = options.getBackendRouter || (() => null);
         this.runOpenOcd = options.runOpenOcd || runOpenOcdOnce;
         // Reading other probes' targets starts OpenOCD; only the extension host enables it (readTargetIdentity).
         this.identifyTarget = options.identifyTarget || null;
@@ -122,6 +123,7 @@ class ProbeConnectionService {
     // A simplified chip read on one probe: init, three identity reads and shutdown, without halting the target.
     async readTargetIdentity(request) {
         const connection = await this.prepareConnection(request);
+        request.assertCurrent?.();
         const monitor = targetCheckMonitor(null);
         await this.runOpenOcd({
             executable: request.executable || connection.openocd,
@@ -195,11 +197,12 @@ class ProbeConnectionService {
     async readListedTargets(probes, request) {
         if (!this.identifyTarget) return [];
         const configured = this.getConfig();
-        return Promise.all(
+        const readings = await Promise.all(
             probes.map(async ({ device, probe, probeSerial }) => {
                 let identity = null;
                 let reason;
                 try {
+                    request.assertCurrent?.();
                     identity = normalizeTargetIdentity(
                         await this.identifyTarget({
                             ...configured,
@@ -215,10 +218,13 @@ class ProbeConnectionService {
                     // Not readable now: the card shows no chip.
                     reason = error?.code;
                 }
-                this.rememberTargetReading(device, identity);
+
                 return [device.id, identity, identity ? undefined : reason || "TARGET_IDENTITY_UNAVAILABLE"];
             })
         );
+        request.assertCurrent?.();
+        for (const [index, { device }] of probes.entries()) this.rememberTargetReading(device, readings[index][1]);
+        return readings;
     }
 
     noteTargetMismatch(error) {
@@ -283,9 +289,27 @@ class ProbeConnectionService {
         };
     }
 
+    isStale(session) {
+        return Boolean(session && this.staleSessions.has(session));
+    }
+
+    markStale(session) {
+        if (session) this.staleSessions.add(session);
+    }
+
     markConfigurationChanged(sessions) {
+        const router = this.getBackendRouter?.();
         for (const session of sessions.filter(Boolean)) {
+            const backendId =
+                session.options?.backendId ||
+                session.backendId ||
+                session.options?.samplingBackend ||
+                session.options?.backend;
+            const registered = backendId ? router?.getBackend?.(backendId) : null;
+            const customChanged =
+                typeof registered?.isConnectionCurrent === "function" && !registered.isConnectionCurrent(session);
             if (
+                customChanged ||
                 (!session.options?.settingsIdentity && !session.options?.nativeIdentity) ||
                 this.settingsChanged(session)
             )
@@ -305,7 +329,7 @@ class ProbeConnectionService {
         const previous = session.options?.settingsIdentity;
         const configured = this.getConfig();
         return (
-            (session.options?.backend === "xrdap" &&
+            (session.options?.configuredXrDapSpec !== undefined &&
                 session.options.configuredXrDapSpec !== String(configured["xrdap.spec"] || "").trim()) ||
             (session.options?.nativeIdentity &&
                 JSON.stringify(session.options.nativeIdentity) !==

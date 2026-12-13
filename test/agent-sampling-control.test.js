@@ -25,6 +25,7 @@ const { WriteAuthorization } = require("../src/writeAuthorization");
 const { BackendRegistry } = require("../src/backends/registry");
 const { BackendRouter } = require("../src/backends/router");
 const { createOpenOcdBackend } = require("../src/backends/openocd");
+const { createXrDapBackend } = require("../src/backends/xrdap");
 
 class Session {
     constructor(options, handlers) {
@@ -120,7 +121,7 @@ async function testAgentTemporaryXrDap() {
             const device = fakeXrDap();
             const registry = new BackendRegistry();
             registry.register(createOpenOcdBackend(provider, { vscode }));
-            provider._backendRouter = new BackendRouter({ registry });
+
             provider._resolveTclPort = async () => assert.fail("Native XR-DAP does not need a Tcl port");
             const clock = new FakeClock();
             const address = 0x20000000;
@@ -129,12 +130,14 @@ async function testAgentTemporaryXrDap() {
             device.word(uid, 0x1234);
             provider._debugBridge.agentStatus = () => ({ state: "none" });
             provider._agentOps.clock = clock;
-            provider._agentOps._XrDapSamplingSession = class extends XrDapSamplingSession {
+            const Session = class extends XrDapSamplingSession {
                 constructor(options, handlers) {
                     assert.equal(provider._probeCoordinator.isActive("agentRead"), true);
                     super({ ...options, native: device.probe, clock }, handlers);
                 }
             };
+            registry.register(createXrDapBackend(provider, { vscode, XrDapSamplingSession: Session }));
+            provider._backendRouter = new BackendRouter({ registry });
             const connection = {
                 probe: "cmsis-dap.cfg",
                 target: "stm32f4x.cfg",

@@ -11,6 +11,7 @@ const { MAX_TARGET_TRANSACTION_MS, targetTransaction, validateTargetRequest } = 
 const OPERATIONS = ["start", "channels", "serverStart", "serverStop", "stop", "snapshot", "setMode"];
 // A transaction is a bounded command list; the controller splits larger channel sets across calls.
 const MAX_SERVER_COMMANDS = 16;
+const MAX_WRITE_BYTES = 1024;
 // An OpenOCD without the rtt command set cannot gain it by retrying. Other Tcl failures ("control block not found"
 // while the firmware initializes) may clear on their own, so the controller may retry them with backoff.
 const MISSING_RTT_SUPPORT = /invalid command name|unknown command/i;
@@ -174,4 +175,4 @@ async function rttControl(session, request, timeoutMs = 5000) {
     }
 }
 
-module.exports = { MAX_SERVER_COMMANDS, MISSING_RTT_SUPPORT, OPERATIONS, rttControl };
+module.exports = { MAX_SERVER_COMMANDS, MAX_WRITE_BYTES, MISSING_RTT_SUPPORT, OPERATIONS, rttControl };

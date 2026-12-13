@@ -2172,6 +2172,238 @@ function makeController(host, options = {}) {
             assert.strictEqual(statusError.i18nParams, undefined);
         }
     );
+
+    await scenario(
+        "Step 4: Bridged RTT own session keeps lease on partial stop failure and releases after retry confirms close",
+        async () => {
+            const { BridgedOpenOcdWrapper } = require("../src/backends/openocd/bridgedFacets");
+            const host = fakeHost();
+            let innerOk = true;
+            let endpointOk = false;
+            let innerStops = 0;
+            let endpointCloses = 0;
+            const wrapper = new BridgedOpenOcdWrapper(
+                { backendId: "mock-wireless" },
+                {},
+                {
+                    openEndpoint: async () => ({
+                        host: "127.0.0.1",
+                        port: 5520,
+                        close: async () => {
+                            endpointCloses++;
+                            return endpointOk;
+                        }
+                    }),
+                    createInner: () => ({
+                        start: async () => {},
+                        stop: async () => {
+                            innerStops++;
+                            return innerOk;
+                        }
+                    })
+                }
+            );
+            await wrapper.start();
+            const { controller } = makeController(host);
+            controller._ownSession = wrapper;
+            controller._lease = host._probeCoordinator.acquire("rtt");
+            controller.state = "running";
+            await assert.rejects(controller.stop(), { code: "PROBE_EXIT_UNCONFIRMED" });
+            assert.strictEqual(controller.state, "stop-failed");
+            assert.strictEqual(host._probeCoordinator.isActive("rtt"), true);
+            assert.strictEqual(controller._ownSession, wrapper);
+            assert.strictEqual(innerStops, 1);
+            assert.strictEqual(endpointCloses, 1);
+
+            endpointOk = true;
+            await controller.stop();
+            assert.strictEqual(controller.state, "stopped");
+            assert.strictEqual(host._probeCoordinator.anyActive(), false);
+            assert.strictEqual(controller._ownSession, null);
+            assert.strictEqual(innerStops, 1, "retry must not re-stop already closed inner RTT session");
+            assert.strictEqual(endpointCloses, 2);
+        }
+    );
+
+    await scenario(
+        "Batch 6B: RTT preflight overlay adoption invokes adopted facet factory and third mock backend routes independently",
+        async () => {
+            const { BackendRegistry } = require("../src/backends/registry");
+            const { BackendRouter } = require("../src/backends/router");
+
+            // 1. Overlay adoption must invoke adopted.facet.createOwnSession (NOT primary's factory) and validateOwnSession.
+            const host = fakeHost();
+            let primaryCreateCalls = 0;
+            let overlayCreateCalls = 0;
+            let overlayValidateCalls = 0;
+            let overlayTransportCalls = 0;
+            const registry = new BackendRegistry();
+            registry.register({
+                id: "primary-bus",
+                displayName: "Primary Bus",
+                activationMode: "workspace-selected",
+                transportKinds: ["virtual"],
+                facets: {
+                    rtt: {
+                        createTransport: () => assert.fail("primary transport must not be used after overlay adoption"),
+                        prepareOwnSessionOptions: async () => ({ bus: "primary", probe: "p1", target: "t1" }),
+                        createOwnSession: () => {
+                            primaryCreateCalls++;
+                            throw new Error("primary createOwnSession must not be called when overlay adopts RTT");
+                        }
+                    }
+                }
+            });
+            registry.register({
+                id: "overlay-accel",
+                displayName: "Overlay Accel",
+                activationMode: "auto-overlay",
+                overlayTargets: ["primary-bus"],
+                priority: 120,
+                transportKinds: ["virtual"],
+                facets: {
+                    rtt: {
+                        canHandle: (ctx) => ctx?.session?.options?.backendId === "overlay-accel",
+                        createTransport: () => {
+                            overlayTransportCalls++;
+                            let open = false;
+                            return {
+                                kind: "custom-stream",
+                                supportsStallWatchdog: false,
+                                startBlock: async () => ({ channels: oneChannel }),
+                                listChannels: async () => ({ channels: oneChannel }),
+                                openChannels: (_session, { onOpened, onConnected }) => {
+                                    open = true;
+                                    onOpened({ servers: [] });
+                                    onConnected(0);
+                                },
+                                isChannelConnected: () => open,
+                                allReceiversReady: () => open,
+                                write: (_down, data) => Buffer.from(data).length,
+                                cancelTimers() {},
+                                close: async () => {
+                                    open = false;
+                                }
+                            };
+                        },
+                        tryAdoptPreparedOwnSession: async (options, { exactBlock }) => {
+                            assert.strictEqual(exactBlock, true);
+                            return { options: { ...options, backendId: "overlay-accel", adopted: true } };
+                        },
+                        createOwnSession: (options) => {
+                            overlayCreateCalls++;
+                            return {
+                                options,
+                                canWrite: true,
+                                async start() {},
+                                async stop() {
+                                    return true;
+                                }
+                            };
+                        },
+                        validateOwnSession: (session) => {
+                            overlayValidateCalls++;
+                            assert.strictEqual(session.options.adopted, true);
+                        },
+                        inputIdentity: (options) => ({
+                            backend: "overlay-accel",
+                            probe: options.probe,
+                            target: options.target,
+                            anonymous: false
+                        })
+                    }
+                }
+            });
+            host._backendRouter = new BackendRouter({
+                registry,
+                getConfig: () => ({ get: (key, fb) => (key === "backend" ? "primary-bus" : fb) })
+            });
+            const { controller } = makeController(host);
+            await controller.start();
+            assert.strictEqual(primaryCreateCalls, 0);
+            assert.strictEqual(overlayCreateCalls, 1);
+            assert.strictEqual(overlayValidateCalls, 1);
+            assert.strictEqual(overlayTransportCalls, 1);
+            assert.strictEqual(controller.status().state, "running");
+            assert.deepStrictEqual(controller.inputConnectionIdentity(), {
+                backend: "overlay-accel",
+                probe: "p1",
+                target: "t1",
+                anonymous: false
+            });
+            assert.strictEqual(controller.write(0, "ping"), 4);
+            await controller.stop();
+
+            // 2. Third standalone workspace-selected RTT backend works without touching OpenOCD or probe-rs.
+            const thirdHost = fakeHost();
+            thirdHost._resolveOpenOcdPath = async () => assert.fail("third RTT backend must not resolve OpenOCD");
+            const writes = [];
+            let thirdOpen = false;
+            const thirdRegistry = new BackendRegistry();
+            thirdRegistry.register({
+                id: "mock-rtt-third",
+                displayName: "Mock RTT Third",
+                activationMode: "workspace-selected",
+                transportKinds: ["virtual"],
+                facets: {
+                    rtt: {
+                        createTransport: () => ({
+                            kind: "virtual-stream",
+                            supportsStallWatchdog: false,
+                            startBlock: async () => ({ channels: oneChannel }),
+                            listChannels: async () => ({ channels: oneChannel }),
+                            openChannels: (_session, { onOpened, onConnected, onData }) => {
+                                thirdOpen = true;
+                                onOpened({ servers: [] });
+                                onConnected(0);
+                                onData(0, Buffer.from("third-hello"));
+                            },
+                            isChannelConnected: () => thirdOpen,
+                            allReceiversReady: () => thirdOpen,
+                            write: (down, data) => {
+                                writes.push({ down, text: Buffer.from(data).toString("utf8") });
+                                return Buffer.from(data).length;
+                            },
+                            cancelTimers() {},
+                            close: async () => {
+                                thirdOpen = false;
+                            }
+                        }),
+                        prepareOwnSessionOptions: async () => ({ deviceId: "third-1", target: "CM4" }),
+                        createOwnSession: (options) => ({
+                            options,
+                            async start() {},
+                            async stop() {
+                                return true;
+                            }
+                        }),
+                        inputIdentity: (options) => ({
+                            backend: "mock-rtt-third",
+                            deviceId: options.deviceId,
+                            target: options.target,
+                            anonymous: false
+                        })
+                    }
+                }
+            });
+            thirdHost._backendRouter = new BackendRouter({
+                registry: thirdRegistry,
+                getConfig: () => ({ get: (key, fb) => (key === "backend" ? "mock-rtt-third" : fb) })
+            });
+            const { controller: thirdController } = makeController(thirdHost);
+            await thirdController.start();
+            assert.strictEqual(thirdController.read(0).data.toString("utf8"), "third-hello");
+            assert.strictEqual(thirdController.write(0, "ok\n"), 3);
+            assert.deepStrictEqual(writes, [{ down: 0, text: "ok\n" }]);
+            assert.deepStrictEqual(thirdController.inputConnectionIdentity(), {
+                backend: "mock-rtt-third",
+                deviceId: "third-1",
+                target: "CM4",
+                anonymous: false
+            });
+            await thirdController.stop();
+        }
+    );
     console.log("RTT controller tests passed");
 })().catch((error) => {
     console.error(error);

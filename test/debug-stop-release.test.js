@@ -7,6 +7,7 @@ const { DebugLifecycle } = require("../src/services/debugLifecycle");
 const { DebugSessionBridge } = require("../src/services/debugSessionBridge");
 const { DebugControlService } = require("../src/services/debugControlService");
 const { ProbeCoordinator } = require("../src/probeCoordinator");
+const { BridgedOpenOcdWrapper } = require("../src/backends/openocd/bridgedFacets");
 
 const ticks = async (count = 10) => {
     for (let i = 0; i < count; i++) await new Promise((resolve) => setImmediate(resolve));
@@ -217,6 +218,206 @@ function track(promise) {
         p.debugLaunch.terminatedSessionIds.add("s1");
         assert.strictEqual(p.debugLaunch.liveSession(), foreign);
     });
+
+    await scenario(
+        "Step 4 (B4/B5): BridgedOpenOcdWrapper preserves unclosed handles on failure, shares concurrent stops, handles partial cleanup, constructor errors, disconnect races, and cancels late openEndpoint",
+        async () => {
+            // 1. B4 + partial cleanup + consecutive failure then success + concurrent stop sharing.
+            let innerStopAttempts = 0;
+            let endpointCloseAttempts = 0;
+            let innerOk = false;
+            let endpointOk = false;
+            let releaseStop;
+            const wrapper = new BridgedOpenOcdWrapper(
+                { backendId: "mock-wireless" },
+                {},
+                {
+                    openEndpoint: async () => ({
+                        host: "127.0.0.1",
+                        port: 5511,
+                        close: async () => {
+                            endpointCloseAttempts++;
+                            return endpointOk;
+                        }
+                    }),
+                    createInner: () => ({
+                        start: async () => ({ gdbPort: 3333 }),
+                        stop: async () => {
+                            innerStopAttempts++;
+                            if (releaseStop) await new Promise((resolve) => (releaseStop = resolve));
+                            return innerOk;
+                        }
+                    })
+                }
+            );
+            await wrapper.start();
+            assert.strictEqual(wrapper.ready, true);
+            assert.strictEqual(wrapper.state, "ready");
+
+            // Concurrent stop() shares one in-flight attempt and both reject with PROBE_EXIT_UNCONFIRMED.
+            releaseStop = () => {};
+            const s1 = wrapper.stop();
+            const s2 = wrapper.stop();
+            await ticks(2);
+            releaseStop();
+            releaseStop = null;
+            await assert.rejects(s1, { code: "PROBE_EXIT_UNCONFIRMED" });
+            await assert.rejects(s2, { code: "PROBE_EXIT_UNCONFIRMED" });
+            assert.strictEqual(innerStopAttempts, 1);
+            assert.strictEqual(endpointCloseAttempts, 1);
+            assert.strictEqual(wrapper.state, "stop-failed");
+            assert.strictEqual(wrapper.stopped, false);
+
+            // Second retry while both still fail retries BOTH and still rejects PROBE_EXIT_UNCONFIRMED.
+            await assert.rejects(wrapper.stop(), { code: "PROBE_EXIT_UNCONFIRMED" });
+            assert.strictEqual(innerStopAttempts, 2);
+            assert.strictEqual(endpointCloseAttempts, 2);
+            assert.strictEqual(wrapper.state, "stop-failed");
+
+            // Partial cleanup: inner succeeds (attempt 3), endpoint still fails (attempt 3).
+            innerOk = true;
+            await assert.rejects(wrapper.stop(), { code: "PROBE_EXIT_UNCONFIRMED" });
+            assert.strictEqual(innerStopAttempts, 3);
+            assert.strictEqual(endpointCloseAttempts, 3);
+            assert.strictEqual(wrapper.state, "stop-failed");
+
+            // Final retry: inner is ALREADY closed so ONLY endpoint.close() runs (attempt 4); inner stays at 3!
+            endpointOk = true;
+            assert.strictEqual(await wrapper.stop(), true);
+            await assert.rejects(wrapper.start(), { code: "BRIDGE_SESSION_STOPPED" });
+            assert.strictEqual(innerStopAttempts, 3, "already-closed inner must not be stopped again");
+            assert.strictEqual(endpointCloseAttempts, 4);
+            assert.strictEqual(wrapper.state, "stopped");
+            assert.strictEqual(wrapper.stopped, true);
+
+            // 2. B5: Stopping during pending openEndpoint prevents createInner/inner.start and closes the late endpoint.
+            let resolveLateOpen;
+            let lateClosed = 0;
+            let lateInnerCreates = 0;
+            let lateInnerStarts = 0;
+            const lateWrapper = new BridgedOpenOcdWrapper(
+                { backendId: "mock-wireless" },
+                {},
+                {
+                    openEndpoint: () =>
+                        new Promise((resolve) => {
+                            resolveLateOpen = resolve;
+                        }),
+                    createInner: () => {
+                        lateInnerCreates++;
+                        return {
+                            start: async () => {
+                                lateInnerStarts++;
+                            },
+                            stop: async () => true
+                        };
+                    }
+                }
+            );
+            const lateStart = lateWrapper.start();
+            const lateStop = lateWrapper.stop();
+            resolveLateOpen({
+                host: "127.0.0.1",
+                port: 5512,
+                close: async () => {
+                    lateClosed++;
+                    return true;
+                }
+            });
+            const [startOutcome, stopOutcome] = await Promise.allSettled([lateStart, lateStop]);
+            assert.strictEqual(startOutcome.status, "rejected");
+            assert.strictEqual(stopOutcome.status, "fulfilled");
+            assert.strictEqual(lateInnerCreates, 0);
+            assert.strictEqual(lateInnerStarts, 0);
+            assert.strictEqual(lateClosed, 1);
+            assert.strictEqual(lateWrapper.ready, false);
+            assert.strictEqual(lateWrapper.stopped, true);
+
+            // 3. Constructor failure in createInner closes the already-opened endpoint.
+            let ctorEndpointCloses = 0;
+            const ctorFailWrapper = new BridgedOpenOcdWrapper(
+                { backendId: "mock-wireless" },
+                {},
+                {
+                    openEndpoint: async () => ({
+                        host: "127.0.0.1",
+                        port: 5513,
+                        close: async () => {
+                            ctorEndpointCloses++;
+                            return true;
+                        }
+                    }),
+                    createInner: () => {
+                        throw new Error("inner ctor boom");
+                    }
+                }
+            );
+            await assert.rejects(ctorFailWrapper.start(), /inner ctor boom/);
+            assert.strictEqual(ctorEndpointCloses, 1);
+            assert.strictEqual(ctorFailWrapper.ready, false);
+
+            // 4. Concurrent onDisconnect + manual stop() closes endpoint once and fires onDisconnect once.
+            let disconnectCount = 0;
+            let raceEndpointCloses = 0;
+            let raceInnerHandlers;
+            const raceWrapper = new BridgedOpenOcdWrapper(
+                { backendId: "mock-wireless" },
+                {
+                    onDisconnect: () => {
+                        disconnectCount++;
+                    }
+                },
+                {
+                    openEndpoint: async () => ({
+                        host: "127.0.0.1",
+                        port: 5514,
+                        close: async () => {
+                            raceEndpointCloses++;
+                            return true;
+                        }
+                    }),
+                    createInner: (_opts, handlers) => {
+                        raceInnerHandlers = handlers;
+                        return { start: async () => ({}), stop: async () => true };
+                    }
+                }
+            );
+            await raceWrapper.start();
+            raceInnerHandlers.onDisconnect(new Error("link dropped"));
+            assert.strictEqual(await raceWrapper.stop(), true);
+            assert.strictEqual(disconnectCount, 1);
+            assert.strictEqual(raceEndpointCloses, 1);
+
+            // 5. DebugLaunch.stopManagedServer treats a false stop() return as PROBE_EXIT_UNCONFIRMED and retains lease.
+            const { p, coordinator } = setup();
+            p._connectedProbes.assertDriverIdle = () => {};
+            p._agentOps.stopReadIfRunning = () => null;
+            let falseStopCalls = 0;
+            let allowClose = false;
+            const falseServer = {
+                state: "ready",
+                setSamplingEnabled() {},
+                async stop() {
+                    falseStopCalls++;
+                    if (!allowClose) {
+                        this.state = "stop-failed";
+                        return false;
+                    }
+                    this.state = "stopped";
+                    return true;
+                }
+            };
+            p.debugLaunch.managedServer = falseServer;
+            await assert.rejects(p.debugLaunch.stopManagedServer(), { code: "PROBE_EXIT_UNCONFIRMED" });
+            assert.strictEqual(p.debugLaunch.managedServer, falseServer);
+            assert.strictEqual(coordinator.isActive("debugServer"), true);
+            allowClose = true;
+            await p.debugLaunch.prepareProbe({ uri: {} });
+            assert.strictEqual(falseStopCalls, 2);
+            assert.strictEqual(p.debugLaunch.managedServer, null);
+            assert.strictEqual(coordinator.isActive("debugServer"), false);
+        }
+    );
 
     console.log("debug stop release tests passed");
 })().catch((error) => {

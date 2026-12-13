@@ -26,10 +26,21 @@ window.EmberProbeSidebarConfiguration = (() => {
         stopProbeSession: { label: { key: "sb.stop" }, command: "mcu-vscode.stopProbeSession" }
     };
     const BLOCKED_CONTROL = '[aria-disabled="true"][aria-describedby^="backend-notice-"]';
-    function create({ document, t, setNotice, clearNotice }) {
+    const BUILTIN_FIELD_COMMANDS = new Set([
+        "mcu-vscode.selectBackend",
+        "mcu-vscode.selectElf",
+        "mcu-vscode.selectDebugger",
+        "mcu-vscode.selectMcuCore",
+        "mcu-vscode.selectProbeRsChip"
+    ]);
+    function create({ document, t, setNotice, clearNotice, initialConfigFields = null, onCommand = null }) {
         const mcuConfigSection = document.getElementById("mcuConfigSection");
         const backendRow = '[data-command="mcu-vscode.selectBackend"]';
-        const state = { busy: false, notices: new Map() };
+        const state = {
+            busy: false,
+            notices: new Map(),
+            configFields: Array.isArray(initialConfigFields) ? initialConfigFields : null
+        };
         function describeControls(selector, id) {
             if (!selector) return;
             for (const control of document.querySelectorAll(selector)) {
@@ -42,18 +53,80 @@ window.EmberProbeSidebarConfiguration = (() => {
                 }
             }
         }
+        function syncDynamicFields(fields) {
+            const tree = mcuConfigSection?.querySelector(":scope > .tree");
+            if (!tree) return;
+            for (const existing of tree.querySelectorAll(".dynamic-config-field")) existing.remove();
+            if (!Array.isArray(fields)) return;
+            for (const field of fields) {
+                if (!field?.selectCommand || BUILTIN_FIELD_COMMANDS.has(field.selectCommand)) continue;
+                const button = document.createElement("button");
+                button.className = "tree-row dynamic-config-field";
+                button.dataset.command = field.selectCommand;
+                if (typeof onCommand === "function") {
+                    button.onclick = (event) => onCommand(field.selectCommand, event);
+                }
+                const copy = document.createElement("span");
+                copy.className = "row-copy";
+                const label = document.createElement("span");
+                if (field.labelKey) {
+                    label.dataset.i18n = field.labelKey;
+                    label.textContent = t(field.labelKey);
+                } else {
+                    label.textContent = field.label || field.id || "";
+                }
+                const small = document.createElement("small");
+                const value = field.value ? String(field.value) : "";
+                if (value) {
+                    small.textContent = value;
+                    small.title = value;
+                } else {
+                    small.dataset.i18n = "common.notSelected";
+                    small.textContent = t("common.notSelected");
+                }
+                copy.append(label, small);
+                button.append(copy);
+                if (field.required === false) {
+                    const tag = document.createElement("span");
+                    tag.className = "tag";
+                    tag.dataset.i18n = "common.optional";
+                    tag.textContent = t("common.optional");
+                    button.append(tag);
+                }
+                tree.append(button);
+            }
+        }
         function renderBackend(message, busy = state.busy) {
             if (!message) return;
+            const hasFields = Array.isArray(message.configFields);
+            if (hasFields) state.configFields = message.configFields;
+            const fieldCommands = hasFields
+                ? new Set(message.configFields.map((field) => field.selectCommand).filter(Boolean))
+                : null;
             const backendValue = mcuConfigSection?.querySelector(`${backendRow} small`);
-            const native = message.backend === "probe-rs";
-            if (backendValue) backendValue.textContent = message.displayName || (native ? "probe-rs" : "OpenOCD");
-            const openocdTargetRow = mcuConfigSection?.querySelector('[data-command="mcu-vscode.selectMcuCore"]');
-            if (openocdTargetRow) openocdTargetRow.hidden = native;
-            const probeRsChipRow = mcuConfigSection?.querySelector('[data-command="mcu-vscode.selectProbeRsChip"]');
-            if (probeRsChipRow) probeRsChipRow.hidden = !native;
+            if (backendValue && (message.displayName || message.backend))
+                backendValue.textContent = message.displayName || message.backend;
+            if (hasFields) {
+                const openocdTargetRow = mcuConfigSection?.querySelector('[data-command="mcu-vscode.selectMcuCore"]');
+                if (openocdTargetRow) openocdTargetRow.hidden = !fieldCommands.has("mcu-vscode.selectMcuCore");
+                const probeRsChipRow = mcuConfigSection?.querySelector('[data-command="mcu-vscode.selectProbeRsChip"]');
+                if (probeRsChipRow) probeRsChipRow.hidden = !fieldCommands.has("mcu-vscode.selectProbeRsChip");
+                const debuggerField = message.configFields.find((field) => field?.id === "debugger");
+                const debuggerRow = mcuConfigSection?.querySelector(".debugger-config-row");
+                if (debuggerRow)
+                    debuggerRow.hidden = message.hideDebuggerRow === true || debuggerField?.hidden === true;
+                syncDynamicFields(state.configFields);
+                for (const field of message.configFields) {
+                    if (field?.selectCommand && field.value !== undefined && field.id !== "debugger")
+                        showConfigValue(`[data-command="${field.selectCommand}"]`, field.value);
+                }
+            } else if (typeof message.hideDebuggerRow === "boolean") {
+                const debuggerRow = mcuConfigSection?.querySelector(".debugger-config-row");
+                if (debuggerRow) debuggerRow.hidden = message.hideDebuggerRow;
+            }
             const autoDetect = mcuConfigSection?.querySelector(".auto-row small");
-            if (autoDetect) {
-                autoDetect.dataset.i18n = native ? "sb.autoDetectProbeRsDesc" : "sb.autoDetectDesc";
+            if (autoDetect && message.autoDetectDescriptionKey) {
+                autoDetect.dataset.i18n = message.autoDetectDescriptionKey;
                 autoDetect.textContent = t(autoDetect.dataset.i18n);
             }
             if (message.chip !== undefined)
@@ -84,8 +157,22 @@ window.EmberProbeSidebarConfiguration = (() => {
             for (const [id, { area }] of state.notices) if (!next.has(id)) clearNotice(area, id);
             for (const [id, { area, reason, action, level }] of next) {
                 const prev = state.notices.get(id);
-                if (prev && prev.action === action && prev.level === level && state.busy === busy) continue;
-                const button = NOTICE_ACTIONS[action];
+                if (
+                    prev &&
+                    JSON.stringify(prev.action) === JSON.stringify(action) &&
+                    prev.level === level &&
+                    state.busy === busy
+                )
+                    continue;
+                const button =
+                    typeof action === "string"
+                        ? NOTICE_ACTIONS[action]
+                        : action && typeof action === "object" && typeof action.command === "string" && action.command
+                          ? {
+                                label: action.labelKey ? { key: action.labelKey } : action.label || action.command,
+                                command: action.command
+                            }
+                          : null;
                 setNotice(area, id, {
                     level,
                     text: { key: reason },
@@ -110,14 +197,28 @@ window.EmberProbeSidebarConfiguration = (() => {
             },
             true
         );
+        function activeTargetCommand() {
+            if (Array.isArray(state.configFields)) {
+                const target = state.configFields.find((field) => field?.id !== "debugger" && field?.selectCommand);
+                if (target) return target.selectCommand;
+            }
+            const probeRsChipRow = mcuConfigSection?.querySelector('[data-command="mcu-vscode.selectProbeRsChip"]');
+            return probeRsChipRow && !probeRsChipRow.hidden
+                ? "mcu-vscode.selectProbeRsChip"
+                : "mcu-vscode.selectMcuCore";
+        }
         function configurationIncomplete() {
             if (!mcuConfigSection) return false;
-            const commands = [
-                "mcu-vscode.selectElf",
-                "mcu-vscode.selectDebugger",
-                configName(backendRow) === "probe-rs" ? "mcu-vscode.selectProbeRsChip" : "mcu-vscode.selectMcuCore"
-            ];
-            return commands.some((command) => {
+            const commands = new Set(["mcu-vscode.selectElf"]);
+            if (Array.isArray(state.configFields)) {
+                for (const field of state.configFields) {
+                    if (field?.required !== false && field?.selectCommand) commands.add(field.selectCommand);
+                }
+            } else {
+                commands.add("mcu-vscode.selectDebugger");
+                commands.add(activeTargetCommand());
+            }
+            return [...commands].some((command) => {
                 const row = mcuConfigSection.querySelector(`[data-command="${command}"]`);
                 const value = row?.querySelector("small");
                 return !value || value.dataset.i18n === "common.notSelected" || !value.textContent.trim();
@@ -144,13 +245,13 @@ window.EmberProbeSidebarConfiguration = (() => {
             let shown = "";
             if (!configurationIncomplete()) {
                 // OpenOCD names targets in lower case ("stm32f4x"); the family reads as STM32F4x.
-                const native = configName(backendRow) === "probe-rs";
-                const chip = configName(
-                    `[data-command="${native ? "mcu-vscode.selectProbeRsChip" : "mcu-vscode.selectMcuCore"}"]`
-                );
-                const probe = configName(".debugger-config-row");
-                const family = chip === chip.toLowerCase() ? chip.toUpperCase().replace(/X$/, "x") : chip;
-                shown = `${family} · ${PROBE_NAMES.find(([pattern]) => pattern.test(probe))?.[1] || probe}`;
+                const targetCommand = activeTargetCommand();
+                const chip = targetCommand ? configName(`[data-command="${targetCommand}"]`) : "";
+                const debuggerRow = mcuConfigSection?.querySelector(".debugger-config-row");
+                const probe = debuggerRow && !debuggerRow.hidden ? configName(".debugger-config-row") : "";
+                const family = chip && chip === chip.toLowerCase() ? chip.toUpperCase().replace(/X$/, "x") : chip;
+                const probeLabel = probe ? PROBE_NAMES.find(([pattern]) => pattern.test(probe))?.[1] || probe : "";
+                shown = [family, probeLabel].filter(Boolean).join(" · ");
             }
             summary.textContent = shown;
             summary.title = shown;

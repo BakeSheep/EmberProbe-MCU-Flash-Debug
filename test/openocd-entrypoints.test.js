@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { createHash } = require("crypto");
 const { EventEmitter } = require("events");
 const { PassThrough } = require("stream");
 const shared = require("../src/openocdScripts");
@@ -586,6 +587,106 @@ const { ChipInfoService } = require("../src/services/chipInfoService");
             } finally {
                 fs.rmSync(temp, { recursive: true, force: true });
             }
+        }
+    );
+
+    await scenario("Ordinary USB downloads keep the complete fa6e5d7 launch arguments and Tcl", async () => {
+        // Each digest covers four full argv arrays in speed/transport order, including the complete Tcl program.
+        const baseline = {
+            "stlink.cfg": "73676c3a8d21c7cf5732e343def95a81e1d35bc7333ceaa2f9392509aa636a39",
+            "jlink.cfg": "0a35096ace0fdb124baff296cd7dca8ad385f0e1e42022f988b220fa937adc40",
+            "cmsis-dap.cfg": "f1384c5d5a2060b7e2d16f383ca61d1606e0f63ac0ed33f54ae7dcb7659264e5"
+        };
+        for (const [probe, expected] of Object.entries(baseline)) {
+            const digest = createHash("sha256");
+            const usbRunner = loadModule("src/openocdRunner.js", {
+                "./openocdScripts": {
+                    ...scripts,
+                    resolveOpenOcdLaunch: () => ({
+                        ...scripts.resolveOpenOcdLaunch(),
+                        probePath: "/scripts/interface/" + probe
+                    })
+                },
+                child_process: {
+                    spawn(_executable, args) {
+                        captured.push(args);
+                        throw new Error("captured USB arguments");
+                    }
+                }
+            });
+            for (const adapterSpeedKhz of [0, 4000]) {
+                for (const transport of ["auto", "swd"]) {
+                    const request = {
+                        executable: "fake",
+                        probe,
+                        transport,
+                        adapterSpeedKhz,
+                        target: options.target,
+                        elf: "/fw.elf"
+                    };
+                    await assert.rejects(
+                        usbRunner.runOpenOcd(vscode, request, () => {}),
+                        /captured USB arguments/
+                    );
+                    const args = captured.at(-1);
+                    assert.ok(args.includes(workArea));
+                    assert.ok(!args.some((arg) => /cmsis-dap tcp|reset_config/.test(arg)));
+                    digest.update(JSON.stringify(args));
+                }
+            }
+            assert.strictEqual(digest.digest("hex"), expected, probe);
+        }
+    });
+
+    await scenario(
+        "Bridged TCP runOpenOcd preserves hadTcpPeekWouldBlock timeout diagnosis while mistaken flags leave USB intact",
+        async () => {
+            const tcpRunner = loadModule("src/openocdRunner.js", {
+                "./openocdScripts": {
+                    ...scripts,
+                    resolveOpenOcdLaunch: () => ({
+                        executable: "fake",
+                        scriptsRoot: "/scripts",
+                        cwd: "/scripts",
+                        probePath: "/scripts/interface/cmsis-dap-tcp.cfg",
+                        targetPath: "/scripts/target/stm32f4x.cfg"
+                    })
+                },
+                child_process: {
+                    spawn: () => {
+                        const child = new EventEmitter();
+                        child.stdout = new PassThrough();
+                        child.stderr = new PassThrough();
+                        child.exitCode = null;
+                        child.signalCode = null;
+                        child.kill = () => {};
+                        process.nextTick(() => {
+                            child.stderr.write(
+                                "Error: CMSIS-DAP: error reading header\n" +
+                                    "Error on socket 'peek_socket': WSAGetLastError==10035\n"
+                            );
+                            child.exitCode = 1;
+                            child.emit("close", 1);
+                        });
+                        return child;
+                    }
+                }
+            });
+            await assert.rejects(
+                tcpRunner.runOpenOcd(
+                    vscode,
+                    {
+                        executable: "fake",
+                        elf: "/fw.elf",
+                        probe: "cmsis-dap-tcp.cfg",
+                        target: "stm32f4x.cfg",
+                        backendKind: "tcp",
+                        cmsisDapTcp: { host: "127.0.0.1", port: 5511 }
+                    },
+                    () => {}
+                ),
+                { code: "OPENOCD_CONNECTION_TIMEOUT" }
+            );
         }
     );
 

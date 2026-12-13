@@ -376,6 +376,54 @@ async function main() {
     delete provider._webviewRenders;
     provider.updateView = async () => {};
 
+    await scenario(
+        "target scan checks the operation again before touching a probe and before caching results",
+        async () => {
+            const { createProvider } = require("./helpers/load-provider");
+            const fixture = createProvider();
+            const scanHost = fixture.provider;
+            const probes = scanHost._connectedProbes;
+            let active = "openocd";
+            const change = (id) => {
+                active = id;
+                scanHost._backendRouter.observeConfiguration();
+            };
+            fixture.vscode.workspace.getConfiguration = () => ({ get: (k, d) => (k === "backend" ? active : d) });
+            await fixture.context.workspaceState.update("mcu.debugger", "cmsis-dap.cfg");
+            await fixture.context.workspaceState.update("mcu.mcuCore", "stm32f4x.cfg");
+            const device = dap("audit-radio", "ABC");
+            probes._listProbes = async () => ({ available: true, devices: [device] });
+            const scan = () => probes.scanTargets({}, { interactive: true });
+            let reads = 0;
+            const service = scanHost._probeConnectionService;
+            service.identifyTarget = async () => {
+                reads++;
+                change("probe-rs");
+                return f407;
+            };
+            try {
+                for (const restore of [false, true]) {
+                    change("openocd");
+                    scanHost._resolveOpenOcdPath = async () => {
+                        change("probe-rs");
+                        if (restore) change("openocd");
+                        return "fixture";
+                    };
+                    assert.strictEqual((await scan()).reason, "PROBE_CONFIGURATION_CHANGED");
+                    assert.strictEqual(reads, 0);
+                }
+                scanHost._resolveOpenOcdPath = async () => "fixture";
+                assert.strictEqual((await scan()).reason, "PROBE_CONFIGURATION_CHANGED");
+                assert.strictEqual(reads, 1);
+                assert.strictEqual(service.targetReadings.size, 0);
+                assert.strictEqual(scanHost._probeCoordinator.anyActive(), false);
+                assert.strictEqual((await scan()).reason, "BACKEND_UNSUPPORTED");
+            } finally {
+                await fixture.dispose();
+            }
+        }
+    );
+
     // Refresh reads the chip on every probe it can open, each with its own interface script, all at once.
     const requests = [];
     let readers = 0;
@@ -617,6 +665,269 @@ async function main() {
             } finally {
                 connected.refresh = origRefresh;
             }
+        }
+    );
+
+    await scenario(
+        "A2: primary backend owns operable inventory and error state; inactive OpenOCD never backfills probe-rs",
+        async () => {
+            const { BackendRouter, createDefaultBackendRegistry } = require("../src/backends");
+            const { ConnectedProbes } = require("../src/services/connectedProbes");
+            const usbA = { id: "usb-a", family: "cmsis-dap", name: "DAP-A", serial: "0001", vid: "0d28", pid: "0204" };
+            const usbB = { id: "usb-b", family: "stlink", name: "ST-B", serial: "0002", vid: "0483", pid: "374b" };
+
+            const makeConnected = (listProbesWithSystem) => {
+                const cfg = { get: (key, fallback) => (key === "backend" ? "probe-rs" : fallback) };
+                const vscode = { workspace: { getConfiguration: () => cfg } };
+                const host = {
+                    _commandContext: () => ({ cwd: process.cwd() }),
+                    _nativeSamplingService: { listProbesWithSystem },
+                    _context: { workspaceState: { get: () => undefined }, globalState: { get: () => undefined } },
+                    _probeDriverService: { reconcileInventory: (inv) => inv }
+                };
+                const registry = createDefaultBackendRegistry(host, { vscode });
+                const router = new BackendRouter({ registry, getConfig: () => cfg });
+                host._backendRouter = router;
+                return new ConnectedProbes(host, {
+                    vscode,
+                    listProbes: async () => ({ available: true, devices: [{ ...usbA }, { ...usbB }] })
+                });
+            };
+
+            // 1. Helper missing: PROBE_RS_NOT_INSTALLED, available=false, empty devices.
+            const missing = makeConnected(async () => {
+                throw Object.assign(new Error("helper missing"), { code: "PROBE_RS_NOT_INSTALLED" });
+            });
+            const missingInv = await missing.scan();
+            assert.strictEqual(missingInv.available, false);
+            assert.strictEqual(missingInv.error?.code, "PROBE_RS_NOT_INSTALLED");
+            assert.deepStrictEqual(missingInv.devices, []);
+
+            // 2. Native catalog empty while system USB has devices: stays empty.
+            const empty = makeConnected(async () => ({ available: true, devices: [] }));
+            const emptyInv = await empty.scan();
+            assert.strictEqual(emptyInv.available, true);
+            assert.deepStrictEqual(emptyInv.devices, []);
+
+            // 3. Partial enumeration: filtered usbB is never backfilled by inactive OpenOCD.
+            const partial = makeConnected(async () => ({ available: true, partial: true, devices: [{ ...usbA }] }));
+            const partialInv = await partial.scan();
+            assert.strictEqual(partialInv.available, true);
+            assert.strictEqual(partialInv.partial, true);
+            assert.deepStrictEqual(
+                partialInv.devices.map((d) => d.id),
+                [usbA.id]
+            );
+
+            // 4. Duplicate serials marked nativeAmbiguous stay authoritative with alias editing disabled.
+            const dup = makeConnected(async () => ({
+                available: true,
+                devices: [{ ...usbA, nativeAmbiguous: true }]
+            }));
+            const dupInv = await dup.scan();
+            assert.strictEqual(dupInv.devices.length, 1);
+            assert.strictEqual(dupInv.devices[0].nativeAmbiguous, true);
+            const dupView = dup.view(dupInv);
+            assert.strictEqual(dupView.devices.length, 1);
+            assert.strictEqual(dupView.devices[0].canEditAlias, false);
+        }
+    );
+
+    await scenario(
+        "A3-A6: contributed cards isolate physical USB selection, preserve attributes, and host validates card actions",
+        async () => {
+            const { BackendRouter, createDefaultBackendRegistry } = require("../src/backends");
+            const { ConnectedProbes } = require("../src/services/connectedProbes");
+            const { CACHE_KEYS } = require("../src/cacheKeys");
+            const { render } = require("./helpers/render-webview");
+            const { getModernWebviewContent } = require("../src/modernView");
+
+            const usbDevice = { id: "fixture-usb", family: "cmsis-dap", name: "USB DAP", serial: "01" };
+            const wirelessCard = {
+                id: "fixture-radio",
+                family: "cmsis-dap",
+                serial: "02",
+                title: "Remote Radio",
+                selectable: false,
+                icon: "wifi",
+                cardActions: [
+                    {
+                        id: "pair",
+                        label: "Pair",
+                        command: "forged",
+                        messageType: "host-only",
+                        payload: { secret: "host-only" }
+                    },
+                    { id: "blocked", disabled: true, disabledWhenBusy: false }
+                ]
+            };
+            let activeBackend = "openocd";
+            let actionCalls = [];
+            let selectProbeCalls = 0;
+            let activeOperation = false;
+            let generation = 1;
+            const cfg = { get: (k, f) => (k === "backend" ? activeBackend : f) };
+            const vscode = { workspace: { getConfiguration: () => cfg } };
+            const wsState = new Map([[CACHE_KEYS.debugger, "cmsis-dap.cfg"]]);
+            const host = {
+                _commandContext: () => ({ cwd: process.cwd() }),
+                _context: {
+                    workspaceState: {
+                        get: (k, f) => (wsState.has(k) ? wsState.get(k) : f),
+                        update: async (k, v) => (v === undefined ? wsState.delete(k) : wsState.set(k, v))
+                    },
+                    globalState: { get: () => undefined, update: async () => {} }
+                },
+                _probeDriverService: { reconcileInventory: (inv) => inv },
+                _probeCoordinator: { anyActive: () => activeOperation },
+                _samplingConfiguration: {
+                    currentGeneration: () => generation,
+                    assertGeneration: (g) => {
+                        if (g !== generation)
+                            throw Object.assign(new Error("changed"), { code: "PROBE_CONFIGURATION_CHANGED" });
+                    }
+                },
+                _assertConnectionEditable: () => {
+                    if (activeOperation) throw Object.assign(new Error("busy"), { code: "PROBE_CONFIGURATION_BUSY" });
+                },
+                _t: (k) => k
+            };
+            const registry = createDefaultBackendRegistry(host, { vscode });
+            registry.register({
+                id: "mock-wireless",
+                displayName: "Mock Wireless",
+                activationMode: "workspace-selected",
+                transportKinds: ["tcp"],
+                facets: {
+                    discovery: {
+                        listPassiveProbes: async () => [{ ...wirelessCard }],
+                        selectProbe: async () => {
+                            selectProbeCalls++;
+                        },
+                        handleCardAction: async (req) => {
+                            actionCalls.push(req);
+                            return { ok: true };
+                        }
+                    }
+                }
+            });
+            registry.register({
+                id: "broken-contributor",
+                displayName: "Broken",
+                activationMode: "workspace-selected",
+                transportKinds: ["tcp"],
+                facets: {
+                    discovery: {
+                        listPassiveProbes() {
+                            throw new Error("sync contributor crash");
+                        }
+                    }
+                }
+            });
+            const router = new BackendRouter({ registry, getConfig: () => cfg });
+            host._backendRouter = router;
+            const connected = new ConnectedProbes(host, {
+                vscode,
+                listProbes: async () => ({ available: true, devices: [{ ...usbDevice }] })
+            });
+
+            const posted = [];
+            host._webviewView = { webview: { postMessage: (m) => posted.push(m) } };
+            // A3 & A6: same-family wireless card + sync-throwing contributor leave USB selection as "selected".
+            const view = await connected.refresh();
+            assert.strictEqual(view.state, "selected");
+            assert.strictEqual(view.deviceId, usbDevice.id);
+
+            // A4: contributed card retains routing, icon, actions, selectable=false, and canEditAlias=false.
+            const radio = view.devices.find((d) => d.id === wirelessCard.id);
+            assert.deepStrictEqual(
+                [radio?.backendId, radio?.icon, radio?.cardActions?.[0]?.id, radio?.selectable, !!radio?.canEditAlias],
+                ["mock-wireless", "wifi", "pair", false, false]
+            );
+            await assert.rejects(connected.editAlias(wirelessCard.id), { i18nKey: "probe.aliasUnavailable" });
+
+            // Unselectable card cannot be selected and never invokes selectProbe.
+            await assert.rejects(connected.select(wirelessCard.id), { code: "PROBE_SELECTION_REQUIRED" });
+            assert.strictEqual(selectProbeCalls, 0);
+
+            // Webview card action emits only { type: "probeCardAction", backendId, deviceId, actionId } (no forged payload/cmd).
+            const webview = render(
+                getModernWebviewContent({ elf: "a.elf", debugger: "cmsis-dap.cfg", mcu: "m.cfg" }, "en")
+            );
+            try {
+                webview.send({ type: "connectedProbes", ...view });
+                const btn = webview.document.querySelector('button.probe-card-action[data-action-id="pair"]');
+                assert.ok(btn, "card action button must render");
+                assert.ok(
+                    webview.document.querySelector('button.probe-card-action[data-action-id="blocked"]').disabled
+                );
+                assert.ok(posted.some((m) => m.type === "connectedProbes"));
+                for (const item of [posted, view, await connected.scan()])
+                    assert.doesNotMatch(JSON.stringify(item), /host-only|forged|requiresEditableConnection/);
+                assert.strictEqual(btn.dataset.payload, undefined, "raw payload must not live on DOM");
+                btn.click();
+                assert.deepStrictEqual(webview.messages.at(-1), {
+                    type: "probeCardAction",
+                    backendId: "mock-wireless",
+                    deviceId: wirelessCard.id,
+                    actionId: "pair"
+                });
+                webview.assertHealthy();
+            } finally {
+                webview.close();
+            }
+
+            // Host card action verification: rejects forged backend/action/payload/busy/stale, accepts valid request.
+            await assert.rejects(
+                connected.runCardAction({ backendId: "openocd", deviceId: wirelessCard.id, actionId: "pair" }),
+                { code: "PROBE_ACTION_FORBIDDEN" }
+            );
+            await assert.rejects(
+                connected.runCardAction({ backendId: "mock-wireless", deviceId: wirelessCard.id, actionId: "forged" }),
+                { code: "PROBE_ACTION_FORBIDDEN" }
+            );
+            await assert.rejects(
+                connected.runCardAction({
+                    backendId: "mock-wireless",
+                    deviceId: wirelessCard.id,
+                    actionId: "pair",
+                    payload: { secret: "attacker" }
+                }),
+                { code: "PROBE_ACTION_INVALID" }
+            );
+            activeOperation = true;
+            await assert.rejects(
+                connected.runCardAction({ backendId: "mock-wireless", deviceId: wirelessCard.id, actionId: "pair" }),
+                { code: "PROBE_BUSY" }
+            );
+            activeOperation = false;
+            await connected.runCardAction({
+                backendId: "mock-wireless",
+                deviceId: wirelessCard.id,
+                actionId: "pair"
+            });
+            assert.strictEqual(actionCalls.length, 1);
+            assert.deepStrictEqual(actionCalls[0].action.payload, { secret: "host-only" });
+            const request = { backendId: "mock-wireless", deviceId: wirelessCard.id, actionId: "pair" };
+            await assert.rejects(connected.runCardAction({ ...request, actionId: "blocked" }), {
+                code: "PROBE_ACTION_FORBIDDEN"
+            });
+            connected.publish({ available: true, devices: [] });
+            await assert.rejects(connected.runCardAction(request), { code: "PROBE_ACTION_FORBIDDEN" });
+            assert.strictEqual(actionCalls.length, 1);
+            await connected.refresh();
+
+            generation++;
+            await assert.rejects(
+                connected.runCardAction({ backendId: "mock-wireless", deviceId: wirelessCard.id, actionId: "pair" }),
+                { code: "PROBE_CONFIGURATION_CHANGED" }
+            );
+
+            // A5: switching active backend to mock-wireless returns its own devices in scan().
+            activeBackend = "mock-wireless";
+            const primaryInv = await connected.scan();
+            assert.strictEqual(primaryInv.available, true);
+            assert.ok(primaryInv.devices.some((d) => d.id === wirelessCard.id && d.backendId === "mock-wireless"));
         }
     );
     console.log("Connected probe selection tests passed");

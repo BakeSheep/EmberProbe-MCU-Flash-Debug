@@ -14,22 +14,14 @@ const net = require("net");
 const { SYSTEM_CLOCK } = require("../samplingClock");
 const { rttStartSettings, resolveControlBlock } = require("../rttControlBlock");
 const { RttBuffer } = require("../rttBuffer");
-const { MAX_SERVER_COMMANDS } = require("../rttControl");
+const { MAX_SERVER_COMMANDS, MAX_WRITE_BYTES } = require("../rttControl");
 const { findFreePort } = require("../liveWatch");
 const { writableRamSectionRanges } = require("./liveWatchService");
 const { CACHE_KEYS } = require("../cacheKeys");
 const { serializeError } = require("./errorEnvelope");
-const {
-    prepareXrDapConnection,
-    xrDapSessionConfig,
-    nativeOnlyXrDapSpec,
-    canFallbackXrDap
-} = require("../xrdapControllerHelper");
 const { backendConnectionIdentity } = require("../backends/contract");
-const { isProbeRsOptions } = require("./hardwareBackend");
-const { NativeRttTransport } = require("../backends/probeRs/rttTransport");
-const { OpenOcdRttTransport, MAX_WRITE_BYTES } = require("../backends/openocd/rttTransport");
-const { XrDapRttTransport } = require("../backends/xrdap/rttTransport");
+const { createDefaultBackendRouter } = require("../backends");
+const { sessionPolicyFor } = require("./samplingSessionLauncher");
 
 // The firmware may need several rounds after reset before the control block and its channels appear.
 const START_FIRST_DELAY_MS = 200;
@@ -62,10 +54,6 @@ const STALL_POLLING_FACTOR = 4; // A slow polling interval needs a longer quiet 
 const rttError = (code, message, details) =>
     Object.assign(new Error(message), { code, ...(details ? { details } : {}) });
 const probeBusy = (message) => Object.assign(new Error(message), { code: "PROBE_BUSY", retryable: true });
-const nativeHelperRequired = () =>
-    Object.assign(rttError("BACKEND_UNSUPPORTED", "Update the probe-rs helper to use RTT"), {
-        i18nKey: "backend.rttHelperRequired"
-    });
 
 // Preserve structured diagnostics for the UI while stripping live-sampling-only i18n keys.
 function formatRttError(error) {
@@ -138,38 +126,61 @@ class RttController {
         this._modeConnectTimer = null;
         this._metricsBusy = false;
         this._rates = new Map();
+        this._fallbackRouter = null;
         this.targetTelemetry = { available: false, reason: "RTT_NOT_RUNNING", sampledAt: null, channels: [] };
+    }
+
+    _router() {
+        return (
+            this.host._backendRouter ||
+            (this._fallbackRouter ??= createDefaultBackendRouter(this.host, {
+                vscode: this._vscode,
+                ManagedOpenOcdSession: this._ManagedOpenOcdSession
+            }))
+        );
+    }
+
+    _sessionBackendId(session) {
+        return (
+            session?.options?.backendId ||
+            session?.backendId ||
+            session?.options?.backend ||
+            session?.options?.samplingBackend ||
+            this._router().activeBackend().id
+        );
+    }
+
+    _sessionBackend(session) {
+        if (!session) return null;
+        return this._router().getBackend?.(this._sessionBackendId(session)) || null;
+    }
+
+    _sessionRttFacet(session) {
+        return this._sessionBackend(session)?.facets?.rtt || null;
+    }
+
+    _usesTargetEpochControl() {
+        return (
+            this._transport?.usesTargetEpochControl === true ||
+            this._sessionRttFacet(this._hostSession)?.usesTargetEpochControl === true
+        );
+    }
+
+    _usesHostSend() {
+        return this._usesTargetEpochControl() || this._transport?.usesHostSend === true;
     }
 
     _resolveTransport(session) {
         if (this._injectedTransport) return this._injectedTransport;
-        const operation = this.host._backendRouter?.requireOperation("rtt", { session });
-        if (operation) {
-            return operation.facet.createTransport({
-                clock: this.clock,
-                net: this.net,
-                findFreePort: this._findFreePort,
-                host: this.host,
-                session,
-                control: (op, options) => this._nativeControl(op, options),
-                enqueue: (poll) => this._enqueue(poll)
-            });
-        }
-        if (session.options?.backend === "xrdap" || session.options?.backendId === "xrdap")
-            return new XrDapRttTransport(
-                this.clock,
-                (op, options) => this._nativeControl(op, options),
-                (poll) => this._enqueue(poll)
-            );
-        if (
-            isProbeRsOptions(session.options) ||
-            (session.capabilities?.rtt === true && !session.capabilities?.rttTransport)
-        )
-            return new NativeRttTransport(this.clock);
-        return new OpenOcdRttTransport({
+        const operation = this._router().requireOperation("rtt", { session });
+        return operation.facet.createTransport({
             clock: this.clock,
             net: this.net,
-            findFreePort: this._findFreePort
+            findFreePort: this._findFreePort,
+            host: this.host,
+            session,
+            control: (op, options) => this._nativeControl(op, options),
+            enqueue: (poll) => this._enqueue(poll)
         });
     }
 
@@ -211,7 +222,7 @@ class RttController {
             pollingIntervalMs: this._runSettings?.pollingIntervalMs ?? null,
             targetDroppedBytes: null,
             targetTelemetry: this.targetTelemetry,
-            ...(this._nativeHost() ? { targetEpoch } : {}),
+            ...(this._usesTargetEpochControl() ? { targetEpoch } : {}),
             recovery: this.recovery,
             servers,
             buffers: [...this._buffers.entries()].map(([channel, buffer]) => ({
@@ -240,7 +251,7 @@ class RttController {
             throw rttError("RTT_NOT_RUNNING", `RTT is ${this.state || "stopped"}`, { state: this.state });
         const down = this.channels?.up?.find((entry) => entry.index === channel)?.downChannel ?? channel;
         const hasDownBuffer = !!this.channels?.down?.some((entry) => entry.index === down && entry.size > 0);
-        if (this._nativeHost() || this._transport instanceof NativeRttTransport) {
+        if (this._usesHostSend()) {
             if (!this._transport.allReceiversReady())
                 throw rttError("RTT_CHANNEL_DISCONNECTED", `RTT channel ${down} has no data connection`, { channel });
             if (!hasDownBuffer)
@@ -264,15 +275,15 @@ class RttController {
     }
 
     _sendNative(channel, bytes, expectedTargetEpoch) {
-        const xr = this._nativeHost();
-        if (this._queued >= MAX_SERVER_COMMANDS || (xr && this._nativeInputPending))
+        const epochControl = this._usesTargetEpochControl();
+        if (this._queued >= MAX_SERVER_COMMANDS || (epochControl && this._nativeInputPending))
             throw rttError("RTT_INPUT_BUSY", "RTT input queue is full", { channel });
         const run = this._attachRun;
         const interrupts = this._interrupts;
         const generation = this.host._samplingConfiguration?.currentGeneration?.();
         const session = this._session();
         const epoch = expectedTargetEpoch ?? session.targetEpoch;
-        if (xr) this._nativeInputPending = true;
+        if (epochControl) this._nativeInputPending = true;
         const pending = this._enqueue(async () => {
             if (generation !== undefined) this.host._samplingConfiguration.assertGeneration(generation, "rtt");
             if (
@@ -282,7 +293,7 @@ class RttController {
                 !this._transport?.allReceiversReady?.()
             )
                 throw rttError("RTT_CANCELLED", "The RTT attachment changed before sending input");
-            if (xr) {
+            if (epochControl) {
                 const result = await this._nativeControl("input", { channel, data: bytes }, epoch);
                 return result.bytesWritten;
             }
@@ -294,34 +305,30 @@ class RttController {
                 });
             return result.written;
         });
-        return xr ? pending.finally(() => (this._nativeInputPending = false)) : pending;
+        return epochControl ? pending.finally(() => (this._nativeInputPending = false)) : pending;
     }
 
     currentNativeSession() {
-        return isProbeRsOptions(this._hostSession?.options) ? this._hostSession : null;
+        return this._sessionRttFacet(this._hostSession)?.usesNativeChipSession === true ? this._hostSession : null;
     }
     nativeInputIdentity() {
         const options = this._hostSession?.options;
-        const native = isProbeRsOptions(options) && options.native;
-        if (!native) return null;
-        return {
-            backend: "probe-rs",
-            elfPath: native.elf,
-            elfSha256: native.elfSha256,
-            probe: `${native.vendorId.toString(16)}:${native.productId.toString(16)}:${native.serial}`,
-            target: native.chip,
-            transport: native.protocol
-        };
+        if (!options) return null;
+        return this._sessionRttFacet(this._hostSession)?.nativeInputIdentity?.(options) || null;
     }
     inputConnectionIdentity() {
-        const native = this.nativeInputIdentity();
-        if (native) return { ...native, anonymous: false };
         const options = this._hostSession?.options;
         if (!options) return null;
-        const backendId = options.backendId || this._hostSession?.backendId || options.backend || "openocd";
-        if (backendId !== "openocd" && backendId !== "xrdap" && backendId !== "probe-rs") {
-            const backend = this.host._backendRouter?.getBackend?.(backendId);
-            const identity = backend ? backendConnectionIdentity(backend, options, { required: false }) : null;
+        const backendId = this._sessionBackendId(this._hostSession);
+        const backend = this._router().getBackend?.(backendId);
+        if (typeof backend?.facets?.rtt?.inputIdentity === "function") {
+            const customIdentity = backend.facets.rtt.inputIdentity(options);
+            if (customIdentity) return customIdentity;
+        }
+        const native = this.nativeInputIdentity();
+        if (native) return { ...native, anonymous: false };
+        if (backend) {
+            const identity = backendConnectionIdentity(backend, options, { required: false });
             if (!identity) return { backend: backendId, anonymous: true };
             return {
                 backend: identity.backendId,
@@ -333,19 +340,7 @@ class RttController {
                 anonymous: identity.anonymous === true
             };
         }
-        const backend = options.backend === "xrdap" || backendId === "xrdap" ? "xrdap" : "openocd";
-        const selection = options.selectionIdentity || {};
-        const probeSerial = selection.serial || options.probeSerial || "";
-        const endpoint = selection.endpoint || options.endpoint || "";
-        const anonymous = selection.anonymous === true || options.anonymous === true;
-        return {
-            backend,
-            ...(options.probe ? { probe: String(options.probe) } : {}),
-            ...(probeSerial ? { probeSerial: String(probeSerial) } : {}),
-            ...(endpoint ? { endpoint: String(endpoint) } : {}),
-            ...(options.target ? { target: String(options.target) } : {}),
-            anonymous
-        };
+        return { backend: backendId, anonymous: true };
     }
 
     // Manual start. Resolves once the attachment is launched; the retry ladder finishes in the background and
@@ -365,45 +360,54 @@ class RttController {
             const interrupts = this._interrupts;
             const settings = rttStartSettings(this._settings(), origin);
             let selection = this._selectHost(settings);
-            this.host._backendRouter?.assertAvailable("rtt", { session: selection?.session });
+            const router = this._router();
+            router.assertAvailable("rtt", { session: selection?.session });
+            if (!this.host._backendRouter) this.host._samplingConfiguration?.assertAvailable?.("rtt");
             if (
                 !selection &&
                 this.host._sampling?.running &&
-                this.host._sampling.session?.options?.backend === "xrdap"
+                this._sessionRttFacet(this.host._sampling.session)?.requiresWritableAndExactBlock === true &&
+                typeof this.host._sampling.shareWithRtt === "function"
             ) {
                 await this.host._sampling.shareWithRtt();
                 selection = this._selectHost(settings);
                 if (interrupts !== this._interrupts) return this.status();
             }
+            if (selection?.error) throw selection.error;
             if (selection?.blocked === "sampling-incompatible") {
-                const router = this.host._backendRouter;
                 const sampling = this.host._sampling;
-                const currentId = sampling.session.options?.backendId || sampling.session.backendId;
-                if (router?.getBackend(currentId)?.activationMode !== "auto-overlay")
+                const currentId = this._sessionBackendId(sampling.session);
+                if (router.getBackend(currentId)?.activationMode !== "auto-overlay")
                     throw rttError("BACKEND_UNSUPPORTED", "The active sampling session cannot share RTT");
-                router.assertAvailable("rtt", { allowOverlay: false });
-                router.assertAvailable("sampling", {
-                    allowOverlay: false,
-                    host: this.host,
-                    activeItems: sampling.activeReadPlan()
-                });
-                this.switchingSamplingHost = true;
-                try {
-                    await sampling.refreshSamplingPlan();
-                } finally {
-                    this.switchingSamplingHost = false;
+                const rttRoute = router.resolveFacet("rtt");
+                if (rttRoute.backend?.id === currentId && typeof rttRoute.facet?.createOwnSession === "function") {
+                    await sampling.stop();
+                    selection = null;
+                    if (interrupts !== this._interrupts) return this.status();
+                } else {
+                    router.assertAvailable("rtt", { allowOverlay: false });
+                    router.assertAvailable("sampling", {
+                        allowOverlay: false,
+                        host: this.host,
+                        activeItems: sampling.activeReadPlan()
+                    });
+                    this.switchingSamplingHost = true;
+                    try {
+                        await sampling.refreshSamplingPlan();
+                    } finally {
+                        this.switchingSamplingHost = false;
+                    }
+                    selection = this._selectHost();
+                    if (interrupts !== this._interrupts) {
+                        this._autoHost = selection?.session;
+                        return this.status();
+                    }
+                    if (!selection?.session)
+                        throw rttError("BACKEND_UNSUPPORTED", "No compatible sampling session is available for RTT");
                 }
-                selection = this._selectHost();
-                if (interrupts !== this._interrupts) {
-                    this._autoHost = selection?.session;
-                    return this.status();
-                }
-                if (!selection?.session)
-                    throw rttError("BACKEND_UNSUPPORTED", "No compatible sampling session is available for RTT");
             }
             if (selection?.blocked === "multicore")
                 throw rttError("RTT_MULTICORE_UNSUPPORTED", "RTT control is unavailable for multicore debug sessions");
-            if (selection?.blocked === "native-sampling") throw nativeHelperRequired();
             if (selection?.blocked) throw probeBusy("The debug server is starting; start RTT once it is ready");
             // A start that cannot get a session leaves a pending controller as it was: its intent to restore the
             // owned session and its settle timer survive, so the wait still ends in a resume.
@@ -598,10 +602,6 @@ class RttController {
         }
     }
 
-    _nativeHost() {
-        return this._hostSession?.options?.backend === "xrdap";
-    }
-
     _selectHost(settings = this._runSettings) {
         const managed = this.host.debugLaunch?.managedServer;
         if (managed && !managed.stopped) {
@@ -618,15 +618,21 @@ class RttController {
         if (this.host._sampling?.running && this.host._sampling.session) {
             const session = this.host._sampling.session;
             if (this.host._sampling.closing) return null;
+            const rttFacet = this._sessionRttFacet(session);
             if (
-                session.options?.backend === "xrdap" &&
+                rttFacet?.requiresWritableAndExactBlock === true &&
                 (!session.canWrite || !this._hasExactBlock(settings || this._settings()))
             )
                 return null;
-            if (session.capabilities?.rtt === false)
-                return {
-                    blocked: isProbeRsOptions(session.options) ? "native-sampling" : "sampling-incompatible"
-                };
+            if (session.capabilities?.rtt === false) {
+                const customError =
+                    typeof rttFacet?.incompatibleSamplingError === "function"
+                        ? rttFacet.incompatibleSamplingError(session)
+                        : null;
+                return customError
+                    ? { blocked: "sampling-error", error: customError }
+                    : { blocked: "sampling-incompatible" };
+            }
             return { session, source: "live-watch" };
         }
         return null;
@@ -771,7 +777,7 @@ class RttController {
             isInterrupted: () => this._interrupts !== interrupts
         });
         if (
-            this._transport instanceof NativeRttTransport &&
+            this._transport?.updatesExactBlockFromStartResult === true &&
             !this._block.exact &&
             Number.isSafeInteger(result?.address)
         )
@@ -905,13 +911,12 @@ class RttController {
             onChannelLost: (channel, error) => {
                 void this._enqueue(() => {
                     if (run !== this._attachRun || this.state !== "running") return;
-                    if (
-                        this._nativeHost() &&
-                        (error?.details?.resultUnknown ||
-                            !["RTT_INVALID_LAYOUT", "RTT_IDENTITY_CHANGED", "XRDAP_ITEM"].includes(error?.code))
-                    )
-                        return this._fail(error);
-                    return this._nativeHost() || this._transport instanceof NativeRttTransport
+                    if (this._usesTargetEpochControl()) {
+                        const recoverable = this._transport?.recoverableChannelLostCodes || [];
+                        if (error?.details?.resultUnknown || !recoverable.includes(error?.code))
+                            return this._fail(error);
+                    }
+                    return this._usesTargetEpochControl() || this._transport?.recoversChannelLostViaStall === true
                         ? this._recoverStall(run, channel)
                         : this._recoverChannel(run, channel);
                 });
@@ -960,7 +965,7 @@ class RttController {
         const elf = this._readElf({});
         const identity = JSON.stringify({
             connection,
-            ...(this._nativeHost() ? { targetEpoch: session.targetEpoch } : {}),
+            ...(this._usesTargetEpochControl() ? { targetEpoch: session.targetEpoch } : {}),
             probe: state.get(CACHE_KEYS.debugger),
             target: state.get(CACHE_KEYS.mcuCore),
             elfPath: state.get(CACHE_KEYS.elfPath),
@@ -1166,43 +1171,13 @@ class RttController {
         await this._reconcile();
     }
 
-    async _ownSessionOptions() {
-        const { cwd } = this.host._commandContext();
-        const common = { isolated: true, cwd, adaptiveAdapterSpeed: false, intervalMs: 10000 };
-        if (this.host._samplingConfiguration?.status?.()?.backend === "probe-rs")
-            return { ...common, ...(await this.host._nativeSamplingService.prepareStandalone(cwd)) };
-        const debuggerCfg =
-            this.host._context.workspaceState.get(CACHE_KEYS.debugger) ||
-            (await this.host._probeConnectionService.resolveProbe());
-        const mcuCore = this.host._context.workspaceState.get(CACHE_KEYS.mcuCore);
-        if (!debuggerCfg || !mcuCore)
-            throw rttError("CONFIG_INCOMPLETE", "Select the probe and target before starting RTT");
-        const configuration = this._vscode.workspace.getConfiguration("emberprobe");
-        const executable = await this.host._resolveOpenOcdPath(configuration.get("openocdPath", "openocd"));
-        if (!executable) throw rttError("OPENOCD_NOT_READY", "OpenOCD is not available");
-        const connection = await this.host._probeConnectionService.prepare({
-            executable,
-            probe: debuggerCfg,
-            target: mcuCore,
-            sampling: true
-        });
-        return {
-            executable,
-            transport: configuration.get("transport", "auto"),
-            probe: debuggerCfg,
-            target: mcuCore,
-            ...connection,
-            ...common
-        };
-    }
-
     // Starts the lightweight standalone session RTT owns when no other session holds the probe.
     async _startOwnSession() {
-        const resolved = this.host._backendRouter?.requireOperation("rtt");
+        const router = this._router();
+        const resolved = router.requireOperation("rtt");
         if (
-            resolved &&
-            (typeof resolved.facet.prepareOwnSessionOptions !== "function" ||
-                typeof resolved.facet.createOwnSession !== "function")
+            typeof resolved.facet.prepareOwnSessionOptions !== "function" ||
+            typeof resolved.facet.createOwnSession !== "function"
         )
             throw rttError("BACKEND_UNSUPPORTED", `Backend ${resolved.backend.id} requires a running host for RTT`);
         if (
@@ -1218,7 +1193,14 @@ class RttController {
             let session;
             const handlers = {
                 onConnectionConfirmed: () => {
-                    if (!isProbeRsOptions(session.options) && !lease.released && this._ownSession === session)
+                    const policy = sessionPolicyFor(session);
+                    if (
+                        policy.recordConnectionSuccess === true &&
+                        session?.capabilities?.recordConnectionSuccess !== false &&
+                        session?.options?.recordConnectionSuccess !== false &&
+                        !lease.released &&
+                        this._ownSession === session
+                    )
                         void this.host._probeConnectionService.recordSuccess(session.options);
                 },
                 onDisconnect: () => {
@@ -1230,58 +1212,46 @@ class RttController {
             };
             const assertCurrent = () => {
                 if (lease.released) throw rttError("RTT_CANCELLED", "The RTT session was cancelled");
-                if (resolved) this.host._backendRouter.assertOperationCurrent(resolved, "rtt");
-                else this.host._samplingConfiguration?.assertAvailable("rtt");
+                router.assertOperationCurrent(resolved, "rtt");
+                if (!this.host._backendRouter) this.host._samplingConfiguration?.assertAvailable?.("rtt");
             };
-            const start = async (options) => {
+            const start = async (route, options) => {
                 assertCurrent();
-                session = resolved
-                    ? resolved.facet.createOwnSession(options, handlers, this._ManagedOpenOcdSession)
-                    : new this._ManagedOpenOcdSession(options, handlers);
+                session = route.facet.createOwnSession(options, handlers, this._ManagedOpenOcdSession);
                 this._ownSession = session;
                 await session.start();
                 assertCurrent();
             };
             assertCurrent();
-            const options = resolved
-                ? {
-                      ...(await resolved.facet.prepareOwnSessionOptions({
-                          host: this.host,
-                          deferTclPort: resolved.backend.id === "openocd"
-                      })),
-                      backendId: resolved.backend.id
-                  }
-                : await this._ownSessionOptions();
-            const openOcd = (!resolved || resolved.backend.id === "openocd") && !isProbeRsOptions(options);
-            if (openOcd) {
-                const config = this._vscode.workspace.getConfiguration("emberprobe");
-                const exact = this._hasExactBlock(this._runSettings);
-                const prepared = exact
-                    ? await prepareXrDapConnection(options, config, this.host._probeConnectionService.runOpenOcd)
-                    : options;
-                const xr = exact && xrDapSessionConfig(prepared, config);
-                if (xr) {
+            const options = {
+                ...(await resolved.facet.prepareOwnSessionOptions({
+                    host: this.host,
+                    deferTclPort: resolved.facet.deferTclPort === true
+                })),
+                backendId: resolved.backend.id
+            };
+            if (typeof router.tryAdoptPreparedRtt === "function") {
+                const exactBlock = this._hasExactBlock(this._runSettings);
+                const adopted = await router.tryAdoptPreparedRtt(resolved.backend, options, { exactBlock });
+                if (adopted?.options && typeof adopted.facet?.createOwnSession === "function") {
                     try {
-                        await start({ ...xr, backendId: "xrdap" });
-                        if (!session.canWrite)
-                            throw rttError("XRDAP_UNSUPPORTED_FIRMWARE", "XR-DAP RTT needs a writable probe");
+                        await start(adopted, adopted.options);
+                        adopted.facet.validateOwnSession?.(session);
                     } catch (error) {
-                        if (!session || !canFallbackXrDap(xr, error)) throw error;
+                        if (!session || !adopted.isFallbackError?.(error)) throw error;
                         if ((await session.stop({ discardPending: true })) === false) throw this._exitUnconfirmed();
                         session = this._ownSession = null;
                     }
-                } else if (nativeOnlyXrDapSpec(prepared, config)) {
-                    throw rttError("RTT_XRDAP_UNSUPPORTED", "The XR-DAP endpoint requires an exact RTT control block");
                 }
             }
             if (!session) {
-                if (openOcd && options.port === undefined) {
-                    const config = this._vscode.workspace.getConfiguration("emberprobe");
-                    options.port = await this.host._resolveTclPort(config);
-                }
-                await start(options);
+                const finalOptions =
+                    typeof resolved.facet.finalizeOwnSessionOptions === "function"
+                        ? await resolved.facet.finalizeOwnSessionOptions(options, { host: this.host })
+                        : options;
+                await start(resolved, finalOptions);
+                resolved.facet.validateOwnSession?.(session);
             }
-            if (isProbeRsOptions(session.options) && session.capabilities?.rtt !== true) throw nativeHelperRequired();
             this._hostSession = session;
             this.source = "own-session";
         } catch (error) {

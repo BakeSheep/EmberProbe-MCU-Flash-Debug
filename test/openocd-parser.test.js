@@ -331,4 +331,68 @@ scenario("Fallback cause ignores Tcl exit traceback and benign Info chatter when
     assert.doesNotMatch(diagnosis.message, /shutdown error|Unable to match requested speed/);
 });
 
+scenario(
+    "Unified Windows TCP peek_socket 10035 drain filter preserves real errors, orphans, and per-run isolation",
+    () => {
+        const {
+            createTcpPeekDrainFilter,
+            diagnoseOpenOcdFailure: diagnose
+        } = require("../src/hardware/openocdDiagnostics");
+        assert.strictEqual(typeof createTcpPeekDrainFilter, "function");
+
+        const kept = [];
+        const tcpFilter = createTcpPeekDrainFilter({ enabled: true, onLine: (line) => kept.push(line) });
+        tcpFilter.feed("Error: CMSIS-DAP: error reading header");
+        tcpFilter.feed("Error on socket 'peek_socket': WSAGetLastError==10035");
+        tcpFilter.feed("Error: CMSIS-DAP: error reading header");
+        tcpFilter.feed("Error: CMSIS-DAP: error reading header");
+        tcpFilter.feed("Error on socket 'peek_socket': WSAGetLastError==10035");
+        tcpFilter.feed("Error: CMSIS-DAP: error reading header");
+        tcpFilter.feed("Error on socket 'peek_socket': Connection reset by peer");
+        tcpFilter.feed("Error: CMSIS-DAP: error reading header");
+        tcpFilter.flush();
+        assert.strictEqual(tcpFilter.hadTcpPeekWouldBlock, true);
+        assert.deepStrictEqual(kept, [
+            "Error: CMSIS-DAP: error reading header",
+            "Error: CMSIS-DAP: error reading header",
+            "Error on socket 'peek_socket': Connection reset by peer",
+            "Error: CMSIS-DAP: error reading header"
+        ]);
+
+        // Separate runs never pair across connections.
+        const run1Lines = [];
+        const run2Lines = [];
+        const run1 = createTcpPeekDrainFilter({ enabled: true, onLine: (line) => run1Lines.push(line) });
+        const run2 = createTcpPeekDrainFilter({ enabled: true, onLine: (line) => run2Lines.push(line) });
+        run1.feed("Error: CMSIS-DAP: error reading header");
+        run2.feed("Error on socket 'peek_socket': WSAGetLastError==10035");
+        run1.flush();
+        run2.flush();
+        assert.deepStrictEqual(run1Lines, ["Error: CMSIS-DAP: error reading header"]);
+        assert.strictEqual(run1.hadTcpPeekWouldBlock, false);
+        assert.deepStrictEqual(run2Lines, []);
+        assert.strictEqual(run2.hadTcpPeekWouldBlock, true);
+
+        // Ordinary USB runs never filter TCP drain noise.
+        const usbLines = [];
+        const usbFilter = createTcpPeekDrainFilter({ enabled: false, onLine: (line) => usbLines.push(line) });
+        usbFilter.feed("Error: CMSIS-DAP: error reading header");
+        usbFilter.feed("Error on socket 'peek_socket': WSAGetLastError==10035");
+        usbFilter.flush();
+        assert.strictEqual(usbFilter.hadTcpPeekWouldBlock, false);
+        assert.deepStrictEqual(usbLines, [
+            "Error: CMSIS-DAP: error reading header",
+            "Error on socket 'peek_socket': WSAGetLastError==10035"
+        ]);
+
+        // Ordinary USB probe with mistakenly passed backendKind: "tcp" does not strip header errors.
+        const usbDiag = diagnose(
+            ["Error: CMSIS-DAP: error reading header", "Error on socket 'peek_socket': WSAGetLastError==10035"],
+            { probe: "stlink.cfg", backendKind: "tcp", exitCode: 1 }
+        );
+        assert.notStrictEqual(usbDiag.code, "OPENOCD_CONNECTION_TIMEOUT");
+        assert.ok(usbDiag.details.openocdTail.includes("Error: CMSIS-DAP: error reading header"));
+    }
+);
+
 console.log("OpenOCD parser tests passed");

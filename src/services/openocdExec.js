@@ -1,7 +1,16 @@
 "use strict";
-const { buildOpenOcdConfigArgs, openOcdEnvironment, resolveOpenOcdLaunch } = require("../openocdScripts");
+const {
+    buildOpenOcdOneShotArgs,
+    isTcpPeekDrainContext,
+    openOcdEnvironment,
+    resolveOpenOcdLaunch
+} = require("../openocdScripts");
 
-const { diagnoseOpenOcdFailure, connectionDetails } = require("../hardware/openocdDiagnostics");
+const {
+    diagnoseOpenOcdFailure,
+    connectionDetails,
+    createTcpPeekDrainFilter
+} = require("../hardware/openocdDiagnostics");
 const { effectiveFlashDiagnosticLines } = require("../hardware/openocdFlash");
 const { spawn } = require("child_process");
 const { createLineDecoder } = require("../toolOutput");
@@ -39,18 +48,7 @@ function runOpenOcdOnce(options) {
     } catch (error) {
         return Promise.reject(error);
     }
-    const args = [
-        ...buildOpenOcdConfigArgs(launch, options.transport, options),
-        "-c",
-        "bindto 127.0.0.1",
-        "-c",
-        "tcl_port disabled",
-        "-c",
-        "gdb_port disabled",
-        "-c",
-        "telnet_port disabled"
-    ];
-    for (const command of commands) args.push("-c", command);
+    const args = buildOpenOcdOneShotArgs(launch, options.transport, options, commands);
     const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 15000;
     const tailLimit = Number(options.tailLimit) > 0 ? Number(options.tailLimit) : 20;
     const spawnImpl = options.spawnImpl || spawn;
@@ -71,6 +69,10 @@ function runOpenOcdOnce(options) {
 
         const openocdTail = [];
         const diagnosticLines = [];
+        const tcpDrainFilter = createTcpPeekDrainFilter({
+            enabled: isTcpPeekDrainContext(options, launch),
+            onLine: (clean) => recordLine(clean)
+        });
         const pending = {
             stdout: createLineDecoder((line) => handleLine(line)),
             stderr: createLineDecoder((line) => handleLine(line))
@@ -86,9 +88,14 @@ function runOpenOcdOnce(options) {
             // A failed target check ends OpenOCD before the operation; report it instead of the exit status.
             if (!error) error = targetCheck.error();
             const effectiveLines = effectiveFlashDiagnosticLines(diagnosticLines);
+            const diagDetails = {
+                ...connectionDetails(options),
+                ...(options.backendKind ? { backendKind: options.backendKind } : {}),
+                ...(tcpDrainFilter.hadTcpPeekWouldBlock ? { hadTcpPeekWouldBlock: true } : {})
+            };
             if (error) {
                 if (["OPENOCD_TIMEOUT", "OPENOCD_OUTPUT_LIMIT"].includes(error.code)) {
-                    const diagnostic = diagnoseOpenOcdFailure(effectiveLines, connectionDetails(options));
+                    const diagnostic = diagnoseOpenOcdFailure(effectiveLines, diagDetails);
                     Object.assign(error, {
                         stage: diagnostic.stage,
                         retryable: false,
@@ -103,21 +110,24 @@ function runOpenOcdOnce(options) {
                     openocdTail: openocdTail.slice(),
                     commands: commands.slice(),
                     diagnostic: diagnoseOpenOcdFailure(effectiveLines, {
-                        ...connectionDetails(options),
+                        ...diagDetails,
                         executable: launch.executable,
                         exitCode,
                         signal: signal || null
                     })
                 });
         };
-        const handleLine = (raw) => {
-            const clean = String(raw).replace(ANSI_RE, "").replace(/\r/g, "").trim();
-            if (!clean) return;
+        const recordLine = (clean) => {
             targetCheck.line(clean);
             diagnosticLines.push(clean);
             openocdTail.push(clean.slice(0, 500));
             if (openocdTail.length > tailLimit) openocdTail.shift();
             if (typeof options.onLine === "function") options.onLine(clean);
+        };
+        const handleLine = (raw) => {
+            const clean = String(raw).replace(ANSI_RE, "").replace(/\r/g, "").trim();
+            if (!clean) return;
+            tcpDrainFilter.feed(clean);
         };
         const consume = (stream, chunk) => {
             if (terminalError) return;
@@ -168,6 +178,7 @@ function runOpenOcdOnce(options) {
         });
         child.on("close", (code, signal) => {
             for (const stream of ["stdout", "stderr"]) pending[stream].end();
+            tcpDrainFilter.flush();
             finish(terminalError, code, signal);
         });
     });

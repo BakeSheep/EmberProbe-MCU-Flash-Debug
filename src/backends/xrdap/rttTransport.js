@@ -4,11 +4,16 @@ const { MAX_SERVER_COMMANDS } = require("../../rttControl");
 
 class XrDapRttTransport {
     constructor(clock, control, enqueue) {
+        this.kind = "native-stream";
         this.clock = clock;
         this.control = control;
         this.enqueue = enqueue;
         this.maxChannels = MAX_SERVER_COMMANDS;
         this.supportsStallWatchdog = false;
+        this.usesHostSend = true;
+        this.usesTargetEpochControl = true;
+        this.recoversChannelLostViaStall = true;
+        this.recoverableChannelLostCodes = Object.freeze(["RTT_INVALID_LAYOUT", "RTT_IDENTITY_CHANGED", "XRDAP_ITEM"]);
         this.channels = [];
     }
     startBlock(_session, { pollingIntervalMs, isInterrupted }) {

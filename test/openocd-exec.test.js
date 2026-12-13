@@ -216,6 +216,106 @@ function resolver(executable = "openocd") {
         ownedChild.emit("close", null);
         await rejected;
     }
+
+    // Verified bridged TCP filters paired 10035 drain noise, keeps orphans, and diagnoses pure 10035 as timeout.
+    const tcpResolver = () => ({
+        executable: "openocd",
+        scriptsRoot: "/trusted/openocd/scripts",
+        cwd: "/trusted/openocd/scripts",
+        probePath: "/trusted/openocd/scripts/interface/cmsis-dap-tcp.cfg",
+        targetPath: "/trusted/openocd/scripts/target/stm32f4x.cfg"
+    });
+    const pure10035Lines = [];
+    const pure10035Child = fakeChild();
+    const pure10035 = await runOpenOcdOnce({
+        executable: "openocd",
+        probe: "cmsis-dap-tcp.cfg",
+        target: "stm32f4x.cfg",
+        backendKind: "tcp",
+        cmsisDapTcp: { host: "127.0.0.1", port: 5511 },
+        resetConfig: "none",
+        resolveLaunch: tcpResolver,
+        buildCommands: () => ["init"],
+        onLine: (line) => pure10035Lines.push(line),
+        spawnImpl: (_file, args) => {
+            assert.ok(args.includes("cmsis-dap tcp host 127.0.0.1"));
+            assert.ok(args.includes("reset_config none"));
+            process.nextTick(() => {
+                pure10035Child.stderr.write(
+                    "Error: CMSIS-DAP: error reading header\n" +
+                        "Error on socket 'peek_socket': WSAGetLastError==10035\n"
+                );
+                pure10035Child.emit("close", 1);
+            });
+            return pure10035Child;
+        }
+    });
+    assert.deepStrictEqual(pure10035Lines, []);
+    assert.deepStrictEqual(pure10035.openocdTail, []);
+    assert.strictEqual(pure10035.diagnostic.code, "OPENOCD_CONNECTION_TIMEOUT");
+
+    const orphanLines = [];
+    const orphanChild = fakeChild();
+    const orphan = await runOpenOcdOnce({
+        executable: "openocd",
+        probe: "cmsis-dap-tcp.cfg",
+        target: "stm32f4x.cfg",
+        backendKind: "tcp",
+        cmsisDapTcp: { host: "127.0.0.1", port: 5511 },
+        resolveLaunch: tcpResolver,
+        buildCommands: () => ["init"],
+        onLine: (line) => orphanLines.push(line),
+        spawnImpl: () => {
+            process.nextTick(() => {
+                orphanChild.stderr.write("Error: CMSIS-DAP: error reading header\n");
+                orphanChild.emit("close", 1);
+            });
+            return orphanChild;
+        }
+    });
+    assert.deepStrictEqual(orphanLines, ["Error: CMSIS-DAP: error reading header"]);
+    assert.deepStrictEqual(orphan.openocdTail, ["Error: CMSIS-DAP: error reading header"]);
+
+    // Ordinary USB run ignores mistakenly passed TCP/resetConfig flags and never strips drain lines.
+    const mistakenUsbLines = [];
+    const mistakenUsbChild = fakeChild();
+    let mistakenUsbArgs = null;
+    await runOpenOcdOnce({
+        executable: "openocd",
+        probe: "stlink.cfg",
+        target: "stm32f4x.cfg",
+        backendKind: "tcp",
+        resetConfig: "none",
+        resolveLaunch: () => ({
+            executable: "openocd",
+            scriptsRoot: "/trusted/openocd/scripts",
+            cwd: "/trusted/openocd/scripts",
+            probePath: "/trusted/openocd/scripts/interface/stlink.cfg",
+            targetPath: "/trusted/openocd/scripts/target/stm32f4x.cfg"
+        }),
+        buildCommands: () => ["init"],
+        onLine: (line) => mistakenUsbLines.push(line),
+        spawnImpl: (_file, args) => {
+            mistakenUsbArgs = args;
+            process.nextTick(() => {
+                mistakenUsbChild.stderr.write(
+                    "Error: CMSIS-DAP: error reading header\n" +
+                        "Error on socket 'peek_socket': WSAGetLastError==10035\n"
+                );
+                mistakenUsbChild.emit("close", 1);
+            });
+            return mistakenUsbChild;
+        }
+    });
+    assert.strictEqual(
+        mistakenUsbArgs.some((arg) => /cmsis-dap tcp|reset_config/.test(arg)),
+        false,
+        "mistaken bridged options on USB must not emit cmsis-dap tcp or reset_config"
+    );
+    assert.deepStrictEqual(mistakenUsbLines, [
+        "Error: CMSIS-DAP: error reading header",
+        "Error on socket 'peek_socket': WSAGetLastError==10035"
+    ]);
     console.log("OpenOCD one-shot executor tests passed");
 })().catch((error) => {
     console.error(error);

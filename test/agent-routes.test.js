@@ -250,7 +250,18 @@ const { scenario } = require("./helpers/scenario");
                         scans++;
                         return {
                             available: true,
-                            devices: [{ id: "probe-rs:0483:3748:001", family: "stlink", vid: "0483", pid: "3748" }]
+                            cards: [
+                                { id: "wireless", cardActions: [{ id: "test", payload: { secret: "host-only" } }] }
+                            ],
+                            devices: [
+                                {
+                                    id: "probe-rs:0483:3748:001",
+                                    family: "stlink",
+                                    vid: "0483",
+                                    pid: "3748",
+                                    cardActions: [{ id: "pair", payload: { secret: "host-only" } }]
+                                }
+                            ]
                         };
                     },
                     selectedDeviceId: async (inventory) => inventory?.devices?.[0]?.id || ""
@@ -270,12 +281,152 @@ const { scenario } = require("./helpers/scenario");
             assert.strictEqual(scans, 1, "probe-rs probe.list scans once");
             assert.strictEqual(listed.devices[0].selected, true);
             assert.strictEqual(listed.endpoints.length, 1);
+            assert.doesNotMatch(JSON.stringify(listed), /host-only|cardActions/);
 
             assert.throws(() => probeRsRoutes["debug.start"]({ attach: "yes" }), { code: "INVALID_PARAMS" });
             assert.throws(() => probeRsRoutes["debug.start"]({}), { code: "FLASH_CONFIRMATION_REQUIRED" });
             asserted.length = 0;
             await probeRsRoutes["debug.start"]({ attach: true });
             assert.deepStrictEqual(asserted, ["attachDebug"]);
+        }
+    );
+
+    await scenario(
+        "A2: probe.list preserves PROBE_RS_NOT_INSTALLED and empty devices with real registry and USB present",
+        async () => {
+            const { BackendRouter, createDefaultBackendRegistry } = require("../src/backends");
+            const { ConnectedProbes } = require("../src/services/connectedProbes");
+            const cfg = { get: (key, fallback) => (key === "backend" ? "probe-rs" : fallback) };
+            const vscode = { workspace: { getConfiguration: () => cfg } };
+            const host = {
+                _commandContext: () => ({ cwd: process.cwd() }),
+                _nativeSamplingService: {
+                    async listProbesWithSystem() {
+                        throw Object.assign(new Error("helper absent"), { code: "PROBE_RS_NOT_INSTALLED" });
+                    }
+                },
+                _context: { workspaceState: { get: () => undefined } },
+                _probeDriverService: { reconcileInventory: (inv) => inv }
+            };
+            const registry = createDefaultBackendRegistry(host, { vscode });
+            const router = new BackendRouter({ registry, getConfig: () => cfg });
+            host._backendRouter = router;
+            host._connectedProbes = new ConnectedProbes(host, {
+                vscode,
+                listProbes: async () => ({
+                    available: true,
+                    devices: [{ id: "usb-1", family: "cmsis-dap", serial: "01" }]
+                })
+            });
+            const r = createAgentRoutes(host);
+            const result = await r["probe.list"]({});
+            assert.strictEqual(result.available, false);
+            assert.strictEqual(result.error?.code, "PROBE_RS_NOT_INSTALLED");
+            assert.deepStrictEqual(result.devices, []);
+        }
+    );
+
+    await scenario(
+        "A3: MCP probe.list preserves physical USB selection when an inactive same-family wireless card is registered",
+        async () => {
+            const { BackendRouter, createDefaultBackendRegistry } = require("../src/backends");
+            const { ConnectedProbes } = require("../src/services/connectedProbes");
+            const { CACHE_KEYS } = require("../src/cacheKeys");
+            const usb = { id: "fixture-usb", family: "cmsis-dap", serial: "01" };
+            const cfg = { get: (k, f) => (k === "backend" ? "openocd" : f) };
+            const vscode = { workspace: { getConfiguration: () => cfg } };
+            const host = {
+                _commandContext: () => ({ cwd: process.cwd() }),
+                _context: { workspaceState: { get: (k) => (k === CACHE_KEYS.debugger ? "cmsis-dap.cfg" : undefined) } },
+                _probeDriverService: { reconcileInventory: (inv) => inv }
+            };
+            const registry = createDefaultBackendRegistry(host, { vscode });
+            registry.register({
+                id: "mock-wireless",
+                displayName: "Mock Wireless",
+                activationMode: "workspace-selected",
+                transportKinds: ["tcp"],
+                facets: {
+                    discovery: {
+                        listPassiveProbes: async () => [
+                            { id: "fixture-radio", family: "cmsis-dap", serial: "02", icon: "wifi", selectable: false }
+                        ]
+                    }
+                }
+            });
+            const router = new BackendRouter({ registry, getConfig: () => cfg });
+            host._backendRouter = router;
+            const listUsb = async () => ({ available: true, devices: [{ ...usb }] });
+            host._connectedProbes = new ConnectedProbes(host, { vscode, listProbes: listUsb });
+            const r = createAgentRoutes(host, listUsb);
+            const listed = await r["probe.list"]({});
+            assert.strictEqual(listed.devices.length, 1);
+            assert.strictEqual(listed.devices[0].id, usb.id);
+            assert.strictEqual(listed.devices[0].selected, true);
+        }
+    );
+
+    await scenario(
+        "6C: third backend routes openocd.check, config.get, and debug.start via declarative backend metadata",
+        async () => {
+            const { BackendRouter, createDefaultBackendRegistry } = require("../src/backends");
+            let requiresConfirm = false;
+            const cfg = { get: (k, f) => (k === "backend" ? "mock-third-route" : f) };
+            const vscode = { workspace: { getConfiguration: () => cfg } };
+            const host = {
+                _configurationSnapshot: async () => ({ backend: "mock-third-route", openocdPath: "openocd" }),
+                _agentFlashService: {
+                    resolveOpenOcd: async () => assert.fail("non-OpenOCD backend must not resolve OpenOCD path")
+                },
+                _openOcdStatusService: {
+                    checkEnvironment: () => assert.fail("non-OpenOCD backend must not invoke OpenOCD checkEnvironment")
+                },
+                _debugControlService: { start: async (params) => ({ started: params }) }
+            };
+            const registry = createDefaultBackendRegistry(host, { vscode });
+            registry.register({
+                id: "mock-third-route",
+                displayName: "Mock Third Route",
+                activationMode: "workspace-selected",
+                usesOpenOcdEnvironment: false,
+                transportKinds: ["tcp"],
+                checkHealth: () => ({ state: "ready" }),
+                resolveCapabilities: () => ({
+                    flash: { state: "available" },
+                    debug: { state: "available" },
+                    attachDebug: { state: "available" }
+                }),
+                facets: {
+                    debug: {
+                        get capabilities() {
+                            return { requiresFlashConfirmationBeforeLaunch: requiresConfirm };
+                        },
+                        createServer: () => ({}),
+                        startManagedDebug: async () => ({})
+                    }
+                }
+            });
+            const router = new BackendRouter({ registry, getConfig: () => cfg });
+            host._backendRouter = router;
+            host._samplingConfiguration = {
+                status: () => router.status(),
+                assertAvailable: (f) => router.assertAvailable(f)
+            };
+            const r = createAgentRoutes(host);
+
+            const check = await r["openocd.check"]();
+            assert.strictEqual(check.state, "not_active");
+            assert.strictEqual(check.backend, "mock-third-route");
+            assert.strictEqual(check.health.state, "ready");
+
+            const configRes = await r["config.get"]({ resolveOpenOcd: true });
+            assert.strictEqual(configRes.backend, "mock-third-route");
+            assert.strictEqual(configRes.resolvedOpenOcdPath, undefined);
+
+            assert.deepStrictEqual(await r["debug.start"]({}), { started: {} });
+            requiresConfirm = true;
+            assert.throws(() => r["debug.start"]({}), { code: "FLASH_CONFIRMATION_REQUIRED" });
+            assert.deepStrictEqual(await r["debug.start"]({ attach: true }), { started: { attach: true } });
         }
     );
     console.log("Agent route dispatch and peripheral write guards passed");

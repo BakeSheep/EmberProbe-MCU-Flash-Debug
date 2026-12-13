@@ -3,7 +3,7 @@
     if (typeof module === "object" && module.exports) module.exports = factory();
     else root.EmberProbeRtosView = factory();
 })(globalThis, function () {
-    function create({ api, t, uiState, initialBackend = "openocd" }) {
+    function create({ api, t, uiState, initialBackendUnsupported }) {
         const section = document.getElementById("rtosSection"),
             body = document.getElementById("rtosTasks"),
             filter = document.getElementById("rtosFilter"),
@@ -17,10 +17,11 @@
         const table = body.closest("table");
         if (table) table.before(status);
         else section.append(status);
+        const initiallyUnsupported = initialBackendUnsupported === true;
         const state = {
             debug: { state: "none", sessionId: "", stopEpoch: 0, supported: false },
-            backendUnsupported: initialBackend === "probe-rs",
-            snapshot: initialBackend === "probe-rs" ? null : uiState.rtosSnapshot || null,
+            backendUnsupported: initiallyUnsupported,
+            snapshot: initiallyUnsupported ? null : uiState.rtosSnapshot || null,
             requested: "",
             pending: false,
             error: ""
@@ -236,10 +237,10 @@
             state,
             onBackend(message) {
                 if (!message) return;
-                const unsupported =
-                    message.capabilities?.rtos?.state === "unsupported" ||
-                    message.capabilities?.rtos?.reason === "backend.rtos" ||
-                    message.backend === "probe-rs";
+                const rtosCapability = message.capabilities?.rtos;
+                const unsupported = rtosCapability
+                    ? rtosCapability.state === "unsupported" || rtosCapability.reason === "backend.rtos"
+                    : message.rtosUnsupported === true;
                 if (unsupported) {
                     clearTimeout(refreshTimer);
                     state.backendUnsupported = true;

@@ -76,30 +76,62 @@ async function runDownload(host, vscode, resource) {
     };
     try {
         if (flashResolved) router.assertOperationCurrent(flashResolved, "flash");
-        if ((flashResolved?.backend.id || backend) !== "openocd") {
-            const elfPath = host._context.workspaceState.get(CACHE_KEYS.elfPath);
+        const elfPath = host._context.workspaceState.get(CACHE_KEYS.elfPath);
+        const cleanElfPath = elfPath ? cleanWindowsPath(elfPath) : "";
+        const { cwd } = host._commandContext(resource);
+        const assertActive = () => {
+            if (flashResolved) router.assertOperationCurrent(flashResolved, "flash");
+            else host._samplingConfiguration?.assertAvailable("flash");
+            if (downloadLease.released || host._debugBridge.hasAnySession)
+                throw Object.assign(new Error("The debug probe is busy"), { code: "PROBE_BUSY" });
+            if (host._context.workspaceState.get(CACHE_KEYS.elfPath) !== elfPath)
+                throw Object.assign(new Error("The selected ELF changed"), {
+                    code: "PROBE_CONFIGURATION_CHANGED"
+                });
+        };
+        if (flashResolved) {
+            if (typeof flashResolved.facet.prepareDownload === "function") {
+                const prepared = await flashResolved.facet.prepareDownload({
+                    elfPath: cleanElfPath,
+                    cwd,
+                    config,
+                    assertActive,
+                    assertOperationCurrent: () => router.assertOperationCurrent(flashResolved, "flash")
+                });
+                if (prepared?.warnKey) return warn(prepared.warnKey);
+                assertActive();
+                await flashResolved.facet.download(prepared.options, onProgress);
+                await prepared.onComplete?.();
+            } else {
+                if (!elfPath) return warn("msg.configIncomplete");
+                await flashResolved.facet.download(
+                    {
+                        backend: flashResolved.backend.id,
+                        elf: cleanElfPath,
+                        cwd,
+                        onDownloaded: (image) => host._firmwareRecord.record(image),
+                        assertActive
+                    },
+                    onProgress
+                );
+            }
+            downloaded = true;
+            notify({ level: "success", key: "msg.downloadSuccess" });
+            return true;
+        }
+        if (host._flashService?.native?.supportsDownload?.({ backend })) {
             if (!elfPath) return warn("msg.configIncomplete");
-            const { cwd } = host._commandContext(resource);
-            const options = {
-                backend,
-                elf: cleanWindowsPath(elfPath),
-                cwd,
-                onDownloaded: (image) => host._firmwareRecord.record(image),
-                assertActive: () => {
-                    if (flashResolved) router.assertOperationCurrent(flashResolved, "flash");
-                    host._samplingConfiguration?.assertAvailable("flash");
-                    if (
-                        downloadLease.released ||
-                        host._debugBridge.hasAnySession ||
-                        host._context.workspaceState.get(CACHE_KEYS.elfPath) !== elfPath
-                    )
-                        throw Object.assign(new Error("The Flash configuration changed"), {
-                            code: "PROBE_CONFIGURATION_CHANGED"
-                        });
-                }
-            };
-            if (flashResolved) await flashResolved.facet.download(options, onProgress);
-            else await host._flashService.download(vscode, options, onProgress);
+            await host._flashService.download(
+                vscode,
+                {
+                    backend,
+                    elf: cleanElfPath,
+                    cwd,
+                    onDownloaded: (image) => host._firmwareRecord.record(image),
+                    assertActive
+                },
+                onProgress
+            );
             downloaded = true;
             notify({ level: "success", key: "msg.downloadSuccess" });
             return true;
@@ -107,14 +139,11 @@ async function runDownload(host, vscode, resource) {
         const configuredExecutable = vscode.workspace.getConfiguration("emberprobe").get("openocdPath", "openocd");
         const executable = await host._resolveOpenOcdPath(configuredExecutable);
         if (!executable) return warn("notice.openocdRequired");
-        const elfPath = host._context.workspaceState.get(CACHE_KEYS.elfPath);
         const debuggerCfg =
             host._context.workspaceState.get(CACHE_KEYS.debugger) ||
             (await host._probeConnectionService.resolveProbe());
         const mcuCore = host._context.workspaceState.get(CACHE_KEYS.mcuCore);
         if (!elfPath || !debuggerCfg || !mcuCore) return warn("msg.configIncomplete");
-        const cleanElfPath = cleanWindowsPath(elfPath);
-        const { cwd } = host._commandContext(resource);
         let connection;
         const downloadOptions = {
             executable,
@@ -124,12 +153,10 @@ async function runDownload(host, vscode, resource) {
             probe: debuggerCfg,
             target: mcuCore,
             prepare: async () => {
-                router?.assertOperationCurrent(flashResolved, "flash");
                 connection = await host._probeConnectionService.prepare(
                     { executable, probe: debuggerCfg, target: mcuCore },
                     true
                 );
-                router?.assertOperationCurrent(flashResolved, "flash");
                 return connection;
             },
             onDownloaded: (image) =>
@@ -137,20 +164,10 @@ async function runDownload(host, vscode, resource) {
                     ...image,
                     connection: image.connection || { ...connection, probe: debuggerCfg, target: mcuCore }
                 }),
-            assertActive: () => {
-                if (flashResolved) router.assertOperationCurrent(flashResolved, "flash");
-                else host._samplingConfiguration?.assertAvailable("flash");
-                if (downloadLease.released || host._debugBridge.hasAnySession)
-                    throw Object.assign(new Error("The debug probe is busy"), { code: "PROBE_BUSY" });
-                if (host._context.workspaceState.get(CACHE_KEYS.elfPath) !== elfPath)
-                    throw Object.assign(new Error("The selected ELF changed"), {
-                        code: "PROBE_CONFIGURATION_CHANGED"
-                    });
-            },
+            assertActive,
             cwd
         };
-        if (flashResolved) await flashResolved.facet.download(downloadOptions, onProgress);
-        else await host._flashService.download(vscode, downloadOptions, onProgress);
+        await host._flashService.download(vscode, downloadOptions, onProgress);
         if (connection && !host._downloadLease?.released) await host._probeConnectionService.recordSuccess(connection);
         downloaded = true;
         notify({ level: "success", key: "msg.downloadSuccess" });

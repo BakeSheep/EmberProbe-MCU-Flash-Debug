@@ -49,12 +49,36 @@ const DEFAULT_SAMPLING_LIMITS = Object.freeze({
     supportsUnlimited: true
 });
 
+const DEFAULT_SESSION_POLICY = Object.freeze({
+    recordConnectionSuccess: false,
+    validateManagedWrites: true,
+    filterStaleDegraded: false,
+    requiresCleanupConfirmationOnDebugExit: false,
+    deferStartupDisconnect: false,
+    preservePendingOnDisconnectCodes: Object.freeze([]),
+    batchedFrames: false,
+    requiresElfIdentityCheck: false,
+    runtimePointerRanges: false,
+    rttNeedsTransitionSuspend: false,
+    requiresDynamicCanWrite: false,
+    requiresExplicitStopOnStartError: true,
+    resumableOnPlanRefresh: false,
+    clearIntentOnStartFailure: false,
+    degradedI18nKey: null,
+    requiresAlignedWordWrite: false,
+    usesDescriptorRead: false,
+    retryableWriteVerifyFailure: true,
+    tracksTargetEpoch: false,
+    mapWriteErrorResultNames: false
+});
+
 const DEFAULT_SESSION_CAPABILITIES = Object.freeze({
     read: true,
     runtimeRead: true,
     write: true,
     guardedWrite: false,
     nonHaltingWordWrite: true,
+    noWriteHaltRisk: false,
     peripherals: true,
     rtt: true,
     rttTransport: "tcp",
@@ -62,8 +86,21 @@ const DEFAULT_SESSION_CAPABILITIES = Object.freeze({
     chipInfo: false,
     batchedFrames: false,
     drainOnStop: false,
-    clearBacklogOnDegraded: false
+    clearBacklogOnDegraded: false,
+    recordConnectionSuccess: false,
+    validateManagedWrites: true,
+    filterStaleDegraded: false,
+    requiresCleanupConfirmationOnDebugExit: false,
+    requiresElfIdentityCheck: false,
+    runtimePointerRanges: false,
+    rttNeedsTransitionSuspend: false,
+    deferStartupDisconnect: false,
+    requiresDynamicCanWrite: false,
+    preservePendingOnDisconnectCodes: Object.freeze([])
 });
+
+const PROBE_CARD_ICONS = Object.freeze(["usb", "wireless", "wifi", "serial", "info"]);
+const MAX_CARD_ACTIONS = 4;
 
 /**
  * @param {string} code
@@ -232,6 +269,37 @@ function hasConnectionTarget(identity) {
     );
 }
 
+/**
+ * @param {any} backend
+ * @param {any} session
+ * @param {{ probeConnectionService?: any, purpose?: string }} [options]
+ */
+function assertBackendSessionCurrent(backend, session, { probeConnectionService, purpose = "write" } = {}) {
+    if (!session) throw backendError("PROBE_SESSION_MISSING", "No active session");
+    if (probeConnectionService?.isStale?.(session)) {
+        probeConnectionService.assertCurrent(session);
+        throw backendError(
+            "PROBE_SESSION_STALE",
+            "Connection settings changed; stop and restart the session before writing"
+        );
+    }
+    if (backend && typeof backend.assertSessionCurrent === "function") {
+        backend.assertSessionCurrent(session, purpose);
+        return;
+    }
+    if (backend && typeof backend.isConnectionCurrent === "function") {
+        if (!backend.isConnectionCurrent(session)) {
+            probeConnectionService?.markStale?.(session);
+            throw backendError(
+                "PROBE_CONFIGURATION_CHANGED",
+                "Backend connection settings changed; reconnect before continuing"
+            );
+        }
+        return;
+    }
+    probeConnectionService?.assertCurrent?.(session);
+}
+
 function backendConnectionIdentity(backend, options, { required = true } = {}) {
     const raw = backend.connectionIdentity ? backend.connectionIdentity(options) : options;
     const identity = normalizeConnectionIdentity({ ...raw, backendId: backend.id });
@@ -284,6 +352,40 @@ function normalizeSamplingLimits(overrides = {}) {
 /**
  * @param {Record<string, any>} [overrides]
  */
+function normalizeSessionPolicy(overrides = {}) {
+    const input = overrides && typeof overrides === "object" ? overrides : {};
+    return Object.freeze({
+        recordConnectionSuccess: input.recordConnectionSuccess === true,
+        validateManagedWrites: input.validateManagedWrites !== false,
+        filterStaleDegraded: input.filterStaleDegraded === true,
+        requiresCleanupConfirmationOnDebugExit: input.requiresCleanupConfirmationOnDebugExit === true,
+        deferStartupDisconnect: input.deferStartupDisconnect === true,
+        preservePendingOnDisconnectCodes: Object.freeze(
+            Array.isArray(input.preservePendingOnDisconnectCodes)
+                ? input.preservePendingOnDisconnectCodes.filter((code) => typeof code === "string" && code)
+                : []
+        ),
+        batchedFrames: input.batchedFrames === true,
+        requiresElfIdentityCheck: input.requiresElfIdentityCheck === true,
+        runtimePointerRanges: input.runtimePointerRanges === true,
+        rttNeedsTransitionSuspend: input.rttNeedsTransitionSuspend === true,
+        requiresDynamicCanWrite: input.requiresDynamicCanWrite === true,
+        requiresExplicitStopOnStartError: input.requiresExplicitStopOnStartError !== false,
+        resumableOnPlanRefresh: input.resumableOnPlanRefresh === true,
+        clearIntentOnStartFailure: input.clearIntentOnStartFailure === true,
+        degradedI18nKey:
+            typeof input.degradedI18nKey === "string" && input.degradedI18nKey ? input.degradedI18nKey : null,
+        requiresAlignedWordWrite: input.requiresAlignedWordWrite === true,
+        usesDescriptorRead: input.usesDescriptorRead === true,
+        retryableWriteVerifyFailure: input.retryableWriteVerifyFailure !== false,
+        tracksTargetEpoch: input.tracksTargetEpoch === true,
+        mapWriteErrorResultNames: input.mapWriteErrorResultNames === true
+    });
+}
+
+/**
+ * @param {Record<string, any>} [overrides]
+ */
 function normalizeSessionCapabilities(overrides = {}) {
     const input = overrides && typeof overrides === "object" ? overrides : {};
     const rttTransport = RTT_TRANSPORTS.includes(input.rttTransport)
@@ -297,6 +399,7 @@ function normalizeSessionCapabilities(overrides = {}) {
         write: input.write !== false,
         guardedWrite: input.guardedWrite === true,
         nonHaltingWordWrite: input.nonHaltingWordWrite !== false,
+        noWriteHaltRisk: input.noWriteHaltRisk === true,
         peripherals: input.peripherals !== false,
         rtt: input.rtt !== false && rttTransport !== "none",
         rttTransport,
@@ -304,8 +407,165 @@ function normalizeSessionCapabilities(overrides = {}) {
         chipInfo: input.chipInfo === true,
         batchedFrames: input.batchedFrames === true,
         drainOnStop: input.drainOnStop === true,
-        clearBacklogOnDegraded: input.clearBacklogOnDegraded === true
+        clearBacklogOnDegraded: input.clearBacklogOnDegraded === true,
+        recordConnectionSuccess: input.recordConnectionSuccess === true,
+        validateManagedWrites: input.validateManagedWrites !== false,
+        filterStaleDegraded: input.filterStaleDegraded === true,
+        requiresCleanupConfirmationOnDebugExit: input.requiresCleanupConfirmationOnDebugExit === true,
+        requiresElfIdentityCheck: input.requiresElfIdentityCheck === true,
+        runtimePointerRanges: input.runtimePointerRanges === true,
+        rttNeedsTransitionSuspend: input.rttNeedsTransitionSuspend === true,
+        deferStartupDisconnect: input.deferStartupDisconnect === true,
+        requiresDynamicCanWrite: input.requiresDynamicCanWrite === true,
+        preservePendingOnDisconnectCodes: Object.freeze(
+            Array.isArray(input.preservePendingOnDisconnectCodes)
+                ? input.preservePendingOnDisconnectCodes.filter((code) => typeof code === "string" && code)
+                : []
+        )
     });
+}
+
+// Only display fields are enumerable. The host capability is bound to the exact
+// normalized action object and cannot be reconstructed from a serialized message.
+const privateCardActions = new WeakMap();
+function displayCardAction(action) {
+    if (privateCardActions.has(action)) return action;
+    const display = Object.freeze({
+        id: action.id,
+        ...(action.labelKey ? { labelKey: String(action.labelKey).slice(0, 128) } : {}),
+        ...(action.label ? { label: String(action.label).slice(0, 64) } : {}),
+        ...(action.titleKey ? { titleKey: String(action.titleKey).slice(0, 128) } : {}),
+        ...(action.title ? { title: String(action.title).slice(0, 160) } : {}),
+        disabled: action.disabled === true,
+        disabledWhenBusy: action.disabledWhenBusy !== false
+    });
+    privateCardActions.set(
+        display,
+        Object.freeze({
+            ...display,
+            ...(action.payload && typeof action.payload === "object"
+                ? { payload: structuredClone(action.payload) }
+                : {}),
+            requiresEditableConnection: action.requiresEditableConnection !== false,
+            ...(typeof action.leaseOperation === "string" && action.leaseOperation
+                ? { leaseOperation: action.leaseOperation.slice(0, 64) }
+                : {})
+        })
+    );
+    return display;
+}
+
+function hostCardAction(display) {
+    return privateCardActions.get(display);
+}
+
+/**
+ * Normalizes a passive probe descriptor contributed by a backend for sidebar card rendering.
+ * @param {Record<string, any>} raw
+ * @param {{ backendId?: string, contributed?: boolean }} [options]
+ */
+function normalizeProbeCardItem(raw, { backendId = "", contributed = false } = {}) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw))
+        throw backendError("BACKEND_INVALID", "Probe card item must be an object");
+    const id = String(raw.id || "").trim();
+    if (!id || id.length > MAX_ENDPOINT_LENGTH || CONTROL_CHAR_PATTERN.test(id))
+        throw backendError("BACKEND_INVALID", `Invalid probe card id: ${raw.id}`);
+    const icon = PROBE_CARD_ICONS.includes(raw.icon) ? raw.icon : "usb";
+    const resolvedBackendId = backendId || (typeof raw.backendId === "string" ? raw.backendId.trim() : "");
+    const cardActions = [];
+    const seen = new Set();
+    if (Array.isArray(raw.cardActions)) {
+        for (const action of raw.cardActions.slice(0, MAX_CARD_ACTIONS)) {
+            if (
+                typeof action?.id !== "string" ||
+                !action.id ||
+                action.id.trim() !== action.id ||
+                action.id.length > 64 ||
+                CONTROL_CHAR_PATTERN.test(action.id) ||
+                seen.has(action.id)
+            )
+                continue;
+            seen.add(action.id);
+            cardActions.push(displayCardAction(action));
+        }
+    }
+    const fields = { ...raw };
+    for (const privateKey of [
+        "cardActions",
+        "payload",
+        "command",
+        "messageType",
+        "leaseOperation",
+        "requiresEditableConnection"
+    ])
+        delete fields[privateKey];
+    return Object.freeze({
+        ...fields,
+        id,
+        icon,
+        ...(resolvedBackendId ? { backendId: resolvedBackendId } : {}),
+        ...(typeof raw.selectable === "boolean" ? { selectable: raw.selectable } : {}),
+        ...(contributed ? { contributed: true } : {}),
+        ...(cardActions.length ? { cardActions: Object.freeze(cardActions) } : {})
+    });
+}
+
+/**
+ * Normalizes array or inventory-object passive discovery output for primary or contributed backends.
+ * @param {any} raw
+ * @param {{ backendId?: string, isPrimary?: boolean }} [options]
+ */
+function normalizePassiveInventory(raw, { backendId = "", isPrimary = false } = {}) {
+    if (!isPrimary) {
+        const list = Array.isArray(raw)
+            ? raw
+            : Array.isArray(raw?.cards)
+              ? raw.cards
+              : Array.isArray(raw?.devices)
+                ? raw.devices
+                : [];
+        const cards = [];
+        for (const item of list) {
+            try {
+                cards.push(normalizeProbeCardItem(item, { backendId, contributed: true }));
+            } catch {
+                // Skip malformed passive card descriptors without affecting physical inventory.
+            }
+        }
+        return cards;
+    }
+    if (Array.isArray(raw)) {
+        const devices = [];
+        for (const item of raw) {
+            try {
+                devices.push(normalizeProbeCardItem(item, { backendId, contributed: false }));
+            } catch {
+                // Skip malformed entries.
+            }
+        }
+        return { available: true, devices };
+    }
+    if (!raw || typeof raw !== "object") return { available: false, devices: [] };
+    const devices = [];
+    for (const item of Array.isArray(raw.devices) ? raw.devices : []) {
+        if (!item || typeof item !== "object") continue;
+        if (!item.cardActions && !item.icon && typeof item.selectable !== "boolean" && !item.backendId) {
+            devices.push(item);
+            continue;
+        }
+        try {
+            devices.push(normalizeProbeCardItem(item, { backendId, contributed: false }));
+        } catch {
+            // An invalid action must not fall back to unsanitized adapter data.
+        }
+    }
+    const cards = Array.isArray(raw.cards) ? normalizePassiveInventory(raw.cards, { backendId, isPrimary: false }) : [];
+    return {
+        ...raw,
+        available: raw.available !== false,
+        devices,
+        ...(raw.cards !== undefined ? { cards: Object.freeze(cards) } : {})
+    };
 }
 
 /**
@@ -394,11 +654,38 @@ function validateBackendDescriptor(descriptor) {
         throw backendError("BACKEND_INVALID", `Backend ${descriptor.id} has invalid debug mode: ${facets.debug.mode}`);
     if (descriptor.resolveCapabilities !== undefined && typeof descriptor.resolveCapabilities !== "function")
         throw backendError("BACKEND_INVALID", `Backend ${descriptor.id} resolveCapabilities must be a function`);
+    if (descriptor.activationMode === "auto-overlay") {
+        if (
+            !Array.isArray(descriptor.overlayTargets) ||
+            !descriptor.overlayTargets.length ||
+            [...descriptor.overlayTargets].some(
+                (id) => typeof id !== "string" || !BACKEND_ID_PATTERN.test(id) || id === descriptor.id
+            )
+        )
+            throw backendError("BACKEND_INVALID", `Backend ${descriptor.id} overlayTargets must be valid backend ids`);
+    } else if (descriptor.overlayTargets !== undefined) {
+        throw backendError(
+            "BACKEND_INVALID",
+            `Backend ${descriptor.id} may only declare overlayTargets when activationMode is auto-overlay`
+        );
+    }
+    if (descriptor.normalizeSetting !== undefined && typeof descriptor.normalizeSetting !== "function")
+        throw backendError("BACKEND_INVALID", `Backend ${descriptor.id} normalizeSetting must be a function`);
+    if (descriptor.validateSettings !== undefined && typeof descriptor.validateSettings !== "function")
+        throw backendError("BACKEND_INVALID", `Backend ${descriptor.id} validateSettings must be a function`);
+    if (descriptor.assertSessionCurrent !== undefined && typeof descriptor.assertSessionCurrent !== "function")
+        throw backendError("BACKEND_INVALID", `Backend ${descriptor.id} assertSessionCurrent must be a function`);
     return Object.freeze({
         ...descriptor,
         priority: Number.isFinite(descriptor.priority) ? Number(descriptor.priority) : 0,
         settingKeys: Object.freeze([...new Set(descriptor.settingKeys || [])]),
         transportKinds: Object.freeze([...new Set(descriptor.transportKinds)]),
+        ...(descriptor.overlayTargets
+            ? { overlayTargets: Object.freeze([...new Set(descriptor.overlayTargets)]) }
+            : {}),
+        descriptionKey: typeof descriptor.descriptionKey === "string" ? descriptor.descriptionKey : "",
+        autoDetectDescriptionKey:
+            typeof descriptor.autoDetectDescriptionKey === "string" ? descriptor.autoDetectDescriptionKey : "",
         exclusivity: Object.freeze({
             holdsPhysicalProbe: exclusivity.holdsPhysicalProbe !== false,
             persistentHold: exclusivity.persistentHold === true,
@@ -408,7 +695,18 @@ function validateBackendDescriptor(descriptor) {
     });
 }
 
+function hasCompleteAgentFlashFacet(facet) {
+    return (
+        facet?.supportsAgentFlash === true &&
+        typeof facet.prepareAgentRequest === "function" &&
+        typeof facet.prepareAgentIdentity === "function" &&
+        typeof facet.executeAgentFlash === "function" &&
+        (facet.agentLeaseMode !== "on-attach" || typeof facet.withAgentAttachment === "function")
+    );
+}
+
 module.exports = {
+    hasCompleteAgentFlashFacet,
     HARDWARE_FEATURES,
     ACTIVATION_MODES,
     TRANSPORT_KINDS,
@@ -418,8 +716,10 @@ module.exports = {
     FACET_NAMES,
     CAPABILITY_STATES,
     TELEMETRY_SEVERITIES,
+    PROBE_CARD_ICONS,
     BACKEND_ID_PATTERN,
     DEFAULT_SAMPLING_LIMITS,
+    DEFAULT_SESSION_POLICY,
     DEFAULT_SESSION_CAPABILITIES,
     backendError,
     parseTcpTarget,
@@ -427,9 +727,14 @@ module.exports = {
     normalizeEndpoint,
     normalizeConnectionIdentity,
     hasConnectionTarget,
+    assertBackendSessionCurrent,
     backendConnectionIdentity,
     normalizeSamplingLimits,
+    normalizeSessionPolicy,
     normalizeSessionCapabilities,
     normalizeTelemetryMetrics,
+    normalizeProbeCardItem,
+    hostCardAction,
+    normalizePassiveInventory,
     validateBackendDescriptor
 };

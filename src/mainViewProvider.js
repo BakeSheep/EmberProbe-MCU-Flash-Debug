@@ -7,6 +7,7 @@ const path = require("path");
 const modernView = require("./modernView");
 const { versionLabel } = require("./buildInfo");
 const autoDetect = require("./autoDetect");
+const { detectScriptWorkspace } = require("./services/samplingConfiguration");
 const { ELF_FILE_GLOB } = require("./hardware/targetDetection");
 const liveWatch = require("./liveWatch");
 const { withWriteAccessStatus } = require("./writeAccess");
@@ -314,8 +315,14 @@ class MainViewProvider {
     _postOpenOcdStatus(status) {
         this._openOcdStatusService.post(status);
     }
+    _usesOpenOcdEnvironment(status = this._samplingConfiguration?.status?.()) {
+        if (typeof status?.usesOpenOcdEnvironment === "boolean") return status.usesOpenOcdEnvironment;
+        if (typeof this._backendRouter?.usesOpenOcdEnvironment === "function")
+            return this._backendRouter.usesOpenOcdEnvironment();
+        return true;
+    }
     async refreshOpenOcdStatus(showChecking = true) {
-        if (this._samplingConfiguration?.status().backend !== "openocd") {
+        if (!this._usesOpenOcdEnvironment()) {
             this._openOcdStatusService.suppress?.();
             return null;
         }
@@ -334,7 +341,7 @@ class MainViewProvider {
         if (!this._backendRouter) return;
         const status = this._samplingConfiguration.status();
         post(status);
-        if (status.backend !== "openocd") {
+        if (!this._usesOpenOcdEnvironment(status)) {
             const health = this._backendRouter.healthStatus(status.backend);
             post({ type: "backendHealthStatus", ...(health || { backendId: status.backend, state: "ready" }) });
         }
@@ -404,11 +411,11 @@ class MainViewProvider {
         // Select debug probe
         this.commandHandlers["mcu-vscode.selectDebugger"] = async () => {
             this._assertConnectionEditable({ debugger: true });
-            const configured = vscode.workspace.getConfiguration("emberprobe").get("openocdPath", "openocd");
-            const executable = await this._resolveOpenOcdPath(configured);
-            // Offer the interface scripts the current OpenOCD actually ships, including vendor forks such as WCH.
-            // Before OpenOCD is ready manual configuration still works with the built-in list.
-            const discovered = executable ? openocdScripts.discoverInterfaceConfigs(executable) : [];
+            const discovery = this._backendRouter?.activeBackend?.()?.facets?.discovery;
+            if (this._backendRouter && !discovery?.listWorkspaceScripts) return null;
+            const generation = this._backendRouter?.currentGeneration?.();
+            /** @type {string[]} */
+            const discovered = (await discovery?.listInterfaces?.()) || [];
             const debuggers = discovered.length ? discovered : DEBUGGER_LIST;
             const selected = await vscode.window.showQuickPick(
                 debuggers.map((cfg) => ({ label: cfg })),
@@ -416,10 +423,11 @@ class MainViewProvider {
                     placeHolder: this._t("msg.searchDebugger")
                 }
             );
-            if (!selected) return null;
+            if (!selected || generation !== this._backendRouter?.currentGeneration?.()) return null;
             const debuggerCfg = selected.label;
             this._assertConnectionEditable({ debugger: debuggerCfg });
             await this._context.workspaceState.update(CACHE_KEYS.debugger, debuggerCfg);
+            this._backendRouter?.invalidateGeneration?.();
             this._sampling.clearAdaptiveSpeedMemory();
             this._sampling.broadcastSamplingSpeedState();
             await this._showDebuggerConfig();
@@ -445,11 +453,11 @@ class MainViewProvider {
         };
         this.commandHandlers["mcu-vscode.selectMcuCore"] = async () => {
             this._assertConnectionEditable({ mcu: true });
-            const configured = vscode.workspace.getConfiguration("emberprobe").get("openocdPath", "openocd");
-            const executable = await this._resolveOpenOcdPath(configured);
-            // Offer the targets the current OpenOCD actually ships, including vendor subdirectories such as geehy/*.
-            // Before OpenOCD is ready manual configuration still works with the built-in list.
-            const discovered = executable ? openocdScripts.discoverTargetConfigs(executable) : [];
+            const discovery = this._backendRouter?.activeBackend?.()?.facets?.discovery;
+            if (this._backendRouter && !discovery?.listWorkspaceScripts) return null;
+            const generation = this._backendRouter?.currentGeneration?.();
+            /** @type {string[]} */
+            const discovered = (await discovery?.listTargets?.()) || [];
             const targets = discovered.length ? discovered : MCU_CORE_LIST;
             const selected = await vscode.window.showQuickPick(
                 targets.map((cfg) => ({ label: cfg })),
@@ -457,10 +465,11 @@ class MainViewProvider {
                     placeHolder: this._t("msg.searchMcu")
                 }
             );
-            if (!selected) return null;
+            if (!selected || generation !== this._backendRouter?.currentGeneration?.()) return null;
             const mcuCore = selected.label;
             this._assertConnectionEditable({ mcu: mcuCore });
             await this._context.workspaceState.update(CACHE_KEYS.mcuCore, mcuCore);
+            this._backendRouter?.invalidateGeneration?.();
             this._sampling.clearAdaptiveSpeedMemory();
             this._sampling.broadcastSamplingSpeedState();
             await this.updateView();
@@ -502,7 +511,7 @@ class MainViewProvider {
                 availableBackends: status.availableBackends,
                 samplingLimits: status.samplingLimits,
                 capabilities: status.capabilities,
-                health: status.backend !== "openocd" ? this._backendRouter.healthStatus(status.backend) : null
+                health: !this._usesOpenOcdEnvironment(status) ? this._backendRouter.healthStatus(status.backend) : null
             };
         }
         return snapshot;
@@ -545,7 +554,9 @@ class MainViewProvider {
             });
     }
     connectionConfigurationChanged(samplingSpeedChanged = false, samplingSpeedOnly = false) {
-        this._backendRouter?.observeConfiguration();
+        const router = this._backendRouter;
+        const previous = router?.generation;
+        if (router && router.observeConfiguration() === previous) router.invalidateGeneration?.();
         this._postBackendStatus();
         this._probeConnectionService?.markConfigurationChanged?.(
             samplingSpeedOnly
@@ -1317,7 +1328,7 @@ class MainViewProvider {
             this._postBackendStatus((message) => sidebarWebview.postMessage(message));
             if (
                 !this._samplingConfiguration ||
-                this._samplingConfiguration.status().backend === "openocd" ||
+                this._usesOpenOcdEnvironment() ||
                 this._openOcdStatusService.status?.state === "hidden"
             )
                 sidebarWebview.postMessage({ type: "openocdStatus", ...this._openOcdStatusService.status });
@@ -1339,12 +1350,19 @@ class MainViewProvider {
         // Auto-detect only when the configuration is incomplete, so expanding the view does not rescan the whole
         // workspace every time
         const backend = this._samplingConfiguration?.status();
-        const configured =
-            backend?.backend === "probe-rs"
-                ? backend.chip && this._context.workspaceState.get(CACHE_KEYS.elfPath)
-                : this._context.workspaceState.get(CACHE_KEYS.elfPath) &&
+        const hasDeclaredFields = Array.isArray(backend?.configFields);
+        const requiredFields = hasDeclaredFields
+            ? backend.configFields.filter((field) => field && field.required !== false)
+            : [];
+        const configured = hasDeclaredFields
+            ? Boolean(this._context.workspaceState.get(CACHE_KEYS.elfPath)) &&
+              requiredFields.every((field) => Boolean(field.value))
+            : Boolean(
+                  this._context.workspaceState.get(CACHE_KEYS.elfPath) &&
                   this._context.workspaceState.get(CACHE_KEYS.debugger) &&
-                  this._context.workspaceState.get(CACHE_KEYS.mcuCore);
+                  this._context.workspaceState.get(CACHE_KEYS.mcuCore)
+              );
+        const quietAutoDetect = Boolean(this._backendRouter?.activeBackend?.()?.facets?.discovery?.autoDetectWorkspace);
         if (!configured)
             setTimeout(
                 () =>
@@ -1354,84 +1372,29 @@ class MainViewProvider {
                             level: "error",
                             titleKey: COMMAND_FAILURE_TITLES["mcu-vscode.autoDetect"],
                             error,
-                            quiet: backend?.backend === "probe-rs"
+                            quiet: quietAutoDetect
                         });
                     }),
                 0
             );
     }
     async runAutoDetect(force) {
-        const backend = this._samplingConfiguration?.status();
-        if (backend?.backend === "probe-rs") return this._samplingConfiguration.detectWorkspace(!!force);
-        if (force) this._assertConnectionEditable({ debugger: true, mcu: true });
-        const detectedIoc = await this._cubemxConfiguration.detectIoc({ interactive: !!force });
-        const currentElf = this._context.workspaceState.get(CACHE_KEYS.elfPath);
-        const currentDebugger = this._context.workspaceState.get(CACHE_KEYS.debugger);
-        const currentMcu = this._context.workspaceState.get(CACHE_KEYS.mcuCore);
-        // Only use scripts the current OpenOCD provides; the selected .ioc/.ioc2 decides the MCU.
-        const scripts = await this._availableOpenOcdScripts();
-        const result = await autoDetect.detectWorkspace(vscode, {
-            ioc: detectedIoc,
-            mcu: currentMcu || "",
-            targets: scripts.targets,
-            interfaces: scripts.interfaces
-        });
-        // Several probe types connected: picking one in the connected probe list also sets its interface script.
-        const pickProbe = !currentDebugger && result.probeCandidates?.length > 1;
-        if (!result.mcu && result.mcuCandidates?.length > 1 && force) {
-            result.mcu =
-                (await vscode.window.showQuickPick(result.mcuCandidates, {
-                    placeHolder: this._t("msg.selectDetectedMcu")
-                })) || "";
+        const activeBackend = this._backendRouter?.activeBackend?.();
+        if (typeof activeBackend?.facets?.discovery?.autoDetectWorkspace === "function") {
+            return activeBackend.facets.discovery.autoDetectWorkspace({ force: !!force });
         }
-        const writeElf = !!result.elf && (force || !currentElf);
-        let writeDebugger = !!result.debugger && (force || !currentDebugger);
-        let writeMcu = !!result.mcu && (force || !currentMcu);
-        // Confirm the configuration is editable before storing any field, so it is never half written. When
-        // auto-detection meets a busy session it silently skips the connection settings instead of reporting a failure
-        // of an operation the user did not start.
-        if (writeDebugger || writeMcu) {
-            try {
-                this._assertConnectionEditable({ debugger: true, mcu: true });
-            } catch (error) {
-                if (force) throw error;
-                writeDebugger = writeMcu = false;
-            }
-        }
-        if (writeElf)
-            await this._context.workspaceState.update(CACHE_KEYS.elfPath, validation.cleanWindowsPath(result.elf));
-        if (writeDebugger) await this._context.workspaceState.update(CACHE_KEYS.debugger, result.debugger);
-        if (writeMcu) await this._context.workspaceState.update(CACHE_KEYS.mcuCore, result.mcu);
-        if (writeDebugger || writeMcu) this.connectionConfigurationChanged();
-        if (writeElf) await this._elfView.refreshBindings();
-        await this.updateView();
-        if (writeDebugger) await this._connectedProbes.refresh();
-        if (pickProbe && force) this._connectedProbes.reveal();
-        const found = [
-            detectedIoc && this._t("cubemx.ioc") + ": " + path.basename(detectedIoc),
-            result.elf && this._t("msg.foundElf", { name: path.basename(result.elf) }),
-            result.mcu && this._t("msg.foundMcu", { name: result.mcu }),
-            result.debugger && this._t("msg.foundDebugger", { name: result.debugger })
-        ].filter(Boolean);
-        if (force) {
-            // One box for the whole result: what was found, plus anything the user still has to sort out.
-            const problems = [
-                result.mcuUnavailable && { key: "msg.autoMcuUnavailable", params: { name: result.mcuUnavailable } },
-                !result.elf &&
-                    result.elfRejected?.length && {
-                        key: "msg.autoElfArchMismatch",
-                        params: { count: result.elfRejected.length }
-                    }
-            ].filter(Boolean);
-            this._notices.notify("config", "mcu-vscode.autoDetect", {
-                level: !found.length || problems.length ? "warning" : "success",
-                ...(found.length
-                    ? { key: "msg.autoDoneWith", params: { found: found.join(", ") } }
-                    : { key: "msg.autoNone" }),
-                items: problems
-            });
-        }
-        return result;
+        if (
+            !activeBackend &&
+            this._samplingConfiguration?.status?.()?.usesOpenOcdEnvironment === false &&
+            typeof this._samplingConfiguration?.detectWorkspace === "function"
+        )
+            return this._samplingConfiguration.detectWorkspace(!!force);
+        const discovery = activeBackend?.facets?.discovery;
+        if (activeBackend && !discovery?.listWorkspaceScripts)
+            return this._samplingConfiguration.detectElf(!!force, "", { portable: true });
+        return detectScriptWorkspace(this, vscode, force, autoDetect.detectWorkspace, () =>
+            activeBackend ? discovery.listWorkspaceScripts() : this._availableOpenOcdScripts()
+        );
     }
     // Target/interface scripts available in the current OpenOCD; an empty list (no filtering) when OpenOCD is not
     // ready.
@@ -1451,6 +1414,7 @@ class MainViewProvider {
     getModernWebviewContent() {
         const elf = this._context.workspaceState.get(CACHE_KEYS.elfPath);
         const version = this._context.extension?.packageJSON?.version || "";
+        const backendStatus = this._samplingConfiguration?.status();
         return modernView.getModernWebviewContent(
             {
                 version,
@@ -1466,7 +1430,13 @@ class MainViewProvider {
                 cubemxFirmwareError: this._cubemxFirmware?.error,
                 debugger: this._context.workspaceState.get(CACHE_KEYS.debugger) || "",
                 mcu: this._context.workspaceState.get(CACHE_KEYS.mcuCore) || "",
-                backend: this._samplingConfiguration?.status().backend,
+                backend: backendStatus?.backend,
+                backendDisplayName: backendStatus?.displayName,
+                autoDetectDescriptionKey: backendStatus?.autoDetectDescriptionKey,
+                usesLegacyHealthChannel: backendStatus?.usesLegacyHealthChannel,
+                hideDebuggerRow: backendStatus?.hideDebuggerRow,
+                configFields: backendStatus?.configFields,
+                rtosUnsupported: backendStatus?.capabilities?.rtos?.state === "unsupported",
                 probeRsChip: vscode.workspace.getConfiguration("emberprobe").get("probeRsChip", "")
             },
             this._lang

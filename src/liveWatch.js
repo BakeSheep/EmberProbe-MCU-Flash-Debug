@@ -22,7 +22,8 @@ const { SamplingSpeedTuner } = require("./samplingSpeed");
 const { SamplingRecovery } = require("./samplingRecovery");
 const { TclTransport } = require("./tclTransport");
 const { windowsTimerResolution } = require("./windowsTimerResolution");
-const { connectionDetails, isOpenOcdErrorLine } = require("./hardware/openocdDiagnostics");
+const { isOpenOcdErrorLine } = require("./hardware/openocdDiagnostics");
+const { isTcpPeekDrainContext } = require("./hardware/openocdLaunch");
 const { isTcpBackend } = require("./hardware/probeSpeedPolicy");
 const { RuntimeObjectReader, RUNTIME_CYCLE_BYTES, RUNTIME_CYCLE_READS } = require("./services/runtimeObjectReader");
 const { MultiRatePlan, SIDEBAR_INTERVAL_MS } = require("./services/multiRatePlan");
@@ -716,6 +717,7 @@ class ManagedOpenOcdSession {
         server.start(launch, {
             port,
             executable: this.options.executable,
+            tcpPeekDrain: isTcpPeekDrainContext(launchOptions, launch),
             onLine: (line) => current() && this._handleServerLog(line, targetCheck),
             onError: (error) => current() && this._abortConnection(error),
             onClose: (code) => current() && this._handleServerClose(code, targetCheck, port)
@@ -823,10 +825,8 @@ class ManagedOpenOcdSession {
                 this._abortConnection(
                     Object.assign(
                         new Error("Debugger disconnected; live sampling stopped"),
-                        diagnoseOpenOcdFailure(this.server.logTail, connectionDetails(this.options)),
-                        {
-                            i18nKey: "live.probeDisconnected"
-                        }
+                        diagnoseOpenOcdFailure(this.server.logTail, this.server.diagnosticDetails(this.options)),
+                        { i18nKey: "live.probeDisconnected" }
                     )
                 );
             }
@@ -856,11 +856,10 @@ class ManagedOpenOcdSession {
         if (this.stopped) return;
         // A replacement that exits before Tcl listens is still owned by the pending recovery.
         this.stopped = !(this._startReject && this.samplingRecovery.pending && !this.server.listening);
-        const diagnostic = diagnoseOpenOcdFailure(this.server.logTail, {
-            ...connectionDetails(this.options),
-            exitCode: code,
-            port
-        });
+        const diagnostic = diagnoseOpenOcdFailure(
+            this.server.logTail,
+            this.server.diagnosticDetails(this.options, { exitCode: code, port })
+        );
         const error =
             targetCheck.error() ||
             Object.assign(new Error(diagnostic.message), diagnostic, {
@@ -890,10 +889,11 @@ class ManagedOpenOcdSession {
                 throw this.connectionError || new Error("OpenOCD service exited before Tcl was ready");
             if (server.listening) return;
             if (!server.child || this.clock.now() >= deadline) {
-                const diagnostic = diagnoseOpenOcdFailure(server.logTail, {
-                    ...connectionDetails(this.options),
-                    port: clampInteger(this.options.port, 6666, 1, 65535)
-                });
+                const port = clampInteger(this.options.port, 6666, 1, 65535);
+                const diagnostic = diagnoseOpenOcdFailure(
+                    server.logTail,
+                    server.diagnosticDetails(this.options, { port })
+                );
                 throw Object.assign(new Error(diagnostic.message), diagnostic);
             }
             await new Promise((resolve) => this.clock.schedule(resolve, 20));
@@ -904,10 +904,10 @@ class ManagedOpenOcdSession {
         return new Promise((resolve, reject) => {
             const deadline = this.clock.monotonicMs() + timeoutMs;
             const rejectTimeout = () => {
-                const diagnostic = diagnoseOpenOcdFailure(this.server.logTail, {
-                    ...connectionDetails(this.options),
-                    port
-                });
+                const diagnostic = diagnoseOpenOcdFailure(
+                    this.server.logTail,
+                    this.server.diagnosticDetails(this.options, { port })
+                );
                 reject(Object.assign(new Error(diagnostic.message), diagnostic));
             };
             const attempt = () => {

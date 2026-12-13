@@ -32,6 +32,15 @@ class SamplingConfiguration {
         );
         this.activeBackend = this.requestedBackend;
         this.generation = 0;
+        this._fallbackRegistry = null;
+    }
+    _registry() {
+        if (this.host?._backendRegistry) return this.host._backendRegistry;
+        if (!this._fallbackRegistry) {
+            const { createDefaultBackendRegistry } = require("../backends");
+            this._fallbackRegistry = createDefaultBackendRegistry(this.host || {}, { vscode: this.vscode });
+        }
+        return this._fallbackRegistry;
     }
     observeBackend(requested) {
         if (requested === this.requestedBackend) return;
@@ -72,20 +81,37 @@ class SamplingConfiguration {
         if (!busy) this.activeBackend = requested;
         const backend = this.activeBackend;
         const pending = requested !== backend;
-        const reasons = backend === "probe-rs" ? this.nativeReasons(config) : {};
+        const descriptor = this._registry().get(backend);
+        const declared =
+            !pending && typeof descriptor?.resolveCapabilities === "function"
+                ? descriptor.resolveCapabilities({ samplingConfiguration: this })
+                : {};
         const capabilities = Object.fromEntries(
             HARDWARE_FEATURES.map((feature) => {
-                const reason = pending ? "backend.switchPending" : reasons[feature];
-                const action = pending
-                    ? "stopProbeSession"
-                    : reason && (reasonAction[reason] || (feature === "flash" ? null : "switchToOpenOcd"));
-                const state = pending || reasonAction[reason] ? "blocked" : reason ? "unsupported" : "available";
-                return [feature, { state, backend, reason: reason || null, action: action || null }];
+                if (pending) {
+                    return [
+                        feature,
+                        { state: "blocked", backend, reason: "backend.switchPending", action: "stopProbeSession" }
+                    ];
+                }
+                const alias = { chip: "chipInfo", fault: "faultRead" }[feature];
+                const entry = declared[feature] || (alias ? declared[alias] : null);
+                const reason = entry?.reason || null;
+                const action = entry?.action || null;
+                const state = entry?.state || "available";
+                return [feature, { state, backend, reason, action }];
             })
         );
         return {
             type: "backendStatus",
             backend,
+            displayName: descriptor?.displayName || backend,
+            autoDetectDescriptionKey: descriptor?.autoDetectDescriptionKey || "",
+            usesOpenOcdEnvironment: descriptor?.usesOpenOcdEnvironment === true,
+            usesLegacyHealthChannel: descriptor?.usesLegacyHealthChannel === true,
+            hideDebuggerRow: descriptor?.hideDebuggerRow === true,
+            debugRequiresFlashConfirmation:
+                descriptor?.facets?.debug?.capabilities?.requiresFlashConfirmationBeforeLaunch === true,
             pending,
             chip: config.get("probeRsChip", ""),
             capabilities,
@@ -154,21 +180,19 @@ class SamplingConfiguration {
         const config = this.vscode.workspace.getConfiguration("emberprobe");
         const current = configuredBackend(config, this.host?._backendRegistry);
         const generation = this.currentGeneration();
-        const descriptions = {
-            openocd: this.host._t("native.openocdFeatures"),
-            "probe-rs": this.host._t("native.ramFeatures")
-        };
         const registered = this.host._backendRegistry?.listByActivationMode?.("workspace-selected");
         const options =
             registered?.length > 0
                 ? registered.map((backend) => ({
                       label: backend.displayName || backend.id,
                       value: backend.id,
-                      description: descriptions[backend.id] || (backend.transportKinds || []).join(", ")
+                      description: backend.descriptionKey
+                          ? this.host._t(backend.descriptionKey)
+                          : (backend.transportKinds || []).join(", ")
                   }))
                 : [
-                      { label: "OpenOCD", value: "openocd", description: descriptions.openocd },
-                      { label: "probe-rs", value: "probe-rs", description: descriptions["probe-rs"] }
+                      { label: "OpenOCD", value: "openocd", description: this.host._t("native.openocdFeatures") },
+                      { label: "probe-rs", value: "probe-rs", description: this.host._t("native.ramFeatures") }
                   ];
         for (const option of options) option.picked = option.value === current;
         const selected = preferred
@@ -198,8 +222,9 @@ class SamplingConfiguration {
     }
     async saveChip(config, chip) {
         await config.update("probeRsChip", chip, this.vscode.ConfigurationTarget.Workspace);
-        if (configuredBackend(config, this.host?._backendRegistry) === "probe-rs")
-            this.host._notices?.clear("config", AUTO_DETECT_COMMAND);
+        const registry = this._registry();
+        const descriptor = registry.get(configuredBackend(config, registry));
+        if (descriptor?.settingKeys?.includes("probeRsChip")) this.host._notices?.clear("config", AUTO_DETECT_COMMAND);
         await this.host.updateView();
     }
     canEditChip(interactive) {
@@ -246,13 +271,13 @@ class SamplingConfiguration {
             });
         return true;
     }
-    async detectElf(interactive, ioc = "") {
+    async detectElf(interactive, ioc = "", { portable = false } = {}) {
         const workspaceState = this.host._context?.workspaceState;
         if (!workspaceState || typeof this.vscode?.workspace?.findFiles !== "function") return null;
         const currentElf = workspaceState.get(CACHE_KEYS.elfPath);
         if (!interactive && currentElf) return null;
         const config = this.vscode.workspace.getConfiguration("emberprobe");
-        const hasCustomTarget = Boolean(String(config.get("probeRsTargetDescription", "") || "").trim());
+        const hasCustomTarget = portable || Boolean(String(config.get("probeRsTargetDescription", "") || "").trim());
         const images = await elfImages(this.vscode);
         const { elf } = chooseElf(images, {
             arch: hasCustomTarget ? "" : "arm",
@@ -324,4 +349,84 @@ class SamplingConfiguration {
         return true;
     }
 }
-module.exports = { SamplingConfiguration, reasonAction };
+async function detectScriptWorkspace(host, vscode, force, detect, listScripts) {
+    const generation = host._backendRouter?.currentGeneration?.();
+    const stale = () => generation !== host._backendRouter?.currentGeneration?.();
+    if (force) host._assertConnectionEditable({ debugger: true, mcu: true });
+    const detectedIoc = await host._cubemxConfiguration.detectIoc({ interactive: !!force });
+    const currentElf = host._context.workspaceState.get(CACHE_KEYS.elfPath);
+    const currentDebugger = host._context.workspaceState.get(CACHE_KEYS.debugger);
+    const currentMcu = host._context.workspaceState.get(CACHE_KEYS.mcuCore);
+    // Only use scripts the current OpenOCD provides; the selected .ioc/.ioc2 decides the MCU.
+    if (stale()) return null;
+    const scripts = await listScripts();
+    if (stale()) return null;
+    const result = await detect(vscode, {
+        ioc: detectedIoc,
+        mcu: currentMcu || "",
+        targets: scripts.targets,
+        interfaces: scripts.interfaces,
+        ...(host._probeConnectionService?.detectProbe
+            ? { detectProbe: () => host._probeConnectionService.detectProbe() }
+            : {})
+    });
+    // Several probe types connected: picking one in the connected probe list also sets its interface script.
+    const pickProbe = !currentDebugger && result.probeCandidates?.length > 1;
+    if (!result.mcu && result.mcuCandidates?.length > 1 && force) {
+        result.mcu =
+            (await vscode.window.showQuickPick(result.mcuCandidates, {
+                placeHolder: host._t("msg.selectDetectedMcu")
+            })) || "";
+    }
+    if (stale()) return null;
+    const writeElf = !!result.elf && (force || !currentElf);
+    let writeDebugger = !!result.debugger && (force || !currentDebugger);
+    let writeMcu = !!result.mcu && (force || !currentMcu);
+    // Confirm the configuration is editable before storing any field, so it is never half written. When
+    // auto-detection meets a busy session it silently skips the connection settings instead of reporting a failure
+    // of an operation the user did not start.
+    if (writeDebugger || writeMcu) {
+        try {
+            host._assertConnectionEditable({ debugger: true, mcu: true });
+        } catch (error) {
+            if (force) throw error;
+            writeDebugger = writeMcu = false;
+        }
+    }
+    if (writeElf) await host._context.workspaceState.update(CACHE_KEYS.elfPath, cleanWindowsPath(result.elf));
+    if (stale()) return null;
+    if (writeDebugger) await host._context.workspaceState.update(CACHE_KEYS.debugger, result.debugger);
+    if (writeMcu) await host._context.workspaceState.update(CACHE_KEYS.mcuCore, result.mcu);
+    if (writeDebugger || writeMcu) host.connectionConfigurationChanged();
+    if (writeElf) await host._elfView.refreshBindings();
+    await host.updateView();
+    if (writeDebugger) await host._connectedProbes.refresh();
+    if (pickProbe && force) host._connectedProbes.reveal();
+    const found = [
+        detectedIoc && host._t("cubemx.ioc") + ": " + path.basename(detectedIoc),
+        result.elf && host._t("msg.foundElf", { name: path.basename(result.elf) }),
+        result.mcu && host._t("msg.foundMcu", { name: result.mcu }),
+        result.debugger && host._t("msg.foundDebugger", { name: result.debugger })
+    ].filter(Boolean);
+    if (force) {
+        // One box for the whole result: what was found, plus anything the user still has to sort out.
+        const problems = [
+            result.mcuUnavailable && { key: "msg.autoMcuUnavailable", params: { name: result.mcuUnavailable } },
+            !result.elf &&
+                result.elfRejected?.length && {
+                    key: "msg.autoElfArchMismatch",
+                    params: { count: result.elfRejected.length }
+                }
+        ].filter(Boolean);
+        host._notices.notify("config", "mcu-vscode.autoDetect", {
+            level: !found.length || problems.length ? "warning" : "success",
+            ...(found.length
+                ? { key: "msg.autoDoneWith", params: { found: found.join(", ") } }
+                : { key: "msg.autoNone" }),
+            items: problems
+        });
+    }
+    return result;
+}
+
+module.exports = { SamplingConfiguration, reasonAction, detectScriptWorkspace };

@@ -40,6 +40,107 @@ async function main() {
             assert.throws(() => service.assertCurrent(session), { code: "PROBE_SESSION_STALE" });
         }
     );
+    await scenario(
+        "registered OpenOCD, XR-DAP, and probe-rs backends preserve irreversible PROBE_SESSION_STALE across A->B->A",
+        () => {
+            const { BackendRouter, createDefaultBackendRegistry } = require("../src/backends");
+            const { connectionIdentity } = require("../src/hardware/probeConnection");
+            const config = {
+                backend: "openocd",
+                probe: "cmsis-dap.cfg",
+                target: "stm32f4x.cfg",
+                adapterSpeedKhz: 1000,
+                "xrdap.spec": ""
+            };
+            const vscode = {
+                workspace: {
+                    getConfiguration: () => ({
+                        get: (key, fallback) => (Object.hasOwn(config, key) ? config[key] : fallback)
+                    })
+                }
+            };
+            const service = new ProbeConnectionService({ getConfig: () => config });
+            const host = {
+                _probeConnectionService: service,
+                _nativeSamplingService: {
+                    isCurrent: (opts) => opts?.nativeIdentity?.chip === config.probeRsChip
+                }
+            };
+            const registry = createDefaultBackendRegistry(host, { vscode });
+            const router = new BackendRouter({
+                registry,
+                getConfig: () => vscode.workspace.getConfiguration("emberprobe")
+            });
+            host._backendRouter = router;
+            try {
+                const openocdSession = {
+                    options: {
+                        backendId: "openocd",
+                        ...config,
+                        settingsIdentity: connectionIdentity(config)
+                    }
+                };
+                const xrdapSession = {
+                    options: {
+                        backendId: "xrdap",
+                        backend: "xrdap",
+                        configuredXrDapSpec: "",
+                        ...config,
+                        settingsIdentity: connectionIdentity(config)
+                    }
+                };
+                router.assertSessionCurrent(openocdSession, { probeConnectionService: service });
+                router.assertSessionCurrent(xrdapSession, { probeConnectionService: service });
+
+                config.adapterSpeedKhz = 2000;
+                assert.throws(() => router.assertSessionCurrent(openocdSession, { probeConnectionService: service }), {
+                    code: "PROBE_SESSION_STALE"
+                });
+                service.markConfigurationChanged([openocdSession, xrdapSession]);
+                config.adapterSpeedKhz = 1000;
+
+                assert.strictEqual(registry.get("openocd").isConnectionCurrent(openocdSession), false);
+                assert.strictEqual(registry.get("xrdap").isConnectionCurrent(xrdapSession), false);
+                assert.throws(() => router.assertSessionCurrent(openocdSession, { probeConnectionService: service }), {
+                    code: "PROBE_SESSION_STALE"
+                });
+                assert.throws(() => router.assertSessionCurrent(xrdapSession, { probeConnectionService: service }), {
+                    code: "PROBE_SESSION_STALE"
+                });
+
+                // Reconnected session with restored settings succeeds.
+                const freshOpenOcd = {
+                    options: {
+                        backendId: "openocd",
+                        ...config,
+                        settingsIdentity: connectionIdentity(config)
+                    }
+                };
+                assert.doesNotThrow(() =>
+                    router.assertSessionCurrent(freshOpenOcd, { probeConnectionService: service })
+                );
+
+                // probe-rs session invalidated across A->B->A stays stale too.
+                config.backend = "probe-rs";
+                config.probeRsChip = "STM32F407VG";
+                const nativeSession = {
+                    options: { backendId: "probe-rs", nativeIdentity: nativeSamplingIdentity(config) }
+                };
+                router.assertSessionCurrent(nativeSession, { probeConnectionService: service });
+                config.probeRsChip = "STM32H743VI";
+                assert.throws(() => router.assertSessionCurrent(nativeSession, { probeConnectionService: service }), {
+                    code: "PROBE_SESSION_STALE"
+                });
+                config.probeRsChip = "STM32F407VG";
+                assert.strictEqual(registry.get("probe-rs").isConnectionCurrent(nativeSession), false);
+                assert.throws(() => router.assertSessionCurrent(nativeSession, { probeConnectionService: service }), {
+                    code: "PROBE_SESSION_STALE"
+                });
+            } finally {
+                service.dispose();
+            }
+        }
+    );
     let config = { transport: "auto", probeSerial: "", adapterSpeedKhz: 0 };
     let devices = [{ family: "jlink", serial: "1234", id: "usb-1" }];
     let saved = null,

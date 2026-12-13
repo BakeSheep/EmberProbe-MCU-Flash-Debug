@@ -98,9 +98,22 @@ class ChipInfoService {
                   : this.nativeRead(cwd));
             assertCurrent();
             const decoded = decodeCpuid(observed.cpuid);
+            const displayMeta = chipResolved?.facet?.displayMetadata ||
+                router?.activeBackend?.()?.facets?.chipInfo?.displayMetadata || {
+                    omitTargetState: true,
+                    targetLabelKey: "chip.configuredModel",
+                    titleFallbackField: "deviceId",
+                    targetControl: false
+                };
             const info = {
                 ...observed,
-                backend: "probe-rs",
+                backend: observed.backend || chipResolved?.backend?.id || router?.activeBackend?.()?.id || "native",
+                ...(displayMeta.omitTargetState ? { omitTargetState: true } : {}),
+                ...(displayMeta.targetLabelKey ? { targetLabelKey: displayMeta.targetLabelKey } : {}),
+                ...(displayMeta.titleFallbackField ? { titleFallbackField: displayMeta.titleFallbackField } : {}),
+                ...(displayMeta.targetControl === false
+                    ? { capabilities: { ...(observed.capabilities || {}), targetControl: false } }
+                    : {}),
                 cpuid: decoded?.raw,
                 core: decoded?.core,
                 coreRevision: decoded?.revision,
@@ -160,7 +173,7 @@ class ChipInfoService {
                 if (forAgent) throw error;
                 return null;
             }
-            if (chipResolved.backend.id === "probe-rs") return this.readNative(forAgent, chipResolved);
+            if (chipResolved.facet?.usesNativeReadFlow === true) return this.readNative(forAgent, chipResolved);
         }
         const startedAt = Date.now();
         if (this.running) return this.rejectBusy("chip.reading", "CHIP_READ_RUNNING", forAgent);
@@ -183,7 +196,7 @@ class ChipInfoService {
         });
         let diagnostics = null;
         try {
-            if (chipResolved && chipResolved.backend.id !== "openocd") {
+            if (chipResolved && chipResolved.facet?.usesOpenOcdFlow !== true) {
                 await this.yieldRtt?.("chipInfo");
                 lease = this.coordinator.acquire("chipInfo");
                 this.post({ state: "reading", key: "chip.reading" });
@@ -326,7 +339,7 @@ class ChipInfoService {
             return this.rejectBusy("chip.busyDebug", "PROBE_BUSY", forAgent);
         if (operation && (this.infoBackend !== operation.backend || this.infoGeneration !== operation.generation))
             return this.rejectBusy("chip.readAgain", "CHIP_INFO_STALE", forAgent);
-        const custom = operation && operation.backend.id !== "openocd";
+        const custom = operation && operation.facet?.usesOpenOcdFlow !== true;
         const probe = this.context.workspaceState.get(this.cacheKeys.debugger) || this.infoConnection?.probe;
         const target = this.context.workspaceState.get(this.cacheKeys.mcuCore);
         if (!custom && (!probe || !target)) return this.rejectBusy("chip.needConfig", "CONFIG_INCOMPLETE", forAgent);

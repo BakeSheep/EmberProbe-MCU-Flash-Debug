@@ -447,6 +447,131 @@ async function failedFallbackRun() {
     await scenario("Report a completed firmware write through the sidebar runner", normalRun);
     await fallbackRun();
     await failedFallbackRun();
+    await scenario(
+        "Bridged flash policies require a verified bridged TCP connection and leave USB untouched",
+        async () => {
+            // Mistaken allowFlashSpeedBoost on USB probes keeps normal USB speeds.
+            assert.strictEqual(
+                flashSpeedKhz({ probe: "stlink.cfg", allowFlashSpeedBoost: true, flashSpeedKhz: 8000 }),
+                FLASH_SPEED_KHZ.stlink
+            );
+            assert.strictEqual(
+                flashSpeedKhz({ probe: "jlink.cfg", allowFlashSpeedBoost: true, flashSpeedKhz: 8000 }),
+                FLASH_SPEED_KHZ.jlink
+            );
+            assert.strictEqual(
+                flashSpeedKhz({ probe: "cmsis-dap.cfg", allowFlashSpeedBoost: true, flashSpeedKhz: 8000 }),
+                FLASH_SPEED_KHZ["cmsis-dap"]
+            );
+            // Bare backendKind: "tcp" without valid cmsisDapTcp does not enable bridged boost.
+            assert.strictEqual(
+                flashSpeedKhz({
+                    probe: "cmsis-dap.cfg",
+                    backendKind: "tcp",
+                    allowFlashSpeedBoost: true,
+                    flashSpeedKhz: 8000
+                }),
+                0
+            );
+            // Verified bridged TCP enables explicit flashSpeedKhz boost.
+            assert.strictEqual(
+                flashSpeedKhz({
+                    probe: "cmsis-dap-tcp.cfg",
+                    backendKind: "tcp",
+                    cmsisDapTcp: { host: "127.0.0.1", port: 5511 },
+                    allowFlashSpeedBoost: true,
+                    flashSpeedKhz: 8000
+                }),
+                8000
+            );
+
+            // Mistaken bridged flags on ordinary USB runOpenOcd keep -work-area-backup 1 and normal USB speed/args.
+            const usbRunner = loadRunner(["** Programming Started **", "** Verified OK **"], 0);
+            await usbRunner.run(
+                usbRunner.vscode,
+                {
+                    ...options,
+                    allowFlashSpeedBoost: true,
+                    flashSpeedKhz: 8000,
+                    allowHighRtt: true,
+                    skipWorkAreaBackup: true,
+                    resetConfig: "none",
+                    cmsisDapTcp: { host: "127.0.0.1", port: 5511 }
+                },
+                () => {}
+            );
+            const usbArgs = usbRunner.spawned[0];
+            assert.ok(
+                usbArgs.includes("foreach _ep_target [target names] { $_ep_target configure -work-area-backup 1 }")
+            );
+            assert.strictEqual(
+                usbArgs.some((arg) => /cmsis-dap tcp|reset_config/.test(arg)),
+                false
+            );
+            const usbProgram = usbArgs.find((arg) => arg.includes("_ep_flash_program"));
+            assert.ok(usbProgram.includes("set ::_ep_flash_khz 24000;"));
+            assert.ok(usbProgram.includes("[_ep_flash_boost $::_ep_flash_khz ::_ep_flash_cpuid]"));
+
+            // Verified bridged TCP runOpenOcd enables opt-in skipWorkAreaBackup, boost, allowHighRtt, and resetConfig.
+            const bridgedSpawned = [];
+            const bridgedRunner = loadModule("src/openocdRunner.js", {
+                "./openocdScripts": {
+                    ...require("../src/openocdScripts"),
+                    resolveOpenOcdLaunch: () => ({
+                        executable: "fake",
+                        probePath: "/interface/cmsis-dap-tcp.cfg",
+                        targetPath: "/target/stm32h7x.cfg",
+                        scriptsRoot: "/scripts",
+                        cwd: "/scripts"
+                    })
+                },
+                child_process: {
+                    spawn: (_file, args) => {
+                        bridgedSpawned.push(args);
+                        const child = new EventEmitter();
+                        child.stdout = new PassThrough();
+                        child.stderr = new PassThrough();
+                        child.exitCode = null;
+                        child.signalCode = null;
+                        child.kill = () => {};
+                        setImmediate(() => {
+                            child.stderr.end("** Verified OK **\n");
+                            child.stdout.end();
+                            setTimeout(() => {
+                                child.exitCode = 0;
+                                child.emit("close", 0);
+                            }, 5);
+                        });
+                        return child;
+                    }
+                }
+            });
+            await bridgedRunner.runOpenOcd(
+                usbRunner.vscode,
+                {
+                    executable: "fake",
+                    elf: "/fw.elf",
+                    probe: "cmsis-dap-tcp.cfg",
+                    target: "stm32h7x.cfg",
+                    backendKind: "tcp",
+                    cmsisDapTcp: { host: "127.0.0.1", port: 5511, minTimeoutMs: 6000 },
+                    resetConfig: "none",
+                    allowFlashSpeedBoost: true,
+                    flashSpeedKhz: 8000,
+                    allowHighRtt: true,
+                    skipWorkAreaBackup: true
+                },
+                () => {}
+            );
+            const bridgedArgs = bridgedSpawned[0];
+            assert.ok(!bridgedArgs.some((arg) => arg.includes("-work-area-backup 1")));
+            assert.ok(bridgedArgs.includes("cmsis-dap tcp host 127.0.0.1"));
+            assert.ok(bridgedArgs.includes("reset_config none"));
+            const bridgedProgram = bridgedArgs.find((arg) => arg.includes("_ep_flash_program"));
+            assert.ok(bridgedProgram.includes("set ::_ep_flash_khz 8000;"));
+            assert.ok(bridgedProgram.includes("[_ep_flash_boost $::_ep_flash_khz ::_ep_flash_cpuid 1]"));
+        }
+    );
     console.log("Flash clock policy, mandatory programming and speed fallback tests passed");
 })().catch((error) => {
     console.error(error);

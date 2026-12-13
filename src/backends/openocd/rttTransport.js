@@ -2,14 +2,13 @@
 
 const net = require("net");
 const { scanSlices } = require("../../rttControlBlock");
-const { MAX_SERVER_COMMANDS } = require("../../rttControl");
+const { MAX_SERVER_COMMANDS, MAX_WRITE_BYTES } = require("../../rttControl");
 const { findFreePort } = require("../../liveWatch");
 
 const CONNECT_FIRST_DELAY_MS = 25;
 const CONNECT_BACKOFF_FACTOR = 2;
 const CONNECT_MAX_DELAY_MS = 400;
 const CONNECT_MAX_ATTEMPTS = 20;
-const MAX_WRITE_BYTES = 1024;
 
 const rttError = (code, message, details) =>
     Object.assign(new Error(message), { code, ...(details ? { details } : {}) });

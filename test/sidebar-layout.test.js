@@ -172,7 +172,22 @@ scenario("MCU configuration puts hardware backend first under manual config with
         assert.equal(row("selectProbeRsChip").hidden, true);
         openocd.send({ type: "openocdStatus", state: "missing", key: "oc.errNotFoundPath" });
         assert.equal(openocd.document.getElementById("noticeGlobal").hidden, false);
-        openocd.send({ type: "backendStatus", backend: "probe-rs", chip: "STM32H750VB" });
+        openocd.send({
+            type: "backendStatus",
+            backend: "probe-rs",
+            displayName: "probe-rs",
+            usesLegacyHealthChannel: false,
+            configFields: [
+                {
+                    id: "probeRsChip",
+                    labelKey: "native.chip",
+                    value: "STM32H750VB",
+                    required: true,
+                    selectCommand: "mcu-vscode.selectProbeRsChip"
+                }
+            ],
+            chip: "STM32H750VB"
+        });
         assert.equal(row("selectMcuCore").hidden, true);
         assert.equal(row("selectProbeRsChip").hidden, false);
         assert.equal(openocd.document.getElementById("noticeGlobal").hidden, true);
@@ -193,14 +208,36 @@ scenario("A backend settings notification updates the chip row and summary in pl
     try {
         const chip = page.document.querySelector('[data-command="mcu-vscode.selectProbeRsChip"] .row-copy > small');
         const summary = page.document.getElementById("mcuConfigSummary");
+        const probeRsFields = (chip) => [
+            {
+                id: "probeRsChip",
+                labelKey: "native.chip",
+                value: chip,
+                required: true,
+                selectCommand: "mcu-vscode.selectProbeRsChip"
+            }
+        ];
         page.send({
             type: "probeOperationStatus",
-            backend: { backend: "probe-rs", chip: "STM32F407VGTx", pending: false },
+            backend: {
+                backend: "probe-rs",
+                displayName: "probe-rs",
+                configFields: probeRsFields("STM32F407VGTx"),
+                chip: "STM32F407VGTx",
+                pending: false
+            },
             operations: {}
         });
         assert.equal(chip.textContent, "STM32F407VGTx");
         assert.match(summary.textContent, /STM32F407VGTx/);
-        page.send({ type: "backendStatus", backend: "probe-rs", chip: "", pending: false });
+        page.send({
+            type: "backendStatus",
+            backend: "probe-rs",
+            displayName: "probe-rs",
+            configFields: probeRsFields(""),
+            chip: "",
+            pending: false
+        });
         assert.equal(chip.dataset.i18n, "common.notSelected");
         assert.equal(summary.textContent, "");
         page.assertHealthy();
@@ -284,6 +321,18 @@ scenario("Keep probe-rs detection available and consolidate capability cards in 
         page.send({
             type: "backendStatus",
             backend: "probe-rs",
+            displayName: "probe-rs",
+            autoDetectDescriptionKey: "sb.autoDetectProbeRsDesc",
+            usesLegacyHealthChannel: false,
+            configFields: [
+                {
+                    id: "probeRsChip",
+                    labelKey: "native.chip",
+                    value: "",
+                    required: true,
+                    selectCommand: "mcu-vscode.selectProbeRsChip"
+                }
+            ],
             capabilities: {
                 autoDetect: { state: "available" },
                 flash: blocked,
@@ -335,7 +384,18 @@ scenario("Keep probe-rs detection available and consolidate capability cards in 
             false
         );
 
-        page.send({ type: "chipInfo", info: { backend: "probe-rs", core: "Cortex-M7", targetState: "running" } });
+        page.send({
+            type: "chipInfo",
+            info: {
+                backend: "probe-rs",
+                core: "Cortex-M7",
+                targetState: "running",
+                omitTargetState: true,
+                targetLabelKey: "chip.configuredModel",
+                titleFallbackField: "deviceId",
+                capabilities: { targetControl: false }
+            }
+        });
         assert.equal(page.document.querySelector(".chip-state-stat"), null);
         assert.equal(page.document.querySelector('[data-chip-action="pause"]'), null);
         assert.equal(page.document.getElementById("native-chip-controls"), null);

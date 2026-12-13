@@ -6,10 +6,14 @@
     // The backend environment banner in the sidebar's global notice area: checking and preparing show progress,
     // anything but ready stays as an actionable notice. Supports both legacy `openocdStatus` messages and generic
     // `backendHealthStatus` / `backendStatus` messages so additional backends require zero frontend changes.
-    function create({ api, uiState, setNotice, clearNotice, initialBackend = "openocd" }) {
+    function create({ api, uiState, setNotice, clearNotice, initialUsesLegacyHealth = true }) {
         let last = uiState.sidebarStatus?.openocd || null;
         let lastHealth = uiState.sidebarStatus?.backendHealth || null;
         let backendStatus = uiState.sidebarStatus?.backend || null;
+        function usesLegacyHealth(status = backendStatus) {
+            if (typeof status?.usesLegacyHealthChannel === "boolean") return status.usesLegacyHealthChannel;
+            return initialUsesLegacyHealth !== false;
+        }
         function clearStored() {
             if (uiState.sidebarStatus && "openocd" in uiState.sidebarStatus) {
                 delete uiState.sidebarStatus.openocd;
@@ -17,7 +21,7 @@
             }
         }
         function render(message) {
-            if ((backendStatus?.backend || initialBackend) !== "openocd") {
+            if (!usesLegacyHealth()) {
                 last = null;
                 clearStored();
                 return clearNotice("global", "openocd");
@@ -105,18 +109,17 @@
                 clearNotice("global", "backend-switch");
             }
             if (
-                message.backend === "openocd" ||
+                usesLegacyHealth(message) ||
                 (previousBackend && previousBackend !== message.backend) ||
                 (lastHealth?.backendId && lastHealth.backendId !== message.backend)
             )
                 clearStoredHealth();
-            if (message.backend !== "openocd") render();
+            if (!usesLegacyHealth(message)) render();
         }
         return {
             render() {
                 render(last);
-                if (lastHealth && backendStatus?.backend && backendStatus.backend !== "openocd")
-                    renderHealth(lastHealth);
+                if (lastHealth && !usesLegacyHealth()) renderHealth(lastHealth);
                 if (backendStatus) renderBackendStatus(backendStatus);
             },
             onStatus(message) {

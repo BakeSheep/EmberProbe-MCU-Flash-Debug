@@ -1,36 +1,21 @@
 "use strict";
 const { spawn } = require("child_process");
 const { createLineDecoder } = require("./toolOutput");
-const { buildOpenOcdConfigArgs, isSafeCfgPath, openOcdEnvironment, resolveOpenOcdLaunch } = require("./openocdScripts");
+const { isSafeCfgPath, isTcpPeekDrainContext, openOcdEnvironment, resolveOpenOcdLaunch } = require("./openocdScripts");
 const {
-    buildFlashProgramCommand,
-    requiresFlashBounds,
+    quoteTclWord,
     flashClockTracker,
     flashPhaseFromLine,
-    flashSpeedKhz,
     flashTimeoutMs,
     effectiveFlashDiagnosticLines,
     isTentativeFlashPhase
 } = require("./hardware/openocdFlash");
-const { withTargetCheck, targetCheckMonitor } = require("./chip/targetIdentity");
-const { imageRanges } = require("./services/flashImageBounds");
+const { buildOpenOcdFlashInvocation } = require("./hardware/openocdFlashExec");
+const { targetCheckMonitor } = require("./chip/targetIdentity");
 
 // Configuration path allowlist: safe relative paths inside scripts, such as geehy/apm32f4x.cfg.
 function isSafeCfg(name) {
     return isSafeCfgPath(name);
-}
-
-// Double-quoted Tcl strings still expand $variables and [commands], so paths are escaped character by character.
-function quoteTclWord(value) {
-    const escaped = String(value)
-        .replace(/\\/g, "\\\\")
-        .replace(/"/g, '\\"')
-        .replace(/\$/g, "\\$")
-        .replace(/\[/g, "\\[")
-        .replace(/\]/g, "\\]")
-        .replace(/\r/g, "\\r")
-        .replace(/\n/g, "\\n");
-    return `"${escaped}"`;
 }
 
 function parseLine(line) {
@@ -166,7 +151,8 @@ const {
     diagnoseOpenOcdFailure,
     hintForErrors,
     parseTargetVoltage,
-    connectionDetails
+    connectionDetails,
+    createTcpPeekDrainFilter
 } = require("./hardware/openocdDiagnostics");
 
 // Reuse one terminal so downloads do not stack up new terminals
@@ -219,12 +205,17 @@ function runOpenOcd(vscode, options, onProgress) {
     const displayElfPath = (options.originalElf || elfPath).replace(/\\/g, "/").replace(/[\x00-\x1f\x7f-\x9f]/g, " ");
     // ELF paths containing spaces must be quoted, or OpenOCD's Tcl parser splits them into several arguments
     let launch;
-    let programCmd;
+    let invocation;
     try {
         launch = resolveOpenOcdLaunch(options.executable, options.probe, options.target, options.transport);
-        const ranges = requiresFlashBounds(options.target) ? imageRanges({ file: elfPath }) : undefined;
-        programCmd = buildFlashProgramCommand(quoteTclWord(elfPath), flashSpeedKhz(options), ranges, {
-            explicitSpeed: Number(options.adapterSpeedKhz) > 0
+        invocation = buildOpenOcdFlashInvocation({
+            launch,
+            snapshot: elfPath,
+            target: options.target,
+            transport: options.transport,
+            connection: options,
+            verify: false,
+            skipWorkAreaBackup: options.skipWorkAreaBackup === true
         });
     } catch (error) {
         return Promise.reject(error);
@@ -232,21 +223,7 @@ function runOpenOcd(vscode, options, onProgress) {
     return new Promise((resolve, reject) => {
         const { terminal, writeEmitter, created } = acquireTerminal(vscode);
         terminal.show(true);
-        const preserveWorkArea = "foreach _ep_target [target names] { $_ep_target configure -work-area-backup 1 }";
-        const args = [
-            ...buildOpenOcdConfigArgs(launch, options.transport, options),
-            "-c",
-            "bindto 127.0.0.1",
-            "-c",
-            "tcl_port disabled",
-            "-c",
-            "gdb_port disabled",
-            "-c",
-            "telnet_port disabled",
-            ...withTargetCheck([preserveWorkArea, programCmd], options.targetCheck, options.target).flatMap(
-                (command) => ["-c", command]
-            )
-        ];
+        const args = invocation.args;
         const targetCheck = targetCheckMonitor(options.targetCheck);
         // The terminal shows parsed key events and the final verdict, not raw OpenOCD output
         const print = (text, color) => writeEmitter.fire((color || "") + text + "\x1b[0m\r\n");
@@ -257,7 +234,7 @@ function runOpenOcd(vscode, options, onProgress) {
         };
         print("\x1b[1;36mEmberProbe 固件下载\x1b[0m");
         print(`固件 ${displayElfPath}`);
-        print(`探针 ${options.probe} · 目标 ${options.target}\r\n`);
+        print(`探针 ${options.probeDisplay || options.probe} · 目标 ${options.target}\r\n`);
         onProgress({ stage: "start", level: "info", key: "run.starting", message: "正在启动 OpenOCD" });
         let child;
         try {
@@ -332,8 +309,7 @@ function runOpenOcd(vscode, options, onProgress) {
         const trackFlashClock = flashClockTracker();
         // OpenOCD logs everything to stderr, parsed line by line; unrecognized lines are not shown and only kept for
         // failure diagnosis
-        const flushLine = (line) => {
-            const text = line.replace(/\r/g, "");
+        const processLine = (text) => {
             targetCheck.line(text);
             if (text) {
                 phase = flashPhaseFromLine(text, phase);
@@ -367,6 +343,14 @@ function runOpenOcd(vscode, options, onProgress) {
             if (event.stage === "program" && event.bytes) stats.wrote = event;
             if (event.stage === "verify" && event.bytes) stats.verified = event;
             onProgress(event);
+        };
+        const tcpDrainFilter = createTcpPeekDrainFilter({
+            enabled: isTcpPeekDrainContext(options, launch),
+            onLine: (text) => processLine(text)
+        });
+        const flushLine = (line) => {
+            const text = line.replace(/\r/g, "");
+            tcpDrainFilter.feed(text);
         };
         let outputBytes = 0;
         const consume = (stream, chunk) => {
@@ -417,6 +401,7 @@ function runOpenOcd(vscode, options, onProgress) {
             clearTimeout(timeout);
             if (sharedChild === child) sharedChild = null;
             for (const stream of ["stdout", "stderr"]) pending[stream].end();
+            tcpDrainFilter.flush();
             if (spawnFailed) return; // spawn failures are handled by the error event
             if (terminalError) {
                 reject(terminalError);
@@ -456,7 +441,7 @@ function runOpenOcd(vscode, options, onProgress) {
                     print(
                         `  校验 ${stats.verified.bytes} bytes，耗时 ${stats.verified.seconds}s${stats.verified.speed ? `（${stats.verified.speed}）` : ""}`
                     );
-                print(`  目标 ${options.target} · 探针配置 ${options.probe}`);
+                print(`  目标 ${options.target} · 探针配置 ${options.probeDisplay || options.probe}`);
                 onProgress({ stage: "done", level: "success", key: "run.downloadSuccess", message: "下载成功" });
                 resolve({
                     code,
@@ -468,17 +453,22 @@ function runOpenOcd(vscode, options, onProgress) {
                 const failureText = code === null ? "下载已取消（终端被关闭）" : `下载失败（退出代码 ${code}）`;
                 print(`\r\n\x1b[1;31m✗ ${failureText}\x1b[0m`);
                 const diagnosticLines = effectiveFlashDiagnosticLines(rawTail);
+                const diagContext = {
+                    ...connectionDetails(options),
+                    ...(options.backendKind ? { backendKind: options.backendKind } : {}),
+                    ...(tcpDrainFilter.hadTcpPeekWouldBlock ? { hadTcpPeekWouldBlock: true } : {})
+                };
                 if (errors.length) {
                     print("  失败原因：");
                     for (const message of errors.slice(-5)) print(`  • ${message}`, "\x1b[31m");
-                    const hint = hintForErrors(diagnosticLines, { probe: options.probe });
+                    const hint = hintForErrors(diagnosticLines, diagContext);
                     if (hint) print(`  建议：${hint}`, "\x1b[33m");
                 } else if (rawTail.length) {
                     print("  未解析到明确错误，OpenOCD 末尾输出：");
                     for (const raw of rawTail.slice(-5)) print(`  ${raw}`, "\x1b[2m");
                 }
                 const diagnostic = diagnoseOpenOcdFailure(diagnosticLines, {
-                    ...connectionDetails(options),
+                    ...diagContext,
                     exitCode: code
                 });
                 reject(Object.assign(new Error(lastError || failureText), diagnostic));

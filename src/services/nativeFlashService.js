@@ -2,7 +2,13 @@
 const fs = require("fs");
 const crypto = require("crypto");
 const { ProbeRsProcess } = require("../probeRsProcess");
-const { FLASH_LAYOUTS, normalizeNativeFlashChip } = require("../hardware/native-flash-options");
+const {
+    FLASH_LAYOUTS,
+    normalizeNativeFlashChip,
+    nativeFlashOptionsMatch,
+    nativeFlashSpeed
+} = require("../hardware/native-flash-options");
+const { normalizeProbeSerial, normalizeAdapterSpeed } = require("../hardware/probeConnection");
 const { nativeFlashLimit } = require("./hardwareBackend");
 
 const SHA256 = /^[a-f0-9]{64}$/;
@@ -170,6 +176,139 @@ class NativeFlashService {
             });
         }
     }
+
+    supportsAgentConfig(configured) {
+        return configured?.backend === "probe-rs";
+    }
+
+    supportsDownload(request) {
+        return request?.backend === "probe-rs";
+    }
+
+    createAgentFlashFacet() {
+        return createProbeRsAgentFlashHandlers(this);
+    }
 }
 
-module.exports = { NativeFlashService };
+function withValidatedNativePlan(nativeFlash, request, elf, snapshot, use, ctx) {
+    const assertActive = () => {
+        ctx.assertFlashAvailable?.();
+        ctx.assertActive?.();
+    };
+    return nativeFlash.withPlan(
+        { cwd: ctx.cwd(), elf: snapshot, elfSha256: elf.sha256, assertActive },
+        (identity, attach) => {
+            const currentConfig = ctx.getConfig();
+            const expectedSpeed = request.explicitAdapterSpeedKhz
+                ? request.adapterSpeedKhz
+                : nativeFlashSpeed(currentConfig, identity.selectionIdentity?.family);
+            if (
+                request.target !== identity.target ||
+                request.probe !== identity.probe ||
+                (request.configuredAdapterSpeedKhz !== undefined &&
+                    normalizeAdapterSpeed(currentConfig.adapterSpeedKhz) !== request.configuredAdapterSpeedKhz) ||
+                expectedSpeed !== identity.adapterSpeedKhz
+            ) {
+                throw Object.assign(new Error("Native Flash settings changed during preparation"), {
+                    code: "PROBE_CONFIGURATION_CHANGED",
+                    retryable: false
+                });
+            }
+            const family = identity.selectionIdentity.family;
+            if (
+                request.probeSerial &&
+                normalizeProbeSerial(request.probeSerial, family) !== normalizeProbeSerial(identity.probeSerial, family)
+            ) {
+                throw Object.assign(new Error("The USB probe does not match the workspace selection"), {
+                    code: "PROBE_IDENTITY_UNVERIFIED",
+                    retryable: false
+                });
+            }
+            return use(identity, attach);
+        }
+    );
+}
+
+function createProbeRsAgentFlashHandlers(defaultNativeFlash = null) {
+    return {
+        supportsAgentFlash: true,
+        agentIdentityRequiresLease: false,
+        agentLeaseMode: "on-attach",
+        async prepareAgentRequest(params, { configured, getSelectedProbe, assertFlashAvailable }) {
+            assertFlashAvailable?.();
+            const target = normalizeNativeFlashChip(
+                configured.probeRsChip,
+                Boolean(configured.probeRsTargetDescription)
+            );
+            const family = configured.selectedProbe?.family || getSelectedProbe?.()?.family;
+            const configuredSpeed = normalizeAdapterSpeed(configured.adapterSpeedKhz);
+            if (!nativeFlashOptionsMatch(configured, params, family)) {
+                throw Object.assign(new Error("Native Flash must use the workspace MCU, USB probe and SWD settings"), {
+                    code: "PROBE_CONFIGURATION_CHANGED",
+                    retryable: false
+                });
+            }
+            return {
+                backend: "probe-rs",
+                target,
+                probe: configured.debugger,
+                probeSerial: params.probeSerial,
+                transport: "swd",
+                adapterSpeedKhz: nativeFlashSpeed(configured, family),
+                configuredAdapterSpeedKhz: configuredSpeed,
+                explicitAdapterSpeedKhz: Boolean(params.adapterSpeedKhz || configuredSpeed)
+            };
+        },
+        async prepareAgentIdentity(request, ctx) {
+            const nativeFlash = ctx.nativeFlash || defaultNativeFlash;
+            return withValidatedNativePlan(nativeFlash, request, ctx.elf, ctx.elf.path, (identity) => identity, {
+                cwd: ctx.cwd,
+                getConfig: ctx.getConfig,
+                assertFlashAvailable: ctx.assertFlashAvailable,
+                assertActive: ctx.assertCurrent
+            });
+        },
+        withAgentAttachment(ctx, use) {
+            return withValidatedNativePlan(
+                ctx.nativeFlash || defaultNativeFlash,
+                ctx.request,
+                ctx.inspected,
+                ctx.snapshot,
+                use,
+                {
+                    cwd: ctx.cwd,
+                    getConfig: ctx.getConfig,
+                    assertFlashAvailable: ctx.assertFlashAvailable,
+                    assertActive: ctx.assertCurrent
+                }
+            );
+        },
+        async executeAgentFlash({ attached, verify, assertCurrent }) {
+            assertCurrent();
+            try {
+                const result = await attached.perform(verify);
+                return {
+                    backend: "probe-rs",
+                    verified: true,
+                    verifiedBytes: result.verifiedBytes,
+                    imageResults: result.imageResults,
+                    ...(verify
+                        ? {}
+                        : { programming: { unchanged: false, flashClockKhz: result.speedKhz, speedFallback: false } }),
+                    recordConnection: null
+                };
+            } catch (error) {
+                if (!verify || error.code !== "PROBE_RS_FLASH_VERIFY_FAILED") throw error;
+                return {
+                    backend: "probe-rs",
+                    verified: false,
+                    detail: error.message,
+                    recordConnection: null,
+                    diagnostic: { code: error.code, message: error.message, retryable: false, details: error.details }
+                };
+            }
+        }
+    };
+}
+
+module.exports = { NativeFlashService, createProbeRsAgentFlashHandlers };

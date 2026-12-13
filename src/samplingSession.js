@@ -6,12 +6,36 @@ const { deserializeError } = require("./services/errorEnvelope");
 const { reportTargetIdentity, reportTargetMismatch } = require("./chip/targetIdentity");
 const { validateManagedReadPlan } = require("./liveWatchReadPlan");
 const { validateManagedWritePlan } = require("./memoryWrite");
+const { normalizeSessionPolicy } = require("./backends/contract");
+const {
+    assertWorkerSessionFactory,
+    getWorkerSessionDefaults,
+    resolveWorkerBackendId
+} = require("./backends/workerRegistry");
+const DEFAULT_WORKER_PATH = path.join(__dirname, "samplingWorker.js");
 class SamplingSession {
-    constructor(options, handlers = {}, workerPath = path.join(__dirname, "samplingWorker.js")) {
+    constructor(options, handlers = {}, workerPath = DEFAULT_WORKER_PATH) {
         this.options = options;
         this.handlers = handlers;
         this.mode = options.mode === "debug" ? "debug" : "standalone";
-        this.backendId = options.backendId || options.samplingBackend || options.backend || "openocd";
+        this.workerFactoryId = resolveWorkerBackendId(options);
+        this.backendId =
+            String(options?.backendId || options?.samplingBackend || options?.backend || this.workerFactoryId).trim() ||
+            this.workerFactoryId;
+        if (workerPath === DEFAULT_WORKER_PATH && options?.workerFactoryId) {
+            assertWorkerSessionFactory(this.workerFactoryId);
+        }
+        const defaults = getWorkerSessionDefaults(this.workerFactoryId);
+        const optionPolicy = {
+            ...(options.sessionPolicy || {}),
+            ...(typeof options.recordConnectionSuccess === "boolean"
+                ? { recordConnectionSuccess: options.recordConnectionSuccess }
+                : {})
+        };
+        this.sessionPolicy = normalizeSessionPolicy({
+            ...defaults.sessionPolicy,
+            ...optionPolicy
+        });
         this.limits = options.limits || null;
         this.samplingEnabled = false;
         this.deliveryEnabled = this.mode !== "debug";
@@ -23,16 +47,23 @@ class SamplingSession {
         this._workerTargetInvalidations = 0;
         this.nextId = 0;
         this.pending = new Map();
-        this.capabilities =
-            this.backendId === "probe-rs"
-                ? { read: true, runtimeRead: false, write: false, peripherals: false, rtt: false }
-                : options.capabilities || (this.backendId === "xrdap" ? { drainOnStop: true } : null);
+        const initialCaps =
+            defaults.initialCapabilities || options.capabilities
+                ? { ...(defaults.initialCapabilities || {}), ...(options.capabilities || {}) }
+                : null;
+        this._hostCapabilities = initialCaps ? Object.freeze(initialCaps) : null;
+        this.capabilities = initialCaps ? this._applyHostCapabilityLocks(initialCaps) : null;
         this.worker = new Worker(workerPath, {
-            workerData: { ...options, isolated: false }
+            workerData: {
+                ...options,
+                backendId: this.backendId,
+                workerFactoryId: this.workerFactoryId,
+                isolated: false
+            }
         });
         this.worker.on("message", (message) => {
             if (
-                this.backendId === "probe-rs" &&
+                this.sessionPolicy.filterStaleDegraded &&
                 message.state?.generation !== this.generation &&
                 message.event === "onDegraded"
             )
@@ -48,9 +79,15 @@ class SamplingSession {
                 const { childPid } = message.state;
                 if (childPid === null || Number.isSafeInteger(childPid)) this.childPid = childPid;
                 this.stopped = message.state.stopped;
-                if (this.backendId !== "probe-rs" || message.state.generation === this.generation)
+                if (!this.sessionPolicy.filterStaleDegraded || message.state.generation === this.generation)
                     this.pollingFailed = message.state.pollingFailed === true;
-                if (message.state.capabilities) this.capabilities = message.state.capabilities;
+                if (message.state.capabilities && typeof message.state.capabilities === "object") {
+                    this.capabilities = this._applyHostCapabilityLocks({
+                        ...(this._hostCapabilities || {}),
+                        ...(this.capabilities || {}),
+                        ...message.state.capabilities
+                    });
+                }
                 if (message.state.limits) this.limits = message.state.limits;
                 if (message.state.stats) this._latestStats = message.state.stats;
                 if (message.state.generation === this.generation) this.samplingEnabled = message.state.samplingEnabled;
@@ -107,6 +144,27 @@ class SamplingSession {
             if (this.pending.size || !this.stopping) this.fail(new Error(`Sampling worker exited (${code})`));
         });
     }
+    _applyHostCapabilityLocks(capabilities) {
+        const merged = { ...capabilities };
+        if (Object.hasOwn(merged, "recordConnectionSuccess") && this.sessionPolicy.recordConnectionSuccess === false)
+            merged.recordConnectionSuccess = false;
+        if (Object.hasOwn(merged, "validateManagedWrites") && this.sessionPolicy.validateManagedWrites === true)
+            merged.validateManagedWrites = true;
+        if (Object.hasOwn(merged, "batchedFrames") && this.sessionPolicy.batchedFrames === true)
+            merged.batchedFrames = true;
+        if (Object.hasOwn(merged, "requiresElfIdentityCheck") && this.sessionPolicy.requiresElfIdentityCheck === true)
+            merged.requiresElfIdentityCheck = true;
+        if (Object.hasOwn(merged, "runtimePointerRanges") && this.sessionPolicy.runtimePointerRanges === true)
+            merged.runtimePointerRanges = true;
+        if (
+            Object.hasOwn(merged, "requiresCleanupConfirmationOnDebugExit") &&
+            this.sessionPolicy.requiresCleanupConfirmationOnDebugExit === true
+        )
+            merged.requiresCleanupConfirmationOnDebugExit = true;
+        if (Object.hasOwn(merged, "requiresDynamicCanWrite") && this.sessionPolicy.requiresDynamicCanWrite === true)
+            merged.requiresDynamicCanWrite = true;
+        return merged;
+    }
     fail(error) {
         this.stopped = true;
         this.samplingEnabled = false;
@@ -153,7 +211,7 @@ class SamplingSession {
             validateManagedReadPlan(new MultiRatePlan(plan).items);
         }
         this._samplingPlan = plan;
-        if (this.backendId === "probe-rs") this.pollingFailed = false;
+        if (this.sessionPolicy.filterStaleDegraded) this.pollingFailed = false;
         this.generation++;
         this.notify("setSamplingPlan", [plan]);
     }
@@ -228,7 +286,9 @@ class SamplingSession {
     async start() {
         const response = await this.request("start");
         this.nativeDebugCleanupPending =
-            this.mode === "debug" && this.backendId === "probe-rs" && !!response.result?.gdbTarget;
+            this.mode === "debug" &&
+            this.sessionPolicy.requiresCleanupConfirmationOnDebugExit &&
+            !!response.result?.gdbTarget;
         this.samplingEnabled = response.state.samplingEnabled;
         return response.result;
     }
@@ -248,7 +308,12 @@ class SamplingSession {
         return (await this.request("readChip", args)).result;
     }
     async writeAndVerify(...args) {
-        if (this.mode === "debug" && this.backendId !== "probe-rs" && Array.isArray(args[0]) && args[0].length)
+        if (
+            this.mode === "debug" &&
+            this.sessionPolicy.validateManagedWrites &&
+            Array.isArray(args[0]) &&
+            args[0].length
+        )
             validateManagedWritePlan(args[0]);
         return (await this.request("writeAndVerify", args)).result;
     }

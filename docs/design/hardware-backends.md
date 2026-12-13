@@ -67,8 +67,10 @@ flowchart TD
 
 | 维度 | 取值与语义 | 解决的场景 |
 | --- | --- | --- |
-| `activationMode` | `"workspace-selected"` / `"auto-overlay"` / `"explicit-external"` | 区分工作区主后端（`openocd`、`probe-rs`）、按条件自动加速/回退的叠加层（如 `xrdap`、专用高速采样/烧录器）、显式配置触发的外部服务（`external-gdb`、QEMU/Renode） |
+| `activationMode` | `"workspace-selected"` / `"auto-overlay"` / `"explicit-external"` | 区分工作区主后端（`openocd`、`probe-rs`）、按条件自动加速/回退的叠加层（如 `xrdap`，可通过 `overlayTargets` 显式限定适用主后端集合）、显式配置触发的外部服务（`external-gdb`、QEMU/Renode） |
+| `overlayTargets` | `string[]`（仅 `auto-overlay` 必填） | 明确列出允许叠加的主后端 ID。空数组、自身 ID、无效 ID 和其他模式的声明都会被拒绝。常规路由、预检接管、采样上限与被动发现共用该名单。XR-DAP 只允许 `["openocd"]`。 |
 | `transportKinds` | `"usb"` / `"tcp"` / `"serial"` / `"dap"` / `"virtual"` / `"custom"` | 声明支持的链路类型，支持 USB、Wi-Fi/局域网 TCP、串口、DAP 代理与仿真虚拟目标 |
+| `normalizeSetting` / `validateSettings` | 可选配置钩子 | 由 `ConfigurationStore` 与 `BackendRouter` 委托执行后端专属配置归一化与语义校验，新后端无需修改核心配置存储 |
 | `exclusivity` | `{ holdsPhysicalProbe, persistentHold, incompatibleWithActive }` | 声明是否占用本地物理探针、是否持久锁定工作区探针、与哪些活跃操作互斥（如 `["rtt", "debug"]`） |
 | `facets` | `discovery` / `sampling` / `flash` / `debug` / `rtt` / `chipInfo` / `fault` / `driver` | 后端只实现自身具备的分面；缺失分面自动按能力矩阵返回 `unsupported` 或 `BACKEND_UNSUPPORTED` |
 | `match(facetName, ctx, primary)` | 返回 `boolean` 或 `{ eligible, priority?, reason? }` | 叠加层按当前变量计划、探针型号或配置动态声明是否接管，支持多叠加层按优先级仲裁 |
@@ -94,7 +96,15 @@ flowchart TD
   - `highLatency`：TCP/Wi-Fi/串口默认 `true`，USB/虚拟默认 `false`。
   - `defaultRpcTimeoutMs`：高延迟链路默认更宽松超时（TCP / 串口 5000 ms，USB / 低延迟 2000 ms），避免无线抖动触发误判断开。
   - `allowAutoClockBoost`：高延迟链路默认 `false`，避免在无线往返抖动下误调 SWD 采样时钟（与 OpenOCD TCP 后端既有策略一致）。
-- **发现聚合**：`BackendRouter.discoverEndpoints(ctx)` 遍历所有具备 `discovery.discoverEndpoints` 的后端，对候选结果执行 `normalizeEndpoint` 后统一返回，单个后端发现失败或格式非法不会影响其他后端。
+- **发现聚合与被动发现隔离**：
+  - `BackendRouter.discoverEndpoints(ctx)` 只查询当前主后端、允许叠加的后端和明确声明 `discovery.staticEndpoints: true` 的外部配置。各查询并发执行，逐项归一化。单个端点查询或非活动卡片提供方超时后，本轮丢弃其结果，原任务结束前跳过同一提供方的同一查询。路由器无法强制中止任意适配器内部的 I/O。
+  - 工作区自动检测优先调用 `discovery.autoDetectWorkspace`。OpenOCD 通过 `listWorkspaceScripts` 接入脚本检测。两者均未实现时只尝试识别 ELF，不枚举 OpenOCD 接口或写入其目标配置。
+  - `BackendRouter.listPassiveProbes(ctx)` 将**主后端物理库存（`devices`、`available`、`error`）**与**非活动后端展示卡片（`cards`）**严格隔离：主后端独占 `devices` 与错误语义（例如 `probe-rs` helper 缺失时保留 `PROBE_RS_NOT_INSTALLED`、`available: false` 与空 `devices`，绝不由非活动系统 USB 快照补回）；非活动提供方只接收冻结的只读快照，且对其同步抛错、异步拒绝与超时独立隔离。
+  - `ConnectedProbes` 先基于物理 `devices` 完成选择、别名、驱动和目标校验，再附加展示 `cards`；卡片动作经 `probeCardAction` 提交后端、设备和动作标识，由宿主按最新快照校验来源、白名单、忙状态与租约，拒绝伪造或陈旧请求。
+- **可复用 OpenOCD 执行器与桥接分面工厂（`src/hardware/openocdFlashExec.js`、`src/backends/openocd/bridgedFacets.js`）**：
+  - `openocdRunner.js`、`openocd/index.js` 与 `bridgedFacets.js` 共用 `src/hardware/openocdFlashExec.js` 的命令生成、verify Tcl、时钟跟踪与结果判定，以及 `src/hardware/openocdDiagnostics.js` 的逐运行实例 `createTcpPeekDrainFilter`。
+  - 无线、串口或网络 CMSIS-DAP-TCP 桥接后端直接调用 `createBridgedOpenOcdFacets(host, config)`，复用统一 `flash`（含侧栏下载与完整 Agent 烧录/校验）、`debug`（由 `BridgedOpenOcdWrapper` 统一管理开桥、内部会话、并发停止共享、晚到取消与 `PROBE_EXIT_UNCONFIRMED` 传播）及 `rtt` 分面。
+  - 所有桥接专属选项（`cmsisDapTcp`、`resetConfig`、`allowFlashSpeedBoost`、`allowHighRtt`、`skipWorkAreaBackup` 以及 Windows `peek_socket` 10035 配对过滤）均受 `isVerifiedBridgedTcp` 门禁保护，**仅在已验证的 TCP 桥接上下文生效**，普通 USB OpenOCD 即使误传上述参数也保持原行为与 `-work-area-backup 1`。
 
 ## 核心不变量与安全边界
 
@@ -108,17 +118,20 @@ flowchart TD
 4. **连接身份与写/烧录安全边界**
    - `normalizeConnectionIdentity()` 统一抽象 USB 序列号、TCP 端点、串口路径与 DAP 会话身份。
    - 匿名连接（`anonymous: true`，例如未提供设备唯一序列号或证书的纯 `host:port` / 串口端点）不得静默跳过写入或烧录确认，具体写保护仍服从 [Agent 信任边界](agent-trust-boundaries.md) 与 [动态变量写入](dynamic-variable-writes.md)。
-   - 自定义后端的变量写入绑定到规范化的后端、设备或端点及目标。独立采样、托管调试与临时读取使用同一身份，多核暂停写入另绑定所选 DAP 会话。芯片控制在租约内重新解析连接，与最近一次读取所用的身份、后端和代次核对后才执行。
-   - `facets.flash.download` 提供侧栏下载。Agent 烧录和校验由内置 OpenOCD 和 probe-rs 执行，使用经过授权的私有 ELF 快照。其他烧录路由在请求让出探针前返回 `BACKEND_UNSUPPORTED`。
+   - 自定义后端的变量写入绑定到规范化的后端、设备或端点及目标；`ProbeConnectionService.markStale()` 结合 `BackendRouter.assertSessionCurrent()` 为已失效会话打上不可逆标记（即使配置 A → B → A 切回，旧会话仍拒绝写入并报 `PROBE_SESSION_STALE`）。芯片控制在租约内重新解析连接，与最近一次读取所用的身份、后端和代次核对后才执行。
+   - `facets.flash.download` 提供侧栏下载。Agent 烧录与校验在路由层强制校验完整契约（`supportsAgentFlash: true` + `prepareAgentRequest` + `prepareAgentIdentity` + `executeAgentFlash`），缺项在 RTT 让出与任何副作用之前返回 `BACKEND_UNSUPPORTED`。宿主独占 `FlashAuthorization`、私有 ELF 快照、SHA-256 核对、租约与 `FirmwareRecord`，并在开桥后执行前复核实际目标身份，禁止确认后无约束二次准备或将匿名端点记入持久化信任。
 5. **进程退出确认（`PROBE_EXIT_UNCONFIRMED`）**
    采样会话或托管服务停止时若无法确认底层进程/句柄释放，必须返回 `false` 或抛出 `PROBE_EXIT_UNCONFIRMED`，保持租约与错误态，禁止提前释放探针给后续操作。
 
 ## 统一采样 Worker 与 RTT 传输抽象
 
+临时采样和独立采样均由当前操作选中的分面创建。需要跨写入确认保留连接的适配器实现 `sampling.retainForWriteConfirmation(session)`。通过 `sampling.writeRuntimeContext(session)` 补充连接 ID 和目标身份。宿主仍负责租约、超时、停止代次和调试会话校验。桥接 Debug 与 RTT 使用业务后端的 `backendId`、内部运行时的 `workerFactoryId`，两者不互相替代。
+
 ### 采样 Worker 协议（`src/samplingWorker.js`、`src/samplingSession.js`、`src/backends/workerRegistry.js`）
 
-- **工厂注册**：Worker 启动会话时调用 `createWorkerSession(options, handlers)`，按 `options.backendId`（默认 `"openocd"`）查表创建会话，不再硬编码 `new LiveWatchSession(...)`。
-- **双通道样本交付**：同时支持单帧 `onSample(samples, t, consumers)` 与高频批量帧 `onSampleFrames(frames, consumers)`（每帧 `{ t, samples }`），共享背压、丢帧统计、主线程 `LiveWatchController.handleRawSampleFrames()` 解码、历史曲线与磁盘归档。
+- **业务身份与 Worker 工厂解耦**：对外 `backendId` 表示业务后端身份，底层 Worker 通过经过注册表校验的 `workerFactoryId`（默认回退到 `backendId` / `"openocd"`）调度；桥接后端可将独立采样发往自身 Worker，同时将桥接 Debug / 独立 RTT 的隔离会话交给 `"openocd"` Worker。
+- **唯一策略源与宿主安全锁**：`contract.js`（`DEFAULT_SESSION_POLICY` / `normalizeSessionPolicy`）与 `workerRegistry.js` 共同维护生命周期策略；`recordConnectionSuccess` 默认关闭（仅 `openocd` 与 `xrdap` 显式 opt-in）。`SamplingSession` 锁定宿主安全策略（`_hostCapabilities`），Worker 增量能力上报采用合并更新且不能覆写或放宽宿主安全策略。
+- **双通道样本交付与通用批量帧流水线**：同时支持单帧 `onSample(samples, t, consumers)` 与高频批量帧 `onSampleFrames(frames, consumers)`（每帧 `{ t, samples }`），由通用模块 `src/services/batchedFrameDelivery.js` 共享多速率解码、背压、丢帧统计、历史曲线与磁盘归档，不再与 XR-DAP 耦合。
 - **停机排空（`drainOnStop`）**。正常停止时，Worker 解除交付背压，调用 `session.stop()` 并等待宿主确认尾帧。控制器保留本会话的消费者和最后一个有效代次，使实时视图、历史及归档收到同一批尾帧。断线、启动失败和显式丢弃会跳过尾帧交付。退出未确认的会话继续持有租约，直到后续停止成功。
 - **可选能力缺失保护**：Worker 暴露的方法（如 `readOnce`、`writeAndVerify`、`rttControl`、`peripheralTransaction`、`readChip`）若底层会话未实现，统一返回 `BACKEND_UNSUPPORTED`。
 
@@ -135,11 +148,15 @@ flowchart TD
 Webview 不再按后端名称做 `if/else` 分支，而是消费宿主推送的结构化能力与范围数据：
 
 - `src/webview/runtime.js`：`fresh` 判定由 `source === "openocd"` 改为 `!!source && source !== "none" && canRead === true`，自动兼容任意采样后端来源。
-- `backendStatus` 与 `backendHealthStatus`：侧栏通过 `openocdCard.js` 同时兼容传统 `openocdStatus` / `openocdAction` 与通用 `backendHealthStatus` / `backendHealthAction`，支持自定义标题、状态文案与操作按钮，并在 `backendStatus.pending === true` 时显示待切换提示。
-- `chipView.js`：根据 `backendStatus.capabilities.targetControl` 与 `info.capabilities.targetControl` 控制暂停/继续/复位按钮显隐，不再假定所有后端均支持目标控制。
-- `samplingSpeedControl.js` 与 `liveWatch/renderer.js`：根据 `limits`（`minClockKhz` / `maxClockKhz` / `clockStepKhz` / `minFrequencyHz` / `maxFrequencyHz` / `supportsAdaptiveClock`）动态更新滑块与频率输入框边界；根据 `activeBackend` 与 `telemetryMetrics` 在采样率悬停提示中展示后端名称与自定义遥测指标。
+- `backendStatus` 与 `backendHealthStatus`：宿主通过 `usesOpenOcdEnvironment` 与 `usesLegacyHealthChannel` 驱动健康检查通道，侧栏 `openocdCard.js` 在保留 `openocdStatus:` 兼容层的前提下按 `usesLegacyHealthChannel` 决定接收通道，并支持自定义 `backendHealthStatus` / `backendHealthAction` 与 `pending` 待切换提示。
+- `chipView.js`：根据 `backendStatus.capabilities.targetControl` 与 `info` 元数据（`omitTargetState`、`targetLabelKey`、`titleFallbackField`、`capabilities.targetControl`）渲染目标状态与控制按钮，不再按后端名分支。
+- `configuration.js` 与 `modernView.js`：区分未声明（`null`）与显式声明的 `configFields`（含空数组或省略 `debugger` 字段），支持 `hideDebuggerRow`、通过 `BackendRouter.handleConfigCommand` 派发的自定义配置按钮，以及结构化阻塞提示按钮（`action: { labelKey?, label?, command }`）；新后端无需修改侧栏表单或 `MainViewProvider` 命令表。
+- `probeCard.js`：原生支持 `usb`/`wireless`/`wifi`/`serial`/`info` 图标与声明式 `cardActions`，动作提交经由宿主 `ConnectedProbes.runCardAction` 校验。
+- `writeList.js` 与 `rtos.js`：依据 `liveStatus.noWriteHaltRisk` / `requiresAlignedWordWrite` 控制写入暂停风险图标与 32 位对齐写入提示，依据 `capabilities.rtos` 控制 RTOS 面板可用性。
+- `samplingSpeedControl.js` 与 `liveWatch/renderer.js`：根据 `limits` 动态更新滑块与频率边界，根据 `activeBackend`（`showBadge`）、`telemetryMetrics`（含 `inline: true` 指标）与 `watchLimitNotice` 展示速率条与槽位限制提示。
 
 ## 验证边界
 
-- **软件测试（CI 必跑，不依赖硬件）**：覆盖契约归一化、路由仲裁、主后端忙时挂起、配置代次清空授权、叠加层降级/升级与错误回退、Worker 批量帧与 `drainOnStop`、RTT 传输与 OpenOCD/External GDB 契约一致性测试（`test/hardware-backends.test.js`、`test/helpers/backend-contract-suite.js`）。
-- **真机验证（HIL / 手工验证，不由软件测试替代）**：具体 USB/Wi-Fi 物理探针吞吐、无线丢包恢复、特定芯片 Flash 算法与 J-Link 驱动切换必须在真实硬件环境单独验证并记录。
+- **静态架构边界门禁（`scripts/backend-boundaries.js`）**：接入 `eslint.config.js`，禁止核心服务、控制器、`router.js`、`composition.js`、`extension.js`、`mainViewProvider.js`、`modernView.js` 与通用 Webview 出现后端 ID 分支（含未知后端名）、私有适配器模块导入或具体会话类直接构造；所有非兼容层遗留例外已清零（仅保留 `scripts/compat-layers.js` 登记的 4 处升级兼容层），任何过期例外直接导致 lint 失败。
+- **软件测试（CI 必跑，不依赖硬件）**：覆盖契约归一化、路由仲裁、主后端忙时挂起、配置代次清空授权、叠加层作用域与回退、真实 `worker_threads` 工厂分发与 `drainOnStop`、RTT 传输与 OpenOCD 12 组 USB 基线（`test/openocd-entrypoints.test.js`）、全套契约一致性与被动发现零 I/O 守卫（`test/hardware-backends.test.js`、`test/helpers/backend-contract-suite.js`），以及真实组合根 + 模拟无线后端全链路零干扰与反向生命周期验收（`test/backend-isolation-guard.test.js`）。
+- **真机验证（HIL / 手工验证，不由软件测试替代）**：具体 USB / Wi-Fi / SLE 物理探针吞吐、无线丢包恢复、特定芯片 Flash 算法、J-Link 驱动切换、非 Windows 平台与最低支持版 VS Code 必须在真实硬件/平台环境单独验证并记录。

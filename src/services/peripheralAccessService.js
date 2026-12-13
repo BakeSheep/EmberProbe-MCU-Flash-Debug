@@ -2,6 +2,7 @@
 
 const { SYSTEM_CLOCK } = require("../samplingClock");
 const { connectionIdentity, normalizeAdapterSpeed } = require("../hardware/probeConnection");
+const { sessionRequiresDynamicCanWrite } = require("./samplingSessionLauncher");
 
 // ELF, CubeMX discovery and display/sampling frequency do not change SVD register addressing.
 function peripheralConfigurationKey(config, workspace, selected) {
@@ -85,7 +86,8 @@ class PeripheralAccessService {
             this.debugBridge.controlInFlight ||
             this.debugBridge.writing;
         const sessionWriteAllowed = standalone
-            ? sampling?.capabilities?.write !== false && (sampling?.options?.backend !== "xrdap" || sampling.canWrite)
+            ? sampling?.capabilities?.write !== false &&
+              (!sessionRequiresDynamicCanWrite(sampling) || sampling.canWrite === true)
             : paused
               ? !!debug.capabilities?.write
               : this.supportsRunningWrite();

@@ -2,7 +2,11 @@
 
 用户行为见 [GDB 控制台](../guide/flash-debug.md#gdb-控制台)、[RTOS 调试](../guide/flash-debug.md#rtos-调试)、[多核调试](../guide/flash-debug.md#多核调试)和[外部 GDB Server](../guide/flash-debug.md#外部-gdb-server)。
 
-## probe-rs 单核调试
+## probe-rs 单核调试与多后端调试路由
+
+启动流程先固定路由，在异步准备和启动完成后复核，再把启动租约转为服务租约。桥接包装器仅在启动进行中共享启动任务。停止时必须确认内部会话与端点均已退出，否则保留句柄和租约供再次停止。已停止实例拒绝再次启动，新会话须由分面重新创建，防止复用过时的 GDB 端口。
+
+`DebugLaunch` 按当前激活后端的 `facets.debug` 路由托管调试服务：OpenOCD 与桥接 OpenOCD 后端（`usesOpenOcd !== false`）复用统一 GDB/Tcl 端口分配与生命周期管理，且桥接后端通过 `BridgedOpenOcdWrapper` 将内层 Worker 分发到 `workerFactoryId: "openocd"`、统一传播 `PROBE_EXIT_UNCONFIRMED` 并在停止失败时保留租约；非 OpenOCD 后端若提供 `startManagedDebug`（如 `probe-rs`）则走对应托管流程，否则走通用 `startCustomServer` 路径，绝不将未知后端误按 `probe-rs` 初始化。Agent `debug.start` 是否要求先走独立 Flash 确认由 `facets.debug.capabilities.requiresFlashConfirmationBeforeLaunch` 声明驱动。
 
 内置 DAP 与本地 GDB/MI 保持原有符号、源码、变量和停止代次处理。原生 helper 复用 probe-rs 0.32.0 所用的 [gdbstub 0.7.8](https://docs.rs/crate/gdbstub/0.7.8)，按依赖许可生成随包声明。helper 在打开同一个单核 Cortex-M Session 后绑定临时回环端口，为 GDB 提供通用寄存器、内存、硬件源码断点和运行控制。目标描述包含 Cortex-M 系统寄存器，检测到 FPU 时也包含浮点寄存器。GDB 依据 VFP 描述将 `d0` 至 `d15` 的高低字映射为 `s0` 至 `s31`。GDB 的源码断点和内部临时断点共用硬件比较器。helper 使用项目内的单核 Cortex-M 适配将 gdbstub 与采样主循环接在同一会话。DAP 在初始化时即按会话声明能力。数据断点、RTOS 任务级线程和多核需选择 OpenOCD。
 

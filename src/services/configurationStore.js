@@ -1,35 +1,28 @@
 "use strict";
 const fs = require("fs");
-const { normalizeTransport, normalizeRtos } = require("../openocdScripts");
 const { configuredFrequencyHz } = require("../samplingFrequency");
 const path = require("path");
 const { isDeepStrictEqual } = require("node:util");
 const { AjvJsonSchemaValidator } = require("@modelcontextprotocol/sdk/validation/ajv-provider.js");
-const { normalizeAdapterSpeed, normalizeCmsisDapQuirk } = require("../hardware/probeConnection");
 const { ELF_EXTENSIONS } = require("../hardware/targetDetection");
 const { SETTINGS, SETTING_SCHEMAS, HOST_CONFIRMATION_KEYS, AGENT_FORBIDDEN_KEYS } = require("../workspaceSettings");
 const { normalizeRttSettings, resolveControlBlock } = require("../rttControlBlock");
 const { resolvePrettyPrinting } = require("./prettyPrinting");
-const { normalizeExternalTarget } = require("./externalDebugService");
-const { validateXrDapSpec } = require("../xrdapControllerHelper");
+const { createDefaultBackendRouter } = require("../backends");
 const { configuredBackend, configuredNativeHelper } = require("./hardwareBackend");
 
 const STATE_KEYS = { elf: "elfPath", svd: "svdPath", mcu: "mcuCore", debugger: "debugger", iocPath: "iocPath" };
 let validateSettings;
 
-function normalizeSetting(key, value) {
-    if (key === "transport") return normalizeTransport(value);
-    if (key === "rtos") return normalizeRtos(value);
-    if (key === "adapterSpeedKhz") return normalizeAdapterSpeed(value);
-    if (key === "cmsisDapQuirk") return normalizeCmsisDapQuirk(value);
-    if (key === "xrdap.spec" && typeof value === "string") return value.trim();
+function normalizeSetting(key, value, router) {
     // Normalize values from callers that serialize these settings as strings.
     if ((key === "sampleFrequencyHz" || key === "tclPort") && typeof value === "string" && value.trim())
         return Number(value);
+    if (typeof router?.normalizeSetting === "function") return router.normalizeSetting(key, value);
     return value;
 }
 
-function validateSettingBehavior(settings, workspace) {
+function validateSettingBehavior(settings, workspace, router) {
     const frequency = settings.sampleFrequencyHz;
     if (
         frequency !== undefined &&
@@ -47,9 +40,9 @@ function validateSettingBehavior(settings, workspace) {
         !fs.statSync(path.resolve(workspace || process.cwd(), logDir), { throwIfNoEntry: false })?.isDirectory()
     )
         throw Object.assign(new Error("The RTT log directory must exist"), { code: "INVALID_CONFIG_VALUE" });
-    const externalTarget = settings["experimental.externalGdb.target"];
-    if (externalTarget) normalizeExternalTarget(externalTarget);
-    if (settings["xrdap.spec"] !== undefined) validateXrDapSpec(settings["xrdap.spec"]);
+    if (typeof router?.validateSettings === "function") {
+        router.validateSettings(settings, workspace);
+    }
     if (settings.prettyPrinterFiles)
         resolvePrettyPrinting({}, { prettyPrinterFiles: settings.prettyPrinterFiles }, workspace);
 }
@@ -64,6 +57,16 @@ class ConfigurationStore {
         this.onChanged = options.onChanged || (() => {});
         this.beforeChange = options.beforeChange || (() => {});
         this.t = options.t || ((key) => key);
+        this.getBackendRouter = options.getBackendRouter || null;
+        this.getBackendRegistry = options.getBackendRegistry || null;
+        this._fallbackRouter = null;
+    }
+
+    _router() {
+        return (
+            this.getBackendRouter?.() ||
+            (this._fallbackRouter ??= createDefaultBackendRouter({ _context: this.context }, { vscode: this.vscode }))
+        );
     }
 
     /** @returns {Record<string, any>} */
@@ -83,7 +86,7 @@ class ConfigurationStore {
             mcu: this.context.workspaceState.get(this.cacheKeys.mcuCore) || "",
             svd: this.context.workspaceState.get(this.cacheKeys.svdPath) || "",
             probeSerial: "",
-            backend: configuredBackend(cfg),
+            backend: configuredBackend(cfg, this.getBackendRegistry?.()),
             probeRsNativePath: configuredNativeHelper(cfg),
             iocPath: this.context.workspaceState.get("mcu.iocPath") || "",
             sampleFrequencyHz: configuredFrequencyHz(cfg)
@@ -200,6 +203,7 @@ class ConfigurationStore {
             const read = () => (typeof scoped.inspect === "function" ? scoped.inspect(key)?.[target] : scoped.get(key));
             operations.push({ key, value, target, previous: read(), read, write: (v) => scoped.update(key, v, level) });
         };
+        const router = this._router();
         const settings = {};
         for (const [key, value] of Object.entries(values)) {
             if (AGENT_FORBIDDEN_KEYS.has(key))
@@ -210,7 +214,7 @@ class ConfigurationStore {
                         retryable: false
                     }
                 );
-            if (Object.hasOwn(SETTINGS, key)) settings[key] = normalizeSetting(key, value);
+            if (Object.hasOwn(SETTINGS, key)) settings[key] = normalizeSetting(key, value, router);
             else if (!Object.hasOwn(STATE_KEYS, key))
                 throw Object.assign(new Error("Unsupported configuration key: " + key), { code: "UNSUPPORTED_CONFIG" });
             else if (key === "iocPath")
@@ -229,7 +233,7 @@ class ConfigurationStore {
         const validation = validateSettings(settings);
         if (!validation.valid)
             throw Object.assign(new Error(validation.errorMessage), { code: "INVALID_CONFIG_VALUE" });
-        validateSettingBehavior(settings, workspace);
+        validateSettingBehavior(settings, workspace, router);
         for (const [key, value] of Object.entries(settings)) addSetting(key, value);
         assertCurrent();
         await this.confirmSettings(operations);

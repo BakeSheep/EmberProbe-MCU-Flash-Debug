@@ -153,7 +153,7 @@ class FlashService {
             const snapshot = path.join(directory, "firmware.elf");
             const elf = await inspectElf(options.elf, { snapshot });
             const { prepare, onDownloaded, ...request } = options;
-            if (request.backend === "probe-rs") {
+            if (this.native?.supportsDownload?.(request)) {
                 const displayElfPath = sanitizeTerminalText(elf.path.replace(/\\/g, "/"));
                 const logger = createNativeTerminalLogger(vscode, this.runner, displayElfPath, onProgress);
                 onProgress?.({ level: "info", key: "backend.flashWorking" });
@@ -184,7 +184,9 @@ class FlashService {
                     throw error;
                 }
             }
+            request.assertActive?.();
             const connection = prepare ? await prepare() : {};
+            request.assertActive?.();
             assertWriteIdentity({ ...request, ...connection });
             const result = await this.runner.runOpenOcd(
                 vscode,

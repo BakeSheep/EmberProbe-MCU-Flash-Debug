@@ -10,6 +10,9 @@ class NativeRttTransport {
         this.clock = clock;
         this.maxChannels = MAX_SERVER_COMMANDS;
         this.supportsStallWatchdog = false;
+        this.usesHostSend = true;
+        this.recoversChannelLostViaStall = true;
+        this.updatesExactBlockFromStartResult = true;
         this.pollingIntervalMs = 100;
         this.stream = null;
     }
