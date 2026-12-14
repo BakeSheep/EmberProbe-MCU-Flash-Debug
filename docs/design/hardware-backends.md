@@ -47,16 +47,17 @@ flowchart TD
         OOCD["openocd\n主后端 · USB/TCP"]
         EGDB["external-gdb\n显式外部 · TCP"]
         PROBERS["probe-rs · USB"]
-        FUTURE["xrdap / Wi-Fi / 自定义 PR 后端"]
+        NEARDAP["near-dap\n主后端 · 串口/星闪/Wi-Fi"]
+        FUTURE["xrdap / 自定义 PR 后端"]
     end
 
     SB & LW & RTTUI & AGENT --> ORCH
     ORCH --> COORD & AUTH & EXT
     ORCH --> ROUTER
     ROUTER --> REG & CONTRACT
-    REG --> OOCD & EGDB & FUTURE
+    REG --> OOCD & EGDB & PROBERS & NEARDAP & FUTURE
     ORCH --> WREG
-    WREG --> OOCD & FUTURE
+    WREG --> OOCD & PROBERS & NEARDAP & FUTURE
 ```
 
 `MainViewProvider` 只持有 `this._backendRegistry` 与 `this._backendRouter` 并在配置变更或视图恢复时转发状态，不承担后端选择与协议逻辑。
@@ -67,7 +68,7 @@ flowchart TD
 
 | 维度 | 取值与语义 | 解决的场景 |
 | --- | --- | --- |
-| `activationMode` | `"workspace-selected"` / `"auto-overlay"` / `"explicit-external"` | 区分工作区主后端（`openocd`、`probe-rs`）、按条件自动加速/回退的叠加层（如 `xrdap`，可通过 `overlayTargets` 显式限定适用主后端集合）、显式配置触发的外部服务（`external-gdb`、QEMU/Renode） |
+| `activationMode` | `"workspace-selected"` / `"auto-overlay"` / `"explicit-external"` | 区分工作区主后端（`openocd`、`probe-rs`、`near-dap`）、按条件自动加速/回退的叠加层（如 `xrdap`，可通过 `overlayTargets` 显式限定适用主后端集合）、显式配置触发的外部服务（`external-gdb`、QEMU/Renode） |
 | `overlayTargets` | `string[]`（仅 `auto-overlay` 必填） | 明确列出允许叠加的主后端 ID。空数组、自身 ID、无效 ID 和其他模式的声明都会被拒绝。常规路由、预检接管、采样上限与被动发现共用该名单。XR-DAP 只允许 `["openocd"]`。 |
 | `transportKinds` | `"usb"` / `"tcp"` / `"serial"` / `"dap"` / `"virtual"` / `"custom"` | 声明支持的链路类型，支持 USB、Wi-Fi/局域网 TCP、串口、DAP 代理与仿真虚拟目标 |
 | `normalizeSetting` / `validateSettings` | 可选配置钩子 | 由 `ConfigurationStore` 与 `BackendRouter` 委托执行后端专属配置归一化与语义校验，新后端无需修改核心配置存储 |
@@ -77,7 +78,7 @@ flowchart TD
 
 ### 典型后端形态映射
 
-- **全栈主后端**（`openocd`、`probe-rs`）：`activationMode: "workspace-selected"`，实现全部或大部分分面；未实现的功能在 `resolveCapabilities()` 中声明 `state: "unsupported"` 与原因。
+- **全栈主后端**（`openocd`、`probe-rs`、`near-dap`）：`activationMode: "workspace-selected"`，实现全部或大部分分面；未实现的功能在 `resolveCapabilities()` 中声明 `state: "unsupported"` 与原因。其中 `near-dap` 通过 `createBridgedOpenOcdFacets` 复用 OpenOCD-over-TCP-bridge 的烧录、调试与 RTT 分面，并通过 `commands` 元数据由宿主动态注册命令面板入口。
 - **自动加速叠加层**（如 `xrdap`）可声明 `activationMode: "auto-overlay"` 和 `exclusivity.incompatibleWithActive: ["rtt", "debug"]`。仅在计划和硬件匹配时接管采样。计划变化或手动启动 RTT 可触发会话切换。预检或启动遇到声明的可回退错误时，控制器先确认已创建的会话退出，再尝试下一条路由，并用 `overlayFallbackFailed` 防止立即切回。
 - **仅烧录 / 仅 RTT / 仅遥测后端**：`activationMode: "auto-overlay"` 或 `"workspace-selected"`，只挂接对应分面，其余能力由主后端或能力矩阵自然降级。
 - **Wi-Fi / 无线 / 串口远程调试器**：`transportKinds` 包含 `"tcp"` 或 `"serial"`，实现 `discovery.discoverEndpoints(ctx)` 与 `normalizeEndpoint`，并在采样/调试选项中携带 `linkProfile`。

@@ -238,7 +238,8 @@ class DebugImages {
         let boost;
         try {
             boost = buildDownloadBoostCommand(khz, {
-                explicitSpeed: config.__emberprobeExplicitDownloadSpeed === true
+                explicitSpeed: config.__emberprobeExplicitDownloadSpeed === true,
+                allowHighRtt: config.__emberprobeAllowHighRtt === true
             });
         } catch (error) {
             if (error.code === "ADAPTER_SPEED_INVALID") return 0;

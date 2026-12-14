@@ -361,17 +361,20 @@ async function detectScriptWorkspace(host, vscode, force, detect, listScripts) {
     if (stale()) return null;
     const scripts = await listScripts();
     if (stale()) return null;
+    const usesDebuggerRow = host._backendRouter?.activeBackend?.()?.hideDebuggerRow !== true;
     const result = await detect(vscode, {
         ioc: detectedIoc,
         mcu: currentMcu || "",
         targets: scripts.targets,
         interfaces: scripts.interfaces,
-        ...(host._probeConnectionService?.detectProbe
+        ...(usesDebuggerRow && host._probeConnectionService?.detectProbe
             ? { detectProbe: () => host._probeConnectionService.detectProbe() }
-            : {})
+            : !usesDebuggerRow
+              ? { detectProbe: async () => ({ candidates: [] }) }
+              : {})
     });
     // Several probe types connected: picking one in the connected probe list also sets its interface script.
-    const pickProbe = !currentDebugger && result.probeCandidates?.length > 1;
+    const pickProbe = usesDebuggerRow && !currentDebugger && result.probeCandidates?.length > 1;
     if (!result.mcu && result.mcuCandidates?.length > 1 && force) {
         result.mcu =
             (await vscode.window.showQuickPick(result.mcuCandidates, {
@@ -380,7 +383,7 @@ async function detectScriptWorkspace(host, vscode, force, detect, listScripts) {
     }
     if (stale()) return null;
     const writeElf = !!result.elf && (force || !currentElf);
-    let writeDebugger = !!result.debugger && (force || !currentDebugger);
+    let writeDebugger = usesDebuggerRow && !!result.debugger && (force || !currentDebugger);
     let writeMcu = !!result.mcu && (force || !currentMcu);
     // Confirm the configuration is editable before storing any field, so it is never half written. When
     // auto-detection meets a busy session it silently skips the connection settings instead of reporting a failure
@@ -406,7 +409,7 @@ async function detectScriptWorkspace(host, vscode, force, detect, listScripts) {
         detectedIoc && host._t("cubemx.ioc") + ": " + path.basename(detectedIoc),
         result.elf && host._t("msg.foundElf", { name: path.basename(result.elf) }),
         result.mcu && host._t("msg.foundMcu", { name: result.mcu }),
-        result.debugger && host._t("msg.foundDebugger", { name: result.debugger })
+        usesDebuggerRow && result.debugger && host._t("msg.foundDebugger", { name: result.debugger })
     ].filter(Boolean);
     if (force) {
         // One box for the whole result: what was found, plus anything the user still has to sort out.

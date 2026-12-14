@@ -11,7 +11,8 @@ const PROBE_OPERATIONS = Object.freeze([
     "debugServer",
     "externalDebug",
     "targetScan",
-    "driverSwitch"
+    "driverSwitch",
+    "backendSetup"
 ]);
 
 class ProbeCoordinator {

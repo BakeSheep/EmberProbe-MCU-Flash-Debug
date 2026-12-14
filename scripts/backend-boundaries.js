@@ -41,14 +41,14 @@ const LEGACY_EXCEPTIONS = Object.freeze({
     ]
 });
 
-const BUILTIN_BACKENDS = new Set(["openocd", "probe-rs", "external-gdb", "xrdap"]);
+const BUILTIN_BACKENDS = new Set(["openocd", "probe-rs", "external-gdb", "xrdap", "near-dap"]);
 const BACKEND_KEY_NAME = /^(?:backend(?:Id)?|[a-z][A-Za-z0-9]*Backend(?:Id)?|providerId)$/;
 const BACKEND_CALL_NAME = /^(?:(?:get|active|configured|resolve|effective)[A-Za-z0-9]*Backend(?:Id)?|backend(?:Id)?)$/;
 const PRIVATE_MODULE =
-    /(?:^|\/)(?:backends\/[^/]+\/|backends\/(?!index$|router$|registry$|contract$|workerRegistry$)|xrdapControllerHelper$|xrdapSession$|xrdapCore$|xrdapPlan$|xrdapRtt$|xrdapFrames$|xrdapNative$|probeRsSession$|probeRsProcess$|probeRsPeripheral$|probeRsRtt$|probeRsReadPlan$|probeRsProtocol$|probeRsRuntimeRead$)/;
+    /(?:^|\/)(?:backends\/[^/]+\/|backends\/(?!index$|router$|registry$|contract$|workerRegistry$)|xrdapControllerHelper$|xrdapSession$|xrdapCore$|xrdapPlan$|xrdapRtt$|xrdapFrames$|xrdapNative$|nearDap(?:Protocol|Serial|Transport|WifiTransport|Swd|TcpBridge|Plan|StreamOps|Session|Discovery|Control|Flash)$|probeRsSession$|probeRsProcess$|probeRsPeripheral$|probeRsRtt$|probeRsReadPlan$|probeRsProtocol$|probeRsRuntimeRead$)/;
 const NON_COMPOSITION_PRIVATE_SERVICE = /(?:^|\/)xrdapTargetSession$/;
 const CONCRETE_SESSION =
-    /^(?:ManagedOpenOcdSession|OpenOcdDebugController|ProbeRsSamplingSession|XrDapSamplingSession|NativeDebugSession|OpenOcdRttTransport|NativeRttTransport|XrDapRttTransport|ProbeRsProcess)$/;
+    /^(?:ManagedOpenOcdSession|OpenOcdDebugController|ProbeRsSamplingSession|XrDapSamplingSession|NearDapSamplingSession|NativeDebugSession|OpenOcdRttTransport|NativeRttTransport|XrDapRttTransport|ProbeRsProcess)$/;
 
 function unwrap(node) {
     let current = node;

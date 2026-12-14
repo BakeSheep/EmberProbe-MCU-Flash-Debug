@@ -143,7 +143,7 @@ window.EmberProbeSidebarConfiguration = (() => {
                 const capability = message.capabilities?.[feature];
                 const reason = capability?.reason;
                 const skipDuplicatePending = message.pending && reason === "backend.switchPending";
-                const area = CONFIG_REASONS.has(reason) ? "config" : featureArea;
+                const area = capability?.area || (CONFIG_REASONS.has(reason) ? "config" : featureArea);
                 const level = capability?.state === "blocked" && reason !== "native.chipRequired" ? "warning" : "info";
                 const id = reason
                     ? skipDuplicatePending

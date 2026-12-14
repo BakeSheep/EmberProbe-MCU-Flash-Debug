@@ -18,6 +18,9 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 ### 采样与波形 / Sampling and waveforms
 
+- 新增 Near-DAP 工作区硬件后端，支持星闪无线（SLE）、USB 有线直连和局域网 Wi-Fi 三种连接方式。支持板端硬件定时自主推流采样（最多 48 项，溢出与运行时对象由主机协同轮询）、运行态标量写入、外设/芯片信息与故障读取，并通过本机或板端 CMSIS-DAP TCP 桥接 OpenOCD 烧录、调试和 RTT；提供连接配置、星闪配对、USB 辅助 Wi-Fi 配网、LED 定位和重启向导。
+- Add the Near-DAP workspace hardware backend supporting NearLink wireless (SLE), USB wired direct, and LAN Wi-Fi modes. It provides onboard hardware-timed autonomous streaming (up to 48 items, with host polling for overflow and runtime objects), live scalar writes, peripheral/chip/fault reads, and bridged OpenOCD flashing, debugging, and RTT over CMSIS-DAP TCP, along with connection setup, NearLink pairing, USB-assisted Wi-Fi provisioning, LED identify, and reboot wizards.
+
 - probe-rs 独立采样、RTT 和芯片识别保留目标运行状态及硬件断点。修复跨 Flash Bank 校验、相邻 RAM section 的采样和错过采样周期统计。多通道 RTT 共用一次轮询，随附 helper 的完整性校验改为异步。
 - Standalone probe-rs sampling, RTT and chip identification preserve execution state and hardware breakpoints. Flash verification covers adjacent banks, sampling respects RAM section boundaries and reports missed deadlines. RTT channels share one poll and bundled helper integrity checks run asynchronously.
 

@@ -7,6 +7,7 @@ const { createOpenOcdBackend } = require("./openocd");
 const { DEFAULT_BRIDGED_PROBE, createBridgedOpenOcdFacets, BridgedOpenOcdWrapper } = require("./openocd/bridgedFacets");
 const { createProbeRsBackend } = require("./probeRs");
 const { createXrDapBackend } = require("./xrdap");
+const { createNearDapBackend } = require("./nearDap");
 const { createExternalGdbBackend } = require("./externalGdb");
 
 /**
@@ -20,6 +21,7 @@ function createDefaultBackendRegistry(host, modules) {
     registry.register(createOpenOcdBackend(host, modules));
     registry.register(createProbeRsBackend(host, modules));
     registry.register(createXrDapBackend(host, modules));
+    registry.register(createNearDapBackend(host, modules));
     registry.register(createExternalGdbBackend(host, modules));
     return registry;
 }
@@ -78,6 +80,7 @@ module.exports = {
     BridgedOpenOcdWrapper,
     createProbeRsBackend,
     createXrDapBackend,
+    createNearDapBackend,
     createExternalGdbBackend,
     createDefaultBackendRegistry,
     createDefaultBackendRouter

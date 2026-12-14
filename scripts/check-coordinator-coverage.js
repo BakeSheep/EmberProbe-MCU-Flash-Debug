@@ -50,6 +50,7 @@ for (const suffix of [
     "/src/hardware/openocdFlashExec.js",
     "/src/backends/probeRs/index.js",
     "/src/backends/xrdap/index.js",
+    "/src/backends/nearDap/index.js",
     "/src/backends/externalGdb/index.js"
 ]) {
     const entry = Object.entries(summary).find(([file]) => file.replace(/\\/g, "/").endsWith(suffix));

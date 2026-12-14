@@ -1789,13 +1789,13 @@ function createMockBridgedBackend(host, vscode, tracker, policy = {}) {
             }
 
             const mustAllow = [
-                ['const id=status.backendId; function f(id){if(id==="near-dap") {}}', "shadowed identity"],
+                ['const id=status.backendId; function f(id){if(id==="custom-mock-dap") {}}', "shadowed identity"],
                 [
-                    'const list=["near-dap"]; function f(list){if(list.includes(status.backendId)) {}}',
+                    'const list=["custom-mock-dap"]; function f(list){if(list.includes(status.backendId)) {}}',
                     "shadowed collection"
                 ],
-                ['const id = card.id; if(id==="near-dap") {}', "device id"],
-                ['const a=b,b=a; if(a==="near-dap") {}', "cyclic alias"],
+                ['const id = card.id; if(id==="custom-mock-dap") {}', "device id"],
+                ['const a=b,b=a; if(a==="custom-mock-dap") {}', "cyclic alias"],
                 ['if (typeof snapshot?.backend === "string") {}', "typeof member backend"],
                 ['if (typeof m.activeBackend === "object") {}', "typeof activeBackend"],
                 ['if (typeof backendId !== "undefined") {}', "typeof backendId"],

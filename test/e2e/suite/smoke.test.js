@@ -46,7 +46,11 @@ async function run() {
         "mcu-vscode.installMcpServer",
         "mcu-vscode.removeLegacySkills",
         "mcu-vscode.enableAgentAccess",
-        "mcu-vscode.disableAgentAccess"
+        "mcu-vscode.disableAgentAccess",
+        "mcu-vscode.nearDapConfigure",
+        "mcu-vscode.nearDapPair",
+        "mcu-vscode.nearDapConfigureWifi",
+        "mcu-vscode.nearDapStopWifi"
     ]) {
         assert.ok(commands.has(command), `Expected command ${command}`);
     }
@@ -97,7 +101,7 @@ async function run() {
     const settings = extension.packageJSON.contributes.configuration.flatMap((group) =>
         Object.entries(group.properties)
     );
-    assert.strictEqual(settings.length, 42);
+    assert.strictEqual(settings.length, 51);
     assert.strictEqual(config.get("backend"), "openocd");
     assert.strictEqual(config.get("probeRsChip"), "");
     assert.strictEqual(config.get("probeRsNativePath"), "");
@@ -127,7 +131,7 @@ async function run() {
     console.log("✓ contributes bounded live-watch defaults");
 
     const { Worker } = require("worker_threads");
-    for (const backend of ["openocd", "probe-rs", "xrdap"]) {
+    for (const backend of ["openocd", "probe-rs", "xrdap", "near-dap"]) {
         const worker = new Worker(path.join(extension.extensionPath, "dist", "samplingWorker.js"), {
             workerData: { backendId: backend }
         });

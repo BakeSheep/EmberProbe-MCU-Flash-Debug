@@ -1,0 +1,234 @@
+"use strict";
+
+const net = require("net");
+const { TCP_REQ_TYPE, TCP_RSP_TYPE, TCP_SIGNATURE, encodeTcpDapPacket } = require("./nearDapProtocol");
+
+const CLOSING_WAIT_TIMEOUT_MS = 1000;
+
+/**
+ * Localhost CMSIS-DAP TCP bridge matching OpenOCD's `cmsis_dap_backend tcp` protocol.
+ * Serves one client at a time with an explicit idle -> active -> closing state machine
+ * so stateful SWD sequences and trailing disconnects never interleave across reconnects.
+ */
+class NearDapTcpBridge {
+    /**
+     * @param {{ transport: { dapExchange: (req: Buffer) => Promise<Buffer>, transferAbort?: () => Promise<void>, packetSize?: number, packetCount?: number }, host?: string, port?: number, maxPacketCount?: number }} options
+     */
+    constructor({ transport, host = "127.0.0.1", port = 0, maxPacketCount = 1 }) {
+        this.transport = transport;
+        this.host = host;
+        this.port = port;
+        this.maxPacketCount = Math.max(1, Math.floor(Number(maxPacketCount) || 1));
+        this.boundPort = 0;
+        this._server = null;
+        /** @type {"idle" | "active" | "closing"} */
+        this._clientState = "idle";
+        this._activeSocket = null;
+        this._activeChain = Promise.resolve();
+        this._closingPromise = null;
+        this._closed = false;
+    }
+
+    async start() {
+        if (this._server) return this.boundPort;
+        return new Promise((resolve, reject) => {
+            const server = net.createServer((socket) => {
+                void this._acceptClient(socket);
+            });
+            server.once("error", reject);
+            server.listen(this.port, this.host, () => {
+                server.removeListener("error", reject);
+                this._server = server;
+                const addr = server.address();
+                this.boundPort = typeof addr === "object" && addr ? addr.port : this.port;
+                resolve(this.boundPort);
+            });
+        });
+    }
+
+    _isIdle() {
+        return this._clientState === "idle";
+    }
+
+    async _acceptClient(socket) {
+        if (this._closed) {
+            socket.destroy();
+            return;
+        }
+        if (this._clientState === "closing" && this._closingPromise) {
+            socket.pause();
+            /** @type {ReturnType<typeof setTimeout> | null} */
+            let timer = null;
+            try {
+                await Promise.race([
+                    this._closingPromise.catch(() => {}),
+                    new Promise((resolve) => {
+                        timer = setTimeout(resolve, CLOSING_WAIT_TIMEOUT_MS);
+                    })
+                ]);
+            } finally {
+                if (timer !== null) clearTimeout(timer);
+            }
+            if (this._closed || !this._isIdle() || socket.destroyed) {
+                socket.destroy();
+                return;
+            }
+            socket.resume();
+        } else if (!this._isIdle()) {
+            socket.destroy();
+            return;
+        }
+        this._handleClient(socket);
+    }
+
+    _handleClient(socket) {
+        this._clientState = "active";
+        this._activeSocket = socket;
+        socket.setNoDelay(true);
+        const maxLen = Math.max(this.transport.packetSize || 1024, 512);
+        const windowSize = Math.max(1, Math.min(this.maxPacketCount, this.transport.packetCount || 1));
+        let rxBuf = Buffer.alloc(0);
+        let chain = Promise.resolve();
+        /** @type {Buffer[]} */
+        const pendingQueue = [];
+        let inFlight = 0;
+        let paused = false;
+        let handledAny = false;
+        let cleaned = false;
+
+        const updateBackpressure = () => {
+            if (socket.destroyed || this._closed) return;
+            const saturated = inFlight >= windowSize || pendingQueue.length > 0;
+            if (saturated && !paused) {
+                paused = true;
+                socket.pause();
+            } else if (!saturated && paused) {
+                paused = false;
+                socket.resume();
+            }
+        };
+
+        const pump = () => {
+            while (!cleaned && !socket.destroyed && !this._closed && inFlight < windowSize && pendingQueue.length > 0) {
+                const req = /** @type {Buffer} */ (pendingQueue.shift());
+                const isPktCountQuery = req.length >= 2 && req[0] === 0x00 && req[1] === 0xfe;
+                inFlight++;
+                let exchangePromise;
+                try {
+                    exchangePromise = Promise.resolve(this.transport.dapExchange(req));
+                } catch (err) {
+                    exchangePromise = Promise.reject(err);
+                }
+                const settledPromise = exchangePromise.then(
+                    (rsp) => ({ ok: true, rsp }),
+                    (err) => ({ ok: false, err })
+                );
+                chain = chain
+                    .then(async () => {
+                        const outcome = await settledPromise;
+                        inFlight--;
+                        if (socket.destroyed || this._closed || cleaned) return;
+                        if (!outcome.ok) {
+                            pendingQueue.length = 0;
+                            socket.destroy();
+                            return;
+                        }
+                        let rsp = outcome.rsp;
+                        // Unpatched OpenOCD cmsis_dap_tcp requires packet_count = 1; patched callers opt into > 1.
+                        if (
+                            isPktCountQuery &&
+                            rsp.length >= 3 &&
+                            rsp[0] === 0x00 &&
+                            rsp[1] === 0x01 &&
+                            rsp[2] > windowSize
+                        ) {
+                            rsp = Buffer.concat([Buffer.from([0x00, 0x01, windowSize]), rsp.subarray(3)]);
+                        }
+                        if (!socket.destroyed && !this._closed) {
+                            socket.write(encodeTcpDapPacket(rsp, TCP_RSP_TYPE));
+                        }
+                        pump();
+                    })
+                    .catch(() => {
+                        pendingQueue.length = 0;
+                        socket.destroy();
+                    });
+                this._activeChain = chain;
+            }
+            updateBackpressure();
+        };
+
+        const enqueuePacket = (req) => {
+            handledAny = true;
+            if (req.length === 1 && req[0] === 0x07) {
+                if (typeof this.transport.transferAbort === "function") {
+                    void this.transport.transferAbort().catch(() => {});
+                } else {
+                    void this.transport.dapExchange(req).catch(() => {});
+                }
+                return;
+            }
+            pendingQueue.push(req);
+            pump();
+        };
+
+        socket.on("data", (chunk) => {
+            rxBuf = rxBuf.length ? Buffer.concat([rxBuf, chunk]) : chunk;
+            while (rxBuf.length >= 8) {
+                const sig = rxBuf.readUInt32LE(0);
+                const len = rxBuf.readUInt16LE(4);
+                const type = rxBuf[6];
+                if (sig !== TCP_SIGNATURE || type !== TCP_REQ_TYPE || len < 1 || len > maxLen) {
+                    socket.destroy();
+                    return;
+                }
+                if (rxBuf.length < 8 + len) break;
+                const req = Buffer.from(rxBuf.subarray(8, 8 + len));
+                rxBuf = rxBuf.length > 8 + len ? rxBuf.subarray(8 + len) : Buffer.alloc(0);
+                enqueuePacket(req);
+            }
+        });
+
+        const cleanup = () => {
+            if (cleaned) return;
+            cleaned = true;
+            pendingQueue.length = 0;
+            this._clientState = "closing";
+            const closingTask = (async () => {
+                try {
+                    await chain.catch(() => {});
+                    if (handledAny && !this._closed) {
+                        await this.transport.dapExchange(Buffer.from([0x03])).catch(() => {});
+                    }
+                } finally {
+                    if (this._activeSocket === socket) this._activeSocket = null;
+                    this._clientState = "idle";
+                    if (this._closingPromise === closingTask) this._closingPromise = null;
+                }
+            })();
+            this._closingPromise = closingTask;
+        };
+        socket.on("close", cleanup);
+        socket.on("error", cleanup);
+    }
+
+    async stop() {
+        this._closed = true;
+        if (this._activeSocket) {
+            this._activeSocket.destroy();
+        }
+        const server = this._server;
+        this._server = null;
+        if (server) {
+            await new Promise((resolve) => server.close(() => resolve(undefined)));
+        }
+        if (this._closingPromise) {
+            await this._closingPromise.catch(() => {});
+        }
+        await this._activeChain.catch(() => {});
+        this._activeSocket = null;
+        this._clientState = "idle";
+    }
+}
+
+module.exports = { NearDapTcpBridge };

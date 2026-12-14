@@ -675,10 +675,41 @@ function validateBackendDescriptor(descriptor) {
         throw backendError("BACKEND_INVALID", `Backend ${descriptor.id} validateSettings must be a function`);
     if (descriptor.assertSessionCurrent !== undefined && typeof descriptor.assertSessionCurrent !== "function")
         throw backendError("BACKEND_INVALID", `Backend ${descriptor.id} assertSessionCurrent must be a function`);
+    let commands;
+    if (descriptor.commands !== undefined) {
+        if (!Array.isArray(descriptor.commands))
+            throw backendError("BACKEND_INVALID", `Backend ${descriptor.id} commands must be an array`);
+        const seenCommands = new Set();
+        commands = Object.freeze(
+            descriptor.commands.map((entry) => {
+                if (!entry || typeof entry !== "object" || typeof entry.id !== "string" || !entry.id.trim())
+                    throw backendError("BACKEND_INVALID", `Backend ${descriptor.id} command requires a non-empty id`);
+                const id = entry.id.trim();
+                if (seenCommands.has(id))
+                    throw backendError("BACKEND_INVALID", `Backend ${descriptor.id} declares duplicate command: ${id}`);
+                seenCommands.add(id);
+                if (typeof entry.handler !== "function")
+                    throw backendError(
+                        "BACKEND_INVALID",
+                        `Backend ${descriptor.id} command ${id} requires a handler function`
+                    );
+                return Object.freeze({
+                    id,
+                    area: typeof entry.area === "string" && entry.area.trim() ? entry.area.trim() : "",
+                    failureTitleKey:
+                        typeof entry.failureTitleKey === "string" && entry.failureTitleKey.trim()
+                            ? entry.failureTitleKey.trim()
+                            : "",
+                    handler: entry.handler
+                });
+            })
+        );
+    }
     return Object.freeze({
         ...descriptor,
         priority: Number.isFinite(descriptor.priority) ? Number(descriptor.priority) : 0,
         settingKeys: Object.freeze([...new Set(descriptor.settingKeys || [])]),
+        commands: commands || Object.freeze([]),
         transportKinds: Object.freeze([...new Set(descriptor.transportKinds)]),
         ...(descriptor.overlayTargets
             ? { overlayTargets: Object.freeze([...new Set(descriptor.overlayTargets)]) }

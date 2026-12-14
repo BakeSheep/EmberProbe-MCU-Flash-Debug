@@ -56,6 +56,11 @@ function activate(context) {
         vscode.commands.registerCommand("mcu-vscode.downloadOfficialSvd", () => provider.commandHandlers["mcu-vscode.downloadOfficialSvd"]()),
         vscode.commands.registerCommand("mcu-vscode.selectExistingSvd", () => provider.commandHandlers["mcu-vscode.selectExistingSvd"]()),
         vscode.commands.registerCommand("mcu-vscode.switchWorkspaceSvd", () => provider.commandHandlers["mcu-vscode.switchWorkspaceSvd"]()),
+        ...(provider._backendRegistry?.allCommands?.() || []).map((entry) =>
+            vscode.commands.registerCommand(entry.id, (...args) =>
+                provider._backendRouter ? provider._backendRouter.handleCommand(entry.id, ...args) : entry.handler(...args)
+            )
+        ),
         vscode.commands.registerCommand("mcu-vscode.checkOpenOcd", async () => {
             await vscode.commands.executeCommand("workbench.view.extension.mcu-vscode-container");
             const status = provider._samplingConfiguration?.status?.();

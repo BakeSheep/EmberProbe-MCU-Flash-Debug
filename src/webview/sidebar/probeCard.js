@@ -88,6 +88,8 @@
         return card;
     }
     function appendAliasButton(card, device, t) {
+        const hasCardActions = Array.isArray(device?.cardActions) && device.cardActions.length > 0;
+        if (!device.canEditAlias && (device.contributed || hasCardActions)) return;
         const button = document.createElement("button");
         button.type = "button";
         button.className = "probe-more-button probe-alias-edit";
