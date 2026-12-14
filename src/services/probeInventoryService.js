@@ -55,7 +55,8 @@ class ProbeInventoryService {
         this.stableScans = 0;
     }
 
-    /** @param {{probe?: string, debugger?: string, probeSerial?: string, successfulConnection?: any}} config */
+    /** @param {{probe?: string, debugger?: string, probeSerial?: string, successfulConnection?: any,
+     * probeSelection?: {resolve: Function, disabledReason: Function}}} config */
     describe(config, inventory = this.latest?.inventory) {
         return describeProbeSelection(config, inventory || { available: false, devices: [] }, this.platform, this.arch);
     }

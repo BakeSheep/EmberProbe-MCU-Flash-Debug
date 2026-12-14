@@ -37,6 +37,7 @@ function describeProbeSelection(config, inventory, platform = process.platform, 
         devices: []
     };
     if (!available) result.state = "unavailable";
+    else if (config.probeSelection) Object.assign(result, config.probeSelection.resolve(config, inventory));
     // No interface script yet: picking a device chooses the script for its family.
     else if (!config.probe && !config.debugger) result.state = "unconfigured";
     else if (!family) result.state = "script";
@@ -63,7 +64,11 @@ function describeProbeSelection(config, inventory, platform = process.platform, 
     result.devices = devices.map((device) => {
         const serial = trustedSerial(device, device.family);
         // OpenOCD can only be pointed at one of several same-family probes by an exact USB serial.
-        const selectable = familyCounts.get(device.family) === 1 || !!serial;
+        const reasonKey = config.probeSelection
+            ? config.probeSelection.disabledReason(device, serial)
+            : familyCounts.get(device.family) === 1 || serial
+              ? ""
+              : "probe.noTrustedSerial";
         const driver =
             device.family === "jlink" && platform === "win32"
                 ? classifyJlinkDriver({ adapterFamily: "jlink", deviceId: device.id, inventory }, platform, arch)
@@ -77,8 +82,8 @@ function describeProbeSelection(config, inventory, platform = process.platform, 
             defaultConfig: DEFAULT_CONFIGS[device.family] || "",
             matchesDebugger: !!family && device.family === family,
             selected: !!result.deviceId && device.id === result.deviceId,
-            selectable,
-            ...(selectable ? {} : { reasonKey: "probe.noTrustedSerial" }),
+            selectable: !reasonKey,
+            ...(reasonKey ? { reasonKey } : {}),
             ...(driver
                 ? {
                       driver: {

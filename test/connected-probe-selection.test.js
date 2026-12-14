@@ -377,6 +377,97 @@ async function main() {
     provider.updateView = async () => {};
 
     await scenario(
+        "switching from automatic OpenOCD to probe-rs keeps the only USB card clickable until explicitly picked",
+        async () => {
+            const { createProvider } = require("./helpers/load-provider");
+            const { render } = require("./helpers/render-webview");
+            const { getModernWebviewContent } = require("../src/modernView");
+            const fixture = createProvider();
+            const { provider: host, vscode, context } = fixture;
+            const probes = host._connectedProbes;
+            const native = host._nativeSamplingService;
+            const usb = { ...dap("probe-rs:0d28:0204:1234", "1234"), vid: "0d28", pid: "0204" };
+            const inventory = { available: true, devices: [usb] };
+            const settings = new Map([
+                ["backend", "openocd"],
+                ["probeRsChip", "STM32H750VB"],
+                ["transport", "swd"],
+                ["probeSerial", "1234"]
+            ]);
+            const probe = "cmsis-dap.cfg";
+            const target = "stm32h7x.cfg";
+            const posted = [];
+            const sidebar = render(getModernWebviewContent({ elf: "fixture.elf", debugger: probe, mcu: target }, "zh"));
+            try {
+                vscode.workspace.getWorkspaceFolder = () => vscode.workspace.workspaceFolders[0];
+                vscode.workspace.getConfiguration = () => ({ get: (key, fallback) => settings.get(key) ?? fallback });
+                await context.workspaceState.update("mcu.debugger", probe);
+                await context.workspaceState.update("mcu.mcuCore", target);
+                await context.workspaceState.update("mcu.elfPath", "fixture.elf");
+                await probes.selection().set({ source: "auto", probe, target, chip: h750 });
+                probes._listProbes = async () => inventory;
+                native.listProbesWithSystem = async () => inventory;
+                native.helperIssue = () => undefined;
+                native.resolveExecutable = async () => "fixture";
+                host._webviewView = { visible: true, webview: { postMessage: (m) => posted.push(m) } };
+                host._flashService.download = async () => assert.fail("must not start downloading before selection");
+                host._rtt.yieldForRestart = () => assert.fail("must not interrupt RTT before selection");
+                assert.strictEqual(await probes.selectedDeviceId(inventory), usb.id);
+                settings.set("backend", "probe-rs");
+                const before = await probes.refresh();
+                assert.strictEqual(await probes.selectedDeviceId(inventory), "");
+                assert.strictEqual(before.devices[0].selected, false);
+                assert.strictEqual(before.devices[0].selectable, true);
+                assert.strictEqual(probes.selection().get().source, "auto");
+                await assert.rejects(host.commandHandlers["mcu-vscode.download"](), {
+                    code: "PROBE_SELECTION_REQUIRED",
+                    i18nKey: "backend.selectUsb"
+                });
+                assert.strictEqual(host._probeCoordinator.anyActive(), false);
+                assert.ok(posted.some((m) => m.type === "revealConnectedProbes"));
+                assert.ok(!posted.some((m) => m.notice?.busy || m.notice?.key === "backend.flashWorking"));
+                const error = host._notices.get("flash", "mcu-vscode.download");
+                assert.strictEqual(error.error.key, "backend.selectUsb");
+                assert.ok(!error.detail);
+                sidebar.send({ type: "connectedProbes", ...before });
+                sidebar.send({ type: "revealConnectedProbes" });
+                assert.ok(sidebar.document.getElementById("probeConfig").open);
+                const card = sidebar.document.querySelector(
+                    "#connectedProbeList button.probe-card-main[data-device-id]"
+                );
+                assert.strictEqual(card.getAttribute("aria-pressed"), "false");
+                card.click();
+                const pick = sidebar.messages.at(-1);
+                assert.deepStrictEqual(pick, { type: "selectConnectedProbe", deviceId: usb.id });
+                const after = await probes.select(pick.deviceId);
+                assert.strictEqual(host._notices.get("flash", "mcu-vscode.download"), undefined);
+                assert.strictEqual(after.devices[0].selected, true);
+                assert.strictEqual(probes.selection().get().source, "user");
+                assert.strictEqual(await probes.selectedDeviceId(inventory), usb.id);
+                const prepared = await native.prepareStandalone(fixture.root, true);
+                assert.strictEqual(prepared.chip, "STM32H750VB");
+                assert.strictEqual(prepared.probeSerial, usb.serial);
+                for (const changed of [
+                    { id: "other" },
+                    { serial: "4321" },
+                    { nativeAmbiguous: true, selectable: true },
+                    { serial: "" }
+                ]) {
+                    const replaced = { available: true, devices: [{ ...usb, ...changed }] };
+                    assert.strictEqual(await probes.selectedDeviceId(replaced), "");
+                    const item = probes.view(replaced).devices[0];
+                    assert.strictEqual(item.selectable, !changed.nativeAmbiguous && changed.serial !== "");
+                }
+                sidebar.assertHealthy();
+            } finally {
+                host._webviewView = null;
+                sidebar.close();
+                await fixture.dispose();
+            }
+        }
+    );
+
+    await scenario(
         "target scan checks the operation again before touching a probe and before caching results",
         async () => {
             const { createProvider } = require("./helpers/load-provider");

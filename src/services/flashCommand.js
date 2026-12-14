@@ -47,9 +47,12 @@ async function runDownload(host, vscode, resource) {
     // Refuse before RTT and live watch are interrupted: a download that cannot reserve the probe changes nothing.
     try {
         host._probeCoordinator.assertAvailable("download", ["rtt", "liveWatch"]);
+        // Check local prerequisites before stopping sampling, yielding RTT or reporting progress.
+        if (host._context.workspaceState.get(CACHE_KEYS.elfPath)) flashResolved?.facet?.assertDownloadReady?.();
     } catch (error) {
-        if (error?.code !== "PROBE_BUSY") throw error;
-        return warn("msg.probeBusyForDownload");
+        if (error?.code === "PROBE_BUSY") return warn("msg.probeBusyForDownload");
+        if (error?.code === "PROBE_SELECTION_REQUIRED") host._connectedProbes.reveal();
+        return fail(error);
     }
     host._notices.clear("flash", "download-busy");
     host._notices.clear("flash", "download-refresh");

@@ -16,6 +16,7 @@ const {
     assertDebugElf
 } = require("../../services/nativeDebug");
 const { createProbeRsAgentFlashHandlers } = require("../../services/nativeFlashService");
+const { NATIVE_USB_FAMILIES, nativeProbeSelectionPolicy } = require("../../services/nativeSamplingService");
 const { NATIVE_LIMITS } = require("../../services/hardwareBackend");
 const { reasonAction } = require("../../services/samplingConfiguration");
 const { NativeRttTransport } = require("./rttTransport");
@@ -202,7 +203,8 @@ const KEY_ALIASES = {
 
 function createProbeRsDiscoveryFacet(host, vscode) {
     return {
-        supportedFamilies: Object.freeze(["cmsis-dap", "stlink", "jlink"]),
+        supportedFamilies: NATIVE_USB_FAMILIES,
+        probeSelection: nativeProbeSelectionPolicy,
         usesPassiveInventoryForAgent: true,
         async listPassiveProbes({ activeBackendId, systemInventory, systemInventoryPromise, cwd }) {
             if (activeBackendId !== "probe-rs") return [];
@@ -427,6 +429,9 @@ function createProbeRsBackend(host, { vscode }) {
             },
             flash: {
                 ...createProbeRsAgentFlashHandlers(),
+                assertDownloadReady() {
+                    host._nativeSamplingService.requireSelectedProbe();
+                },
                 prepareDownload({ elfPath, cwd, assertActive }) {
                     if (!elfPath) return { warnKey: "msg.configIncomplete" };
                     return {

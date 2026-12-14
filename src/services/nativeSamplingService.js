@@ -48,6 +48,43 @@ function catalogSerial(value, family) {
         return "";
     }
 }
+
+const NATIVE_USB_FAMILIES = Object.freeze(["cmsis-dap", "stlink", "jlink"]);
+
+function usbSelectionIssue(selected, probe) {
+    if (!selected?.deviceId || !selected.probeSerial || selected.source !== "user") return "PROBE_SELECTION_REQUIRED";
+    if (!NATIVE_USB_FAMILIES.includes(selected.family) || selected.probe !== probe) return "BACKEND_UNSUPPORTED";
+    return "";
+}
+
+function matchesSelectedUsbProbe(device, selected) {
+    if (!selected?.probeSerial || !device || (selected.family && device.family !== selected.family)) return false;
+    const serial = device.descriptorSerial || trustedSerial(device, device.family);
+    if (!serial) return false;
+    if (device.family !== "jlink") return serial === selected.probeSerial;
+    const normalized = catalogSerial(serial, "jlink");
+    return !!normalized && normalized === catalogSerial(selected.probeSerial, "jlink");
+}
+
+// Use the same identity checks for a sidebar/Agent snapshot and a fresh operation inventory.
+const nativeProbeSelectionPolicy = Object.freeze({
+    resolve({ probe, successfulConnection: saved }, inventory) {
+        if (usbSelectionIssue(saved, probe)) return { state: "none" };
+        const device = inventory.devices.find((item) => item.id === saved.deviceId);
+        const selected = !device?.nativeAmbiguous && matchesSelectedUsbProbe(device, saved);
+        return {
+            state: selected ? "selected" : "absent",
+            deviceId: selected ? saved.deviceId : "",
+            source: "remembered",
+            probeSerial: saved.probeSerial
+        };
+    },
+    disabledReason(device, serial) {
+        if (device.nativeAmbiguous) return "backend.nativeProbeAmbiguous";
+        return serial && NATIVE_USB_FAMILIES.includes(device.family) ? "" : "backend.usbRequired";
+    }
+});
+
 class NativeSamplingService {
     constructor(options) {
         this.root = options.extensionPath;
@@ -78,7 +115,7 @@ class NativeSamplingService {
         const catalog = JSON.parse(stdout);
         const valid = (device) =>
             device &&
-            ["cmsis-dap", "stlink", "jlink"].includes(device.family) &&
+            NATIVE_USB_FAMILIES.includes(device.family) &&
             /^[\da-f]{4}$/.test(device.vid) &&
             /^[\da-f]{4}$/.test(device.pid) &&
             typeof device.serial === "string" &&
@@ -127,18 +164,23 @@ class NativeSamplingService {
             devices: [...devices.values()]
         };
     }
+    requireSelectedProbe(config = this.snapshot()) {
+        const selected = this.selection();
+        const issue = usbSelectionIssue(selected, config.debugger);
+        if (issue === "PROBE_SELECTION_REQUIRED")
+            throw Object.assign(failure(issue, "Select a USB probe in the sidebar"), {
+                i18nKey: "backend.selectUsb"
+            });
+        if (issue)
+            throw Object.assign(failure(issue, "Select a supported USB probe in the sidebar"), {
+                i18nKey: "backend.usbRequired"
+            });
+        return selected;
+    }
     async prepareStandalone(cwd, forFlash = false, debugElf = undefined, identify = false) {
         const config = this.snapshot();
         const generation = this.getBackendGeneration();
-        const selected = this.selection();
-        if (!selected?.deviceId || !selected.probeSerial || selected.source !== "user")
-            throw Object.assign(failure("PROBE_SELECTION_REQUIRED", "Select a USB probe in the sidebar"), {
-                i18nKey: "backend.selectUsb"
-            });
-        if (!["cmsis-dap", "stlink", "jlink"].includes(selected.family) || selected.probe !== config.debugger)
-            throw Object.assign(failure("BACKEND_UNSUPPORTED", "Select a supported USB probe in the sidebar"), {
-                i18nKey: "backend.usbRequired"
-            });
+        const selected = this.requireSelectedProbe(config);
         const inventory = await this.inventory();
         if (
             generation !== this.getBackendGeneration() ||
@@ -291,11 +333,7 @@ class NativeSamplingService {
             );
         if (!device || !serial || options.profile?.kind !== "usb")
             throw failure("PROBE_IDENTITY_UNVERIFIED", "Native sampling requires a verified USB probe serial");
-        const sameSerial =
-            device.family === "jlink"
-                ? normalizeProbeSerial(serial, "jlink") === normalizeProbeSerial(selected.probeSerial, "jlink")
-                : serial === selected.probeSerial;
-        if (!sameSerial || (selected.family && device.family !== selected.family))
+        if (!matchesSelectedUsbProbe(device, selected))
             throw Object.assign(failure("PROBE_IDENTITY_UNVERIFIED", "The selected USB probe identity changed"), {
                 i18nKey: "backend.selectUsb"
             });
@@ -434,6 +472,8 @@ class NativeSamplingService {
 }
 module.exports = {
     NativeSamplingService,
+    NATIVE_USB_FAMILIES,
+    nativeProbeSelectionPolicy,
     nativeSamplingIdentity,
     nativeProbeSelection,
     nativeElfMatches,

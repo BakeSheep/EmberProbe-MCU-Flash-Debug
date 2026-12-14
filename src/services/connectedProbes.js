@@ -210,7 +210,9 @@ class ConnectedProbes {
     view(inventory) {
         const router = this.host._backendRouter;
         const configuredDebugger = this.host._context.workspaceState.get(CACHE_KEYS.debugger) || "";
-        const supportedFamilies = router?.activeBackend?.()?.facets?.discovery?.supportedFamilies;
+        const discovery = router?.activeBackend?.()?.facets?.discovery;
+        const supportedFamilies = discovery?.supportedFamilies;
+        const probeSelection = discovery?.probeSelection;
         const familyRestricted = Array.isArray(supportedFamilies)
             ? !supportedFamilies.includes(probeFamily({ probe: configuredDebugger }))
             : this._usesLegacyNativeCatalog() &&
@@ -225,13 +227,17 @@ class ConnectedProbes {
         const rawById = new Map(physicalDevices.map((device) => [device.id, device]));
         const contributedCards = Array.isArray(inventory?.cards) ? inventory.cards : [];
         const view = {
-            ...this.inventory().describe({ probe: debuggerCfg, probeSerial, successfulConnection }, physicalInventory),
+            ...this.inventory().describe(
+                { probe: debuggerCfg, probeSerial, successfulConnection, probeSelection },
+                physicalInventory
+            ),
             debugger: configuredDebugger
         };
         const aliasKeys = probeAliasKeys(physicalInventory);
         const globalState = this.host._context.globalState;
         view.devices = view.devices.map((device) => {
             const merged = preserveCardMetadata(rawById.get(device.id), device);
+            if (probeSelection && !device.selectable) merged.selectable = false;
             const key = aliasKeys.get(device.id);
             if (!key) return { ...merged, canEditAlias: false };
             const alias = globalState?.get(key);
@@ -246,8 +252,8 @@ class ConnectedProbes {
             if (extras.length) view.devices = [...view.devices, ...extras];
             return view;
         };
-        // Target chips come from operations; without the connection service there are none to show.
-        if (!service) return appendContributed();
+        // Only the default resolver uses OpenOCD target history to infer a selection.
+        if (!service || probeSelection) return appendContributed();
         Object.assign(view, service.describeTargetState(mcuCore));
         const automatic = service.isAutomatic({ probeSerial, debugger: debuggerCfg }, successfulConnection);
         const expected = automatic ? service.expectedTarget(mcuCore, successfulConnection) : null;
@@ -652,7 +658,14 @@ class ConnectedProbes {
         this._selectionChanged();
         // The card's tooltip announced the script it switches to; the configuration row shows it.
         if (probe !== current) await this.host._showDebuggerConfig();
-        return (await this.refresh()) || this.view(inventory);
+        const updated = (await this.refresh()) || this.view(inventory);
+        if (
+            updated.deviceId === deviceId &&
+            this.host._notices?.get?.("flash", "mcu-vscode.download")?.error?.diagnostic?.code ===
+                "PROBE_SELECTION_REQUIRED"
+        )
+            this.host._notices.clear("flash", "mcu-vscode.download");
+        return updated;
     }
     _selectionChanged() {
         this.host._backendRouter?.invalidateGeneration?.();

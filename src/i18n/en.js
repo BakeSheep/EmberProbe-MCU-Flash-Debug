@@ -563,7 +563,8 @@ module.exports = Object.freeze({
     "backend.fault": "Reading fault registers requires OpenOCD.",
     "backend.switchToOpenOcd": "Switch to OpenOCD",
     "backend.configureTransport": "Configure Transport",
-    "backend.selectUsb": "Select a USB probe with a verifiable serial number in the sidebar.",
+    "backend.selectUsb":
+        "Select a USB probe with a verifiable serial number under “Connected probe”, even if only one is listed.",
     "backend.passiveHelperOld":
         "This probe-rs helper cannot attach passively. Update the configured helper or clear its path to use the bundled version.",
     "backend.nativeProbeMissing":

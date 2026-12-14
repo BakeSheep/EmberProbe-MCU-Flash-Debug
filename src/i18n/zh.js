@@ -512,7 +512,7 @@ module.exports = Object.freeze({
     "backend.fault": "读取故障寄存器需要切换到 OpenOCD。",
     "backend.switchToOpenOcd": "切换到 OpenOCD",
     "backend.configureTransport": "配置传输协议",
-    "backend.selectUsb": "请在侧栏选择带可验证序列号的 USB 探针。",
+    "backend.selectUsb": "请在“已连接调试器”中点选带可验证序列号的 USB 探针。只有一台时也需要点选。",
     "backend.passiveHelperOld": "此 probe-rs 组件不支持无暂停访问。请更新自定义组件，或清空其路径以使用随附版本。",
     "backend.nativeProbeMissing": "probe-rs 找不到所选探针。请检查 USB 连接与访问权限。",
     "backend.nativeProbeAmbiguous": "有多个 USB 探针匹配所选设备。请只连接要使用的探针。",
