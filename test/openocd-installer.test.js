@@ -7,6 +7,7 @@ const path = require("path");
 const { spawnSync } = require("child_process");
 const tar = require("tar");
 const { scenario } = require("./helpers/scenario");
+const { waitFor } = require("./helpers/wait");
 const targetManifest = require("../resources/openocd-targets-manifest.json");
 const installer = require("../src/openocdInstaller");
 const { discoverTargetConfigs } = require("../src/openocdScripts");
@@ -200,7 +201,17 @@ const {
         const stampAt = new Date(Math.floor(Date.now() / 1000) * 1000 - 60000);
         fs.utimesSync(bundled.path, stampAt, stampAt);
         assert.ok((await probeDefaultOpenOcd("openocd", mockContext)).found, "a new stamp is verified by running it");
-        fs.writeFileSync(bundled.path, Buffer.alloc(executable.length));
+        // Windows may briefly retain the executable mapping after the version probe exits.
+        const invalidExecutable = Buffer.alloc(executable.length);
+        await waitFor(() => {
+            try {
+                fs.writeFileSync(bundled.path, invalidExecutable);
+                return true;
+            } catch (error) {
+                if (process.platform === "win32" && ["EBUSY", "UNKNOWN"].includes(error.code)) return false;
+                throw error;
+            }
+        }, "OpenOCD test executable remained locked after the version probe");
         fs.utimesSync(bundled.path, stampAt, stampAt);
         const cached = await probeDefaultOpenOcd("openocd", mockContext);
         assert.ok(cached.found && cached.compatible, "an unchanged stamp must not start the executable");
