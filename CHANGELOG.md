@@ -6,6 +6,16 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 ## [Unreleased]
 
+## [0.9.6-beta.1] - 2026-12-15
+
+### 安装与探针 / Installation and probes
+
+- Windows x64、Linux x64 和 macOS ARM64 各提供独立的 VSIX。macOS ARM64 使用系统安装的 OpenOCD。
+- Download the VSIX for Windows x64, Linux x64 or macOS ARM64. On macOS ARM64, EmberProbe uses the system installation of OpenOCD.
+
+- 可给具有唯一 USB 序列号的探针添加备注，在本机不同工作区中识别同一台设备。
+- Label probes with unique USB serial numbers to identify them across workspaces on the same computer.
+
 ### Agent 与 MCP / Agent and MCP
 
 - Agent 接入统一使用 MCP。扩展内置六个 MCP 工作流提示词，停止分发和安装工作区 Agent Skills。发现旧版 EmberProbe Skills 时，提供删除按钮，确认后移除清单中的条目。
@@ -17,6 +27,12 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 - Require an absolute probe-rs helper path in User settings. Bound Windows CMSIS-DAP interface lookups and retain discovered probes when enumeration is incomplete. Verify cached sources during builds and enforce the Linux glibc 2.28 baseline.
 
 ### 采样与波形 / Sampling and waveforms
+
+- XR-DAP 支持高速采样、运行态写入和 RTT。探针可连续采样最多 32 项地址，超出部分由主机轮询。
+- XR-DAP supports high-rate sampling, live writes and RTT. The probe streams up to 32 address reads and the host polls additional items.
+
+- 修复清空历史记录后波形可能停止更新的问题。
+- Fix a case where charts stopped updating after clearing history.
 
 - 新增 Near-DAP 工作区硬件后端，支持星闪无线（SLE）、USB 有线直连和局域网 Wi-Fi 三种连接方式。支持板端硬件定时自主推流采样（最多 48 项，溢出与运行时对象由主机协同轮询）、运行态标量写入、外设/芯片信息与故障读取，并通过本机或板端 CMSIS-DAP TCP 桥接 OpenOCD 烧录、调试和 RTT；提供连接配置、星闪配对、USB 辅助 Wi-Fi 配网、LED 定位和重启向导。
 - Add the Near-DAP workspace hardware backend supporting NearLink wireless (SLE), USB wired direct, and LAN Wi-Fi modes. It provides onboard hardware-timed autonomous streaming (up to 48 items, with host polling for overflow and runtime objects), live scalar writes, peripheral/chip/fault reads, and bridged OpenOCD flashing, debugging, and RTT over CMSIS-DAP TCP, along with connection setup, NearLink pairing, USB-assisted Wi-Fi provisioning, LED identify, and reboot wizards.

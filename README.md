@@ -13,7 +13,7 @@ EmberProbe is a VS Code extension for Cortex-M development. Built on OpenOCD, it
 - Live variable write: adjusts writable variables with sliders, inputs, and step buttons, with automatic read-back verification. Aligned 32-bit writes can keep the target running; other widths or unaligned writes need a brief halt. Pause first for these writes during debugging.
 - Built-in debugging: breakpoints, stepping, stack frames, locals/globals/file statics/registers, expression assignment and memory access.
 - [Experimental external GDB server attach](docs/guide/flash-debug.md#外部-gdb-server): opt in through native VS Code settings and an explicit F5 configuration; existing debug entry points keep using OpenOCD.
-- Use workspace Agent Skills or MCP to flash firmware, inspect variables and peripherals, debug, and manage project configuration.
+- Use MCP to flash firmware, inspect variables and peripherals, debug, and manage project configuration.
 
 ## Requirements
 
@@ -43,22 +43,11 @@ The sidebar lists global/static variables of the selected ELF. Search by variabl
 - Chart navigation: wheel to zoom, left-drag to pan both axes, middle-drag to pan time only, and click a curve to freeze. Use **Fit Y** to select one-time or automatic vertical fitting.
 - Sampling frequency: enter 0.1–200 Hz or choose a preset. The preset slider also offers [Max rate](docs/guide/variables.md#实时采样与历史), which applies to standalone sampling only. EmberProbe can automatically choose a sampling clock on supported standalone connections. To change it manually, stop sampling and turn off **Auto** under **Chart settings → Sampling clock**.
 
-## Agent Skills
+## Agent access via MCP
 
-Open **Agent Configuration** to enable workspace Agent access and install Skills for the current workspace. Under **MCP server**, you can configure clients such as Claude Code, Codex, Cursor, and WorkBuddy, and check local server availability. See [MCP setup](docs/guide/agent.md#mcp-服务器).
+In a trusted workspace, open **Agent Configuration** and enable **Workspace Agent Access**. Under **MCP server**, configure your client and check that the server is available. See [MCP setup](docs/guide/agent.md#mcp-服务器).
 
-- `mcu-flash`: detects and programs the newest ELF or independently verifies on-chip Flash, reporting the ELF SHA-256 during preflight and execution.
-- `mcu-variables`: reads live values, analyzes trends, exports chart history CSV, or safely writes scalar and composite-leaf variables through two-stage confirmation.
-- `mcu-chip-info`: reads chip info by the `identity`, `debug`, and `runtime` groups, or by specific fields.
-- `mcu-config`: reads or changes ELF, debugger, MCU, SVD, OpenOCD, and sampling parameters.
-- `mcu-cubemx`: prepares and generates code for CubeMX and CubeMX2 projects. Check required and installed firmware package versions in the sidebar, and review changes before updating your project. See [CubeMX generation](docs/guide/agent.md#cubemx-代码生成).
-- `mcu-fault-analyzer`: reads and decodes Cortex-M fault registers and symbolizes PC/LR with the current ELF.
-- `mcu-elf-analyze`: analyzes Flash/RAM usage, per-region capacities and percentages, section layout, and large symbols offline without occupying the debug probe; it prefers the matching `.map` and supports linker scripts.
-- `mcu-peripheral-debug`: reads peripheral registers and fields and adjusts writable values when the connection supports access. See [peripheral access](docs/guide/peripherals.md#什么时候可用).
-- `mcu-debug-control`: starts, stops, and controls debug sessions, including pause/continue/stepping/restart plus source-line and function breakpoints.
-- `mcu-debug-control`'s `inspect.js`: reads paused native task stacks, scopes and C++ class/STL objects with paging and stale-handle protection.
-- `mcu-rtos`: reads paused FreeRTOS task states, priorities and stack fill estimates, and inspects a selected task's stack and C/C++ locals. Structured snapshots currently require single-core little-endian Cortex-M ARM32.
-- `mcu-rtt`: starts or stops RTT logging, reads firmware output, and sends text or raw bytes after user approval.
+The server provides tools for flashing, debugging, variable and peripheral access, and project configuration. Clients that support MCP prompts can start six workflows with `flash`, `fault_triage`, `variable_debug`, `rtos_inspect`, `rtt_logging`, and `cubemx_generate`. If EmberProbe detects older workspace Skills, you can review and remove them in the sidebar.
 
 By default, sensitive operations require you to confirm the Agent's plan. Some operations can remember an explicitly selected permission for up to 24 hours; Flash verification and peripheral writes require confirmation each time. See [Agent permissions](docs/guide/agent.md#agent-权限).
 
@@ -77,7 +66,7 @@ npm run package
 
 Normal tests are explicitly grouped in `scripts/test-groups.js`: `npm run test:fast` runs pure logic tests, while `npm run test:integration` runs filesystem, service, and asynchronous integration tests. `npm run test:unit` still runs both groups. The runner uses up to four isolated child processes; use `npm run test:unit -- --jobs 1` for serial debugging and `--keep-logs` to retain passing logs. Summaries are written to `test-results/`. GDB, E2E, HIL, and release consistency tests retain separate entry points.
 
-Run `node scripts/release.js <version> --date YYYY-MM-DD` when preparing a new version. The script synchronizes version metadata, the README, and the Changelog. Pushing the matching `vX.Y.Z` tag automatically creates a GitHub Release and uploads the VSIX. See [docs/development/releasing.md](docs/development/releasing.md) for publishing and retry instructions and [test/hil/README.md](test/hil/README.md) for hardware-runner setup. The current extension version is `0.9.5`.
+Run `node scripts/release.js <version> --date YYYY-MM-DD` when preparing a new version. The script synchronizes version metadata, the README, and the Changelog. Pushing the matching `vX.Y.Z` tag automatically creates a GitHub Release and uploads the VSIX. See [docs/development/releasing.md](docs/development/releasing.md) for publishing and retry instructions and [test/hil/README.md](test/hil/README.md) for hardware-runner setup. The current extension version is `0.9.6-beta.1`.
 
 ## Project Structure
 
@@ -85,7 +74,7 @@ Run `node scripts/release.js <version> --date YYYY-MM-DD` when preparing a new v
 src/       Extension implementation
 resources/ Bundled OpenOCD runtimes and licenses
 media/     Marketplace and Activity Bar icons
-skills/    Bundled Agent Skills
+src/mcp/   MCP server, tools and prompts
 test/      Unit tests and OpenOCD Tcl-RPC integration tests
 esbuild.js Single-file VSIX bundle build config
 ```

@@ -14,14 +14,14 @@ EmberProbe 是一款基于 OpenOCD 面向 Cortex-M 开发的 VS Code 扩展，�
 - **实时变量观测**：在目标运行时查看变量数值与波形，支持多图表、历史查看和 CSV 导出。
 - **实时变量写入**：在支持写入的连接中调整变量值，并自动回读校验。
 - **内置断点调试**：支持断点、单步、调用栈、变量与寄存器查看，以及内存读写。
-- **Agent 辅助开发**：通过工作区 Agent Skills 或 MCP，辅助完成固件开发、调试与分析。
+- **Agent 辅助开发**：通过 MCP，辅助完成固件开发、调试与分析。
 
 ## 环境要求
 
 - Visual Studio Code 1.85 或更高版本
 - ARM GDB 工具链（可选，将自动探测）
 
-当前扩展版本为 `0.9.5`。
+当前扩展版本为 `0.9.6-beta.1`。
 
 ## 使用教程
 
@@ -29,7 +29,7 @@ EmberProbe 是一款基于 OpenOCD 面向 Cortex-M 开发的 VS Code 扩展，�
 | --- | --- |
 | [一、配置与连接](#一配置与连接) | 一键配置、Debug 构建预设、手动配置、J-Link 配置、ARM 工具链 |
 | [二、功能使用](#二功能使用) | 烧录、复位/不复位调试、芯片信息、实时读写、波形图、外设寄存器、RTOS 任务、内存占用 |
-| [三、高级功能](#三高级功能) | RTOS 栈使用配置、调用栈任务感知、launch.json、探针与采样设置、C++ 显示、Agent Skills |
+| [三、高级功能](#三高级功能) | RTOS 栈使用配置、调用栈任务感知、launch.json、探针与采样设置、C++ 显示、MCP |
 | [四、实验性功能](#四实验性功能) | 外部 GDB Server、多核共享调试组、STM32C5 支持 |
 | [常见问题](#常见问题) | 变量读不到、探针被占用、J-Link 打不开等 |
 
@@ -307,11 +307,13 @@ Windows 上，OpenOCD 使用 J-Link 需要 **WinUSB** 驱动。
 
 暂停调试时，`emberprobe.prettyPrintingMode` 可选 `builtin`（默认，内置显示）、`gdb`（加载 `emberprobe.prettyPrinterFiles` 指定的 Python 脚本）或 `raw`（原始成员）。
 
-#### 8. Agent Skills 与 CubeMX 代码生成
+#### 8. MCP 与 CubeMX 代码生成
 
-在侧边栏 **Agent 配置** 中开启 **工作区 Agent 访问**。可用 **Agent Skills** 在当前工作区安装或移除技能。兼容的 AI 编程助手可协助烧录、变量读写、调试与分析，能力列表见下方 [Agent Skills](#agent-skills)。
+在受信任的工作区中，打开侧边栏的 **Agent 配置**，开启 **工作区 Agent 访问**。通过 MCP，编程助手可以协助烧录、读写变量、调试和分析。若检测到旧版 EmberProbe Skills，可在侧栏核对清单并确认移除。
 
 同一卡片的 **MCP 服务器** 区域列出 Claude Code、Codex、Cursor、WorkBuddy 等客户端的安装状态，可安装、升级、移除或复制配置，也可检查本地 MCP 服务器是否可用。配置可供多个工作区共用。见 [MCP 说明](docs/guide/agent.md#mcp-服务器)。
+
+支持 MCP 提示词的客户端可调用六个工作流，分别是烧录（`flash`）、故障分析（`fault_triage`）、变量调试（`variable_debug`）、任务检查（`rtos_inspect`）、RTT 日志（`rtt_logging`）和 CubeMX 生成（`cubemx_generate`）。
 
 烧录、变量或外设写入、CubeMX 生成等操作默认需要先确认 Agent 提供的计划。烧录、变量写入与 CubeMX 生成在满足条件且明确选择后可记住许可，最长 24 小时；Flash 校验与外设写入逐次确认。见 [Agent 权限](docs/guide/agent.md#agent-权限)。
 
@@ -349,21 +351,9 @@ Windows 上，OpenOCD 使用 J-Link 需要 **WinUSB** 驱动。
 | RTOS 任务为空 | 停在 `main` 时调度器尚未启动，继续运行后再暂停；确认使用 Debug 构建且内核符号未被裁剪 |
 | 调试启动超时 | 检查 GDB 是否能在终端正常启动，或在设置中指定 `emberprobe.gdbPath` |
 
-## Agent Skills
-
-| 重点功能 | Skill |
-| --- | --- |
-| 固件烧录与变量读写 | `mcu-flash`、`mcu-variables` |
-| 芯片信息与故障分析 | `mcu-chip-info`、`mcu-fault-analyzer` |
-| ELF 与外设分析 | `mcu-elf-analyze`、`mcu-peripheral-debug` |
-| 断点与 FreeRTOS 调试 | `mcu-debug-control`、`mcu-rtos` |
-| RTT 日志与授权输入 | `mcu-rtt` |
-| 配置管理与 CubeMX 代码生成 | `mcu-config`、`mcu-cubemx` |
-
 ## 更多文档
 
 - [更新记录](CHANGELOG.md)
-- [Agent Skills](skills/)
 - 使用指南：[开始使用](docs/guide/getting-started.md)、[烧录与调试](docs/guide/flash-debug.md)、[变量与采样](docs/guide/variables.md)、[波形](docs/guide/waveform.md)、[外设寄存器](docs/guide/peripherals.md)、[Agent](docs/guide/agent.md)、[设置与界面](docs/guide/settings.md)
 
 ## 许可证与归属
