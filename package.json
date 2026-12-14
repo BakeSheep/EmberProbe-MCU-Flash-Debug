@@ -470,7 +470,7 @@
               "Wi-Fi 无线：通过局域网直连已连入 2.4 GHz Wi-Fi 的目标板 / Wi-Fi wireless: connect over LAN to a target board on 2.4 GHz Wi-Fi"
             ],
             "default": "sle",
-            "description": "Near-DAP 连接方式：sle 为星闪无线，wired 为 USB 有线直连，wifi 为局域网 Wi-Fi 无线。推荐通过侧栏 Near-DAP 连接配置或卡片“配置”按钮切换。 / Near-DAP connection mode: sle (NearLink wireless), wired (USB wired direct), or wifi (LAN Wi-Fi wireless). Prefer switching from Near-DAP Connection Setup or the card Setup button.",
+            "description": "Near-DAP 连接方式：sle 为星闪无线，wired 为 USB 有线直连，wifi 为局域网 Wi-Fi 无线。推荐通过“已连接调试器”中 Near-DAP 卡片的“配置”按钮或命令面板切换。 / Near-DAP connection mode: sle (NearLink wireless), wired (USB wired direct), or wifi (LAN Wi-Fi wireless). Prefer switching from the Near-DAP card Setup button under Connected Probes or the Command Palette.",
             "order": 7
           },
           "emberprobe.nearDap.port": {

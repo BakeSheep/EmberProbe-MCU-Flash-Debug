@@ -199,16 +199,22 @@ function sendTcpDap(socket, req) {
                 command: "mcu-vscode.nearDapConfigure"
             });
             assert.strictEqual(blocked.capabilities.targetScan.state, "available");
-            assert.strictEqual(router.hasConfigCommand("mcu-vscode.nearDapConfigure"), true);
-            assert.strictEqual(await router.handleConfigCommand("mcu-vscode.nearDapConfigure"), null);
+            assert.strictEqual(blocked.capabilities.autoDetect.state, "available");
+            assert.strictEqual(blocked.capabilities.dataBreakpoints.state, "unsupported");
+            assert.strictEqual(blocked.capabilities.dataBreakpoints.reason, "backend.nearDapUnsupported");
+            assert.strictEqual(blocked.capabilities.dataBreakpoints.action, "switchToOpenOcd");
+            assert.strictEqual(blocked.capabilities.dataBreakpoints.area, undefined);
+            assert.strictEqual(router.hasConfigCommand("mcu-vscode.nearDapConfigure"), false);
+            assert.ok(router.getCommand("mcu-vscode.nearDapConfigure"));
+            assert.strictEqual(await router.handleCommand("mcu-vscode.nearDapConfigure"), null);
 
             // Configure COM17 -> Near-DAP activates 100 kHz limits, bridged debug/flash/rtt, and XR-DAP never hijacks it.
+            // Connection setup lives in Connected Probes cards rather than a duplicate configFields row.
             cfg["nearDap.port"] = "COM17";
             cfg["nearDap.baudrate"] = 2000000;
             const ready = router.status();
-            assert.strictEqual(ready.configFields.length, 2);
-            assert.strictEqual(ready.configFields[1].id, "nearDapConnection");
-            assert.ok(ready.configFields[1].value.includes("COM17"));
+            assert.strictEqual(ready.configFields.length, 1);
+            assert.strictEqual(ready.configFields[0].id, "mcu");
             if (process.platform === "win32" || process.platform === "linux") {
                 const resolved = router.resolveSamplingBackend({}, [{ name: "v", address: 0x20000000, size: 4 }]);
                 assert.strictEqual(resolved.backend.id, "near-dap");
@@ -1182,8 +1188,19 @@ function sendTcpDap(socket, req) {
             assert.strictEqual(refreshed, 1);
             const afterScan = await nearDap.facets.discovery.listPassiveProbes({ activeBackendId: "near-dap" });
             assert.strictEqual(afterScan.cards.length, 2);
-            assert.ok(afterScan.cards.some((c) => c.id === "near-dap:COM17" && c.icon === "wireless"));
+            const serialCard = afterScan.cards.find((c) => c.id === "near-dap:COM17");
+            assert.ok(serialCard && serialCard.icon === "wireless");
+            assert.deepStrictEqual(
+                serialCard.cardActions.map((a) => a.id),
+                ["configure", "scan"]
+            );
             assert.ok(afterScan.cards.some((c) => c.id === "neardap:wifi:192.168.1.50:4441" && c.icon === "wifi"));
+
+            // Wired mode cards use the clean USB icon (not the legacy DB-9 serial icon)
+            cfg["nearDap.mode"] = "wired";
+            const wiredAfterScan = await nearDap.facets.discovery.listPassiveProbes({ activeBackendId: "near-dap" });
+            assert.ok(wiredAfterScan.cards.some((c) => c.id === "near-dap:COM17" && c.icon === "usb"));
+            cfg["nearDap.mode"] = "sle";
 
             // 3. selectProbe selects serial board or Wi-Fi endpoint and sets backend = "near-dap"
             cfg.backend = "openocd";

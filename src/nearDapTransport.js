@@ -119,6 +119,7 @@ class NearDapTransport {
         });
         this._nextSeq = 1;
         this._pending = new Map();
+        this._ctrlQueue = Promise.resolve();
         this._rxRunning = false;
         this._rxLoopPromise = null;
         this._binaryMode = false;
@@ -556,15 +557,31 @@ class NearDapTransport {
         });
     }
 
+    /**
+     * @template T
+     * @param {() => Promise<T>} task
+     * @returns {Promise<T>}
+     */
+    _enqueueCtrl(task) {
+        const next = this._ctrlQueue.then(task, task);
+        this._ctrlQueue = next.then(
+            () => undefined,
+            () => undefined
+        );
+        return next;
+    }
+
     async queryStatus() {
-        if (!this._binaryMode || this._closed) return null;
-        const res = await this._binCommandActive(BIN_CMD_PING, Buffer.alloc(0), 400);
-        if (res && res.status === BIN_STATUS_OK && res.payload.length >= BIN_STATUS_PAYLOAD_SIZE) {
-            const status = parseBinStatus(res.payload);
-            this._applyStatusMeta(status);
-            return status;
-        }
-        return null;
+        return this._enqueueCtrl(async () => {
+            if (!this._binaryMode || this._closed) return null;
+            const res = await this._binCommandActive(BIN_CMD_PING, Buffer.alloc(0), 400);
+            if (res && res.status === BIN_STATUS_OK && res.payload.length >= BIN_STATUS_PAYLOAD_SIZE) {
+                const status = parseBinStatus(res.payload);
+                this._applyStatusMeta(status);
+                return status;
+            }
+            return null;
+        });
     }
 
     async setConnInterval(slots) {
@@ -725,51 +742,63 @@ class NearDapTransport {
     }
 
     async _streamCtrlExchange(payload, timeoutMs = 1500, retries = 3) {
-        if (!this._binaryMode) {
-            throw nearDapError("NEARDAP_PROTOCOL", "Autonomous streaming requires high-speed binary UART mode");
-        }
-        const cmd = this.wireless ? BIN_CMD_STREAM_CTRL_SLE : BIN_CMD_STREAM_CTRL_WIRED;
-        const seq = this._allocSeq();
-        let lastStatus = null;
-        for (let attempt = 0; attempt < retries; attempt++) {
-            const res = await this._binCommandActive(cmd, payload, timeoutMs, seq);
-            if (!res) continue;
-            lastStatus = res.status;
-            if (res.status === BIN_STATUS_OK && res.payload.length > 0) return res.payload;
-            if (res.status === BIN_STATUS_CRC_ERR) {
-                await this._sleep(5);
-                continue;
+        return this._enqueueCtrl(async () => {
+            if (!this._binaryMode) {
+                throw nearDapError("NEARDAP_PROTOCOL", "Autonomous streaming requires high-speed binary UART mode");
             }
-            if (res.status === BIN_STATUS_SLE_LINK) {
-                throw nearDapError("NEARDAP_SLE_LINK", "Near-DAP SLE link is not ready for autonomous streaming", {
-                    i18nKey: "neardap.sleLinkNotReady"
-                });
+            const cmd = this.wireless ? BIN_CMD_STREAM_CTRL_SLE : BIN_CMD_STREAM_CTRL_WIRED;
+            const seq = this._allocSeq();
+            let lastStatus = null;
+            for (let attempt = 0; attempt < retries; attempt++) {
+                const res = await this._binCommandActive(cmd, payload, timeoutMs, seq);
+                if (!res) continue;
+                lastStatus = res.status;
+                if (res.status === BIN_STATUS_OK && res.payload.length > 0) return res.payload;
+                if (res.status === BIN_STATUS_CRC_ERR) {
+                    await this._sleep(5);
+                    continue;
+                }
+                if (res.status === BIN_STATUS_SLE_LINK) {
+                    throw nearDapError("NEARDAP_SLE_LINK", "Near-DAP SLE link is not ready for autonomous streaming", {
+                        i18nKey: "neardap.sleLinkNotReady"
+                    });
+                }
+                throw nearDapError(
+                    "NEARDAP_STATUS",
+                    `Stream control command failed with status 0x${res.status.toString(16).toUpperCase()}`
+                );
             }
             throw nearDapError(
-                "NEARDAP_STATUS",
-                `Stream control command failed with status 0x${res.status.toString(16).toUpperCase()}`
+                "NEARDAP_TIMEOUT",
+                `Near-DAP stream control command timed out (lastStatus=${lastStatus})`
             );
-        }
-        throw nearDapError("NEARDAP_TIMEOUT", `Near-DAP stream control command timed out (lastStatus=${lastStatus})`);
+        });
     }
 
     async streamHostCtrl(op = BIN_HOST_CTRL_GET_STATS, sinkOnly = false) {
-        if (!this._binaryMode) {
-            throw nearDapError("NEARDAP_PROTOCOL", "Host stream control requires binary UART mode");
-        }
-        const payload =
-            op === BIN_HOST_CTRL_SET_SINK_ONLY ? Buffer.from([op & 0xff, sinkOnly ? 1 : 0]) : Buffer.from([op & 0xff]);
-        for (let attempt = 0; attempt < 3; attempt++) {
-            const res = await this._binCommandActive(BIN_CMD_STREAM_HOST_CTRL, payload, 1000);
-            if (!res) continue;
-            if (res.status === BIN_STATUS_OK) return parseStreamHostStats(res.payload);
-            if (res.status === BIN_STATUS_CRC_ERR) {
-                await this._sleep(5);
-                continue;
+        return this._enqueueCtrl(async () => {
+            if (!this._binaryMode) {
+                throw nearDapError("NEARDAP_PROTOCOL", "Host stream control requires binary UART mode");
             }
-            throw nearDapError("NEARDAP_STATUS", `Host stream control failed (status=0x${res.status.toString(16)})`);
-        }
-        throw nearDapError("NEARDAP_TIMEOUT", "Host stream control timed out");
+            const payload =
+                op === BIN_HOST_CTRL_SET_SINK_ONLY
+                    ? Buffer.from([op & 0xff, sinkOnly ? 1 : 0])
+                    : Buffer.from([op & 0xff]);
+            for (let attempt = 0; attempt < 3; attempt++) {
+                const res = await this._binCommandActive(BIN_CMD_STREAM_HOST_CTRL, payload, 1000);
+                if (!res) continue;
+                if (res.status === BIN_STATUS_OK) return parseStreamHostStats(res.payload);
+                if (res.status === BIN_STATUS_CRC_ERR) {
+                    await this._sleep(5);
+                    continue;
+                }
+                throw nearDapError(
+                    "NEARDAP_STATUS",
+                    `Host stream control failed (status=0x${res.status.toString(16)})`
+                );
+            }
+            throw nearDapError("NEARDAP_TIMEOUT", "Host stream control timed out");
+        });
     }
 
     async streamStart(variables, sampleRateHz, options = {}) {

@@ -2,7 +2,7 @@
 
 const en = Object.freeze({
     "native.nearDapFeatures": "NearLink wireless, USB wired and Wi-Fi streaming, Flash, RTT and debugging",
-    "backend.nearDapUnsupported": "This operation is not handled by Near-DAP; use OpenOCD or probe-rs instead.",
+    "backend.nearDapUnsupported": "This feature is not available with Near-DAP. Switch to OpenOCD or probe-rs.",
     "backend.nearDapPortRequired": "Select a Near-DAP USB serial port in Near-DAP Connection Setup first.",
     "backend.nearDapWifiHostRequired": "Configure a Near-DAP Wi-Fi address in Near-DAP Connection Setup first.",
     "notice.nearDapConfigFailed": "Near-DAP connection setup failed",
@@ -171,7 +171,7 @@ const en = Object.freeze({
     "neardap.wifiManualClientIp": "Enter PC LAN IPv4 manually...",
     "neardap.wifiEnterClientIp": "Step 1/3: Enter this PC's LAN IPv4 address (e.g. 192.168.1.100)",
     "neardap.wifiEnterSsid": "Step 2/3: Enter 2.4 GHz Wi-Fi network name (SSID)",
-    "neardap.wifiEnterPassword": "Step 3/3: Enter 2.4 GHz Wi-Fi password (sent only to the board, never saved)",
+    "neardap.wifiEnterPassword": "Step 3/3: Enter 2.4 GHz Wi-Fi password (sent only to the board, never saved locally)",
     "neardap.wifiProvisioning": "Connecting Near-DAP on {port} to Wi-Fi...",
     "neardap.wifiStateJoining": "Joining Wi-Fi network...",
     "neardap.wifiStateDhcp": "Connected, requesting IP address...",
@@ -196,7 +196,7 @@ const en = Object.freeze({
 
 const zh = Object.freeze({
     "native.nearDapFeatures": "星闪无线、USB 有线与 Wi-Fi 高速采样、烧录、RTT 和调试",
-    "backend.nearDapUnsupported": "此操作不由 Near-DAP 处理，将改用 OpenOCD 或 probe-rs。",
+    "backend.nearDapUnsupported": "当前功能暂不支持 Near-DAP，请切换到 OpenOCD 或 probe-rs。",
     "backend.nearDapPortRequired": "请先在 Near-DAP 连接配置中选择 USB 串口。",
     "backend.nearDapWifiHostRequired": "请先在 Near-DAP 连接配置中填写板卡 Wi-Fi 地址。",
     "notice.nearDapConfigFailed": "Near-DAP 连接配置失败",

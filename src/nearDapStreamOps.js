@@ -9,9 +9,11 @@ const {
     STREAM_STATUS_UNAVAILABLE
 } = require("./nearDapProtocol");
 const { preconditionSpans, verifyWritePreconditions } = require("./writePreconditions");
+const { RuntimeObjectReader, RUNTIME_CYCLE_BYTES, RUNTIME_CYCLE_READS } = require("./services/runtimeObjectReader");
 
 const ALLOWED_SCALAR_BYTES = new Set([1, 2, 4, 8]);
 const DEFAULT_STREAM_KEEPALIVE_MS = 5000;
+const MAX_CACHED_RUNTIME_PLANS = 64;
 
 /**
  * Validates and normalizes scalar write requests for Near-DAP (1/2/4/8 B naturally/word-aligned).
@@ -94,17 +96,30 @@ function createInlineStreamMemory(transport, memoryAp) {
         return error;
     };
 
+    const readUnit = async (addr, size) => {
+        for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+                return await transport.streamMemRead(addr, { size, apIndex: memoryAp });
+            } catch (error) {
+                // Retry once on transient SWD protocol/NO_ACK glitches; reads are side-effect-free.
+                const transientSwd = error?.code === "NEARDAP_TARGET" && error.ack !== 4;
+                if (attempt === 0 && transientSwd) continue;
+                throw error;
+            }
+        }
+    };
+
     return {
         async readMemory(address, size) {
             const addr = address >>> 0;
             try {
                 if (size === 1 || size === 2 || size === 4) {
-                    const res = await transport.streamMemRead(addr, { size, apIndex: memoryAp });
+                    const res = await readUnit(addr, size);
                     return res.bytes;
                 }
                 const out = Buffer.alloc(size);
                 for (let off = 0; off < size; off += 4) {
-                    const res = await transport.streamMemRead((addr + off) >>> 0, { size: 4, apIndex: memoryAp });
+                    const res = await readUnit((addr + off) >>> 0, 4);
                     res.bytes.copy(out, off);
                 }
                 return out;
@@ -373,6 +388,160 @@ function createSwdCoreMemory(session, epoch, timeoutMs) {
     };
 }
 
+/**
+ * Returns true when two compiled plans share the exact same hardware stream parameters so an active
+ * onboard stream can be kept running while host-polled items or delivery metadata are hot-updated.
+ * @param {any} left
+ * @param {any} right
+ */
+function sameHardwareStreamConfig(left, right) {
+    if (!left || !right) return false;
+    const a = left.streamVars;
+    const b = right.streamVars;
+    if (!Array.isArray(a) || !Array.isArray(b) || !a.length || a.length !== b.length) return false;
+    if (
+        left.sampleRateHz !== right.sampleRateHz ||
+        left.useDeltaTs !== right.useDeltaTs ||
+        left.maxBatchBytes !== right.maxBatchBytes ||
+        left.maxFlushMs !== right.maxFlushMs
+    ) {
+        return false;
+    }
+    for (let i = 0; i < a.length; i++) {
+        if (a[i].addr !== b[i].addr || a[i].size !== b[i].size || Boolean(a[i].isDpReg) !== Boolean(b[i].isDpReg)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
+ * Stable signature for host-polled watch items (including runtime expansion paths) to detect whether
+ * a plan change added or expanded a host-polled variable and warrants an immediate refresh.
+ * @param {any} plan
+ */
+function hostPollPlanSignature(plan) {
+    const items = Array.isArray(plan?.hostItems) ? plan.hostItems : [];
+    if (!items.length) return "";
+    return JSON.stringify(
+        items.map((item) => [
+            item.name,
+            item.address >>> 0,
+            item.size || 0,
+            Array.isArray(item.runtimeExpanded) ? item.runtimeExpanded : null,
+            item.runtimeSegments || null
+        ])
+    );
+}
+
+function canReuseRuntimePlan(cached, item) {
+    if (!cached || !Array.isArray(cached.reads) || !cached.reads.length) return false;
+    if (cached.address !== item.address >>> 0) return false;
+    if (cached.expanded === null) return !Array.isArray(item.runtimeExpanded);
+    if (!Array.isArray(item.runtimeExpanded)) return false;
+    const current = new Set(item.runtimeExpanded);
+    for (const path of cached.expanded) {
+        if (!current.has(path)) return false;
+    }
+    return true;
+}
+
+function storeRuntimePlan(runtimePlans, item, reads) {
+    if (!runtimePlans || !Array.isArray(reads) || !reads.length) return;
+    if (runtimePlans.has(item.name)) runtimePlans.delete(item.name);
+    else if (runtimePlans.size >= MAX_CACHED_RUNTIME_PLANS) {
+        const oldest = runtimePlans.keys().next().value;
+        if (oldest !== undefined) runtimePlans.delete(oldest);
+    }
+    runtimePlans.set(item.name, {
+        address: item.address >>> 0,
+        expanded: Array.isArray(item.runtimeExpanded) ? [...item.runtimeExpanded] : null,
+        reads
+    });
+}
+
+/**
+ * Samples a C++/pointer runtime object over NearDapSwd using batched range reads (`readRanges`) and
+ * warm prefetching across cycles/expansions, falling back cleanly on stale prefetch or per-range faults.
+ * @param {{
+ *   swd: any,
+ *   memoryAp: number,
+ *   clock: any,
+ *   runtimePlans: Map<string, any> | null,
+ *   item: any,
+ *   guard: () => void,
+ *   budget: { bytes: number, commands: number, deadline: number, maxBytes?: number, maxReads?: number }
+ * }} params
+ */
+async function sampleNearDapRuntimeObject({ swd, memoryAp, clock, runtimePlans, item, guard, budget }) {
+    const canBatch = typeof swd?.readRanges === "function";
+    const read = async (address, size) => {
+        guard();
+        try {
+            return await swd.readMemory(address, size, memoryAp);
+        } catch (error) {
+            if (error?.code === "NEARDAP_SWD_FAULT") return null;
+            throw error;
+        }
+    };
+    const readMany = canBatch
+        ? async (ranges) => {
+              if (!Array.isArray(ranges) || !ranges.length) return null;
+              guard();
+              try {
+                  const blocks = await swd.readRanges(ranges, memoryAp);
+                  guard();
+                  return blocks;
+              } catch (error) {
+                  if (error?.code === "NEARDAP_SWD_FAULT") return null;
+                  throw error;
+              }
+          }
+        : null;
+
+    const cached = canBatch && runtimePlans ? runtimePlans.get(item.name) : null;
+    const plan = canReuseRuntimePlan(cached, item) ? cached.reads : null;
+    if (cached && !plan) runtimePlans.delete(item.name);
+    const before = { bytes: budget.bytes, commands: budget.commands };
+    let prefetched = null;
+
+    if (plan && readMany) {
+        const bytes = plan.reduce((sum, entry) => sum + entry.size * (entry.descriptor ? 2 : 1), 0);
+        const commands = plan.reduce((sum, entry) => sum + (entry.descriptor ? 2 : 1), 0);
+        if (
+            budget.bytes + bytes <= (budget.maxBytes || RUNTIME_CYCLE_BYTES) &&
+            budget.commands + commands <= (budget.maxReads || RUNTIME_CYCLE_READS)
+        ) {
+            try {
+                const blocks = await readMany(plan);
+                if (blocks) {
+                    prefetched = plan.map((entry, index) => ({ address: entry.address, bytes: blocks[index] }));
+                }
+            } catch (error) {
+                runtimePlans?.delete(item.name);
+                throw error;
+            }
+        }
+    }
+
+    const reader = new RuntimeObjectReader(item, read, guard, budget, {
+        clock,
+        prefetched,
+        readMany
+    });
+    try {
+        const runtimeTree = await reader.sample();
+        if (canBatch) storeRuntimePlan(runtimePlans, item, reader.reads);
+        return { name: item.name, runtimeTree };
+    } catch (error) {
+        if (!prefetched || error?.code !== "LIVE_READ_BUDGET_EXCEEDED" || !reader.prefetchStale()) throw error;
+        guard();
+        runtimePlans?.delete(item.name);
+        Object.assign(budget, before);
+        return sampleNearDapRuntimeObject({ swd, memoryAp, clock, runtimePlans: null, item, guard, budget });
+    }
+}
+
 module.exports = {
     DEFAULT_STREAM_KEEPALIVE_MS,
     validateWriteItems,
@@ -384,5 +553,8 @@ module.exports = {
     resolveStreamKeepaliveMs,
     resolveSwdFaultSlotOrder,
     buildNearDapTelemetryMetrics,
-    createSwdCoreMemory
+    createSwdCoreMemory,
+    sameHardwareStreamConfig,
+    hostPollPlanSignature,
+    sampleNearDapRuntimeObject
 };

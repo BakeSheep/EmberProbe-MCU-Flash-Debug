@@ -38,6 +38,7 @@ const {
     STREAM_BATCH_FLAG_RING_DROP,
     STREAM_BATCH_FLAG_SWD_ERR,
     STREAM_BATCH_HDR_SIZE,
+    STREAM_FLAG_AUTO_ATTACH,
     STREAM_FLAG_SKIP_SWD_ERR,
     STREAM_MEM_OP_READ,
     STREAM_MEM_OP_RSP_SIZE,
@@ -131,6 +132,8 @@ class FakeNearDapDevice {
         this.atBuf = "";
         this.closed = false;
         this.commandsSeen = [];
+        this.transferConfigIdleCycles = [];
+        this.transientInlineReadFails = options.transientInlineReadFails ?? 0;
         this.exitBinSeen = false;
     }
 
@@ -238,7 +241,11 @@ class FakeNearDapDevice {
             this.dapDisconnectSeen = true;
             return Buffer.from([0x03, 0x00]);
         }
-        if ([0x04, 0x08, 0x11, 0x12, 0x13].includes(cmd)) return Buffer.from([cmd, 0x00]);
+        if (cmd === 0x04) {
+            this.transferConfigIdleCycles.push(req[1]);
+            return Buffer.from([cmd, 0x00]);
+        }
+        if ([0x08, 0x11, 0x12, 0x13].includes(cmd)) return Buffer.from([cmd, 0x00]);
         if (cmd === 0x05) {
             const count = req[2];
             let idx = 3;
@@ -290,6 +297,9 @@ class FakeNearDapDevice {
                         const aligned = this.tar & ~3;
                         const word = this.readWord(aligned);
                         reads.push(szCode === 2 ? this.readWord(this.tar) : word);
+                        if ((this.csw & 0x30) === 0x10) {
+                            this.tar = (this.tar + (1 << Math.min(2, szCode))) >>> 0;
+                        }
                     } else {
                         reads.push(0);
                     }
@@ -405,6 +415,12 @@ class FakeNearDapDevice {
                 return rsp;
             }
             if (op === STREAM_MEM_OP_READ) {
+                if (this.transientInlineReadFails > 0) {
+                    this.transientInlineReadFails--;
+                    rsp[1] = STREAM_STATUS_SWD_FAIL;
+                    rsp[3] = 6;
+                    return rsp;
+                }
                 const raw = Buffer.alloc(4);
                 for (let i = 0; i < size; i++) raw[i] = this.memory.get((addr + i) >>> 0) ?? 0;
                 rsp[1] = 0;
@@ -1803,6 +1819,291 @@ class FakeNearDapDevice {
                 assert.strictEqual(disconnects[0].code, "NEARDAP_TIMEOUT");
                 await session.stop({ discardPending: true });
             } finally {
+                clearInterval(tick);
+            }
+        }
+    );
+
+    await scenario(
+        "NearDapSwd sets idle_cycles=2, session omits AUTO_ATTACH when attached, and transport serializes wired stream control",
+        async () => {
+            const dev = new FakeNearDapDevice({
+                startInBinary: true,
+                protoVer: 2,
+                wireless: false,
+                advertiseExtendedStatus: true,
+                features: FW_FEAT_STREAM_MEM_OP | FW_FEAT_BIN_SELF_RECOVERY | FW_FEAT_WIRED_SESSION_PAUSE,
+                transientInlineReadFails: 1
+            });
+            const clock = new FakeClock(1000);
+            const tick = setInterval(() => clock.advance(10), 2);
+            try {
+                const session = new NearDapSamplingSession({
+                    port: "COM17",
+                    mode: "wired",
+                    wireless: false,
+                    clock,
+                    portFactory: () => dev.createPort()
+                });
+                session.setSamplingPlan({
+                    graphItems: [{ name: "a", address: 0x20000000, size: 4 }],
+                    sidebarItems: [],
+                    graphIntervalMs: 5
+                });
+                session.setSamplingEnabled(true);
+                await session.start();
+
+                assert.deepStrictEqual(
+                    dev.transferConfigIdleCycles,
+                    [2],
+                    "NearDapSwd configures 2 SWD idle cycles for SW-DP v2 targets"
+                );
+                assert.strictEqual(
+                    dev.streamConfig.flags & STREAM_FLAG_AUTO_ATTACH,
+                    0,
+                    "attached SWD session omits STREAM_FLAG_AUTO_ATTACH so firmware preserves idle_cycles"
+                );
+
+                // Concurrent keepalive streamTargetStats + inline writeAndVerify serialize over _ctrlQueue cleanly,
+                // and a single transient non-FAULT inline read glitch (ACK=6) is retried automatically.
+                const [statsRes, writeRes] = await Promise.all([
+                    session.transport.streamTargetStats(),
+                    session.writeAndVerify([{ name: "a", address: 0x20000000, bytes: Buffer.from([42, 0, 0, 0]) }])
+                ]);
+                assert.strictEqual(statsRes.status, 0);
+                assert.strictEqual(writeRes.inline, true);
+                assert.strictEqual(writeRes.after[0].bytes.readUInt32LE(0), 42);
+                assert.strictEqual(dev.transientInlineReadFails, 0);
+                await session.stop({ discardPending: true });
+            } finally {
+                clearInterval(tick);
+            }
+        }
+    );
+
+    await scenario(
+        "NearDapSwd.readRanges packs disjoint runs into minimal DAP_Transfer packets without bridging unread gaps",
+        async () => {
+            const dev = new FakeNearDapDevice({ startInBinary: true, wireless: false });
+            // Populate memory across a 1 KiB boundary and leave a faulting word between two ranges.
+            dev.writeWord(0x20000000, 0x11223344);
+            dev.writeWord(0x20000004, 0x55667788);
+            dev.faultAddresses.add(0x20000008); // Unread gap between 0x20000000..08 and 0x2000000c
+            dev.writeWord(0x2000000c, 0x99aabbcc);
+            dev.writeWord(0x200003fc, 0xdeadbeef);
+            dev.writeWord(0x20000400, 0xcafebabe);
+
+            const clock = new FakeClock(1000);
+            const tick = setInterval(() => clock.advance(10), 2);
+            try {
+                const transport = new NearDapTransport({
+                    port: "COM17",
+                    wireless: false,
+                    clock,
+                    portFactory: () => dev.createPort()
+                });
+                await transport.open();
+                const swd = new NearDapSwd(transport);
+                await swd.connect(8000000, 0);
+
+                let dapCalls = 0;
+                const origExchange = transport.dapExchange.bind(transport);
+                transport.dapExchange = async (...args) => {
+                    dapCalls++;
+                    return origExchange(...args);
+                };
+
+                const blocks = await swd.readRanges([
+                    { address: 0x20000001, size: 5 }, // Unaligned across 0x20000000..0x20000007
+                    { address: 0x2000000d, size: 2 }, // Disjoint across faulting 0x20000008
+                    { address: 0x200003fe, size: 4 } // Crosses 1 KiB ADIv5 boundary 0x20000400
+                ]);
+                assert.strictEqual(dapCalls, 1, "all runs pack into one DAP_Transfer round trip");
+                assert.deepStrictEqual(blocks[0], Buffer.from([0x33, 0x22, 0x11, 0x88, 0x77]));
+                assert.deepStrictEqual(blocks[1], Buffer.from([0xbb, 0xaa]));
+                assert.deepStrictEqual(blocks[2], Buffer.from([0xad, 0xde, 0xbe, 0xba]));
+                assert.ok(!dev.swdReadsSeen.includes(0x20000008), "must never bridge across unread gaps");
+
+                // Verify faulting range throws NEARDAP_SWD_FAULT and clears sticky errors.
+                await assert.rejects(() => swd.readRanges([{ address: 0x20000008, size: 4 }]), {
+                    code: "NEARDAP_SWD_FAULT"
+                });
+                // Subsequent valid range read succeeds cleanly after sticky error recovery.
+                const recovered = await swd.readRanges([{ address: 0x20000000, size: 4 }]);
+                assert.strictEqual(recovered[0].readUInt32LE(0), 0x11223344);
+                await transport.close();
+            } finally {
+                clearInterval(tick);
+            }
+        }
+    );
+
+    await scenario(
+        "Hybrid host-poll hot-updates without stream restart, prefetches runtime objects, and prioritizes inline writes",
+        async () => {
+            const dev = new FakeNearDapDevice({
+                startInBinary: true,
+                protoVer: 2,
+                wireless: false,
+                advertiseExtendedStatus: true,
+                features: FW_FEAT_STREAM_MEM_OP | FW_FEAT_BIN_SELF_RECOVERY | FW_FEAT_WIRED_SESSION_PAUSE
+            });
+            // Build a small runtime struct: root { a: u32, p: *Node } where Node { x: u32, y: u32 }
+            dev.writeWord(0x20000000, 0x12345678); // uwTick (hardware stream var)
+            dev.writeWord(0x20000100, 0x0000000a); // root.a = 10
+            dev.writeWord(0x20000104, 0x20000200); // root.p -> 0x20000200
+            dev.writeWord(0x20000200, 0x00000064); // node.x = 100
+            dev.writeWord(0x20000204, 0x000000c8); // node.y = 200
+            dev.writeWord(0x20000300, 0x00000007); // writable variable
+
+            const runtimeLayout = {
+                root: 3,
+                types: [
+                    { kind: "scalar", watchType: "u32", typeName: "uint32_t", byteSize: 4 },
+                    {
+                        kind: "class",
+                        typeName: "Node",
+                        byteSize: 8,
+                        fields: [
+                            { name: "x", offset: 0, type: 0 },
+                            { name: "y", offset: 4, type: 0 }
+                        ]
+                    },
+                    { kind: "pointer", typeName: "Node *", byteSize: 4, target: 1, pointerTarget: "data" },
+                    {
+                        kind: "class",
+                        typeName: "Root",
+                        byteSize: 8,
+                        fields: [
+                            { name: "a", offset: 0, type: 0 },
+                            { name: "p", offset: 4, type: 2 }
+                        ]
+                    }
+                ]
+            };
+            const ramRanges = [{ start: 0x20000000, end: 0x20001000 }];
+            const makeRootItem = (expanded) => ({
+                name: "g_root",
+                address: 0x20000100,
+                size: 8,
+                runtimeLayout,
+                runtimeExpanded: expanded,
+                runtimeRanges: ramRanges,
+                runtimeWriteRanges: ramRanges
+            });
+            const tickItem = { name: "uwTick", address: 0x20000000, size: 4 };
+
+            const clock = new FakeClock(1000);
+            const tick = setInterval(() => clock.advance(10), 2);
+            const trees = [];
+            let session;
+            try {
+                session = new NearDapSamplingSession(
+                    {
+                        port: "COM17",
+                        mode: "wired",
+                        wireless: false,
+                        clock,
+                        portFactory: () => dev.createPort()
+                    },
+                    {
+                        onSampleFrames: (frames) => {
+                            for (const frame of frames) {
+                                for (const s of frame.samples || []) {
+                                    if (s.name === "g_root" && s.runtimeTree) trees.push(s.runtimeTree);
+                                }
+                            }
+                        }
+                    }
+                );
+                await session.start();
+
+                let streamStarts = 0;
+                let streamStops = 0;
+                let dapCalls = 0;
+                const origStart = session.transport.streamStart.bind(session.transport);
+                const origStop = session.transport.streamStop.bind(session.transport);
+                const origDap = session.transport.dapExchange.bind(session.transport);
+                session.transport.streamStart = async (...args) => {
+                    streamStarts++;
+                    return origStart(...args);
+                };
+                session.transport.streamStop = async (...args) => {
+                    streamStops++;
+                    return origStop(...args);
+                };
+                session.transport.dapExchange = async (...args) => {
+                    dapCalls++;
+                    return origDap(...args);
+                };
+
+                // Cold start with stream var + collapsed runtime root
+                session.setSamplingPlan({
+                    graphItems: [tickItem],
+                    sidebarItems: [makeRootItem([""])],
+                    graphIntervalMs: 5
+                });
+                session.setSamplingEnabled(true);
+                await waitFor(() => trees.length >= 1, 1000, "initial host poll sample");
+                await session.waitForIdle();
+
+                // Hot-expand `.p` and `.p.value`: stream config is unchanged so _reconfigureSampling
+                // must NOT stop/restart the stream before polling, and the expanded tree arrives immediately.
+                const startsBefore = streamStarts;
+                const stopsBefore = streamStops;
+                const countBefore = trees.length;
+                const nowBefore = clock.now();
+                session.setSamplingPlan({
+                    graphItems: [tickItem],
+                    sidebarItems: [makeRootItem(["", ".p", ".p.value"])],
+                    graphIntervalMs: 5
+                });
+                await waitFor(() => trees.length > countBefore, 1000, "expanded runtime sample");
+                await session.waitForIdle();
+                assert.strictEqual(
+                    streamStops - stopsBefore,
+                    1,
+                    "only the single host-poll SWD pause stops the stream (no redundant reconfigure restart)"
+                );
+                assert.strictEqual(streamStarts - startsBefore, 1);
+                assert.ok(
+                    clock.now() - nowBefore < 250,
+                    "expanded runtime poll runs immediately instead of waiting 500ms"
+                );
+
+                const expandedTree = trees.at(-1);
+                const ptrNode = expandedTree.members.find((m) => m.name === "p");
+                const targetMembers = ptrNode?.members?.[0]?.members || [];
+                assert.strictEqual(targetMembers.length, 2, "followed pointer target fields decoded");
+                assert.strictEqual(targetMembers.find((m) => m.name === "x")?.value, 100);
+                assert.strictEqual(targetMembers.find((m) => m.name === "y")?.value, 200);
+
+                // Next steady-state cycle uses warm prefetch + readMany (<= 2 DAP calls total: prefetch + verify).
+                const steadyDapBefore = dapCalls;
+                const steadyCountBefore = trees.length;
+                await waitFor(() => trees.length > steadyCountBefore, 2000, "prefetched steady-state sample");
+                await session.waitForIdle();
+                assert.ok(
+                    dapCalls - steadyDapBefore <= 3,
+                    `expected warm prefetch + batched verify in <= 3 DAP calls, got ${dapCalls - steadyDapBefore}`
+                );
+
+                // Write priority: when a write is pending as host-poll fires, inline write runs without waiting.
+                const writeRes = await session.writeAndVerify([
+                    { name: "writable", address: 0x20000300, bytes: Buffer.from([99, 0, 0, 0]) }
+                ]);
+                assert.strictEqual(writeRes.inline, true);
+                assert.strictEqual(writeRes.after[0].bytes.readUInt32LE(0), 99);
+
+                // invalidateTarget() clears cached runtime plans cleanly.
+                assert.ok(session._runtimePlans.size > 0);
+                session.invalidateTarget();
+                assert.strictEqual(session._runtimePlans.size, 0);
+
+                await session.stop({ discardPending: true });
+                session = null;
+            } finally {
+                if (session) await session.stop({ discardPending: true }).catch(() => {});
                 clearInterval(tick);
             }
         }

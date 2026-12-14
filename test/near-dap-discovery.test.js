@@ -13,7 +13,7 @@ const { ConfigurationStore } = require("../src/services/configurationStore");
 const { CACHE_KEYS } = require("../src/cacheKeys");
 const { ProbeInventoryService } = require("../src/services/probeInventoryService");
 const { ProbeConnectionService } = require("../src/services/probeConnectionService");
-const { SamplingConfiguration } = require("../src/services/samplingConfiguration");
+const { SamplingConfiguration, detectScriptWorkspace } = require("../src/services/samplingConfiguration");
 const { createNearDapBackend } = require("../src/backends/nearDap");
 const { BackendRegistry } = require("../src/backends/registry");
 const { BackendRouter } = require("../src/backends/router");
@@ -500,10 +500,63 @@ async function main() {
                 page.send(status);
                 const debuggerRow = doc.querySelector(".debugger-config-row");
                 assert.strictEqual(debuggerRow.hidden, true);
-                const connBtn = doc.querySelector('[data-command="mcu-vscode.nearDapConfigure"]');
-                assert.ok(connBtn, "dynamic Near-DAP connection config row is rendered");
+                assert.strictEqual(
+                    doc.querySelector("#mcuConfigSection > .tree .dynamic-config-field"),
+                    null,
+                    "Near-DAP connection is unified into Connected Probes without a duplicate tree row"
+                );
                 const noticeConfig = doc.getElementById("noticeConfig");
                 assert.ok(noticeConfig.textContent.includes("USB 串口"));
+                assert.ok(
+                    !noticeConfig.textContent.includes("暂不支持 Near-DAP"),
+                    "MCU Configuration must not show nearDapUnsupported notices"
+                );
+                assert.strictEqual(
+                    doc.querySelector('[data-command="mcu-vscode.autoDetect"]').getAttribute("aria-disabled"),
+                    null,
+                    "Auto-detect remains available on Near-DAP"
+                );
+
+                // Once configured, MCU Configuration has no notices while unsupported features surface at their own control/panel.
+                fixture.settings.set("nearDap.port", "COM17");
+                const readyStatus = router.status();
+                page.send(readyStatus);
+                assert.strictEqual(noticeConfig.hidden, true);
+                assert.strictEqual(doc.getElementById("noticeRtos").hidden, true);
+
+                // Verify section-level nearDapUnsupported renders in that feature's area, never in MCU Configuration.
+                page.send({
+                    ...readyStatus,
+                    capabilities: {
+                        ...readyStatus.capabilities,
+                        rtos: {
+                            state: "unsupported",
+                            backend: "near-dap",
+                            providerId: "near-dap",
+                            reason: "backend.nearDapUnsupported",
+                            action: "switchToOpenOcd"
+                        }
+                    }
+                });
+                assert.strictEqual(noticeConfig.hidden, true);
+                assert.strictEqual(doc.getElementById("noticeRtos").hidden, false);
+                assert.ok(doc.getElementById("noticeRtos").textContent.includes("暂不支持 Near-DAP"));
+
+                // Data breakpoints menu displays nearDapUnsupported on the disabled menu item instead of MCU Configuration.
+                page.send(readyStatus);
+                page.send({
+                    type: "sidebarWatchList",
+                    items: [{ name: "g_val", type: "u32" }]
+                });
+                await Promise.resolve();
+                const watchRow = doc.querySelector('[data-breakpoint-path="g_val"]');
+                assert.ok(watchRow);
+                watchRow.dispatchEvent(new page.window.MouseEvent("contextmenu", { bubbles: true }));
+                const bpBtn = doc.querySelector('[role="menu"] [aria-label="数据断点"] button[role="menuitem"]');
+                assert.ok(bpBtn && bpBtn.disabled);
+                assert.ok(bpBtn.title.includes("暂不支持 Near-DAP"));
+                assert.strictEqual(noticeConfig.hidden, true);
+                fixture.settings.set("nearDap.port", "");
 
                 // Render generic contributed Near-DAP probe cards with cardActions
                 page.send({
@@ -551,6 +604,12 @@ async function main() {
                 });
                 const cards = [...doc.querySelectorAll("#connectedProbeList > .probe-card")];
                 assert.strictEqual(cards.length, 2);
+                assert.strictEqual(
+                    cards[0].querySelector("button.probe-alias-edit"),
+                    null,
+                    "Near-DAP probe cards hide the unsupported alias button"
+                );
+                assert.strictEqual(cards[1].querySelector("button.probe-alias-edit"), null);
                 const actionBtn0 = cards[0].querySelector("button.probe-card-action");
                 const actionBtn1 = cards[1].querySelector("button.probe-card-action");
                 assert.ok(actionBtn0 && actionBtn1);
@@ -876,6 +935,44 @@ async function main() {
             const completeScan = await provider._connectedProbes.scanTargets({});
             assert.strictEqual(completeScan.state, "complete");
             assert.strictEqual(activeScans, 1);
+
+            // Auto-detect on Near-DAP populates ELF and OpenOCD target without probing or writing the hidden debugger row.
+            await fixture.context.workspaceState.update(CACHE_KEYS.mcuCore, "");
+            await fixture.context.workspaceState.update(CACHE_KEYS.debugger, "");
+            let usbProbeCalled = false;
+            const autoHost = {
+                _context: fixture.context,
+                _backendRouter: provider._backendRouter,
+                _probeConnectionService: {
+                    detectProbe: async () => {
+                        usbProbeCalled = true;
+                        return { candidates: ["stlink.cfg"] };
+                    }
+                },
+                _cubemxConfiguration: { detectIoc: async () => "" },
+                _elfView: { refreshBindings: async () => {} },
+                _notices: { notify: () => {} },
+                _connectedProbes: { refresh: async () => {}, reveal: () => {} },
+                _assertConnectionEditable: () => {},
+                connectionConfigurationChanged: () => {},
+                updateView: async () => {},
+                _t: (k) => k
+            };
+            const autoResult = await detectScriptWorkspace(
+                autoHost,
+                fixture.vscode,
+                true,
+                async (_v, opts) => {
+                    const probe = await opts.detectProbe();
+                    assert.deepStrictEqual(probe, { candidates: [] });
+                    return { elf: "build/app.elf", mcu: "stm32h7x.cfg", debugger: "stlink.cfg" };
+                },
+                async () => ({ targets: ["stm32h7x.cfg"], interfaces: ["stlink.cfg"] })
+            );
+            assert.strictEqual(usbProbeCalled, false);
+            assert.strictEqual(autoResult.mcu, "stm32h7x.cfg");
+            assert.strictEqual(fixture.context.workspaceState.get(CACHE_KEYS.mcuCore), "stm32h7x.cfg");
+            assert.strictEqual(fixture.context.workspaceState.get(CACHE_KEYS.debugger), "");
 
             // ConfigurationStore rejects unsafe nearDap.port values and requires confirmation for nearDap.memoryAp.
             assert.ok(HOST_CONFIRMATION_KEYS.has("nearDap.memoryAp"));

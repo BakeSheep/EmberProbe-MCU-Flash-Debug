@@ -78,7 +78,8 @@ const SUPPORTED_NEAR_DAP_FEATURES = new Set([
     "targetControl",
     "faultRead",
     "rtos",
-    "targetScan"
+    "targetScan",
+    "autoDetect"
 ]);
 
 function isAutoPort(port) {
@@ -281,11 +282,11 @@ function resolveNearDapCapabilities(s, available) {
                         backend: "near-dap",
                         providerId: "near-dap",
                         reason: "backend.nearDapUnsupported",
-                        action: null
+                        action: "switchToOpenOcd"
                     }
                 ];
             }
-            if (feature === "targetScan") {
+            if (feature === "targetScan" || feature === "autoDetect") {
                 return [
                     feature,
                     {
@@ -421,15 +422,6 @@ function canKeepNearDapSession(s, available, session) {
     );
 }
 
-function formatConnectionSummary(s, t) {
-    if (s.wifi && s.wifiTarget) return `${t("neardap.modeShort.wifi")} · ${s.wifiTarget.address}`;
-    if (!s.wifi && s.port) {
-        const portLabel = isAutoPort(s.port) ? t("neardap.portAutoShort") : s.port;
-        return `${t(`neardap.modeShort.${s.mode}`)} · ${portLabel}`;
-    }
-    return "";
-}
-
 function buildNearDapTelemetryMetrics(stats, t) {
     const link = stats?.nearDapLink;
     if (!link) return [];
@@ -519,14 +511,17 @@ function buildPassiveCards({ s, activeBackendId, liveLink, cache, t }) {
         pushCard({
             id,
             backendId: "near-dap",
-            icon: mode === "wired" ? "serial" : "wireless",
+            icon: mode === "wired" ? "usb" : "wireless",
             title: "Near-DAP",
             detail,
             tooltip,
             serial: board.localMac || board.port,
             selected,
             selectable: true,
-            cardActions: [configureAction({ deviceId: id, port: board.port, transportKind: "serial" })]
+            cardActions: [
+                configureAction({ deviceId: id, port: board.port, transportKind: "serial" }),
+                ...(isActive ? [scanAction] : [])
+            ]
         });
     }
 
@@ -540,7 +535,7 @@ function buildPassiveCards({ s, activeBackendId, liveLink, cache, t }) {
             pushCard({
                 id,
                 backendId: "near-dap",
-                icon: s.mode === "wired" ? "serial" : "wireless",
+                icon: s.mode === "wired" ? "usb" : "wireless",
                 title: "Near-DAP",
                 detail: [
                     t(`neardap.modeShort.${s.mode}`),
@@ -1126,18 +1121,8 @@ function createNearDapBackend(host, modules) {
                     value: state?.get(CACHE_KEYS.mcuCore) || "",
                     required: true,
                     selectCommand: "mcu-vscode.selectMcuCore"
-                },
-                {
-                    id: "nearDapConnection",
-                    labelKey: "neardap.connectionField",
-                    value: formatConnectionSummary(currentSettings(), t),
-                    required: true,
-                    selectCommand: "mcu-vscode.nearDapConfigure"
                 }
             ];
-        },
-        async handleConfigCommand(cmd, context = {}) {
-            return cmd === "mcu-vscode.nearDapConfigure" ? actions.configureConnection(context) : null;
         },
         checkHealth() {
             const status = host._openOcdStatusService?.status;

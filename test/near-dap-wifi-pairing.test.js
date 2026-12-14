@@ -1004,13 +1004,6 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
                         value: "stm32h7x.cfg",
                         required: true,
                         selectCommand: "mcu-vscode.selectMcuCore"
-                    },
-                    {
-                        id: "nearDapConnection",
-                        labelKey: "neardap.connectionField",
-                        value: "Wi-Fi · 192.168.1.50",
-                        required: true,
-                        selectCommand: "mcu-vscode.nearDapConfigure"
                     }
                 ],
                 capabilities: {}
@@ -1020,6 +1013,7 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
                 "Near-DAP"
             );
             assert.strictEqual(dom.window.document.querySelector(".debugger-config-row").hidden, true);
+            assert.strictEqual(dom.window.document.querySelector(".dynamic-config-field"), null);
             assert.strictEqual(cfgUi.incomplete(), false);
             assert.ok(dom.window.document.getElementById("mcuConfigSummary").textContent.includes("STM32H7x"));
 

@@ -8,7 +8,6 @@ const DAP_CMD_CONNECT = 0x02;
 const DAP_CMD_DISCONNECT = 0x03;
 const DAP_CMD_TRANSFER_CONFIGURE = 0x04;
 const DAP_CMD_TRANSFER = 0x05;
-const DAP_CMD_TRANSFER_BLOCK = 0x06;
 const DAP_CMD_WRITE_ABORT = 0x08;
 const DAP_CMD_SWJ_CLOCK = 0x11;
 const DAP_CMD_SWJ_SEQUENCE = 0x12;
@@ -48,13 +47,103 @@ const CSW_SIZE_8 = 0;
 const CSW_SIZE_16 = 1;
 const CSW_SIZE_32 = 2;
 
-const MAX_BLOCK_WORDS = 252; // 4 + 252 * 4 = 1012 <= 1024 B DAP_PACKET_SIZE (within 1 KiB TAR boundary)
+const MAX_TRANSFER_OPS = 255;
+// ADIv5 SW-DP v2 targets (e.g. STM32H7) require trailing idle clocks after AP writes so back-to-back AP_TAR -> AP_DRW transfers do not corrupt ACK.
+const DEFAULT_SWD_IDLE_CYCLES = 2;
 
 function sizeToCswCode(size) {
     if (size === 1) return CSW_SIZE_8;
     if (size === 2) return CSW_SIZE_16;
     if (size === 4) return CSW_SIZE_32;
     throw nearDapError("NEARDAP_INVALID_ARG", `Unsupported SWD transfer size: ${size}`);
+}
+
+/**
+ * Normalizes arbitrary RAM/Flash ranges into sorted, non-overlapping 4-byte aligned word runs
+ * that never bridge unread gaps and never cross ADIv5 1 KiB TAR auto-increment boundaries.
+ * @param {Array<{ address: number, size: number }>} ranges
+ * @param {number} maxRunWords
+ */
+function buildAlignedWordRuns(ranges, maxRunWords) {
+    const rawRuns = [];
+    for (const range of ranges) {
+        const start = (range.address >>> 0) & ~3;
+        const end = ((range.address >>> 0) + range.size + 3) & ~3;
+        let addr = start >>> 0;
+        const limit = end >>> 0;
+        while (addr < limit) {
+            const pageEnd = ((addr & ~0x3ff) + 0x400) >>> 0;
+            const segEnd = Math.min(limit, pageEnd);
+            rawRuns.push({ addr, words: (segEnd - addr) >>> 2 });
+            addr = segEnd >>> 0;
+        }
+    }
+    rawRuns.sort((a, b) => a.addr - b.addr || b.words - a.words);
+
+    const merged = [];
+    for (const run of rawRuns) {
+        const prev = merged.at(-1);
+        const runEnd = (run.addr + run.words * 4) >>> 0;
+        if (prev && (prev.addr & ~0x3ff) === (run.addr & ~0x3ff) && run.addr <= (prev.addr + prev.words * 4) >>> 0) {
+            const prevEnd = (prev.addr + prev.words * 4) >>> 0;
+            if (runEnd > prevEnd) prev.words = (runEnd - prev.addr) >>> 2;
+        } else {
+            merged.push({ addr: run.addr, words: run.words });
+        }
+    }
+
+    const bounded = [];
+    const cap = Math.max(1, maxRunWords);
+    for (const run of merged) {
+        let done = 0;
+        while (done < run.words) {
+            const words = Math.min(run.words - done, cap);
+            bounded.push({ addr: (run.addr + done * 4) >>> 0, words });
+            done += words;
+        }
+    }
+    return bounded;
+}
+
+/**
+ * Slices exact bytes for `{ address, size }` out of sorted, non-overlapping aligned word runs.
+ * @param {Array<{ addr: number, words: number }>} runs
+ * @param {Buffer[]} buffers
+ * @param {number} address
+ * @param {number} size
+ */
+function sliceRangeFromRuns(runs, buffers, address, size) {
+    const out = Buffer.allocUnsafe(size);
+    const targetStart = address >>> 0;
+    const targetEnd = (targetStart + size) >>> 0;
+    let lo = 0;
+    let hi = runs.length - 1;
+    let startIdx = 0;
+    while (lo <= hi) {
+        const mid = (lo + hi) >>> 1;
+        const runEnd = (runs[mid].addr + runs[mid].words * 4) >>> 0;
+        if (runEnd <= targetStart) {
+            lo = mid + 1;
+            startIdx = lo;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    let copied = 0;
+    for (let i = startIdx; i < runs.length && copied < size; i++) {
+        const runStart = runs[i].addr >>> 0;
+        if (runStart >= targetEnd) break;
+        const runEnd = (runStart + runs[i].words * 4) >>> 0;
+        const overlapStart = Math.max(targetStart, runStart);
+        const overlapEnd = Math.min(targetEnd, runEnd);
+        if (overlapEnd <= overlapStart) continue;
+        buffers[i].copy(out, overlapStart - targetStart, overlapStart - runStart, overlapEnd - runStart);
+        copied += overlapEnd - overlapStart;
+    }
+    if (copied !== size) {
+        throw nearDapError("NEARDAP_PROTOCOL", `Incomplete batched SWD slice at 0x${targetStart.toString(16)}`);
+    }
+    return out;
 }
 
 function buildTransferPacket(ops) {
@@ -105,12 +194,16 @@ function parseTransferResponse(rsp, expectedCount, expectedReads) {
 class NearDapSwd {
     /**
      * @param {{ dapExchange: (req: Buffer) => Promise<Buffer>, packetSize?: number }} transport
+     * @param {{ idleCycles?: number }} [options]
      */
-    constructor(transport) {
+    constructor(transport, options = {}) {
         this.transport = transport;
         this.connected = false;
         this.dpidr = 0;
         this.cswBase = CSW_DEFAULT_BASE;
+        this.idleCycles = Number.isInteger(options.idleCycles)
+            ? Math.max(0, Math.min(255, options.idleCycles))
+            : DEFAULT_SWD_IDLE_CYCLES;
         this._selectedAp = null;
         this._lastCsw = null;
     }
@@ -160,7 +253,9 @@ class NearDapSwd {
         clkPkt.writeUInt32LE(Math.max(100000, Math.round(clockHz)) >>> 0, 1);
         await this.transport.dapExchange(clkPkt);
         await this.transport.dapExchange(Buffer.from([DAP_CMD_SWD_CONFIGURE, 0x00]));
-        await this.transport.dapExchange(Buffer.from([DAP_CMD_TRANSFER_CONFIGURE, 0x00, 0x50, 0x00, 0x00, 0x00]));
+        await this.transport.dapExchange(
+            Buffer.from([DAP_CMD_TRANSFER_CONFIGURE, this.idleCycles & 0xff, 0x50, 0x00, 0x00, 0x00])
+        );
 
         // Standard ADIv5 JTAG-to-SWD switch sequence.
         await this._sendSwjSequence(Buffer.alloc(7, 0xff));
@@ -217,61 +312,107 @@ class NearDapSwd {
         this._lastCsw = null;
     }
 
-    async _ensureCsw(size, autoInc) {
+    _prefixOps(apIndex, size, autoInc) {
+        const ap = (apIndex ?? 0) & 0xff;
         const csw = (this.cswBase | sizeToCswCode(size) | (autoInc ? CSW_ADDRINC_SINGLE : 0)) >>> 0;
-        if (this._lastCsw === csw) return;
-        await this._transfer([{ req: AP_CSW_WR, value: csw }]);
-        this._lastCsw = csw;
+        const ops = [];
+        if (this._selectedAp !== ap) {
+            ops.push({ req: DP_SELECT_WR, value: (ap << 24) >>> 0 });
+        }
+        if (this._selectedAp !== ap || this._lastCsw !== csw) {
+            ops.push({ req: AP_CSW_WR, value: csw });
+        }
+        return { ap, csw, ops };
+    }
+
+    _commitPrefix(prefix) {
+        this._selectedAp = prefix.ap;
+        this._lastCsw = prefix.csw;
+    }
+
+    _maxTransferWords() {
+        const packetSize = Math.max(64, this.transport.packetSize || 512);
+        return Math.max(1, Math.min(MAX_TRANSFER_OPS - 3, Math.floor((packetSize - 3) / 4), packetSize - 18));
+    }
+
+    /**
+     * Executes sorted, bounded 32-bit aligned word runs packed into as few DAP_Transfer packets as possible.
+     * @param {Array<{ addr: number, words: number }>} runs
+     * @param {number} apIndex
+     */
+    async _readWordRuns(runs, apIndex) {
+        if (!runs.length) return [];
+        const packetSize = Math.max(64, this.transport.packetSize || 512);
+        const buffers = new Array(runs.length);
+        let runIdx = 0;
+
+        while (runIdx < runs.length) {
+            const prefix = this._prefixOps(apIndex, 4, true);
+            const ops = [...prefix.ops];
+            let reqBytes = 3 + prefix.ops.length * 5;
+            let rspBytes = 3;
+            const batchIndices = [];
+
+            while (runIdx < runs.length) {
+                const run = runs[runIdx];
+                const addOps = 1 + run.words;
+                const addReq = 5 + run.words;
+                const addRsp = run.words * 4;
+                if (
+                    batchIndices.length > 0 &&
+                    (ops.length + addOps > MAX_TRANSFER_OPS ||
+                        reqBytes + addReq > packetSize ||
+                        rspBytes + addRsp > packetSize)
+                ) {
+                    break;
+                }
+                ops.push({ req: AP_TAR_WR, value: run.addr >>> 0 });
+                for (let w = 0; w < run.words; w++) ops.push({ req: AP_DRW_RD });
+                reqBytes += addReq;
+                rspBytes += addRsp;
+                batchIndices.push(runIdx);
+                runIdx++;
+            }
+
+            let words;
+            try {
+                words = await this._transfer(ops);
+                this._commitPrefix(prefix);
+            } catch (error) {
+                await this.clearStickyErrors();
+                throw error;
+            }
+
+            let cursor = 0;
+            for (const idx of batchIndices) {
+                const count = runs[idx].words;
+                const buf = Buffer.allocUnsafe(count * 4);
+                for (let w = 0; w < count; w++) {
+                    buf.writeUInt32LE(words[cursor++] >>> 0, w * 4);
+                }
+                buffers[idx] = buf;
+            }
+        }
+        return buffers;
     }
 
     async _readAlignedWordBlock(address, wordCount, apIndex) {
-        await this._selectAp(apIndex);
-        const maxWords = Math.max(
-            1,
-            Math.min(MAX_BLOCK_WORDS, Math.floor(((this.transport.packetSize || 512) - 4) / 4))
-        );
-        const out = Buffer.allocUnsafe(wordCount * 4);
-        let done = 0;
-        while (done < wordCount) {
-            const addr = (address + done * 4) >>> 0;
-            // ADIv5 TAR auto-increment wraps at 1 KiB boundaries.
-            const toBoundary = (1024 - (addr & 0x3ff)) >>> 2;
-            const n = Math.min(wordCount - done, maxWords, Math.max(1, toBoundary));
-            await this._ensureCsw(4, n > 1);
-            await this._transfer([{ req: AP_TAR_WR, value: addr }]);
-            if (n === 1) {
-                const [word] = await this._transfer([{ req: AP_DRW_RD }]);
-                out.writeUInt32LE(word >>> 0, done * 4);
-            } else {
-                const req = Buffer.allocUnsafe(5);
-                req[0] = DAP_CMD_TRANSFER_BLOCK;
-                req[1] = 0;
-                req.writeUInt16LE(n, 2);
-                req[4] = AP_DRW_RD;
-                const rsp = await this.transport.dapExchange(req);
-                if (
-                    !rsp ||
-                    rsp.length < 4 + n * 4 ||
-                    rsp[0] !== DAP_CMD_TRANSFER_BLOCK ||
-                    rsp.readUInt16LE(1) !== n ||
-                    rsp[3] !== 0x01
-                ) {
-                    await this.clearStickyErrors();
-                    throw nearDapError("NEARDAP_SWD_FAULT", `SWD block read failed at 0x${addr.toString(16)}`);
-                }
-                rsp.copy(out, done * 4, 4, 4 + n * 4);
-            }
-            done += n;
-        }
-        return out;
+        const size = wordCount * 4;
+        const runs = buildAlignedWordRuns([{ address: address >>> 0, size }], this._maxTransferWords());
+        const buffers = await this._readWordRuns(runs, apIndex);
+        return buffers.length === 1 ? buffers[0] : Buffer.concat(buffers, size);
     }
 
     async _readSingleScalar(address, size, apIndex) {
-        await this._selectAp(apIndex);
-        await this._ensureCsw(size, false);
+        const prefix = this._prefixOps(apIndex, size, false);
         let word;
         try {
-            [word] = await this._transfer([{ req: AP_TAR_WR, value: address >>> 0 }, { req: AP_DRW_RD }]);
+            [word] = await this._transfer([
+                ...prefix.ops,
+                { req: AP_TAR_WR, value: address >>> 0 },
+                { req: AP_DRW_RD }
+            ]);
+            this._commitPrefix(prefix);
         } catch (error) {
             await this.clearStickyErrors();
             throw error;
@@ -283,6 +424,30 @@ class NearDapSwd {
         else if (size === 2) out.writeUInt16LE(shifted & 0xffff, 0);
         else out[0] = shifted & 0xff;
         return out;
+    }
+
+    /**
+     * Reads multiple arbitrary RAM/Flash ranges in order using minimal packed DAP_Transfer round trips.
+     * Adjacent/overlapping 32-bit words are coalesced without bridging unread gaps.
+     * @param {Array<{ address: number, size: number }>} ranges
+     * @param {number} [apIndex]
+     */
+    async readRanges(ranges, apIndex = 0) {
+        if (!Array.isArray(ranges) || !ranges.length) return [];
+        for (const range of ranges) {
+            if (
+                !Number.isSafeInteger(range?.address) ||
+                range.address < 0 ||
+                !Number.isSafeInteger(range?.size) ||
+                range.size < 1 ||
+                range.address + range.size > 0x100000000
+            ) {
+                throw nearDapError("NEARDAP_INVALID_ARG", "Invalid SWD memory read range");
+            }
+        }
+        const runs = buildAlignedWordRuns(ranges, this._maxTransferWords());
+        const buffers = await this._readWordRuns(runs, apIndex);
+        return ranges.map((range) => sliceRangeFromRuns(runs, buffers, range.address, range.size));
     }
 
     /**
@@ -308,8 +473,7 @@ class NearDapSwd {
 
     async _writeSingleScalar(address, bytes, apIndex) {
         const size = bytes.length;
-        await this._selectAp(apIndex);
-        await this._ensureCsw(size, false);
+        const prefix = this._prefixOps(apIndex, size, false);
         let rawVal;
         if (size === 4) rawVal = bytes.readUInt32LE(0);
         else if (size === 2) rawVal = bytes.readUInt16LE(0);
@@ -317,11 +481,13 @@ class NearDapSwd {
         const laneVal = (rawVal << ((address & 3) * 8)) >>> 0;
         try {
             const [, ctrlStat] = await this._transfer([
+                ...prefix.ops,
                 { req: AP_TAR_WR, value: address >>> 0 },
                 { req: AP_DRW_WR, value: laneVal },
                 { req: DP_RDBUFF_RD },
                 { req: DP_CTRL_STAT_RD }
             ]);
+            this._commitPrefix(prefix);
             if ((ctrlStat & CTRL_STICKYERR) !== 0) {
                 await this.clearStickyErrors();
                 throw nearDapError("NEARDAP_WRITE_FAILED", `SWD write bus fault at 0x${(address >>> 0).toString(16)}`, {
@@ -351,4 +517,4 @@ class NearDapSwd {
     }
 }
 
-module.exports = { NearDapSwd, CSW_DEFAULT_BASE };
+module.exports = { NearDapSwd, CSW_DEFAULT_BASE, DEFAULT_SWD_IDLE_CYCLES };
