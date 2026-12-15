@@ -1244,6 +1244,46 @@ function sendTcpDap(socket, req) {
         }
     );
 
+    await scenario(
+        "Near-DAP debug sessions with mode='debug' stay current and preserve transport mode across wired, SLE, and Wi-Fi",
+        async () => {
+            const cfg = {
+                backend: "near-dap",
+                "nearDap.port": "COM17",
+                "nearDap.mode": "wired",
+                "nearDap.wifiHost": "192.168.1.50:4441"
+            };
+            const vscode = createStubVscode(cfg);
+            const host = createStubHost();
+            const nearDap = createNearDapBackend(host, {
+                vscode,
+                isSerialAvailable: () => true
+            });
+
+            for (const mode of ["wired", "sle", "wifi"]) {
+                cfg["nearDap.mode"] = mode;
+                const prepared = await nearDap.facets.debug.prepareConnection({});
+                assert.strictEqual(prepared.nearDapMode, mode);
+                // DebugLaunch sets mode: "debug" on ManagedOpenOcdSession / BridgedOpenOcdWrapper options.
+                const debugSession = { options: { ...prepared, mode: "debug" } };
+                assert.doesNotThrow(
+                    () => nearDap.assertSessionCurrent(debugSession),
+                    `expected Near-DAP debug session in ${mode} mode to stay current`
+                );
+                assert.strictEqual(nearDap.facets.sampling.canKeepSession({ session: debugSession }), true);
+                const id = nearDap.connectionIdentity(debugSession.options);
+                assert.strictEqual(id.settingsFingerprint.mode, mode, `identity must keep ${mode}, not "debug"`);
+
+                // Switching configured transport mode invalidates the debug session.
+                cfg["nearDap.mode"] = mode === "wired" ? "sle" : "wired";
+                assert.throws(() => nearDap.assertSessionCurrent(debugSession), {
+                    code: "PROBE_CONFIGURATION_CHANGED"
+                });
+                assert.strictEqual(nearDap.facets.sampling.canKeepSession({ session: debugSession }), false);
+            }
+        }
+    );
+
     console.log("Near-DAP backend and TCP bridge tests passed");
 })().catch((error) => {
     console.error(error);

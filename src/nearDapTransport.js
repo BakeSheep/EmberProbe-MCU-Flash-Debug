@@ -50,12 +50,14 @@ const {
     BinFrameParser,
     dapCommandLength,
     encodeBinFrame,
+    encodeStreamMemBatchReq,
     encodeStreamMemOpReq,
     encodeStreamStartReq,
     normalizeNearDapPeer,
     parseBinScanResponse,
     parseBinStatus,
     parseStreamHostStats,
+    parseStreamMemBatchRsp,
     parseStreamMemOpRsp,
     parseStreamStartRsp,
     parseStreamTargetStats
@@ -915,6 +917,20 @@ class NearDapTransport {
             );
         }
         return { value: parsed.value >>> 0, size, addr: parsed.addr, ack: parsed.ack };
+    }
+
+    /**
+     * Executes an inline STREAM_SUBCMD_MEM_OP_BATCH (0x05) sequence in a single inter-sample gap.
+     * Never retries a batch containing a write on timeout.
+     * @param {Array<{ op: number, size: number, addr: number, value?: number }>} ops
+     * @param {{ apIndex?: number, timeoutMs?: number, retries?: number }} [options]
+     */
+    async streamMemBatch(ops, options = {}) {
+        const req = encodeStreamMemBatchReq(ops, { apIndex: options.apIndex ?? 0 });
+        const hasWrite = ops.some((entry) => entry?.op === STREAM_MEM_OP_WRITE);
+        const retries = Number.isInteger(options.retries) && options.retries > 0 ? options.retries : hasWrite ? 1 : 3;
+        const rsp = await this._streamCtrlExchange(req, options.timeoutMs ?? 2000, retries);
+        return parseStreamMemBatchRsp(rsp);
     }
 
     async transferAbort() {

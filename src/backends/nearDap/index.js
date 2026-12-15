@@ -249,6 +249,7 @@ function buildNearDapConnectionOptions(
         isolated: true,
         port,
         mode: s.mode,
+        nearDapMode: s.mode,
         wireless: s.wireless,
         wifi: s.wifi,
         peer: s.peer,
@@ -321,8 +322,18 @@ function resolveNearDapCapabilities(s, available) {
     );
 }
 
+function resolveNearDapOptionMode(options, fallbackMode = "sle") {
+    const explicit = options?.nearDapMode;
+    if (explicit === "wired" || explicit === "sle" || explicit === "wifi") return explicit;
+    if (options?.mode === "wired" || options?.mode === "sle" || options?.mode === "wifi") return options.mode;
+    if (options?.wifi === true) return "wifi";
+    if (options?.wireless === false) return "wired";
+    if (options?.wireless === true) return "sle";
+    return fallbackMode;
+}
+
 function resolveNearDapConnectionIdentity(s, options = {}) {
-    const mode = options.mode || (options.wifi ? "wifi" : options.wireless === false ? "wired" : s.mode);
+    const mode = resolveNearDapOptionMode(options, s.mode);
     if (mode === "wifi") {
         const hostAddr = options.wifiHost || s.wifiHost;
         const tcpPort = Number(options.wifiPort) || s.wifiPort || DEFAULT_WIFI_PORT;
@@ -371,10 +382,11 @@ function resolveNearDapConnectionIdentity(s, options = {}) {
 function isNearDapSessionCurrent(s, session) {
     const opts = session?.options;
     if (!opts) return false;
+    const optionMode = resolveNearDapOptionMode(opts, "");
     if (s.wifi) {
         return (
             Boolean(s.wifiTarget) &&
-            opts.mode === "wifi" &&
+            optionMode === "wifi" &&
             opts.wifiHost === s.wifiHost &&
             (Number(opts.wifiPort) || DEFAULT_WIFI_PORT) === s.wifiPort &&
             opts.memoryAp === s.memoryAp &&
@@ -386,7 +398,7 @@ function isNearDapSessionCurrent(s, session) {
     return (
         Boolean(s.port) &&
         portMatches &&
-        (opts.mode || (opts.wireless === false ? "wired" : "sle")) === s.mode &&
+        optionMode === s.mode &&
         opts.wireless === s.wireless &&
         (opts.peer || "") === s.peer &&
         Boolean(opts.peerSave) === s.peerSave &&
@@ -401,9 +413,10 @@ function canKeepNearDapSession(s, available, session) {
     if (!available) return false;
     if (!session?.options) return true;
     const opts = session.options;
+    const optionMode = resolveNearDapOptionMode(opts, "");
     if (s.wifi) {
         return (
-            opts.mode === "wifi" &&
+            optionMode === "wifi" &&
             opts.wifiHost === s.wifiHost &&
             (Number(opts.wifiPort) || DEFAULT_WIFI_PORT) === s.wifiPort &&
             opts.memoryAp === s.memoryAp
@@ -413,7 +426,7 @@ function canKeepNearDapSession(s, available, session) {
     const portMatches = isAutoPort(s.port) ? Boolean(sessionPort) : sessionPort === s.port;
     return (
         portMatches &&
-        (opts.mode || (opts.wireless === false ? "wired" : "sle")) === s.mode &&
+        optionMode === s.mode &&
         opts.wireless === s.wireless &&
         (opts.peer || "") === s.peer &&
         Boolean(opts.peerSave) === s.peerSave &&

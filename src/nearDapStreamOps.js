@@ -3,10 +3,18 @@
 const { nearDapError } = require("./nearDapTransport");
 const {
     FW_FEAT_BIN_SELF_RECOVERY,
+    FW_FEAT_STREAM_MEM_BATCH,
     FW_FEAT_STREAM_MEM_OP,
+    STREAM_MEM_OP_EXPECT,
+    STREAM_MEM_OP_READ,
+    STREAM_MEM_OP_WRITE,
     STREAM_MIN_KEEPALIVE_MS,
+    STREAM_STATUS_BUSY,
+    STREAM_STATUS_OK,
     STREAM_STATUS_PARAM_ERR,
-    STREAM_STATUS_UNAVAILABLE
+    STREAM_STATUS_SWD_FAIL,
+    STREAM_STATUS_UNAVAILABLE,
+    STREAM_STATUS_VALUE_MISMATCH
 } = require("./nearDapProtocol");
 const { preconditionSpans, verifyWritePreconditions } = require("./writePreconditions");
 const { RuntimeObjectReader, RUNTIME_CYCLE_BYTES, RUNTIME_CYCLE_READS } = require("./services/runtimeObjectReader");
@@ -14,6 +22,7 @@ const { RuntimeObjectReader, RUNTIME_CYCLE_BYTES, RUNTIME_CYCLE_READS } = requir
 const ALLOWED_SCALAR_BYTES = new Set([1, 2, 4, 8]);
 const DEFAULT_STREAM_KEEPALIVE_MS = 5000;
 const MAX_CACHED_RUNTIME_PLANS = 64;
+const INLINE_SINGLE_PERIPHERAL_READ_MAX = 6;
 
 /**
  * Validates and normalizes scalar write requests for Near-DAP (1/2/4/8 B naturally/word-aligned).
@@ -542,6 +551,322 @@ async function sampleNearDapRuntimeObject({ swd, memoryAp, clock, runtimePlans, 
     }
 }
 
+function bytesToLittleUint(bytes, size) {
+    if (size === 1) return bytes[0] & 0xff;
+    if (size === 2) return (bytes[0] | (bytes[1] << 8)) & 0xffff;
+    return (bytes[0] | (bytes[1] << 8) | (bytes[2] << 16) | (bytes[3] << 24)) >>> 0;
+}
+
+function littleUintToBytes(value, size) {
+    const v = value >>> 0;
+    if (size === 1) return [v & 0xff];
+    if (size === 2) return [v & 0xff, (v >>> 8) & 0xff];
+    return [v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, (v >>> 24) & 0xff];
+}
+
+function canUseInlinePeripheralBatch(session) {
+    return (
+        Boolean(session?._stream) &&
+        session._inlineMemBatchSupported !== false &&
+        typeof session.transport?.streamMemBatch === "function" &&
+        ((session.statusInfo?.features || 0) & FW_FEAT_STREAM_MEM_BATCH) !== 0
+    );
+}
+
+function canUseInlinePeripheralSingle(session, reads, writes) {
+    if (
+        !session?._stream ||
+        session._inlineMemOpSupported === false ||
+        typeof session.transport?.streamMemRead !== "function" ||
+        typeof session.transport?.streamMemWrite !== "function" ||
+        ((session.statusInfo?.features || 0) & FW_FEAT_STREAM_MEM_OP) === 0
+    ) {
+        return false;
+    }
+    return writes.length > 0 || reads.length <= INLINE_SINGLE_PERIPHERAL_READ_MAX;
+}
+
+function attachPeripheralErrorDetails(error, output, attempted, acknowledged) {
+    error.retryable = false;
+    error.details = {
+        ...error.details,
+        completed: output.writes,
+        attempted,
+        writeAcknowledged: acknowledged,
+        resultUnknown: attempted !== null && !acknowledged
+    };
+    return error;
+}
+
+async function tryInlinePeripheralBatch(session, reads, writes, check, deadline) {
+    const output = { reads: [], writes: [] };
+    let attempted = null;
+    let acknowledged = false;
+    const remainingMs = () => Math.max(250, Math.min(2000, deadline - session._nowMs()));
+
+    try {
+        check();
+        if (reads.length) {
+            const ops = reads.map((item) => ({
+                op: STREAM_MEM_OP_READ,
+                size: item.size,
+                addr: item.address >>> 0,
+                value: 0
+            }));
+            const res = await session.transport.streamMemBatch(ops, {
+                apIndex: session.memoryAp,
+                timeoutMs: remainingMs()
+            });
+            if (res.status === STREAM_STATUS_PARAM_ERR || res.status === STREAM_STATUS_UNAVAILABLE) {
+                session._inlineMemBatchSupported = false;
+                return null;
+            }
+            if (res.status === STREAM_STATUS_BUSY) return null;
+            if (res.status === STREAM_STATUS_SWD_FAIL) {
+                const failed = reads[res.completedCount] || reads[0];
+                throw nearDapError(
+                    "NEARDAP_SWD_FAULT",
+                    `Near-DAP inline batch read failed at 0x${(failed.address >>> 0).toString(16)} (ack=${res.lastAck})`,
+                    { streamStatus: res.status, ack: res.lastAck, completedCount: res.completedCount }
+                );
+            }
+            if (res.status !== STREAM_STATUS_OK || res.completedCount !== reads.length) {
+                throw nearDapError(
+                    res.status === STREAM_STATUS_OK ? "NEARDAP_PROTOCOL" : "NEARDAP_STATUS",
+                    `Near-DAP inline batch read failed (status=${res.status}, completed=${res.completedCount}/${reads.length})`,
+                    { streamStatus: res.status, ack: res.lastAck }
+                );
+            }
+            check();
+            for (let i = 0; i < reads.length; i++) {
+                output.reads.push(littleUintToBytes(res.values[i], reads[i].size));
+            }
+        }
+
+        for (const item of writes) {
+            check();
+            const ops = [
+                {
+                    op: STREAM_MEM_OP_EXPECT,
+                    size: item.size,
+                    addr: item.address >>> 0,
+                    value: bytesToLittleUint(item.expected, item.size)
+                },
+                {
+                    op: STREAM_MEM_OP_WRITE,
+                    size: item.size,
+                    addr: item.address >>> 0,
+                    value: bytesToLittleUint(item.bytes, item.size)
+                },
+                {
+                    op: STREAM_MEM_OP_READ,
+                    size: item.size,
+                    addr: item.address >>> 0,
+                    value: 0
+                }
+            ];
+            attempted = item.address;
+            acknowledged = false;
+            const res = await session.transport.streamMemBatch(ops, {
+                apIndex: session.memoryAp,
+                timeoutMs: remainingMs()
+            });
+            if (
+                (res.status === STREAM_STATUS_PARAM_ERR || res.status === STREAM_STATUS_UNAVAILABLE) &&
+                res.completedCount === 0 &&
+                output.writes.length === 0
+            ) {
+                session._inlineMemBatchSupported = false;
+                return null;
+            }
+            if (res.status === STREAM_STATUS_BUSY && res.completedCount === 0 && output.writes.length === 0) {
+                return null;
+            }
+            if (res.status === STREAM_STATUS_VALUE_MISMATCH) {
+                attempted = null;
+                acknowledged = false;
+                throw Object.assign(new Error("Peripheral register changed before writing"), {
+                    code: "PERIPHERAL_VALUE_CHANGED"
+                });
+            }
+            if (res.status === STREAM_STATUS_SWD_FAIL) {
+                if (res.completedCount === 0) {
+                    attempted = null;
+                    acknowledged = false;
+                    throw nearDapError(
+                        "NEARDAP_SWD_FAULT",
+                        `Near-DAP inline peripheral pre-read fault at 0x${(item.address >>> 0).toString(16)} (ack=${res.lastAck})`,
+                        { streamStatus: res.status, ack: res.lastAck }
+                    );
+                }
+                if (res.completedCount === 1) {
+                    throw nearDapError(
+                        "NEARDAP_WRITE_FAILED",
+                        `Near-DAP inline peripheral write fault at 0x${(item.address >>> 0).toString(16)} (ack=${res.lastAck})`,
+                        { streamStatus: res.status, ack: res.lastAck }
+                    );
+                }
+                // completedCount === 2: EXPECT and WRITE succeeded; only trailing READBACK faulted.
+                acknowledged = true;
+                output.writes.push({
+                    bytesWritten: item.size,
+                    readBackError: `SWD readback fault (ack=${res.lastAck})`
+                });
+                session._inlineWrites++;
+                check();
+                attempted = null;
+                acknowledged = false;
+                continue;
+            }
+            if (res.status !== STREAM_STATUS_OK || res.completedCount !== 3) {
+                throw nearDapError(
+                    res.status === STREAM_STATUS_OK ? "NEARDAP_PROTOCOL" : "NEARDAP_STATUS",
+                    `Near-DAP inline peripheral write failed (status=${res.status}, completed=${res.completedCount}/3)`,
+                    { streamStatus: res.status, ack: res.lastAck }
+                );
+            }
+            acknowledged = true;
+            output.writes.push({
+                bytesWritten: item.size,
+                readBack: littleUintToBytes(res.values[2], item.size)
+            });
+            session._inlineWrites++;
+            check();
+            attempted = null;
+            acknowledged = false;
+        }
+        return output;
+    } catch (error) {
+        throw attachPeripheralErrorDetails(error, output, attempted, acknowledged);
+    }
+}
+
+async function tryInlinePeripheralSingle(session, reads, writes, check) {
+    const inlineMem = createInlineStreamMemory(session.transport, session.memoryAp);
+    const output = { reads: [], writes: [] };
+    let attempted = null;
+    let acknowledged = false;
+    try {
+        check();
+        for (const item of reads) {
+            check();
+            const bytes = await inlineMem.readMemory(item.address, item.size);
+            output.reads.push(Array.from(bytes));
+        }
+        for (const item of writes) {
+            check();
+            const before = Array.from(await inlineMem.readMemory(item.address, item.size));
+            if (before.some((b, idx) => b !== item.expected[idx])) {
+                throw Object.assign(new Error("Peripheral register changed before writing"), {
+                    code: "PERIPHERAL_VALUE_CHANGED"
+                });
+            }
+            check();
+            attempted = item.address;
+            acknowledged = false;
+            await inlineMem.writeMemory(item.address, Buffer.from(item.bytes));
+            acknowledged = true;
+            const write = { bytesWritten: item.size };
+            output.writes.push(write);
+            session._inlineWrites++;
+            check();
+            try {
+                write.readBack = Array.from(await inlineMem.readMemory(item.address, item.size));
+            } catch (error) {
+                check();
+                write.readBackError = error.message;
+            }
+            attempted = null;
+            acknowledged = false;
+        }
+        return output;
+    } catch (error) {
+        const beforeAnyWrite = output.writes.length === 0 && attempted === null;
+        if (beforeAnyWrite) {
+            if (
+                error?.streamStatus === STREAM_STATUS_PARAM_ERR ||
+                error?.streamStatus === STREAM_STATUS_UNAVAILABLE ||
+                error?.code === "NEARDAP_PROTOCOL"
+            ) {
+                session._inlineMemOpSupported = false;
+                return null;
+            }
+            if (error?.streamStatus === STREAM_STATUS_BUSY) {
+                return null;
+            }
+        }
+        throw attachPeripheralErrorDetails(error, output, attempted, acknowledged);
+    }
+}
+
+/**
+ * Executes a peripheral read/write transaction on a NearDapSamplingSession using:
+ * 1) Inline STREAM_SUBCMD_MEM_OP_BATCH (0x05) when streaming on batch-capable firmware.
+ * 2) Inline STREAM_SUBCMD_MEM_OP (0x04) for writes or small read sets on v0.2/v0.3 firmware.
+ * 3) Paused SWD bus with batched NearDapSwd.readItems() fallback.
+ * @param {any} session
+ * @param {{ reads: Array<any>, writes: Array<any>, epoch: number, deadline: number }} params
+ */
+async function executePeripheralTransaction(session, { reads, writes, epoch, deadline }) {
+    const check = () => session._assertReadCurrent(epoch, deadline);
+    if (canUseInlinePeripheralBatch(session)) {
+        const result = await tryInlinePeripheralBatch(session, reads, writes, check, deadline);
+        if (result) return result;
+    }
+    if (canUseInlinePeripheralSingle(session, reads, writes)) {
+        const result = await tryInlinePeripheralSingle(session, reads, writes, check);
+        if (result) return result;
+    }
+    return session._withSwdBus(async () => {
+        const output = { reads: [], writes: [] };
+        let attempted = null;
+        let acknowledged = false;
+        try {
+            check();
+            if (reads.length) {
+                const buffers =
+                    typeof session.swd.readItems === "function"
+                        ? await session.swd.readItems(reads, session.memoryAp)
+                        : await Promise.all(
+                              reads.map((item) => session.swd.readMemory(item.address, item.size, session.memoryAp))
+                          );
+                check();
+                for (const bytes of buffers) output.reads.push(Array.from(bytes));
+            }
+            for (const item of writes) {
+                check();
+                const before = Array.from(await session.swd.readMemory(item.address, item.size, session.memoryAp));
+                if (before.some((b, idx) => b !== item.expected[idx])) {
+                    throw Object.assign(new Error("Peripheral register changed before writing"), {
+                        code: "PERIPHERAL_VALUE_CHANGED"
+                    });
+                }
+                check();
+                attempted = item.address;
+                acknowledged = false;
+                await session.swd.writeMemory(item.address, Buffer.from(item.bytes), session.memoryAp);
+                acknowledged = true;
+                const write = { bytesWritten: item.size };
+                output.writes.push(write);
+                check();
+                try {
+                    write.readBack = Array.from(
+                        await session.swd.readMemory(item.address, item.size, session.memoryAp)
+                    );
+                } catch (error) {
+                    check();
+                    write.readBackError = error.message;
+                }
+                attempted = null;
+                acknowledged = false;
+            }
+            return output;
+        } catch (error) {
+            throw attachPeripheralErrorDetails(error, output, attempted, acknowledged);
+        }
+    });
+}
+
 module.exports = {
     DEFAULT_STREAM_KEEPALIVE_MS,
     validateWriteItems,
@@ -550,6 +875,7 @@ module.exports = {
     createInlineStreamMemory,
     isInlineUnsupportedError,
     executeWriteTransaction,
+    executePeripheralTransaction,
     resolveStreamKeepaliveMs,
     resolveSwdFaultSlotOrder,
     buildNearDapTelemetryMetrics,

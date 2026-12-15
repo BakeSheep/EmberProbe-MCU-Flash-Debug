@@ -595,6 +595,14 @@ async function fixture(state) {
                 probeRsTargetDescription: "",
                 probeRsNativePath: "",
                 "xrdap.spec": "",
+                "nearDap.port": "COM17",
+                "nearDap.mode": "sle",
+                "nearDap.peer": "",
+                "nearDap.peerSave": false,
+                "nearDap.wifiHost": "",
+                "nearDap.baudrate": 2000000,
+                "nearDap.sleInterval": 32,
+                "nearDap.memoryAp": 0,
                 cmsisDapQuirk: "auto",
                 svd: "a.svd"
             };
@@ -604,6 +612,14 @@ async function fixture(state) {
                 { probeRsTargetDescription: "custom.yaml" },
                 { probeRsNativePath: "/tools/probe-rs" },
                 { "xrdap.spec": "serial:COM7" },
+                { "nearDap.port": "COM18" },
+                { "nearDap.mode": "wired" },
+                { "nearDap.peer": "E2826BF1714E" },
+                { "nearDap.peerSave": true },
+                { "nearDap.wifiHost": "192.168.1.50:4441" },
+                { "nearDap.baudrate": 921600 },
+                { "nearDap.sleInterval": 12 },
+                { "nearDap.memoryAp": 1 },
                 { cmsisDapQuirk: "disable" }
             ]) {
                 const nextKey = JSON.stringify(peripheralConfigurationKey({ ...baseConfig, ...change }, "/ws", null));
@@ -684,6 +700,54 @@ async function fixture(state) {
                 await services.samplingArchive.dispose();
             } finally {
                 svcFixture.dispose();
+            }
+        }
+    );
+
+    await scenario(
+        "Live peripheral reads batch disjoint groups into one peripheralTransaction and isolate per-register faults",
+        async () => {
+            const f = await fixture("none");
+            try {
+                const calls = [];
+                const origTxn = f.session.peripheralTransaction.bind(f.session);
+                f.fake.seed(base, [0x78, 0x56, 0x34, 0x12, 0xaa, 0x00, 0x34, 0x12]);
+                f.session.peripheralTransaction = async (request, timeoutMs) => {
+                    calls.push(request);
+                    return origTxn(request, timeoutMs);
+                };
+                // P.R (32-bit @ +0), P.B (8-bit @ +4), P.H (16-bit @ +6) are 3 disjoint width groups.
+                const res = await f.service.read({ targets: ["P.R", "P.B", "P.H"] });
+                assert.strictEqual(calls.length, 1, "all 3 disjoint groups execute in one peripheralTransaction");
+                assert.deepStrictEqual(
+                    calls[0].reads.map((item) => [item.address, item.size]),
+                    [
+                        [base, 4],
+                        [base + 4, 1],
+                        [base + 6, 2]
+                    ]
+                );
+                assert.deepStrictEqual(
+                    res.registers.map((r) => r.value),
+                    ["0x12345678", "0xAA", "0x1234"]
+                );
+
+                // In readForView (tolerateErrors=true), a bus fault in the batched call falls back cleanly
+                // to per-group/per-register isolation so healthy registers still decode.
+                let faultAddr = base + 4;
+                f.session.peripheralTransaction = async (request, timeoutMs) => {
+                    calls.push(request);
+                    if (request.reads?.some((item) => item.address === faultAddr)) {
+                        throw Object.assign(new Error("bus fault"), { code: "NEARDAP_SWD_FAULT" });
+                    }
+                    return origTxn(request, timeoutMs);
+                };
+                const viewRes = await f.service.readForView(["P.R", "P.B", "P.H"]);
+                assert.strictEqual(viewRes.registers[0].value, "0x12345678");
+                assert.strictEqual(viewRes.registers[1].code, "NEARDAP_SWD_FAULT");
+                assert.strictEqual(viewRes.registers[2].value, "0x1234");
+            } finally {
+                await f.close();
             }
         }
     );

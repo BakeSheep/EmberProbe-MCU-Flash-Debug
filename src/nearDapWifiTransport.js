@@ -9,6 +9,7 @@ const {
     DAP_PACKET_SIZE,
     DEFAULT_WIFI_PORT,
     FW_FEAT_ATOMIC_CMD,
+    FW_FEAT_STREAM_MEM_BATCH,
     FW_FEAT_STREAM_MEM_OP,
     FW_FEAT_TIMESTAMP,
     STREAM_FLAG_AUTO_ATTACH,
@@ -17,6 +18,7 @@ const {
     STREAM_STATUS_OK,
     STREAM_STATUS_SWD_FAIL,
     STREAM_SUBCMD_MEM_OP,
+    STREAM_SUBCMD_MEM_OP_BATCH,
     STREAM_SUBCMD_START,
     STREAM_SUBCMD_STATS,
     STREAM_SUBCMD_STOP,
@@ -27,10 +29,12 @@ const {
     TCP_STREAM_DATA_TYPE,
     TcpDapFrameParser,
     dapCommandLength,
+    encodeStreamMemBatchReq,
     encodeStreamMemOpReq,
     encodeStreamStartReq,
     encodeTcpDapPacket,
     parseNearDapWifiHost,
+    parseStreamMemBatchRsp,
     parseStreamMemOpRsp,
     parseStreamStartRsp,
     parseStreamTargetStats
@@ -379,7 +383,8 @@ class NearDapWifiTransport {
                 if ((this.dapCapabilities & 0x10) !== 0) feat |= FW_FEAT_ATOMIC_CMD;
                 if ((this.dapCapabilities & 0x20) !== 0) feat |= FW_FEAT_TIMESTAMP;
                 // v0.2+ Near-DAP firmware advertises both ATOMIC_COMMANDS (0x10) and TEST_DOMAIN_TIMER (0x20).
-                if ((this.dapCapabilities & 0x30) === 0x30) feat |= FW_FEAT_STREAM_MEM_OP;
+                // Probe 0x05 batch support optimistically on v0.2+ Wi-Fi; older firmware replies 2-byte PARAM_ERR cleanly.
+                if ((this.dapCapabilities & 0x30) === 0x30) feat |= FW_FEAT_STREAM_MEM_OP | FW_FEAT_STREAM_MEM_BATCH;
                 this.features = feat;
             }
         } catch {
@@ -595,6 +600,23 @@ class NearDapWifiTransport {
             );
         }
         return { value: parsed.value >>> 0, size, addr: parsed.addr, ack: parsed.ack };
+    }
+
+    /**
+     * Executes an inline STREAM_SUBCMD_MEM_OP_BATCH (0x05) sequence over Wi-Fi TCP.
+     * @param {Array<{ op: number, size: number, addr: number, value?: number }>} ops
+     * @param {{ apIndex?: number, timeoutMs?: number }} [options]
+     */
+    async streamMemBatch(ops, options = {}) {
+        const req = encodeStreamMemBatchReq(ops, { apIndex: options.apIndex ?? 0 });
+        const rsp = await this._exchange(
+            TCP_STREAM_CTRL_REQ_TYPE,
+            TCP_STREAM_CTRL_RSP_TYPE,
+            req,
+            options.timeoutMs ?? 2000,
+            STREAM_SUBCMD_MEM_OP_BATCH
+        );
+        return parseStreamMemBatchRsp(rsp);
     }
 
     async transferAbort() {

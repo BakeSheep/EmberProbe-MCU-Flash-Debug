@@ -5,6 +5,7 @@
 })(globalThis, function () {
     const AUTO_READ_LIMIT = 64;
     const POLL_INTERVAL_MS = 50;
+    const POLL_MIN_GAP_MS = 10;
     const POLL_RETRY_MS = 1000;
     const CHANGE_HOLD_MS = 1000;
     // Expected while the connection or debug state moves; the next round settles them.
@@ -168,7 +169,9 @@
         function settlePoll(failed = false) {
             pollOutstanding = Math.max(0, pollOutstanding - 1);
             if (pollOutstanding) return;
-            schedulePoll(failed ? POLL_RETRY_MS : Math.max(0, POLL_INTERVAL_MS - (Date.now() - pollStartedAt)));
+            schedulePoll(
+                failed ? POLL_RETRY_MS : Math.max(POLL_MIN_GAP_MS, POLL_INTERVAL_MS - (Date.now() - pollStartedAt))
+            );
         }
         // Without a paused DAP session, registers are accessed only at natural 8/16/32-bit widths.
         function widthAccessible(bits) {

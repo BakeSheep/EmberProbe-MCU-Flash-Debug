@@ -8,6 +8,7 @@ const {
     BIN_STREAM_DEFAULT_BATCH_BYTES,
     DEFAULT_WIFI_PORT,
     FW_FEAT_HIGH_RATE_STOP_SAFE,
+    FW_FEAT_STREAM_MEM_BATCH,
     FW_FEAT_STREAM_MEM_OP,
     FW_FEAT_WIRED_SESSION_PAUSE,
     STREAM_FLAG_AUTO_ATTACH,
@@ -23,6 +24,7 @@ const {
     canUseInlineStreamWrite,
     createInlineStreamMemory,
     createSwdCoreMemory,
+    executePeripheralTransaction,
     executeWriteTransaction,
     hostPollPlanSignature,
     isInlineUnsupportedError,
@@ -172,6 +174,7 @@ class NearDapSamplingSession {
         this._ringDrops = 0;
         this._inlineWrites = 0;
         this._inlineMemOpSupported = false;
+        this._inlineMemBatchSupported = false;
         this._activeClockHz = this.clockHz;
         this._consecSwdErrBatches = 0;
         this._swdRecoveryCount = 0;
@@ -507,6 +510,7 @@ class NearDapSamplingSession {
                     this._maxStreamVars = status.maxStreamVars;
                 }
                 this._inlineMemOpSupported = ((status?.features || 0) & FW_FEAT_STREAM_MEM_OP) !== 0;
+                this._inlineMemBatchSupported = ((status?.features || 0) & FW_FEAT_STREAM_MEM_BATCH) !== 0;
                 if (!status?.streamSupported && this.samplingEnabled) {
                     throw nearDapError(
                         "NEARDAP_UNSUPPORTED_FIRMWARE",
@@ -712,6 +716,7 @@ class NearDapSamplingSession {
             sessionId: startRsp.sessionId,
             startRsp,
             keepaliveMs,
+            receivedBatches: 0,
             sync: {
                 probeBaseUs: null,
                 hostBaseMs: null,
@@ -749,7 +754,11 @@ class NearDapSamplingSession {
         try {
             targetStats = await this.transport.streamStop();
             this._lastTargetStats = targetStats;
-            if (!discardPending && !finalReceived) {
+            const noPendingFinalBatch =
+                targetStats &&
+                ((targetStats.samplesCaptured === 0 && targetStats.batchesSent === 0) ||
+                    (targetStats.batchesSent > 0 && (active.receivedBatches || 0) >= targetStats.batchesSent));
+            if (!discardPending && !finalReceived && !noPendingFinalBatch) {
                 await new Promise((resolve) => {
                     const finish = () => resolve(undefined);
                     const timer = this.clock.schedule(() => {
@@ -781,6 +790,7 @@ class NearDapSamplingSession {
             return;
         }
         if (batch.sessionId !== stream.sessionId) return;
+        stream.receivedBatches = (stream.receivedBatches || 0) + 1;
         if (stream.stopDeliveryCutoffMs !== undefined && this._nowMs() > stream.stopDeliveryCutoffMs) {
             if (batch.isFinal && this._finalBatchWaiter?.sessionId === batch.sessionId) {
                 this._finalBatchWaiter.onFinal();
@@ -1353,61 +1363,17 @@ class NearDapSamplingSession {
             });
         }
         const epoch = request.expectedTargetEpoch ?? this.targetEpoch;
-        const deadline = this._nowMs() + Math.min(Math.max(Number(timeoutMs) || 5000, 1), 5000);
-        return this._enqueue(() =>
-            this._withSwdBus(async () => {
-                const check = () => this._assertReadCurrent(epoch, deadline);
-                const output = { reads: [], writes: [] };
-                let attempted = null;
-                let acknowledged = false;
-                try {
-                    check();
-                    for (const item of reads) {
-                        check();
-                        const bytes = await this.swd.readMemory(item.address, item.size, this.memoryAp);
-                        output.reads.push(Array.from(bytes));
-                    }
-                    for (const item of writes) {
-                        check();
-                        const before = Array.from(await this.swd.readMemory(item.address, item.size, this.memoryAp));
-                        if (before.some((b, idx) => b !== item.expected[idx])) {
-                            throw Object.assign(new Error("Peripheral register changed before writing"), {
-                                code: "PERIPHERAL_VALUE_CHANGED"
-                            });
-                        }
-                        check();
-                        attempted = item.address;
-                        acknowledged = false;
-                        await this.swd.writeMemory(item.address, Buffer.from(item.bytes), this.memoryAp);
-                        acknowledged = true;
-                        const write = { bytesWritten: item.size };
-                        output.writes.push(write);
-                        check();
-                        try {
-                            write.readBack = Array.from(
-                                await this.swd.readMemory(item.address, item.size, this.memoryAp)
-                            );
-                        } catch (error) {
-                            check();
-                            write.readBackError = error.message;
-                        }
-                        attempted = null;
-                        acknowledged = false;
-                    }
-                    return output;
-                } catch (error) {
-                    error.retryable = false;
-                    error.details = {
-                        ...error.details,
-                        completed: output.writes,
-                        attempted,
-                        writeAcknowledged: acknowledged,
-                        resultUnknown: attempted !== null && !acknowledged
-                    };
-                    throw error;
-                }
-            })
-        );
+        const budgetMs = Math.min(Math.max(Number(timeoutMs) || 5000, 1), 5000);
+        const isWrite = writes.length > 0;
+        if (isWrite) this._pendingWrites++;
+        try {
+            return await this._enqueue(async () => {
+                const deadline = this._nowMs() + budgetMs;
+                return executePeripheralTransaction(this, { reads, writes, epoch, deadline });
+            });
+        } finally {
+            if (isWrite) this._pendingWrites = Math.max(0, this._pendingWrites - 1);
+        }
     }
 
     _swdCoreMemory(epoch, timeoutMs) {

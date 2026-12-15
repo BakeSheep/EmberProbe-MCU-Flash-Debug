@@ -30,6 +30,7 @@ const {
     BIN_STATUS_V2_FULL_PAYLOAD_SIZE,
     FW_FEAT_BIN_SELF_RECOVERY,
     FW_FEAT_HIGH_RATE_STOP_SAFE,
+    FW_FEAT_STREAM_MEM_BATCH,
     FW_FEAT_STREAM_MEM_OP,
     FW_FEAT_WIRED_SESSION_PAUSE,
     STREAM_BATCH_FLAG_DELTA_TS,
@@ -40,6 +41,7 @@ const {
     STREAM_BATCH_HDR_SIZE,
     STREAM_FLAG_AUTO_ATTACH,
     STREAM_FLAG_SKIP_SWD_ERR,
+    STREAM_MEM_OP_EXPECT,
     STREAM_MEM_OP_READ,
     STREAM_MEM_OP_RSP_SIZE,
     STREAM_MEM_OP_WRITE,
@@ -48,7 +50,9 @@ const {
     STREAM_STATS_RSP_SIZE,
     STREAM_STATUS_PARAM_ERR,
     STREAM_STATUS_SWD_FAIL,
+    STREAM_STATUS_VALUE_MISMATCH,
     STREAM_SUBCMD_MEM_OP,
+    STREAM_SUBCMD_MEM_OP_BATCH,
     STREAM_SUBCMD_START,
     STREAM_SUBCMD_STATS,
     STREAM_SUBCMD_STOP,
@@ -84,6 +88,14 @@ class FakeNearDapDevice {
         this.rejectWiredSessionFlag = options.rejectWiredSessionFlag === true;
         this.failInlineMemOpStatus = options.failInlineMemOpStatus ?? 0;
         this.failInlineWriteOnAddr = options.failInlineWriteOnAddr ?? null;
+        this.failInlineBatchReadbackOnAddr = options.failInlineBatchReadbackOnAddr ?? null;
+        this.rejectBatchAsLegacy = options.rejectBatchAsLegacy === true;
+        this.inlineBatchCalls = [];
+        this.pushFinalOnStop = options.pushFinalOnStop !== false;
+        this.stopSamplesCaptured = options.stopSamplesCaptured ?? 102;
+        this.stopBatchesSent = options.stopBatchesSent ?? 0;
+        this.ctrlStatOverride = options.ctrlStatOverride ?? null;
+        this.dapTransferCalls = 0;
         this.lastErrVarIdx = options.lastErrVarIdx ?? 0xff;
         this.lastErrAck = options.lastErrAck ?? 0;
         this.dropFirstAtQueries = options.dropFirstAtQueries ?? 0;
@@ -121,7 +133,7 @@ class FakeNearDapDevice {
         this.writeWord(0x40020000, 0x12345678); // peripheral reg
 
         this.tar = 0;
-        this.csw = 0x23000002;
+        this.csw = options.initialCsw ?? 0x23000002;
         this.faultAddresses = new Set(options.faultAddresses || []);
         this.sessionId = 0;
         this.streamConfig = null;
@@ -247,6 +259,7 @@ class FakeNearDapDevice {
         }
         if ([0x08, 0x11, 0x12, 0x13].includes(cmd)) return Buffer.from([cmd, 0x00]);
         if (cmd === 0x05) {
+            this.dapTransferCalls++;
             const count = req[2];
             let idx = 3;
             const reads = [];
@@ -285,7 +298,7 @@ class FakeNearDapDevice {
                     }
                 } else {
                     if (!isAp && reg === 0x00) reads.push(this.dpidr);
-                    else if (!isAp && reg === 0x04) reads.push(0xf0000000);
+                    else if (!isAp && reg === 0x04) reads.push(this.ctrlStatOverride ?? 0xf0000000);
                     else if (!isAp && reg === 0x0c) reads.push(0);
                     else if (isAp && reg === 0x00) reads.push(this.csw);
                     else if (isAp && reg === 0x0c) {
@@ -369,7 +382,7 @@ class FakeNearDapDevice {
         if (sub === STREAM_SUBCMD_STOP) {
             this.streamStopCount++;
             if (this.dropStreamStop) return null;
-            if (this.streamConfig) {
+            if (this.streamConfig && this.pushFinalOnStop) {
                 this.pushStreamBatch(2, 100, 2000000n, { final: true });
             }
             this.streamConfig = null;
@@ -378,7 +391,8 @@ class FakeNearDapDevice {
             rsp[1] = 0;
             rsp[6] = this.lastErrVarIdx;
             rsp[7] = this.lastErrAck;
-            rsp.writeUInt32LE(102, 8);
+            rsp.writeUInt32LE(this.stopSamplesCaptured, 8);
+            rsp.writeUInt32LE(this.stopBatchesSent, 20);
             rsp.writeUInt32LE(17, 40);
             return rsp;
         }
@@ -437,6 +451,77 @@ class FakeNearDapDevice {
                 rsp.writeUInt32LE(value >>> 0, 8);
                 return rsp;
             }
+        }
+        if (sub === STREAM_SUBCMD_MEM_OP_BATCH) {
+            if (this.rejectBatchAsLegacy || (this.features & FW_FEAT_STREAM_MEM_BATCH) === 0) {
+                return Buffer.from([STREAM_SUBCMD_MEM_OP_BATCH, STREAM_STATUS_PARAM_ERR]);
+            }
+            const count = payload[1];
+            const apIndex = payload[2];
+            const entries = [];
+            for (let i = 0; i < count; i++) {
+                const off = 4 + i * 10;
+                entries.push({
+                    op: payload[off],
+                    size: payload[off + 1],
+                    addr: payload.readUInt32LE(off + 2),
+                    value: payload.readUInt32LE(off + 6)
+                });
+            }
+            this.inlineBatchCalls.push({ apIndex, entries });
+            const values = [];
+            let status = 0;
+            let lastAck = 1;
+            let sawWrite = false;
+            for (const entry of entries) {
+                const readVal = () => {
+                    const raw = Buffer.alloc(4);
+                    for (let b = 0; b < entry.size; b++) raw[b] = this.memory.get((entry.addr + b) >>> 0) ?? 0;
+                    return raw.readUInt32LE(0);
+                };
+                if (entry.op === STREAM_MEM_OP_READ) {
+                    if (
+                        this.faultAddresses.has(entry.addr >>> 0) ||
+                        (sawWrite && this.failInlineBatchReadbackOnAddr === entry.addr)
+                    ) {
+                        status = STREAM_STATUS_SWD_FAIL;
+                        lastAck = 4;
+                        break;
+                    }
+                    values.push(readVal());
+                } else if (entry.op === STREAM_MEM_OP_EXPECT) {
+                    if (this.faultAddresses.has(entry.addr >>> 0)) {
+                        status = STREAM_STATUS_SWD_FAIL;
+                        lastAck = 4;
+                        break;
+                    }
+                    const actual = readVal();
+                    values.push(actual);
+                    if (actual !== entry.value >>> 0) {
+                        status = STREAM_STATUS_VALUE_MISMATCH;
+                        lastAck = 1;
+                        break;
+                    }
+                } else if (entry.op === STREAM_MEM_OP_WRITE) {
+                    if (this.faultAddresses.has(entry.addr >>> 0) || this.failInlineWriteOnAddr === entry.addr) {
+                        status = STREAM_STATUS_SWD_FAIL;
+                        lastAck = 4;
+                        break;
+                    }
+                    const raw = Buffer.alloc(4);
+                    raw.writeUInt32LE(entry.value >>> 0, 0);
+                    for (let b = 0; b < entry.size; b++) this.memory.set((entry.addr + b) >>> 0, raw[b]);
+                    sawWrite = true;
+                    values.push(entry.value >>> 0);
+                }
+            }
+            const rsp = Buffer.alloc(4 + values.length * 4);
+            rsp[0] = STREAM_SUBCMD_MEM_OP_BATCH;
+            rsp[1] = status;
+            rsp[2] = values.length;
+            rsp[3] = lastAck;
+            for (let i = 0; i < values.length; i++) rsp.writeUInt32LE(values[i] >>> 0, 4 + i * 4);
+            return rsp;
         }
         return Buffer.from([sub, 1]);
     }
@@ -2105,6 +2190,364 @@ class FakeNearDapDevice {
             } finally {
                 if (session) await session.stop({ discardPending: true }).catch(() => {});
                 clearInterval(tick);
+            }
+        }
+    );
+
+    await scenario(
+        "Inline STREAM_SUBCMD_MEM_OP_BATCH (0x05) executes peripheral reads and atomic EXPECT+WRITE+READBACK without stopping stream",
+        async () => {
+            for (const mode of ["wired", "sle"]) {
+                const dev = new FakeNearDapDevice({
+                    startInBinary: true,
+                    wireless: mode === "sle",
+                    advertiseExtendedStatus: true,
+                    features: FW_FEAT_STREAM_MEM_OP | FW_FEAT_STREAM_MEM_BATCH | FW_FEAT_BIN_SELF_RECOVERY
+                });
+                dev.writeWord(0x40020000, 0x11223344);
+                dev.writeWord(0x40020004, 0x55667788);
+                dev.writeWord(0x40020400, 0xaabbccdd);
+                dev.memory.set(0x40020408, 0x5a);
+                dev.memory.set(0x4002040a, 0x34);
+                dev.memory.set(0x4002040b, 0x12);
+
+                const session = new NearDapSamplingSession({
+                    port: "COM17",
+                    mode,
+                    wireless: mode === "sle",
+                    portFactory: () => dev.createPort()
+                });
+                try {
+                    await session.start();
+                    session.setSamplingPlan({
+                        graphItems: [{ name: "v0", address: 0x20000000, size: 4 }],
+                        graphIntervalMs: 10
+                    });
+                    session.setSamplingEnabled(true);
+                    await session.waitForIdle();
+                    assert.ok(session._stream, `${mode}: hardware stream should be running`);
+
+                    // 1) 5 disjoint mixed-width registers execute in 1 single inline batch packet with 0 stream stops.
+                    const readRes = await session.peripheralTransaction({
+                        reads: [
+                            { address: 0x40020000, size: 4 },
+                            { address: 0x40020004, size: 4 },
+                            { address: 0x40020400, size: 4 },
+                            { address: 0x40020408, size: 1 },
+                            { address: 0x4002040a, size: 2 }
+                        ]
+                    });
+                    assert.strictEqual(dev.streamStopCount, 0, `${mode}: inline batch read must not stop stream`);
+                    assert.strictEqual(dev.inlineBatchCalls.length, 1);
+                    assert.deepStrictEqual(readRes.reads, [
+                        [0x44, 0x33, 0x22, 0x11],
+                        [0x88, 0x77, 0x66, 0x55],
+                        [0xdd, 0xcc, 0xbb, 0xaa],
+                        [0x5a],
+                        [0x34, 0x12]
+                    ]);
+
+                    // 2) Atomic EXPECT + WRITE + READBACK executes in 1 single inline batch packet with 0 stream stops.
+                    const writeRes = await session.peripheralTransaction({
+                        writes: [
+                            {
+                                address: 0x40020000,
+                                size: 4,
+                                expected: [0x44, 0x33, 0x22, 0x11],
+                                bytes: [0x78, 0x56, 0x34, 0x12]
+                            }
+                        ]
+                    });
+                    assert.strictEqual(dev.streamStopCount, 0, `${mode}: inline batch write must not stop stream`);
+                    assert.strictEqual(dev.inlineBatchCalls.length, 2);
+                    assert.strictEqual(dev.readWord(0x40020000), 0x12345678);
+                    assert.deepStrictEqual(writeRes.writes, [{ bytesWritten: 4, readBack: [0x78, 0x56, 0x34, 0x12] }]);
+
+                    // 3) EXPECT mismatch aborts before WRITE and reports PERIPHERAL_VALUE_CHANGED cleanly.
+                    await assert.rejects(
+                        session.peripheralTransaction({
+                            writes: [
+                                {
+                                    address: 0x40020000,
+                                    size: 4,
+                                    expected: [0, 0, 0, 0],
+                                    bytes: [0xff, 0xff, 0xff, 0xff]
+                                }
+                            ]
+                        }),
+                        (err) =>
+                            err.code === "PERIPHERAL_VALUE_CHANGED" &&
+                            err.details?.writeAcknowledged === false &&
+                            err.details?.resultUnknown === false
+                    );
+                    assert.strictEqual(dev.readWord(0x40020000), 0x12345678, "EXPECT mismatch must not modify target");
+
+                    // 4) Write bus fault (STICKYERR -> completedCount=1) reports NEARDAP_WRITE_FAILED with resultUnknown=true.
+                    dev.failInlineWriteOnAddr = 0x40020000;
+                    await assert.rejects(
+                        session.peripheralTransaction({
+                            writes: [
+                                {
+                                    address: 0x40020000,
+                                    size: 4,
+                                    expected: [0x78, 0x56, 0x34, 0x12],
+                                    bytes: [1, 0, 0, 0]
+                                }
+                            ]
+                        }),
+                        (err) =>
+                            err.code === "NEARDAP_WRITE_FAILED" &&
+                            err.details?.writeAcknowledged === false &&
+                            err.details?.resultUnknown === true
+                    );
+                    dev.failInlineWriteOnAddr = null;
+
+                    // 5) Readback fault after successful write (completedCount=2) preserves write & reports readBackError.
+                    dev.failInlineBatchReadbackOnAddr = 0x40020000;
+                    const rbErrRes = await session.peripheralTransaction({
+                        writes: [
+                            {
+                                address: 0x40020000,
+                                size: 4,
+                                expected: [0x78, 0x56, 0x34, 0x12],
+                                bytes: [0xaa, 0xbb, 0xcc, 0xdd]
+                            }
+                        ]
+                    });
+                    assert.strictEqual(dev.readWord(0x40020000), 0xddccbbaa);
+                    assert.strictEqual(rbErrRes.writes[0].bytesWritten, 4);
+                    assert.ok(typeof rbErrRes.writes[0].readBackError === "string");
+                    assert.strictEqual(dev.streamStopCount, 0);
+                } finally {
+                    await session.stop({ discardPending: true });
+                }
+            }
+        }
+    );
+
+    await scenario(
+        "Legacy 0x05 rejection downgrades to 0x04 inline peripheral ops, and >6 reads use batched swd.readItems",
+        async () => {
+            const dev = new FakeNearDapDevice({
+                startInBinary: true,
+                wireless: false,
+                advertiseExtendedStatus: true,
+                features: FW_FEAT_STREAM_MEM_OP | FW_FEAT_STREAM_MEM_BATCH,
+                rejectBatchAsLegacy: true,
+                pushFinalOnStop: false,
+                stopSamplesCaptured: 0,
+                stopBatchesSent: 0
+            });
+            for (let i = 0; i < 8; i++) dev.writeWord(0x40020000 + i * 8, 0x100 + i);
+            const session = new NearDapSamplingSession({
+                port: "COM17",
+                mode: "wired",
+                wireless: false,
+                portFactory: () => dev.createPort()
+            });
+            try {
+                await session.start();
+                session.setSamplingPlan({
+                    graphItems: [{ name: "v0", address: 0x20000000, size: 4 }],
+                    graphIntervalMs: 10
+                });
+                session.setSamplingEnabled(true);
+                await session.waitForIdle();
+
+                // First call probes 0x05 -> 2-byte PARAM_ERR -> latches _inlineMemBatchSupported=false -> uses 0x04!
+                const smallRead = await session.peripheralTransaction({
+                    reads: [
+                        { address: 0x40020000, size: 4 },
+                        { address: 0x40020008, size: 4 }
+                    ]
+                });
+                assert.strictEqual(session._inlineMemBatchSupported, false);
+                assert.strictEqual(dev.streamStopCount, 0, "small read falls back to inline 0x04 without stopping");
+                assert.strictEqual(dev.inlineMemOps.length, 2);
+                assert.deepStrictEqual(smallRead.reads, [
+                    [0x00, 0x01, 0x00, 0x00],
+                    [0x01, 0x01, 0x00, 0x00]
+                ]);
+
+                // Write still uses inline 0x04 without stopping the stream.
+                const inlineWrite = await session.peripheralTransaction({
+                    writes: [
+                        {
+                            address: 0x40020000,
+                            size: 4,
+                            expected: [0x00, 0x01, 0x00, 0x00],
+                            bytes: [0x22, 0x02, 0x00, 0x00]
+                        }
+                    ]
+                });
+                assert.strictEqual(dev.streamStopCount, 0);
+                assert.deepStrictEqual(inlineWrite.writes, [{ bytesWritten: 4, readBack: [0x22, 0x02, 0x00, 0x00] }]);
+
+                // >6 disjoint reads fall through to _withSwdBus and pack all 8 reads into 1 single DAP_Transfer!
+                const dapBefore = dev.dapTransferCalls;
+                const bigRead = await session.peripheralTransaction({
+                    reads: Array.from({ length: 8 }, (_, i) => ({ address: 0x40020000 + i * 8, size: 4 }))
+                });
+                assert.strictEqual(dev.streamStopCount, 1);
+                assert.strictEqual(
+                    dev.dapTransferCalls - dapBefore,
+                    1,
+                    "8 disjoint registers pack into 1 single DAP_Transfer packet"
+                );
+                assert.strictEqual(bigRead.reads.length, 8);
+                assert.deepStrictEqual(bigRead.reads[0], [0x22, 0x02, 0x00, 0x00]);
+                assert.deepStrictEqual(bigRead.reads[7], [0x07, 0x01, 0x00, 0x00]);
+            } finally {
+                await session.stop({ discardPending: true });
+            }
+        }
+    );
+
+    await scenario(
+        "NearDapSwd preserves STM32H750 CSW protection bits, packs disjoint readItems, and detects STICKYERR",
+        async () => {
+            // 1) AP_CSW = 0x00000040 (DeviceEn only, missing MasterType/HPROT) falls back to CSW_DEFAULT_BASE (0x23000000).
+            const devH7 = new FakeNearDapDevice({ startInBinary: true, wireless: false, initialCsw: 0x00000040 });
+            const trH7 = new NearDapTransport({
+                port: "COM17",
+                wireless: false,
+                portFactory: () => devH7.createPort()
+            });
+            try {
+                await trH7.open();
+                const swd = new NearDapSwd(trH7);
+                const conn = await swd.connect(8000000, 0);
+                assert.strictEqual(conn.cswBase, 0x23000000);
+
+                // Seed 12 disjoint mixed-width registers across 2 peripherals.
+                devH7.writeWord(0x40020000, 0x11111111);
+                devH7.writeWord(0x40020004, 0x22222222);
+                devH7.writeWord(0x40020008, 0x33333333);
+                devH7.memory.set(0x40020010, 0xab);
+                devH7.memory.set(0x40020012, 0xef);
+                devH7.memory.set(0x40020013, 0xbe);
+                devH7.writeWord(0x58020000, 0x44444444);
+                devH7.writeWord(0x58020004, 0x55555555);
+                const items = [
+                    { address: 0x40020000, size: 4 },
+                    { address: 0x40020004, size: 4 },
+                    { address: 0x40020008, size: 4 },
+                    { address: 0x40020010, size: 1 },
+                    { address: 0x40020012, size: 2 },
+                    { address: 0x58020000, size: 4 },
+                    { address: 0x58020004, size: 4 }
+                ];
+                const beforeCalls = devH7.dapTransferCalls;
+                const bufs = await swd.readItems(items, 0);
+                assert.strictEqual(devH7.dapTransferCalls - beforeCalls, 1, "all runs pack into 1 DAP_Transfer");
+                assert.strictEqual(bufs[0].readUInt32LE(0), 0x11111111);
+                assert.strictEqual(bufs[1].readUInt32LE(0), 0x22222222);
+                assert.strictEqual(bufs[2].readUInt32LE(0), 0x33333333);
+                assert.strictEqual(bufs[3][0], 0xab);
+                assert.strictEqual(bufs[4].readUInt16LE(0), 0xbeef);
+                assert.strictEqual(bufs[5].readUInt32LE(0), 0x44444444);
+                assert.strictEqual(bufs[6].readUInt32LE(0), 0x55555555);
+
+                // STICKYERR set in trailing DP_CTRL_STAT fails cleanly with NEARDAP_SWD_FAULT.
+                devH7.ctrlStatOverride = 0xf0000020;
+                await assert.rejects(swd.readItems([{ address: 0x40020000, size: 4 }], 0), {
+                    code: "NEARDAP_SWD_FAULT"
+                });
+            } finally {
+                await trH7.close();
+            }
+
+            // 2) AP_CSW = 0xA3000042 preserves MasterType/HPROT/DbgSwEnable bits (0xA3000040).
+            const devKeep = new FakeNearDapDevice({ startInBinary: true, wireless: false, initialCsw: 0xa3000042 });
+            const trKeep = new NearDapTransport({
+                port: "COM17",
+                wireless: false,
+                portFactory: () => devKeep.createPort()
+            });
+            try {
+                await trKeep.open();
+                const swd = new NearDapSwd(trKeep);
+                const conn = await swd.connect(8000000, 0);
+                assert.strictEqual(conn.cswBase, 0xa3000040);
+            } finally {
+                await trKeep.close();
+            }
+        }
+    );
+
+    await scenario(
+        "Stream stop skips 120 ms FINAL wait when firmware sent 0 samples or all batches already arrived, and peripheral writes prioritize queue",
+        async () => {
+            const clock = new FakeClock();
+            const dev = new FakeNearDapDevice({
+                startInBinary: true,
+                wireless: false,
+                pushFinalOnStop: false,
+                stopSamplesCaptured: 0,
+                stopBatchesSent: 0
+            });
+            const session = new NearDapSamplingSession({
+                port: "COM17",
+                mode: "wired",
+                wireless: false,
+                clock,
+                portFactory: () => dev.createPort()
+            });
+            try {
+                await session.start();
+                session.setSamplingPlan({
+                    graphItems: [{ name: "v0", address: 0x20000000, size: 4 }],
+                    graphIntervalMs: 10
+                });
+                session.setSamplingEnabled(true);
+                await session.waitForIdle();
+
+                // 0 samples captured & 0 batches sent -> _stopStreamLocked finishes immediately without advancing clock 120 ms.
+                const t0 = clock.now();
+                await session._stopStreamLocked({ discardPending: false, drainTimeoutMs: 120 });
+                assert.strictEqual(clock.now() - t0, 0, "0-sample stream stop must not sleep 120 ms");
+
+                // Restart stream, deliver 1 batch, then report batchesSent=1 -> skips 120 ms wait too.
+                await session._startStreamLocked();
+                dev.stopSamplesCaptured = 10;
+                dev.stopBatchesSent = 1;
+                dev.pushStreamBatch(2, 0, 1000000n, { final: false });
+                await waitFor(() => (session._stream?.receivedBatches || 0) >= 1, 1000, "receive stream batch");
+                const t1 = clock.now();
+                await session._stopStreamLocked({ discardPending: false, drainTimeoutMs: 120 });
+                assert.strictEqual(clock.now() - t1, 0, "already-drained stream stop must not sleep 120 ms");
+
+                // peripheralTransaction write bumps _pendingWrites and computes deadline after queue wait.
+                let releaseBlocker;
+                const blocker = session._enqueue(
+                    () =>
+                        new Promise((resolve) => {
+                            releaseBlocker = resolve;
+                        })
+                );
+                const writePromise = session.peripheralTransaction(
+                    {
+                        writes: [
+                            {
+                                address: 0x40020000,
+                                size: 4,
+                                expected: [0x78, 0x56, 0x34, 0x12],
+                                bytes: [0x01, 0x02, 0x03, 0x04]
+                            }
+                        ]
+                    },
+                    500
+                );
+                assert.strictEqual(session._pendingWrites, 1, "queued peripheral write must increment _pendingWrites");
+                // Advance clock past the 500 ms timeout BEFORE dequeueing — post-queue deadline must keep it alive!
+                await clock.advance(600);
+                releaseBlocker();
+                await blocker;
+                const res = await writePromise;
+                assert.strictEqual(session._pendingWrites, 0);
+                assert.deepStrictEqual(res.writes, [{ bytesWritten: 4, readBack: [0x01, 0x02, 0x03, 0x04] }]);
+            } finally {
+                await session.stop({ discardPending: true });
             }
         }
     );

@@ -43,6 +43,7 @@ const FW_FEAT_WIFI_SAVE_DISC = 1 << 4;
 const FW_FEAT_BIN_SELF_RECOVERY = 1 << 5;
 const FW_FEAT_WIRED_SESSION_PAUSE = 1 << 6;
 const FW_FEAT_HIGH_RATE_STOP_SAFE = 1 << 7;
+const FW_FEAT_STREAM_MEM_BATCH = 1 << 8;
 
 const BIN_ROLE_AUTO = 0;
 const BIN_ROLE_HOST = 1;
@@ -75,11 +76,17 @@ const STREAM_SUBCMD_START = 0x01;
 const STREAM_SUBCMD_STOP = 0x02;
 const STREAM_SUBCMD_STATS = 0x03;
 const STREAM_SUBCMD_MEM_OP = 0x04;
+const STREAM_SUBCMD_MEM_OP_BATCH = 0x05;
 
 const STREAM_MEM_OP_READ = 0;
 const STREAM_MEM_OP_WRITE = 1;
+const STREAM_MEM_OP_EXPECT = 2;
 const STREAM_MEM_OP_REQ_SIZE = 12;
 const STREAM_MEM_OP_RSP_SIZE = 12;
+const STREAM_MEM_BATCH_MAX_OPS = 64;
+const STREAM_MEM_BATCH_REQ_HDR_SIZE = 4;
+const STREAM_MEM_BATCH_ENTRY_SIZE = 10;
+const STREAM_MEM_BATCH_RSP_HDR_SIZE = 4;
 
 const STREAM_FLAG_DELTA_TS = 1 << 0;
 const STREAM_FLAG_AUTO_ATTACH = 1 << 1;
@@ -102,6 +109,7 @@ const STREAM_STATUS_BUSY = 3;
 const STREAM_STATUS_TIMER_FAIL = 4;
 const STREAM_STATUS_STOP_TIMEOUT = 5;
 const STREAM_STATUS_UNAVAILABLE = 6;
+const STREAM_STATUS_VALUE_MISMATCH = 7;
 
 const STREAM_MAX_VARS = 48;
 const STREAM_MAX_RATE_HZ = 100000;
@@ -659,6 +667,106 @@ function parseStreamMemOpRsp(payload) {
         ack: payload[3],
         addr: payload.readUInt32LE(4),
         value: payload.readUInt32LE(8)
+    };
+}
+
+/**
+ * Encodes an inline STREAM_SUBCMD_MEM_OP_BATCH (0x05) memory op sequence executed in one stream gap.
+ * @param {Array<{ op: number, size: number, addr: number, value?: number }>} ops
+ * @param {{ apIndex?: number, flags?: number }} [options]
+ */
+function encodeStreamMemBatchReq(ops, options = {}) {
+    if (!Array.isArray(ops) || ops.length < 1 || ops.length > STREAM_MEM_BATCH_MAX_OPS) {
+        throw Object.assign(new Error(`Invalid Near-DAP inline batch count: ${ops?.length || 0}`), {
+            code: "NEARDAP_INVALID_ARG"
+        });
+    }
+    const flags = (options.flags ?? 0) & 0xff;
+    if (flags !== 0) {
+        throw Object.assign(new Error(`Unsupported Near-DAP inline batch flags: 0x${flags.toString(16)}`), {
+            code: "NEARDAP_INVALID_ARG"
+        });
+    }
+    const buf = Buffer.alloc(STREAM_MEM_BATCH_REQ_HDR_SIZE + ops.length * STREAM_MEM_BATCH_ENTRY_SIZE);
+    buf[0] = STREAM_SUBCMD_MEM_OP_BATCH;
+    buf[1] = ops.length & 0xff;
+    buf[2] = (options.apIndex ?? 0) & 0xff;
+    buf[3] = flags;
+    let off = STREAM_MEM_BATCH_REQ_HDR_SIZE;
+    for (const entry of ops) {
+        const op = entry?.op;
+        const size = entry?.size;
+        if (op !== STREAM_MEM_OP_READ && op !== STREAM_MEM_OP_WRITE && op !== STREAM_MEM_OP_EXPECT) {
+            throw Object.assign(new Error(`Unsupported Near-DAP inline batch op: ${op}`), {
+                code: "NEARDAP_INVALID_ARG"
+            });
+        }
+        if (size !== 1 && size !== 2 && size !== 4) {
+            throw Object.assign(new Error(`Unsupported Near-DAP inline batch size: ${size}`), {
+                code: "NEARDAP_INVALID_ARG"
+            });
+        }
+        const normalizedAddr = entry.addr >>> 0;
+        if (normalizedAddr % size !== 0) {
+            throw Object.assign(
+                new Error(`Unaligned Near-DAP inline batch op: addr=0x${normalizedAddr.toString(16)}, size=${size}`),
+                { code: "NEARDAP_INVALID_ARG" }
+            );
+        }
+        buf[off] = op & 0xff;
+        buf[off + 1] = size & 0xff;
+        buf.writeUInt32LE(normalizedAddr, off + 2);
+        buf.writeUInt32LE((entry.value ?? 0) >>> 0, off + 6);
+        off += STREAM_MEM_BATCH_ENTRY_SIZE;
+    }
+    return buf;
+}
+
+/** @param {Buffer} payload */
+function parseStreamMemBatchRsp(payload) {
+    // Legacy firmware without subcmd 0x05 replies with a 2-byte [0x05, STREAM_STATUS_PARAM_ERR].
+    if (
+        payload &&
+        payload.length === 2 &&
+        payload[0] === STREAM_SUBCMD_MEM_OP_BATCH &&
+        payload[1] !== STREAM_STATUS_OK
+    ) {
+        return {
+            subcmd: payload[0],
+            status: payload[1],
+            completedCount: 0,
+            lastAck: 0,
+            values: []
+        };
+    }
+    if (!payload || payload.length < STREAM_MEM_BATCH_RSP_HDR_SIZE || payload[0] !== STREAM_SUBCMD_MEM_OP_BATCH) {
+        throw Object.assign(
+            new Error(`Invalid stream mem-batch response: len=${payload?.length || 0}, subcmd=${payload?.[0]}`),
+            { code: "NEARDAP_PROTOCOL" }
+        );
+    }
+    const status = payload[1];
+    const completedCount = payload[2];
+    const lastAck = payload[3];
+    if (
+        completedCount > STREAM_MEM_BATCH_MAX_OPS ||
+        payload.length < STREAM_MEM_BATCH_RSP_HDR_SIZE + completedCount * 4
+    ) {
+        throw Object.assign(
+            new Error(`Truncated stream mem-batch response: len=${payload.length}, completedCount=${completedCount}`),
+            { code: "NEARDAP_PROTOCOL" }
+        );
+    }
+    const values = new Array(completedCount);
+    for (let i = 0; i < completedCount; i++) {
+        values[i] = payload.readUInt32LE(STREAM_MEM_BATCH_RSP_HDR_SIZE + i * 4);
+    }
+    return {
+        subcmd: payload[0],
+        status,
+        completedCount,
+        lastAck,
+        values
     };
 }
 
@@ -1231,6 +1339,7 @@ module.exports = {
     FW_FEAT_BIN_SELF_RECOVERY,
     FW_FEAT_WIRED_SESSION_PAUSE,
     FW_FEAT_HIGH_RATE_STOP_SAFE,
+    FW_FEAT_STREAM_MEM_BATCH,
     BIN_ROLE_TARGET,
     BIN_ROLE_HOST,
     BIN_ROLE_AUTO,
@@ -1261,10 +1370,16 @@ module.exports = {
     STREAM_SUBCMD_STOP,
     STREAM_SUBCMD_STATS,
     STREAM_SUBCMD_MEM_OP,
+    STREAM_SUBCMD_MEM_OP_BATCH,
     STREAM_MEM_OP_READ,
     STREAM_MEM_OP_WRITE,
+    STREAM_MEM_OP_EXPECT,
     STREAM_MEM_OP_REQ_SIZE,
     STREAM_MEM_OP_RSP_SIZE,
+    STREAM_MEM_BATCH_MAX_OPS,
+    STREAM_MEM_BATCH_REQ_HDR_SIZE,
+    STREAM_MEM_BATCH_ENTRY_SIZE,
+    STREAM_MEM_BATCH_RSP_HDR_SIZE,
     STREAM_FLAG_DELTA_TS,
     STREAM_FLAG_AUTO_ATTACH,
     STREAM_FLAG_KEEP_CONNECTED,
@@ -1283,6 +1398,7 @@ module.exports = {
     STREAM_STATUS_TIMER_FAIL,
     STREAM_STATUS_STOP_TIMEOUT,
     STREAM_STATUS_UNAVAILABLE,
+    STREAM_STATUS_VALUE_MISMATCH,
     STREAM_MAX_VARS,
     STREAM_MAX_RATE_HZ,
     STREAM_MIN_KEEPALIVE_MS,
@@ -1320,6 +1436,8 @@ module.exports = {
     encodeStreamStartReq,
     encodeStreamMemOpReq,
     parseStreamMemOpRsp,
+    encodeStreamMemBatchReq,
+    parseStreamMemBatchRsp,
     parseStreamStartRsp,
     parseStreamTargetStats,
     parseStreamHostStats,

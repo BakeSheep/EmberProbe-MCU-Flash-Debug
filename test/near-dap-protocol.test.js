@@ -21,6 +21,7 @@ const {
     BIN_STATUS_V2_WIFI_PAYLOAD_SIZE,
     BIN_STREAM_MAX_PAYLOAD,
     FW_FEAT_HIGH_RATE_STOP_SAFE,
+    FW_FEAT_STREAM_MEM_BATCH,
     FW_FEAT_STREAM_MEM_OP,
     FW_FEAT_WIRED_SESSION_PAUSE,
     STREAM_BATCH_FLAG_DELTA_TS,
@@ -34,13 +35,19 @@ const {
     STREAM_FLAG_SKIP_SWD_ERR,
     STREAM_MAX_RATE_HZ,
     STREAM_MAX_VARS,
+    STREAM_MEM_BATCH_MAX_OPS,
+    STREAM_MEM_OP_EXPECT,
     STREAM_MEM_OP_READ,
     STREAM_MEM_OP_RSP_SIZE,
     STREAM_MEM_OP_WRITE,
     STREAM_PROTO_VERSION,
     STREAM_START_RSP_SIZE,
     STREAM_STATS_RSP_SIZE,
+    STREAM_STATUS_OK,
+    STREAM_STATUS_PARAM_ERR,
+    STREAM_STATUS_VALUE_MISMATCH,
     STREAM_SUBCMD_MEM_OP,
+    STREAM_SUBCMD_MEM_OP_BATCH,
     STREAM_SUBCMD_START,
     TCP_STREAM_DATA_TYPE,
     DAP_PACKET_SIZE,
@@ -50,6 +57,7 @@ const {
     crc16Ccitt,
     dapCommandLength,
     encodeBinFrame,
+    encodeStreamMemBatchReq,
     encodeStreamMemOpReq,
     encodeStreamStartReq,
     encodeTcpDapPacket,
@@ -59,6 +67,7 @@ const {
     parseBinStatus,
     parseStreamBatch,
     parseStreamHostStats,
+    parseStreamMemBatchRsp,
     parseStreamMemOpRsp,
     parseStreamStartRsp,
     parseStreamTargetStats,
@@ -898,6 +907,99 @@ scenario("DAP_PACKET_SIZE 1024 B frames encode, parse, and trim 254-word DAP_Tra
     blockWrite.writeUInt16LE(254, 2);
     blockWrite[4] = 0x00;
     assert.strictEqual(dapCommandLength(blockWrite), 1021);
+});
+
+scenario("encodeStreamMemBatchReq and parseStreamMemBatchRsp validate entries, results, and legacy replies", () => {
+    assert.strictEqual(FW_FEAT_STREAM_MEM_BATCH, 1 << 8);
+    assert.strictEqual(STREAM_SUBCMD_MEM_OP_BATCH, 0x05);
+    assert.strictEqual(STREAM_STATUS_VALUE_MISMATCH, 7);
+
+    const req = encodeStreamMemBatchReq(
+        [
+            { op: STREAM_MEM_OP_EXPECT, size: 4, addr: 0x40020000, value: 0x12345678 },
+            { op: STREAM_MEM_OP_WRITE, size: 2, addr: 0x40020004, value: 0xabcd },
+            { op: STREAM_MEM_OP_READ, size: 1, addr: 0x40020007 }
+        ],
+        { apIndex: 2 }
+    );
+    assert.strictEqual(req.length, 34);
+    assert.strictEqual(req[0], STREAM_SUBCMD_MEM_OP_BATCH);
+    assert.strictEqual(req[1], 3);
+    assert.strictEqual(req[2], 2);
+    assert.strictEqual(req[3], 0);
+    assert.strictEqual(req[4], STREAM_MEM_OP_EXPECT);
+    assert.strictEqual(req[5], 4);
+    assert.strictEqual(req.readUInt32LE(6), 0x40020000);
+    assert.strictEqual(req.readUInt32LE(10), 0x12345678);
+    assert.strictEqual(req[14], STREAM_MEM_OP_WRITE);
+    assert.strictEqual(req[15], 2);
+    assert.strictEqual(req.readUInt32LE(16), 0x40020004);
+    assert.strictEqual(req.readUInt32LE(20), 0xabcd);
+    assert.strictEqual(req[24], STREAM_MEM_OP_READ);
+    assert.strictEqual(req[25], 1);
+    assert.strictEqual(req.readUInt32LE(26), 0x40020007);
+
+    // Invalid count, flags, op, size, and alignment throw NEARDAP_INVALID_ARG.
+    assert.throws(() => encodeStreamMemBatchReq([]), { code: "NEARDAP_INVALID_ARG" });
+    assert.throws(
+        () =>
+            encodeStreamMemBatchReq(
+                Array.from({ length: STREAM_MEM_BATCH_MAX_OPS + 1 }, () => ({
+                    op: STREAM_MEM_OP_READ,
+                    size: 4,
+                    addr: 0x40020000
+                }))
+            ),
+        { code: "NEARDAP_INVALID_ARG" }
+    );
+    assert.throws(
+        () => encodeStreamMemBatchReq([{ op: STREAM_MEM_OP_READ, size: 4, addr: 0x40020000 }], { flags: 1 }),
+        { code: "NEARDAP_INVALID_ARG" }
+    );
+    assert.throws(() => encodeStreamMemBatchReq([{ op: 9, size: 4, addr: 0x40020000 }]), {
+        code: "NEARDAP_INVALID_ARG"
+    });
+    assert.throws(() => encodeStreamMemBatchReq([{ op: STREAM_MEM_OP_READ, size: 3, addr: 0x40020000 }]), {
+        code: "NEARDAP_INVALID_ARG"
+    });
+    assert.throws(() => encodeStreamMemBatchReq([{ op: STREAM_MEM_OP_READ, size: 4, addr: 0x40020002 }]), {
+        code: "NEARDAP_INVALID_ARG"
+    });
+    assert.throws(() => encodeStreamMemBatchReq([{ op: STREAM_MEM_OP_READ, size: 2, addr: 0x40020001 }]), {
+        code: "NEARDAP_INVALID_ARG"
+    });
+
+    const rsp = Buffer.alloc(12);
+    rsp[0] = STREAM_SUBCMD_MEM_OP_BATCH;
+    rsp[1] = STREAM_STATUS_VALUE_MISMATCH;
+    rsp[2] = 2;
+    rsp[3] = 1;
+    rsp.writeUInt32LE(0x11223344, 4);
+    rsp.writeUInt32LE(0x55667788, 8);
+    assert.deepStrictEqual(parseStreamMemBatchRsp(rsp), {
+        subcmd: STREAM_SUBCMD_MEM_OP_BATCH,
+        status: STREAM_STATUS_VALUE_MISMATCH,
+        completedCount: 2,
+        lastAck: 1,
+        values: [0x11223344, 0x55667788]
+    });
+
+    // Legacy 2-byte [0x05, PARAM_ERR] response parses cleanly for graceful downgrade.
+    assert.deepStrictEqual(parseStreamMemBatchRsp(Buffer.from([STREAM_SUBCMD_MEM_OP_BATCH, STREAM_STATUS_PARAM_ERR])), {
+        subcmd: STREAM_SUBCMD_MEM_OP_BATCH,
+        status: STREAM_STATUS_PARAM_ERR,
+        completedCount: 0,
+        lastAck: 0,
+        values: []
+    });
+
+    // Truncated response or mismatched subcmd throws NEARDAP_PROTOCOL.
+    assert.throws(() => parseStreamMemBatchRsp(Buffer.from([STREAM_SUBCMD_MEM_OP_BATCH, STREAM_STATUS_OK, 2, 1, 0])), {
+        code: "NEARDAP_PROTOCOL"
+    });
+    assert.throws(() => parseStreamMemBatchRsp(Buffer.from([STREAM_SUBCMD_MEM_OP, 0, 0, 0])), {
+        code: "NEARDAP_PROTOCOL"
+    });
 });
 
 console.log("Near-DAP protocol and plan tests passed");

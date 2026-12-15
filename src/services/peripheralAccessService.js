@@ -17,6 +17,16 @@ function peripheralConfigurationKey(config, workspace, selected) {
             probeRsTargetDescription: String(config.probeRsTargetDescription || ""),
             probeRsNativePath: String(config.probeRsNativePath || ""),
             xrdapSpec: String(config["xrdap.spec"] || "").trim(),
+            nearDapPort: String(config["nearDap.port"] || "").trim(),
+            nearDapMode: String(config["nearDap.mode"] || "sle")
+                .trim()
+                .toLowerCase(),
+            nearDapPeer: String(config["nearDap.peer"] || "").trim(),
+            nearDapPeerSave: config["nearDap.peerSave"] === true,
+            nearDapWifiHost: String(config["nearDap.wifiHost"] || "").trim(),
+            nearDapBaudrate: Number(config["nearDap.baudrate"] || 0),
+            nearDapSleInterval: Number(config["nearDap.sleInterval"] || 0),
+            nearDapMemoryAp: Number(config["nearDap.memoryAp"] ?? 0),
             cmsisDapQuirk: String(config.cmsisDapQuirk || "auto"),
             svd: config.svd || "",
             samplingAdapterSpeedKhz: normalizeAdapterSpeed(config.samplingAdapterSpeedKhz),
@@ -185,6 +195,45 @@ class PeripheralAccessService {
                             check();
                             return bytes;
                         },
+                        ...(initial.mode !== "debug-paused"
+                            ? {
+                                  readGroups: async (groups, endian) => {
+                                      check();
+                                      const reads = [];
+                                      const spans = [];
+                                      for (const group of groups) {
+                                          if (![1, 2, 4].includes(group.width) || group.count % group.width !== 0)
+                                              throw failure(
+                                                  "PERIPHERAL_ACCESS_UNSUPPORTED",
+                                                  "Running peripheral access requires aligned 8/16/32-bit registers"
+                                              );
+                                          const startIndex = reads.length;
+                                          const itemCount = group.count / group.width;
+                                          for (let index = 0; index < itemCount; index++) {
+                                              reads.push({
+                                                  address: group.address + index * group.width,
+                                                  size: group.width
+                                              });
+                                          }
+                                          spans.push({ startIndex, itemCount });
+                                      }
+                                      const allReads = [];
+                                      for (let offset = 0; offset < reads.length; offset += 64) {
+                                          check();
+                                          const result = await physical.peripheralTransaction({
+                                              reads: reads.slice(offset, offset + 64),
+                                              endian,
+                                              expectedTargetEpoch
+                                          });
+                                          allReads.push(...result.reads);
+                                      }
+                                      check();
+                                      return spans.map(({ startIndex, itemCount }) =>
+                                          Uint8Array.from(allReads.slice(startIndex, startIndex + itemCount).flat())
+                                      );
+                                  }
+                              }
+                            : {}),
                         write: async (address, bytes, expected, endian) => {
                             check();
                             let result;

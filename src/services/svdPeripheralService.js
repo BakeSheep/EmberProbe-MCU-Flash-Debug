@@ -671,6 +671,16 @@ class SvdPeripheralService {
                         await checkModel();
                         return result;
                     },
+                    ...(typeof transport.readGroups === "function"
+                        ? {
+                              readGroups: async (...params) => {
+                                  await checkModel();
+                                  const result = await transport.readGroups(...params);
+                                  await checkModel();
+                                  return result;
+                              }
+                          }
+                        : {}),
                     // An SVD change after a write is caught before the next item or reported beside the result.
                     write: async (...params) => {
                         await checkModel();
@@ -757,6 +767,7 @@ class SvdPeripheralService {
         );
         const values = new Map();
         for (const register of ordered) assertReadable(register);
+        const groups = [];
         for (let index = 0; index < ordered.length;) {
             const group = [ordered[index++]];
             while (index < ordered.length) {
@@ -775,13 +786,57 @@ class SvdPeripheralService {
                 group.push(next);
                 index++;
             }
-            guard();
             const expected = group[group.length - 1].address + group[group.length - 1].bytes - group[0].address;
+            groups.push({ group, address: group[0].address, count: expected, width: group[0].bytes });
+        }
+        const decodeGroup = (group, bytes) => {
+            for (const register of group) {
+                const offset = register.address - group[0].address;
+                const slice = bytes.subarray(offset, offset + register.bytes);
+                const value = decodeInteger(slice, model.svd.endian);
+                values.set(register.path, {
+                    path: register.path,
+                    address: register.addressText,
+                    size: register.size,
+                    access: register.access,
+                    value: hex(value, register.size),
+                    valueText: value.toString(10),
+                    fields: register.fields.map((field) => decodedField(value, field)),
+                    _value: value,
+                    _bytes: slice
+                });
+            }
+        };
+        if (groups.length > 1 && typeof this.transport?.readGroups === "function") {
+            guard();
+            try {
+                const groupBytes = await this.transport.readGroups(
+                    groups.map(({ address, count, width }) => ({ address, count, width })),
+                    model.svd.endian
+                );
+                guard();
+                if (
+                    !Array.isArray(groupBytes) ||
+                    groupBytes.length !== groups.length ||
+                    groupBytes.some((bytes, idx) => !bytes || bytes.length !== groups[idx].count)
+                )
+                    throw new Error("Incomplete peripheral register read");
+                for (let idx = 0; idx < groups.length; idx++) {
+                    decodeGroup(groups[idx].group, groupBytes[idx]);
+                }
+                return values;
+            } catch (error) {
+                guard();
+                if (!tolerateErrors) throw error;
+            }
+        }
+        for (const { group, address, count, width } of groups) {
+            guard();
             let bytes;
             try {
-                bytes = await this._readBytes(group[0].address, expected, group[0].bytes, model.svd.endian);
+                bytes = await this._readBytes(address, count, width, model.svd.endian);
                 guard();
-                if (bytes.length !== expected) throw new Error("Incomplete peripheral register read");
+                if (bytes.length !== count) throw new Error("Incomplete peripheral register read");
             } catch (error) {
                 guard();
                 if (!tolerateErrors) throw error;
@@ -800,22 +855,7 @@ class SvdPeripheralService {
                 }
                 continue;
             }
-            for (const register of group) {
-                const offset = register.address - group[0].address;
-                const slice = bytes.subarray(offset, offset + register.bytes);
-                const value = decodeInteger(slice, model.svd.endian);
-                values.set(register.path, {
-                    path: register.path,
-                    address: register.addressText,
-                    size: register.size,
-                    access: register.access,
-                    value: hex(value, register.size),
-                    valueText: value.toString(10),
-                    fields: register.fields.map((field) => decodedField(value, field)),
-                    _value: value,
-                    _bytes: slice
-                });
-            }
+            decodeGroup(group, bytes);
         }
         return values;
     }

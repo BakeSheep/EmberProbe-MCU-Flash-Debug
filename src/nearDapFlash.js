@@ -23,8 +23,8 @@ const NEAR_DAP_TCP_MIN_TIMEOUT_MS = Object.freeze({
 });
 
 function resolveNearDapFlashMode(options = {}) {
-    if (options.mode === "wifi" || options.wifi === true) return "wifi";
-    if (options.mode === "wired" || options.wireless === false) return "wired";
+    if (options.nearDapMode === "wifi" || options.mode === "wifi" || options.wifi === true) return "wifi";
+    if (options.nearDapMode === "wired" || options.mode === "wired" || options.wireless === false) return "wired";
     return "sle";
 }
 

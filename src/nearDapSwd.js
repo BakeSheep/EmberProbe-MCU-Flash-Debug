@@ -40,6 +40,7 @@ const CTRL_CSYSPWRUPREQ = 1 << 30;
 const CTRL_CSYSPWRUPACK = 1 << 31;
 const CTRL_STICKYERR = 1 << 5;
 const CSW_DEFAULT_BASE = 0x23000000;
+const CSW_PROT_MASK = 0x3f000000;
 const CSW_SIZE_MASK = 0x00000007;
 const CSW_ADDRINC_MASK = 0x00000030;
 const CSW_ADDRINC_SINGLE = 0x00000010;
@@ -290,7 +291,7 @@ class NearDapSwd {
         try {
             const [csw] = await this._transfer([{ req: AP_CSW_RD }]);
             const preserved = (csw & ~(CSW_SIZE_MASK | CSW_ADDRINC_MASK)) >>> 0;
-            this.cswBase = preserved ? preserved : CSW_DEFAULT_BASE;
+            this.cswBase = (preserved & CSW_PROT_MASK) !== 0 ? preserved : CSW_DEFAULT_BASE;
         } catch {
             this.cswBase = CSW_DEFAULT_BASE;
         }
@@ -448,6 +449,130 @@ class NearDapSwd {
         const runs = buildAlignedWordRuns(ranges, this._maxTransferWords());
         const buffers = await this._readWordRuns(runs, apIndex);
         return ranges.map((range) => sliceRangeFromRuns(runs, buffers, range.address, range.size));
+    }
+
+    /**
+     * Reads multiple naturally aligned 1/2/4-byte items in exact request order and exact access width,
+     * coalescing adjacent same-width runs within a 1 KiB TAR page and packing disjoint runs into minimal
+     * DAP_Transfer packets with DP_CTRL_STAT.STICKYERR checking.
+     * @param {Array<{ address: number, size: number }>} items
+     * @param {number} [apIndex]
+     */
+    async readItems(items, apIndex = 0) {
+        if (!Array.isArray(items) || !items.length) return [];
+        const ap = (apIndex ?? 0) & 0xff;
+        const normalized = items.map((item) => {
+            const address = item?.address;
+            const size = item?.size;
+            if (
+                !Number.isSafeInteger(address) ||
+                address < 0 ||
+                (size !== 1 && size !== 2 && size !== 4) ||
+                address % size !== 0 ||
+                address + size > 0x100000000
+            ) {
+                throw nearDapError("NEARDAP_INVALID_ARG", "Invalid SWD item read range");
+            }
+            return { address: address >>> 0, size };
+        });
+
+        const packetSize = Math.max(64, this.transport.packetSize || 512);
+        // Reserve room for up to 2 prefix writes (DP_SELECT + AP_CSW), 1 AP_TAR_WR, and 1 trailing DP_CTRL_STAT_RD.
+        const maxRunLen = Math.max(
+            1,
+            Math.min(MAX_TRANSFER_OPS - 4, Math.floor((packetSize - 7) / 4), packetSize - 20)
+        );
+        const runs = [];
+        for (let i = 0; i < normalized.length;) {
+            const first = normalized[i];
+            const page = (first.address & ~0x3ff) >>> 0;
+            const group = [{ index: i, address: first.address, size: first.size }];
+            i++;
+            while (i < normalized.length && group.length < maxRunLen) {
+                const prev = group[group.length - 1];
+                const next = normalized[i];
+                if (
+                    next.size !== first.size ||
+                    next.address !== (prev.address + prev.size) >>> 0 ||
+                    (next.address & ~0x3ff) >>> 0 !== page
+                ) {
+                    break;
+                }
+                group.push({ index: i, address: next.address, size: next.size });
+                i++;
+            }
+            runs.push({ size: first.size, baseAddr: first.address, items: group });
+        }
+
+        const out = new Array(normalized.length);
+        let runIdx = 0;
+        while (runIdx < runs.length) {
+            const ops = [];
+            let reqBytes = 3;
+            let rspBytes = 3;
+            let curAp = this._selectedAp;
+            let curCsw = this._lastCsw;
+            const packed = [];
+
+            while (runIdx < runs.length) {
+                const run = runs[runIdx];
+                const autoInc = run.items.length > 1;
+                const runCsw = (this.cswBase | sizeToCswCode(run.size) | (autoInc ? CSW_ADDRINC_SINGLE : 0)) >>> 0;
+                const prefixOps = [];
+                if (curAp !== ap) prefixOps.push({ req: DP_SELECT_WR, value: (ap << 24) >>> 0 });
+                if (curAp !== ap || curCsw !== runCsw) prefixOps.push({ req: AP_CSW_WR, value: runCsw });
+                const addOps = prefixOps.length + 1 + run.items.length;
+                const addReq = prefixOps.length * 5 + 5 + run.items.length;
+                const addRsp = run.items.length * 4;
+                // Reserve 1 op / 1 req byte / 4 rsp bytes for trailing DP_CTRL_STAT_RD.
+                if (
+                    packed.length > 0 &&
+                    (ops.length + addOps + 1 > MAX_TRANSFER_OPS ||
+                        reqBytes + addReq + 1 > packetSize ||
+                        rspBytes + addRsp + 4 > packetSize)
+                ) {
+                    break;
+                }
+                ops.push(...prefixOps, { req: AP_TAR_WR, value: run.baseAddr });
+                for (let k = 0; k < run.items.length; k++) ops.push({ req: AP_DRW_RD });
+                reqBytes += addReq;
+                rspBytes += addRsp;
+                curAp = ap;
+                curCsw = runCsw;
+                packed.push(run);
+                runIdx++;
+            }
+
+            ops.push({ req: DP_CTRL_STAT_RD });
+            let words;
+            try {
+                words = await this._transfer(ops);
+                const ctrlStat = words[words.length - 1];
+                if ((ctrlStat & CTRL_STICKYERR) !== 0) {
+                    await this.clearStickyErrors();
+                    throw nearDapError("NEARDAP_SWD_FAULT", "SWD read bus fault (STICKYERR)");
+                }
+                this._selectedAp = curAp;
+                this._lastCsw = curCsw;
+            } catch (error) {
+                await this.clearStickyErrors();
+                throw error;
+            }
+
+            let cursor = 0;
+            for (const run of packed) {
+                for (const entry of run.items) {
+                    const word = words[cursor++] >>> 0;
+                    const shifted = word >>> ((entry.address & 3) * 8);
+                    const buf = Buffer.allocUnsafe(entry.size);
+                    if (entry.size === 4) buf.writeUInt32LE(word, 0);
+                    else if (entry.size === 2) buf.writeUInt16LE(shifted & 0xffff, 0);
+                    else buf[0] = shifted & 0xff;
+                    out[entry.index] = buf;
+                }
+            }
+        }
+        return out;
     }
 
     /**
