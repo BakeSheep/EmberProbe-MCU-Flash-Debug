@@ -10,6 +10,8 @@ const NEAR_DAP_FLASH_SPEED_KHZ = 8000;
 // 4.00 ms (0x20) SLE connection interval avoids the 8 MHz Fast SWD DAP_TransferBlock RAM-write failures seen at
 // 1.50 ms (0x0c) and 2.00 ms (0x10), keeping boosted flashing single-pass without triggering speed_fallback.
 const NEAR_DAP_FLASH_SLE_INTERVAL = 0x20;
+// Only a confirmed DMA relay can use the shorter OpenOCD round trip.
+const NEAR_DAP_DMA_FLASH_INTERVAL = 0x0c;
 const NEAR_DAP_MAX_SLE_INTERVAL = 0x0c80;
 // Upstream OpenOCD's cmsis_dap_tcp.c checks CRT `errno == EAGAIN` instead of `WSAGetLastError() == WSAEWOULDBLOCK`
 // on Windows, causing cmsis_dap_flush_read() to execute all 64 startup drain loops at max(10ms, min_timeout) each.
@@ -46,6 +48,13 @@ function flashSleIntervalFor(options = {}) {
         return Math.min(NEAR_DAP_MAX_SLE_INTERVAL, Math.max(configured, NEAR_DAP_FLASH_SLE_INTERVAL));
     }
     return NEAR_DAP_FLASH_SLE_INTERVAL;
+}
+
+function dmaFlashIntervalFor(options) {
+    if (resolveNearDapFlashMode(options) !== "sle") return 0;
+    const slots = Number(options.sleInterval);
+    if (!Number.isInteger(slots) || slots === NEAR_DAP_FLASH_SLE_INTERVAL) return NEAR_DAP_DMA_FLASH_INTERVAL;
+    return Math.min(NEAR_DAP_MAX_SLE_INTERVAL, Math.max(slots, NEAR_DAP_DMA_FLASH_INTERVAL));
 }
 
 function formatNearDapFlashDisplay(mode, options = {}) {
@@ -120,6 +129,7 @@ async function withNearDapFlashEndpoint(options, task) {
         peerSave: options.peerSave,
         highBaudrate: options.highBaudrate,
         sleInterval: flashSleIntervalFor(options),
+        sleRxDmaInterval: dmaFlashIntervalFor(options),
         linkWaitMs: options.linkWaitMs,
         clock: options.clock,
         portFactory: options.portFactory
@@ -197,6 +207,7 @@ async function openNearDapOpenOcdEndpoint(options = {}) {
         peerSave: options.peerSave,
         highBaudrate: options.highBaudrate,
         sleInterval: flashSleIntervalFor(options),
+        sleRxDmaInterval: dmaFlashIntervalFor(options),
         linkWaitMs: options.linkWaitMs,
         clock: options.clock,
         portFactory: options.portFactory

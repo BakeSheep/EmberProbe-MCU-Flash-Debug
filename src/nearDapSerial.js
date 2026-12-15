@@ -16,6 +16,9 @@ const PURGE_RXABORT = 0x0002;
 const PURGE_TXCLEAR = 0x0004;
 const PURGE_RXCLEAR = 0x0008;
 const MAXDWORD = 0xffffffff;
+const EV_RXCHAR = 1;
+const WAIT_TIMEOUT = 258;
+const RX_IDLE_MS = 20;
 const ERROR_IO_PENDING = 997;
 const ERROR_OPERATION_ABORTED = 995;
 const NTSTATUS_CANCELLED = 0xc0000120;
@@ -162,6 +165,9 @@ function getWin32SerialApi(loadDep = loadKoffi) {
         GetCommState: k32.func("int __stdcall GetCommState(uintptr_t, void *)"),
         SetCommState: k32.func("int __stdcall SetCommState(uintptr_t, void *)"),
         SetCommTimeouts: k32.func("int __stdcall SetCommTimeouts(uintptr_t, void *)"),
+        SetCommMask: k32.func("int __stdcall SetCommMask(uintptr_t, uint32)"),
+        WaitCommEvent: k32.func("int __stdcall WaitCommEvent(uintptr_t, void *, void *)"),
+        WaitForSingleObject: k32.func("uint32 __stdcall WaitForSingleObject(uintptr_t, uint32)"),
         SetupComm: k32.func("int __stdcall SetupComm(uintptr_t, uint32, uint32)"),
         PurgeComm: k32.func("int __stdcall PurgeComm(uintptr_t, uint32)"),
         ReadFile: k32.func("int __stdcall ReadFile(uintptr_t, void *, uint32, void *, void *)"),
@@ -218,6 +224,8 @@ class Win32SerialPort {
         this._rxOv = Buffer.alloc(OVERLAPPED_BYTES);
         this._txOv = Buffer.alloc(OVERLAPPED_BYTES);
         this._rxCount = Buffer.alloc(4);
+        this._rxMask = Buffer.alloc(4);
+        this._waitingRx = false;
         this._txCount = Buffer.alloc(4);
         this._lineBuf = Buffer.alloc(0);
         this._rxInFlight = null;
@@ -272,12 +280,15 @@ class Win32SerialPort {
 
             const timeouts = Buffer.alloc(20);
             timeouts.writeUInt32LE(MAXDWORD, 0); // ReadIntervalTimeout
-            timeouts.writeUInt32LE(MAXDWORD, 4); // ReadTotalTimeoutMultiplier
-            timeouts.writeUInt32LE(20, 8); // ReadTotalTimeoutConstant (20 ms idle wake)
+            // Leave both read totals zero. The CH341S64 first-byte timeout
+            // path can crash in a read DPC. Only wait when a bulk read is empty.
             timeouts.writeUInt32LE(0, 12); // WriteTotalTimeoutMultiplier
             timeouts.writeUInt32LE(1000, 16); // WriteTotalTimeoutConstant
             if (!this.api.SetCommTimeouts(handle, timeouts)) {
                 throw ioError(`SetCommTimeouts failed on ${this.port} (Win32 error ${this.api.GetLastError()})`);
+            }
+            if (!this.api.SetCommMask(handle, EV_RXCHAR)) {
+                throw ioError(`SetCommMask failed on ${this.port} (Win32 error ${this.api.GetLastError()})`);
             }
             if (this.api.winmm && this.api.winmm.timeBeginPeriod(1) === 0) {
                 this._timer1ms = true;
@@ -296,6 +307,7 @@ class Win32SerialPort {
             this.cancelIo();
             await this._rxInFlight.catch(() => {});
         }
+        if (this._waitingRx) await this._cancelRxWait();
         if (this._closed || this._handle === null) throw ioError("Serial port is closed");
         if (target !== this.baudrate) {
             this._configureDcb(this._handle, target);
@@ -368,7 +380,13 @@ class Win32SerialPort {
 
     async readSome(maxBytes = 16384) {
         if (this._closed || this._handle === null || this._rxEvent === null) return Buffer.alloc(0);
-        const task = this._readSomeImpl(maxBytes);
+        if (this._rxInFlight) throw ioError("Concurrent serial reads are not supported");
+        this._cancelling = false;
+        const n = Math.max(1, Math.min(maxBytes, this._rxBuf.length));
+        // Keep synchronous bulk reads out of the asynchronous wait machinery.
+        const count = this._waitingRx ? 0 : this._startRead(n);
+        if (count > 0) return this._takeRead(count);
+        const task = this._finishRead(n, count);
         this._rxInFlight = task;
         try {
             return await task;
@@ -377,31 +395,107 @@ class Win32SerialPort {
         }
     }
 
-    async _readSomeImpl(maxBytes) {
-        if (this._closed || this._handle === null || this._rxEvent === null) return Buffer.alloc(0);
-        const n = Math.max(1, Math.min(maxBytes, this._rxBuf.length));
-        this._rxCount.writeUInt32LE(0, 0);
-        this._cancelling = false;
-        this.api.ResetEvent(this._rxEvent);
+    _takeRead(count) {
+        // A full, completed buffer can pass straight to the parser. Replace it
+        // before another ReadFile, so later reads never overwrite returned bytes.
+        if (count === this._rxBuf.length) {
+            const full = this._rxBuf;
+            this._rxBuf = Buffer.allocUnsafe(count);
+            return full;
+        }
+        return Buffer.from(this._rxBuf.subarray(0, count));
+    }
+
+    _resetRx() {
+        if (!this.api.ResetEvent(this._rxEvent)) throw ioError(`ResetEvent failed on ${this.port}`);
         writeHandleToOverlapped(this._rxOv, this._rxEvent);
-        const ok = this.api.ReadFile(this._handle, this._rxBuf, n, this._rxCount, this._rxOv);
+    }
+
+    async _cancelRxWait() {
+        // An idle tick may leave a native wait alive without a JS read in flight.
+        // CancelIoEx only requests cancellation. Reap it before releasing the buffers.
+        this.api.CancelIoEx(this._handle, this._rxOv);
+        const task = callAsync(this.api.GetOverlappedResult, this._handle, this._rxOv, this._rxCount, 1);
+        this._rxInFlight = task;
+        try {
+            await task;
+            this._waitingRx = false;
+        } finally {
+            if (this._rxInFlight === task) this._rxInFlight = null;
+        }
+    }
+
+    async _waitRx(ms) {
+        const status = await callAsync(this.api.WaitForSingleObject, this._rxEvent, ms);
+        if (status === WAIT_TIMEOUT) return false;
+        if (status !== 0) throw ioError(`WaitForSingleObject failed on ${this.port}`);
+        // Only query the result synchronously once the manual-reset event is signalled.
+        const ok = this.api.GetOverlappedResult(this._handle, this._rxOv, this._rxCount, 0);
+        this._waitingRx = false;
         if (!ok) {
             const err = this.api.GetLastError();
-            if (err === ERROR_IO_PENDING) {
-                const ok2 = await callAsync(this.api.GetOverlappedResult, this._handle, this._rxOv, this._rxCount, 1);
-                if (!ok2) {
-                    const ntStatus = this._rxOv.readUInt32LE(0);
-                    if (this._closed || this._cancelling || ntStatus === NTSTATUS_CANCELLED) return Buffer.alloc(0);
-                    throw ioError(`ReadFile(overlapped) failed on ${this.port} (NTSTATUS 0x${ntStatus.toString(16)})`);
-                }
-            } else if (err === ERROR_OPERATION_ABORTED || this._closed || this._cancelling) {
-                return Buffer.alloc(0);
-            } else {
-                throw ioError(`ReadFile failed on ${this.port} (Win32 error ${err})`);
-            }
+            if (err === ERROR_OPERATION_ABORTED || this._closed || this._cancelling) return false;
+            throw ioError(`WaitCommEvent failed on ${this.port} (Win32 error ${err})`);
         }
-        const count = this._rxCount.readUInt32LE(0);
-        return count > 0 ? Buffer.from(this._rxBuf.subarray(0, count)) : Buffer.alloc(0);
+        return (this._rxMask.readUInt32LE(0) & EV_RXCHAR) !== 0;
+    }
+
+    // Nonnegative byte count for immediate completion, -1 for pending ReadFile.
+    _startRead(n) {
+        this._resetRx();
+        this._rxCount.writeUInt32LE(0, 0);
+        if (this.api.ReadFile(this._handle, this._rxBuf, n, this._rxCount, this._rxOv)) {
+            return this._rxCount.readUInt32LE(0);
+        }
+        const err = this.api.GetLastError();
+        if (err === ERROR_IO_PENDING) return -1;
+        if (err === ERROR_OPERATION_ABORTED) {
+            this._cancelling = true;
+            return 0;
+        }
+        throw ioError(`ReadFile failed on ${this.port} (Win32 error ${err})`);
+    }
+
+    _armRx() {
+        this._resetRx();
+        this._rxMask.writeUInt32LE(0, 0);
+        if (this.api.WaitCommEvent(this._handle, this._rxMask, this._rxOv)) {
+            return (this._rxMask.readUInt32LE(0) & EV_RXCHAR) !== 0;
+        }
+        const err = this.api.GetLastError();
+        if (err === ERROR_OPERATION_ABORTED) return false;
+        if (err !== ERROR_IO_PENDING) {
+            throw ioError(`WaitCommEvent failed on ${this.port} (Win32 error ${err})`);
+        }
+        this._waitingRx = true;
+        return true;
+    }
+
+    async _finishRead(n, count) {
+        let deadline = null;
+        while (!this._closed && !this._cancelling) {
+            if (count < 0) {
+                const done = await callAsync(this.api.GetOverlappedResult, this._handle, this._rxOv, this._rxCount, 1);
+                if (!done) {
+                    const status = this._rxOv.readUInt32LE(0);
+                    if (this._closed || this._cancelling || status === NTSTATUS_CANCELLED) break;
+                    throw ioError(`ReadFile(overlapped) failed on ${this.port} (NTSTATUS 0x${status.toString(16)})`);
+                }
+                count = this._rxCount.readUInt32LE(0);
+            }
+            if (count) return this._takeRead(count);
+
+            // A latched event may describe bytes already drained. Retry within
+            // the same tick, preserving a pending wait across idle ticks.
+            const now = this.clock.monotonicMs?.() ?? this.clock.now();
+            deadline ??= now + RX_IDLE_MS;
+            if (this._closed || this._cancelling || now >= deadline) break;
+            if (!this._waitingRx && !this._armRx()) break;
+            if (this._waitingRx && !(await this._waitRx(Math.ceil(deadline - now)))) break;
+            if (this._closed || this._cancelling) break;
+            count = this._startRead(n);
+        }
+        return Buffer.alloc(0);
     }
 
     async readLine(timeoutMs) {
@@ -441,6 +535,7 @@ class Win32SerialPort {
             }
         }
         await Promise.all([this._rxInFlight?.catch(() => {}), this._txQueue.catch(() => {})]);
+        if (this._waitingRx) await this._cancelRxWait();
         if (this._timer1ms && this.api.winmm) {
             try {
                 this.api.winmm.timeEndPeriod(1);

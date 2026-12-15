@@ -25,6 +25,7 @@ const {
     BIN_ROLE_HOST,
     BIN_ROLE_UNPAIR,
     BIN_SESSION_FLAG_WIRED,
+    BIN_SESSION_FLAG_SLE_RX_DMA,
     BIN_STATUS_BUSY,
     BIN_STATUS_CRC_ERR,
     BIN_STATUS_OK,
@@ -40,6 +41,8 @@ const {
     DEFAULT_HIGH_BAUD,
     DEFAULT_SLE_INTERVAL,
     FW_FEAT_WIRED_SESSION_PAUSE,
+    FW_FEAT_SLE_RX_DMA,
+    FW_FEAT_SLE_RX_DMA_ACTIVE,
     STREAM_FLAG_AUTO_ATTACH,
     STREAM_MEM_OP_READ,
     STREAM_MEM_OP_WRITE,
@@ -90,6 +93,7 @@ class NearDapTransport {
      *   atBaudrate?: number,
      *   highBaudrate?: number,
      *   sleInterval?: number,
+     *   sleRxDmaInterval?: number,
      *   linkWaitMs?: number,
      *   clock?: typeof SYSTEM_CLOCK,
      *   portFactory?: (port: string, baudrate: number, opts?: any) => any,
@@ -108,6 +112,7 @@ class NearDapTransport {
         this.highBaudrate = Number(options.highBaudrate) || DEFAULT_HIGH_BAUD;
         this.targetSleInterval =
             options.sleInterval === undefined ? DEFAULT_SLE_INTERVAL : Math.max(0, Number(options.sleInterval) || 0);
+        this.sleRxDmaInterval = options.sleRxDmaInterval || 0;
         this.linkWaitMs = Number(options.linkWaitMs) > 0 ? Number(options.linkWaitMs) : 6000;
         this.clock = options.clock || SYSTEM_CLOCK;
         this.portFactory = options.portFactory || openNearDapSerialPort;
@@ -220,15 +225,35 @@ class NearDapTransport {
 
         this._startRxLoop();
 
+        let targetInterval = this.targetSleInterval;
         if (status.protoVer >= 2) {
             const nonce = crypto.randomBytes(8);
-            const useWiredFlag = !this.wireless && ((status.features || 0) & FW_FEAT_WIRED_SESSION_PAUSE) !== 0;
-            let sessionPayload = useWiredFlag ? Buffer.concat([nonce, Buffer.from([BIN_SESSION_FLAG_WIRED])]) : nonce;
+            const features = status.features || 0;
+            let flags = 0;
+            if (!this.wireless && features & FW_FEAT_WIRED_SESSION_PAUSE) flags = BIN_SESSION_FLAG_WIRED;
+            if (this.wireless && status.baudrate === 2000000 && features & FW_FEAT_SLE_RX_DMA) {
+                flags = BIN_SESSION_FLAG_SLE_RX_DMA;
+            }
+            let sessionPayload = flags ? Buffer.concat([nonce, Buffer.from([flags])]) : nonce;
             let fellBackLegacyNonce = false;
             for (let attempt = 0; attempt < 3; attempt++) {
                 const res = await this._binCommandActive(BIN_CMD_NEW_SESSION, sessionPayload, 500);
+                if (
+                    flags === BIN_SESSION_FLAG_SLE_RX_DMA &&
+                    !fellBackLegacyNonce &&
+                    res?.status === BIN_STATUS_OK &&
+                    res.payload.equals(nonce)
+                ) {
+                    // The first PING describes the previous session. RX DMA can
+                    // fall back to IRQ even when the firmware advertises support.
+                    const current = await this.queryStatus();
+                    if (current) status = current;
+                    if (this.sleRxDmaInterval && current?.features & FW_FEAT_SLE_RX_DMA_ACTIVE) {
+                        targetInterval = this.sleRxDmaInterval;
+                    }
+                }
                 if (!res || res.status === BIN_STATUS_OK || res.status === BIN_STATUS_UNKNOWN_CMD) break;
-                if (res.status === BIN_STATUS_PARAM_ERR && useWiredFlag && !fellBackLegacyNonce) {
+                if (res.status === BIN_STATUS_PARAM_ERR && flags && !fellBackLegacyNonce) {
                     fellBackLegacyNonce = true;
                     sessionPayload = nonce;
                     continue;
@@ -315,13 +340,8 @@ class NearDapTransport {
                     this._applyStatusMeta(status);
                 }
             }
-            if (
-                status.pipelined &&
-                this.targetSleInterval > 0 &&
-                status.connInterval !== this.targetSleInterval &&
-                !this._closed
-            ) {
-                const updated = await this.setConnInterval(this.targetSleInterval);
+            if (status.pipelined && targetInterval > 0 && status.connInterval !== targetInterval && !this._closed) {
+                const updated = await this.setConnInterval(targetInterval);
                 if (updated.ok && updated.status) status = updated.status;
             }
         }

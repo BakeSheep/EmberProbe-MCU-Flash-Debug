@@ -23,6 +23,7 @@ const {
     BIN_HOST_STATS_PAYLOAD_SIZE,
     BIN_SCAN_ENTRY_SIZE,
     BIN_SESSION_FLAG_WIRED,
+    BIN_SESSION_FLAG_SLE_RX_DMA,
     BIN_STATUS_CRC_ERR,
     BIN_STATUS_OK,
     BIN_STATUS_PARAM_ERR,
@@ -31,6 +32,8 @@ const {
     FW_FEAT_BIN_SELF_RECOVERY,
     FW_FEAT_HIGH_RATE_STOP_SAFE,
     FW_FEAT_STREAM_MEM_BATCH,
+    FW_FEAT_SLE_RX_DMA,
+    FW_FEAT_SLE_RX_DMA_ACTIVE,
     FW_FEAT_STREAM_MEM_OP,
     FW_FEAT_WIRED_SESSION_PAUSE,
     STREAM_BATCH_FLAG_DELTA_TS,
@@ -723,7 +726,14 @@ class FakeNearDapDevice {
                     capturedDcb = Buffer.from(dcb);
                     return 1;
                 },
-                SetCommTimeouts: () => 1,
+                SetCommTimeouts: (_h, t) => {
+                    assert.deepStrictEqual(
+                        [0, 4, 8, 12, 16].map((i) => t.readUInt32LE(i)),
+                        [0xffffffff, 0, 0, 0, 1000]
+                    );
+                    return 1;
+                },
+                SetCommMask: (_h, mask) => Number(mask === 1),
                 PurgeComm: () => 1,
                 CancelIoEx: () => 1,
                 CloseHandle: () => {
@@ -765,6 +775,117 @@ class FakeNearDapDevice {
             assert.strictEqual(closedHandles, 3);
         }
     );
+
+    await scenario("Win32 RX drains bursts and keeps one cancellable wait across idle ticks", async () => {
+        const clock = new FakeClock();
+        let pending = null;
+        let stale = true;
+        let reads = 0;
+        let waits = 0;
+        let cancelled = 0;
+        let closed = 0;
+        let failure = 0;
+        let buffered = 0;
+        let wake = null;
+        const reap = (_h, ov) => {
+            assert.strictEqual(ov, pending.ov);
+            pending = null;
+            return failure ? 0 : 1;
+        };
+        reap.async = (h, ov, _count, wait, cb) => {
+            assert.strictEqual(wait, 1);
+            assert.ok(cancelled);
+            cb(null, reap(h, ov));
+        };
+        const api = {
+            CreateFileW: () => 101,
+            CreateEventW: () => 201,
+            ResetEvent: () => {
+                assert.strictEqual(pending, null, "never reuse an active OVERLAPPED");
+                return 1;
+            },
+            SetupComm: () => 1,
+            GetCommState: () => 1,
+            SetCommState: () => Number(!pending),
+            SetCommTimeouts: () => 1,
+            SetCommMask: (_h, mask) => Number(mask === 1),
+            PurgeComm: () => 1,
+            GetLastError: () => failure || 997,
+            ReadFile: (_h, buf, n, count) => {
+                reads++;
+                const size = Math.min(buffered, n);
+                buf.fill(reads & 255, 0, size);
+                buffered -= size;
+                count.writeUInt32LE(size);
+                return 1;
+            },
+            WaitCommEvent: (_h, mask, ov) => {
+                waits++;
+                if (stale) {
+                    stale = false;
+                    mask.writeUInt32LE(1);
+                    return 1;
+                }
+                if (!failure) pending = { mask, ov };
+                return 0;
+            },
+            WaitForSingleObject: {
+                async: (_event, ms, cb) => {
+                    assert.strictEqual(ms, 20);
+                    if (buffered) {
+                        pending.mask.writeUInt32LE(1);
+                        cb(null, 0);
+                    } else if (wake === false) {
+                        wake = cb;
+                    } else {
+                        clock.time += ms;
+                        cb(null, 258);
+                    }
+                }
+            },
+            GetOverlappedResult: reap,
+            CancelIoEx: () => {
+                cancelled++;
+                if (typeof wake === "function") {
+                    failure = 995;
+                    wake(null, 0);
+                    wake = null;
+                }
+                return 1;
+            },
+            CloseHandle: () => {
+                assert.strictEqual(pending, null);
+                closed++;
+                return 1;
+            }
+        };
+        const port = new Win32SerialPort("COM99", 2000000, { api, clock });
+        assert.strictEqual(await port.readLine(60), null);
+        assert.deepStrictEqual([reads, waits, cancelled], [2, 2, 0]);
+        buffered = 32768 * 32 + 7;
+        const first = await port.readSome(32768);
+        for (let i = 1; i < 32; i++) assert.strictEqual((await port.readSome(32768)).length, 32768);
+        assert.strictEqual(first[0], 3);
+        assert.strictEqual((await port.readSome(32768)).length, 7);
+        assert.deepStrictEqual([reads, waits], [35, 2]);
+        assert.strictEqual((await port.readSome()).length, 0);
+        await port.setBaudrate(115200);
+        assert.strictEqual(cancelled, 1);
+        failure = 5;
+        await assert.rejects(port.readSome(), /WaitCommEvent.*5/);
+        failure = 0;
+        wake = false;
+        const reading = port.readSome();
+        await assert.rejects(port.readSome(), /Concurrent/);
+        await port.close();
+        assert.strictEqual((await reading).length, 0);
+        assert.strictEqual(closed, 3);
+        failure = 0;
+        const idle = new Win32SerialPort("COM99", 2000000, { api, clock });
+        await idle.readSome();
+        await idle.close();
+        assert.strictEqual(closed, 6);
+    });
 
     await scenario(
         "LinuxSerialPort configures termios2 BOTHER arbitrary baud and reads/writes asynchronously",
@@ -1519,13 +1640,50 @@ class FakeNearDapDevice {
             const clock = new FakeClock(1000);
             const tick = setInterval(() => clock.advance(20), 2);
             try {
+                const relay = new FakeNearDapDevice({
+                    startInBinary: true,
+                    protoVer: 2,
+                    wireless: true,
+                    advertiseExtendedStatus: true,
+                    features: FW_FEAT_WIRED_SESSION_PAUSE | FW_FEAT_SLE_RX_DMA
+                });
+                const tRelay = new NearDapTransport({
+                    port: "COM99",
+                    wireless: true,
+                    sleRxDmaInterval: 12,
+                    clock,
+                    portFactory: () => relay.createPort()
+                });
+                await tRelay.open();
+                assert.strictEqual(relay.newSessionNonces[0][8], BIN_SESSION_FLAG_SLE_RX_DMA);
+                assert.strictEqual(relay.connInterval, 32); // DMA requested, IRQ fallback
+                await tRelay.close();
+
+                const dma = new FakeNearDapDevice({
+                    startInBinary: true,
+                    protoVer: 2,
+                    wireless: true,
+                    connInterval: 32,
+                    advertiseExtendedStatus: true,
+                    features: FW_FEAT_SLE_RX_DMA | FW_FEAT_SLE_RX_DMA_ACTIVE
+                });
+                const tDma = new NearDapTransport({
+                    port: "COM99",
+                    wireless: true,
+                    sleRxDmaInterval: 12,
+                    clock,
+                    portFactory: () => dma.createPort()
+                });
+                assert.strictEqual((await tDma.open()).connInterval, 12);
+                await tDma.close();
+
                 // 1. Wired mode with FW_FEAT_WIRED_SESSION_PAUSE sends 9B NEW_SESSION (flag=0x01) + scan/identify/reboot
                 const devWired = new FakeNearDapDevice({
                     startInBinary: true,
                     protoVer: 2,
                     wireless: false,
                     advertiseExtendedStatus: true,
-                    features: FW_FEAT_WIRED_SESSION_PAUSE,
+                    features: FW_FEAT_WIRED_SESSION_PAUSE | FW_FEAT_SLE_RX_DMA,
                     scanTargets: [{ mac: "E2826BF1714E", rssi: -44, pinnedTo: "E2BB006329A6", ageMs: 30 }]
                 });
                 const tWired = new NearDapTransport({
@@ -1801,6 +1959,7 @@ class FakeNearDapDevice {
                 GetCommState: () => 1,
                 SetCommState: () => 1,
                 SetCommTimeouts: () => 1,
+                SetCommMask: () => 1,
                 SetupComm: () => 1,
                 PurgeComm: () => 1,
                 CancelIoEx: () => 1,
