@@ -126,6 +126,7 @@ const TEST_GROUPS = Object.freeze({
         "rtt-control.test.js",
         "rtt-controller.test.js",
         "rtt-line-formatter.test.js",
+        "rtt-link-resolver.test.js",
         "rtt-log-writer.test.js",
         "rtt-panel.test.js",
         "rtt-stream.test.js",

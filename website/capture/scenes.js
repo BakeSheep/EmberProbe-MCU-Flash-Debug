@@ -591,7 +591,12 @@ const scenes = {
         },
         async verify(session) {
             const saved = await session.sb.getAttribute("#rttSaveLog", "aria-pressed");
-            const output = await session.frames.rtt.innerText("#lines");
+            const output = await session.frames.rtt.evaluate(async () => {
+                const channel = state.channels.get(state.selected);
+                if (!channel) return "";
+                await channel.terminal.flush();
+                return channel.terminal.getText();
+            });
             if (saved !== "true" || !/> status\s+rpm=\d+ target=\d+ bus=[\d.]+V errors=\d+/.test(output))
                 throw new Error("RTT recording must save the log and show the firmware's status reply");
         },

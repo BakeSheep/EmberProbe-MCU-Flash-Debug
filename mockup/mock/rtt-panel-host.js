@@ -357,6 +357,17 @@
                 case "ready":
                     sendSnapshot();
                     break;
+                case "getWebviewSettings":
+                    send({ type: "webviewSettings", mouseWheelZoom: false });
+                    break;
+                case "copyText":
+                    if (typeof message.text === "string" && root.navigator?.clipboard?.writeText)
+                        Promise.resolve(root.navigator.clipboard.writeText(message.text)).catch(() => {});
+                    break;
+                case "rttOpenExternal":
+                case "rttOpenSourceLink":
+                    options.onOpenLink?.(message);
+                    break;
                 case "rttSend": {
                     var valid =
                         Number.isSafeInteger(message.channel) &&
@@ -420,7 +431,10 @@
             reload: function () {
                 ready = false;
             },
-            // The view/title clear button.
+            // The view/title find and clear buttons.
+            find: function () {
+                send({ type: "rttFindRequest" });
+            },
             clear: function () {
                 send({ type: "rttClearRequest" });
             },

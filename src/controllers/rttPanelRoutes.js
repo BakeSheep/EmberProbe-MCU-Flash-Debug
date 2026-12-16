@@ -1,5 +1,7 @@
 "use strict";
 const { MAX_INPUT_BYTES, MAX_WRITE_BYTES } = require("../services/rttTerminalService");
+const { openExternalLink, openSourceLink } = require("../services/rttLinkResolver");
+const { webviewSettings } = require("../services/webviewSettings");
 const { routeFor } = require("./webviewRoutes");
 
 // Message routes of the bottom panel's RTT terminal. A route takes the page ({ host, panel, post, vscode }, where host
@@ -12,6 +14,11 @@ const RTT_PANEL_ROUTES = {
     ready: ({ host, panel, post }) => {
         post(host._rttTerminals.panelSnapshot());
         panel.pageReady();
+    },
+    getWebviewSettings: ({ post, vscode }) => post(webviewSettings(vscode)),
+    copyText: ({ host }, message) => {
+        if (typeof message.text === "string" && typeof host._copyToClipboard === "function")
+            return host._copyToClipboard(message.text);
     },
     // A line typed into the input box; the page hears how it ended.
     rttSend: async ({ host, post }, message) => {
@@ -41,7 +48,10 @@ const RTT_PANEL_ROUTES = {
     },
     rttClear: ({ host }, message) => {
         if (validChannel(message.channel)) host._rttTerminals.clearChannel(message.channel);
-    }
+    },
+    rttOpenExternal: ({ vscode }, message) => openExternalLink(vscode, message.url),
+    rttOpenSourceLink: ({ host, vscode }, message) =>
+        openSourceLink(vscode, message, { t: (key, params) => host._t(key, params) })
 };
 
 // The message handler of the panel's view. Messages of unknown types are ignored.

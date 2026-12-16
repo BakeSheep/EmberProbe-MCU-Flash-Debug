@@ -19,6 +19,7 @@ class RttPanelHost {
         this._vscode = vscode;
         this._view = null;
         this._ready = false;
+        this._pendingFind = false;
         this._listener = null;
         this._shown = null; // The promise of the context key update, once the tab was asked to appear.
     }
@@ -41,6 +42,7 @@ class RttPanelHost {
             this._listener = null;
             this._view = null;
             this._ready = false;
+            this._pendingFind = false;
         });
         this._render();
     }
@@ -48,6 +50,10 @@ class RttPanelHost {
     // The page loaded: from now on it takes output as it comes.
     pageReady() {
         this._ready = true;
+        if (this._pendingFind) {
+            this._pendingFind = false;
+            this.post({ type: "rttFindRequest" });
+        }
     }
 
     // The tab appears and stays; the context key is never cleared within the window.
@@ -77,6 +83,17 @@ class RttPanelHost {
         if (!this._view) return;
         this._ready = false;
         this._render();
+    }
+
+    // The view/title find button or Command Palette: reveals/focuses the view and opens the search bar.
+    async find() {
+        if (!this._view || !this._ready) {
+            this._pendingFind = true;
+            await this.reveal(false);
+            return;
+        }
+        if (this._view.show) this._view.show(false);
+        this.post({ type: "rttFindRequest" });
     }
 
     // The view/title clear button: the page clears the channel it shows and reports which.

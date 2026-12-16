@@ -41,6 +41,7 @@ async function run() {
         "mcu-vscode.rttSaveLog",
         "mcu-vscode.rttToggleTimestamps",
         "mcu-vscode.rttSelectChannels",
+        "mcu-vscode.rttFind",
         "mcu-vscode.rttClearTerminal",
         "mcu-vscode.checkOpenOcd",
         "mcu-vscode.installMcpServer",
@@ -418,6 +419,21 @@ async function run() {
     const preludeModules = [...sidebarHtml.matchAll(/root\.(Ember\w+) = /g)].map((match) => match[1]);
     assert.ok(preludeModules.length >= 5);
     assert.strictEqual(new Set(preludeModules).size, preludeModules.length, "prelude modules are not repeated");
+    const rttXtermAsset = path.join(extension.extensionPath, "dist", "rttPanelXterm.js");
+    const rttXtermCss = path.join(extension.extensionPath, "dist", "rttPanelXterm.css");
+    const rttXtermEntry = path.join(extension.extensionPath, "scripts", "rtt-xterm-entry.js");
+    assert.ok(fs.existsSync(rttXtermAsset), "RTT xterm browser bundle is staged in dist");
+    assert.ok(fs.existsSync(rttXtermCss), "RTT xterm stylesheet is staged in dist");
+    if (fs.existsSync(rttXtermEntry)) {
+        const distMtime = Math.min(fs.statSync(rttXtermAsset).mtimeMs, fs.statSync(rttXtermCss).mtimeMs);
+        assert.ok(
+            distMtime >= fs.statSync(rttXtermEntry).mtimeMs,
+            "staged RTT xterm assets are fresher than their entry source"
+        );
+    }
+    await provider.rttPanel.reveal(true);
+    await waitFor(() => provider.rttPanel._ready, "RTT terminal webview ready");
+    console.log("✓ renders secured RTT xterm terminal Webview in Extension Host");
     const probes = await provider._connectedProbes.refresh();
     assert.ok(probes && typeof probes.state === "string" && Array.isArray(probes.devices));
     assert.strictEqual(probes.debugger, "");

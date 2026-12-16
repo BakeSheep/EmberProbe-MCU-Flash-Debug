@@ -61,16 +61,97 @@ body {
     outline-offset: -1px;
 }
 
-.output {
+.output-shell {
+    position: relative;
+    display: flex;
     flex: 1 1 auto;
+    flex-direction: column;
     min-height: 0;
-    overflow: auto;
-    padding: 4px 20px 4px 12px;
+    overflow: hidden;
+}
+
+.search-bar {
+    position: absolute;
+    top: 4px;
+    right: 16px;
+    z-index: 20;
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    padding: 3px 6px;
+    border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, transparent));
+    border-radius: 3px;
+    background: var(--vscode-editorWidget-background, var(--vscode-panel-background, var(--vscode-editor-background)));
+    color: var(--vscode-editorWidget-foreground, var(--vscode-foreground));
+    box-shadow: 0 2px 8px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.36));
+}
+.search-bar input {
+    width: 170px;
+    min-width: 80px;
+    padding: 2px 6px;
+    border: 1px solid var(--vscode-input-border, transparent);
+    border-radius: 2px;
+    background: var(--vscode-input-background, transparent);
+    color: var(--vscode-input-foreground, var(--vscode-foreground));
+    font: inherit;
+    outline: none;
+}
+.search-bar input:focus {
+    border-color: var(--vscode-focusBorder);
+}
+.search-bar input::placeholder {
+    color: var(--vscode-input-placeholderForeground, var(--vscode-descriptionForeground));
+}
+.search-count {
+    min-width: 36px;
+    padding: 0 4px;
+    text-align: center;
+    font-size: 11px;
+    color: var(--vscode-descriptionForeground);
+    white-space: nowrap;
+}
+.search-count.empty {
+    color: var(--vscode-errorForeground);
+}
+.search-opt,
+.search-nav {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 22px;
+    height: 22px;
+    padding: 0 4px;
+    border: 1px solid transparent;
+    border-radius: 3px;
+    background: transparent;
+    color: var(--vscode-foreground);
     font-family: var(--vscode-editor-font-family, monospace);
-    font-size: var(--vscode-editor-font-size, 13px);
-    line-height: 1.4;
-    user-select: text;
-    cursor: text;
+    font-size: 11px;
+    cursor: pointer;
+}
+.search-opt:hover,
+.search-nav:hover {
+    background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.2));
+}
+.search-opt.active {
+    border-color: var(--vscode-inputOption-activeBorder, var(--vscode-focusBorder));
+    background: var(--vscode-inputOption-activeBackground, rgba(0, 122, 204, 0.3));
+    color: var(--vscode-inputOption-activeForeground, var(--vscode-foreground));
+}
+.search-opt:focus-visible,
+.search-nav:focus-visible {
+    outline: 1px solid var(--vscode-focusBorder);
+    outline-offset: -1px;
+}
+
+.output {
+    position: relative;
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+    padding: 4px 4px 4px 10px;
 }
 .output:focus {
     outline: none;
@@ -80,14 +161,27 @@ body {
     outline-offset: -1px;
 }
 .empty {
+    padding: 2px 2px;
     color: var(--vscode-descriptionForeground);
     font-family: var(--vscode-font-family);
 }
-.line {
-    min-height: 1.4em;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    tab-size: 8;
+.terminal-host {
+    flex: 1 1 auto;
+    min-height: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+}
+.terminal-pane {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+}
+.terminal-pane .xterm {
+    height: 100%;
+}
+.terminal-pane .xterm-viewport {
+    background-color: transparent !important;
 }
 
 .input-error {
@@ -105,7 +199,7 @@ body {
     padding: 2px 12px 4px;
     border-top: 1px solid var(--vscode-panel-border, transparent);
     font-family: var(--vscode-editor-font-family, monospace);
-    font-size: var(--vscode-editor-font-size, 13px);
+    font-size: calc(var(--vscode-editor-font-size, 13px) * var(--rtt-zoom, 1));
 }
 .prompt {
     color: var(--vscode-descriptionForeground);
@@ -132,120 +226,4 @@ body {
     border-top: 1px solid var(--vscode-panel-border, transparent);
     color: var(--vscode-descriptionForeground);
     font-size: 12px;
-}
-
-/* ANSI attributes and the theme's terminal palette. */
-.bold {
-    font-weight: bold;
-}
-.dim {
-    opacity: 0.6;
-}
-.italic {
-    font-style: italic;
-}
-.underline {
-    text-decoration: underline;
-}
-.fg-inverse {
-    color: var(--vscode-panel-background, var(--vscode-editor-background));
-}
-.bg-inverse {
-    background: var(--vscode-foreground);
-}
-.fg-0 {
-    color: var(--vscode-terminal-ansiBlack);
-}
-.fg-1 {
-    color: var(--vscode-terminal-ansiRed);
-}
-.fg-2 {
-    color: var(--vscode-terminal-ansiGreen);
-}
-.fg-3 {
-    color: var(--vscode-terminal-ansiYellow);
-}
-.fg-4 {
-    color: var(--vscode-terminal-ansiBlue);
-}
-.fg-5 {
-    color: var(--vscode-terminal-ansiMagenta);
-}
-.fg-6 {
-    color: var(--vscode-terminal-ansiCyan);
-}
-.fg-7 {
-    color: var(--vscode-terminal-ansiWhite);
-}
-.fg-8 {
-    color: var(--vscode-terminal-ansiBrightBlack);
-}
-.fg-9 {
-    color: var(--vscode-terminal-ansiBrightRed);
-}
-.fg-10 {
-    color: var(--vscode-terminal-ansiBrightGreen);
-}
-.fg-11 {
-    color: var(--vscode-terminal-ansiBrightYellow);
-}
-.fg-12 {
-    color: var(--vscode-terminal-ansiBrightBlue);
-}
-.fg-13 {
-    color: var(--vscode-terminal-ansiBrightMagenta);
-}
-.fg-14 {
-    color: var(--vscode-terminal-ansiBrightCyan);
-}
-.fg-15 {
-    color: var(--vscode-terminal-ansiBrightWhite);
-}
-.bg-0 {
-    background: var(--vscode-terminal-ansiBlack);
-}
-.bg-1 {
-    background: var(--vscode-terminal-ansiRed);
-}
-.bg-2 {
-    background: var(--vscode-terminal-ansiGreen);
-}
-.bg-3 {
-    background: var(--vscode-terminal-ansiYellow);
-}
-.bg-4 {
-    background: var(--vscode-terminal-ansiBlue);
-}
-.bg-5 {
-    background: var(--vscode-terminal-ansiMagenta);
-}
-.bg-6 {
-    background: var(--vscode-terminal-ansiCyan);
-}
-.bg-7 {
-    background: var(--vscode-terminal-ansiWhite);
-}
-.bg-8 {
-    background: var(--vscode-terminal-ansiBrightBlack);
-}
-.bg-9 {
-    background: var(--vscode-terminal-ansiBrightRed);
-}
-.bg-10 {
-    background: var(--vscode-terminal-ansiBrightGreen);
-}
-.bg-11 {
-    background: var(--vscode-terminal-ansiBrightYellow);
-}
-.bg-12 {
-    background: var(--vscode-terminal-ansiBrightBlue);
-}
-.bg-13 {
-    background: var(--vscode-terminal-ansiBrightMagenta);
-}
-.bg-14 {
-    background: var(--vscode-terminal-ansiBrightCyan);
-}
-.bg-15 {
-    background: var(--vscode-terminal-ansiBrightWhite);
 }

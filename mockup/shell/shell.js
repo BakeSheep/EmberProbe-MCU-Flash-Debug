@@ -954,6 +954,7 @@
         document.querySelectorAll(".panel-pane").forEach(function (pane) {
             pane.classList.toggle("active", pane.dataset.panelPane === name);
         });
+        $("rttFind").hidden = name !== "rtt";
         $("rttClear").hidden = name !== "rtt";
         syncLayoutChrome();
     }
@@ -1507,6 +1508,14 @@
                 link.click();
                 link.remove();
                 setTimeout(() => URL.revokeObjectURL(url), 1000);
+            },
+            onOpenLink: (message) => {
+                if (message.type === "rttOpenSourceLink" && typeof message.path === "string") {
+                    const name = message.path.replace(/\\/g, "/").split("/").pop();
+                    openFileTab(name);
+                } else if (message.type === "rttOpenExternal" && typeof message.url === "string") {
+                    showToast(message.url, "link-external");
+                }
             }
         });
         // The page may have loaded, and posted its ready, before this host listened.
@@ -2074,6 +2083,9 @@
         if (!button) return;
         terminalSession = button.dataset.terminalSession;
         renderTerminal();
+    });
+    $("rttFind").addEventListener("click", function () {
+        if (rttHost) rttHost.find();
     });
     $("rttClear").addEventListener("click", function () {
         if (rttHost) rttHost.clear();

@@ -74,22 +74,34 @@ function render(html, initialState = {}, options = {}) {
             });
             window.ResizeObserver = class {
                 observe() {}
+                unobserve() {}
                 disconnect() {}
             };
+            if (!window.matchMedia) {
+                window.matchMedia = () => ({
+                    matches: false,
+                    addEventListener() {},
+                    removeEventListener() {},
+                    addListener() {},
+                    removeListener() {}
+                });
+            }
             window.requestAnimationFrame = () => 1;
             window.cancelAnimationFrame = () => {};
-            window.HTMLCanvasElement.prototype.getContext = () =>
-                new Proxy(
-                    {},
-                    {
-                        get: (_target, key) =>
-                            key === "measureText"
-                                ? (text) => ({ width: String(text).length * 7 })
-                                : key === "createLinearGradient"
-                                  ? () => ({ addColorStop() {} })
-                                  : () => {}
-                    }
-                );
+            window.HTMLCanvasElement.prototype.getContext = (kind) =>
+                kind === "2d"
+                    ? new Proxy(
+                          {},
+                          {
+                              get: (_target, key) =>
+                                  key === "measureText"
+                                      ? (text) => ({ width: String(text).length * 7 })
+                                      : key === "createLinearGradient"
+                                        ? () => ({ addColorStop() {} })
+                                        : () => {}
+                          }
+                      )
+                    : null;
             // A FakeClock in options.clock drives the page's timeouts and Date.now instead of real time.
             if (options.clock) {
                 window.setTimeout = (fn, ms = 0, ...args) => options.clock.schedule(() => fn(...args), ms);

@@ -68,18 +68,20 @@
             handle.addEventListener("pointercancel", end);
         });
     }
-    function create({ target, api, state, saved, save, changed = () => {} }) {
+    function create({ target, api, state, saved, save, changed = () => {}, applyCssZoom = true }) {
         const doc = target.document;
         const factor = typeof saved === "number" && Number.isFinite(saved) ? Math.max(0.5, Math.min(2, saved)) : 1;
         const zoom = (state.pageZoom = { factor, enabled: false, delta: 0 });
         const isMac = /Mac/i.test(target.navigator.platform);
         function apply() {
-            doc.documentElement.style.zoom = String(zoom.factor);
-            const size = viewport(target);
-            doc.documentElement.style.height = size.height + "px";
-            doc.documentElement.style.setProperty("--emberprobe-vh", size.height / 100 + "px");
-            doc.documentElement.style.setProperty("--emberprobe-vw", size.width / 100 + "px");
-            changed();
+            if (applyCssZoom) {
+                doc.documentElement.style.zoom = String(zoom.factor);
+                const size = viewport(target);
+                doc.documentElement.style.height = size.height + "px";
+                doc.documentElement.style.setProperty("--emberprobe-vh", size.height / 100 + "px");
+                doc.documentElement.style.setProperty("--emberprobe-vw", size.width / 100 + "px");
+            }
+            changed(zoom.factor);
         }
         const receive = (event) => {
             if (event.data?.type !== "webviewSettings") return;

@@ -2,7 +2,9 @@
 const fs = require("fs/promises");
 const path = require("path");
 const os = require("os");
-const { downloadAndUnzipVSCode, runTests, runVSCodeCommand } = require("@vscode/test-electron");
+const { runTests, resolveCliPathFromVSCodeExecutablePath } = require("@vscode/test-electron");
+const { execFileSync } = require("child_process");
+const { resolveVSCode } = require("../helpers/vscode-host");
 const { verifyPlatformContents } = require("../../scripts/platform-vsix");
 const { verifyVsix } = require("../../scripts/verify-probe-rs");
 
@@ -26,8 +28,23 @@ async function run(vsix, target) {
                 engines: { vscode: "^1.85.0" }
             })
         );
-        const vscodeExecutablePath = await downloadAndUnzipVSCode("1.147.0");
-        await runVSCodeCommand(["--install-extension", vsix, "--force", ...profileArgs], { version: "1.147.0" });
+        const vscodeExecutablePath = await resolveVSCode();
+        // runVSCodeCommand always downloads its own host. Use the selected installation's CLI.
+        const cli = resolveCliPathFromVSCodeExecutablePath(vscodeExecutablePath);
+        const args = ["--install-extension", vsix, "--force", ...profileArgs];
+        if (process.platform === "win32") {
+            // Follow code.cmd's versioned CLI path without passing user paths through cmd.exe.
+            const launcher = await fs.readFile(cli, "utf8");
+            const entry = launcher.match(/(?:[a-f0-9]{10}\\)?resources\\app\\out\\cli\.js/i);
+            if (!entry) throw new Error("Cannot locate VS Code CLI in " + cli);
+            if (launcher.includes("--ms-enable-electron-run-as-node")) args.unshift("--ms-enable-electron-run-as-node");
+            execFileSync(vscodeExecutablePath, [path.join(path.dirname(vscodeExecutablePath), entry[0]), ...args], {
+                env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", VSCODE_DEV: "" },
+                stdio: "inherit"
+            });
+        } else {
+            execFileSync(cli, args, { stdio: "inherit" });
+        }
         await runTests({
             vscodeExecutablePath,
             extensionDevelopmentPath: development,

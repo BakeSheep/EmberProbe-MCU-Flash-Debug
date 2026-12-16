@@ -47,7 +47,7 @@ const PAGE_PRELUDE = {
         "dataBreakpoints.js",
         "easterEgg.js"
     ],
-    rttPanel: ["ansi.js"],
+    rttPanel: ["links.js", "terminalEngine.js", "searchBar.js"],
     liveWatch: [
         "seriesStyles.js",
         "analysisState.js",

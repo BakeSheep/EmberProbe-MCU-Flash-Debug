@@ -6,6 +6,7 @@ const path = require("path");
 const { JSDOM } = require("jsdom");
 const modernView = require("../src/modernView");
 const liveWatchView = require("../src/liveWatchView");
+const rttPanelView = require("../src/rttPanelView");
 const { externalizeWebviewHtml, pruneWebviewAssets } = require("../src/webviewAssets");
 
 for (const file of [
@@ -14,7 +15,12 @@ for (const file of [
     "../src/webview/liveWatch/app.css",
     "../src/webview/liveWatch/viewport.js",
     "../src/webview/liveWatch/chartTransport.js",
-    "../src/webview/liveWatch/renderer.js"
+    "../src/webview/liveWatch/renderer.js",
+    "../src/webview/rttPanel/app.css",
+    "../src/webview/rttPanel/links.js",
+    "../src/webview/rttPanel/terminalEngine.js",
+    "../src/webview/rttPanel/searchBar.js",
+    "../src/webview/rttPanel/renderer.js"
 ]) {
     assert.ok(fs.statSync(path.resolve(__dirname, file)).size > 100, `${file} must be a real webview asset`);
 }
@@ -43,7 +49,8 @@ for (const file of [
         };
         const cases = [
             ["sidebar", modernView.getModernWebviewContent({ elf: "", debugger: "", mcu: "", svd: "" }, "en")],
-            ["live", liveWatchView.getLiveWatchContent({}, "en")]
+            ["live", liveWatchView.getLiveWatchContent({}, "en")],
+            ["rttPanel", rttPanelView.getRttPanelContent("en")]
         ];
         for (const [scope, source] of cases) {
             const result = await externalizeWebviewHtml({
@@ -69,6 +76,7 @@ for (const file of [
                 assert.deepStrictEqual(policy.get("default-src"), ["'none'"]);
                 assert.ok(![...policy.values()].flat().includes("'unsafe-inline'"));
                 assert.ok(policy.get("script-src").includes(`'nonce-${result.nonce}'`));
+                assert.ok(policy.get("style-src").includes(`'nonce-${result.nonce}'`));
                 for (const script of doc.querySelectorAll("script")) {
                     assert.ok(script.src.startsWith("vscode-resource:/"));
                     assert.strictEqual(script.textContent, "");
