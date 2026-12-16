@@ -23,12 +23,20 @@ ELF/DWARF 诊断说明随界面所选语言显示为中文或英文，切换语�
 分类在扩展侧完成（`src/variableOrigin.js`），每个符号得到 `origin`：`user`、`vendor`、`rtos`、`middleware` 或 `runtime`。依据按优先级排列：
 
 1. **源文件路径**：DWARF 编译单元的 `DW_AT_name`（相对路径与 `DW_AT_comp_dir` 拼接）。路径按目录段匹配，项目所在目录名不会误判。
-   - `runtime`：`newlib`、`libgcc`、`libstdc++`、`picolibc`、`arm-none-eabi` 等工具链目录。
+   - `runtime`：`newlib`、`libgcc`、`libstdc++`、`picolibc`、`arm-none-eabi`、`riscv*-*`、`xtensa-*` 等工具链目录。
    - `rtos`：`FreeRTOS`、`CMSIS_RTOS(_V2)`、`ThreadX`/`AZURE_RTOS`、`RT-Thread`、`uC/OS`、`Zephyr`、`RTX` 目录及 `cmsis_os*.c`。
    - `middleware`：`Middlewares`、`Third_Party`、`USB_DEVICE`/`USB_HOST`、`FATFS`、`LWIP`、`SEGGER`、`TouchGFX`、`LVGL`、`TinyUSB` 等。
-   - `vendor`：`CMSIS`、`*_HAL_Driver`、`*_StdPeriph_Driver`、`nrfx`、`mcux-sdk` 目录，以及只含生成对象的文件：`stm32*_hal*.c`、`stm32*_it.c`、`*_hal_msp.c`、`*_hal_timebase*.c`、`system_<厂商>*.c`、`syscalls.c`、`sysmem.c`、`fsl_*.c` 等。
+   - `vendor`：`CMSIS`、`*_HAL_Driver`、`*_StdPeriph_Driver`、`nrfx`、`mcux-sdk` 与 `esp-idf/components` 官方组件目录，以及只含生成对象或厂商启动/外设驱动的文件：`stm32*_hal*.c`、`stm32*_it.c`、`*_hal_msp.c`、`*_hal_timebase*.c`、`ch32v*` 外设驱动、`core_riscv.c`、`system_<厂商>*.c`、`syscalls.c`、`sysmem.c`、`fsl_*.c` 等。
 2. **名称**：FreeRTOS/CMSIS-RTOS 内核对象（`pxCurrentTCB`、`ucHeap`、`Idle_Stack` 等）、HAL 全局量（`SystemCoreClock`、`uwTick` 等）、CubeMX 初始化状态（`FSMC_Initialized`、`HAL_RCC_*_CLK_ENABLED`）、C++ 编译器对象（vtable、typeinfo、guard）和 `std::`/`__gnu_cxx::` 对象。以下划线开头的全局名只在没有 DWARF 源文件时视为工具链对象。
 3. **类型**：`*_HandleTypeDef`（CubeMX 外设句柄，即使定义在 `main.c` 中）和 CMSIS-RTOS 类型（`osThreadId_t`、`osThreadAttr_t` 等，CubeMX 在 `freertos.c` 中生成）。DWARF 类型尚未就绪时，按 CubeMX 句柄命名（`huart1`、`hdma_usart1_rx` 等）判断。
 4. **缺少调试信息**：ELF 含 DWARF 时，没有任何 DWARF 变量记录的 C 符号来自预编译库（如 newlib）。带编号后缀的静态变量和 C++ 符号不适用此规则，因为它们的 DWARF 绑定可能缺失。
 
 无法判断时一律视为 `user`，宁可多显示也不隐藏用户变量。
+
+## ELF / DWARF / Intel HEX / 符号反修饰共享解析后端
+
+ELF32 头/节表/符号表解析、DWARF v2–v5 调试信息解析与类型/复合布局/运行时布局求解、Intel HEX 烧录边界解析以及 Itanium C++ / Rust 符号反修饰均统一收口在共享纯 Rust 核心库 `native/elf-core/`（基于 `object`、`gimli`、`ihex`、`cpp_demangle`、`rustc-demangle`、`flate2` 与 `ruzstd`）。ELF32 与加载映像解析支持 32 位小端 ARM（`EM_ARM`）、RISC-V（`EM_RISCV`）和 Xtensa（`EM_XTENSA`）目标架构：
+
+- **扩展侧（Node.js 18+）**：`native/elf-wasm/` 将 `emberprobe-elf-core` 编译为零外部导入（0 host imports）的 WebAssembly 模块，由 `scripts/build-elf-wasm.js` 与 `scripts/verify-elf-wasm.js` 产出并校验 `resources/elf-wasm/emberprobe_elf_wasm.wasm`、`manifest.json` 与 `THIRD_PARTY_NOTICES.txt`。`src/elfWasm.js` 同步按需实例化 WASM；`src/elfWorker.js` 与 `src/dwarf.js` 在 WASM 线性内存中持有有状态 DWARF 会话，按需返回变量类型摘要与单个变量的复合/运行时布局，避免向 JS 序列化整张 DIE 映射表。符号解析仅对 ARM 清除函数符号的 Thumb 最低位（保留 RISC-V 压缩指令与 Xtensa 奇数指令地址），识别 `_end.._estack`/`_eusrstack`/`__StackTop` 与 `_heap_start.._heap_end` 推导运行时堆/栈区间；DWARF 解析校验 `address_size == 4` 并支持 `DW_AT_MIPS_linkage_name` 回退。
+- **原生采样/烧录侧（`native/probe-rs/`）**：通过 Cargo 路径依赖复用 `emberprobe-elf-core`（仅启用 `elf` 与 `ihex` feature），共享 Cortex-M ARM ELF32（`EM_ARM`）节/段校验、常规 RAM 内的 `_end.._estack` 堆/栈范围提取以及 Intel HEX 严格校验规则。
+- **安全预算与宿主边界**：全局 DIE（200 万）、CU（2 万）、缩写/属性、zlib/zstd 解压字节（含 RFC 8878 帧窗/内容上限预检）与单 CU 原子回滚（`DWARF_PARTIAL`）均在 Rust 内强制执行；Split DWARF `.dwo` 文件路径校验与磁盘读取保留在 JS 宿主侧（`src/dwarf/files.js`），WASM 模块本身不具备文件系统或系统调用权限。

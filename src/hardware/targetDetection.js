@@ -84,6 +84,8 @@ const TARGET_RULES = Object.freeze([
     rule(`${B}apm32e103[a-z]e(?:[a-z]\\ds?)?(?![a-z0-9])`, "geehy/apm32e103-512.cfg", "apm32e103xe", "arm"),
     rule(`${B}ch32f103c6(?:t6)?(?![a-z0-9])`, "wch/ch32f103-32.cfg", "ch32f103-32", "arm"),
     rule(`${B}ch32f103(?:c8(?:[tu]6)?|r8(?:t6)?)(?![a-z0-9])`, "wch/ch32f103.cfg", "ch32f103", "arm"),
+    // WCH CH32V 32-bit RISC-V MCUs (CH32V003 / V103 / V20x / V30x); OpenOCD scripts are external.
+    rule(`${B}ch32v[0-9a-z]+`, "", "ch32v", "riscv"),
     rule(`${B}gd32vf103`, "gd32vf103.cfg", "gd32vf103", "riscv"),
     rule(`${B}gd32e23`, "gd32e23x.cfg", "gd32e23", "arm"),
     rule(
@@ -159,7 +161,9 @@ const TARGET_RULES = Object.freeze([
     // RISC-V ESP32 variants; their scripts ship with Espressif's OpenOCD only.
     rule(`${B}esp32[-_]?c2`, "esp32c2.cfg", "esp32c2", "riscv"),
     rule(`${B}esp32[-_]?c3`, "esp32c3.cfg", "esp32c3", "riscv"),
-    rule(`${B}esp32[-_]?c6`, "esp32c6.cfg", "esp32c6", "riscv"),
+    rule(`${B}esp32[-_]?c5`, "esp32c5.cfg", "esp32c5", "riscv"),
+    rule(`${B}esp32[-_]?c61`, "esp32c61.cfg", "esp32c61", "riscv"),
+    rule(`${B}esp32[-_]?c6(?![0-9])`, "esp32c6.cfg", "esp32c6", "riscv"),
     rule(`${B}esp32[-_]?h2`, "esp32h2.cfg", "esp32h2", "riscv"),
     rule(`${B}esp32[-_]?p4`, "esp32p4.cfg", "esp32p4", "riscv"),
     rule(`${B}esp32(?![-_]?[a-z]\\d)(?![a-z0-9])`, "esp32.cfg", "esp32", "xtensa")
@@ -417,7 +421,7 @@ function targetArch(cfg) {
     if (!value) return "";
     const rule = TARGET_RULES.find((candidate) => candidate.cfg === value);
     if (rule) return rule.arch;
-    return /riscv|esp32[chp]\d|(?:^|\/)hpm[56][0-9a-z]/i.test(value)
+    return /riscv|ch32v|esp32[chp]\d|(?:^|\/)hpm[56][0-9a-z]/i.test(value)
         ? "riscv"
         : /esp32|xtensa/i.test(value)
           ? "xtensa"

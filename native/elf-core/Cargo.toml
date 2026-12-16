@@ -1,0 +1,25 @@
+[package]
+name = "emberprobe-elf-core"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[features]
+default = ["elf", "ihex", "dwarf", "demangle", "serde"]
+elf = ["dep:object"]
+ihex = ["dep:ihex"]
+dwarf = ["elf", "serde", "dep:gimli", "dep:flate2", "dep:ruzstd"]
+demangle = ["dep:cpp_demangle", "dep:rustc-demangle"]
+serde = ["dep:serde", "dep:serde_json"]
+
+[dependencies]
+cpp_demangle = { version = "0.4", default-features = false, features = ["alloc", "std"], optional = true }
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"], optional = true }
+gimli = { version = "0.31", default-features = false, features = ["read", "std"], optional = true }
+ihex = { version = "3.0", optional = true }
+object = { version = "0.36", default-features = false, features = ["read_core", "elf", "std"], optional = true }
+rustc-demangle = { version = "0.1", optional = true }
+ruzstd = { version = "0.8", default-features = false, features = ["std"], optional = true }
+serde = { version = "1.0", features = ["derive"], optional = true }
+serde_json = { version = "1.0", optional = true }

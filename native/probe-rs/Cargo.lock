@@ -279,10 +279,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
+name = "emberprobe-elf-core"
+version = "0.1.0"
+dependencies = [
+ "ihex",
+ "object",
+]
+
+[[package]]
 name = "emberprobe-probe-rs"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "emberprobe-elf-core",
  "gdbstub",
  "probe-rs",
  "probe-rs-target",
@@ -434,6 +443,12 @@ dependencies = [
  "pkg-config",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "ihex"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "365a784774bb381e8c19edb91190a90d7f2625e057b55de2bc0f6b57bc779ff2"
 
 [[package]]
 name = "indexmap"
@@ -669,6 +684,15 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "object"
+version = "0.36.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "62948e14d923ea95ea2c7c86c71013138b66525b86bdc08d2dcc262bdb497b87"
+dependencies = [
+ "memchr",
 ]
 
 [[package]]

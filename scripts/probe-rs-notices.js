@@ -5,7 +5,7 @@ const path = require("path");
 function notices(metadata) {
     const sections = [];
     for (const entry of metadata.packages) {
-        if (entry.name === "emberprobe-probe-rs") continue;
+        if (entry.name === "emberprobe-probe-rs" || entry.name === "emberprobe-elf-core") continue;
         const root = path.dirname(entry.manifest_path);
         sections.push(
             `\n${entry.name} ${entry.version}\nLicense: ${entry.license || "see license file"}\n${entry.repository || ""}\n`

@@ -15,8 +15,8 @@ function unionBytes(ranges) {
 }
 
 function regionKind(name) {
-    if (/ram|tcm|ccm|ddr/i.test(name)) return "ram";
-    if (/flash|rom|xip|qspi|ospi/i.test(name)) return "flash";
+    if (/(?:ram|tcm|ccm|ddr|rtc_(?:data|slow|fast))|(?:^|[_-])(?:ilm|dlm)(?:[_-]|\d|$)/i.test(name)) return "ram";
+    if (/flash|rom|xip|xpi|qspi|ospi/i.test(name)) return "flash";
     return "other";
 }
 

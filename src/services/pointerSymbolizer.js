@@ -1,7 +1,9 @@
 "use strict";
 
 const fs = require("fs");
+const { EM_ARM } = require("../elfFormat");
 const { formatPointer } = require("../webview/runtime");
+const { OP, invoke } = require("../elfWasm");
 
 const MAX_POINTER_CACHE_ENTRIES = 4096;
 const ADDRESS_LIMIT = 0x100000000;
@@ -54,24 +56,11 @@ function containingRange(tree, address) {
     );
 }
 
-// Simple Itanium source names cover the fallback when no runtime graph is loaded.
-// More complex names use the ELF displayName or the runtime dynamic-type catalog.
+// Demangles Itanium C++ vtable names (`_ZTV...`) via the Rust `cpp_demangle` WASM backend.
+// Returns null for malformed or non-vtable symbols so unknown class names are never invented.
 function vtableName(symbol) {
     if (symbol.displayName && symbol.displayName !== symbol.name) return symbol.displayName.replace(/^vtable for /, "");
-    const encoded = symbol.name.slice(4);
-    const nested = encoded.startsWith("N");
-    let position = nested ? 1 : 0;
-    const parts = [];
-    while (position < encoded.length) {
-        const digits = /^\d+/.exec(encoded.slice(position));
-        if (!digits) break;
-        const length = Number(digits[0]);
-        position += digits[0].length;
-        if (!length || length > encoded.length - position) return null;
-        parts.push(encoded.slice(position, position + length));
-        position += length;
-    }
-    return parts.length && encoded.slice(position) === (nested ? "E" : "") ? parts.join("::") : null;
+    return invoke(OP.DEMANGLE_VTABLE, { name: String(symbol.name || "") });
 }
 
 const MAX_MEMBER_PATH_DEPTH = 16;
@@ -218,22 +207,29 @@ class PointerSymbolizer {
     // metadata for the same hash. Unchanged snapshots keep the annotation LRU.
     updateElf(result, force = false) {
         const identity = result?.elf?.sha256 || result;
+        const machine = result?.elf?.machine;
+        const runtimeRegions = result?.memory?.runtimeRegions;
         if (
             !force &&
             this.identity === identity &&
+            this.machine === machine &&
             this.symbols === result?.symbols &&
             this.symbolCount === (result?.symbols?.length || 0) &&
             this.functions === result?.functions &&
             this.functionCount === (result?.functions?.length || 0) &&
-            this.sections === result?.memory?.sections
+            this.sections === result?.memory?.sections &&
+            this.runtimeRegions === runtimeRegions
         )
             return;
         this.identity = identity;
+        this.machine = machine;
+        this.isArm = machine == null || machine === EM_ARM;
         this.symbols = result?.symbols;
         this.symbolCount = this.symbols?.length || 0;
         this.functions = result?.functions;
         this.functionCount = this.functions?.length || 0;
         this.sections = result?.memory?.sections;
+        this.runtimeRegions = runtimeRegions;
         this.cache.clear();
         this.strings.clear();
         this.layoutRequests = new Set();
@@ -266,15 +262,20 @@ class PointerSymbolizer {
             }
         }
         this.dataTree = rangeTree(data);
-        this.sectionTree = rangeTree(
-            (this.sections || [])
-                .filter((section) => section.flags & 2 && validRange(section.addr, section.size))
-                .map((section) => ({
-                    start: section.addr,
-                    end: section.addr + section.size,
-                    region: section.flags & 4 || !(section.flags & 1) ? "flash" : "ram"
-                }))
-        );
+        const sectionRanges = (this.sections || [])
+            .filter((section) => section.flags & 2 && validRange(section.addr, section.size))
+            .map((section) => ({
+                start: section.addr,
+                end: section.addr + section.size,
+                region: section.flags & 4 || !(section.flags & 1) ? "flash" : "ram"
+            }));
+        for (const runtime of this.runtimeRegions || []) {
+            const size = Number(runtime?.end) - Number(runtime?.start);
+            if (validRange(runtime?.start, size)) {
+                sectionRanges.push({ start: runtime.start, end: runtime.end, region: "ram" });
+            }
+        }
+        this.sectionTree = rangeTree(sectionRanges);
         for (const symbol of this.symbols || [])
             this.addRuntimeLayout(symbol.runtimeLayout || symbol.compositeLayout?.runtimeLayout);
         this.vtableTree = rangeTree([...this.vtables.values()]);
@@ -344,7 +345,7 @@ class PointerSymbolizer {
                     info: { kind: "vtable", name: vtable.name, dynamicTypeName: vtable.name, text: "→ " + vtable.name }
                 };
         }
-        const address = pointerTarget === "function" ? (value & ~1) >>> 0 : value;
+        const address = pointerTarget === "function" && this.isArm ? (value & ~1) >>> 0 : value >>> 0;
         if (pointerTarget === "function") {
             let start = 0;
             let end = this.functionCount;
@@ -409,7 +410,13 @@ class PointerSymbolizer {
             };
         const region =
             containingRange(this.sectionTree, address)?.region ||
-            (address >= 0x40000000 && address <= 0x5fffffff ? "peripheral" : address >= 0xe0000000 ? "system" : null);
+            (this.isArm
+                ? address >= 0x40000000 && address <= 0x5fffffff
+                    ? "peripheral"
+                    : address >= 0xe0000000
+                      ? "system"
+                      : null
+                : null);
         if (!region) return { info: { kind: "invalid", text: "→ invalid" } };
         const labels = { flash: "Flash", ram: "RAM", peripheral: "Peripheral", system: "System" };
         return { info: { kind: "region", region, text: "→ " + labels[region] } };

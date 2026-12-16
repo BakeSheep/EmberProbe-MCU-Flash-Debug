@@ -4,6 +4,7 @@ const assert = require("assert");
 const crypto = require("crypto");
 const zlib = require("zlib");
 const elf = require("../src/elfSymbols");
+const { EM_RISCV, EM_XTENSA } = require("../src/elfFormat");
 const dwarf = require("../src/dwarf");
 const { ElfService } = require("../src/services/elfService");
 const { PointerSymbolizer, MAX_POINTER_CACHE_ENTRIES } = require("../src/services/pointerSymbolizer");
@@ -11,6 +12,7 @@ const { LiveWatchService, buildChartHistoryItems } = require("../src/services/li
 const { normalizeWatchList } = require("../src/validation");
 const { formatPointer } = require("../src/webview/runtime");
 const { loadProvider } = require("./helpers/load-provider");
+const { scenario } = require("./helpers/scenario");
 
 const metadata = {
     elf: { sha256: "unit" },
@@ -405,5 +407,54 @@ for (const version of [4, 5]) {
         "→ clickHandler"
     );
 }
+
+scenario("Keep RISC-V and Xtensa function offsets, runtime RAM regions and non-ARM peripheral guards", () => {
+    const xtensa = new PointerSymbolizer({
+        elf: { sha256: "xtensa", machine: EM_XTENSA },
+        functions: [{ name: "app_main", address: 0x40080003, size: 0x20 }],
+        symbols: [{ name: "g_esp", address: 0x3ffb0000, size: 4 }],
+        memory: {
+            sections: [
+                { addr: 0x40080000, size: 0x1000, flags: 6 },
+                { addr: 0x3ffb0000, size: 0x1000, flags: 3 }
+            ],
+            runtimeRegions: [{ start: 0x3ffb1000, end: 0x3ffe0000 }]
+        }
+    });
+    assert.strictEqual(xtensa.resolve(0x40080003, "function").text, "→ app_main");
+    assert.strictEqual(xtensa.resolve(0x40080006, "function").text, "→ app_main+0x3");
+    assert.strictEqual(xtensa.resolve(0x40080006, "function").offset, 3);
+    assert.deepStrictEqual(xtensa.resolve(0x3ffc0010, "data"), { kind: "region", region: "ram", text: "→ RAM" });
+    for (const address of [0x400d0010, 0x50000010, 0xe0000010])
+        assert.strictEqual(xtensa.resolve(address, "data").kind, "invalid");
+    xtensa.updatePeripherals({
+        peripherals: [{ registers: [{ path: "GPIO.OUT", address: 0x3ff44004, size: 32 }] }]
+    });
+    assert.deepStrictEqual(xtensa.resolve(0x3ff44004, "data"), {
+        kind: "peripheral",
+        region: "peripheral",
+        name: "GPIO->OUT",
+        offset: 0,
+        text: "→ &GPIO->OUT"
+    });
+
+    const riscv = new PointerSymbolizer({
+        elf: { sha256: "riscv", machine: EM_RISCV },
+        functions: [{ name: "rv_fn", address: 0x00000100, size: 0x20 }],
+        symbols: [{ name: "g_ch32", address: 0x20000000, size: 4 }],
+        memory: {
+            sections: [
+                { addr: 0x00000000, size: 0x1000, flags: 6 },
+                { addr: 0x20000000, size: 0x100, flags: 3 }
+            ],
+            runtimeRegions: [{ start: 0x20000100, end: 0x20004000 }]
+        }
+    });
+    assert.strictEqual(riscv.resolve(0x00000102, "function").text, "→ rv_fn+0x2");
+    assert.strictEqual(riscv.resolve(0x00000103, "function").text, "→ rv_fn+0x3");
+    assert.deepStrictEqual(riscv.resolve(0x20001000, "data"), { kind: "region", region: "ram", text: "→ RAM" });
+    for (const address of [0x40810010, 0x50001000, 0xe000e000])
+        assert.strictEqual(riscv.resolve(address, "data").kind, "invalid");
+});
 
 console.log("Pointer symbolization tests passed");

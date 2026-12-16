@@ -38,6 +38,7 @@ async function run() {
             for (const [name, expected] of files)
                 assert.strictEqual(includesPlatformFile(name, target), target === expected, name);
             assert.ok(includesPlatformFile("resources/openocd-targets-manifest.json", target));
+            assert.ok(includesPlatformFile("resources/elf-wasm/emberprobe_elf_wasm.wasm", target));
             assert.ok(includesPlatformFile("resources/xrdap/THIRD_PARTY_LICENSES.txt", target));
             assert.ok(includesPlatformFile("dist/sampling-timer/node_modules/koffi/index.cjs", target));
         }

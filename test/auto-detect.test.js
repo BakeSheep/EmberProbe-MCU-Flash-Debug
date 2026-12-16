@@ -134,7 +134,11 @@ const noProbe = async () => ({ probe: "", candidates: [], notes: [] });
         esp32s3: "esp32s3.cfg",
         "ESP32-S3": "esp32s3.cfg",
         esp32c3: "esp32c3.cfg",
+        esp32c5: "esp32c5.cfg",
+        "ESP32-C5": "esp32c5.cfg",
         "ESP32-C6": "esp32c6.cfg",
+        esp32c61: "esp32c61.cfg",
+        "ESP32-C61": "esp32c61.cfg",
         esp32h2: "esp32h2.cfg",
         "Host Link": "",
         xrp2040: "",
@@ -501,6 +505,21 @@ const noProbe = async () => ({ probe: "", candidates: [], notes: [] });
                 fs.rmSync(hpmRoot, { recursive: true });
             }
         );
+        await scenario("Recognize CH32V RISC-V projects and pair their RISC-V ELF", async () => {
+            const ch32Root = path.join(root, "ch32v307-app");
+            write(ch32Root, "CMakeLists.txt", "set(MCU CH32V307VCT6)\nproject(ch32v_demo)\n");
+            const riscvElf = write(ch32Root, "build/ch32v_demo.elf", elfHeader(243), 100);
+            write(ch32Root, "build/other_arm.elf", elfHeader(40), 200);
+            const v = fakeVscode(ch32Root);
+            assert.strictEqual(targets.targetArch("ch32v30x.cfg"), "riscv");
+            const detected = await autoDetect.detectWorkspace(v, {
+                detectProbe: noProbe,
+                targets: ["stm32f4x.cfg", "esp32c3.cfg"]
+            });
+            assert.strictEqual(detected.mcu, "");
+            assert.strictEqual(detected.elf, riscvElf);
+            fs.rmSync(ch32Root, { recursive: true });
+        });
         await scenario("Read the CubeMX part number and match exact probe-rs targets or package variants", async () => {
             const project = write(
                 root,

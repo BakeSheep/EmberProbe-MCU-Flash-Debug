@@ -52,7 +52,9 @@
         ["Too many pending ELF layout requests", "elfDiag.pending"],
         ["文件过小，不是有效的 ELF", "elfDiag.elfSmall"],
         ["不是有效的 ELF 文件（魔数不匹配）", "elfDiag.elfMagic"],
+        ["仅支持 32 位 ELF", "elfDiag.elf32"],
         ["仅支持 32 位 ELF（Cortex-M）", "elfDiag.elf32"],
+        ["仅支持小端 ELF", "elfDiag.elfEndian"],
         ["仅支持小端 ELF（Cortex-M）", "elfDiag.elfEndian"],
         ["缺少节头表，可能已被 strip（请用 Debug 构建）", "elfDiag.elfSections"],
         ["ELF 节头表越界或条目大小无效", "elfDiag.elfSectionBounds"],
@@ -78,7 +80,11 @@
         [/^Compressed DWARF section is too large: (.+)$/, "elfDiag.compressedLarge", "section"],
         [/^(?:Legacy compressed|Compressed) DWARF section size mismatch: (.+)$/, "elfDiag.compressedSize", "section"],
         [/^Legacy compressed DWARF section is truncated: (.+)$/, "elfDiag.legacySection", "section"],
-        [/^e_machine=(0x[0-9a-f]+) 非 ARM，解析结果可能不准确$/, "elfDiag.machine", "value"]
+        [
+            /^e_machine=(0x[0-9a-f]+) (?:非 ARM|不是受支持的 32 位目标架构)，解析结果可能不准确$/,
+            "elfDiag.machine",
+            "value"
+        ]
     ];
     const codes = new Set([
         "DWARF_BUDGET_EXCEEDED",

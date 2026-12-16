@@ -48,7 +48,7 @@ const variable = (name, type, address = 0x20000000, expression) =>
         typeAttr(type),
         attr(c.DW_AT_location, 0x18, expression || [3, ...fixed(address)])
     ]);
-function fixture(units, { version = 4, symbols = [], sections = [] } = {}) {
+function fixture(units, { version = 4, symbols = [], sections = [], machine = 0x28, addrSize = 4 } = {}) {
     const info = [],
         abbrev = [],
         definitions = new Map(),
@@ -92,8 +92,8 @@ function fixture(units, { version = 4, symbols = [], sections = [] } = {}) {
     for (let index = 0; index < units.length; index++) {
         const cuStart = info.length;
         info.push(0, 0, 0, 0, version, 0);
-        if (version === 5) info.push(1, 4, 0, 0, 0, 0);
-        else info.push(0, 0, 0, 0, 4);
+        if (version === 5) info.push(1, addrSize, 0, 0, 0, 0);
+        else info.push(0, 0, 0, 0, addrSize);
         const unit = Array.isArray(units[index]) ? node("cu-" + index, 0x11, [], units[index]) : units[index];
         emit(unit, cuStart);
         fixed(info.length - cuStart - 4).forEach((byte, offset) => {
@@ -110,7 +110,8 @@ function fixture(units, { version = 4, symbols = [], sections = [] } = {}) {
     return {
         buffer: buildElf32({
             sections: [...buildDebugSections({ info: Buffer.from(info), abbrev: Buffer.from(abbrev) }), ...sections],
-            symbols
+            symbols,
+            machine
         }),
         offsets
     };

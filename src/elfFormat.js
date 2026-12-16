@@ -1,54 +1,49 @@
 "use strict";
-// ELF32 (little-endian, Cortex-M) format layer shared by elfSymbols and dwarf: header validation and section header and
-// name reading.
+// ELF32 (little-endian: ARM, 32-bit RISC-V, Xtensa) format layer backed by the Rust `object` WASM engine.
 
-// Validates and reads an ELF32 LE header; invalid files throw
+const { OP, invoke } = require("./elfWasm");
+
+const EM_ARM = 0x28;
+const EM_XTENSA = 0x5e;
+const EM_RISCV = 0xf3;
+const SUPPORTED_ELF32_MACHINES = Object.freeze(new Set([EM_ARM, EM_XTENSA, EM_RISCV]));
+
+function isSupportedElf32Machine(machine) {
+    return SUPPORTED_ELF32_MACHINES.has(machine);
+}
+
+// Validates and reads an ELF32 LE header; invalid files throw.
 function readElf32Header(buf) {
-    if (buf.length < 52) throw new Error("文件过小，不是有效的 ELF");
-    if (!(buf[0] === 0x7f && buf[1] === 0x45 && buf[2] === 0x4c && buf[3] === 0x46)) {
-        throw new Error("不是有效的 ELF 文件（魔数不匹配）");
-    }
-    if (buf[4] !== 1) throw new Error("仅支持 32 位 ELF（Cortex-M）");
-    if (buf[5] !== 1) throw new Error("仅支持小端 ELF（Cortex-M）");
+    const buffer = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
+    const header = invoke(OP.ELF_HEADER, null, buffer);
     return {
-        machine: buf.readUInt16LE(18),
-        phoff: buf.readUInt32LE(28),
-        shoff: buf.readUInt32LE(32),
-        phentsize: buf.readUInt16LE(42) || 32,
-        shentsize: buf.readUInt16LE(46) || 40,
-        phnum: buf.readUInt16LE(44),
-        shnum: buf.readUInt16LE(48),
-        shstrndx: buf.readUInt16LE(50)
+        machine: header.machine,
+        phoff: header.phoff,
+        shoff: header.shoff,
+        phentsize: header.phentsize,
+        shentsize: header.shentsize,
+        phnum: header.phnum,
+        shnum: header.shnum,
+        shstrndx: header.shstrndx
     };
 }
 
-// Reads every section header entry (names need shstrtab and are resolved on demand by readSectionNames)
+// Reads every section header entry (names need shstrtab and are resolved on demand by readSectionNames).
 function readSectionEntries(buf, header) {
-    const { shoff, shentsize, shnum } = header;
-    if (!shoff || !shnum) throw new Error("缺少节头表，可能已被 strip（请用 Debug 构建）");
-    if (shentsize < 40 || shoff + shnum * shentsize > buf.length) {
-        throw new Error("ELF 节头表越界或条目大小无效");
-    }
-    const entries = [];
-    for (let i = 0; i < shnum; i++) {
-        const off = shoff + i * shentsize;
-        if (off + 40 > buf.length) break;
-        entries.push({
-            nameOffset: buf.readUInt32LE(off + 0),
-            type: buf.readUInt32LE(off + 4),
-            flags: buf.readUInt32LE(off + 8),
-            addr: buf.readUInt32LE(off + 12) >>> 0,
-            offset: buf.readUInt32LE(off + 16),
-            size: buf.readUInt32LE(off + 20),
-            link: buf.readUInt32LE(off + 24),
-            entsize: buf.readUInt32LE(off + 36)
-        });
-    }
-    return entries;
+    const buffer = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
+    return invoke(
+        OP.ELF_SECTIONS_RAW,
+        {
+            shoff: header.shoff >>> 0,
+            shentsize: header.shentsize >>> 0,
+            shnum: header.shnum >>> 0
+        },
+        buffer
+    );
 }
 
 // Resolves section names through shstrtab; a missing shstrtab or out-of-range offset yields '' so a bad name is not
-// fatal
+// fatal. Works both on full ELF buffers and standalone .shstrtab slices.
 function readSectionNames(buf, entries, shstrndx) {
     const shstr = entries[shstrndx];
     const readName = (rel) => {
@@ -64,6 +59,11 @@ function readSectionNames(buf, entries, shstrndx) {
 }
 
 module.exports = {
+    EM_ARM,
+    EM_XTENSA,
+    EM_RISCV,
+    SUPPORTED_ELF32_MACHINES,
+    isSupportedElf32Machine,
     readSectionNames,
     readElf32Header,
     readSectionEntries
