@@ -61,8 +61,15 @@ function fakeCanvas(window) {
         disconnect() {}
     };
     if (!window.matchMedia)
-        window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
-    const makeContext = function () {
+        window.matchMedia = () => ({
+            matches: false,
+            addEventListener() {},
+            removeEventListener() {},
+            addListener() {},
+            removeListener() {}
+        });
+    const makeContext = function (kind) {
+        if (kind !== "2d") return null;
         const store = { canvas: this };
         const noop = () => {};
         return new Proxy(store, {
@@ -270,7 +277,7 @@ async function testLiveWatch() {
 
 async function testRttPanel() {
     console.log("rtt-panel.zh.html");
-    const { dom, errors } = loadPage("rtt-panel.zh.html");
+    const { dom, errors } = loadPage("rtt-panel.zh.html", fakeCanvas);
     const { window } = dom;
     const doc = window.document;
     await sleep(50);
@@ -280,9 +287,11 @@ async function testRttPanel() {
     ];
     push(window, { type: "rttPanelSnapshot", state: "running", inputMode: "line", history: {}, channels });
     push(window, { type: "rttOutput", channel: 0, text: "ctrl: rpm=1500\r\n" });
+    const panelState = window.eval("state");
+    await panelState.channels.get(0).terminal.flush();
     check("rtt channel tabs rendered", doc.querySelectorAll("#tabs .tab").length === 2);
-    check("rtt output rendered", doc.getElementById("lines").textContent.includes("ctrl: rpm=1500"));
-    check("rtt ansi colours rendered", !!doc.querySelector("#lines span"));
+    check("rtt output rendered", panelState.channels.get(0).terminal.getText().includes("ctrl: rpm=1500"));
+    check("rtt xterm mounted", !!doc.querySelector("#terminalHost .xterm"));
     check("rtt input enabled on a channel with a down buffer", doc.getElementById("input").disabled === false);
     check("no rtt panel script errors", errors.length === 0);
     if (errors.length) console.error(errors.join("\n"));

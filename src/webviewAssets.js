@@ -121,7 +121,7 @@ async function externalizeWebviewHtml(options) {
             "default-src 'none'",
             `img-src ${webview.cspSource} data:`,
             `script-src ${webview.cspSource} 'nonce-${nonce}'`,
-            `style-src ${webview.cspSource}`
+            `style-src ${webview.cspSource} 'nonce-${nonce}'`
         ].join(";") + ";";
     const meta = `<meta http-equiv="Content-Security-Policy" content="${escapeAttribute(csp)}">`;
     // Replace the first CSP meta with the authoritative policy and drop every other one, so

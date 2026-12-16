@@ -22,6 +22,7 @@ The bundled extension includes the following npm runtime packages:
 - `yaml` 2.9.1 — ISC License, Copyright Eemeli Aro <eemeli@gmail.com>
 - `toml-eslint-parser` 1.0.3 — MIT License, Copyright (c) 2021 Yosuke Ota
 - `eslint-visitor-keys` 5.0.1 — Apache License 2.0, reproduced below
+- `@xterm/xterm` 6.0.0, `@xterm/addon-fit` 0.11.0, `@xterm/addon-search` 0.16.0, `@xterm/addon-webgl` 0.19.0, and `@xterm/addon-web-links` 0.12.0 (bundled in `dist/rttPanelXterm.js` and `dist/rttPanelXterm.css`) — MIT License, Copyright (c) The xterm.js authors; Copyright (c) 2014-2016 SourceLair Private Company; originally based on `term.js` (Copyright (c) 2012-2013 Christopher Jeffrey) and `jslinux` (Copyright (c) 2011 Fabrice Bellard)
 
 Sidebar MCU configuration icons include SVG path data from Microsoft's `@vscode/codicons` (`microsoft/vscode-codicons`) under the MIT License (Copyright (c) Microsoft Corporation).
 

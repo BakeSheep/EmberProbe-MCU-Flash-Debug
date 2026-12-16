@@ -1,7 +1,10 @@
 "use strict";
-// The bottom panel's RTT terminal: one screen per up channel (EmberProbeRttAnsi), channel tabs when there are several,
-// and an input box below the output like the Debug Console's. In raw input mode the box gives way to keystrokes typed
-// into the output area. The host keeps each channel's scrollback and sends it as a snapshot whenever this page loads.
+// The bottom panel's RTT terminal: one xterm.js terminal per up channel (EmberProbeRttTerminal), channel tabs when
+// there are several, an overlaid Ctrl+F search bar (EmberProbeRttSearchBar), and an input box below the output like
+// the Debug Console's. In raw input mode the box gives way to xterm's VT keyboard input stream. The host keeps each
+// channel's scrollback and sends it as a snapshot whenever this page loads.
+EmberProbeRttTerminal.installStyleCspShim(document);
+
 const api = window.acquireVsCodeApi ? window.acquireVsCodeApi() : null;
 const I18N = window.__I18N__ || { zh: {}, en: {} };
 const LANG = window.__LANG__ === "en" ? "en" : "zh";
@@ -9,11 +12,28 @@ function t(key, params) {
     return window.EmberProbeRuntime.translate(I18N, LANG, key, params);
 }
 const MAX_LINES = 10000;
+const IS_MAC = /Mac/i.test(navigator.platform || "");
+const LINK_MOD = IS_MAC ? "Cmd" : "Ctrl";
 const saved = (api?.getState && api.getState()) || {};
+
+const initialBaseAppearance = EmberProbeRttTerminal.readTheme(document, window);
+
+function scaledAppearance(base, zoomFactor) {
+    const factor = Number.isFinite(zoomFactor) ? Math.max(0.5, Math.min(2, zoomFactor)) : 1;
+    return {
+        ...base,
+        fontSize: Math.max(6, Math.min(48, Math.round(base.fontSize * factor)))
+    };
+}
+
+function appearanceSignature(appearance) {
+    return JSON.stringify(appearance);
+}
+
 const state = {
     status: "stopped",
     inputMode: "line",
-    channels: new Map(), // index -> { index, name, active, hasInput, screen, unread }
+    channels: new Map(), // index -> { index, name, active, hasInput, terminal, unread }
     selected: Number.isSafeInteger(saved.selected) ? saved.selected : null,
     history: {},
     pending: 0, // The id of the line being sent, 0 when none is.
@@ -22,11 +42,15 @@ const state = {
     resumeChannel: null,
     seq: 0,
     histPos: null,
-    draft: ""
+    draft: "",
+    webglDisabled: false,
+    baseAppearance: initialBaseAppearance,
+    appearance: scaledAppearance(initialBaseAppearance, Number(saved.pageZoom))
 };
+
 const tabs = document.getElementById("tabs"),
     output = document.getElementById("output"),
-    lines = document.getElementById("lines"),
+    terminalHost = document.getElementById("terminalHost"),
     empty = document.getElementById("empty"),
     inputRow = document.getElementById("inputRow"),
     input = document.getElementById("input"),
@@ -38,11 +62,115 @@ function selectedChannel() {
 }
 
 function saveState() {
-    api?.setState?.({ selected: state.selected });
+    const next = { selected: state.selected };
+    if (Number.isFinite(state.pageZoom?.factor)) next.pageZoom = state.pageZoom.factor;
+    api?.setState?.(next);
+}
+
+function usable() {
+    const channel = selectedChannel();
+    return state.status === "running" && !!channel?.active && !!channel.hasInput;
 }
 
 function channelLabel(channel) {
     return "#" + channel.index + (channel.name ? " " + channel.name : "");
+}
+
+function copyText(text) {
+    if (!text) return;
+    if (navigator.clipboard?.writeText) {
+        Promise.resolve(navigator.clipboard.writeText(text)).catch(() => {
+            api?.postMessage({ type: "copyText", text });
+        });
+        return;
+    }
+    api?.postMessage({ type: "copyText", text });
+}
+
+function sendRaw(data) {
+    if (!api || !data || state.inputMode !== "raw" || !usable()) return;
+    showInputError("");
+    api.postMessage({ type: "rttSendRaw", channel: state.selected, data });
+}
+
+function openExternalLink(url) {
+    if (!api || typeof url !== "string" || !url) return;
+    api.postMessage({ type: "rttOpenExternal", url });
+}
+
+function openSourceLink(match) {
+    if (!api || !match?.path) return;
+    api.postMessage({
+        type: "rttOpenSourceLink",
+        path: match.path,
+        line: match.line,
+        column: match.column
+    });
+}
+
+function onLinkHover(_event, text) {
+    output.title = text ? `${text} (${t("rtt.link.followHint", { mod: LINK_MOD })})` : "";
+}
+
+function onLinkLeave() {
+    output.title = "";
+}
+
+const searchBar = EmberProbeRttSearchBar.create({
+    bar: document.getElementById("searchBar"),
+    input: document.getElementById("searchInput"),
+    count: document.getElementById("searchCount"),
+    caseBtn: document.getElementById("searchCase"),
+    wordBtn: document.getElementById("searchWord"),
+    regexBtn: document.getElementById("searchRegex"),
+    prevBtn: document.getElementById("searchPrev"),
+    nextBtn: document.getElementById("searchNext"),
+    closeBtn: document.getElementById("searchClose"),
+    t,
+    getChannel: () => selectedChannel()?.terminal || null,
+    getDecorations: () => state.appearance.searchDecorations,
+    onClose: () => {
+        if (state.inputMode === "raw") selectedChannel()?.terminal.focus();
+        else if (!input.disabled) input.focus();
+    }
+});
+
+function openSearch() {
+    const channel = selectedChannel();
+    if (!channel) return;
+    const selection = channel.terminal.getSelection().trim();
+    searchBar.open(selection && !/[\r\n]/.test(selection) ? selection : "");
+}
+
+function createChannelTerminal(index) {
+    return EmberProbeRttTerminal.createChannelTerminal({
+        index,
+        hostEl: terminalHost,
+        doc: document,
+        xterm: window.EmberProbeXterm,
+        appearance: state.appearance,
+        scrollback: MAX_LINES,
+        isMac: IS_MAC,
+        isRawMode: () => state.inputMode === "raw",
+        isWritable: () => {
+            const channel = state.channels.get(index);
+            return state.status === "running" && !!channel?.active && !!channel.hasInput;
+        },
+        onData: (data) => {
+            if (index === state.selected) sendRaw(data);
+        },
+        onCopy: copyText,
+        onOpenExternal: openExternalLink,
+        onOpenSource: openSourceLink,
+        onFindShortcut: openSearch,
+        onLinkHover,
+        onLinkLeave,
+        onSearchResults: (results) => searchBar.handleResults(results),
+        getWebglDisabled: () => state.webglDisabled,
+        setWebglDisabled: (value) => {
+            state.webglDisabled = !!value;
+        }
+    });
 }
 
 function renderTabs() {
@@ -68,74 +196,44 @@ function renderTabs() {
     );
 }
 
-// One row of a screen as styled spans.
-function renderRow(screen, index) {
-    const row = document.createElement("div");
-    row.className = "line";
-    for (const segment of screen.segments(index)) {
-        const { classes, inline } = EmberProbeRttAnsi.styleClasses(segment.style);
-        if (!classes.length && !inline.color && !inline.backgroundColor) {
-            row.append(segment.text);
-            continue;
-        }
-        const span = document.createElement("span");
-        span.className = classes.join(" ");
-        if (inline.color) span.style.color = inline.color;
-        if (inline.backgroundColor) span.style.backgroundColor = inline.backgroundColor;
-        span.textContent = segment.text;
-        row.append(span);
-    }
-    return row;
-}
-
-function atBottom() {
-    return output.scrollHeight - output.scrollTop - output.clientHeight < 4;
-}
-
-function scrollToBottom() {
-    output.scrollTop = output.scrollHeight;
-}
-
-function renderScreen() {
+function renderActiveTerminal(previousChannel = null) {
     const channel = selectedChannel();
     empty.hidden = !!channel;
-    if (!channel) {
-        lines.replaceChildren();
-        return;
+    terminalHost.hidden = !channel;
+    for (const entry of state.channels.values()) {
+        if (entry !== channel) entry.terminal.setActive(false);
     }
-    const screen = channel.screen;
-    lines.replaceChildren(...screen.lines.map((_line, index) => renderRow(screen, index)));
-    scrollToBottom();
-}
-
-// Redraws what a write changed: rows it dropped from the top go, rows from its first changed one are rebuilt.
-function renderChange(screen, change) {
-    const follow = atBottom();
-    for (let count = 0; count < change.dropped && lines.firstChild; count++) lines.firstChild.remove();
-    while (lines.children.length > change.from) lines.lastChild.remove();
-    for (let index = change.from; index < screen.lines.length; index++) lines.append(renderRow(screen, index));
-    if (follow) scrollToBottom();
+    if (channel) {
+        channel.terminal.setActive(true);
+        channel.terminal.syncInputMode();
+    }
+    if (previousChannel !== channel) {
+        onLinkLeave();
+        searchBar.onChannelChanged(previousChannel?.terminal || null, channel?.terminal || null);
+    }
 }
 
 function select(index) {
     if (!state.channels.has(index)) return;
+    const previous = selectedChannel();
     state.selected = index;
     state.channels.get(index).unread = false;
     state.histPos = null;
     showInputError("");
     saveState();
     renderTabs();
-    renderScreen();
+    renderActiveTerminal(previous);
     renderInput();
 }
 
-// Keeps the channel list in line with the host's, creating screens for new channels.
-function syncChannels(list) {
+// Keeps the channel list in line with the host's, creating xterm wrappers for new channels and disposing removed ones.
+function syncChannels(list, activate = true) {
+    const previous = selectedChannel();
     const next = new Map();
     for (const item of [...(list || [])].sort((a, b) => a.index - b.index)) {
         const channel = state.channels.get(item.index) || {
             index: item.index,
-            screen: EmberProbeRttAnsi.createScreen({ maxLines: MAX_LINES }),
+            terminal: createChannelTerminal(item.index),
             unread: false
         };
         channel.name = item.name || "";
@@ -143,27 +241,27 @@ function syncChannels(list) {
         channel.hasInput = item.hasInput === true;
         next.set(item.index, channel);
     }
-    const changed = next.size !== state.channels.size || [...next.keys()].some((key) => !state.channels.has(key));
+    for (const [index, channel] of state.channels) {
+        if (!next.has(index)) channel.terminal.dispose();
+    }
     state.channels = next;
     if (!next.has(state.selected)) {
         state.selected = next.size ? next.keys().next().value : null;
         saveState();
-        renderScreen();
-    } else if (changed && lines.children.length === 0) renderScreen();
+    }
+    if (activate) renderActiveTerminal(previous);
     renderTabs();
+    return previous;
 }
 
-function applyStatus(message) {
+function applyStatus(message, activate = true) {
     state.status = message.state || "stopped";
     state.inputMode = message.inputMode === "raw" ? "raw" : "line";
     state.history = message.history && typeof message.history === "object" ? message.history : {};
-    syncChannels(message.channels);
+    const previous = syncChannels(message.channels, activate);
+    for (const channel of state.channels.values()) channel.terminal.syncInputMode();
     renderInput();
-}
-
-function usable() {
-    const channel = selectedChannel();
-    return state.status === "running" && !!channel?.active && !!channel.hasInput;
+    return previous;
 }
 
 function renderInput() {
@@ -174,6 +272,7 @@ function renderInput() {
     const running = state.status === "running";
     input.disabled = !usable() || state.pending !== 0;
     input.placeholder = t(running ? (usable() ? "rtt.input.placeholder" : "rtt.input.noDown") : "rtt.input.notRunning");
+    selectedChannel()?.terminal.syncInputMode();
 }
 
 function showInputError(text) {
@@ -216,38 +315,65 @@ function submit() {
     renderInput();
 }
 
-// Raw mode: what a key sends, as a terminal would encode it, or null for keys left to the page.
-const RAW_KEYS = {
-    Enter: "\r",
-    Backspace: "\x7f",
-    Tab: "\t",
-    Escape: "\x1b",
-    ArrowUp: "\x1b[A",
-    ArrowDown: "\x1b[B",
-    ArrowRight: "\x1b[C",
-    ArrowLeft: "\x1b[D",
-    Home: "\x1b[H",
-    End: "\x1b[F",
-    Delete: "\x1b[3~"
-};
-function rawKey(event) {
-    if (event.metaKey || event.altKey) return null;
-    if (event.ctrlKey) {
-        // Copying a selection keeps working.
-        if (event.key.toLowerCase() === "c" && String(window.getSelection?.() || "")) return null;
-        if (event.key.length === 1 && /[a-z@[\\\]^_]/i.test(event.key))
-            return String.fromCharCode(event.key.toUpperCase().charCodeAt(0) - 64);
-        return null;
-    }
-    if (Object.hasOwn(RAW_KEYS, event.key)) return RAW_KEYS[event.key];
-    return event.key.length === 1 || [...event.key].length === 1 ? event.key : null;
+let fitFrame = 0;
+function scheduleFit() {
+    if (fitFrame) return;
+    fitFrame = window.requestAnimationFrame(() => {
+        fitFrame = 0;
+        selectedChannel()?.terminal.refresh();
+    });
 }
 
-function sendRaw(data) {
-    if (!api || !data || state.inputMode !== "raw" || !usable()) return;
-    showInputError("");
-    api.postMessage({ type: "rttSendRaw", channel: state.selected, data });
+function applyAppearanceIfChanged(nextBase, zoomFactor, refreshSearch) {
+    const next = scaledAppearance(nextBase, zoomFactor);
+    const prevKey = appearanceSignature(state.appearance);
+    const nextKey = appearanceSignature(next);
+    state.baseAppearance = nextBase;
+    if (prevKey === nextKey) return false;
+    state.appearance = next;
+    for (const channel of state.channels.values()) channel.terminal.applyAppearance(state.appearance);
+    if (refreshSearch) searchBar.refreshDecorations();
+    return true;
 }
+
+let themeFrame = 0;
+function scheduleThemeSync() {
+    if (themeFrame) return;
+    themeFrame = window.requestAnimationFrame(() => {
+        themeFrame = 0;
+        applyAppearanceIfChanged(EmberProbeRttTerminal.readTheme(document, window), state.pageZoom?.factor || 1, true);
+    });
+}
+
+if (typeof window.ResizeObserver === "function") {
+    const resizeObserver = new window.ResizeObserver(() => scheduleFit());
+    resizeObserver.observe(output);
+}
+if (typeof window.MutationObserver === "function") {
+    const themeObserver = new window.MutationObserver(() => scheduleThemeSync());
+    const config = {
+        attributes: true,
+        attributeFilter: ["class", "style", "data-mock-theme", "data-vscode-theme-kind"]
+    };
+    themeObserver.observe(document.documentElement, config);
+    if (document.body) themeObserver.observe(document.body, config);
+}
+
+// Scale xterm via fontSize rather than CSS zoom so xterm mouse selection, link hit-testing and WebGL stay 1:1.
+EmberProbePageZoom.create({
+    target: window,
+    api,
+    state,
+    saved: Number(saved.pageZoom),
+    applyCssZoom: false,
+    save: () => saveState(),
+    changed: (factor) => {
+        inputRow.style.setProperty("--rtt-zoom", String(factor));
+        const changed = applyAppearanceIfChanged(state.baseAppearance, factor, false);
+        if (changed) selectedChannel()?.terminal.refresh();
+        scheduleFit();
+    }
+});
 
 tabs.addEventListener("click", (event) => {
     const tab = event.target.closest?.(".tab");
@@ -269,34 +395,40 @@ input.addEventListener("keydown", (event) => {
     event.preventDefault();
     recall(event.key === "ArrowUp" ? -1 : 1);
 });
-output.addEventListener("keydown", (event) => {
-    if (state.inputMode !== "raw" || event.isComposing || event.keyCode === 229) return;
-    const data = rawKey(event);
-    if (data === null) return;
-    event.preventDefault();
-    sendRaw(data);
+
+window.addEventListener("keydown", (event) => {
+    const primary = IS_MAC ? event.metaKey : event.ctrlKey;
+    if (primary && !event.altKey && !event.shiftKey && String(event.key || "").toLowerCase() === "f") {
+        event.preventDefault();
+        openSearch();
+    }
 });
-output.addEventListener("compositionend", (event) => sendRaw(event.data));
-output.addEventListener("paste", (event) => {
-    if (state.inputMode !== "raw") return;
-    event.preventDefault();
-    sendRaw(event.clipboardData?.getData("text") || "");
+
+// Clicking empty padding or output area in raw mode focuses xterm; in line mode a non-selecting click focuses #input.
+output.addEventListener("mousedown", (event) => {
+    if (state.inputMode === "raw" && !event.target?.closest?.(".xterm-helper-textarea")) {
+        selectedChannel()?.terminal.focus();
+    }
 });
-// A click that selects nothing puts the caret in the input box, as in the Debug Console.
-output.addEventListener("mouseup", () => {
-    if (state.inputMode === "line" && !input.disabled && !String(window.getSelection?.() || "")) input.focus();
+output.addEventListener("mouseup", (event) => {
+    if (state.inputMode !== "line" || input.disabled) return;
+    if (event.ctrlKey || event.metaKey) return;
+    const channel = selectedChannel();
+    if (channel?.terminal.hasSelection() || String(window.getSelection?.() || "")) return;
+    input.focus();
 });
 
 EmberProbeMessages.connect(window, {
     rttPanelSnapshot(message) {
+        const previous = selectedChannel();
+        for (const channel of state.channels.values()) channel.terminal.dispose();
         state.channels = new Map();
-        lines.replaceChildren();
-        applyStatus(message);
+        applyStatus(message, false);
         for (const item of message.channels || []) {
             const channel = state.channels.get(item.index);
-            if (channel && item.text) channel.screen.write(item.text);
+            if (channel && item.text) channel.terminal.writeReplay(item.text);
         }
-        renderScreen();
+        renderActiveTerminal(previous);
     },
     rttPanelStatus(message) {
         applyStatus(message);
@@ -304,9 +436,8 @@ EmberProbeMessages.connect(window, {
     rttOutput(message) {
         const channel = state.channels.get(message.channel);
         if (!channel || typeof message.text !== "string") return;
-        const change = channel.screen.write(message.text);
-        if (channel.index === state.selected) renderChange(channel.screen, change);
-        else if (!channel.unread) {
+        channel.terminal.write(message.text);
+        if (channel.index !== state.selected && !channel.unread) {
             channel.unread = true;
             renderTabs();
         }
@@ -331,11 +462,15 @@ EmberProbeMessages.connect(window, {
     rttClearRequest() {
         const channel = selectedChannel();
         if (!channel) return;
-        channel.screen.clear();
-        renderScreen();
+        channel.terminal.clear();
+        searchBar.onCleared();
+        onLinkLeave();
         api?.postMessage({ type: "rttClear", channel: channel.index });
+    },
+    rttFindRequest() {
+        openSearch();
     }
 });
 renderInput();
 api?.postMessage({ type: "ready" });
-/* exported state */
+/* exported state, searchBar */

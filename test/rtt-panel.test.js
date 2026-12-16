@@ -1,15 +1,15 @@
 "use strict";
 
 const assert = require("assert");
+const { JSDOM } = require("jsdom");
 const { scenario } = require("./helpers/scenario");
 const { render } = require("./helpers/render-webview");
-const { createScreen, styleClasses } = require("../src/webview/rttPanel/ansi");
+const { findSourceLinks, createSourceLinkProvider } = require("../src/webview/rttPanel/links");
+const { installStyleCspShim, toHexColor } = require("../src/webview/rttPanel/terminalEngine");
 const { getRttPanelContent } = require("../src/rttPanelView");
 const { RttPanelHost, CONTEXT_KEY, CONTAINER_COMMAND } = require("../src/services/rttPanelHost");
 const { RTT_PANEL_ROUTES, createRttPanelHandler } = require("../src/controllers/rttPanelRoutes");
 const { MAX_WRITE_BYTES } = require("../src/services/rttTerminalService");
-
-const textOf = (screen) => screen.text();
 
 function runningStatus(overrides = {}) {
     return {
@@ -22,102 +22,166 @@ function runningStatus(overrides = {}) {
     };
 }
 
+function panelState(view) {
+    return view.window.eval("state");
+}
+
+async function flushChannel(view, index) {
+    const channel = panelState(view).channels.get(index);
+    if (channel) await channel.terminal.flush();
+}
+
+function channelText(view, index) {
+    return panelState(view).channels.get(index)?.terminal.getText() || "";
+}
+
+function sendXtermKey(view, channelIndex, init) {
+    const textarea = panelState(view).channels.get(channelIndex).terminal.pane.querySelector(".xterm-helper-textarea");
+    const event = new view.window.KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
+    textarea.dispatchEvent(event);
+    return event;
+}
+
 (async () => {
-    await scenario("the screen keeps text, CR overwrites and erases in line", () => {
-        const screen = createScreen();
-        screen.write("hello\r\nwor");
-        screen.write("ld\r\n");
-        assert.strictEqual(textOf(screen), "hello\nworld\n");
-        screen.write("progress 10%\rprogress 100%\r\n");
-        assert.strictEqual(screen.text().split("\n")[2], "progress 100%");
-        screen.write("abcdef\r\x1b[2Kxy\r\n");
-        assert.strictEqual(screen.text().split("\n")[3], "xy");
-        screen.write("abcdef\x1b[3G\x1b[K\r\n");
-        assert.strictEqual(screen.text().split("\n")[4], "ab");
-        screen.write("abcdef\x1b[4G\x1b[1K\r\n");
-        assert.strictEqual(screen.text().split("\n")[5], "    ef");
-        screen.write("ab\bc\tz\r\n");
-        assert.strictEqual(screen.text().split("\n")[6], "ac      z");
+    await scenario(
+        "source link matcher finds GCC, Windows and Keil file locations while skipping timestamps and URLs",
+        () => {
+            const line =
+                "[12:34:56.789] E (src/main.c:142) fail at Core\\Src\\app.cpp:88:12 and main.c(42, 7) see https://example.com/a.c:12 and 00000000  74 72";
+            const found = findSourceLinks(line).map(({ path, line: ln, column }) => ({ path, line: ln, column }));
+            assert.deepStrictEqual(found, [
+                { path: "src/main.c", line: 142, column: 1 },
+                { path: "Core\\Src\\app.cpp", line: 88, column: 12 },
+                { path: "main.c", line: 42, column: 7 }
+            ]);
+
+            const abs = findSourceLinks(
+                "panic C:\\Users\\dev\\fw\\drivers/uart.c:9 /home/ci/zephyr/subsys/shell.c:105:4 mixed C:\\a/b\\c/d.h:3"
+            );
+            assert.deepStrictEqual(
+                abs.map(({ path, line: ln, column }) => ({ path, line: ln, column })),
+                [
+                    { path: "C:\\Users\\dev\\fw\\drivers/uart.c", line: 9, column: 1 },
+                    { path: "/home/ci/zephyr/subsys/shell.c", line: 105, column: 4 },
+                    { path: "C:\\a/b\\c/d.h", line: 3, column: 1 }
+                ]
+            );
+            assert.deepStrictEqual(findSourceLinks("src/main.c:0"), [], "line 0 is invalid");
+            assert.deepStrictEqual(findSourceLinks("0x20000000:12 [00:01:02.345]"), []);
+
+            // Pathological slash runs must stay linear without catastrophic regex backtracking.
+            const t0 = performance.now();
+            assert.deepStrictEqual(findSourceLinks("a/".repeat(200) + "x.c"), []);
+            assert.deepStrictEqual(findSourceLinks("/".repeat(500)), []);
+            assert.ok(performance.now() - t0 < 200, "source link matcher stays linear on long slash runs");
+
+            // Wrapped line reader skips wide-char wrap padding and bounds scans over huge unbroken lines.
+            const fakeCells = (spec) => ({
+                length: spec.length,
+                getCell(col, out) {
+                    const entry = spec[col] || { chars: "", width: 1 };
+                    out.getWidth = () => entry.width;
+                    out.getChars = () => entry.chars;
+                    return out;
+                }
+            });
+            const row0 = Object.assign(
+                fakeCells([
+                    ..."ab ".split("").map((chars) => ({ chars, width: 1 })),
+                    { chars: "", width: 1 } // padding before wide char wrapped to next row
+                ]),
+                { isWrapped: false }
+            );
+            const row1 = Object.assign(
+                fakeCells([
+                    { chars: "中", width: 2 },
+                    { chars: "", width: 0 },
+                    ..." main.c:9".split("").map((chars) => ({ chars, width: 1 }))
+                ]),
+                { isWrapped: true }
+            );
+            const provider = createSourceLinkProvider(
+                {
+                    buffer: {
+                        active: {
+                            length: 2,
+                            getLine: (i) => (i === 0 ? row0 : row1),
+                            getNullCell: () => ({ getWidth: () => 1, getChars: () => "" })
+                        }
+                    }
+                },
+                {}
+            );
+            let provided = null;
+            provider.provideLinks(1, (links) => (provided = links));
+            assert.strictEqual(provided.length, 1);
+            assert.strictEqual(provided[0].text, "main.c:9");
+            assert.deepStrictEqual(provided[0].range, { start: { x: 4, y: 2 }, end: { x: 11, y: 2 } });
+        }
+    );
+
+    await scenario("color normalization and CSP style shim keep strict CSP intact", () => {
+        assert.strictEqual(toHexColor("#f0a", "#000000"), "#ff00aa");
+        assert.strictEqual(toHexColor("#112233", "#000000"), "#112233");
+        assert.strictEqual(toHexColor("rgb(10, 20, 30)", "#000000"), "#0a141e");
+        assert.strictEqual(toHexColor("rgba(255, 255, 255, 0.5)", "#000000", "#000000"), "#808080");
+        assert.strictEqual(toHexColor("not-a-color", "#613214"), "#613214");
+
+        const dom = new JSDOM('<!doctype html><html><head><script nonce="abc123"></script></head><body></body></html>');
+        try {
+            const doc = dom.window.document;
+            installStyleCspShim(doc);
+            const style = doc.createElement("style");
+            assert.strictEqual(style.getAttribute("nonce"), "abc123");
+            const span = doc.createElement("span");
+            span.setAttribute("style", "color: rgb(255, 0, 0); background-color: #112233; --myVar: 12px;");
+            assert.strictEqual(span.style.color, "rgb(255, 0, 0)");
+            assert.strictEqual(span.style.backgroundColor, "rgb(17, 34, 51)");
+            assert.strictEqual(span.style.getPropertyValue("--myVar").trim(), "12px");
+            span.setAttribute("style", "");
+            assert.strictEqual(span.style.color, "");
+        } finally {
+            dom.window.close();
+        }
     });
 
-    await scenario("SGR styles group into segments and map to classes", () => {
-        const screen = createScreen();
-        screen.write("\x1b[1;31mred\x1b[0m plain \x1b[92;44mgreen\x1b[39;49m\x1b[2;3;4mx\x1b[22;23;24m\r\n");
-        const runs = screen.segments(0);
-        assert.deepStrictEqual(
-            runs.map((run) => run.text),
-            ["red", " plain ", "green", "x"]
-        );
-        assert.deepStrictEqual(styleClasses(runs[0].style).classes, ["fg-1", "bold"]);
-        assert.deepStrictEqual(styleClasses(runs[1].style), { classes: [], inline: {} });
-        assert.deepStrictEqual(styleClasses(runs[2].style).classes, ["fg-10", "bg-4"]);
-        assert.deepStrictEqual(styleClasses(runs[3].style).classes, ["dim", "italic", "underline"]);
-        screen.write("\x1b[38;5;196ma\x1b[48;2;1;2;3mb\x1b[38;5;3mc\x1b[7md\x1b[27;0m\x1b[7me\x1b[m\r\n");
-        const extended = screen.segments(1).map((run) => styleClasses(run.style));
-        assert.deepStrictEqual(extended[0].inline, { color: "rgb(255, 0, 0)" });
-        assert.deepStrictEqual(extended[1].inline, { color: "rgb(255, 0, 0)", backgroundColor: "rgb(1, 2, 3)" });
-        assert.deepStrictEqual(extended[2].classes, ["fg-3"]);
-        assert.deepStrictEqual(
-            extended[3],
-            { classes: ["bg-3"], inline: { color: "rgb(1, 2, 3)" } },
-            "inverse swaps the colors"
-        );
-        assert.deepStrictEqual(extended[4].classes, ["fg-inverse", "bg-inverse"]);
-        screen.write("\x1b[38;5;240mg\x1b[38;9mh\x1b[0m\r\n");
-        const grey = screen.segments(2).map((run) => styleClasses(run.style));
-        assert.deepStrictEqual(grey[0].inline, { color: "rgb(88, 88, 88)" });
-        assert.deepStrictEqual(grey[1], { classes: [], inline: {} }, "an unknown color form resets it");
-    });
-
-    await scenario("escape sequences split across writes are joined and others are dropped", () => {
-        const screen = createScreen();
-        screen.write("a\x1b[3");
-        screen.write("1mb\x1b");
-        screen.write("[0m\x1b]0;title\x07c\x1b]2;t\x1b\\d\x1b7e\x1b[2J\x1b[Hf\r\n");
-        assert.strictEqual(screen.text(), "abcdef\n");
-        assert.deepStrictEqual(styleClasses(screen.segments(0)[1].style).classes, ["fg-1"]);
-        screen.write("\x1b[" + "1;".repeat(80));
-        screen.write("g\r\n");
-        assert.ok(screen.text().endsWith("g\n"), "a runaway sequence is dropped, not held forever");
-        screen.write("\x1b]unterminated\x1b");
-        screen.write("\\h😀\r\n");
-        assert.ok(screen.text().endsWith("h😀\n"));
-    });
-
-    await scenario("the screen drops its oldest rows past the line limit and reports what changed", () => {
-        const screen = createScreen({ maxLines: 3 });
-        assert.deepStrictEqual(screen.write("1\n2\n"), { dropped: 0, from: 0 });
-        assert.deepStrictEqual(screen.write("3\n4"), { dropped: 1, from: 1 });
-        assert.strictEqual(screen.text(), "2\n3\n4");
-        assert.strictEqual(screen.droppedTotal, 1);
-        assert.deepStrictEqual(screen.write("5"), { dropped: 0, from: 2 });
-        screen.clear();
-        assert.strictEqual(screen.text(), "");
-    });
-
-    await scenario("the panel page lists channels, shows output and sends lines", () => {
+    await scenario("the panel page renders xterm output, supports full VT sequences and sends lines", async () => {
         const view = render(getRttPanelContent("en"));
         try {
             const doc = view.document;
-            assert.deepStrictEqual(view.messages[0], { type: "ready" });
+            assert.ok(view.messages.some((message) => message.type === "ready"));
+            assert.ok(view.messages.some((message) => message.type === "getWebviewSettings"));
             const input = doc.getElementById("input");
             assert.strictEqual(input.disabled, true);
             assert.match(input.placeholder, /RTT is running/);
             assert.strictEqual(doc.getElementById("empty").hidden, false);
+
             view.send({
                 ...runningStatus({ history: { 0: ["first", "second"] } }),
                 type: "rttPanelSnapshot",
                 channels: [
-                    { index: 0, name: "Terminal", active: true, hasInput: true, text: "boot\r\n\x1b[31mred\x1b[0m\r\n" }
+                    {
+                        index: 0,
+                        name: "Terminal",
+                        active: true,
+                        hasInput: true,
+                        text: "boot\r\n\x1b[31mred\x1b[0m\r\nprogress 10%\rprogress 100%\r\n"
+                    }
                 ]
             });
+            await flushChannel(view, 0);
             assert.strictEqual(doc.getElementById("tabs").hidden, true, "one channel needs no tabs");
             assert.strictEqual(doc.getElementById("empty").hidden, true);
-            const rows = [...doc.querySelectorAll("#lines .line")].map((row) => row.textContent);
-            assert.deepStrictEqual(rows, ["boot", "red", ""]);
-            assert.strictEqual(doc.querySelector("#lines .fg-1").textContent, "red");
+            assert.ok(doc.querySelector("#terminalHost .xterm"), "xterm mounted inside terminalHost");
+            assert.deepStrictEqual(channelText(view, 0).split("\n"), ["boot", "red", "progress 100%", ""]);
+
+            // Full VT escape sequences (cursor positioning + screen clear) work natively in xterm.
             view.send({ type: "rttOutput", channel: 0, text: "more\r\n" });
-            assert.strictEqual(doc.querySelectorAll("#lines .line")[2].textContent, "more");
+            await flushChannel(view, 0);
+            assert.strictEqual(channelText(view, 0).split("\n")[3], "more");
+            view.send({ type: "rttOutput", channel: 0, text: "\x1b[2J\x1b[Hshell> ready\r\n" });
+            await flushChannel(view, 0);
+            assert.ok(channelText(view, 0).includes("shell> ready"));
             view.send({ type: "rttOutput", channel: 9, text: "ignored" });
             view.send({ type: "rttOutput", channel: 0, text: 5 });
 
@@ -158,100 +222,480 @@ function runningStatus(overrides = {}) {
         }
     });
 
-    await scenario("several channels get tabs, unread marks and their own screens", () => {
-        const view = render(getRttPanelContent("zh"));
-        try {
-            const doc = view.document;
-            const channels = [
-                { index: 0, name: "Terminal", active: true, hasInput: true },
-                { index: 2, name: "", active: true, hasInput: false }
-            ];
-            view.send(runningStatus({ channels }));
-            const tabs = () => [...doc.querySelectorAll("#tabs .tab")];
-            assert.strictEqual(doc.getElementById("tabs").hidden, false);
-            assert.deepStrictEqual(
-                tabs().map((tab) => tab.textContent),
-                ["#0 Terminal", "#2"]
-            );
-            view.send({ type: "rttOutput", channel: 2, text: "log line\r\n" });
-            assert.ok(tabs()[1].classList.contains("unread"));
-            tabs()[1].click();
-            assert.strictEqual(view.window.eval("state").selected, 2);
-            assert.deepStrictEqual(view.getState(), { selected: 2 }, "the selection survives a page reload");
-            assert.strictEqual(doc.querySelector("#lines .line").textContent, "log line");
-            assert.ok(!tabs()[1].classList.contains("unread"));
-            assert.strictEqual(doc.getElementById("input").disabled, true, "no down buffer, no input");
-            assert.match(doc.getElementById("input").placeholder, /down/);
-            view.send({ type: "rttOutput", channel: 0, text: "a\r\n" });
-            view.send({ type: "rttOutput", channel: 0, text: "b\r\n" });
-            assert.ok(tabs()[0].classList.contains("unread"));
-            view.send(runningStatus({ channels: [{ ...channels[0], active: false }] }));
-            assert.strictEqual(view.window.eval("state").selected, 0, "a vanished channel hands the view over");
-            assert.strictEqual(doc.getElementById("tabs").hidden, true);
-            assert.deepStrictEqual(
-                [...doc.querySelectorAll("#lines .line")].map((row) => row.textContent),
-                ["a", "b", ""]
-            );
-            view.send({ type: "rttClearRequest" });
-            assert.deepStrictEqual(view.messages.at(-1), { type: "rttClear", channel: 0 });
-            assert.strictEqual(doc.querySelectorAll("#lines .line").length, 1);
-            view.send(runningStatus({ channels: [] }));
-            assert.strictEqual(doc.getElementById("empty").hidden, false);
-            const count = view.messages.length;
-            view.send({ type: "rttClearRequest" });
-            assert.strictEqual(view.messages.length, count, "nothing to clear without a channel");
-            view.assertHealthy();
-        } finally {
-            view.close();
-        }
-    });
+    await scenario(
+        "several channels get lazy mounting, tabs, unread marks, clearing and selection persistence",
+        async () => {
+            const view = render(getRttPanelContent("zh"));
+            try {
+                const doc = view.document;
+                const channels = [
+                    { index: 0, name: "Terminal", active: true, hasInput: true },
+                    { index: 2, name: "", active: true, hasInput: false }
+                ];
+                view.send(runningStatus({ channels }));
+                const tabs = () => [...doc.querySelectorAll("#tabs .tab")];
+                assert.strictEqual(doc.getElementById("tabs").hidden, false);
+                assert.deepStrictEqual(
+                    tabs().map((tab) => tab.textContent),
+                    ["#0 Terminal", "#2"]
+                );
+                assert.strictEqual(panelState(view).channels.get(0).terminal.mounted, true);
+                assert.strictEqual(
+                    panelState(view).channels.get(2).terminal.mounted,
+                    false,
+                    "unselected channel mounts lazily"
+                );
 
-    await scenario("raw mode sends keystrokes from the output area", () => {
+                view.send({ type: "rttOutput", channel: 2, text: "log line\r\n" });
+                assert.ok(tabs()[1].classList.contains("unread"));
+                tabs()[1].click();
+                await flushChannel(view, 2);
+                assert.strictEqual(panelState(view).selected, 2);
+                assert.strictEqual(panelState(view).channels.get(2).terminal.mounted, true);
+                assert.strictEqual(view.getState().selected, 2, "the selection survives a page reload");
+                assert.strictEqual(channelText(view, 2), "log line\n");
+                assert.ok(!tabs()[1].classList.contains("unread"));
+                assert.strictEqual(doc.getElementById("input").disabled, true, "no down buffer, no input");
+                assert.match(doc.getElementById("input").placeholder, /down/);
+
+                view.send({ type: "rttOutput", channel: 0, text: "a\r\n" });
+                view.send({ type: "rttOutput", channel: 0, text: "b\r\n" });
+                assert.ok(tabs()[0].classList.contains("unread"));
+                view.send(runningStatus({ channels: [{ ...channels[0], active: false }] }));
+                await flushChannel(view, 0);
+                assert.strictEqual(panelState(view).selected, 0, "a vanished channel hands the view over");
+                assert.strictEqual(doc.getElementById("tabs").hidden, true);
+                assert.strictEqual(channelText(view, 0), "a\nb\n");
+
+                view.send({ type: "rttClearRequest" });
+                await flushChannel(view, 0);
+                assert.deepStrictEqual(view.messages.at(-1), { type: "rttClear", channel: 0 });
+                assert.strictEqual(channelText(view, 0), "");
+
+                view.send(runningStatus({ channels: [] }));
+                assert.strictEqual(doc.getElementById("empty").hidden, false);
+                const count = view.messages.length;
+                view.send({ type: "rttClearRequest" });
+                assert.strictEqual(view.messages.length, count, "nothing to clear without a channel");
+                view.assertHealthy();
+            } finally {
+                view.close();
+            }
+        }
+    );
+
+    await scenario(
+        "Ctrl+F and rttFindRequest drive SearchAddon with toggles, match count and Escape close",
+        async () => {
+            const view = render(getRttPanelContent("en"));
+            try {
+                const doc = view.document;
+                view.send({
+                    ...runningStatus(),
+                    type: "rttPanelSnapshot",
+                    channels: [
+                        {
+                            index: 0,
+                            name: "Terminal",
+                            active: true,
+                            hasInput: true,
+                            text: "alpha error 1\r\nAlpha ERROR 2\r\nalpha_word\r\n"
+                        }
+                    ]
+                });
+                await flushChannel(view, 0);
+                const bar = doc.getElementById("searchBar");
+                const input = doc.getElementById("searchInput");
+                const count = doc.getElementById("searchCount");
+                assert.strictEqual(bar.hidden, true);
+                for (const id of ["searchCase", "searchWord", "searchRegex"]) {
+                    assert.ok(doc.getElementById(id).getAttribute("aria-label"), `${id} has aria-label`);
+                }
+
+                // Ctrl+F inside xterm with a selection opens once and lands on the first match (1/3, not 2/3).
+                panelState(view).channels.get(0).terminal.terminal.select(0, 0, 5);
+                sendXtermKey(view, 0, { key: "f", keyCode: 70, ctrlKey: true });
+                assert.strictEqual(bar.hidden, false);
+                assert.strictEqual(input.value, "alpha");
+                assert.strictEqual(count.textContent, "1/3");
+
+                // Pressing Ctrl+F again while open on the same query keeps the current match index.
+                doc.getElementById("searchNext").click();
+                assert.strictEqual(count.textContent, "2/3");
+                view.window.dispatchEvent(
+                    new view.window.KeyboardEvent("keydown", {
+                        key: "f",
+                        ctrlKey: true,
+                        bubbles: true,
+                        cancelable: true
+                    })
+                );
+                assert.strictEqual(count.textContent, "2/3");
+
+                // Unrelated root style mutations do not reset the active search match index.
+                doc.documentElement.style.setProperty("--unrelated-probe", "1");
+                assert.strictEqual(count.textContent, "2/3");
+
+                // Escape closes the search bar even when focus is on a navigation button.
+                doc.getElementById("searchNext").dispatchEvent(
+                    new view.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })
+                );
+                assert.strictEqual(bar.hidden, true);
+                panelState(view).channels.get(0).terminal.terminal.clearSelection();
+
+                view.send({ type: "rttFindRequest" });
+                assert.strictEqual(bar.hidden, false);
+                input.value = "error";
+                input.dispatchEvent(new view.window.Event("input"));
+                assert.strictEqual(count.textContent, "1/2");
+
+                // Case-sensitive narrows to lowercase "error".
+                doc.getElementById("searchCase").click();
+                assert.strictEqual(doc.getElementById("searchCase").getAttribute("aria-pressed"), "true");
+                assert.strictEqual(count.textContent, "1/1");
+                doc.getElementById("searchCase").click();
+
+                // Whole-word skips "alpha_word" and matches two "alpha" tokens.
+                input.value = "alpha";
+                input.dispatchEvent(new view.window.Event("input"));
+                assert.match(count.textContent, /^[1-3]\/3$/);
+                doc.getElementById("searchWord").click();
+                assert.match(count.textContent, /^[1-2]\/2$/);
+                doc.getElementById("searchWord").click();
+
+                // Regex toggle handles both valid patterns and invalid in-progress patterns without throwing.
+                doc.getElementById("searchRegex").click();
+                input.value = "error [0-9]+";
+                input.dispatchEvent(new view.window.Event("input"));
+                assert.match(count.textContent, /^[1-2]\/2$/);
+                const firstMatch = count.textContent;
+                doc.getElementById("searchNext").click();
+                assert.notStrictEqual(count.textContent, firstMatch);
+                doc.getElementById("searchPrev").click();
+                assert.strictEqual(count.textContent, firstMatch);
+                input.value = "[invalid";
+                input.dispatchEvent(new view.window.Event("input"));
+                assert.strictEqual(count.textContent, "No results");
+
+                // Clearing the channel while search is open resets the match count and SearchAddon cache.
+                doc.getElementById("searchRegex").click();
+                panelState(view).channels.get(0).terminal.terminal.clearSelection();
+                input.value = "error";
+                input.dispatchEvent(new view.window.Event("input"));
+                assert.strictEqual(count.textContent, "1/2");
+                view.send({ type: "rttClearRequest" });
+                await flushChannel(view, 0);
+                await new Promise((resolve) => setTimeout(resolve, 250));
+                assert.strictEqual(count.textContent, "No results");
+
+                input.dispatchEvent(
+                    new view.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })
+                );
+                assert.strictEqual(bar.hidden, true);
+
+                // Ctrl+F shortcut reopens the search bar.
+                view.window.dispatchEvent(
+                    new view.window.KeyboardEvent("keydown", {
+                        key: "f",
+                        ctrlKey: true,
+                        bubbles: true,
+                        cancelable: true
+                    })
+                );
+                assert.strictEqual(bar.hidden, false);
+                doc.getElementById("searchClose").click();
+                assert.strictEqual(bar.hidden, true);
+                view.assertHealthy();
+            } finally {
+                view.close();
+            }
+        }
+    );
+
+    await scenario("raw mode routes VT keystrokes via xterm onData and preserves selection copy", async () => {
         const view = render(getRttPanelContent("en"));
         try {
             const doc = view.document;
             view.send(runningStatus({ inputMode: "raw" }));
-            const output = doc.getElementById("output");
+            await flushChannel(view, 0);
             assert.strictEqual(doc.getElementById("inputRow").hidden, true);
             assert.strictEqual(doc.getElementById("rawHint").hidden, false);
-            assert.strictEqual(output.tabIndex, 0);
-            const press = (key, extra = {}) =>
-                output.dispatchEvent(
-                    new view.window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...extra })
-                );
+            assert.strictEqual(doc.getElementById("output").tabIndex, 0);
+
             const sent = () =>
                 view.messages.filter((message) => message.type === "rttSendRaw").map((message) => message.data);
-            press("a");
-            press("Enter");
-            press("Backspace");
-            press("ArrowUp");
-            press("c", { ctrlKey: true });
-            press("Shift");
-            press("F5");
-            press("x", { altKey: true });
-            press("ArrowLeft", { ctrlKey: true });
-            press("b", { isComposing: true });
-            press("中");
-            output.dispatchEvent(new view.window.CompositionEvent("compositionend", { data: "你好" }));
-            assert.deepStrictEqual(sent(), ["a", "\r", "\x7f", "\x1b[A", "\x03", "中", "你好"]);
-            assert.deepStrictEqual(view.messages.at(-1), { type: "rttSendRaw", channel: 0, data: "你好" });
+
+            sendXtermKey(view, 0, { key: "a", keyCode: 65 });
+            sendXtermKey(view, 0, { key: "Enter", keyCode: 13 });
+            sendXtermKey(view, 0, { key: "Backspace", keyCode: 8 });
+            sendXtermKey(view, 0, { key: "ArrowUp", keyCode: 38 });
+            sendXtermKey(view, 0, { key: "c", keyCode: 67, ctrlKey: true });
+            assert.deepStrictEqual(sent(), ["a", "\r", "\x7f", "\x1b[A", "\x03"]);
+
+            // Selecting text makes Ctrl+C copy via host fallback instead of sending \x03.
+            view.send({ type: "rttOutput", channel: 0, text: "copy-me\r\n" });
+            await flushChannel(view, 0);
+            panelState(view).channels.get(0).terminal.terminal.select(0, 0, 7);
+            sendXtermKey(view, 0, { key: "c", keyCode: 67, ctrlKey: true });
+            assert.strictEqual(sent().length, 5, "Ctrl+C with selection does not transmit ETX");
+            assert.deepStrictEqual(
+                view.messages.findLast((message) => message.type === "copyText"),
+                { type: "copyText", text: "copy-me" }
+            );
+            panelState(view).channels.get(0).terminal.terminal.clearSelection();
+
             view.send({ type: "rttInputProblem", channel: 0, message: "too long" });
             assert.strictEqual(doc.getElementById("inputError").textContent, "too long");
             view.send({ type: "rttInputProblem", channel: 3, message: "other" });
             assert.strictEqual(doc.getElementById("inputError").textContent, "too long");
+
             view.send(runningStatus({ inputMode: "line" }));
-            press("z");
-            assert.strictEqual(sent().length, 7, "line mode leaves keys in the output area alone");
+            sendXtermKey(view, 0, { key: "z", keyCode: 90 });
+            assert.strictEqual(sent().length, 5, "line mode leaves keys in the output area alone");
+
             view.send(runningStatus({ state: "pending-host", inputMode: "raw" }));
-            press("z");
-            assert.strictEqual(sent().length, 7, "no raw input while RTT is paused");
+            sendXtermKey(view, 0, { key: "z", keyCode: 90 });
+            assert.strictEqual(sent().length, 5, "no raw input while RTT is paused");
+
+            // Replaying snapshot or lazy background channel output with VT queries (DSR/DA1) must not write to firmware.
+            const beforeReplay = sent().length;
+            view.send({
+                type: "rttPanelSnapshot",
+                state: "running",
+                inputMode: "raw",
+                history: {},
+                channels: [
+                    { index: 0, name: "Shell", active: true, hasInput: true, text: "boot\r\n\x1b[6n\x1b[c\r\n" },
+                    { index: 1, name: "Aux", active: true, hasInput: true, text: "aux\r\n\x1b[6n\r\n" }
+                ]
+            });
+            await flushChannel(view, 0);
+            assert.strictEqual(sent().length, beforeReplay, "snapshot replay must suppress terminal query responses");
+            doc.querySelector('#tabs [data-channel="1"]').click();
+            await flushChannel(view, 1);
+            assert.strictEqual(sent().length, beforeReplay, "lazy mount replay must suppress terminal query responses");
+            sendXtermKey(view, 1, { key: "x", keyCode: 88 });
+            assert.strictEqual(sent().length, beforeReplay + 1, "interactive raw keystrokes resume after replay");
             view.assertHealthy();
         } finally {
             view.close();
         }
     });
 
-    await scenario("the host shows the tab once, reveals it and posts only to a ready page", async () => {
+    await scenario(
+        "WebGL context loss falls back cleanly to DOM renderer and releases GPU contexts across tabs",
+        async () => {
+            let created = 0;
+            let disposed = 0;
+            let triggerLoss = null;
+            const view = render(
+                getRttPanelContent("en"),
+                {},
+                {
+                    beforeParse(window) {
+                        Object.defineProperty(window, "EmberProbeXterm", {
+                            configurable: true,
+                            set(bundle) {
+                                const wrapped = {
+                                    ...bundle,
+                                    WebglAddon: class FakeWebglAddon {
+                                        constructor() {
+                                            created++;
+                                            this._loss = [];
+                                        }
+                                        onContextLoss(cb) {
+                                            this._loss.push(cb);
+                                            triggerLoss = () => {
+                                                for (const listener of this._loss) listener();
+                                            };
+                                            return { dispose() {} };
+                                        }
+                                        activate() {}
+                                        dispose() {
+                                            disposed++;
+                                        }
+                                    }
+                                };
+                                Object.defineProperty(window, "EmberProbeXterm", {
+                                    value: wrapped,
+                                    writable: true,
+                                    configurable: true
+                                });
+                            },
+                            get() {
+                                return undefined;
+                            }
+                        });
+                    }
+                }
+            );
+            try {
+                view.send(
+                    runningStatus({
+                        channels: [
+                            { index: 0, name: "Terminal", active: true, hasInput: true },
+                            { index: 1, name: "Trace", active: true, hasInput: false }
+                        ]
+                    })
+                );
+                assert.strictEqual(created, 1, "only active channel attaches WebGL");
+                assert.strictEqual(panelState(view).channels.get(0).terminal.webglActive, true);
+                assert.strictEqual(panelState(view).channels.get(1).terminal.webglActive, false);
+
+                view.document.querySelector('#tabs [data-channel="1"]').click();
+                assert.strictEqual(disposed, 1, "leaving channel 0 releases its WebGL context");
+                assert.strictEqual(created, 2, "channel 1 attaches a single WebGL context");
+                assert.strictEqual(panelState(view).channels.get(0).terminal.webglActive, false);
+                assert.strictEqual(panelState(view).channels.get(1).terminal.webglActive, true);
+
+                triggerLoss();
+                assert.strictEqual(panelState(view).webglDisabled, true);
+                assert.strictEqual(panelState(view).channels.get(1).terminal.webglActive, false);
+                view.document.querySelector('#tabs [data-channel="0"]').click();
+                assert.strictEqual(created, 2, "WebGL stays disabled after context loss");
+                view.assertHealthy();
+            } finally {
+                view.close();
+            }
+
+            // Failed WebglAddon activation disposes both the addon and its context-loss listener.
+            let failAddonDisposed = 0;
+            let failLossDisposed = 0;
+            const failView = render(
+                getRttPanelContent("en"),
+                {},
+                {
+                    beforeParse(window) {
+                        Object.defineProperty(window, "EmberProbeXterm", {
+                            configurable: true,
+                            set(bundle) {
+                                const wrapped = {
+                                    ...bundle,
+                                    WebglAddon: class FailingWebglAddon {
+                                        onContextLoss() {
+                                            return {
+                                                dispose() {
+                                                    failLossDisposed++;
+                                                }
+                                            };
+                                        }
+                                        activate() {
+                                            throw new Error("WebGL2 unavailable");
+                                        }
+                                        dispose() {
+                                            failAddonDisposed++;
+                                        }
+                                    }
+                                };
+                                Object.defineProperty(window, "EmberProbeXterm", {
+                                    value: wrapped,
+                                    writable: true,
+                                    configurable: true
+                                });
+                            },
+                            get() {
+                                return undefined;
+                            }
+                        });
+                    }
+                }
+            );
+            try {
+                failView.send(runningStatus());
+                assert.strictEqual(panelState(failView).webglDisabled, true);
+                assert.strictEqual(failLossDisposed, 1, "context-loss listener is disposed on init failure");
+                assert.strictEqual(failAddonDisposed, 1, "addon is disposed on init failure");
+                failView.assertHealthy();
+            } finally {
+                failView.close();
+            }
+        }
+    );
+
+    await scenario("source and external links require Ctrl+Click and post validated messages", async () => {
+        const providers = [];
+        const view = render(
+            getRttPanelContent("en"),
+            {},
+            {
+                beforeParse(window) {
+                    Object.defineProperty(window, "EmberProbeXterm", {
+                        configurable: true,
+                        set(bundle) {
+                            const originalRegister = bundle.Terminal.prototype.registerLinkProvider;
+                            bundle.Terminal.prototype.registerLinkProvider = function (provider) {
+                                providers.push(provider);
+                                return originalRegister.call(this, provider);
+                            };
+                            Object.defineProperty(window, "EmberProbeXterm", {
+                                value: bundle,
+                                writable: true,
+                                configurable: true
+                            });
+                        },
+                        get() {
+                            return undefined;
+                        }
+                    });
+                }
+            }
+        );
+        try {
+            view.send({
+                ...runningStatus(),
+                type: "rttPanelSnapshot",
+                channels: [
+                    {
+                        index: 0,
+                        name: "Terminal",
+                        active: true,
+                        hasInput: true,
+                        text: "assert at src/main.c:142:5 see https://example.com/rtt\r\n"
+                    }
+                ]
+            });
+            await flushChannel(view, 0);
+            assert.ok(providers.length >= 2, "both WebLinksAddon and source link provider registered");
+            const provided = await new Promise((resolve) => {
+                const collected = [];
+                let pending = providers.length;
+                for (const provider of providers) {
+                    provider.provideLinks(1, (links) => {
+                        if (Array.isArray(links)) collected.push(...links);
+                        if (--pending === 0) resolve(collected);
+                    });
+                }
+            });
+            const sourceLink = provided.find((link) => link.text === "src/main.c:142:5");
+            const webLink = provided.find((link) => link.text === "https://example.com/rtt");
+            assert.ok(sourceLink, "source link provider matched src/main.c:142:5");
+            assert.ok(webLink, "WebLinksAddon matched https://example.com/rtt");
+
+            sourceLink.activate({ ctrlKey: false, metaKey: false, preventDefault() {} }, sourceLink.text);
+            assert.strictEqual(
+                view.messages.some((message) => message.type === "rttOpenSourceLink"),
+                false,
+                "plain click does not jump away from input focus"
+            );
+            sourceLink.activate({ ctrlKey: true, metaKey: false, preventDefault() {} }, sourceLink.text);
+            assert.deepStrictEqual(view.messages.at(-1), {
+                type: "rttOpenSourceLink",
+                path: "src/main.c",
+                line: 142,
+                column: 5
+            });
+            webLink.activate({ ctrlKey: true, metaKey: false, preventDefault() {} }, webLink.text);
+            assert.deepStrictEqual(view.messages.at(-1), {
+                type: "rttOpenExternal",
+                url: "https://example.com/rtt"
+            });
+            view.assertHealthy();
+        } finally {
+            view.close();
+        }
+    });
+
+    await scenario("the host shows the tab once, reveals it, opens find and posts only to a ready page", async () => {
         const commands = [];
         const vscode = {
             commands: { executeCommand: async (...args) => commands.push(args) }
@@ -271,6 +715,12 @@ function runningStatus(overrides = {}) {
         await panel.reveal(true);
         assert.deepStrictEqual(commands.at(-1), [CONTAINER_COMMAND], "an unresolved view opens through its container");
         panel.post({ type: "rttOutput" }); // No view yet: dropped.
+        await panel.find();
+        assert.strictEqual(
+            commands.filter((args) => args[0] === CONTAINER_COMMAND).length,
+            2,
+            "find() reveals an unresolved view"
+        );
         panel.clear();
         panel.languageChanged();
 
@@ -298,32 +748,38 @@ function runningStatus(overrides = {}) {
         await listener({ type: "ready" });
         await listener({ type: "unknown" });
         await listener(null);
-        assert.deepStrictEqual(posted, [{ type: "rttPanelSnapshot", channels: [] }]);
+        assert.deepStrictEqual(posted, [{ type: "rttPanelSnapshot", channels: [] }, { type: "rttFindRequest" }]);
         panel.post({ type: "rttOutput", channel: 0, text: "late" });
+        await panel.find();
+        assert.deepStrictEqual(shows, [false], "find() focuses a resolved view");
         panel.clear();
-        assert.deepStrictEqual(posted.slice(1), [
+        assert.deepStrictEqual(posted.slice(2), [
             { type: "rttOutput", channel: 0, text: "late" },
+            { type: "rttFindRequest" },
             { type: "rttClearRequest" }
         ]);
         await panel.reveal(false);
-        assert.deepStrictEqual(shows, [false]);
+        assert.deepStrictEqual(shows, [false, false]);
         host.language = "zh";
         panel.languageChanged();
         assert.match(renders.at(-1).html, /RTT 终端/);
         panel.post({ type: "rttOutput" });
-        assert.strictEqual(posted.length, 3, "a page rebuilt in another language waits for its ready again");
+        assert.strictEqual(posted.length, 5, "a page rebuilt in another language waits for its ready again");
         disposeView();
         assert.strictEqual(listener, null);
         panel.post({ type: "rttOutput" });
-        assert.strictEqual(posted.length, 3);
+        assert.strictEqual(posted.length, 5);
     });
 
-    await scenario("panel routes validate raw keys and clear requests", async () => {
+    await scenario("panel routes validate raw keys, clear, clipboard, settings and links", async () => {
         const raw = [];
         const cleared = [];
+        const copied = [];
+        const openedExternal = [];
         const replies = [];
         const host = {
             _t: (key) => key,
+            _copyToClipboard: (text) => copied.push(text),
             _rttTerminals: {
                 sendRaw: (channel, data) => {
                     raw.push([channel, data]);
@@ -332,7 +788,19 @@ function runningStatus(overrides = {}) {
                 clearChannel: (channel) => cleared.push(channel)
             }
         };
-        const handle = createRttPanelHandler(host, { _view: { webview: { postMessage: (m) => replies.push(m) } } }, {});
+        const vscode = {
+            Uri: { parse: (url) => ({ toString: () => url }) },
+            env: { openExternal: async (uri) => openedExternal.push(uri.toString()) },
+            workspace: {
+                workspaceFolders: [],
+                getConfiguration: () => ({ get: () => true })
+            }
+        };
+        const handle = createRttPanelHandler(
+            host,
+            { _view: { webview: { postMessage: (m) => replies.push(m) } } },
+            vscode
+        );
         await handle({ type: "rttSendRaw", channel: 0, data: "a" });
         await handle({ type: "rttSendRaw", channel: 0, data: "bad" });
         for (const invalid of [
@@ -349,12 +817,36 @@ function runningStatus(overrides = {}) {
         assert.deepStrictEqual(replies[0], { type: "rttInputProblem", channel: 0, message: "refused" });
         assert.strictEqual(replies.length, 5);
         assert.ok(replies.slice(1).every((reply) => reply.message === "rtt.input.invalid"));
+
         await handle({ type: "rttClear", channel: 2 });
         await handle({ type: "rttClear", channel: "2" });
         assert.deepStrictEqual(cleared, [2]);
-        assert.deepStrictEqual(Object.keys(RTT_PANEL_ROUTES).sort(), ["ready", "rttClear", "rttSend", "rttSendRaw"]);
+
+        await handle({ type: "copyText", text: "selected" });
+        await handle({ type: "copyText", text: 123 });
+        assert.deepStrictEqual(copied, ["selected"]);
+
+        await handle({ type: "getWebviewSettings" });
+        assert.deepStrictEqual(replies.at(-1), { type: "webviewSettings", mouseWheelZoom: true });
+
+        await handle({ type: "rttOpenExternal", url: "https://example.com" });
+        await handle({ type: "rttOpenExternal", url: "javascript:alert(1)" });
+        assert.deepStrictEqual(openedExternal, ["https://example.com/"]);
+
+        await handle({ type: "rttOpenSourceLink", path: "src/main.c", line: 10 });
+
+        assert.deepStrictEqual(Object.keys(RTT_PANEL_ROUTES).sort(), [
+            "copyText",
+            "getWebviewSettings",
+            "ready",
+            "rttClear",
+            "rttOpenExternal",
+            "rttOpenSourceLink",
+            "rttSend",
+            "rttSendRaw"
+        ]);
         // A view that is gone must not break a reply.
-        await createRttPanelHandler(host, {}, {})({ type: "rttSendRaw", channel: 0, data: "bad" });
+        await createRttPanelHandler(host, {}, vscode)({ type: "rttSendRaw", channel: 0, data: "bad" });
     });
 
     console.log("RTT panel tests passed");

@@ -145,6 +145,11 @@
         "title": "EmberProbe: 选择 RTT 通道"
       },
       {
+        "command": "mcu-vscode.rttFind",
+        "title": "EmberProbe: 搜索 RTT 终端",
+        "icon": "$(search)"
+      },
+      {
         "command": "mcu-vscode.rttClearTerminal",
         "title": "EmberProbe: 清空 RTT 终端",
         "icon": "$(clear-all)"
@@ -201,12 +206,21 @@
     "menus": {
       "view/title": [
         {
+          "command": "mcu-vscode.rttFind",
+          "group": "navigation@1",
+          "when": "view == emberprobe.rttTerminal"
+        },
+        {
           "command": "mcu-vscode.rttClearTerminal",
-          "group": "navigation",
+          "group": "navigation@2",
           "when": "view == emberprobe.rttTerminal"
         }
       ],
       "commandPalette": [
+        {
+          "command": "mcu-vscode.rttFind",
+          "when": "emberprobe.rttTerminalVisible"
+        },
         {
           "command": "mcu-vscode.rttClearTerminal",
           "when": "emberprobe.rttTerminalVisible"
@@ -1405,6 +1419,8 @@
     "dist/chartHistoryWorker.js",
     "dist/sampling-timer/**/*",
     "dist/elfWorker.js",
+    "dist/rttPanelXterm.js",
+    "dist/rttPanelXterm.css",
     "src/webview/**/*",
     "resources/**/*.tar.gz",
     "resources/probe-rs/**/*",
@@ -1494,6 +1510,11 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
     "@vscode/debugadapter": "1.68.0",
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/addon-search": "0.16.0",
+    "@xterm/addon-web-links": "0.12.0",
+    "@xterm/addon-webgl": "0.19.0",
+    "@xterm/xterm": "6.0.0",
     "fast-xml-parser": "^5.11.0",
     "fzstd": "^0.1.1",
     "jsonc-parser": "3.3.1",
