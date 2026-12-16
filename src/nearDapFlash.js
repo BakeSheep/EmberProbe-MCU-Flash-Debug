@@ -1,7 +1,7 @@
 "use strict";
 
 const { normalizeAdapterSpeed } = require("./hardware/probeConnection");
-const { DEFAULT_WIFI_PORT } = require("./nearDapProtocol");
+const { DEFAULT_WIFI_PORT, FW_FEAT_SLE_RX_DMA_ACTIVE } = require("./nearDapProtocol");
 const { NearDapTransport, nearDapError } = require("./nearDapTransport");
 const { NearDapTcpBridge } = require("./nearDapTcpBridge");
 
@@ -12,6 +12,9 @@ const NEAR_DAP_FLASH_SPEED_KHZ = 8000;
 const NEAR_DAP_FLASH_SLE_INTERVAL = 0x20;
 // Only a confirmed DMA relay can use the shorter OpenOCD round trip.
 const NEAR_DAP_DMA_FLASH_INTERVAL = 0x0c;
+// Long-lived Debug/RTT sessions use a gentler 2.50 ms DMA interval (and stay at 4.00 ms on weak RSSI).
+const NEAR_DAP_DEBUG_DMA_SLE_INTERVAL = 0x14;
+const NEAR_DAP_STRONG_RSSI_DBM = -75;
 const NEAR_DAP_MAX_SLE_INTERVAL = 0x0c80;
 // Upstream OpenOCD's cmsis_dap_tcp.c checks CRT `errno == EAGAIN` instead of `WSAGetLastError() == WSAEWOULDBLOCK`
 // on Windows, causing cmsis_dap_flush_read() to execute all 64 startup drain loops at max(10ms, min_timeout) each.
@@ -50,11 +53,22 @@ function flashSleIntervalFor(options = {}) {
     return NEAR_DAP_FLASH_SLE_INTERVAL;
 }
 
+function isWeakSleRssi(rssi) {
+    return typeof rssi === "number" && rssi < 0 && rssi < NEAR_DAP_STRONG_RSSI_DBM;
+}
+
 function dmaFlashIntervalFor(options) {
     if (resolveNearDapFlashMode(options) !== "sle") return 0;
     const slots = Number(options.sleInterval);
     if (!Number.isInteger(slots) || slots === NEAR_DAP_FLASH_SLE_INTERVAL) return NEAR_DAP_DMA_FLASH_INTERVAL;
     return Math.min(NEAR_DAP_MAX_SLE_INTERVAL, Math.max(slots, NEAR_DAP_DMA_FLASH_INTERVAL));
+}
+
+function dmaDebugIntervalFor(options) {
+    if (resolveNearDapFlashMode(options) !== "sle") return 0;
+    const slots = Number(options.sleInterval);
+    if (!Number.isInteger(slots) || slots === NEAR_DAP_FLASH_SLE_INTERVAL) return NEAR_DAP_DEBUG_DMA_SLE_INTERVAL;
+    return Math.min(NEAR_DAP_MAX_SLE_INTERVAL, Math.max(slots, NEAR_DAP_DEBUG_DMA_SLE_INTERVAL));
 }
 
 function formatNearDapFlashDisplay(mode, options = {}) {
@@ -84,7 +98,7 @@ function logicalNearDapEndpoint(options = {}) {
 /**
  * Exposes a CMSIS-DAP TCP endpoint for OpenOCD flashing:
  * - Wi-Fi mode connects directly to the WS63 TCP DAP server (port 4441).
- * - SLE and wired modes open a NearDapTransport (with a >= 4.00 ms SLE interval in SLE mode) and
+ * - SLE and wired modes open a NearDapTransport (1.50 ms for a DMA relay, otherwise >= 4.00 ms) and
  *   start a temporary localhost NearDapTcpBridge, guaranteeing teardown in `finally`.
  */
 async function withNearDapFlashEndpoint(options, task) {
@@ -137,8 +151,36 @@ async function withNearDapFlashEndpoint(options, task) {
 
     let bridge = null;
     try {
-        const status = await transport.open();
-        bridge = createBridge({ transport, host: "127.0.0.1", port: 0 });
+        let status = await transport.open();
+        if (
+            mode === "sle" &&
+            isWeakSleRssi(status?.sleRssi) &&
+            status.connInterval < NEAR_DAP_FLASH_SLE_INTERVAL &&
+            typeof transport.setConnInterval === "function"
+        ) {
+            const relaxed = await transport.setConnInterval(NEAR_DAP_FLASH_SLE_INTERVAL).catch(() => null);
+            if (relaxed?.ok && relaxed.status) status = relaxed.status;
+        }
+        bridge = createBridge({
+            transport,
+            host: "127.0.0.1",
+            port: 0,
+            // Three requests matched four on the H750 with less queue pressure.
+            negotiatedLimit: mode === "sle" ? 3 : 1,
+            async pipelineReady() {
+                const current = await transport.queryStatus();
+                return Boolean(
+                    current?.hostReady &&
+                    current.pipelined &&
+                    current.txPhy === "4M" &&
+                    current.baudrate === 2000000 &&
+                    current.packetSize === 1024 &&
+                    current.connInterval === NEAR_DAP_DMA_FLASH_INTERVAL &&
+                    !isWeakSleRssi(current.sleRssi) &&
+                    (current.features & FW_FEAT_SLE_RX_DMA_ACTIVE) !== 0
+                );
+            }
+        });
         const port = await bridge.start();
         return await task({
             mode,
@@ -207,7 +249,7 @@ async function openNearDapOpenOcdEndpoint(options = {}) {
         peerSave: options.peerSave,
         highBaudrate: options.highBaudrate,
         sleInterval: flashSleIntervalFor(options),
-        sleRxDmaInterval: dmaFlashIntervalFor(options),
+        sleRxDmaInterval: dmaDebugIntervalFor(options),
         linkWaitMs: options.linkWaitMs,
         clock: options.clock,
         portFactory: options.portFactory
@@ -215,7 +257,16 @@ async function openNearDapOpenOcdEndpoint(options = {}) {
 
     let bridge = null;
     try {
-        const status = await transport.open();
+        let status = await transport.open();
+        if (
+            mode === "sle" &&
+            isWeakSleRssi(status?.sleRssi) &&
+            status.connInterval < NEAR_DAP_FLASH_SLE_INTERVAL &&
+            typeof transport.setConnInterval === "function"
+        ) {
+            const relaxed = await transport.setConnInterval(NEAR_DAP_FLASH_SLE_INTERVAL).catch(() => null);
+            if (relaxed?.ok && relaxed.status) status = relaxed.status;
+        }
         bridge = createBridge({ transport, host: "127.0.0.1", port: 0 });
         const port = await bridge.start();
         let closed = false;
@@ -289,12 +340,16 @@ module.exports = {
     NEAR_DAP_FLASH_PROBE,
     NEAR_DAP_FLASH_SPEED_KHZ,
     NEAR_DAP_FLASH_SLE_INTERVAL,
+    NEAR_DAP_DEBUG_DMA_SLE_INTERVAL,
+    NEAR_DAP_STRONG_RSSI_DBM,
     NEAR_DAP_TCP_WIN32_MIN_TIMEOUT_MS,
     NEAR_DAP_TCP_MIN_TIMEOUT_MS,
     resolveNearDapFlashMode,
     resolveNearDapSerialPort,
     tcpMinTimeoutMsFor,
     flashSleIntervalFor,
+    dmaDebugIntervalFor,
+    isWeakSleRssi,
     formatNearDapFlashDisplay,
     logicalNearDapEndpoint,
     nearDapFlashAuthorizationIdentity,

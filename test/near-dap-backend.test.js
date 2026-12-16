@@ -18,9 +18,15 @@ const { NearDapTcpBridge } = require("../src/nearDapTcpBridge");
 const {
     NEAR_DAP_FLASH_SLE_INTERVAL,
     NEAR_DAP_FLASH_SPEED_KHZ,
+    NEAR_DAP_DEBUG_DMA_SLE_INTERVAL,
+    NEAR_DAP_STRONG_RSSI_DBM,
     NEAR_DAP_TCP_WIN32_MIN_TIMEOUT_MS,
     flashSleIntervalFor,
-    tcpMinTimeoutMsFor
+    dmaDebugIntervalFor,
+    isWeakSleRssi,
+    tcpMinTimeoutMsFor,
+    withNearDapFlashEndpoint,
+    openNearDapOpenOcdEndpoint
 } = require("../src/nearDapFlash");
 const { TCP_REQ_TYPE, TCP_RSP_TYPE, TCP_SIGNATURE, encodeTcpDapPacket } = require("../src/nearDapProtocol");
 const { LiveWatchController } = require("../src/services/liveWatchController");
@@ -116,6 +122,57 @@ function sendTcpDap(socket, req) {
 }
 
 (async () => {
+    await scenario("TCP pipeline requires an offer and matching echo for each connection", async () => {
+        let pings = 0;
+        const bridge = new NearDapTcpBridge({
+            negotiatedLimit: 4,
+            async pipelineReady() {
+                pings++;
+                if (pings === 4) throw new Error("PING timeout");
+                return pings !== 1;
+            },
+            transport: {
+                packetSize: 1024,
+                packetCount: 6,
+                async dapExchange(req) {
+                    if (req[0] === 3) return Buffer.from([3, 0]);
+                    assert.strictEqual(req.length, 2);
+                    return req[1] === 255 ? Buffer.from([0, 2, 0, 4]) : Buffer.from([0, 1, 6]);
+                }
+            }
+        });
+        const tag = Buffer.from([0x44, 0x41, 0x50, 0x50, 1]);
+        const port = await bridge.start();
+        try {
+            for (const [ready, legacy] of [
+                [false, false],
+                [true, false],
+                [true, true],
+                [false, false]
+            ]) {
+                const sock = net.createConnection({ host: "127.0.0.1", port });
+                try {
+                    const count = Buffer.from([0, 254]);
+                    const echo = Buffer.concat([count, tag]);
+                    assert.strictEqual((await sendTcpDap(sock, echo)).payload[2], 1);
+                    const size = await sendTcpDap(sock, Buffer.from([0, 255]));
+                    assert.deepStrictEqual(size.payload.subarray(4), ready ? tag : Buffer.alloc(0));
+                    await sendTcpDap(sock, Buffer.from([0, 240]));
+                    const limit = ready && !legacy ? 4 : 1;
+                    assert.strictEqual((await sendTcpDap(sock, legacy ? count : echo)).payload[2], limit);
+                    assert.strictEqual((await sendTcpDap(sock, echo)).payload[2], limit);
+                    await sendTcpDap(sock, Buffer.from([0, 255]));
+                } finally {
+                    sock.destroy();
+                    await waitFor(() => bridge._isIdle());
+                }
+            }
+            assert.strictEqual(pings, 4);
+        } finally {
+            await bridge.stop();
+        }
+    });
+
     await runBackendContractSuite(
         "near-dap",
         (host, modules) => createNearDapBackend(host, { ...modules, isSerialAvailable: () => true }),
@@ -1280,6 +1337,147 @@ function sendTcpDap(socket, req) {
                     code: "PROBE_CONFIGURATION_CHANGED"
                 });
                 assert.strictEqual(nearDap.facets.sampling.canKeepSession({ session: debugSession }), false);
+            }
+        }
+    );
+
+    await scenario(
+        "Weak SLE RSSI relaxes Debug/RTT and Flash intervals to 4.00 ms, gates Flash pipelining to w=1, and NearDapTcpBridge records transport errors",
+        async () => {
+            assert.strictEqual(NEAR_DAP_DEBUG_DMA_SLE_INTERVAL, 0x14);
+            assert.strictEqual(NEAR_DAP_STRONG_RSSI_DBM, -75);
+            assert.strictEqual(dmaDebugIntervalFor({ mode: "sle" }), 0x14);
+            assert.strictEqual(dmaDebugIntervalFor({ mode: "sle", sleInterval: 0x20 }), 0x14);
+            assert.strictEqual(dmaDebugIntervalFor({ mode: "sle", sleInterval: 0x28 }), 0x28);
+            assert.strictEqual(isWeakSleRssi(-90), true);
+            assert.strictEqual(isWeakSleRssi(-76), true);
+            assert.strictEqual(isWeakSleRssi(-75), false);
+            assert.strictEqual(isWeakSleRssi(-35), false);
+            assert.strictEqual(isWeakSleRssi(null), false);
+            assert.strictEqual(isWeakSleRssi(0), false);
+
+            // 1) openNearDapOpenOcdEndpoint uses 2.50 ms DMA interval on strong signal and steps up to 4.00 ms on weak RSSI.
+            const seenDebugOpts = [];
+            const setIntvCalls = [];
+            const strongEndpoint = await openNearDapOpenOcdEndpoint({
+                mode: "sle",
+                port: "COM17",
+                transportFactory: (opts) => {
+                    seenDebugOpts.push(opts);
+                    return {
+                        packetSize: 1024,
+                        open: async () => ({
+                            localMac: "E2BB006329A6",
+                            connInterval: opts.sleRxDmaInterval,
+                            sleRssi: -52
+                        }),
+                        setConnInterval: async (slots) => {
+                            setIntvCalls.push(slots);
+                            return { ok: true, status: { connInterval: slots, sleRssi: -52 } };
+                        },
+                        dapExchange: async (req) => Buffer.from([req[0], 0x00]),
+                        close: async () => {}
+                    };
+                }
+            });
+            assert.strictEqual(seenDebugOpts[0].sleRxDmaInterval, NEAR_DAP_DEBUG_DMA_SLE_INTERVAL);
+            assert.strictEqual(strongEndpoint.status.connInterval, 0x14);
+            assert.deepStrictEqual(setIntvCalls, []);
+            await strongEndpoint.close();
+
+            const weakEndpoint = await openNearDapOpenOcdEndpoint({
+                mode: "sle",
+                port: "COM17",
+                transportFactory: (opts) => ({
+                    packetSize: 1024,
+                    open: async () => ({
+                        localMac: "E2BB006329A6",
+                        connInterval: opts.sleRxDmaInterval,
+                        sleRssi: -90
+                    }),
+                    setConnInterval: async (slots) => {
+                        setIntvCalls.push(slots);
+                        return { ok: true, status: { connInterval: slots, sleRssi: -90 } };
+                    },
+                    dapExchange: async (req) => Buffer.from([req[0], 0x00]),
+                    close: async () => {}
+                })
+            });
+            assert.deepStrictEqual(setIntvCalls, [NEAR_DAP_FLASH_SLE_INTERVAL]);
+            assert.strictEqual(weakEndpoint.status.connInterval, NEAR_DAP_FLASH_SLE_INTERVAL);
+            await weakEndpoint.close();
+
+            // 2) withNearDapFlashEndpoint gates pipelineReady() off when sleRssi < -75 dBm.
+            let capturedPipelineReady = null;
+            let currentRssi = -50;
+            const flashSetIntv = [];
+            await withNearDapFlashEndpoint(
+                {
+                    mode: "sle",
+                    port: "COM17",
+                    transportFactory: () => ({
+                        packetSize: 1024,
+                        open: async () => ({
+                            localMac: "E2BB006329A6",
+                            connInterval: 0x0c,
+                            sleRssi: -90
+                        }),
+                        setConnInterval: async (slots) => {
+                            flashSetIntv.push(slots);
+                            return { ok: true, status: { connInterval: slots, sleRssi: -90 } };
+                        },
+                        queryStatus: async () => ({
+                            hostReady: true,
+                            pipelined: true,
+                            txPhy: "4M",
+                            baudrate: 2000000,
+                            packetSize: 1024,
+                            connInterval: 0x0c,
+                            sleRssi: currentRssi,
+                            features: 1 << 10 // FW_FEAT_SLE_RX_DMA_ACTIVE
+                        }),
+                        dapExchange: async (req) => Buffer.from([req[0], 0x00]),
+                        close: async () => {}
+                    }),
+                    bridgeFactory: (opts) => {
+                        capturedPipelineReady = opts.pipelineReady;
+                        return { start: async () => 49154, stop: async () => {} };
+                    }
+                },
+                async (ep) => {
+                    assert.deepStrictEqual(flashSetIntv, [NEAR_DAP_FLASH_SLE_INTERVAL]);
+                    assert.strictEqual(ep.status.connInterval, NEAR_DAP_FLASH_SLE_INTERVAL);
+                    assert.strictEqual(await capturedPipelineReady(), true, "strong RSSI allows flash pipelining");
+                    currentRssi = -90;
+                    assert.strictEqual(await capturedPipelineReady(), false, "weak RSSI gates flash pipelining off");
+                }
+            );
+
+            // 3) NearDapTcpBridge captures transport failure in lastError and notifies onError before closing socket.
+            const bridgeErrors = [];
+            const errBridge = new NearDapTcpBridge({
+                onError: (err) => bridgeErrors.push(err),
+                transport: {
+                    packetSize: 512,
+                    async dapExchange() {
+                        throw Object.assign(new Error("SLE command timeout"), { code: "NEARDAP_TIMEOUT" });
+                    }
+                }
+            });
+            const errPort = await errBridge.start();
+            try {
+                const client = await new Promise((resolve, reject) => {
+                    const s = net.createConnection({ host: "127.0.0.1", port: errPort }, () => resolve(s));
+                    s.once("error", reject);
+                });
+                const closedPromise = new Promise((resolve) => client.once("close", resolve));
+                client.write(encodeTcpDapPacket(Buffer.from([0x00, 0xfe]), TCP_REQ_TYPE));
+                await closedPromise;
+                assert.strictEqual(bridgeErrors.length, 1);
+                assert.strictEqual(bridgeErrors[0].code, "NEARDAP_TIMEOUT");
+                assert.strictEqual(errBridge.lastError?.code, "NEARDAP_TIMEOUT");
+            } finally {
+                await errBridge.stop();
             }
         }
     );

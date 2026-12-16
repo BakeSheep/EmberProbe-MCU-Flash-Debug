@@ -44,10 +44,14 @@ const {
     FW_FEAT_SLE_RX_DMA,
     FW_FEAT_SLE_RX_DMA_ACTIVE,
     STREAM_FLAG_AUTO_ATTACH,
+    STREAM_MEM_BATCH_ENTRY_SIZE,
+    STREAM_MEM_BATCH_REQ_HDR_SIZE,
     STREAM_MEM_OP_READ,
     STREAM_MEM_OP_WRITE,
     STREAM_STATUS_OK,
     STREAM_STATUS_SWD_FAIL,
+    STREAM_SUBCMD_MEM_OP,
+    STREAM_SUBCMD_MEM_OP_BATCH,
     STREAM_SUBCMD_STATS,
     STREAM_SUBCMD_STOP,
     BinFrameParser,
@@ -69,6 +73,7 @@ const {
 const BIN_FLAG_NATIVE_DAP = 0x01;
 const ROLE_RE = /^\+E5ROLE:([A-Z]+),([A-Z]+),([A-Z]+),([0-9A-F]{12}),([0-9A-F]{12})$/;
 const BIN_OK_RE = /^\+E5BIN:OK,(\d+),(\d+)$/;
+const IDEMPOTENT_DAP_CMDS = new Set([0x00, 0x01, 0x02, 0x03, 0x04, 0x11, 0x13]);
 
 function nearDapError(code, message, extra = {}) {
     return Object.assign(new Error(message), { code, ...extra });
@@ -76,6 +81,44 @@ function nearDapError(code, message, extra = {}) {
 
 function makeKey(msgType, seq) {
     return ((msgType & 0xff) << 16) | (seq & 0xffff);
+}
+
+/**
+ * Returns true when a STREAM_CTRL payload is strictly side-effect-free / idempotent so it can
+ * safely allocate a fresh UART sequence number after a timeout or sequence desynchronization.
+ * STREAM_START and any write-bearing MEM_OP/MEM_BATCH are never treated as idempotent.
+ * @param {Buffer | Uint8Array} payload
+ */
+function isIdempotentStreamCtrl(payload) {
+    if (!payload || payload.length < 1) return false;
+    const sub = payload[0];
+    if (sub === STREAM_SUBCMD_STOP || sub === STREAM_SUBCMD_STATS) return true;
+    if (sub === STREAM_SUBCMD_MEM_OP) {
+        return payload.length >= 2 && payload[1] === STREAM_MEM_OP_READ;
+    }
+    if (sub === STREAM_SUBCMD_MEM_OP_BATCH) {
+        if (payload.length < STREAM_MEM_BATCH_REQ_HDR_SIZE) return false;
+        const count = payload[1];
+        if (count < 1 || payload.length < STREAM_MEM_BATCH_REQ_HDR_SIZE + count * STREAM_MEM_BATCH_ENTRY_SIZE) {
+            return false;
+        }
+        for (let i = 0; i < count; i++) {
+            if (payload[STREAM_MEM_BATCH_REQ_HDR_SIZE + i * STREAM_MEM_BATCH_ENTRY_SIZE] !== STREAM_MEM_OP_READ) {
+                return false;
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
+/**
+ * Returns true when a CMSIS-DAP packet is safe to re-sequence after a timeout-induced
+ * in-flight expiry (configuration/info/connect commands only; never transfer/write commands).
+ * @param {Buffer | Uint8Array} packet
+ */
+function isIdempotentDapCmd(packet) {
+    return Boolean(packet && packet.length >= 1 && IDEMPOTENT_DAP_CMDS.has(packet[0]));
 }
 
 /**
@@ -226,54 +269,37 @@ class NearDapTransport {
         this._startRxLoop();
 
         let targetInterval = this.targetSleInterval;
-        if (status.protoVer >= 2) {
-            const nonce = crypto.randomBytes(8);
-            const features = status.features || 0;
+        const v2 = status.protoVer >= 2;
+        const needsHost = this.wireless && status.activeRole !== "HOST";
+        if (v2 && needsHost) await this._beginBinarySession(0);
+        if (needsHost) {
+            const res = await this._binCommandActive(BIN_CMD_SET_ROLE, Buffer.from([BIN_ROLE_HOST, 0]), 1500);
+            if (!res || res.status !== BIN_STATUS_OK || res.payload.length < BIN_STATUS_PAYLOAD_SIZE) {
+                throw nearDapError("NEARDAP_STATUS", "Near-DAP did not acknowledge the HOST role");
+            }
+            status = parseBinStatus(res.payload);
+            if (status.activeRole !== "HOST") {
+                throw nearDapError("NEARDAP_STATUS", "Near-DAP did not switch to HOST");
+            }
+            this._applyStatusMeta(status);
+        }
+        if (v2) {
             let flags = 0;
-            if (!this.wireless && features & FW_FEAT_WIRED_SESSION_PAUSE) flags = BIN_SESSION_FLAG_WIRED;
-            if (this.wireless && status.baudrate === 2000000 && features & FW_FEAT_SLE_RX_DMA) {
+            if (!this.wireless && status.features & FW_FEAT_WIRED_SESSION_PAUSE) flags = BIN_SESSION_FLAG_WIRED;
+            if (this.wireless && status.baudrate === 2000000 && status.features & FW_FEAT_SLE_RX_DMA) {
                 flags = BIN_SESSION_FLAG_SLE_RX_DMA;
             }
-            let sessionPayload = flags ? Buffer.concat([nonce, Buffer.from([flags])]) : nonce;
-            let fellBackLegacyNonce = false;
-            for (let attempt = 0; attempt < 3; attempt++) {
-                const res = await this._binCommandActive(BIN_CMD_NEW_SESSION, sessionPayload, 500);
-                if (
-                    flags === BIN_SESSION_FLAG_SLE_RX_DMA &&
-                    !fellBackLegacyNonce &&
-                    res?.status === BIN_STATUS_OK &&
-                    res.payload.equals(nonce)
-                ) {
-                    // The first PING describes the previous session. RX DMA can
-                    // fall back to IRQ even when the firmware advertises support.
+            // Reattaching to a binary TARGET already established a plain session.
+            // A fresh nonce after SET_ROLE lets the firmware re-evaluate RX DMA.
+            if (!needsHost || flags) {
+                const accepted = await this._beginBinarySession(flags);
+                if (accepted && flags === BIN_SESSION_FLAG_SLE_RX_DMA) {
                     const current = await this.queryStatus();
                     if (current) status = current;
                     if (this.sleRxDmaInterval && current?.features & FW_FEAT_SLE_RX_DMA_ACTIVE) {
                         targetInterval = this.sleRxDmaInterval;
                     }
                 }
-                if (!res || res.status === BIN_STATUS_OK || res.status === BIN_STATUS_UNKNOWN_CMD) break;
-                if (res.status === BIN_STATUS_PARAM_ERR && flags && !fellBackLegacyNonce) {
-                    fellBackLegacyNonce = true;
-                    sessionPayload = nonce;
-                    continue;
-                }
-                if (res.status === BIN_STATUS_BUSY && attempt < 2) {
-                    await this._sleep(50);
-                    continue;
-                }
-                throw nearDapError(
-                    "NEARDAP_STATUS",
-                    `Near-DAP NEW_SESSION failed (status=0x${res.status.toString(16).toUpperCase()})`
-                );
-            }
-        }
-
-        if (this.wireless && status.activeRole !== "HOST") {
-            const res = await this._binCommandActive(BIN_CMD_SET_ROLE, Buffer.from([BIN_ROLE_HOST, 0]), 1500);
-            if (res && res.payload.length >= BIN_STATUS_PAYLOAD_SIZE) {
-                status = parseBinStatus(res.payload);
-                this._applyStatusMeta(status);
             }
         }
 
@@ -340,6 +366,10 @@ class NearDapTransport {
                     this._applyStatusMeta(status);
                 }
             }
+            const weakRssi = typeof status.sleRssi === "number" && status.sleRssi < 0 && status.sleRssi < -75;
+            if (weakRssi && this.targetSleInterval > 0 && targetInterval < this.targetSleInterval) {
+                targetInterval = this.targetSleInterval;
+            }
             if (status.pipelined && targetInterval > 0 && status.connInterval !== targetInterval && !this._closed) {
                 const updated = await this.setConnInterval(targetInterval);
                 if (updated.ok && updated.status) status = updated.status;
@@ -348,6 +378,30 @@ class NearDapTransport {
 
         this.lastStatus = status;
         return status;
+    }
+
+    async _beginBinarySession(flags) {
+        const nonce = crypto.randomBytes(8);
+        let payload = flags ? Buffer.concat([nonce, Buffer.from([flags])]) : nonce;
+        for (let attempt = 0; attempt < 3; attempt++) {
+            const res = await this._binCommandActive(BIN_CMD_NEW_SESSION, payload, 500);
+            if (res?.status === BIN_STATUS_UNKNOWN_CMD) return false;
+            if (res?.status === BIN_STATUS_OK && res.payload.equals(nonce)) return payload.length === 9;
+            if (res?.status === BIN_STATUS_PARAM_ERR && payload.length === 9) {
+                payload = nonce;
+                continue;
+            }
+            if (res?.status === BIN_STATUS_BUSY && attempt < 2) {
+                await this._sleep(50);
+                continue;
+            }
+            if (!res) continue;
+            throw nearDapError(
+                "NEARDAP_STATUS",
+                `Near-DAP NEW_SESSION failed (status=0x${res.status.toString(16).toUpperCase()})`
+            );
+        }
+        throw nearDapError("NEARDAP_TIMEOUT", "Near-DAP did not acknowledge the new binary session");
     }
 
     _applyStatusMeta(status) {
@@ -769,14 +823,36 @@ class NearDapTransport {
                 throw nearDapError("NEARDAP_PROTOCOL", "Autonomous streaming requires high-speed binary UART mode");
             }
             const cmd = this.wireless ? BIN_CMD_STREAM_CTRL_SLE : BIN_CMD_STREAM_CTRL_WIRED;
-            const seq = this._allocSeq();
+            const idempotent = isIdempotentStreamCtrl(payload);
+            let seq = this._allocSeq();
             let lastStatus = null;
-            for (let attempt = 0; attempt < retries; attempt++) {
+            let sawTimeout = false;
+            let crcErrors = 0;
+            let resyncBudget = this.wireless && idempotent ? 1 : 0;
+            let totalAttempts = retries;
+            for (let attempt = 0; attempt < totalAttempts; attempt++) {
                 const res = await this._binCommandActive(cmd, payload, timeoutMs, seq);
-                if (!res) continue;
+                if (!res) {
+                    sawTimeout = true;
+                    continue;
+                }
                 lastStatus = res.status;
                 if (res.status === BIN_STATUS_OK && res.payload.length > 0) return res.payload;
                 if (res.status === BIN_STATUS_CRC_ERR) {
+                    crcErrors++;
+                    if (this.wireless && idempotent && (sawTimeout || crcErrors >= 2)) {
+                        // On initial seq desync (two CRC NACKs without a prior timeout), send a quick
+                        // PING to advance idle expected_seq on both legacy and updated Host firmware.
+                        if (!sawTimeout && crcErrors >= 2) {
+                            await this._binCommandActive(BIN_CMD_PING, Buffer.alloc(0), 250).catch(() => null);
+                        }
+                        seq = this._allocSeq();
+                        sawTimeout = false;
+                        if (attempt + 1 >= totalAttempts && resyncBudget > 0) {
+                            resyncBudget--;
+                            totalAttempts++;
+                        }
+                    }
                     await this._sleep(5);
                     continue;
                 }
@@ -840,7 +916,20 @@ class NearDapTransport {
         }
         let parsed = null;
         for (let attempt = 0; attempt < 2; attempt++) {
-            const rsp = await this._streamCtrlExchange(req, 2000);
+            let rsp;
+            try {
+                rsp = await this._streamCtrlExchange(req, 2000);
+            } catch (error) {
+                if (error?.code === "NEARDAP_TIMEOUT" && !this._closed && this._binaryMode) {
+                    // Best-effort reconcile: if START reached Target but its reply was lost over the air,
+                    // stop the orphan stream so subsequent retries or callers do not hit STREAM_STATUS_BUSY.
+                    const stats = await this.streamTargetStats().catch(() => null);
+                    if (stats?.running) {
+                        await this.streamStop({ timeoutMs: 1000, retries: 1 }).catch(() => {});
+                    }
+                }
+                throw error;
+            }
             parsed = parseStreamStartRsp(rsp);
             if (parsed.status === STREAM_STATUS_OK) break;
             if (parsed.status === 3 && attempt === 0) {
@@ -981,12 +1070,15 @@ class NearDapTransport {
         const timeouts = this.wireless
             ? slowCmd
                 ? [1000, 1500, 2000]
-                : [450, 800, 1250]
+                : [600, 900, 1500]
             : slowCmd
               ? [600, 1000, 1500]
               : [250, 500, 800];
-        const seq = this._allocSeq();
+        const idempotent = this.wireless && isIdempotentDapCmd(trimmed);
+        let seq = this._allocSeq();
         let crcRetries = 0;
+        let sawTimeout = false;
+        let resyncBudget = idempotent ? 2 : 0;
 
         for (let attempt = 0; attempt < timeouts.length; attempt++) {
             const res = await this._binCommandActive(cmd, trimmed, timeouts[attempt], seq);
@@ -997,6 +1089,11 @@ class NearDapTransport {
                 }
                 if (res.status === BIN_STATUS_CRC_ERR && crcRetries < 8) {
                     crcRetries++;
+                    if (sawTimeout && resyncBudget > 0) {
+                        seq = this._allocSeq();
+                        resyncBudget--;
+                        sawTimeout = false;
+                    }
                     attempt--;
                     if (crcRetries > 2) await this._sleep(2);
                     continue;
@@ -1006,6 +1103,7 @@ class NearDapTransport {
                     `Near-DAP command 0x${trimmed[0].toString(16)} failed (0x${res.status.toString(16)})`
                 );
             }
+            sawTimeout = true;
             if (attempt + 1 < timeouts.length) await this._sleep(20);
         }
         throw nearDapError("NEARDAP_TIMEOUT", `Near-DAP CMSIS-DAP command 0x${trimmed[0].toString(16)} timed out`);
@@ -1035,4 +1133,4 @@ class NearDapTransport {
     }
 }
 
-module.exports = { NearDapTransport, nearDapError };
+module.exports = { NearDapTransport, nearDapError, isIdempotentStreamCtrl, isIdempotentDapCmd };

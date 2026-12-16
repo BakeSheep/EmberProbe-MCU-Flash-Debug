@@ -106,6 +106,12 @@ flowchart TD
   - `openocdRunner.js`、`openocd/index.js` 与 `bridgedFacets.js` 共用 `src/hardware/openocdFlashExec.js` 的命令生成、verify Tcl、时钟跟踪与结果判定，以及 `src/hardware/openocdDiagnostics.js` 的逐运行实例 `createTcpPeekDrainFilter`。
   - 无线、串口或网络 CMSIS-DAP-TCP 桥接后端直接调用 `createBridgedOpenOcdFacets(host, config)`，复用统一 `flash`（含侧栏下载与完整 Agent 烧录/校验）、`debug`（由 `BridgedOpenOcdWrapper` 统一管理开桥、内部会话、并发停止共享、晚到取消与 `PROBE_EXIT_UNCONFIRMED` 传播）及 `rtt` 分面。
   - 所有桥接专属选项（`cmsisDapTcp`、`resetConfig`、`allowFlashSpeedBoost`、`allowHighRtt`、`skipWorkAreaBackup` 以及 Windows `peek_socket` 10035 配对过滤）均受 `isVerifiedBridgedTcp` 门禁保护，**仅在已验证的 TCP 桥接上下文生效**，普通 USB OpenOCD 即使误传上述参数也保持原行为与 `-work-area-backup 1`。
+- **Near-DAP 串口 / 无线链路稳健性不变量（`src/nearDapSerial.js`、`src/nearDapTransport.js`、`src/nearDapStreamWatchdog.js`、`src/nearDapStreamOps.js`、`src/nearDapFlash.js`）**：
+  - `Win32SerialPort` 保留规避 CH341S64 驱动 DPC 蓝屏的非阻塞 `COMMTIMEOUTS`，将 `ReadFile` 与 `WaitCommEvent` 分离到独立 `OVERLAPPED`/事件句柄；在等待空转或超时后通过 `ClearCommError(cbInQue)` 兜底抢救已入队字节、`flushInput()` 显式取消挂起等待、限制同步空转次数。
+  - `NearDapTransport` 仅对严格幂等命令（`STOP`、`STATS`、纯读 `MEM_OP`/`MEM_BATCH` 与非传输类 DAP 查询）在超时后允许换发新 `seq` 与独立重同步预算，绝不对 `START` 或任何写事务盲目换序重发；`streamStart` 超时后自动探测并清理孤儿流。
+  - `NearDapStreamWatchdog` 独立监测保活状态与实际 `STREAM_DATA` 到达时间（静默阈值 `>= 2500 ms`），不再吞掉 `queryStatus()` 的 `null`/异常/非 `READY` 状态；在 `30 s` 滑动窗口内执行最多 3 次有限自动恢复（含最长 `4 s` SLE 链路等待与 `neardap_stream_recovered` gap 上报），耗尽后通过 `NEARDAP_STREAM_STALLED` / `NEARDAP_SLE_LINK` 明确断线，防止永久卡死在 `0 Hz`。
+  - 混合模式宿主轮询（含静态溢出项与指针/C++ `RuntimeObjectReader` 对象）在固件声明 `FW_FEAT_STREAM_MEM_BATCH` 时优先走不停流内联批量读（`executeInlineHybridPoll`），仅在固件拒绝或忙时回退 `_withSwdBus`。
+  - 桥接 OpenOCD 端点按实测 `sleRssi` 分级调度：长时 Debug/RTT 在强信号下采用 `2.50 ms`（`0x14`）DMA 间隔，当 `sleRssi < -75 dBm` 时 Debug/RTT 与 Flash 均自动放宽至 `4.00 ms`（`0x20`）且 Flash 流水线门控回退至单窗口（`w=1`）。
 
 ## 核心不变量与安全边界
 

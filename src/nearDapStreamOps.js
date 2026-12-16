@@ -5,6 +5,7 @@ const {
     FW_FEAT_BIN_SELF_RECOVERY,
     FW_FEAT_STREAM_MEM_BATCH,
     FW_FEAT_STREAM_MEM_OP,
+    STREAM_MEM_BATCH_MAX_OPS,
     STREAM_MEM_OP_EXPECT,
     STREAM_MEM_OP_READ,
     STREAM_MEM_OP_WRITE,
@@ -23,6 +24,8 @@ const ALLOWED_SCALAR_BYTES = new Set([1, 2, 4, 8]);
 const DEFAULT_STREAM_KEEPALIVE_MS = 5000;
 const MAX_CACHED_RUNTIME_PLANS = 64;
 const INLINE_SINGLE_PERIPHERAL_READ_MAX = 6;
+const INLINE_HYBRID_POLL_MIN_BUDGET_MS = 600;
+const INLINE_HYBRID_FALLBACK_CODE = "NEARDAP_INLINE_HYBRID_FALLBACK";
 
 /**
  * Validates and normalizes scalar write requests for Near-DAP (1/2/4/8 B naturally/word-aligned).
@@ -867,6 +870,205 @@ async function executePeripheralTransaction(session, { reads, writes, epoch, dea
     });
 }
 
+function canUseInlineHybridPoll(session) {
+    return (
+        Boolean(session?._stream) &&
+        Boolean(session.transport?.streamActive) &&
+        session._inlineMemBatchSupported !== false &&
+        typeof session.transport?.streamMemBatch === "function" &&
+        ((session.statusInfo?.features || 0) & FW_FEAT_STREAM_MEM_BATCH) !== 0
+    );
+}
+
+function splitRangeToInlineReadOps(address, size) {
+    if (
+        !Number.isSafeInteger(address) ||
+        !Number.isSafeInteger(size) ||
+        size < 1 ||
+        address < 0 ||
+        address + size > 0x100000000
+    ) {
+        throw nearDapError("NEARDAP_INVALID_ARG", "Invalid Near-DAP inline read range");
+    }
+    const ops = [];
+    let cur = address >>> 0;
+    let rem = size;
+    while (rem > 0) {
+        let unit = 1;
+        if (rem >= 4 && cur % 4 === 0) unit = 4;
+        else if (rem >= 2 && cur % 2 === 0) unit = 2;
+        ops.push({ op: STREAM_MEM_OP_READ, size: unit, addr: cur, value: 0 });
+        cur = (cur + unit) >>> 0;
+        rem -= unit;
+    }
+    return ops;
+}
+
+function createInlineHybridSwdAdapter(session, { guard, deadline }) {
+    const remainingMs = () => Math.max(250, Math.min(1500, deadline - session._nowMs()));
+    const readRanges = async (ranges) => {
+        if (!Array.isArray(ranges) || !ranges.length) return [];
+        const allOps = [];
+        const spans = [];
+        for (const range of ranges) {
+            const ops = splitRangeToInlineReadOps(range.address, range.size);
+            spans.push({ start: allOps.length, count: ops.length, size: range.size });
+            for (const op of ops) allOps.push(op);
+        }
+        const values = new Array(allOps.length);
+        for (let offset = 0; offset < allOps.length; offset += STREAM_MEM_BATCH_MAX_OPS) {
+            guard();
+            const chunk = allOps.slice(offset, offset + STREAM_MEM_BATCH_MAX_OPS);
+            const res = await session.transport.streamMemBatch(chunk, {
+                apIndex: session.memoryAp,
+                timeoutMs: remainingMs()
+            });
+            if (res.status === STREAM_STATUS_PARAM_ERR || res.status === STREAM_STATUS_UNAVAILABLE) {
+                session._inlineMemBatchSupported = false;
+                throw nearDapError(INLINE_HYBRID_FALLBACK_CODE, "Inline stream batch reads unsupported");
+            }
+            if (res.status === STREAM_STATUS_BUSY) {
+                throw nearDapError(INLINE_HYBRID_FALLBACK_CODE, "Inline stream batch read busy");
+            }
+            if (res.status === STREAM_STATUS_SWD_FAIL) {
+                const failed = chunk[res.completedCount] || chunk[0];
+                throw nearDapError(
+                    "NEARDAP_SWD_FAULT",
+                    `Near-DAP inline hybrid read fault at 0x${(failed.addr >>> 0).toString(16)} (ack=${res.lastAck})`,
+                    { streamStatus: res.status, ack: res.lastAck }
+                );
+            }
+            if (res.status !== STREAM_STATUS_OK || res.completedCount !== chunk.length) {
+                throw nearDapError(
+                    res.status === STREAM_STATUS_OK ? "NEARDAP_PROTOCOL" : "NEARDAP_STATUS",
+                    `Near-DAP inline hybrid read failed (status=${res.status}, completed=${res.completedCount}/${chunk.length})`,
+                    { streamStatus: res.status, ack: res.lastAck }
+                );
+            }
+            for (let i = 0; i < chunk.length; i++) values[offset + i] = res.values[i];
+            guard();
+        }
+        return spans.map(({ start, count, size }) => {
+            const out = Buffer.alloc(size);
+            let byteOff = 0;
+            for (let i = 0; i < count; i++) {
+                const op = allOps[start + i];
+                const val = values[start + i] >>> 0;
+                if (op.size === 4) out.writeUInt32LE(val, byteOff);
+                else if (op.size === 2) out.writeUInt16LE(val & 0xffff, byteOff);
+                else out[byteOff] = val & 0xff;
+                byteOff += op.size;
+            }
+            return out;
+        });
+    };
+    return {
+        readRanges,
+        async readMemory(address, size) {
+            const [buf] = await readRanges([{ address, size }]);
+            return buf;
+        }
+    };
+}
+
+/**
+ * Executes a hybrid host-poll cycle inline over STREAM_SUBCMD_MEM_OP_BATCH (0x05) without
+ * stopping/restarting the active hardware stream. Returns true when handled inline, or false
+ * when firmware rejects inline batching (caller should fall back to _withSwdBus).
+ * @param {any} session
+ * @param {{
+ *   due: Array<{ watch: any, graph: boolean, sidebar: boolean }>,
+ *   plan: any,
+ *   delivery: any,
+ *   current: () => boolean,
+ *   cycleBudgetMs: number,
+ *   hostPollBytes: number,
+ *   minInterval: number
+ * }} params
+ */
+async function executeInlineHybridPoll(
+    session,
+    { due, plan, delivery, current, cycleBudgetMs, hostPollBytes, minInterval }
+) {
+    if (!canUseInlineHybridPoll(session)) return false;
+    const savedSchedule = due.map(({ watch }) => ({ watch, graphAt: watch.graphAt, sidebarAt: watch.sidebarAt }));
+    const samples = [];
+    const epoch = session.targetEpoch;
+    const readStart = session._nowMs();
+    const effectiveBudgetMs = Math.max(cycleBudgetMs, INLINE_HYBRID_POLL_MIN_BUDGET_MS);
+    const deadline = readStart + effectiveBudgetMs;
+    const guard = () => {
+        if (!current()) throw Object.assign(new Error("Sampling plan changed"), { code: "LIVE_READ_CANCELLED" });
+        session._assertReadCurrent(epoch, deadline);
+    };
+    const inlineSwd = createInlineHybridSwdAdapter(session, { guard, deadline });
+    const budget = session._runtimeReadBudget(effectiveBudgetMs);
+
+    try {
+        for (const { watch, graph, sidebar } of due) {
+            if (session._pendingWrites > 0 && samples.length > 0) break;
+            if (graph) watch.graphAt = readStart + Math.max(minInterval, plan.graphPeriodMs);
+            if (sidebar) watch.sidebarAt = readStart + minInterval;
+            const item = watch.item;
+            try {
+                guard();
+                if (!item.runtimeLayout && item.size > hostPollBytes) {
+                    throw Object.assign(new Error("Variable exceeds Near-DAP host poll byte budget"), {
+                        code: "LIVE_READ_BUDGET_EXCEEDED"
+                    });
+                }
+                let sample;
+                if (item.runtimeLayout) {
+                    sample = await sampleNearDapRuntimeObject({
+                        swd: inlineSwd,
+                        memoryAp: session.memoryAp,
+                        clock: session.clock,
+                        runtimePlans: session._runtimePlans,
+                        item,
+                        guard,
+                        budget
+                    });
+                } else {
+                    try {
+                        const bytes = await inlineSwd.readMemory(item.address, item.size);
+                        guard();
+                        sample = { name: item.name, bytes };
+                    } catch (error) {
+                        if (error?.code === "NEARDAP_SWD_FAULT") sample = { name: item.name, bytes: null };
+                        else throw error;
+                    }
+                }
+                samples.push({ ...sample, graph, sidebar });
+            } catch (error) {
+                if (error?.code === INLINE_HYBRID_FALLBACK_CODE) throw error;
+                if (!current() || epoch !== session.targetEpoch) return true;
+                if (!error.code?.startsWith("LIVE_")) throw error;
+                samples.push({
+                    name: item.name,
+                    bytes: null,
+                    graph,
+                    sidebar,
+                    diagnostic: { code: error.code, message: error.message }
+                });
+            }
+        }
+    } catch (error) {
+        if (error?.code === INLINE_HYBRID_FALLBACK_CODE) {
+            for (const entry of savedSchedule) {
+                entry.watch.graphAt = entry.graphAt;
+                entry.watch.sidebarAt = entry.sidebarAt;
+            }
+            return false;
+        }
+        throw error;
+    }
+
+    if (!samples.length || !current() || epoch !== session.targetEpoch) return true;
+    const t = session._nextSampleTimeMs();
+    session._deliverFrames([{ t, samples }], plan, delivery);
+    return true;
+}
+
 module.exports = {
     DEFAULT_STREAM_KEEPALIVE_MS,
     validateWriteItems,
@@ -876,6 +1078,9 @@ module.exports = {
     isInlineUnsupportedError,
     executeWriteTransaction,
     executePeripheralTransaction,
+    canUseInlineHybridPoll,
+    splitRangeToInlineReadOps,
+    executeInlineHybridPoll,
     resolveStreamKeepaliveMs,
     resolveSwdFaultSlotOrder,
     buildNearDapTelemetryMetrics,

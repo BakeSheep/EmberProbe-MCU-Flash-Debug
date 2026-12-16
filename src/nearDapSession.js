@@ -4,6 +4,7 @@ const { SYSTEM_CLOCK } = require("./samplingClock");
 const { NearDapTransport, nearDapError } = require("./nearDapTransport");
 const { NearDapWifiTransport } = require("./nearDapWifiTransport");
 const { NearDapSwd } = require("./nearDapSwd");
+const { NearDapStreamWatchdog } = require("./nearDapStreamWatchdog");
 const {
     BIN_STREAM_DEFAULT_BATCH_BYTES,
     DEFAULT_WIFI_PORT,
@@ -24,6 +25,7 @@ const {
     canUseInlineStreamWrite,
     createInlineStreamMemory,
     createSwdCoreMemory,
+    executeInlineHybridPoll,
     executePeripheralTransaction,
     executeWriteTransaction,
     hostPollPlanSignature,
@@ -155,8 +157,7 @@ class NearDapSamplingSession {
         this._hostPolling = null;
         this._runtimePlans = new Map();
         this._pendingWrites = 0;
-        this._keepaliveTimer = null;
-        this._keepaliveInFlight = false;
+        this._watchdog = new NearDapStreamWatchdog(this);
         this._finalBatchWaiter = null;
 
         this._rateStartedAt = this._nowMs();
@@ -227,42 +228,7 @@ class NearDapSamplingSession {
     }
 
     _cancelKeepalive() {
-        if (this._keepaliveTimer !== null) {
-            this.clock.cancel(this._keepaliveTimer);
-            this._keepaliveTimer = null;
-        }
-        this._keepaliveInFlight = false;
-    }
-
-    _startKeepalive(keepaliveMs, stream) {
-        this._cancelKeepalive();
-        if (!(keepaliveMs > 0) || !stream) return;
-        const intervalMs = Math.max(500, Math.floor(keepaliveMs / 3));
-        const scheduleNext = () => {
-            if (this._stream !== stream || this.stopped || this.connectionFailed || !this.transport?.isOpen) return;
-            this._keepaliveTimer = this.clock.schedule(async () => {
-                this._keepaliveTimer = null;
-                if (this._stream !== stream || this.stopped || this.connectionFailed || !this.transport?.isOpen) return;
-                if (!this._keepaliveInFlight) {
-                    this._keepaliveInFlight = true;
-                    try {
-                        if (this.wireless && typeof this.transport.queryStatus === "function") {
-                            const updated = await this.transport.queryStatus();
-                            if (updated && this._stream === stream) this.statusInfo = updated;
-                        } else if (typeof this.transport.streamTargetStats === "function") {
-                            const stats = await this.transport.streamTargetStats();
-                            if (stats && this._stream === stream) this._lastTargetStats = stats;
-                        }
-                    } catch {
-                        // Fatal transport errors surface through onFatalError; ignore transient keepalive noise.
-                    } finally {
-                        this._keepaliveInFlight = false;
-                    }
-                }
-                scheduleNext();
-            }, intervalMs);
-        };
-        scheduleNext();
+        this._watchdog.stop();
     }
 
     setWatch(items, ramSectionRanges = [], delivery) {
@@ -276,6 +242,7 @@ class NearDapSamplingSession {
         this._swdRecoveryCount = 0;
         this._consecSwdErrBatches = 0;
         this._swdRecoveryExhausted = false;
+        this._watchdog.resetRecoveryWindow();
         this._compileSamplingPlan();
         if (!this.stopped && this.transport?.isOpen && this.samplingEnabled) {
             void this._reconfigureSampling();
@@ -422,7 +389,7 @@ class NearDapSamplingSession {
             adapterSpeedKhz: Math.round(this._activeClockHz / 1000),
             baseAdapterSpeedKhz: Math.round(this.clockHz / 1000),
             adaptiveSpeed: null,
-            recoveringSampling: this._recoveringSwd,
+            recoveringSampling: this._recoveringSwd || this._watchdog.recovering,
             nearDapMaxItems: this._maxStreamVars,
             nearDapOverflowCount: this._staticOverflowCount(compiled),
             nearDapLink: this.statusInfo
@@ -656,7 +623,7 @@ class NearDapSamplingSession {
         }
     }
 
-    async _startStreamLocked(plan = this._compiled, { preserveThroughput = false } = {}) {
+    async _startStreamLocked(plan = this._compiled, { preserveThroughput = false, fromWatchdogRecovery = false } = {}) {
         if (!plan || !plan.streamVars.length || !this.transport?.isOpen || this.stopped) return;
         if (!this.statusInfo?.streamSupported) {
             throw nearDapError(
@@ -725,7 +692,7 @@ class NearDapSamplingSession {
                 lastEndSampleIdx: null
             }
         };
-        if (keepaliveMs > 0) this._startKeepalive(keepaliveMs, this._stream);
+        this._watchdog.start(this._stream, { keepaliveMs, fromRecovery: fromWatchdogRecovery });
     }
 
     async _stopStreamLocked({ discardPending = false, drainTimeoutMs = DRAIN_FINAL_TIMEOUT_MS } = {}) {
@@ -791,6 +758,7 @@ class NearDapSamplingSession {
         }
         if (batch.sessionId !== stream.sessionId) return;
         stream.receivedBatches = (stream.receivedBatches || 0) + 1;
+        this._watchdog.noteStreamData(stream, _rxMs);
         if (stream.stopDeliveryCutoffMs !== undefined && this._nowMs() > stream.stopDeliveryCutoffMs) {
             if (batch.isFinal && this._finalBatchWaiter?.sessionId === batch.sessionId) {
                 this._finalBatchWaiter.onFinal();
@@ -968,61 +936,76 @@ class NearDapSamplingSession {
             polling.index = (due.at(-1).index + 1) % watches.length;
             const hybrid = plan.streamVars.length > 0;
             const cycleBudgetMs = hybrid ? HOST_POLL_HYBRID_BUDGET_MS : HOST_POLL_BUDGET_MS;
-            await this._withSwdBus(
-                async () => {
-                    const samples = [];
-                    const epoch = this.targetEpoch;
-                    const readStart = this._nowMs();
-                    const guard = () => {
-                        if (!current())
-                            throw Object.assign(new Error("Sampling plan changed"), { code: "LIVE_READ_CANCELLED" });
-                        this._assertReadCurrent(epoch, readStart + cycleBudgetMs);
-                    };
-                    const budget = this._runtimeReadBudget(cycleBudgetMs);
-                    const minInterval = hybrid ? HOST_POLL_HYBRID_INTERVAL_MS : SIDEBAR_INTERVAL_MS;
-                    let sampleBytes = 0;
-                    let hasGraph = false;
-                    let hasSidebar = false;
-                    for (const { watch, graph, sidebar } of due) {
-                        if (this._pendingWrites > 0 && samples.length > 0) break;
-                        if (graph) watch.graphAt = readStart + Math.max(minInterval, plan.graphPeriodMs);
-                        if (sidebar) watch.sidebarAt = readStart + minInterval;
-                        const item = watch.item;
-                        try {
-                            guard();
-                            if (!item.runtimeLayout && item.size > HOST_POLL_BYTES) {
-                                throw Object.assign(new Error("Variable exceeds Near-DAP host poll byte budget"), {
-                                    code: "LIVE_READ_BUDGET_EXCEEDED"
+            const minInterval = hybrid ? HOST_POLL_HYBRID_INTERVAL_MS : SIDEBAR_INTERVAL_MS;
+            const handledInline =
+                hybrid &&
+                (await executeInlineHybridPoll(this, {
+                    due,
+                    plan,
+                    delivery,
+                    current,
+                    cycleBudgetMs,
+                    hostPollBytes: HOST_POLL_BYTES,
+                    minInterval
+                }));
+            if (!handledInline) {
+                await this._withSwdBus(
+                    async () => {
+                        const samples = [];
+                        const epoch = this.targetEpoch;
+                        const readStart = this._nowMs();
+                        const guard = () => {
+                            if (!current())
+                                throw Object.assign(new Error("Sampling plan changed"), {
+                                    code: "LIVE_READ_CANCELLED"
+                                });
+                            this._assertReadCurrent(epoch, readStart + cycleBudgetMs);
+                        };
+                        const budget = this._runtimeReadBudget(cycleBudgetMs);
+                        let sampleBytes = 0;
+                        let hasGraph = false;
+                        let hasSidebar = false;
+                        for (const { watch, graph, sidebar } of due) {
+                            if (this._pendingWrites > 0 && samples.length > 0) break;
+                            if (graph) watch.graphAt = readStart + Math.max(minInterval, plan.graphPeriodMs);
+                            if (sidebar) watch.sidebarAt = readStart + minInterval;
+                            const item = watch.item;
+                            try {
+                                guard();
+                                if (!item.runtimeLayout && item.size > HOST_POLL_BYTES) {
+                                    throw Object.assign(new Error("Variable exceeds Near-DAP host poll byte budget"), {
+                                        code: "LIVE_READ_BUDGET_EXCEEDED"
+                                    });
+                                }
+                                const sample = item.runtimeLayout
+                                    ? await this._readRuntimeObject(item, guard, budget)
+                                    : await this._readStaticItem(item, guard);
+                                sampleBytes += sample.bytes?.length || item.size || 0;
+                                if (graph) hasGraph = true;
+                                if (sidebar) hasSidebar = true;
+                                samples.push({ ...sample, graph, sidebar });
+                            } catch (error) {
+                                if (!current() || epoch !== this.targetEpoch) return;
+                                if (!error.code?.startsWith("LIVE_")) throw error;
+                                samples.push({
+                                    name: item.name,
+                                    bytes: null,
+                                    graph,
+                                    sidebar,
+                                    diagnostic: { code: error.code, message: error.message }
                                 });
                             }
-                            const sample = item.runtimeLayout
-                                ? await this._readRuntimeObject(item, guard, budget)
-                                : await this._readStaticItem(item, guard);
-                            sampleBytes += sample.bytes?.length || item.size || 0;
-                            if (graph) hasGraph = true;
-                            if (sidebar) hasSidebar = true;
-                            samples.push({ ...sample, graph, sidebar });
-                        } catch (error) {
-                            if (!current() || epoch !== this.targetEpoch) return;
-                            if (!error.code?.startsWith("LIVE_")) throw error;
-                            samples.push({
-                                name: item.name,
-                                bytes: null,
-                                graph,
-                                sidebar,
-                                diagnostic: { code: error.code, message: error.message }
-                            });
                         }
-                    }
-                    if (!samples.length || !current() || epoch !== this.targetEpoch) return;
-                    if (!hybrid) {
-                        this._updateThroughput(sampleBytes, 1, hasGraph ? 1 : 0, hasSidebar ? 1 : 0);
-                    }
-                    const t = this._nextSampleTimeMs();
-                    this._deliverFrames([{ t, samples }], plan, delivery);
-                },
-                { hybridPoll: hybrid }
-            );
+                        if (!samples.length || !current() || epoch !== this.targetEpoch) return;
+                        if (!hybrid) {
+                            this._updateThroughput(sampleBytes, 1, hasGraph ? 1 : 0, hasSidebar ? 1 : 0);
+                        }
+                        const t = this._nextSampleTimeMs();
+                        this._deliverFrames([{ t, samples }], plan, delivery);
+                    },
+                    { hybridPoll: hybrid }
+                );
+            }
         }
         if (current()) {
             const next = watches.reduce((time, watch) => Math.min(time, watch.graphAt, watch.sidebarAt), Infinity);

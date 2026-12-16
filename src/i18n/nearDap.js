@@ -181,6 +181,8 @@ const en = Object.freeze({
     "neardap.wifiStoppedDone": "Turned off Near-DAP Wi-Fi mode on {port}.",
     "err.NEARDAP_IO": "Near-DAP serial communication failed. Check the USB connection and port permissions.",
     "err.NEARDAP_SLE_LINK": "Near-DAP NearLink wireless link is not ready.",
+    "err.NEARDAP_STREAM_STALLED":
+        "Near-DAP sampling stream stopped producing data and could not recover. Check the wireless signal or target connection and reconnect.",
     "err.NEARDAP_TIMEOUT": "Near-DAP probe timed out waiting for a response.",
     "err.NEARDAP_TARGET": "Near-DAP target SWD connection failed. Check target power and SWDIO/SWCLK wiring.",
     "err.NEARDAP_UNSUPPORTED_FIRMWARE": "Near-DAP firmware does not support onboard autonomous streaming.",
@@ -365,6 +367,7 @@ const zh = Object.freeze({
     "neardap.wifiStoppedDone": "已关闭 {port} 的 Wi-Fi 模式，恢复普通串口 / 星闪模式。",
     "err.NEARDAP_IO": "Near-DAP 串口通信失败，请检查 USB 连接与串口占用情况。",
     "err.NEARDAP_SLE_LINK": "Near-DAP 星闪无线链路未就绪。",
+    "err.NEARDAP_STREAM_STALLED": "Near-DAP 采样流已停止输出数据且自动恢复失败，请检查无线信号或目标板连接后重新连接。",
     "err.NEARDAP_TIMEOUT": "等待 Near-DAP 调试器响应超时。",
     "err.NEARDAP_TARGET": "Near-DAP 目标芯片 SWD 连接失败，请检查目标板供电与 SWDIO/SWCLK 接线。",
     "err.NEARDAP_UNSUPPORTED_FIRMWARE": "当前 Near-DAP 固件不支持板端自主定时推流。",

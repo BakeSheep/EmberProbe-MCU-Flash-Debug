@@ -4,6 +4,11 @@ const net = require("net");
 const { TCP_REQ_TYPE, TCP_RSP_TYPE, TCP_SIGNATURE, encodeTcpDapPacket } = require("./nearDapProtocol");
 
 const CLOSING_WAIT_TIMEOUT_MS = 1000;
+// Optional DAP_Info padding. The target always sees standard two-byte requests.
+const PIPELINE_V1 = Buffer.from([0x44, 0x41, 0x50, 0x50, 1]);
+const PACKET_SIZE = Buffer.from([0, 0xff]);
+const SIZE_1024 = Buffer.from([0, 2, 0, 4]);
+const PIPELINE_ACK = Buffer.concat([Buffer.from([0, 0xfe]), PIPELINE_V1]);
 
 /**
  * Localhost CMSIS-DAP TCP bridge matching OpenOCD's `cmsis_dap_backend tcp` protocol.
@@ -12,13 +17,25 @@ const CLOSING_WAIT_TIMEOUT_MS = 1000;
  */
 class NearDapTcpBridge {
     /**
-     * @param {{ transport: { dapExchange: (req: Buffer) => Promise<Buffer>, transferAbort?: () => Promise<void>, packetSize?: number, packetCount?: number }, host?: string, port?: number, maxPacketCount?: number }} options
+     * @param {{ transport: { dapExchange: (req: Buffer) => Promise<Buffer>, transferAbort?: () => Promise<void>, packetSize?: number, packetCount?: number }, host?: string, port?: number, maxPacketCount?: number, negotiatedLimit?: number, pipelineReady?: () => Promise<boolean>, onError?: (err: Error) => void }} options
      */
-    constructor({ transport, host = "127.0.0.1", port = 0, maxPacketCount = 1 }) {
+    constructor({
+        transport,
+        host = "127.0.0.1",
+        port = 0,
+        maxPacketCount = 1,
+        negotiatedLimit = 1,
+        pipelineReady,
+        onError
+    }) {
         this.transport = transport;
         this.host = host;
         this.port = port;
         this.maxPacketCount = Math.max(1, Math.floor(Number(maxPacketCount) || 1));
+        this.negotiatedLimit = Math.min(4, Math.max(1, Math.floor(negotiatedLimit) || 1));
+        this.pipelineReady = pipelineReady;
+        this.onError = onError || null;
+        this.lastError = null;
         this.boundPort = 0;
         this._server = null;
         /** @type {"idle" | "active" | "closing"} */
@@ -86,7 +103,9 @@ class NearDapTcpBridge {
         this._activeSocket = socket;
         socket.setNoDelay(true);
         const maxLen = Math.max(this.transport.packetSize || 1024, 512);
-        const windowSize = Math.max(1, Math.min(this.maxPacketCount, this.transport.packetCount || 1));
+        let windowSize = Math.max(1, Math.min(this.maxPacketCount, this.transport.packetCount || 1));
+        let offer = 0;
+        let offered = false;
         let rxBuf = Buffer.alloc(0);
         let chain = Promise.resolve();
         /** @type {Buffer[]} */
@@ -112,10 +131,11 @@ class NearDapTcpBridge {
             while (!cleaned && !socket.destroyed && !this._closed && inFlight < windowSize && pendingQueue.length > 0) {
                 const req = /** @type {Buffer} */ (pendingQueue.shift());
                 const isPktCountQuery = req.length >= 2 && req[0] === 0x00 && req[1] === 0xfe;
+                const ack = isPktCountQuery && req.equals(PIPELINE_ACK);
                 inFlight++;
                 let exchangePromise;
                 try {
-                    exchangePromise = Promise.resolve(this.transport.dapExchange(req));
+                    exchangePromise = Promise.resolve(this.transport.dapExchange(ack ? req.subarray(0, 2) : req));
                 } catch (err) {
                     exchangePromise = Promise.reject(err);
                 }
@@ -126,15 +146,31 @@ class NearDapTcpBridge {
                 chain = chain
                     .then(async () => {
                         const outcome = await settledPromise;
-                        inFlight--;
                         if (socket.destroyed || this._closed || cleaned) return;
                         if (!outcome.ok) {
+                            this.lastError = outcome.err;
+                            this.onError?.(outcome.err);
                             pendingQueue.length = 0;
                             socket.destroy();
                             return;
                         }
                         let rsp = outcome.rsp;
-                        // Unpatched OpenOCD cmsis_dap_tcp requires packet_count = 1; patched callers opt into > 1.
+                        if (req[0] === 0 && req[1] === 0xff) {
+                            if (!offer && req.equals(PACKET_SIZE) && this.negotiatedLimit > 1) {
+                                // Keep this request in flight while the control PING owns the transport.
+                                const ready = await this.pipelineReady?.().catch(() => false);
+                                if (socket.destroyed || this._closed || cleaned) return;
+                                offer = ready ? Math.min(this.negotiatedLimit, this.transport.packetCount || 1) : 1;
+                            }
+                            offered = offer > 1 && req.equals(PACKET_SIZE) && rsp.equals(SIZE_1024);
+                            if (offered) rsp = Buffer.concat([rsp, PIPELINE_V1]);
+                        } else if (isPktCountQuery) {
+                            if (offered && ack && rsp[0] === 0 && rsp[1] === 1 && rsp[2] > 0) {
+                                windowSize = Math.min(offer, rsp[2]);
+                            }
+                            offered = false;
+                        }
+                        inFlight--;
                         if (
                             isPktCountQuery &&
                             rsp.length >= 3 &&
@@ -149,7 +185,9 @@ class NearDapTcpBridge {
                         }
                         pump();
                     })
-                    .catch(() => {
+                    .catch((err) => {
+                        this.lastError = err;
+                        this.onError?.(err);
                         pendingQueue.length = 0;
                         socket.destroy();
                     });

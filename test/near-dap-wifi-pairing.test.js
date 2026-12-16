@@ -12,6 +12,7 @@ const {
     BIN_CMD_EXIT_BIN,
     BIN_CMD_IDENTIFY,
     BIN_CMD_PING,
+    BIN_CMD_NEW_SESSION,
     BIN_CMD_REBOOT,
     BIN_CMD_SET_PEER,
     BIN_CMD_SET_ROLE,
@@ -264,6 +265,10 @@ class FakeSerialBoard {
                     self.seenBinCmds.push({ msgType: frame.msgType, payload: Buffer.from(frame.payload) });
                     if (frame.msgType === BIN_CMD_PING) {
                         self.enqueueRx(encodeBinFrame(BIN_CMD_PING, frame.seq, self.statusPayload(), BIN_STATUS_OK));
+                    } else if (frame.msgType === BIN_CMD_NEW_SESSION) {
+                        self.enqueueRx(
+                            encodeBinFrame(BIN_CMD_NEW_SESSION, frame.seq, frame.payload.subarray(0, 8), BIN_STATUS_OK)
+                        );
                     } else if (frame.msgType === BIN_CMD_SET_ROLE) {
                         if (frame.payload[0] === BIN_ROLE_UNPAIR) {
                             self.enqueueRx(
