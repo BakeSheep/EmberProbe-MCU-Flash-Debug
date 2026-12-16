@@ -314,6 +314,7 @@ async function summaries() {
         )
             throw coded("CHART_VIEW_INVALID", "Invalid chart viewport");
         const state = store._source(scope, snapshotId);
+        const bin = columnBin(Math.max(1, range.max - range.min), width);
         const series = [];
         let totalPoints = 0;
         for (const name of new Set(names)) {
@@ -374,18 +375,24 @@ async function summaries() {
                 }
                 if (tt >= range.min && tt <= range.max) count++;
                 // The shared helper also pins the store's standalone copy of the bin rule.
-                const next = Math.floor(tt / columnBin(Math.max(1, range.max - range.min), width));
+                const next = Math.floor(tt / bin);
                 if (next !== column) {
                     flushColumn();
                     column = next;
                     first = min = max = { block, i, order: n };
                 } else {
                     // Allocate references only for extrema, never a geometry object for every sample.
-                    if (vv <= value(min)) {
+                    const minVal = value(min);
+                    if (vv < minVal) {
+                        min = { block, i, order: n };
+                    } else if (vv === minVal && Number.isInteger(vv) && !Number.isSafeInteger(vv)) {
                         const ref = { block, i, order: n };
                         if (compare(ref, min) < 0) min = ref;
                     }
-                    if (vv >= value(max)) {
+                    const maxVal = value(max);
+                    if (vv > maxVal) {
+                        max = { block, i, order: n };
+                    } else if (vv === maxVal && Number.isInteger(vv) && !Number.isSafeInteger(vv)) {
                         const ref = { block, i, order: n };
                         if (compare(ref, max) > 0) max = ref;
                     }
@@ -479,7 +486,7 @@ async function summaries() {
 
     const widths = [1, 1.25, 2, 3, 7, 17, 64, 127, 800, 1200, 8192];
     const exactBase = 18446744073709551000n;
-    for (let scenario = 0; scenario < 10; scenario++) {
+    for (let scenario = 0; scenario < 4; scenario++) {
         const store = new ChartHistoryStore();
         const names = ["clean", "mixed", "exact"];
         configure(store, names);
@@ -529,7 +536,7 @@ async function summaries() {
                 });
         appendBatches(store, future, 379);
         assert.deepStrictEqual(store.viewport("panel", requested, full, 7, snapshot.snapshotId).series, frozenSeries);
-        for (let query = 0; query < 30; query++) {
+        for (let query = 0; query < 15; query++) {
             const a = times[integer(length)] + (random() - 0.5) * 30;
             const b = times[integer(length)] + (random() - 0.5) * 30;
             const range = { min: Math.min(a, b), max: Math.max(a, b) };

@@ -4,6 +4,7 @@ const { loadWebviewAsset } = require("./webviewTemplate");
 const { DEFAULT_PRIMARY_BACKEND_ID } = require("./backends/router");
 const sidebarCss = loadWebviewAsset("", "notice.css") + loadWebviewAsset("", "rangeInput.css") + loadWebviewAsset("sidebar", "app.css");
 const sidebarRenderer = loadWebviewAsset("sidebar", "renderer.js");
+const sidebarI18nJson = jsonForScript(STRINGS);
 let fallbackRegistry = null;
 function resolveFallbackDescriptor(backendId) {
     if (typeof backendId !== "string" || !backendId) return null;
@@ -37,7 +38,7 @@ const githubIcon = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.
 function svg(name){return `<svg viewBox="0 0 24 24" aria-hidden="true">${icon[name]}</svg>`;}
 function codicon(name){return `<svg class="codicon-svg" viewBox="0 0 16 16" aria-hidden="true">${codicons[name]}</svg>`;}
 function getModernWebviewContent(v,lang){
-const L=normalizeLang(lang),tr=(k,p)=>t(L,k,p),notSel=tr('common.notSelected'),i18nJson=jsonForScript(STRINGS);
+const L=normalizeLang(lang),tr=(k,p)=>t(L,k,p),notSel=tr('common.notSelected'),i18nJson=sidebarI18nJson;
 const appVersion=String(v.version||v.versionLabel||"").trim().replace(/^v/i,"").replace(/\s+beta$/i,"").trim();
 function rowVal(titleKey,value,cmd,name,optional='',extraClass='',hidden=false){const val=value?('<small title="'+esc(value)+'">'+esc(value)+'</small>'):('<small data-i18n="common.notSelected">'+notSel+'</small>');return `<button class="tree-row ${extraClass}" data-command="${cmd}"${hidden?' hidden':''}>${codicon(name)}<span class="row-copy"><span data-i18n="${titleKey}">${tr(titleKey)}</span>${val}</span>${optional}</button>`;}
 function rowDesc(titleKey,descKey,cmd,name,extraClass='',tail=''){return `<button class="tree-row ${extraClass}" data-command="${cmd}">${codicon(name)}<span class="row-copy"><span data-i18n="${titleKey}">${tr(titleKey)}</span><small data-i18n="${descKey}">${tr(descKey)}</small></span>${tail}</button>`;}

@@ -5,6 +5,7 @@ const { loadWebviewAsset } = require("./webviewTemplate");
 const liveWatchCss = loadWebviewAsset("", "notice.css") + loadWebviewAsset("", "rangeInput.css") + loadWebviewAsset("liveWatch", "app.css");
 const liveWatchViewport = loadWebviewAsset("liveWatch", "viewport.js");
 const liveWatchRenderer = loadWebviewAsset("liveWatch", "renderer.js");
+const liveWatchI18nJson = jsonForScript(STRINGS);
 const chartSettingsIcon = `<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
     <path d="M8.53 2.85 L9.69 0.98 11.77 1.84 11.27 3.98
          A5.18 5.18 0 0 1 12.02 4.73 L14.16 4.23 15.02 6.31 13.15 7.47
@@ -24,7 +25,7 @@ function getLiveWatchContent(cfg, lang) {
         panelId: Math.max(1, Math.floor(Number(raw.panelId) || 1)),
         watchKey: typeof raw.watchKey === "string" ? raw.watchKey : null
     };
-    const L = normalizeLang(lang), tr = (k, p) => t(L, k, p), i18nJson = jsonForScript(STRINGS);
+    const L = normalizeLang(lang), tr = (k, p) => t(L, k, p), i18nJson = liveWatchI18nJson;
     const samplingHint = (id) => `<div class="sampling-hint" id="${id}" role="note"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6"/><path d="M8 4.5v4"/><circle class="sampling-hint-dot" cx="8" cy="11.5" r=".6"/></svg><span data-i18n="lw.samplingSelectionHint">${tr('lw.samplingSelectionHint')}</span></div>`;
     return `<!doctype html><html lang="${L==='zh'?'zh-CN':'en'}"><head><meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">

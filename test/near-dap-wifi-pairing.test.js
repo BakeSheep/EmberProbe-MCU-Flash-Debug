@@ -6,6 +6,7 @@ const net = require("net");
 const path = require("path");
 const { JSDOM } = require("jsdom");
 const { scenario } = require("./helpers/scenario");
+const { waitFor } = require("./helpers/wait");
 const { createFixture } = require("./helpers/service-fixture");
 const { loadProvider } = require("./helpers/load-provider");
 const {
@@ -76,6 +77,24 @@ const { ProbeInventoryService } = require("../src/services/probeInventoryService
 const { ProbeConnectionService } = require("../src/services/probeConnectionService");
 const { ProbeCoordinator } = require("../src/probeCoordinator");
 const { formatNearDapDevice } = require("../src/nearDapDiscovery");
+
+function createFastClock() {
+    let time = 1000;
+    return {
+        now: () => time,
+        monotonicMs: () => time,
+        schedule(fn, ms) {
+            const delta = Math.max(0, Number(ms) || 0);
+            return setImmediate(() => {
+                time += delta;
+                fn();
+            });
+        },
+        cancel(id) {
+            clearImmediate(id);
+        }
+    };
+}
 
 function buildStatusBuf({
     flags = 0xc7,
@@ -156,8 +175,9 @@ class FakeSerialBoard {
         });
     }
 
-    createPort() {
+    createPort(opts = {}) {
         const self = this;
+        const clock = opts?.clock || null;
         let lineBuf = "";
         this.closed = false;
         this.rxChunks = [];
@@ -323,16 +343,18 @@ class FakeSerialBoard {
                     const waiter = (buf) => {
                         if (done) return;
                         done = true;
-                        clearTimeout(timer);
+                        if (clock) clock.cancel(timer);
+                        else clearTimeout(timer);
                         resolve(buf);
                     };
-                    const timer = setTimeout(() => {
+                    const onEmpty = () => {
                         if (done) return;
                         done = true;
                         const idx = self.rxWaiters.indexOf(waiter);
                         if (idx >= 0) self.rxWaiters.splice(idx, 1);
                         resolve(Buffer.alloc(0));
-                    }, 5);
+                    };
+                    const timer = clock ? clock.schedule(onEmpty, 5) : setTimeout(onEmpty, 5);
                     self.rxWaiters.push(waiter);
                 });
             },
@@ -495,7 +517,7 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
                 if (streamRunning && !socket.destroyed) {
                     socket.write(encodeTcpDapPacket(buildBatchPayload([101, 202, 303]), TCP_STREAM_DATA_TYPE, 1));
                 }
-            }, 15);
+            }, 5);
             return rsp;
         }
         if (sub === STREAM_SUBCMD_STOP || sub === STREAM_SUBCMD_STATS) {
@@ -519,6 +541,7 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
     }
 
     const server = net.createServer((socket) => {
+        socket.setNoDelay(true);
         streamClient = socket;
         const parser = new TcpDapFrameParser();
         socket.on("data", (chunk) => {
@@ -778,7 +801,7 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
             assert.strictEqual(session.transport.serialNumber, "NEARDAP-E2826BF1714E");
             assert.strictEqual(session.transport.targetMac, "E2826BF1714E");
 
-            await new Promise((r) => setTimeout(r, 80));
+            await waitFor(() => received.length >= 3, "expected >=3 Wi-Fi streamed frames");
             assert.ok(received.length >= 3, `expected >=3 Wi-Fi streamed frames, got ${received.length}`);
             assert.strictEqual(received[0].samples[0].bytes.readUInt32LE(0), 101);
             assert.strictEqual(received[2].samples[0].bytes.readUInt32LE(0), 303);
@@ -808,7 +831,7 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
             );
             await dropSession.start();
             server.dropClient();
-            await new Promise((r) => setTimeout(r, 50));
+            await waitFor(() => Boolean(dropErr), "expected NEARDAP_IO on server drop");
             assert.ok(dropErr && dropErr.code === "NEARDAP_IO");
             await dropSession.stop();
         } finally {
@@ -828,30 +851,35 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
                     { mac: "A4C138001122", rssi: -42, pinnedTo: "E2BB006329A6", ageMs: 40 }
                 ]
             });
-            const portFactory = async () => board.createPort();
+            const clock = createFastClock();
+            const portFactory = async (_port, _baud, opts) => board.createPort(opts);
 
-            const info = await readNearDapBoardInfo("COM17", { portFactory });
+            const info = await readNearDapBoardInfo("COM17", { portFactory, clock });
             assert.strictEqual(info.localMac, "E2BB006329A6");
             assert.ok(
                 board.seenBinCmds.some((c) => c.msgType === BIN_CMD_EXIT_BIN),
                 "exits active binary mode first"
             );
 
-            const scan = await scanNearDapTargets("COM17", { portFactory, scanWindowMs: 0 });
+            const scan = await scanNearDapTargets("COM17", { portFactory, clock, scanWindowMs: 0 });
             assert.strictEqual(scan.targets.length, 2);
             assert.strictEqual(scan.targets[0].mac, "A4C138001122", "sorted by strongest RSSI first");
             assert.strictEqual(scan.targets[0].pinnedTo, "E2BB006329A6");
 
-            const pinned = await configureNearDapPeer("COM17", "E2:82:6B:F1:71:4E", { portFactory, persist: true });
+            const pinned = await configureNearDapPeer("COM17", "E2:82:6B:F1:71:4E", {
+                portFactory,
+                clock,
+                persist: true
+            });
             assert.strictEqual(pinned.peerPinned, true);
             assert.strictEqual(pinned.pinnedMac, "E2826BF1714E");
             assert.ok(board.seenAtCmds.includes("AT+E5PEER=E2826BF1714E,SAVE"));
 
-            await assert.rejects(configureNearDapPeer("COM17", "E2BB006329A6", { portFactory }), {
+            await assert.rejects(configureNearDapPeer("COM17", "E2BB006329A6", { portFactory, clock }), {
                 code: "NEARDAP_PEER_INVALID"
             });
 
-            await unpairNearDapBoard("COM17", { portFactory });
+            await unpairNearDapBoard("COM17", { portFactory, clock });
             assert.ok(board.seenAtCmds.includes("AT+E5ROLE=UNPAIR"));
 
             const ips = detectLocalLanIpv4s(() => ({
@@ -888,6 +916,7 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
                 { ssid: "Lab-2.4G", password: "secret-password", clientIpv4: "192.168.1.100" },
                 {
                     portFactory,
+                    clock,
                     pollIntervalMs: 5,
                     onProgress: (s) => statesSeen.push(s.state)
                 }
@@ -900,7 +929,7 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
                 `AT+E5WIFI=${Buffer.from("Lab-2.4G").toString("hex").toUpperCase()},${Buffer.from("secret-password").toString("hex").toUpperCase()},192.168.1.100`
             );
 
-            const stopped = await stopNearDapWifi("COM17", { portFactory });
+            const stopped = await stopNearDapWifi("COM17", { portFactory, clock });
             assert.strictEqual(stopped.state, "OFF");
             assert.ok(board.seenAtCmds.includes("AT+E5WIFI"));
         }
@@ -908,22 +937,27 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
 
     await scenario("Near-DAP refuses a changed serial board and stops provisioning on cancellation", async () => {
         const board = new FakeSerialBoard();
-        const portFactory = async () => board.createPort();
+        const clock = createFastClock();
+        const portFactory = async (_port, _baud, opts) => board.createPort(opts);
         const params = { ssid: "Lab", password: "password123", clientIpv4: "192.168.1.100" };
         await assert.rejects(
-            configureNearDapPeer("COM17", "E2826BF1714E", { portFactory, expectedLocalMac: "A4C138001122" }),
+            configureNearDapPeer("COM17", "E2826BF1714E", { portFactory, clock, expectedLocalMac: "A4C138001122" }),
             { code: "NEARDAP_BOARD_CHANGED" }
         );
         assert.ok(!board.seenAtCmds.some((command) => command.startsWith("AT+E5PEER=")));
-        await assert.rejects(configureNearDapWifi("COM17", params, { portFactory, expectedLocalMac: "A4C138001122" }), {
-            code: "NEARDAP_BOARD_CHANGED"
-        });
+        await assert.rejects(
+            configureNearDapWifi("COM17", params, { portFactory, clock, expectedLocalMac: "A4C138001122" }),
+            {
+                code: "NEARDAP_BOARD_CHANGED"
+            }
+        );
         assert.strictEqual(board.lastWifiCommand, "");
 
         const abort = new AbortController();
         await assert.rejects(
             configureNearDapWifi("COM17", params, {
                 portFactory,
+                clock,
                 signal: abort.signal,
                 onProgress: () => abort.abort()
             }),
@@ -1256,8 +1290,13 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
                 scanEntries: [{ mac: "E2826BF1714E", rssi: -45, pinnedTo: "", ageMs: 30 }],
                 wifiInfoLine: "+E5WIFIINFO:NONE,-49,6,192.168.1.100,0,0,1"
             });
-            const v2PortFactory = async () => v2Board.createPort();
-            const scanRes = await scanNearDapTargets("COM17", { portFactory: v2PortFactory, scanWindowMs: 600 });
+            const clock = createFastClock();
+            const v2PortFactory = async (_port, _baud, opts) => v2Board.createPort(opts);
+            const scanRes = await scanNearDapTargets("COM17", {
+                portFactory: v2PortFactory,
+                clock,
+                scanWindowMs: 600
+            });
             assert.strictEqual(scanRes.active, true);
             assert.strictEqual(scanRes.targets[0].mac, "E2826BF1714E");
             assert.strictEqual(scanRes.board.fwVersion, "0.2.0");
@@ -1270,7 +1309,7 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
             const savedWifi = await configureNearDapWifi(
                 "COM17",
                 { ssid: "Lab-2.4G", password: "secret-password", clientIpv4: "192.168.1.100", persist: true },
-                { portFactory: v2PortFactory, pollIntervalMs: 5 }
+                { portFactory: v2PortFactory, clock, pollIntervalMs: 5 }
             );
             assert.ok(v2Board.lastWifiCommand.endsWith(",192.168.1.100,SAVE"));
             assert.strictEqual(savedWifi.rssi, -49);
@@ -1287,7 +1326,12 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
                 configureNearDapWifi(
                     "COM17",
                     { ssid: "Lab-2.4G", password: "wrong-password", clientIpv4: "192.168.1.100" },
-                    { portFactory: async () => badAuthBoard.createPort(), timeoutMs: 25000, pollIntervalMs: 5 }
+                    {
+                        portFactory: async (_port, _baud, opts) => badAuthBoard.createPort(opts),
+                        clock,
+                        timeoutMs: 25000,
+                        pollIntervalMs: 5
+                    }
                 ),
                 { code: "NEARDAP_WIFI_AUTH_FAIL", i18nKey: "neardap.wifiReasonAuthFail" }
             );
@@ -1295,8 +1339,10 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
 
             // 4. Identify & Reboot work in both binary mode and AT mode, and reject mismatched board MAC
             const binBoard = new FakeSerialBoard({ binaryMode: true, localMac: "E2BB006329A6" });
+            const binPortFactory = async (_port, _baud, opts) => binBoard.createPort(opts);
             const idBin = await identifyNearDapBoard("COM17", {
-                portFactory: async () => binBoard.createPort(),
+                portFactory: binPortFactory,
+                clock,
                 durationMs: 2000,
                 expectedLocalMac: "E2BB006329A6"
             });
@@ -1304,13 +1350,15 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
             assert.ok(binBoard.seenBinCmds.some((c) => c.msgType === BIN_CMD_IDENTIFY));
             await assert.rejects(
                 identifyNearDapBoard("COM17", {
-                    portFactory: async () => binBoard.createPort(),
+                    portFactory: binPortFactory,
+                    clock,
                     expectedLocalMac: "AABBCCDDEEFF"
                 }),
                 { code: "NEARDAP_BOARD_CHANGED" }
             );
             const rbBin = await rebootNearDapBoard("COM17", {
-                portFactory: async () => binBoard.createPort(),
+                portFactory: binPortFactory,
+                clock,
                 expectedLocalMac: "E2BB006329A6"
             });
             assert.strictEqual(rbBin.via, "binary");
@@ -1318,11 +1366,12 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
 
             const idAt = await identifyNearDapBoard("COM17", {
                 portFactory: v2PortFactory,
+                clock,
                 durationMs: 1500
             });
             assert.strictEqual(idAt.via, "at");
             assert.ok(v2Board.seenAtCmds.includes("AT+E5ID=1500"));
-            const rbAt = await rebootNearDapBoard("COM17", { portFactory: v2PortFactory });
+            const rbAt = await rebootNearDapBoard("COM17", { portFactory: v2PortFactory, clock });
             assert.strictEqual(rbAt.via, "at");
             assert.ok(v2Board.seenAtCmds.includes("AT+RST"));
 
@@ -1451,6 +1500,7 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
             let abortReceived = 0;
             let mode = "normal"; // "normal" | "hang" | "wrong-subcmd"
             const server = net.createServer((socket) => {
+                socket.setNoDelay(true);
                 const parser = new TcpDapFrameParser();
                 socket.on("data", (chunk) => {
                     parser.push(chunk);
@@ -1532,7 +1582,7 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
                 await assert.rejects(t1.streamMemRead(0xdead0000, { size: 4 }), { code: "NEARDAP_TARGET" });
                 const abortRsp = await t1.dapExchange(Buffer.from([0x07]));
                 assert.deepStrictEqual(abortRsp, Buffer.from([0x07]));
-                await new Promise((r) => setTimeout(r, 20));
+                await waitFor(() => abortReceived === 1, "expected DAP_TransferAbort");
                 assert.strictEqual(abortReceived, 1);
                 await t1.close();
 
@@ -1573,10 +1623,11 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
 
     await scenario("withNearDapAtSession retries EXIT_BIN when board replies BIN_STATUS_BUSY", async () => {
         const board = new FakeSerialBoard({ binaryMode: true });
+        const clock = createFastClock();
         let exitAttempts = 0;
         const origCreatePort = board.createPort.bind(board);
-        const portFactory = () => {
-            const p = origCreatePort();
+        const portFactory = (_port, _baud, opts) => {
+            const p = origCreatePort(opts);
             const origWrite = p.write.bind(p);
             p.write = async (data) => {
                 if (board.binaryMode && data[0] === 0xa5 && data[2] === BIN_CMD_EXIT_BIN) {
@@ -1591,7 +1642,7 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
             };
             return p;
         };
-        const info = await readNearDapBoardInfo("COM17", { portFactory });
+        const info = await readNearDapBoardInfo("COM17", { portFactory, clock });
         assert.strictEqual(exitAttempts, 2, "retried EXIT_BIN after BIN_STATUS_BUSY");
         assert.strictEqual(info.localMac, "E2BB006329A6");
     });

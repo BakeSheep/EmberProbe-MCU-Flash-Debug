@@ -826,10 +826,17 @@ class DebugLaunch {
             this.reportStartupFailure(message);
             const externalSession = this.findManagedSession(session);
             if (externalSession) {
-                await Promise.race([
-                    Promise.resolve(this._vscode.debug.stopDebugging(externalSession)).catch(() => {}),
-                    new Promise((resolve) => setTimeout(resolve, 2000))
-                ]);
+                let stopTimer;
+                try {
+                    await Promise.race([
+                        Promise.resolve(this._vscode.debug.stopDebugging(externalSession)).catch(() => {}),
+                        new Promise((resolve) => {
+                            stopTimer = setTimeout(resolve, 2000);
+                        })
+                    ]);
+                } finally {
+                    clearTimeout(stopTimer);
+                }
                 this.host._debugBridge.detach(externalSession);
             }
             this.clearStartupWatchdog({ kind: "failed" });
@@ -843,13 +850,18 @@ class DebugLaunch {
         try {
             if (targetSession) {
                 if (targetSession.id) this.terminatedSessionIds?.add(targetSession.id);
+                let stopTimer;
                 try {
                     await Promise.race([
                         Promise.resolve(this._vscode.debug?.stopDebugging?.(targetSession)).catch(() => false),
-                        new Promise((resolve) => setTimeout(() => resolve(false), 2000))
+                        new Promise((resolve) => {
+                            stopTimer = setTimeout(() => resolve(false), 2000);
+                        })
                     ]);
                 } catch {
                     /* The adapter may already have exited. */
+                } finally {
+                    clearTimeout(stopTimer);
                 }
                 this.host._debugBridge?.detach(targetSession);
                 this.host._debugReadPlanKey = "";

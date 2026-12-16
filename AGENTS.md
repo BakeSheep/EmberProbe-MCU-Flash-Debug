@@ -64,7 +64,7 @@ During implementation, run affected tests and broaden checks for changes to shar
 - GDB/MI, STL, or image-transfer changes: also the relevant `test/gdb/` entry points with the toolchain/environment shown in `.github/workflows/ci.yml`.
 - Before opening a pull request or preparing a release: the full set, regardless of size. CI runs it on every push to `master`.
 
-The normal runner defaults to at most four test processes; use `npm run test:unit -- --jobs 1` for serial diagnosis or `--keep-logs` to retain successful logs. Reports go to `test-results/`. Software tests do not establish real-board support; record hardware validation separately.
+The normal runner defaults to at most eight test processes; use `npm run test:unit -- --jobs 1` for serial diagnosis or `--keep-logs` to retain successful logs. Reports go to `test-results/`. Software tests do not establish real-board support; record hardware validation separately.
 
 ## Working Scope and Completion
 

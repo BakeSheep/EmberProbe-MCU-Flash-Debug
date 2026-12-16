@@ -138,6 +138,7 @@ const floatingView = render(
     getLiveWatchContent({}, "en"),
     { panelMode: "floating", valuePanel: { x: 12, y: 40, w: 280, h: null } },
     {
+        keepStyles: true,
         beforeParse(window) {
             window.innerWidth = 900;
         }

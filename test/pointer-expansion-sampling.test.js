@@ -423,7 +423,7 @@ const member = (tree, name) => tree.members.find((entry) => entry.name === name)
             assert.strictEqual(host._sampling.treesClosed(), false);
         }
 
-        const view = render(getModernWebviewContent({}, "en"));
+        const view = render(getModernWebviewContent({}, "en"), {}, { keepStyles: true });
         try {
             const sentPaths = () =>
                 view.messages.filter((message) => message.type === "saveRuntimeExpansions").at(-1)?.expansions;

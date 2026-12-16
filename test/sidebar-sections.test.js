@@ -7,7 +7,7 @@ const { scenario } = require("./helpers/scenario");
 
 const ids = ["mcuConfigSection", "agentConfigSection", "chipInfoSection", "liveValuesSection", "variableBrowser"];
 const html = getModernWebviewContent({}, "en");
-const view = render(html);
+const view = render(html, {}, { keepStyles: true });
 let saved;
 try {
     const config = view.document.getElementById(ids[0]);
@@ -92,7 +92,7 @@ try {
 console.log("Sidebar sections survive webview recreation and RTOS columns are compact");
 
 scenario("RTT diagnostics distinguish zero, unknown, stale target samples and host history in both languages", () => {
-    const view = render(html);
+    const view = render(html, {}, { keepStyles: true });
     try {
         const running = {
             type: "rttStatus",
@@ -212,7 +212,7 @@ scenario("the RTT card leaves input to the bottom panel", () => {
 });
 
 scenario("RTT controls follow state, language and probe-driver ownership", async () => {
-    const view = render(html);
+    const view = render(html, {}, { keepStyles: true });
     try {
         const toggle = view.document.getElementById("rttToggle");
         toggle.click();

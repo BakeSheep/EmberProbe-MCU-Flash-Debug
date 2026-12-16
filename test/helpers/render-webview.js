@@ -5,7 +5,10 @@ const vm = require("vm");
 const { pathToFileURL } = require("url");
 const { JSDOM, VirtualConsole } = require("jsdom");
 const assert = require("assert");
+const { STRINGS, jsonForScript } = require("../../src/i18n");
 const { WEBVIEW_ROOT, rendererPrelude } = require("../../src/webviewTemplate");
+
+const I18N_ASSIGNMENT = `window.__I18N__=${jsonForScript(STRINGS)};`;
 
 // The views inline each page script as one block of concatenated files. Coverage cannot map code in an inline block
 // back to its source, so render() runs a known block file by file instead, each under its own name. One compiled
@@ -50,21 +53,55 @@ function splitPageScripts(html) {
     return { markup, pages: found.map(({ page }) => page) };
 }
 
+function stripHeadStyles(html) {
+    const headEnd = html.indexOf("</head>");
+    if (headEnd < 0) return html;
+    return html.slice(0, headEnd).replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, "") + html.slice(headEnd);
+}
+
+function stripInlineI18n(html) {
+    const index = html.indexOf(I18N_ASSIGNMENT);
+    if (index < 0) return { markup: html, injectI18n: false };
+    return {
+        markup: html.slice(0, index) + html.slice(index + I18N_ASSIGNMENT.length),
+        injectI18n: true
+    };
+}
+
+const activeViews = new Set();
+
+function closeAll() {
+    for (const view of [...activeViews]) {
+        try {
+            view.close();
+        } catch {
+            /* Ignore already-closed JSDOM windows. */
+        }
+    }
+    activeViews.clear();
+}
+
 function render(html, initialState = {}, options = {}) {
     let uiState = JSON.parse(JSON.stringify(initialState));
     const messages = [],
         errors = [];
+    const windowTimeouts = new Set();
+    const windowIntervals = new Set();
     const virtualConsole = new VirtualConsole();
     virtualConsole.on("jsdomError", (error) => {
         if (error.type !== "css parsing") errors.push(error);
     });
-    const { markup, pages } = splitPageScripts(String(html));
+    const split = splitPageScripts(String(html));
+    const strippedCss = options.keepStyles ? split.markup : stripHeadStyles(split.markup);
+    const { markup, injectI18n } = stripInlineI18n(strippedCss);
+    const { pages } = split;
     const dom = new JSDOM(markup, {
         url: options.url,
         runScripts: "dangerously",
         pretendToBeVisual: true,
         virtualConsole,
         beforeParse(window) {
+            if (injectI18n) window.__I18N__ = STRINGS;
             window.acquireVsCodeApi = () => ({
                 postMessage: (message) => messages.push(JSON.parse(JSON.stringify(message))),
                 getState: () => JSON.parse(JSON.stringify(uiState)),
@@ -95,6 +132,32 @@ function render(html, initialState = {}, options = {}) {
                 window.setTimeout = (fn, ms = 0, ...args) => options.clock.schedule(() => fn(...args), ms);
                 window.clearTimeout = (id) => options.clock.cancel(id);
                 window.Date.now = () => options.clock.now();
+            } else {
+                const origSetTimeout = window.setTimeout.bind(window);
+                const origClearTimeout = window.clearTimeout.bind(window);
+                const origSetInterval = window.setInterval.bind(window);
+                const origClearInterval = window.clearInterval.bind(window);
+                window.setTimeout = (fn, ms, ...args) => {
+                    const id = origSetTimeout(() => {
+                        windowTimeouts.delete(id);
+                        if (typeof fn === "function") fn(...args);
+                    }, ms);
+                    windowTimeouts.add(id);
+                    return id;
+                };
+                window.clearTimeout = (id) => {
+                    windowTimeouts.delete(id);
+                    return origClearTimeout(id);
+                };
+                window.setInterval = (fn, ms, ...args) => {
+                    const id = origSetInterval(fn, ms, ...args);
+                    windowIntervals.add(id);
+                    return id;
+                };
+                window.clearInterval = (id) => {
+                    windowIntervals.delete(id);
+                    return origClearInterval(id);
+                };
             }
             // Lets a test replace window globals (e.g. timers) before page scripts run.
             if (options.beforeParse) options.beforeParse(window);
@@ -109,7 +172,15 @@ function render(html, initialState = {}, options = {}) {
             errors.push(error);
         }
     }
-    return {
+    if (options.extraScripts) {
+        try {
+            for (const script of options.extraScripts) script.runInContext(context);
+        } catch (error) {
+            errors.push(error);
+        }
+    }
+    let closed = false;
+    const view = {
         window: dom.window,
         document: dom.window.document,
         messages,
@@ -122,8 +193,17 @@ function render(html, initialState = {}, options = {}) {
             assert.deepStrictEqual(errors, []);
         },
         close() {
+            if (closed) return;
+            closed = true;
+            activeViews.delete(view);
+            for (const id of windowTimeouts) clearTimeout(id);
+            windowTimeouts.clear();
+            for (const id of windowIntervals) clearInterval(id);
+            windowIntervals.clear();
             dom.window.close();
         }
     };
+    activeViews.add(view);
+    return view;
 }
-module.exports = { render };
+module.exports = { render, closeAll };

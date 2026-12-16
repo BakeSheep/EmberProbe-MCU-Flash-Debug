@@ -1,10 +1,13 @@
 "use strict";
 const fs = require("fs");
+const Module = require("module");
 const path = require("path");
 const os = require("os");
-const { spawn, spawnSync } = require("child_process");
-const { testsForGroup } = require("./test-groups");
+const vm = require("vm");
+const { fork, spawn, spawnSync } = require("child_process");
+const { groupFor, testsForGroup } = require("./test-groups");
 const root = path.resolve(__dirname, "..");
+const workerEntry = path.join(__dirname, "test-worker.js");
 
 function discover(directory, recursive = false) {
     return fs
@@ -38,7 +41,30 @@ function terminateTree(child) {
     }
 }
 
+function checkSyntaxFile(file, options = {}) {
+    const started = Date.now();
+    const relative = path.relative(root, file).replace(/\\/g, "/");
+    console.log("START " + relative);
+    let code = 0;
+    let output = "";
+    try {
+        let source = fs.readFileSync(file, "utf8");
+        if (source.startsWith("#!")) source = "//" + source;
+        new vm.Script(Module.wrap(source), { filename: file });
+    } catch (error) {
+        code = 1;
+        output = (error && error.stack ? error.stack : String(error)) + "\n";
+    }
+    const durationMs = Date.now() - started;
+    if (options.reportDir && (options.keepLogs || code !== 0))
+        fs.writeFileSync(path.join(options.reportDir, relative.replace(/[^a-zA-Z0-9.-]/g, "_") + ".log"), output);
+    if (output) process.stderr.write(output);
+    console.log((code ? "FAIL " : "PASS ") + relative + " (" + durationMs + "ms, exit " + code + ")");
+    return { file: relative, code, signal: null, timedOut: false, durationMs, output };
+}
+
 async function runFile(file, options = {}) {
+    if (options.syntax) return checkSyntaxFile(file, options);
     const started = Date.now();
     const relative = path.relative(root, file).replace(/\\/g, "/");
     console.log("START " + relative);
@@ -67,6 +93,12 @@ async function runFile(file, options = {}) {
     env.EMBERPROBE_BRIDGE_REGISTRY = path.join(sandbox, "agent-bridges");
     delete env.EMBERPROBE_BRIDGE_INSTANCE;
     delete env.EMBERPROBE_WORKSPACE;
+    // Share V8 bytecode compilation across test child processes (especially jsdom and src modules).
+    if (!env.NODE_COMPILE_CACHE) {
+        const compileCache = options.compileCache || path.join(root, ".cache", "node-compile-cache");
+        fs.mkdirSync(compileCache, { recursive: true });
+        env.NODE_COMPILE_CACHE = compileCache;
+    }
     let result;
     try {
         result = await new Promise((resolve) => {
@@ -118,18 +150,196 @@ function optionValue(args, name) {
     return index === -1 ? undefined : args[index + 1];
 }
 
-function parseJobs(args) {
+function parseJobs(args, env = process.env) {
     if (args.includes("--jobs") && optionValue(args, "--jobs") === undefined)
         throw new Error("--jobs requires a value");
-    const value = optionValue(args, "--jobs");
-    if (value === undefined)
-        return Math.min(4, typeof os.availableParallelism === "function" ? os.availableParallelism() : 4);
-    const jobs = Number(value);
+    const raw = optionValue(args, "--jobs") ?? env.EMBERPROBE_TEST_JOBS;
+    if (raw === undefined || raw === "")
+        return Math.max(1, Math.min(8, typeof os.availableParallelism === "function" ? os.availableParallelism() : 4));
+    const jobs = Number(raw);
     if (!Number.isInteger(jobs) || jobs < 1) throw new Error("--jobs must be a positive integer");
     return jobs;
 }
 
+function createSandboxEnv(compileCache) {
+    // macOS exposes /var through a symlink. Give every test a canonical, private temp root.
+    const sandbox = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-test-env-")));
+    const temp = path.join(sandbox, "tmp");
+    fs.mkdirSync(temp);
+    return {
+        sandbox,
+        env: {
+            PATH: sandbox,
+            HOME: sandbox,
+            USERPROFILE: sandbox,
+            XDG_CONFIG_HOME: sandbox,
+            TMPDIR: temp,
+            TMP: temp,
+            TEMP: temp,
+            EMBERPROBE_BRIDGE_REGISTRY: path.join(sandbox, "agent-bridges"),
+            NODE_COMPILE_CACHE: process.env.NODE_COMPILE_CACHE || compileCache
+        }
+    };
+}
+
+function finalizeFileResult(relative, result, output, options) {
+    if (options.reportDir && (options.keepLogs || result.code !== 0))
+        fs.writeFileSync(path.join(options.reportDir, relative.replace(/[^a-zA-Z0-9.-]/g, "_") + ".log"), output);
+    if (options.stream === false && output) process.stdout.write(output);
+    console.log(
+        (result.code ? "FAIL " : "PASS ") + relative + " (" + result.durationMs + "ms, exit " + result.code + ")"
+    );
+    return { ...result, output };
+}
+
+async function runFilesPooled(files, options = {}) {
+    if (options.syntax) return files.map((file) => checkSyntaxFile(file, options));
+    const jobs = Math.max(1, Math.min(options.jobs || 1, files.length || 1));
+    const compileCache = options.compileCache || path.join(root, ".cache", "node-compile-cache");
+    fs.mkdirSync(compileCache, { recursive: true });
+    const timeoutMs = options.timeoutMs || 120000;
+    const stream = jobs === 1 && options.stream !== false;
+    const results = new Array(files.length);
+    let next = 0;
+
+    function runWorkerSlot() {
+        return new Promise(
+            /** @param {(value?: void) => void} resolve */
+            (resolve) => {
+                let child = null;
+                let current = null;
+                let shuttingDown = false;
+
+                function spawnWorker() {
+                    const env = { ...process.env, NODE_COMPILE_CACHE: process.env.NODE_COMPILE_CACHE || compileCache };
+                    child = fork(workerEntry, [], {
+                        cwd: root,
+                        env,
+                        windowsHide: true,
+                        detached: process.platform !== "win32",
+                        stdio: ["ignore", "pipe", "pipe", "ipc"]
+                    });
+                    const capture = (dest, chunk) => {
+                        if (!current) return;
+                        current.log.push(chunk.toString());
+                        if (stream) dest.write(chunk);
+                    };
+                    child.stdout.on("data", (chunk) => capture(process.stdout, chunk));
+                    child.stderr.on("data", (chunk) => capture(process.stderr, chunk));
+                    child.on("error", (error) => {
+                        if (current) current.log.push(error.stack || error.message);
+                    });
+                    child.on("message", (msg) => {
+                        if (!msg || msg.type !== "done" || !current) return;
+                        const job = current;
+                        current = null;
+                        clearTimeout(job.timer);
+                        fs.rmSync(job.sandbox, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+                        const output = job.log.join("");
+                        results[job.index] = finalizeFileResult(
+                            job.relative,
+                            {
+                                file: job.relative,
+                                code: msg.code,
+                                signal: null,
+                                timedOut: false,
+                                durationMs: msg.durationMs
+                            },
+                            output,
+                            { ...options, stream }
+                        );
+                        if (msg.code !== 0) {
+                            // Respawn after a failing test so partial state cannot leak to the next file.
+                            const dying = child;
+                            child = null;
+                            shuttingDown = true;
+                            dying.once("exit", () => {
+                                shuttingDown = false;
+                                dispatch();
+                            });
+                            if (dying.connected) dying.send({ type: "shutdown" });
+                            else terminateTree(dying);
+                            return;
+                        }
+                        dispatch();
+                    });
+                    child.on("exit", (code, signal) => {
+                        if (shuttingDown) return;
+                        if (!current) {
+                            child = null;
+                            return;
+                        }
+                        const job = current;
+                        current = null;
+                        child = null;
+                        clearTimeout(job.timer);
+                        fs.rmSync(job.sandbox, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+                        const output = job.log.join("");
+                        results[job.index] = finalizeFileResult(
+                            job.relative,
+                            {
+                                file: job.relative,
+                                code: job.timedOut ? 124 : (code ?? 1),
+                                signal,
+                                timedOut: job.timedOut,
+                                durationMs: Date.now() - job.started
+                            },
+                            output,
+                            { ...options, stream }
+                        );
+                        dispatch();
+                    });
+                }
+
+                function finishSlot() {
+                    if (!child) return resolve();
+                    const active = child;
+                    child = null;
+                    shuttingDown = true;
+                    active.once("exit", () => resolve());
+                    if (active.connected) active.send({ type: "shutdown" });
+                    else terminateTree(active);
+                }
+
+                function dispatch() {
+                    const index = next++;
+                    if (index >= files.length) return finishSlot();
+                    if (!child) spawnWorker();
+                    const file = files[index];
+                    const relative = path.relative(root, file).replace(/\\/g, "/");
+                    console.log("START " + relative);
+                    const { sandbox, env } = createSandboxEnv(compileCache);
+                    const job = {
+                        index,
+                        file,
+                        relative,
+                        sandbox,
+                        started: Date.now(),
+                        log: [],
+                        timedOut: false,
+                        timer: null
+                    };
+                    job.timer = setTimeout(() => {
+                        job.timedOut = true;
+                        job.log.push("Test exceeded its execution timeout");
+                        if (child) terminateTree(child);
+                    }, timeoutMs);
+                    current = job;
+                    child.send({ type: "run", file, env });
+                }
+
+                dispatch();
+            }
+        );
+    }
+
+    await Promise.all(Array.from({ length: jobs }, () => runWorkerSlot()));
+    return results;
+}
+
 async function runFiles(files, options = {}) {
+    if (options.syntax) return files.map((file) => checkSyntaxFile(file, options));
+    if (options.pool) return runFilesPooled(files, options);
     const jobs = Math.max(1, Math.min(options.jobs || 1, files.length || 1));
     if (jobs === 1) {
         const results = [];
@@ -149,6 +359,35 @@ async function runFiles(files, options = {}) {
     return results;
 }
 
+function readPreviousDurations(reportDir) {
+    try {
+        const previous = JSON.parse(fs.readFileSync(path.join(reportDir, "summary.json"), "utf8"));
+        return new Map(
+            (previous.results || [])
+                .filter((entry) => typeof entry.file === "string" && Number.isFinite(entry.durationMs))
+                .map((entry) => [entry.file, entry.durationMs])
+        );
+    } catch {
+        return new Map();
+    }
+}
+
+function scheduleFiles(files, priorDurations) {
+    return [...files].sort((a, b) => {
+        const relA = path.relative(root, a).replace(/\\/g, "/");
+        const relB = path.relative(root, b).replace(/\\/g, "/");
+        const durA = priorDurations.get(relA);
+        const durB = priorDurations.get(relB);
+        if (durA !== undefined && durB !== undefined && durA !== durB) return durB - durA;
+        if (durA !== undefined && durB === undefined) return -1;
+        if (durA === undefined && durB !== undefined) return 1;
+        const fastA = groupFor(a) === "fast" ? 1 : 0;
+        const fastB = groupFor(b) === "fast" ? 1 : 0;
+        if (fastA !== fastB) return fastA - fastB;
+        return relA.localeCompare(relB);
+    });
+}
+
 async function main(args = process.argv.slice(2)) {
     const syntaxOnly = args.includes("--syntax");
     const releaseOnly = args.includes("--release");
@@ -163,6 +402,9 @@ async function main(args = process.argv.slice(2)) {
     const reportDir = path.join(root, "test-results", reportName);
     const jobs = parseJobs(args);
     const keepLogs = args.includes("--keep-logs");
+    const priorDurations = readPreviousDurations(reportDir);
+    const compileCache = process.env.NODE_COMPILE_CACHE || path.join(root, ".cache", "node-compile-cache");
+    fs.mkdirSync(compileCache, { recursive: true });
     fs.rmSync(reportDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     fs.mkdirSync(reportDir, { recursive: true });
     const metadata = {
@@ -195,7 +437,15 @@ async function main(args = process.argv.slice(2)) {
         );
     }
     if (!syntaxOnly) {
-        results.push(...(await runFiles(testFiles, { reportDir, jobs, keepLogs })));
+        // Schedule slowest tests first (prior durations, falling back to integration before fast) to minimize worker tail lag.
+        const scheduled = jobs > 1 ? scheduleFiles(testFiles, priorDurations) : testFiles;
+        const runResults = await runFiles(scheduled, { reportDir, jobs, keepLogs, compileCache, pool: true });
+        if (scheduled !== testFiles) {
+            const byFile = new Map(runResults.map((entry) => [entry.file, entry]));
+            results.push(...testFiles.map((file) => byFile.get(path.relative(root, file).replace(/\\/g, "/"))));
+        } else {
+            results.push(...runResults);
+        }
     }
     const failed = results.filter((result) => result.code !== 0);
     const reportResults = results.map(({ output, ...result }) => result);
@@ -212,4 +462,14 @@ if (require.main === module)
         console.error(error);
         process.exitCode = 1;
     });
-module.exports = { discover, main, optionValue, parseJobs, runFile, runFiles };
+module.exports = {
+    discover,
+    main,
+    optionValue,
+    parseJobs,
+    readPreviousDurations,
+    runFile,
+    runFiles,
+    runFilesPooled,
+    scheduleFiles
+};

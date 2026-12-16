@@ -35,6 +35,7 @@ class RspMemory {
     }
     async start() {
         this.server = net.createServer((socket) => {
+            socket.setNoDelay(true);
             this.sockets.add(socket);
             socket.on("close", () => this.sockets.delete(socket));
             socket.on("error", (error) => {
@@ -58,23 +59,18 @@ class RspMemory {
                         socket.write("-");
                         continue;
                     }
-                    socket.write("+");
                     const decoded = [];
                     for (let i = 0; i < payload.length; i++)
                         decoded.push(payload[i] === 125 ? payload[++i] ^ 32 : payload[i]);
                     const packet = Buffer.from(decoded).toString("latin1");
                     this.packets.push(packet.slice(0, 200));
+                    const chunks = [Buffer.from("+")];
                     for (const response of [this.reply(packet)].flat()) {
                         const encoded = Buffer.from(response, "latin1");
                         const sum = encoded.reduce((value, byte) => (value + byte) & 255, 0);
-                        socket.write(
-                            Buffer.concat([
-                                Buffer.from("$"),
-                                encoded,
-                                Buffer.from(`#${sum.toString(16).padStart(2, "0")}`)
-                            ])
-                        );
+                        chunks.push(Buffer.from("$"), encoded, Buffer.from(`#${sum.toString(16).padStart(2, "0")}`));
                     }
+                    socket.write(Buffer.concat(chunks));
                 }
             });
         });

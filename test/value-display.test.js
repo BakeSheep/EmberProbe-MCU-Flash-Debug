@@ -6,7 +6,7 @@ const { getModernWebviewContent } = require("../src/modernView");
 const { getLiveWatchContent } = require("../src/liveWatchView");
 
 async function checkDisplay(html, listType, sampleType, selector) {
-    const view = render(html);
+    const view = render(html, {}, { keepStyles: true });
     try {
         view.window.Date.now = () => 1000;
         view.send({ type: listType, items: [{ name: "counter", type: "u32", address: 536870912 }] });

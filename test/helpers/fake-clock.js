@@ -6,6 +6,7 @@ class FakeClock {
         this.tasks = new Map();
     }
     now = () => this.time;
+    monotonicMs = () => this.time;
     schedule = (fn, ms) => {
         const id = ++this.seq;
         this.tasks.set(id, { at: this.time + ms, fn });

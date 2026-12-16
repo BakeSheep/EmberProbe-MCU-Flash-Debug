@@ -185,7 +185,11 @@ const { buildMemoryElf, snapshot, memoryMap, h750Regions } = require("./helpers/
         controllers.push(failing);
         await failing.refresh();
         assert.strictEqual(posted.at(-1).key, "memory.selectElf");
-        dom = render(getModernWebviewContent({}, "zh"), { sections: { memoryAnalysisSection: false } });
+        dom = render(
+            getModernWebviewContent({}, "zh"),
+            { sections: { memoryAnalysisSection: false } },
+            { keepStyles: true }
+        );
         const section = dom.document.getElementById("memoryAnalysisSection");
         assert.strictEqual(section.open, false);
         const card = dom.document.getElementById("flashDebugSection");

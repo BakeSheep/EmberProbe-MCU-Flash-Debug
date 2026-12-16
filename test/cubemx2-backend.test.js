@@ -76,6 +76,31 @@ const quickClock = { setTimeout: (fn) => setImmediate(fn), clearTimeout: (handle
             assert.strictEqual(await backend.close(), true);
             assert.deepStrictEqual(fake.cli[1].argv, ["shutdown"]);
             assert.deepStrictEqual(fake.kills, []);
+
+            // Closing a backend that exits cleanly must cancel its stop-wait timer instead of keeping the loop alive.
+            const pendingTimers = new Set();
+            const trackedClock = {
+                setTimeout: (fn, ms) => {
+                    const id = setTimeout(fn, ms);
+                    pendingTimers.add(id);
+                    return id;
+                },
+                clearTimeout: (id) => {
+                    pendingTimers.delete(id);
+                    clearTimeout(id);
+                }
+            };
+            const trackedFake = fakeBackend();
+            const tracked = await startBackend(bundle, {
+                userDataDir: path.join(dir, "tracked"),
+                spawn: trackedFake.spawn,
+                runCli: trackedFake.runCli,
+                platform: "win32",
+                execFile: trackedFake.execFile,
+                clock: trackedClock
+            });
+            assert.strictEqual(await tracked.close(), true);
+            assert.strictEqual(pendingTimers.size, 0, "close() must clear stop-wait timers");
         });
 
         await scenario("Kill the process tree when shutdown does not stop the backend", async () => {

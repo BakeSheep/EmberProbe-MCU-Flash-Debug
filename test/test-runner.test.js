@@ -3,7 +3,16 @@ const assert = require("assert");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const { discover, parseJobs, runFile, runFiles } = require("../scripts/run-tests");
+const {
+    discover,
+    parseJobs,
+    readPreviousDurations,
+    runFile,
+    runFiles,
+    runFilesPooled,
+    scheduleFiles
+} = require("../scripts/run-tests");
+const { buildGdbSuites, resolveArmGdb, runGdbSuites } = require("../scripts/run-gdb-tests");
 const {
     TEST_GROUPS,
     discoverTopLevelTests,
@@ -157,8 +166,111 @@ const {
         assert.strictEqual(poolResults[0].code, 7);
         assert.strictEqual(fs.readFileSync(completionMarker, "utf8"), "completed", "workers must drain after failure");
 
+        const syntaxPass = path.join(root, "syntax-pass.js");
+        const syntaxFail = path.join(root, "syntax-fail.js");
+        fs.writeFileSync(syntaxPass, "#!/usr/bin/env node\nconst x = 1; // trailing comment without newline");
+        fs.writeFileSync(syntaxFail, "function broken( {");
+        const syntaxOk = await runFile(syntaxPass, { syntax: true, reportDir: root });
+        assert.strictEqual(syntaxOk.code, 0);
+        const syntaxBad = await runFile(syntaxFail, { syntax: true, reportDir: root });
+        assert.strictEqual(syntaxBad.code, 1);
+        assert.ok(
+            fs
+                .readdirSync(root)
+                .some(
+                    (file) =>
+                        file.endsWith("syntax-fail.js.log") &&
+                        fs.readFileSync(path.join(root, file), "utf8").includes("SyntaxError")
+                )
+        );
+        const syntaxBatch = await runFiles([syntaxPass, syntaxFail], { syntax: true, jobs: 2 });
+        assert.deepStrictEqual(
+            syntaxBatch.map((entry) => entry.code),
+            [0, 1]
+        );
+
+        const pooledUnref = path.join(root, "pooled-unref.js");
+        const pooledNext = path.join(root, "pooled-next.js");
+        fs.writeFileSync(
+            pooledUnref,
+            [
+                "globalThis.__pooledLeak = true;",
+                "const t = setTimeout(() => { throw new Error('leaked unref timer'); }, 30);",
+                "t.unref();",
+                'console.log("unref ok");'
+            ].join("\n")
+        );
+        fs.writeFileSync(
+            pooledNext,
+            [
+                'const assert = require("assert");',
+                "assert.strictEqual(globalThis.__pooledLeak, undefined, 'worker cleans added globals');",
+                "setTimeout(() => console.log('next ok'), 60);"
+            ].join("\n")
+        );
+        const pooledResults = await runFilesPooled(
+            [pooledUnref, pooledNext, path.join(root, "fail.js"), path.join(root, "hang.js")],
+            { jobs: 1, timeoutMs: 200, reportDir: root }
+        );
+        assert.deepStrictEqual(
+            pooledResults.map((entry) => entry.code),
+            [0, 0, 3, 124],
+            "pooled worker isolates globals/unref timers, respawns on failure, and enforces timeouts"
+        );
+        assert.strictEqual(pooledResults[3].timedOut, true);
+
+        const prevDir = path.join(root, "prev-report");
+        fs.mkdirSync(prevDir);
+        fs.writeFileSync(
+            path.join(prevDir, "summary.json"),
+            JSON.stringify({
+                results: [
+                    { file: "test/auto-detect.test.js", durationMs: 50 },
+                    { file: "test/chart-webview.test.js", durationMs: 4200 }
+                ]
+            })
+        );
+        const priors = readPreviousDurations(prevDir);
+        assert.strictEqual(priors.get("test/chart-webview.test.js"), 4200);
+        assert.strictEqual(readPreviousDurations(path.join(root, "missing")).size, 0);
+        const repoRoot = path.resolve(__dirname, "..");
+        const ordered = scheduleFiles(
+            [
+                path.join(repoRoot, "test", "auto-detect.test.js"),
+                path.join(repoRoot, "test", "chart-webview.test.js"),
+                path.join(repoRoot, "test", "mockup.test.js")
+            ],
+            priors
+        );
+        assert.deepStrictEqual(
+            ordered.map((file) => path.basename(file)),
+            ["chart-webview.test.js", "auto-detect.test.js", "mockup.test.js"],
+            "scheduleFiles runs measured slow files first"
+        );
+
+        assert.strictEqual(resolveArmGdb({ IMAGE_GDB: "custom-gdb" }), "custom-gdb");
+        const gdbSuites = buildGdbSuites({ IMAGE_GDB: "gdb-multiarch" });
+        assert.strictEqual(gdbSuites.length, 13);
+        assert.strictEqual(gdbSuites.filter((suite) => suite.file === "test/gdb/cpp-paused.test.js").length, 4);
+        assert.strictEqual(
+            gdbSuites.find((suite) => suite.file === "test/gdb/debug-images.test.js").env.IMAGE_GDB,
+            "gdb-multiarch"
+        );
+        const gdbResults = await runGdbSuites(gdbSuites.slice(0, 3), {
+            jobs: 2,
+            compileCache: path.join(root, "gdb-cache"),
+            runSuite: async (suite) => ({ name: suite.name, file: suite.file, code: 0, durationMs: 1, output: "" })
+        });
+        assert.deepStrictEqual(
+            gdbResults.map((entry) => entry.name),
+            gdbSuites.slice(0, 3).map((suite) => suite.name)
+        );
+
         const topLevelTests = discoverTopLevelTests(path.resolve(__dirname, ".."));
         assert.strictEqual(parseJobs(["--jobs", "2"]), 2);
+        assert.strictEqual(parseJobs([], { EMBERPROBE_TEST_JOBS: "6" }), 6);
+        assert.strictEqual(parseJobs(["--jobs", "3"], { EMBERPROBE_TEST_JOBS: "6" }), 3);
+        assert.throws(() => parseJobs([], { EMBERPROBE_TEST_JOBS: "0" }), /positive integer/);
         assert.throws(() => parseJobs(["--jobs", "0"]), /positive integer/);
         assert.throws(() => parseJobs(["--jobs"]), /requires a value/);
         assert.strictEqual(validateGroups(topLevelTests), true);

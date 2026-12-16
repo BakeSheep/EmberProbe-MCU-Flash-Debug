@@ -10,6 +10,7 @@ const { SamplingSession } = require("../src/samplingSession");
 const { loadModule } = require("./helpers/load-module");
 const { loadProvider } = require("./helpers/load-provider");
 const { FakeOpenOcdServer } = require("./helpers/fake-openocd-server");
+const { FakeClock } = require("./helpers/fake-clock");
 const item = (name, address = 0x20000000, size = 4) => ({ name, address, size });
 const ranges = [{ start: 0x20000000, end: 0x20010000 }];
 
@@ -72,14 +73,15 @@ function startupFixture(mode, branch) {
     });
     const live = loadModule("src/liveWatch.js", { "./openocdProcess": server });
     const errors = [];
+    const clock = new FakeClock();
     const session = new live.ManagedOpenOcdSession(
-        { executable: "fake", probe: "jlink.cfg", target: "stm32f4x.cfg", port: 16666, gdbPort: 13333, mode },
+        { executable: "fake", probe: "jlink.cfg", target: "stm32f4x.cfg", port: 16666, gdbPort: 13333, mode, clock },
         { onError: (message) => errors.push(message) }
     );
     session._connectWithRetry = connect;
     session._waitForTclListening = async () => {};
     session._scheduleNext = (delay) => scheduled.push(delay);
-    return { session, child, commands, sockets, scheduled, errors, release: () => release() };
+    return { session, child, commands, sockets, scheduled, errors, clock, release: () => release() };
 }
 
 (async () => {
@@ -95,8 +97,10 @@ function startupFixture(mode, branch) {
             "timeout"
         ]) {
             const fixture = startupFixture(mode, branch);
-            const { session, child } = fixture;
-            await session.start();
+            const { session, child, clock } = fixture;
+            const starting = session.start();
+            if (branch === "no-sync" || branch === "timeout") await clock.advance(600);
+            await starting;
             assert.strictEqual(
                 session.tcl.noEchoResponses,
                 branch === "verified" || (branch === "no-sync" && mode === "standalone"),

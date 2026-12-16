@@ -43,7 +43,7 @@ async function run() {
         const deadline = Date.now() + 15000;
         while (!predicate()) {
             assert(Date.now() < deadline, "Debug event timed out");
-            await new Promise((resolve) => setTimeout(resolve, 25));
+            await new Promise((resolve) => setTimeout(resolve, 5));
         }
     };
     try {

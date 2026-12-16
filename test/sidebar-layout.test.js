@@ -24,7 +24,9 @@ scenario("Show installed CubeMX versions inline and mismatched requirements in t
                     cubemxFirmware: { family: "H7", requiredVersion: required, versions, state }
                 },
                 "zh"
-            )
+            ),
+            {},
+            { keepStyles: true }
         );
         try {
             const row = page.document.querySelector(".cubemx-config-row");
@@ -432,7 +434,7 @@ scenario("Keep CubeMX executable paths in machine-wide User settings rather than
 });
 
 // MCU configuration is a folded card above flash/debug whose row names the chip family and probe.
-let view = render(getModernWebviewContent(configured, "zh"));
+let view = render(getModernWebviewContent(configured, "zh"), {}, { keepStyles: true });
 try {
     view.assertHealthy();
     const doc = view.document;

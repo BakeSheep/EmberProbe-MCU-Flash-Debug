@@ -13,7 +13,7 @@ async function waitFor(ready, label) {
     const deadline = Date.now() + 10000;
     while (!ready()) {
         assert.ok(Date.now() < deadline, `Timed out waiting for ${label}`);
-        await new Promise((resolve) => setTimeout(resolve, 25));
+        await new Promise((resolve) => setTimeout(resolve, 5));
     }
 }
 
@@ -131,79 +131,68 @@ async function run() {
     console.log("✓ contributes bounded live-watch defaults");
 
     const { Worker } = require("worker_threads");
-    for (const backend of ["openocd", "probe-rs", "xrdap", "near-dap"]) {
-        const worker = new Worker(path.join(extension.extensionPath, "dist", "samplingWorker.js"), {
-            workerData: { backendId: backend }
-        });
-        try {
-            const result = await new Promise((resolve, reject) => {
-                const timer = setTimeout(() => reject(new Error("Packaged sampling worker did not respond")), 5000);
-                worker.once("error", (error) => {
-                    clearTimeout(timer);
+    const runWorker = (worker, onResult, timeoutMessage, initialMessage) =>
+        new Promise((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error(timeoutMessage)), 5000);
+            worker.once("error", (error) => {
+                clearTimeout(timer);
+                reject(error);
+            });
+            worker.once("message", (message) => {
+                clearTimeout(timer);
+                try {
+                    onResult(message);
+                    resolve();
+                } catch (error) {
                     reject(error);
-                });
-                worker.once("message", (message) => {
-                    clearTimeout(timer);
-                    resolve(message);
-                });
-                worker.postMessage({ id: 1, method: "waitForIdle", args: [100] });
+                }
             });
-            assert.equal(result.id, 1);
-            assert.equal(result.result, true);
-            if (backend === "probe-rs") assert.equal(result.state.capabilities.write, false);
-            console.log(`✓ packaged ${backend} sampling worker starts independently without hardware`);
-        } finally {
-            await worker.terminate();
-        }
-    }
+            if (initialMessage) worker.postMessage(initialMessage);
+        }).finally(() => worker.terminate());
 
-    const svdWorker = new Worker(path.join(extension.extensionPath, "dist", "svdWorker.js"), {
-        workerData: {
-            buffer: Buffer.from(
-                "<device><name>T</name><peripherals><peripheral><name>P</name><baseAddress>0</baseAddress><registers><register><name>R</name><addressOffset>0</addressOffset></register></registers></peripheral></peripherals></device>"
-            ),
-            sourcePath: "test.svd"
-        }
-    });
-    try {
-        const result = await new Promise((resolve, reject) => {
-            const timer = setTimeout(() => reject(new Error("Packaged SVD worker did not respond")), 5000);
-            svdWorker.once("error", (error) => {
-                clearTimeout(timer);
-                reject(error);
-            });
-            svdWorker.once("message", (message) => {
-                clearTimeout(timer);
-                resolve(message);
-            });
-        });
-        assert.equal(result.model.registersByPath.size, 1);
-        console.log("✓ packaged SVD worker parses independently without hardware");
-    } finally {
-        await svdWorker.terminate();
-    }
-
-    const elfWorker = new Worker(path.join(extension.extensionPath, "dist", "elfWorker.js"), {
-        workerData: { path: path.join(workspace, "missing-firmware.elf") }
-    });
-    try {
-        const response = await new Promise((resolve, reject) => {
-            const timer = setTimeout(() => reject(new Error("Packaged ELF worker did not respond")), 5000);
-            elfWorker.once("error", (error) => {
-                clearTimeout(timer);
-                reject(error);
-            });
-            elfWorker.once("message", (message) => {
-                clearTimeout(timer);
-                resolve(message);
-            });
-        });
-        assert.strictEqual(response.type, "failed");
-        assert.strictEqual(response.error.code, "ELF_READ_FAILED");
-        console.log("✓ packaged ELF worker starts independently without hardware");
-    } finally {
-        await elfWorker.terminate();
-    }
+    await Promise.all([
+        ...["openocd", "probe-rs", "xrdap", "near-dap"].map((backend) =>
+            runWorker(
+                new Worker(path.join(extension.extensionPath, "dist", "samplingWorker.js"), {
+                    workerData: { backendId: backend }
+                }),
+                (result) => {
+                    assert.equal(result.id, 1);
+                    assert.equal(result.result, true);
+                    if (backend === "probe-rs") assert.equal(result.state.capabilities.write, false);
+                    console.log(`✓ packaged ${backend} sampling worker starts independently without hardware`);
+                },
+                "Packaged sampling worker did not respond",
+                { id: 1, method: "waitForIdle", args: [100] }
+            )
+        ),
+        runWorker(
+            new Worker(path.join(extension.extensionPath, "dist", "svdWorker.js"), {
+                workerData: {
+                    buffer: Buffer.from(
+                        "<device><name>T</name><peripherals><peripheral><name>P</name><baseAddress>0</baseAddress><registers><register><name>R</name><addressOffset>0</addressOffset></register></registers></peripheral></peripherals></device>"
+                    ),
+                    sourcePath: "test.svd"
+                }
+            }),
+            (result) => {
+                assert.equal(result.model.registersByPath.size, 1);
+                console.log("✓ packaged SVD worker parses independently without hardware");
+            },
+            "Packaged SVD worker did not respond"
+        ),
+        runWorker(
+            new Worker(path.join(extension.extensionPath, "dist", "elfWorker.js"), {
+                workerData: { path: path.join(workspace, "missing-firmware.elf") }
+            }),
+            (response) => {
+                assert.strictEqual(response.type, "failed");
+                assert.strictEqual(response.error.code, "ELF_READ_FAILED");
+                console.log("✓ packaged ELF worker starts independently without hardware");
+            },
+            "Packaged ELF worker did not respond"
+        )
+    ]);
 
     await vscode.commands.executeCommand("workbench.view.extension.mcu-vscode-container");
     await waitFor(() => extension.exports.viewState().sidebar, "sidebar renderer");

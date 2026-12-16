@@ -9,8 +9,14 @@ const START_TIMEOUT_MS = 60000;
 const STOP_WAIT_MS = 10000;
 const LOG_BYTES = 256 * 1024;
 
-function delay(ms, clock) {
-    return new Promise((resolve) => (clock?.setTimeout || setTimeout)(resolve, ms));
+function waitForExitOrTimeout(exit, ms, clock) {
+    let timer;
+    const timeout = new Promise((resolve) => {
+        timer = (clock?.setTimeout || setTimeout)(resolve, ms);
+    });
+    return Promise.race([exit, timeout]).finally(() => {
+        (clock?.clearTimeout || clearTimeout)(timer);
+    });
 }
 
 // Start a guiless CubeMX2 backend owned by one operation. A private user data directory makes it a
@@ -110,11 +116,11 @@ async function startBackend(bundle, options = {}) {
                     logPath: options.logPath,
                     timeoutMs: 15000
                 }).catch(() => {});
-                await Promise.race([exit, delay(STOP_WAIT_MS, options.clock)]);
+                await waitForExitOrTimeout(exit, STOP_WAIT_MS, options.clock);
             }
             if (!exited) {
                 await killTree(child.pid, platform, options).catch(() => {});
-                await Promise.race([exit, delay(STOP_WAIT_MS, options.clock)]);
+                await waitForExitOrTimeout(exit, STOP_WAIT_MS, options.clock);
             }
             if (options.logPath) await fs.appendFile(options.logPath, `[backend]\n${log}\n`).catch(() => {});
             return exited;

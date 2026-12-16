@@ -321,27 +321,29 @@ const inspection = new AgentDebugInspection(debugBridge);
         });
 
         await scenario("Ignore legacy toolset filters for tools, calls and workflow prompts", async () => {
-            for (const value of ["core", "cubemx", "unknown", "all", ""]) {
-                const { client } = await connect({
-                    env: { EMBERPROBE_WORKSPACE: workspace, EMBERPROBE_MCP_TOOLSETS: value }
-                });
-                try {
-                    assert.deepStrictEqual(
-                        (await client.listTools()).tools.map((tool) => tool.name),
-                        require("../src/mcp/tools").TOOLS.map((tool) => tool.name)
-                    );
-                    assert.deepStrictEqual(
-                        (await client.listPrompts()).prompts.map((prompt) => prompt.name),
-                        require("../src/mcp/prompts").PROMPTS.map((prompt) => prompt.name)
-                    );
-                    const result = await client.callTool({ name: "debug_status", arguments: {} });
-                    assert.strictEqual(result.isError, undefined);
-                    assert.deepStrictEqual(result.structuredContent, { state: "paused" });
-                    assert.ok((await client.getPrompt({ name: "cubemx_generate" })).messages.length);
-                } finally {
-                    await client.close();
-                }
-            }
+            await Promise.all(
+                ["core", "cubemx", "unknown", "all", ""].map(async (value) => {
+                    const { client } = await connect({
+                        env: { EMBERPROBE_WORKSPACE: workspace, EMBERPROBE_MCP_TOOLSETS: value }
+                    });
+                    try {
+                        assert.deepStrictEqual(
+                            (await client.listTools()).tools.map((tool) => tool.name),
+                            require("../src/mcp/tools").TOOLS.map((tool) => tool.name)
+                        );
+                        assert.deepStrictEqual(
+                            (await client.listPrompts()).prompts.map((prompt) => prompt.name),
+                            require("../src/mcp/prompts").PROMPTS.map((prompt) => prompt.name)
+                        );
+                        const result = await client.callTool({ name: "debug_status", arguments: {} });
+                        assert.strictEqual(result.isError, undefined);
+                        assert.deepStrictEqual(result.structuredContent, { state: "paused" });
+                        assert.ok((await client.getPrompt({ name: "cubemx_generate" })).messages.length);
+                    } finally {
+                        await client.close();
+                    }
+                })
+            );
         });
 
         await scenario("Call the Bridge as the MCP channel and resolve the workspace from roots", async () => {
@@ -422,43 +424,49 @@ const inspection = new AgentDebugInspection(debugBridge);
                     EMBERPROBE_BRIDGE_REGISTRY: process.env.EMBERPROBE_BRIDGE_REGISTRY
                 }
             };
-            for (const name of ["claude", "gemini", "opencode", "antigravity", "dsh", "json"]) {
-                const snippet = configSnippet(name, spec);
-                const native =
-                    name === "dsh"
-                        ? YAML.parse(snippet)[0].insert[0].config
-                        : name === "opencode"
-                          ? JSON.parse(snippet).mcp.emberprobe
-                          : JSON.parse(snippet).mcpServers.emberprobe;
-                const config =
-                    name === "opencode"
-                        ? { command: native.command[0], args: native.command.slice(1), env: native.environment }
-                        : native;
-                assert.strictEqual(config.env?.EMBERPROBE_WORKSPACE, undefined, "the entry stays workspace-neutral");
-                const client = new Client({ name: `test-${name}`, version: "1.0.0" }, { capabilities: {} });
-                const transport = new StdioClientTransport({
-                    command: config.command,
-                    args: config.args,
-                    env: config.env,
-                    cwd: workspace
-                });
-                try {
-                    await client.connect(transport);
-                    const tools = await client.listTools();
-                    assert.ok(tools.tools.some((tool) => tool.name === "config_get"));
-                    assert.deepStrictEqual(
-                        tools.tools.map((tool) => tool.name),
-                        require("../src/mcp/tools").TOOLS.map((tool) => tool.name),
-                        "legacy client environments cannot restrict the catalog"
+            await Promise.all(
+                ["claude", "gemini", "opencode", "antigravity", "dsh", "json"].map(async (name) => {
+                    const snippet = configSnippet(name, spec);
+                    const native =
+                        name === "dsh"
+                            ? YAML.parse(snippet)[0].insert[0].config
+                            : name === "opencode"
+                              ? JSON.parse(snippet).mcp.emberprobe
+                              : JSON.parse(snippet).mcpServers.emberprobe;
+                    const config =
+                        name === "opencode"
+                            ? { command: native.command[0], args: native.command.slice(1), env: native.environment }
+                            : native;
+                    assert.strictEqual(
+                        config.env?.EMBERPROBE_WORKSPACE,
+                        undefined,
+                        "the entry stays workspace-neutral"
                     );
-                    const result = await client.callTool({ name: "config_get", arguments: {} });
-                    assert.ok(!result.isError, JSON.stringify(result));
-                    assert.deepStrictEqual(result.structuredContent, { workspace });
-                } finally {
-                    await client.close();
-                    await transport.close();
-                }
-            }
+                    const client = new Client({ name: `test-${name}`, version: "1.0.0" }, { capabilities: {} });
+                    const transport = new StdioClientTransport({
+                        command: config.command,
+                        args: config.args,
+                        env: config.env,
+                        cwd: workspace
+                    });
+                    try {
+                        await client.connect(transport);
+                        const tools = await client.listTools();
+                        assert.ok(tools.tools.some((tool) => tool.name === "config_get"));
+                        assert.deepStrictEqual(
+                            tools.tools.map((tool) => tool.name),
+                            require("../src/mcp/tools").TOOLS.map((tool) => tool.name),
+                            "legacy client environments cannot restrict the catalog"
+                        );
+                        const result = await client.callTool({ name: "config_get", arguments: {} });
+                        assert.ok(!result.isError, JSON.stringify(result));
+                        assert.deepStrictEqual(result.structuredContent, { workspace });
+                    } finally {
+                        await client.close();
+                        await transport.close();
+                    }
+                })
+            );
         });
 
         await scenario("Execute a variable write only after the user approves its items", async () => {

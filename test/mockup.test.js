@@ -1303,43 +1303,63 @@ function testDebugBusyBridge() {
     }
 }
 
-function shellHtml() {
+let cachedShellBundle = null;
+function shellBundle() {
+    if (cachedShellBundle) return cachedShellBundle;
     const assets = {
         "csv.js": mockCsv.browserSource(),
         "rtt-formatter.js": mockRtt.browserSource(),
-        "mcp-catalog.js": mockMcp.browserSource(),
-        "i18n.js": "window.EmberProbeMockStrings = " + JSON.stringify(STRINGS) + ";"
+        "mcp-catalog.js": mockMcp.browserSource()
     };
-    return fs
+    const scripts = [];
+    const markup = fs
         .readFileSync(path.join(mockup, "shell/index.html"), "utf8")
         .replace(/src="(?:sidebar|livewatch|rtt-panel)\.(?:zh|en)\.html"/g, 'src="about:blank"')
         .replace(/<script src="([^"]+)"><\/script>/g, (_match, name) => {
+            if (name === "i18n.js") return "";
             const directory = name.startsWith("shell") ? "shell" : "mock";
+            const file =
+                name === "chart-history.js"
+                    ? path.join(mockup, "../src/services/chartHistoryStore.js")
+                    : path.join(mockup, directory, name);
             const source =
                 name === "chart-history.js"
                     ? "(function(root){" +
-                      fs
-                          .readFileSync(path.join(mockup, "../src/services/chartHistoryStore.js"), "utf8")
-                          .replace("module.exports =", "root.EmberProbeMockHistory =") +
+                      fs.readFileSync(file, "utf8").replace("module.exports =", "root.EmberProbeMockHistory =") +
                       "})(window);"
-                    : assets[name] || fs.readFileSync(path.join(mockup, directory, name), "utf8");
-            return `<script>${source}</script>`;
+                    : assets[name] || fs.readFileSync(file, "utf8");
+            scripts.push(new vm.Script(source, { filename: file }));
+            return "";
         });
+    cachedShellBundle = { markup, scripts };
+    return cachedShellBundle;
+}
+
+function renderShell(options = {}) {
+    const { markup, scripts } = shellBundle();
+    return render(
+        markup,
+        {},
+        {
+            ...options,
+            extraScripts: scripts,
+            beforeParse(window) {
+                window.EmberProbeMockStrings = STRINGS;
+                if (options.beforeParse) options.beforeParse(window);
+            }
+        }
+    );
 }
 
 async function testShell() {
     // The shell simulates multi-second debug starts with page timers; drive them virtually.
     const clock = new FakeClock();
-    const view = render(
-        shellHtml(),
-        {},
-        {
-            beforeParse(window) {
-                window.setTimeout = (fn, ms, ...args) => clock.schedule(() => fn(...args), ms || 0);
-                window.clearTimeout = clock.cancel;
-            }
+    const view = renderShell({
+        beforeParse(window) {
+            window.setTimeout = (fn, ms, ...args) => clock.schedule(() => fn(...args), ms || 0);
+            window.clearTimeout = clock.cancel;
         }
-    );
+    });
     const doc = view.document;
     function hostMessage(frameId, message) {
         view.window.dispatchEvent(
@@ -1533,17 +1553,13 @@ async function testShell() {
 
 async function testDefaultFlashAndDebug() {
     const clock = new FakeClock();
-    const workbench = render(
-        shellHtml(),
-        {},
-        {
-            url: "https://example.test/",
-            beforeParse(window) {
-                window.setTimeout = (fn, ms, ...args) => clock.schedule(() => fn(...args), ms || 0);
-                window.clearTimeout = clock.cancel;
-            }
+    const workbench = renderShell({
+        url: "https://example.test/",
+        beforeParse(window) {
+            window.setTimeout = (fn, ms, ...args) => clock.schedule(() => fn(...args), ms || 0);
+            window.clearTimeout = clock.cancel;
         }
-    );
+    });
     const sidebar = render(getModernWebviewContent(configuration.defaults, "zh"));
     const doc = workbench.document;
     const sideFrame = doc.getElementById("sidebarFrame").contentWindow;
@@ -1727,30 +1743,26 @@ async function testDefaultFlashAndDebug() {
 
 async function testShellRttAndDataBreakpoints() {
     const clock = new FakeClock();
-    const view = render(
-        shellHtml(),
-        {},
-        {
-            beforeParse(window) {
-                window.TextEncoder = TextEncoder;
-                window.TextDecoder = TextDecoder;
-                window.setTimeout = (fn, ms, ...args) => clock.schedule(() => fn(...args), ms || 0);
-                window.clearTimeout = clock.cancel;
-                window.setInterval = (fn, ms) => {
-                    const id = {};
-                    const again = () => {
-                        id.timer = clock.schedule(() => {
-                            again();
-                            fn();
-                        }, ms);
-                    };
-                    again();
-                    return id;
+    const view = renderShell({
+        beforeParse(window) {
+            window.TextEncoder = TextEncoder;
+            window.TextDecoder = TextDecoder;
+            window.setTimeout = (fn, ms, ...args) => clock.schedule(() => fn(...args), ms || 0);
+            window.clearTimeout = clock.cancel;
+            window.setInterval = (fn, ms) => {
+                const id = {};
+                const again = () => {
+                    id.timer = clock.schedule(() => {
+                        again();
+                        fn();
+                    }, ms);
                 };
-                window.clearInterval = (id) => id && clock.cancel(id.timer);
-            }
+                again();
+                return id;
+            };
+            window.clearInterval = (id) => id && clock.cancel(id.timer);
         }
-    );
+    });
     const doc = view.document;
     const sent = [];
     doc.getElementById("sidebarFrame").contentWindow.postMessage = (message) => sent.push(message);
@@ -1960,7 +1972,7 @@ async function testServer() {
             ["?lang=invalid&theme=invalid", "zh-CN", "light"],
             ["?theme=dark", "zh-CN", "dark"]
         ]) {
-            const view = render(shellHtml(), {}, { url: "https://example.test/" + query });
+            const view = renderShell({ url: "https://example.test/" + query });
             try {
                 assert.equal(view.document.documentElement.lang, lang);
                 assert.equal(view.document.documentElement.dataset.mockTheme, theme);
