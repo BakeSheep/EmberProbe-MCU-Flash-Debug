@@ -420,9 +420,9 @@ function createOpenOcdBackend(host, modules) {
     return {
         id: "openocd",
         displayName: "OpenOCD",
-        descriptionKey: "native.openocdFeatures",
         autoDetectDescriptionKey: "sb.autoDetectDesc",
         activationMode: "workspace-selected",
+        defaultRecommended: true,
         usesOpenOcdEnvironment: true,
         usesLegacyHealthChannel: true,
         priority: 100,

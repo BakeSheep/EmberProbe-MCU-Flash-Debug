@@ -1,7 +1,6 @@
 "use strict";
 
 const en = Object.freeze({
-    "native.nearDapFeatures": "NearLink wireless, USB wired and Wi-Fi streaming, Flash, RTT and debugging",
     "backend.nearDapUnsupported": "This feature is not available with Near-DAP. Switch to OpenOCD or probe-rs.",
     "backend.nearDapPortRequired": "Select a Near-DAP USB serial port in Near-DAP Connection Setup first.",
     "backend.nearDapWifiHostRequired": "Configure a Near-DAP Wi-Fi address in Near-DAP Connection Setup first.",
@@ -195,7 +194,6 @@ const en = Object.freeze({
 });
 
 const zh = Object.freeze({
-    "native.nearDapFeatures": "星闪无线、USB 有线与 Wi-Fi 高速采样、烧录、RTT 和调试",
     "backend.nearDapUnsupported": "当前功能暂不支持 Near-DAP，请切换到 OpenOCD 或 probe-rs。",
     "backend.nearDapPortRequired": "请先在 Near-DAP 连接配置中选择 USB 串口。",
     "backend.nearDapWifiHostRequired": "请先在 Near-DAP 连接配置中填写板卡 Wi-Fi 地址。",

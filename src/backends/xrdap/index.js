@@ -7,6 +7,8 @@ const { XrDapRttTransport } = require("./rttTransport");
 const { getXrDapNative } = require("../../xrdapNative");
 const { writeConnectionIdentity } = require("../../writeAuthorization");
 const { reportTargetIdentity, reportTargetMismatch } = require("../../chip/targetIdentity");
+const { trustedSerial } = require("../../hardware/probeConnection");
+const { isXrDapProbeCandidate } = require("../../xrdapPlan");
 const {
     XRDAP_SAMPLING_LIMITS,
     applyXrDapStatusFields,
@@ -360,7 +362,7 @@ function createXrDapRttFacet(host, config, modules) {
 /**
  * Registers XR-DAP as an auto-overlay sampling and RTT backend over OpenOCD workspaces.
  * @param {any} host
- * @param {{ vscode: any, ManagedOpenOcdSession?: any, getRouter?: () => any }} modules
+ * @param {{ vscode: any, ManagedOpenOcdSession?: any, getRouter?: () => any, isNativeAvailable?: () => boolean }} modules
  */
 function createXrDapBackend(host, modules) {
     const { vscode } = modules;
@@ -379,9 +381,13 @@ function createXrDapBackend(host, modules) {
     return {
         id: "xrdap",
         displayName: "XR-DAP",
+        descriptionKey: "backend.specificProbesOnly",
         activationMode: "auto-overlay",
         overlayTargets: ["openocd"],
+        showInBackendPicker: true,
+        probeSpecific: true,
         priority: 120,
+        pickerPriority: 94,
         transportKinds: ["usb", "tcp", "serial"],
         settingKeys: XRDAP_SETTING_KEYS,
         normalizeSetting(key, value) {
@@ -483,6 +489,47 @@ function createXrDapBackend(host, modules) {
                 async discoverEndpoints() {
                     const descriptor = explicitEndpointDescriptor(configuredSpec(config()));
                     return descriptor ? [descriptor] : [];
+                },
+                async detectConnectedHardware(context = {}) {
+                    if (host._sampling?.session?.options?.backend === "xrdap") return true;
+                    const isNativeAvailable = modules.isNativeAvailable || (() => getXrDapNative().available);
+                    if (!isNativeAvailable()) return false;
+                    const spec = configuredSpec(config());
+                    const inventory =
+                        context.systemInventory ||
+                        (typeof context.getSystemInventory === "function"
+                            ? await context.getSystemInventory()
+                            : null) ||
+                        host._connectedProbes?.inventory?.()?.latest?.inventory ||
+                        null;
+                    const devices = Array.isArray(inventory?.devices) ? inventory.devices : [];
+                    if (spec) {
+                        if (/^usb:/i.test(spec)) {
+                            const serial = spec.slice(4);
+                            if (!inventory?.available) return false;
+                            return devices.some(
+                                (device) =>
+                                    trustedSerial(device, "cmsis-dap") === serial ||
+                                    String(device?.serial || "") === serial
+                            );
+                        }
+                        if (/^(?:tcp:|serial:)\S|^COM\d+$|^\/dev\/\S/i.test(spec)) return true;
+                    }
+                    const resolvedId = host._resolvedProbeConnection?.selectionIdentity;
+                    if (
+                        resolvedId?.kind === "tcp" &&
+                        resolvedId.endpoint &&
+                        isXrDapProbeCandidate({ host: resolvedId.endpoint })
+                    ) {
+                        return true;
+                    }
+                    return devices.some((device) =>
+                        isXrDapProbeCandidate({
+                            ...device,
+                            serial: trustedSerial(device, "cmsis-dap") || device?.serial,
+                            name: [device?.product, device?.name].filter(Boolean).join(" ")
+                        })
+                    );
                 }
             },
             sampling: createXrDapSamplingFacet(host, config, getRouter, isAvailable, modules),

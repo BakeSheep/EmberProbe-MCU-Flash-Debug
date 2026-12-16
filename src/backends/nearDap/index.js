@@ -10,6 +10,7 @@ const {
 } = require("../contract");
 const { createBridgedOpenOcdFacets } = require("../openocd/bridgedFacets");
 const { SamplingSession } = require("../../samplingSession");
+const { SYSTEM_CLOCK } = require("../../samplingClock");
 const { clampSamplingIntervalMs } = require("../../samplingFrequency");
 const { normalizeAdapterSpeed } = require("../../hardware/probeConnection");
 const { CACHE_KEYS } = require("../../cacheKeys");
@@ -62,6 +63,7 @@ const NEAR_DAP_SETTING_KEYS = Object.freeze([
 ]);
 
 const ALLOWED_BAUDRATES = new Set([115200, 460800, 921600, 1500000, 2000000]);
+const WIFI_DETECT_CACHE_TTL_MS = 10000;
 
 const SUPPORTED_NEAR_DAP_FEATURES = new Set([
     "sampling",
@@ -650,13 +652,42 @@ function createNearDapDiscoveryFacet({
     currentSettings,
     prepareConnection,
     scanActiveBoards,
+    discoverWifiProbes,
+    recordWifiTelemetry,
     actions,
     cache,
+    clock,
     t
 }) {
+    const nowMs = () => clock.monotonicMs?.() ?? clock.now();
     return {
         supportedFamilies: [],
         prepareConnection,
+        async detectConnectedHardware(context = {}) {
+            if (host._sampling?.session?.options?.backendId === "near-dap") return true;
+            if (host._probeCoordinator?.anyActive?.()) {
+                return cache.serialBoards.length > 0 || cache.wifiTelemetry.size > 0;
+            }
+            const timeoutMs =
+                Number.isFinite(context.timeoutMs) && context.timeoutMs > 0 ? Number(context.timeoutMs) : 400;
+            const serialTask = scanActiveBoards({ force: false, includeWifi: false })
+                .then((boards) => Array.isArray(boards) && boards.length > 0)
+                .catch(() => false);
+            const wifiTask = (() => {
+                if (cache.wifiDetectExpiresAt > nowMs()) return Promise.resolve(cache.wifiDetectFound === true);
+                return discoverWifiProbes({ timeoutMs: Math.min(350, timeoutMs), clock })
+                    .then((found) => {
+                        const list = Array.isArray(found) ? found : [];
+                        for (const entry of list) recordWifiTelemetry(entry);
+                        cache.wifiDetectFound = list.length > 0;
+                        cache.wifiDetectExpiresAt = nowMs() + WIFI_DETECT_CACHE_TTL_MS;
+                        return cache.wifiDetectFound;
+                    })
+                    .catch(() => false);
+            })();
+            const [hasSerial, hasWifi] = await Promise.all([serialTask, wifiTask]);
+            return hasSerial || hasWifi;
+        },
         /** @param {{ activeBackendId?: string }} [context] */
         async listPassiveProbes(context = {}) {
             const { activeBackendId } = context;
@@ -963,7 +994,8 @@ function createNearDapDirectRunner(DirectSession) {
  *   allocateDebugPorts?: Function,
  *   OpenOcdDebugController?: any,
  *   ManagedOpenOcdSession?: any,
- *   control?: Record<string, any>
+ *   control?: Record<string, any>,
+ *   clock?: any
  * }} modules
  */
 function createNearDapBackend(host, modules) {
@@ -971,11 +1003,13 @@ function createNearDapBackend(host, modules) {
     const checkSerialAvailable = modules.isSerialAvailable || isSerialTransportAvailable;
     const discoverProbes = modules.discoverProbes || discoverNearDapProbes;
     const discoverWifiProbes = modules.discoverWifiProbes || discoverNearDapWifiProbes;
+    const clock = modules.clock || SYSTEM_CLOCK;
+    const nowMs = () => clock.monotonicMs?.() ?? clock.now();
     const withDirectSession = createNearDapDirectRunner(modules.SessionClass || NearDapSamplingSession);
     const t = (key, params) => (typeof host?._t === "function" ? host._t(key, params) : key);
 
     let resolvedAutoPort = "";
-    const cache = { serialBoards: [], wifiTelemetry: new Map() };
+    const cache = { serialBoards: [], wifiTelemetry: new Map(), wifiDetectFound: false, wifiDetectExpiresAt: 0 };
     const currentSettings = () => readNearDapSettings(vscode?.workspace?.getConfiguration?.("emberprobe"));
     const isAvailable = () => {
         const s = currentSettings();
@@ -1012,8 +1046,10 @@ function createNearDapBackend(host, modules) {
             if (serial.length === 1 && isAutoPort(s.port)) resolvedAutoPort = serial[0].port;
         }
         if (includeWifi) {
-            const wifi = (await discoverWifiProbes({ timeoutMs: 800 }).catch(() => [])) || [];
+            const wifi = (await discoverWifiProbes({ timeoutMs: 800, clock }).catch(() => [])) || [];
             for (const entry of wifi) recordWifiTelemetry(entry);
+            cache.wifiDetectFound = wifi.length > 0;
+            cache.wifiDetectExpiresAt = nowMs() + WIFI_DETECT_CACHE_TTL_MS;
         }
         return serial;
     }
@@ -1026,6 +1062,8 @@ function createNearDapBackend(host, modules) {
         clearCache: () => {
             cache.serialBoards = [];
             cache.wifiTelemetry.clear();
+            cache.wifiDetectFound = false;
+            cache.wifiDetectExpiresAt = 0;
         }
     });
 
@@ -1099,8 +1137,11 @@ function createNearDapBackend(host, modules) {
         currentSettings,
         prepareConnection,
         scanActiveBoards,
+        discoverWifiProbes,
+        recordWifiTelemetry,
         actions,
         cache,
+        clock,
         t
     });
     const samplingFacet = createNearDapSamplingFacet({
@@ -1114,9 +1155,10 @@ function createNearDapBackend(host, modules) {
     return {
         id: "near-dap",
         displayName: "Near-DAP",
-        descriptionKey: "native.nearDapFeatures",
+        descriptionKey: "backend.specificProbesOnly",
         autoDetectDescriptionKey: "sb.autoDetectDesc",
         activationMode: "workspace-selected",
+        probeSpecific: true,
         priority: 95,
         transportKinds: ["serial", "tcp"],
         usesOpenOcdEnvironment: true,

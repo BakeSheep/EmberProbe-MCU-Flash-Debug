@@ -14,6 +14,7 @@ const { SYSTEM_CLOCK } = require("../samplingClock");
 
 const DEFAULT_PRIMARY_BACKEND_ID = "openocd";
 const DEFAULT_CONTRIBUTOR_TIMEOUT_MS = 1500;
+const DEFAULT_PICKER_DETECT_TIMEOUT_MS = 800;
 
 function freezeSnapshot(value) {
     if (value && typeof value === "object" && !Object.isFrozen(value)) {
@@ -68,6 +69,88 @@ function normalizeCapabilityEntry(raw, backendId, supported) {
         action: raw?.action || null,
         ...(typeof raw?.area === "string" && raw.area ? { area: raw.area } : {})
     };
+}
+
+function createLazySystemInventory(context, timeoutMs, clock) {
+    let inventoryPromise = null;
+    return () => {
+        if (context.systemInventory) return Promise.resolve(context.systemInventory);
+        if (!inventoryPromise) {
+            if (typeof context.scanSystemInventory !== "function") {
+                inventoryPromise = Promise.resolve(context.cachedSystemInventory || null);
+            } else {
+                const scanJob = Promise.resolve()
+                    .then(() => context.scanSystemInventory())
+                    .catch(() => null);
+                let timer;
+                const scanLimit = new Promise((resolve) => {
+                    timer = clock.schedule(() => resolve(null), Math.min(500, timeoutMs));
+                    timer?.unref?.();
+                });
+                inventoryPromise = Promise.race([scanJob, scanLimit])
+                    .then((scanned) => scanned || context.cachedSystemInventory || null)
+                    .finally(() => {
+                        if (timer != null) clock.cancel(timer);
+                    });
+            }
+        }
+        return inventoryPromise;
+    };
+}
+
+/**
+ * Probes probe-specific picker backends in parallel with bounded timeouts.
+ * @param {any[]} pickerBackends
+ * @param {Record<string, any>} [context]
+ * @param {{ clock?: any, pendingDiscovery?: Map<string, Promise<any>> }} [runtime]
+ * @returns {Promise<string[]>}
+ */
+async function detectConnectedPickerBackends(
+    pickerBackends,
+    context = {},
+    { clock = SYSTEM_CLOCK, pendingDiscovery = new Map() } = {}
+) {
+    const timeoutMs =
+        Number.isFinite(context.timeoutMs) && context.timeoutMs > 0
+            ? Number(context.timeoutMs)
+            : DEFAULT_PICKER_DETECT_TIMEOUT_MS;
+    const candidates = (pickerBackends || []).filter(
+        (backend) =>
+            backend?.probeSpecific === true && typeof backend.facets?.discovery?.detectConnectedHardware === "function"
+    );
+    if (!candidates.length) return [];
+    const probeContext = Object.freeze({
+        timeoutMs,
+        ...(context.systemInventory ? { systemInventory: context.systemInventory } : {}),
+        getSystemInventory: createLazySystemInventory(context, timeoutMs, clock)
+    });
+    const results = await Promise.all(
+        candidates.map(async (backend) => {
+            const key = backend.id + ":detectConnectedHardware";
+            let job = pendingDiscovery.get(key);
+            if (!job) {
+                job = Promise.resolve()
+                    .then(() => backend.facets.discovery.detectConnectedHardware(probeContext))
+                    .then((found) => found === true)
+                    .catch(() => false)
+                    .finally(() => {
+                        if (pendingDiscovery.get(key) === job) pendingDiscovery.delete(key);
+                    });
+                pendingDiscovery.set(key, job);
+            }
+            let timer;
+            const limit = new Promise((resolve) => {
+                timer = clock.schedule(() => resolve(false), timeoutMs);
+                timer?.unref?.();
+            });
+            try {
+                return (await Promise.race([job, limit])) === true ? backend.id : null;
+            } finally {
+                if (timer != null) clock.cancel(timer);
+            }
+        })
+    );
+    return results.filter(Boolean);
 }
 
 class BackendRouter {
@@ -146,6 +229,49 @@ class BackendRouter {
 
     getBackend(id) {
         return this.registry.get(id);
+    }
+
+    listPickerBackends() {
+        const listed =
+            typeof this.registry.listPickerBackends === "function"
+                ? this.registry.listPickerBackends()
+                : this.registry
+                      .list()
+                      .filter((backend) =>
+                          typeof backend.showInBackendPicker === "boolean"
+                              ? backend.showInBackendPicker
+                              : backend.activationMode === "workspace-selected"
+                      )
+                      .sort(
+                          (a, b) =>
+                              (Number.isFinite(b.pickerPriority) ? b.pickerPriority : b.priority) -
+                                  (Number.isFinite(a.pickerPriority) ? a.pickerPriority : a.priority) ||
+                              a.id.localeCompare(b.id)
+                      );
+        return listed.filter((backend) => {
+            if (backend.activationMode === "workspace-selected") return true;
+            if (backend.activationMode !== "auto-overlay") return false;
+            const targetId = backend.overlayTargets?.[0];
+            return Boolean(targetId && this.registry.get(targetId)?.activationMode === "workspace-selected");
+        });
+    }
+
+    /**
+     * Probes probe-specific picker backends in parallel with bounded timeouts to determine which
+     * dedicated hardware adapters are currently connected.
+     * @param {{
+     *   timeoutMs?: number,
+     *   systemInventory?: any,
+     *   cachedSystemInventory?: any,
+     *   scanSystemInventory?: (() => Promise<any>) | null
+     * }} [context]
+     * @returns {Promise<string[]>}
+     */
+    async detectConnectedBackends(context = {}) {
+        return detectConnectedPickerBackends(this.listPickerBackends(), context, {
+            clock: this.clock,
+            pendingDiscovery: this.pendingDiscovery
+        });
     }
 
     /**
@@ -907,4 +1033,9 @@ class BackendRouter {
     }
 }
 
-module.exports = { BackendRouter, DEFAULT_PRIMARY_BACKEND_ID, DEFAULT_SAMPLING_LIMITS };
+module.exports = {
+    BackendRouter,
+    DEFAULT_PRIMARY_BACKEND_ID,
+    DEFAULT_SAMPLING_LIMITS,
+    detectConnectedPickerBackends
+};

@@ -275,7 +275,6 @@ function createProbeRsBackend(host, { vscode }) {
     return {
         id: "probe-rs",
         displayName: "probe-rs",
-        descriptionKey: "native.ramFeatures",
         autoDetectDescriptionKey: "sb.autoDetectProbeRsDesc",
         activationMode: "workspace-selected",
         usesOpenOcdEnvironment: false,

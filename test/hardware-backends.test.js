@@ -2322,6 +2322,193 @@ function mockSession(options, overrides = {}) {
         }
     );
 
+    await scenario(
+        "Backend descriptor picker metadata validation and bounded detectConnectedBackends with FakeClock",
+        async () => {
+            const base = {
+                id: "custom-probe",
+                displayName: "Custom Probe",
+                activationMode: "workspace-selected",
+                transportKinds: ["usb"],
+                resolveCapabilities: () => ({}),
+                facets: {}
+            };
+            assert.throws(() => validateBackendDescriptor({ ...base, showInBackendPicker: "yes" }), {
+                code: "BACKEND_INVALID"
+            });
+            assert.throws(
+                () =>
+                    validateBackendDescriptor({
+                        ...base,
+                        activationMode: "explicit-external",
+                        showInBackendPicker: true
+                    }),
+                { code: "BACKEND_INVALID" }
+            );
+            assert.throws(() => validateBackendDescriptor({ ...base, pickerPriority: NaN }), {
+                code: "BACKEND_INVALID"
+            });
+            assert.throws(() => validateBackendDescriptor({ ...base, probeSpecific: 1 }), {
+                code: "BACKEND_INVALID"
+            });
+            assert.throws(() => validateBackendDescriptor({ ...base, defaultRecommended: "true" }), {
+                code: "BACKEND_INVALID"
+            });
+            assert.throws(
+                () =>
+                    validateBackendDescriptor({
+                        ...base,
+                        facets: { discovery: { detectConnectedHardware: "nope" } }
+                    }),
+                { code: "BACKEND_INVALID" }
+            );
+
+            const validatedSpecific = validateBackendDescriptor({ ...base, probeSpecific: true });
+            assert.strictEqual(validatedSpecific.descriptionKey, "backend.specificProbesOnly");
+            assert.strictEqual(validatedSpecific.showInBackendPicker, true);
+
+            // Timeout, error isolation, inflight deduplication, and cached system inventory fallback.
+            const clock = new FakeClock();
+            const registry = new BackendRegistry();
+            let scanCalls = 0;
+            let hangingCalls = 0;
+            let releaseHanging;
+            registry.register({
+                id: "openocd",
+                displayName: "OpenOCD",
+                activationMode: "workspace-selected",
+                defaultRecommended: true,
+                priority: 100,
+                transportKinds: ["usb"],
+                resolveCapabilities: () => ({}),
+                facets: {}
+            });
+            registry.register({
+                id: "hanging-dap",
+                displayName: "Hanging DAP",
+                activationMode: "workspace-selected",
+                probeSpecific: true,
+                priority: 95,
+                transportKinds: ["serial"],
+                resolveCapabilities: () => ({}),
+                facets: {
+                    discovery: {
+                        detectConnectedHardware: () =>
+                            new Promise((resolve) => {
+                                hangingCalls++;
+                                releaseHanging = () => resolve(true);
+                            })
+                    }
+                }
+            });
+            registry.register({
+                id: "throwing-dap",
+                displayName: "Throwing DAP",
+                activationMode: "workspace-selected",
+                probeSpecific: true,
+                priority: 94,
+                transportKinds: ["usb"],
+                resolveCapabilities: () => ({}),
+                facets: {
+                    discovery: {
+                        detectConnectedHardware: async () => {
+                            throw new Error("probe crash");
+                        }
+                    }
+                }
+            });
+            registry.register({
+                id: "usb-overlay-dap",
+                displayName: "USB Overlay DAP",
+                activationMode: "auto-overlay",
+                overlayTargets: ["openocd"],
+                showInBackendPicker: true,
+                probeSpecific: true,
+                priority: 120,
+                pickerPriority: 93,
+                transportKinds: ["usb"],
+                resolveCapabilities: () => ({}),
+                facets: {
+                    discovery: {
+                        detectConnectedHardware: async (ctx) => {
+                            const inv = await ctx.getSystemInventory();
+                            return Boolean(inv?.devices?.some((d) => d.id === "cached-usb"));
+                        }
+                    }
+                }
+            });
+            const router = new BackendRouter({ registry, clock });
+            assert.deepStrictEqual(
+                router.listPickerBackends().map((b) => b.id),
+                ["openocd", "hanging-dap", "throwing-dap", "usb-overlay-dap"]
+            );
+
+            // Slow USB scan times out at 500ms and falls back to cachedSystemInventory; hanging-dap times out at 800ms.
+            const detectPromise1 = router.detectConnectedBackends({
+                timeoutMs: 800,
+                cachedSystemInventory: { available: true, devices: [{ id: "cached-usb" }] },
+                scanSystemInventory: () => {
+                    scanCalls++;
+                    return new Promise(() => {});
+                }
+            });
+            // Concurrent call shares the inflight hanging-dap job rather than starting a second one.
+            const detectPromise2 = router.detectConnectedBackends({
+                timeoutMs: 800,
+                cachedSystemInventory: { available: true, devices: [{ id: "cached-usb" }] }
+            });
+            await clock.advance(500);
+            await clock.advance(300);
+            const [res1, res2] = await Promise.all([detectPromise1, detectPromise2]);
+            assert.deepStrictEqual(res1, ["usb-overlay-dap"]);
+            assert.deepStrictEqual(res2, ["usb-overlay-dap"]);
+            assert.strictEqual(scanCalls, 1);
+            assert.strictEqual(hangingCalls, 1);
+            releaseHanging?.();
+            await Promise.resolve();
+
+            // XR-DAP usb:<serial> spec checks inventory presence; tcp/serial explicit spec reports connected.
+            let xrdapSpec = "usb:XRobot-XRDAP-99";
+            const xrHost = { _sampling: { session: null }, _resolvedProbeConnection: null };
+            const xrBackend = createXrDapBackend(xrHost, {
+                vscode: {
+                    workspace: { getConfiguration: () => ({ get: (k, f) => (k === "xrdap.spec" ? xrdapSpec : f) }) }
+                },
+                isNativeAvailable: () => true
+            });
+            assert.strictEqual(
+                await xrBackend.facets.discovery.detectConnectedHardware({
+                    systemInventory: { available: true, devices: [] }
+                }),
+                false
+            );
+            assert.strictEqual(
+                await xrBackend.facets.discovery.detectConnectedHardware({
+                    systemInventory: {
+                        available: true,
+                        devices: [{ family: "cmsis-dap", serial: "XRobot-XRDAP-99" }]
+                    }
+                }),
+                true
+            );
+            xrdapSpec = "tcp:192.168.1.9:3241";
+            assert.strictEqual(
+                await xrBackend.facets.discovery.detectConnectedHardware({
+                    systemInventory: { available: true, devices: [] }
+                }),
+                true
+            );
+            xrdapSpec = "";
+            xrHost._resolvedProbeConnection = { selectionIdentity: { kind: "tcp", endpoint: "xrdap-1a2b.local:3241" } };
+            assert.strictEqual(
+                await xrBackend.facets.discovery.detectConnectedHardware({
+                    systemInventory: { available: true, devices: [] }
+                }),
+                true
+            );
+        }
+    );
+
     console.log("Hardware backend contract and decoupling tests passed");
 })().catch((error) => {
     console.error(error);

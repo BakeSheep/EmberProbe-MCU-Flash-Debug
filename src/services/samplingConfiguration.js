@@ -12,6 +12,8 @@ const {
     nativeFlashLimit,
     HARDWARE_FEATURES
 } = require("./hardwareBackend");
+const { detectConnectedPickerBackends } = require("../backends/router");
+const { SYSTEM_CLOCK } = require("../samplingClock");
 
 const AUTO_DETECT_COMMAND = "mcu-vscode.autoDetect";
 const reasonAction = {
@@ -23,9 +25,10 @@ const reasonAction = {
 };
 
 class SamplingConfiguration {
-    constructor({ host, vscode }) {
+    constructor({ host, vscode, clock = SYSTEM_CLOCK }) {
         this.host = host;
         this.vscode = vscode;
+        this.clock = clock;
         this.requestedBackend = configuredBackend(
             vscode.workspace.getConfiguration("emberprobe"),
             host?._backendRegistry
@@ -175,28 +178,122 @@ class SamplingConfiguration {
             });
         this.assertAvailable(feature);
     }
+    async _buildBackendPickerOptions({ detect = true, timeoutMs = 800 } = {}) {
+        const config = this.vscode.workspace.getConfiguration("emberprobe");
+        const current = configuredBackend(config, this.host?._backendRegistry);
+        const router = this.host._backendRouter;
+        const registry = this.host._backendRegistry;
+        const candidates =
+            typeof router?.listPickerBackends === "function"
+                ? router.listPickerBackends()
+                : typeof registry?.listPickerBackends === "function"
+                  ? registry.listPickerBackends()
+                  : typeof registry?.listByActivationMode === "function"
+                    ? registry.listByActivationMode("workspace-selected")
+                    : [];
+        if (!candidates.length) {
+            const fallbackOptions = [
+                {
+                    id: "openocd",
+                    label: this.host._t("backend.recommendedLabel", { name: "OpenOCD" }),
+                    value: "openocd"
+                },
+                {
+                    id: "probe-rs",
+                    label: "probe-rs",
+                    value: "probe-rs"
+                }
+            ];
+            for (const option of fallbackOptions) option.picked = option.value === current;
+            return fallbackOptions;
+        }
+
+        const connectedExclusive = new Set();
+        if (detect) {
+            const inventoryService = this.host._connectedProbes?.inventory?.();
+            const cachedSystemInventory = inventoryService?.latest?.inventory || null;
+            const scanSystemInventory =
+                typeof inventoryService?.scan === "function"
+                    ? async () => {
+                          const scanned = await inventoryService.scan();
+                          return scanned?.inventory ?? scanned ?? null;
+                      }
+                    : null;
+            const detectContext = { timeoutMs, cachedSystemInventory, scanSystemInventory };
+            const detected =
+                typeof router?.detectConnectedBackends === "function"
+                    ? await router.detectConnectedBackends(detectContext)
+                    : await detectConnectedPickerBackends(candidates, detectContext, { clock: this.clock });
+            for (const id of detected || []) connectedExclusive.add(id);
+        }
+
+        const hasConnectedExclusive = connectedExclusive.size > 0;
+        const entries = candidates.map((backend) => {
+            const targetBackendId =
+                backend.activationMode === "auto-overlay"
+                    ? backend.overlayTargets?.[0] || router?.defaultBackendId || current
+                    : backend.id;
+            const recommended = hasConnectedExclusive
+                ? connectedExclusive.has(backend.id)
+                : backend.defaultRecommended === true;
+            const displayName = backend.displayName || backend.id;
+            const description = backend.descriptionKey ? this.host._t(backend.descriptionKey) : undefined;
+            return {
+                id: backend.id,
+                value: targetBackendId,
+                activationMode: backend.activationMode,
+                pickerPriority: Number.isFinite(backend.pickerPriority)
+                    ? backend.pickerPriority
+                    : Number.isFinite(backend.priority)
+                      ? backend.priority
+                      : 0,
+                recommended,
+                displayName,
+                label: recommended ? this.host._t("backend.recommendedLabel", { name: displayName }) : displayName,
+                ...(description ? { description } : {})
+            };
+        });
+
+        if (!hasConnectedExclusive && !entries.some((entry) => entry.recommended)) {
+            const fallback = entries.find((entry) => entry.id === router?.defaultBackendId) || entries[0];
+            if (fallback) {
+                fallback.recommended = true;
+                fallback.label = this.host._t("backend.recommendedLabel", { name: fallback.displayName });
+            }
+        }
+
+        const activeOverlayForCurrent = entries.find(
+            (entry) =>
+                entry.activationMode === "auto-overlay" && entry.value === current && connectedExclusive.has(entry.id)
+        );
+        const pickedId = activeOverlayForCurrent ? activeOverlayForCurrent.id : current;
+
+        entries.sort(
+            (a, b) =>
+                Number(b.recommended) - Number(a.recommended) ||
+                b.pickerPriority - a.pickerPriority ||
+                a.id.localeCompare(b.id)
+        );
+
+        return entries.map(({ id, value, label, description }) => ({
+            id,
+            value,
+            label,
+            ...(description ? { description } : {}),
+            picked: id === pickedId
+        }));
+    }
     async selectBackend(preferred) {
         this.host._assertConnectionEditable({ mcu: true });
         const config = this.vscode.workspace.getConfiguration("emberprobe");
-        const current = configuredBackend(config, this.host?._backendRegistry);
         const generation = this.currentGeneration();
-        const registered = this.host._backendRegistry?.listByActivationMode?.("workspace-selected");
-        const options =
-            registered?.length > 0
-                ? registered.map((backend) => ({
-                      label: backend.displayName || backend.id,
-                      value: backend.id,
-                      description: backend.descriptionKey
-                          ? this.host._t(backend.descriptionKey)
-                          : (backend.transportKinds || []).join(", ")
-                  }))
-                : [
-                      { label: "OpenOCD", value: "openocd", description: this.host._t("native.openocdFeatures") },
-                      { label: "probe-rs", value: "probe-rs", description: this.host._t("native.ramFeatures") }
-                  ];
-        for (const option of options) option.picked = option.value === current;
+        const options = await this._buildBackendPickerOptions({ detect: !preferred });
+        if (!preferred) {
+            this.host._assertConnectionEditable({ mcu: true });
+            if (generation !== this.currentGeneration()) return null;
+        }
         const selected = preferred
-            ? options.find((option) => option.value === preferred)
+            ? options.find((option) => option.id === preferred) || options.find((option) => option.value === preferred)
             : await this.vscode.window.showQuickPick(options, {
                   placeHolder: this.host._t("native.chooseBackend")
               });

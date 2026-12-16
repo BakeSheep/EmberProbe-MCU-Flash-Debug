@@ -3,9 +3,17 @@ const assert = require("assert");
 const fs = require("fs");
 const path = require("path");
 const { SamplingConfiguration } = require("../src/services/samplingConfiguration");
+const { BackendRegistry } = require("../src/backends/registry");
+const { BackendRouter } = require("../src/backends/router");
+const { createOpenOcdBackend } = require("../src/backends/openocd");
+const { createProbeRsBackend } = require("../src/backends/probeRs");
+const { createXrDapBackend } = require("../src/backends/xrdap");
+const { createNearDapBackend } = require("../src/backends/nearDap");
+const { t } = require("../src/i18n");
 const { CACHE_KEYS } = require("../src/cacheKeys");
 const { createFixture } = require("./helpers/service-fixture");
 const { buildElf32 } = require("./helpers/elf-fixture");
+const { FakeClock } = require("./helpers/fake-clock");
 const { scenario } = require("./helpers/scenario");
 
 async function main() {
@@ -301,6 +309,218 @@ async function main() {
                 fixture.vscode.workspace.findFiles = originalFindFiles;
             }
         });
+        await scenario(
+            "backend picker omits feature descriptions, includes XR-DAP, and dynamically recommends connected probe-specific backends",
+            async () => {
+                const pickerFixture = createFixture();
+                const clock = new FakeClock();
+                let usbDevices = [];
+                let nearDapSerial = [];
+                let nearDapWifi = [];
+                let nearDapProbes = 0;
+                let usbScans = 0;
+                let lang = "zh";
+                let quickPickOptions = [];
+                let nextChoice = null;
+                let editable = true;
+                pickerFixture.vscode.window = {
+                    showQuickPick: async (options) => {
+                        quickPickOptions = options;
+                        return typeof nextChoice === "function" ? nextChoice(options) : null;
+                    }
+                };
+                const pickerHost = {
+                    _context: pickerFixture.context,
+                    _probeCoordinator: { anyActive: () => !editable },
+                    _assertConnectionEditable() {
+                        if (!editable) throw new Error("busy");
+                    },
+                    _connectedProbes: {
+                        inventory: () => ({
+                            latest: { inventory: { available: true, devices: usbDevices } },
+                            scan: async () => {
+                                usbScans++;
+                                return { inventory: { available: true, devices: usbDevices } };
+                            }
+                        })
+                    },
+                    _t: (key, params) => t(lang, key, params),
+                    updateView: async () => {}
+                };
+                const registry = new BackendRegistry();
+                registry.register(createOpenOcdBackend(pickerHost, { vscode: pickerFixture.vscode }));
+                registry.register(createProbeRsBackend(pickerHost, { vscode: pickerFixture.vscode }));
+                registry.register(
+                    createXrDapBackend(pickerHost, {
+                        vscode: pickerFixture.vscode,
+                        isNativeAvailable: () => true
+                    })
+                );
+                registry.register(
+                    createNearDapBackend(pickerHost, {
+                        vscode: pickerFixture.vscode,
+                        clock,
+                        isSerialAvailable: () => true,
+                        discoverProbes: async () => {
+                            nearDapProbes++;
+                            return nearDapSerial;
+                        },
+                        discoverWifiProbes: async () => nearDapWifi
+                    })
+                );
+                const router = new BackendRouter({
+                    registry,
+                    clock,
+                    getConfig: () => pickerFixture.vscode.workspace.getConfiguration("emberprobe")
+                });
+                pickerHost._backendRegistry = registry;
+                pickerHost._backendRouter = router;
+                const pickerController = new SamplingConfiguration({
+                    host: pickerHost,
+                    vscode: pickerFixture.vscode,
+                    clock
+                });
+
+                try {
+                    // 1. No probe-specific hardware connected -> OpenOCD（推荐）first, no descriptions on OpenOCD/probe-rs,
+                    // Near-DAP and XR-DAP show "仅支持特定调试器".
+                    nextChoice = () => null;
+                    assert.strictEqual(await pickerController.selectBackend(), null);
+                    assert.deepStrictEqual(
+                        quickPickOptions.map(({ id, value, label, description, picked }) => ({
+                            id,
+                            value,
+                            label,
+                            description,
+                            picked
+                        })),
+                        [
+                            {
+                                id: "openocd",
+                                value: "openocd",
+                                label: "OpenOCD（推荐）",
+                                description: undefined,
+                                picked: true
+                            },
+                            {
+                                id: "near-dap",
+                                value: "near-dap",
+                                label: "Near-DAP",
+                                description: "仅支持特定调试器",
+                                picked: false
+                            },
+                            {
+                                id: "xrdap",
+                                value: "openocd",
+                                label: "XR-DAP",
+                                description: "仅支持特定调试器",
+                                picked: false
+                            },
+                            {
+                                id: "probe-rs",
+                                value: "probe-rs",
+                                label: "probe-rs",
+                                description: undefined,
+                                picked: false
+                            }
+                        ]
+                    );
+                    assert.strictEqual(usbScans, 1);
+
+                    // 2. XR-DAP connected -> XR-DAP（推荐）moves to top, OpenOCD drops（推荐）, picking XR-DAP selects openocd.
+                    pickerFixture.settings.set("backend", "probe-rs");
+                    usbDevices = [
+                        { id: "usb:1", family: "cmsis-dap", vid: "1d50", pid: "6199", serial: "XRobot-XRDAP-01" }
+                    ];
+                    nextChoice = (opts) => opts.find((o) => o.id === "xrdap");
+                    assert.strictEqual(await pickerController.selectBackend(), true);
+                    assert.strictEqual(quickPickOptions[0].id, "xrdap");
+                    assert.strictEqual(quickPickOptions[0].label, "XR-DAP（推荐）");
+                    assert.strictEqual(quickPickOptions[0].description, "仅支持特定调试器");
+                    assert.strictEqual(quickPickOptions.find((o) => o.id === "openocd").label, "OpenOCD");
+                    assert.strictEqual(pickerFixture.settings.get("backend"), "openocd");
+
+                    // With backend already openocd and XR-DAP connected, picked highlights XR-DAP rather than duplicating OpenOCD.
+                    nextChoice = () => null;
+                    await pickerController.selectBackend();
+                    assert.strictEqual(quickPickOptions.find((o) => o.id === "xrdap").picked, true);
+                    assert.strictEqual(quickPickOptions.find((o) => o.id === "openocd").picked, false);
+
+                    // 3. Near-DAP connected -> Near-DAP（推荐）, OpenOCD drops（推荐）, English labels render cleanly too.
+                    usbDevices = [];
+                    nearDapSerial = [{ port: "COM17", localMac: "E2BB006329A6" }];
+                    lang = "en";
+                    nextChoice = (opts) => opts.find((o) => o.id === "near-dap");
+                    assert.strictEqual(await pickerController.selectBackend(), true);
+                    assert.strictEqual(quickPickOptions[0].id, "near-dap");
+                    assert.strictEqual(quickPickOptions[0].label, "Near-DAP (Recommended)");
+                    assert.strictEqual(quickPickOptions[0].description, "Specific probes only");
+                    assert.strictEqual(quickPickOptions.find((o) => o.id === "openocd").label, "OpenOCD");
+                    assert.strictEqual(
+                        quickPickOptions.find((o) => o.id === "xrdap").description,
+                        "Specific probes only"
+                    );
+                    assert.strictEqual(quickPickOptions.find((o) => o.id === "probe-rs").description, undefined);
+                    assert.strictEqual(pickerFixture.settings.get("backend"), "near-dap");
+
+                    // 4. Both XR-DAP and Near-DAP connected -> both marked Recommended, OpenOCD unmarked.
+                    lang = "zh";
+                    usbDevices = [{ id: "usb:2", family: "cmsis-dap", name: "XR-DAP CMSIS-DAP", serial: "S-1" }];
+                    nextChoice = () => null;
+                    await pickerController.selectBackend();
+                    assert.strictEqual(quickPickOptions.find((o) => o.id === "near-dap").label, "Near-DAP（推荐）");
+                    assert.strictEqual(quickPickOptions.find((o) => o.id === "xrdap").label, "XR-DAP（推荐）");
+                    assert.strictEqual(quickPickOptions.find((o) => o.id === "openocd").label, "OpenOCD");
+
+                    // 5. Future probe-specific backend registered dynamically -> inherits "仅支持特定调试器" and gets（推荐）.
+                    usbDevices = [];
+                    nearDapSerial = [];
+                    nearDapWifi = [];
+                    await clock.advance(15000);
+                    registry.register({
+                        id: "future-dap",
+                        displayName: "Future-DAP",
+                        activationMode: "workspace-selected",
+                        probeSpecific: true,
+                        priority: 92,
+                        transportKinds: ["usb"],
+                        resolveCapabilities: () => ({}),
+                        facets: {
+                            discovery: {
+                                detectConnectedHardware: async () => true
+                            }
+                        }
+                    });
+                    nextChoice = () => null;
+                    await pickerController.selectBackend();
+                    assert.strictEqual(quickPickOptions[0].id, "future-dap");
+                    assert.strictEqual(quickPickOptions[0].label, "Future-DAP（推荐）");
+                    assert.strictEqual(quickPickOptions[0].description, "仅支持特定调试器");
+                    assert.strictEqual(quickPickOptions.find((o) => o.id === "openocd").label, "OpenOCD");
+
+                    // 6. Programmatic selectBackend(preferred) skips hardware probing.
+                    const probesBefore = nearDapProbes;
+                    const scansBefore = usbScans;
+                    assert.strictEqual(await pickerController.selectBackend("openocd"), true);
+                    assert.strictEqual(pickerFixture.settings.get("backend"), "openocd");
+                    assert.strictEqual(nearDapProbes, probesBefore);
+                    assert.strictEqual(usbScans, scansBefore);
+
+                    // 7. Programmatic selectBackend("xrdap") switches to its overlay target ("openocd").
+                    pickerFixture.settings.set("backend", "probe-rs");
+                    assert.strictEqual(await pickerController.selectBackend("xrdap"), true);
+                    assert.strictEqual(pickerFixture.settings.get("backend"), "openocd");
+
+                    // 8. Works with only _backendRegistry (no _backendRouter) too.
+                    pickerHost._backendRouter = null;
+                    nextChoice = () => null;
+                    await pickerController.selectBackend();
+                    assert.strictEqual(quickPickOptions[0].id, "future-dap");
+                } finally {
+                    pickerFixture.dispose();
+                }
+            }
+        );
     } finally {
         fixture.dispose();
     }

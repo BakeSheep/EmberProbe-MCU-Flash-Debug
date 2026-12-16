@@ -57,6 +57,12 @@ class BackendRegistry {
         return this.list().filter((backend) => backend.activationMode === activationMode);
     }
 
+    listPickerBackends() {
+        return [...this._backends.values()]
+            .filter((backend) => backend.showInBackendPicker === true)
+            .sort((a, b) => b.pickerPriority - a.pickerPriority || a.id.localeCompare(b.id));
+    }
+
     /**
      * @param {string} facetName
      */

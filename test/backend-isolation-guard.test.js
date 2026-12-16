@@ -146,7 +146,7 @@ function createMockBridgedBackend(host, vscode, tracker, policy = {}) {
     return {
         id: "mock-wireless",
         displayName: "Mock Wireless DAP",
-        descriptionKey: "native.openocdFeatures",
+        descriptionKey: "backend.specificProbesOnly",
         autoDetectDescriptionKey: "sb.autoDetectDesc",
         activationMode: "workspace-selected",
         priority: 80,
@@ -1472,7 +1472,7 @@ function createMockBridgedBackend(host, vscode, tracker, policy = {}) {
                 const mockWirelessBackend = {
                     id: "mock-wireless",
                     displayName: "Mock Wireless DAP",
-                    descriptionKey: "native.openocdFeatures",
+                    descriptionKey: "backend.specificProbesOnly",
                     autoDetectDescriptionKey: "sb.autoDetectDesc",
                     activationMode: "workspace-selected",
                     usesOpenOcdEnvironment: false,

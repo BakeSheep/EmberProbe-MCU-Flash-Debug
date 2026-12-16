@@ -53,11 +53,15 @@ function createMyBackend(host, { vscode }) {
     return {
         id: "my-backend",
         displayName: "My Backend",
-        descriptionKey: "myBackend.description", // 可选：工作区后端选择器说明 i18n 键
+        descriptionKey: "backend.specificProbesOnly", // 可选：工作区后端选择器说明 i18n 键（probeSpecific: true 默认使用该键）
         autoDetectDescriptionKey: "sb.autoDetectDesc", // 可选：侧栏自动检测行描述 i18n 键
         activationMode: "workspace-selected", // "workspace-selected" | "auto-overlay" | "explicit-external"
         // 切换为 auto-overlay 后必须填写非空主后端名单，例如 overlayTargets: ["openocd"]。
+        showInBackendPicker: true, // 可选：workspace-selected 默认 true；auto-overlay 设为 true 时可作为列表入口切到其主后端
+        probeSpecific: true, // 可选：仅支持特定调试器的独有后端；检测到硬件时自动标为「（推荐）」并置顶
+        defaultRecommended: false, // 可选：无独有后端硬件连接时的默认推荐项（由 openocd 声明）
         priority: 100, // auto-overlay 优先级仲裁，越大越优先
+        pickerPriority: 95, // 可选：后端选择器内的基础排序权重（默认复用 priority）
         transportKinds: ["usb", "tcp"],
         settingKeys: ["myBackendPath", "myBackendEndpoint"],
         normalizeSetting(key, value) { return value; }, // 可选：ConfigurationStore 委托归一化
@@ -120,6 +124,7 @@ function createMyBackend(host, { vscode }) {
 #### 1. `facets.discovery`（设备与端点发现）
 
 - `listPassiveProbes(context)`：**必须为只读被动发现**（例如读取本机 USB 枚举快照或静态配置，严禁打开串口/Socket 或发起射频探测）。返回对象数组（或 `{ available, devices }`），每项经 `normalizeProbeCardItem()` 校验，可声明 `icon`（`"usb" | "wireless" | "wifi" | "serial" | "info"`）及 `cardActions`（声明式按钮列表）。
+- `detectConnectedHardware(context)`：可选（`probeSpecific: true` 后端推荐实现），仅在用户打开「硬件后端」选择器时被 `BackendRouter.detectConnectedBackends()` 并发调用，受有界超时保护，返回布尔值表示对应特定调试器当前是否已连接，从而自动为该后端加上「（推荐）」标记。可通过 `await context.getSystemInventory()` 复用共享的系统 USB 探针快照。
 - `selectProbe(deviceId, context)`：可选，处理用户在侧栏点击该后端提供的探针卡片时的选择与配置保存。
 - `autoDetectWorkspace(context)` / `discoverProject(context)`：可选，为侧栏“自动检测”与 Agent 项目发现提供后端专属实现。
 - `prepareConnection(request, interactive)`：校验并解析当前连接参数。

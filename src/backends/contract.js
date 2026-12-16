@@ -625,6 +625,19 @@ function validateBackendDescriptor(descriptor) {
         throw backendError("BACKEND_INVALID", `Backend ${descriptor.id} requires valid transportKinds`);
     if (descriptor.priority !== undefined && !Number.isFinite(descriptor.priority))
         throw backendError("BACKEND_INVALID", `Backend ${descriptor.id} priority must be a finite number`);
+    if (descriptor.pickerPriority !== undefined && !Number.isFinite(descriptor.pickerPriority))
+        throw backendError("BACKEND_INVALID", `Backend ${descriptor.id} pickerPriority must be a finite number`);
+    if (descriptor.showInBackendPicker !== undefined && typeof descriptor.showInBackendPicker !== "boolean")
+        throw backendError("BACKEND_INVALID", `Backend ${descriptor.id} showInBackendPicker must be a boolean`);
+    if (descriptor.showInBackendPicker === true && descriptor.activationMode === "explicit-external")
+        throw backendError(
+            "BACKEND_INVALID",
+            `Backend ${descriptor.id} cannot set showInBackendPicker when activationMode is explicit-external`
+        );
+    if (descriptor.probeSpecific !== undefined && typeof descriptor.probeSpecific !== "boolean")
+        throw backendError("BACKEND_INVALID", `Backend ${descriptor.id} probeSpecific must be a boolean`);
+    if (descriptor.defaultRecommended !== undefined && typeof descriptor.defaultRecommended !== "boolean")
+        throw backendError("BACKEND_INVALID", `Backend ${descriptor.id} defaultRecommended must be a boolean`);
     if (descriptor.settingKeys !== undefined) {
         if (
             !Array.isArray(descriptor.settingKeys) ||
@@ -652,6 +665,14 @@ function validateBackendDescriptor(descriptor) {
     }
     if (facets.debug?.mode && !DEBUG_MODES.includes(facets.debug.mode))
         throw backendError("BACKEND_INVALID", `Backend ${descriptor.id} has invalid debug mode: ${facets.debug.mode}`);
+    if (
+        facets.discovery?.detectConnectedHardware !== undefined &&
+        typeof facets.discovery.detectConnectedHardware !== "function"
+    )
+        throw backendError(
+            "BACKEND_INVALID",
+            `Backend ${descriptor.id} facets.discovery.detectConnectedHardware must be a function`
+        );
     if (descriptor.resolveCapabilities !== undefined && typeof descriptor.resolveCapabilities !== "function")
         throw backendError("BACKEND_INVALID", `Backend ${descriptor.id} resolveCapabilities must be a function`);
     if (descriptor.activationMode === "auto-overlay") {
@@ -705,16 +726,30 @@ function validateBackendDescriptor(descriptor) {
             })
         );
     }
+    const priority = Number.isFinite(descriptor.priority) ? Number(descriptor.priority) : 0;
+    const probeSpecific = descriptor.probeSpecific === true;
     return Object.freeze({
         ...descriptor,
-        priority: Number.isFinite(descriptor.priority) ? Number(descriptor.priority) : 0,
+        priority,
+        pickerPriority: Number.isFinite(descriptor.pickerPriority) ? Number(descriptor.pickerPriority) : priority,
+        showInBackendPicker:
+            descriptor.showInBackendPicker !== undefined
+                ? descriptor.showInBackendPicker
+                : descriptor.activationMode === "workspace-selected",
+        probeSpecific,
+        defaultRecommended: descriptor.defaultRecommended === true,
         settingKeys: Object.freeze([...new Set(descriptor.settingKeys || [])]),
         commands: commands || Object.freeze([]),
         transportKinds: Object.freeze([...new Set(descriptor.transportKinds)]),
         ...(descriptor.overlayTargets
             ? { overlayTargets: Object.freeze([...new Set(descriptor.overlayTargets)]) }
             : {}),
-        descriptionKey: typeof descriptor.descriptionKey === "string" ? descriptor.descriptionKey : "",
+        descriptionKey:
+            typeof descriptor.descriptionKey === "string"
+                ? descriptor.descriptionKey
+                : probeSpecific
+                  ? "backend.specificProbesOnly"
+                  : "",
         autoDetectDescriptionKey:
             typeof descriptor.autoDetectDescriptionKey === "string" ? descriptor.autoDetectDescriptionKey : "",
         exclusivity: Object.freeze({

@@ -145,12 +145,13 @@
             return {
                 type: "backendStatus",
                 backend: activeBackend,
-                displayName: native ? "probe-rs" : "OpenOCD",
+                displayName: activeBackend === "near-dap" ? "Near-DAP" : native ? "probe-rs" : "OpenOCD",
                 requestedBackend: activeBackend,
                 pending: false,
                 chip: probeRsChip,
                 availableBackends: [
                     { id: "openocd", displayName: "OpenOCD", transportKinds: ["usb", "tcp"] },
+                    { id: "near-dap", displayName: "Near-DAP", transportKinds: ["serial", "tcp"] },
                     { id: "probe-rs", displayName: "probe-rs", transportKinds: ["usb"] }
                 ],
                 capabilities: {
@@ -1797,8 +1798,18 @@
                         {
                             placeholder: tr("native.chooseBackend"),
                             items: [
-                                { label: "OpenOCD", value: "openocd", description: tr("native.openocdFeatures") },
-                                { label: "probe-rs", value: "probe-rs", description: tr("native.ramFeatures") }
+                                { label: tr("backend.recommendedLabel", { name: "OpenOCD" }), value: "openocd" },
+                                {
+                                    label: "Near-DAP",
+                                    value: "near-dap",
+                                    description: tr("backend.specificProbesOnly")
+                                },
+                                {
+                                    label: "XR-DAP",
+                                    value: "openocd",
+                                    description: tr("backend.specificProbesOnly")
+                                },
+                                { label: "probe-rs", value: "probe-rs" }
                             ]
                         },
                         function (choice) {

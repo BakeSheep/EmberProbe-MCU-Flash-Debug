@@ -2,6 +2,7 @@
 
 const assert = require("assert");
 const { scenario } = require("./helpers/scenario");
+const { FakeClock } = require("./helpers/fake-clock");
 const { render } = require("./helpers/render-webview");
 const { loadProvider } = require("./helpers/load-provider");
 const { createFixture } = require("./helpers/service-fixture");
@@ -467,7 +468,14 @@ async function main() {
             const registry = new BackendRegistry();
             registry.register(createOpenOcdBackend(host, { vscode: fixture.vscode }));
             registry.register(createProbeRsBackend(host, { vscode: fixture.vscode }));
-            registry.register(createNearDapBackend(host, { vscode: fixture.vscode, isSerialAvailable: () => true }));
+            registry.register(
+                createNearDapBackend(host, {
+                    vscode: fixture.vscode,
+                    isSerialAvailable: () => true,
+                    discoverProbes: async () => [],
+                    discoverWifiProbes: async () => []
+                })
+            );
             const router = new BackendRouter({
                 registry,
                 getConfig: () => fixture.vscode.workspace.getConfiguration("emberprobe")
@@ -989,6 +997,79 @@ async function main() {
             await assert.rejects(store.update({ "nearDap.port": "/dev/sda" }), {
                 code: "INVALID_CONFIG_VALUE"
             });
+            fixture.dispose();
+        }
+    );
+
+    await scenario(
+        "Near-DAP detectConnectedHardware probes USB serial and LAN Wi-Fi with TTL cache and respects busy state",
+        async () => {
+            const fixture = createFixture();
+            const clock = new FakeClock();
+            let serialBoards = [];
+            let wifiBoards = [];
+            let serialCalls = 0;
+            let wifiCalls = 0;
+            let busy = false;
+            const host = {
+                _context: fixture.context,
+                _probeCoordinator: { anyActive: () => busy },
+                _sampling: { session: null },
+                _t: (k) => k
+            };
+            const backend = createNearDapBackend(host, {
+                vscode: fixture.vscode,
+                clock,
+                isSerialAvailable: () => true,
+                discoverProbes: async () => {
+                    serialCalls++;
+                    return serialBoards;
+                },
+                discoverWifiProbes: async () => {
+                    wifiCalls++;
+                    return wifiBoards;
+                }
+            });
+
+            assert.strictEqual(backend.probeSpecific, true);
+            assert.strictEqual(backend.descriptionKey, "backend.specificProbesOnly");
+
+            // Neither serial nor Wi-Fi connected
+            assert.strictEqual(await backend.facets.discovery.detectConnectedHardware({ timeoutMs: 400 }), false);
+            assert.strictEqual(serialCalls, 1);
+            assert.strictEqual(wifiCalls, 1);
+
+            // Within Wi-Fi cache TTL, Wi-Fi broadcast is not repeated
+            await clock.advance(5000);
+            assert.strictEqual(await backend.facets.discovery.detectConnectedHardware({ timeoutMs: 400 }), false);
+            assert.strictEqual(serialCalls, 2);
+            assert.strictEqual(wifiCalls, 1);
+
+            // After TTL expires, LAN Wi-Fi discovery detects a board
+            await clock.advance(6000);
+            wifiBoards = [{ endpoint: "192.168.1.55:4441", address: "192.168.1.55", mac: "AA1122334455", rssi: -52 }];
+            assert.strictEqual(await backend.facets.discovery.detectConnectedHardware({ timeoutMs: 400 }), true);
+            assert.strictEqual(wifiCalls, 2);
+
+            // Busy probe skips active probing and reuses cached telemetry
+            busy = true;
+            assert.strictEqual(await backend.facets.discovery.detectConnectedHardware({ timeoutMs: 400 }), true);
+            assert.strictEqual(serialCalls, 3);
+            assert.strictEqual(wifiCalls, 2);
+
+            // USB serial board detected on fresh probe
+            busy = false;
+            wifiBoards = [];
+            await clock.advance(11000);
+            serialBoards = [{ port: "COM17", localMac: "E2BB006329A6" }];
+            assert.strictEqual(await backend.facets.discovery.detectConnectedHardware({ timeoutMs: 400 }), true);
+
+            // Active Near-DAP session returns true immediately without extra probing
+            const callsBeforeActive = serialCalls + wifiCalls;
+            host._sampling.session = { options: { backendId: "near-dap" } };
+            assert.strictEqual(await backend.facets.discovery.detectConnectedHardware({ timeoutMs: 400 }), true);
+            assert.strictEqual(serialCalls + wifiCalls, callsBeforeActive);
+
             fixture.dispose();
         }
     );
