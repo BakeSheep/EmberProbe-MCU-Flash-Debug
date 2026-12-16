@@ -258,6 +258,7 @@ jobs:
         run: |
           npm run package
           node scripts/verify-stl-vsix.js
+          node scripts/verify-elf-wasm.js dist/emberprobe.vsix
           node scripts/verify-openocd-vsix.js
           node scripts/verify-sampling-timer-vsix.js --host
       - name: Upload failure diagnostics
@@ -269,6 +270,47 @@ jobs:
             test-results/
             coverage/
             .vscode-test/**/logs/
+          if-no-files-found: warn
+          retention-days: 14
+
+  elf-wasm:
+    name: ELF/DWARF WASM core
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.0
+          components: rustfmt
+          targets: wasm32-unknown-unknown
+      - run: cargo fmt --check --manifest-path native/elf-core/Cargo.toml
+      - run: cargo fmt --check --manifest-path native/elf-wasm/Cargo.toml
+      - run: cargo check --locked --no-default-features --features elf,ihex --manifest-path native/elf-core/Cargo.toml
+      - run: cargo check --locked --no-default-features --features dwarf --manifest-path native/elf-core/Cargo.toml
+      - run: cargo test --locked --manifest-path native/elf-core/Cargo.toml
+      - run: node scripts/verify-elf-wasm.js --check-sources
+      - run: npm run build:elf-wasm
+      - run: node scripts/verify-elf-wasm.js --check-sources
+      - run: npm ci
+      - run: |
+          node test/elf-wasm-build.test.js
+          node test/dwarf-parse.test.js
+          node test/dwarf-budget.test.js
+      - name: Upload failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: elf-wasm-failure
+          path: |
+            resources/elf-wasm/manifest.json
+            test-results/
           if-no-files-found: warn
           retention-days: 14
 

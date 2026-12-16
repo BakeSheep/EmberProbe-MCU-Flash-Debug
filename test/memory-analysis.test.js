@@ -120,6 +120,46 @@ const { buildMemoryElf, snapshot, memoryMap, h750Regions, f407Regions } = requir
         assert.ok(custom.diagnostics.some((d) => d.code === "REGION_KIND_UNKNOWN" && d.message.includes("FAST")));
         assert.strictEqual(result.regions.find((r) => r.name === "ITCMRAM").type, "ram");
         assert.strictEqual(result.regions.find((r) => r.name === "FLASH").type, "flash");
+
+        const espAndRiscvRegions = [
+            { name: "iram0_0_seg", origin: 0x40080000, capacity: 0x20000 },
+            { name: "dram0_0_seg", origin: 0x3ffb0000, capacity: 0x2c200 },
+            { name: "rtc_data_seg", origin: 0x50000000, capacity: 0x2000 },
+            { name: "rtc_fast_seg", origin: 0x3ff80000, capacity: 0x2000 },
+            { name: "rtc_slow_seg", origin: 0x50002000, capacity: 0x2000 },
+            { name: "drom0_0_seg", origin: 0x3f400000, capacity: 0x400000 },
+            { name: "irom0_0_seg", origin: 0x400d0000, capacity: 0x400000 },
+            { name: "ILM", origin: 0x00000000, capacity: 0x20000 },
+            { name: "DLM", origin: 0x00080000, capacity: 0x20000 },
+            { name: "XPI0", origin: 0x80000000, capacity: 0x100000 }
+        ];
+        const multiArch = analyzeMemory(
+            snapshot(
+                buildMemoryElf([
+                    { name: ".iram0.text", addr: 0x40080000, size: 64, type: 1, flags: 6 },
+                    { name: ".dram0.bss", addr: 0x3ffb0000, size: 32, type: 8, flags: 3 },
+                    { name: ".flash.rodata", addr: 0x3f400000, size: 16, type: 1, flags: 2 }
+                ])
+            ),
+            espAndRiscvRegions
+        );
+        assert.deepStrictEqual(
+            multiArch.diagnostics.filter((d) => d.code === "REGION_KIND_UNKNOWN"),
+            []
+        );
+        const kindByName = new Map(multiArch.regions.map((region) => [region.name, region.type]));
+        for (const ramName of [
+            "iram0_0_seg",
+            "dram0_0_seg",
+            "rtc_data_seg",
+            "rtc_fast_seg",
+            "rtc_slow_seg",
+            "ILM",
+            "DLM"
+        ])
+            assert.strictEqual(kindByName.get(ramName), "ram", ramName);
+        for (const flashName of ["drom0_0_seg", "irom0_0_seg", "XPI0"])
+            assert.strictEqual(kindByName.get(flashName), "flash", flashName);
     });
     assert.strictEqual(loadAddress({ addr: 0, offset: 0, size: 1 }, []), null);
     assert.deepStrictEqual(unplacedSections(data, h750Regions), []);

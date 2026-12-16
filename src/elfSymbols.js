@@ -1,11 +1,12 @@
 "use strict";
 const { MAX_COMPOSITE_DEPTH } = require("./dwarf/layoutLimits");
 const { isStdType } = require("./dwarf/memberRoles");
-// Pure JS parser for the ELF32 (little-endian, Cortex-M) symbol table, extracting addresses and sizes of global and
-// static variables. It is an independent implementation inspired by the Variable Viewer concept of MCUViewer (GPLv3)
-// and uses none of its code.
+// Parser for ELF32 (little-endian: ARM, 32-bit RISC-V, Xtensa) symbol tables, extracting addresses and sizes of
+// global and static variables. It is an independent implementation inspired by the Variable Viewer concept of
+// MCUViewer (GPLv3) and uses none of its code.
 
-const elfFormat = require("./elfFormat");
+const { EM_ARM } = require("./elfFormat");
+const { OP, invoke, decodeElfSymbolsBinary } = require("./elfWasm");
 const { validateComposite } = require("./compositeValidation");
 
 const {
@@ -456,212 +457,28 @@ function enumValueText(decoded, enumInfo) {
     return name ? `${name}(${value})` : null;
 }
 
-// Parses the ELF32 symbol table and returns { symbols: [{name,address,size}], warnings: [] }
+// Parses the ELF32 symbol table via the Rust `object` WASM engine and qualifies same-name symbols.
 function parseElfSymbols(buffer) {
     const buf = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
-    const header = elfFormat.readElf32Header(buf);
-    const warnings = [];
-    if (header.machine !== 0x28) warnings.push(`e_machine=0x${header.machine.toString(16)} 非 ARM，解析结果可能不准确`);
-
-    const sections = elfFormat.readSectionEntries(buf, header);
-    const SHT_SYMTAB = 2;
-    const SHT_DYNSYM = 11;
-    let symtab = sections.find((s) => s.type === SHT_SYMTAB) || sections.find((s) => s.type === SHT_DYNSYM);
-    if (!symtab) throw new Error("未找到符号表（.symtab）：请使用 Debug 构建且不要 strip");
-    const strtab = sections[symtab.link];
-    if (!strtab) throw new Error("符号字符串表（.strtab）缺失");
-    const sectionInBounds = (section) => section.offset <= buf.length && section.size <= buf.length - section.offset;
-    if (!sectionInBounds(symtab) || !sectionInBounds(strtab)) {
-        throw new Error("ELF 符号表或字符串表越界");
-    }
-
-    let scannedBytes = 0;
-    const deadline = Date.now() + 10000;
-    const names = new Map();
-    const budgetError = () =>
-        Object.assign(new Error("ELF symbol processing budget exceeded"), { code: "ELF_SYMBOL_BUDGET_EXCEEDED" });
-    const readCStr = (base, rel) => {
-        if (names.has(rel)) return names.get(rel);
-        const p = base + rel;
-        const limit = base + strtab.size;
-        if (rel < 0 || p < base || p >= limit) return "";
-        let end = p;
-        while (end < limit && buf[end] !== 0) {
-            if (++scannedBytes > 16 * 1024 * 1024 || end - p >= 16384) throw budgetError();
-            end++;
-        }
-        if (end === limit) return "";
-        const name = buf.toString("utf8", p, end);
-        names.set(rel, name);
-        return name;
-    };
-
-    const STT_NOTYPE = 0;
-    const STT_OBJECT = 1;
-    const STT_FUNC = 2;
-    const STT_FILE = 4;
-    const STB_LOCAL = 0;
-    const SHN_UNDEF = 0;
-    const SHN_ABS = 0xfff1;
-    const SHF_WRITE = 1;
-    const SHF_ALLOC = 2;
-    // At -O0 without -fdata-sections GCC emits file-scope statics in .bss (C scalars, C++ objects of anonymous types,
-    // ...) as NOTYPE LOCAL symbols without .type. Only sized ones entirely inside a writable allocated section are
-    // accepted; $d mapping symbols, section symbols and linker script markers (size 0 or GLOBAL) stay excluded. DWARF
-    // still decides the type.
-    const isUntypedLocalData = (stInfo, stShndx, stValue, stSize) => {
-        if (stInfo >> 4 !== STB_LOCAL || stSize === 0) return false;
-        const section = sections[stShndx];
-        if (!section || (section.flags & (SHF_WRITE | SHF_ALLOC)) !== (SHF_WRITE | SHF_ALLOC)) return false;
-        return stValue >= section.addr && stValue + stSize <= section.addr + section.size;
-    };
-    const entsize = symtab.entsize || 16;
-    if (entsize < 16) throw new Error("ELF 符号表条目大小无效");
-    const count = Math.floor(symtab.size / entsize);
-    if (count > 200000) throw budgetError();
-    const seen = new Map();
-    const seenFuncs = new Map();
-    // STT_FILE marks the object file (usually just the source basename) of the local symbols that follow,
-    // distinguishing same-named statics when DWARF is unavailable.
-    let objectFile = "";
-    for (let i = 0; i < count; i++) {
-        if (i % 1024 === 0 && Date.now() > deadline) throw budgetError();
-        const off = symtab.offset + i * entsize;
-        if (off + 16 > buf.length) break;
-        const stName = buf.readUInt32LE(off + 0);
-        const stValue = buf.readUInt32LE(off + 4);
-        const stSize = buf.readUInt32LE(off + 8);
-        const stInfo = buf[off + 12];
-        const stShndx = buf.readUInt16LE(off + 14);
-        const stType = stInfo & 0xf;
-        if (stType === STT_FILE) {
-            objectFile = stInfo >> 4 === STB_LOCAL ? readCStr(strtab.offset, stName) : "";
-            continue;
-        }
-        if (stShndx === SHN_UNDEF || stShndx === SHN_ABS) continue;
-        if (stType === STT_FUNC) {
-            // Function symbols are collected separately (for PC/LR symbolization in fault analysis and size ranking),
-            // with the Thumb bit cleared
-            const name = readCStr(strtab.offset, stName);
-            const address = (stValue & ~1) >>> 0;
-            // Different compilation units may have same-named static functions; only entries with the same name and
-            // address are duplicates.
-            const key = `${name}\0${address}`;
-            if (!name || seenFuncs.has(key)) continue;
-            seenFuncs.set(key, { name, address, size: stSize >>> 0 });
-            continue;
-        }
-        // Data objects (variables) and functions only
-        if (stType !== STT_OBJECT && !(stType === STT_NOTYPE && isUntypedLocalData(stInfo, stShndx, stValue, stSize)))
-            continue;
-        const name = readCStr(strtab.offset, stName);
-        if (!name || (stType === STT_NOTYPE && name.startsWith("$")) || stValue === 0) continue;
-        const local = stInfo >> 4 === STB_LOCAL;
-        const entry = {
-            name,
-            address: stValue >>> 0,
-            size: stSize >>> 0,
-            ...(local && objectFile ? { objectFile } : {})
-        };
-        const group = seen.get(name);
-        if (!group) seen.set(name, [entry]);
-        // Same-named internal-linkage variables of different compilation units are all kept and qualified by
-        // compilation unit afterwards; only aliases with the same address and size are dropped.
-        else if (!group.some((other) => other.address === entry.address && other.size === entry.size))
-            group.push(entry);
-    }
-    const symbols = qualifySameNameSymbols(Array.from(seen.values()).flat());
-    const functions = Array.from(seenFuncs.values())
-        .filter((s) => s.address !== 0)
-        .sort((a, b) => a.address - b.address);
-    return { symbols, functions, warnings };
+    const parsed = decodeElfSymbolsBinary(invoke(OP.ELF_SYMBOLS, null, buf));
+    const symbols = qualifySameNameSymbols(parsed.symbols);
+    return { symbols, functions: parsed.functions, warnings: parsed.warnings };
 }
 
-// Parses ELF32 section headers (name, load address, flags) and program headers for writable-region checks and flash/RAM
-// usage. Returns { sections: [{name,type,addr,offset,size,flags}], programHeaders: [{vaddr,paddr,filesz,memsz,flags}] }
+// Parses ELF32 section headers, program headers, and optional linker heap-stack runtime region via WASM.
 function parseElfSections(buffer) {
     const buf = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
-    const header = elfFormat.readElf32Header(buf);
-    const entries = elfFormat.readSectionEntries(buf, header);
-    const names = elfFormat.readSectionNames(buf, entries, header.shstrndx);
-    const sections = entries.map((s, i) => ({
-        name: names[i],
-        type: s.type,
-        addr: s.addr,
-        offset: s.offset,
-        size: s.size,
-        flags: s.flags
-    }));
-
-    const { phoff, phentsize, phnum } = header;
-    const programHeaders = [];
-    if (phoff && phnum && phentsize >= 32 && phoff + phnum * phentsize <= buf.length) {
-        for (let i = 0; i < phnum; i++) {
-            const off = phoff + i * phentsize;
-            programHeaders.push({
-                type: buf.readUInt32LE(off + 0),
-                offset: buf.readUInt32LE(off + 4),
-                vaddr: buf.readUInt32LE(off + 8) >>> 0,
-                paddr: buf.readUInt32LE(off + 12) >>> 0,
-                filesz: buf.readUInt32LE(off + 16),
-                memsz: buf.readUInt32LE(off + 20),
-                flags: buf.readUInt32LE(off + 24)
-            });
-        }
-    }
-    const heapStack = linkerHeapStackRange(buf, entries, sections);
-    return { sections, programHeaders, ...(heapStack ? { runtimeRegions: [heapStack] } : {}) };
+    return invoke(OP.ELF_SECTIONS, null, buf);
 }
 
-// Run-time heap/stack region: newlib `_sbrk` allocates from the linker script's `_end` up to `_estack -
-// _Min_Stack_Size`, while the `._user_heap_stack` section only covers `_Min_Heap_Size + _Min_Stack_Size`, so STL
-// container storage and objects created with new beyond that lie in no section. Returns { name, start, end } only when
-// `_end` is in (or right after) a writable allocated section, `_estack` is within 16 MiB after it, and the range
-// overlaps no other allocated section. Used for typed pointer targets of runtime reads and writes; it does not widen
-// static variable address checks or permit arbitrary-address writes.
-function linkerHeapStackRange(buf, entries, sections) {
-    const SHT_SYMTAB = 2;
-    const SHF_WRITE = 1;
-    const SHF_ALLOC = 2;
-    const symtab = entries.find((s) => s.type === SHT_SYMTAB);
-    const strtab = symtab && entries[symtab.link];
-    if (!symtab || !strtab || symtab.offset + symtab.size > buf.length || strtab.offset + strtab.size > buf.length)
-        return null;
-    const wanted = new Set(["_end", "end", "_estack"]);
-    const values = new Map();
-    const entsize = symtab.entsize || 16;
-    const count = entsize >= 16 ? Math.min(Math.floor(symtab.size / entsize), 200000) : 0;
-    for (let i = 0; i < count && values.size < wanted.size; i++) {
-        const off = symtab.offset + i * entsize;
-        const nameOffset = strtab.offset + buf.readUInt32LE(off);
-        if (nameOffset >= strtab.offset + strtab.size || buf[off + 14] + buf[off + 15] * 256 === 0) continue;
-        const nameEnd = buf.indexOf(0, nameOffset);
-        if (nameEnd < 0 || nameEnd - nameOffset > 8) continue;
-        const name = buf.toString("latin1", nameOffset, nameEnd);
-        if (wanted.has(name) && !values.has(name)) values.set(name, buf.readUInt32LE(off + 4) >>> 0);
-    }
-    const start = values.get("_end") ?? values.get("end");
-    const end = values.get("_estack");
-    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end <= start || end - start > 0x1000000)
-        return null;
-    const allocated = sections.filter((s) => s.flags & SHF_ALLOC && s.size > 0);
-    const owner = allocated.find(
-        (s) =>
-            (s.flags & (SHF_WRITE | SHF_ALLOC)) === (SHF_WRITE | SHF_ALLOC) &&
-            start >= s.addr &&
-            start <= s.addr + s.size
-    );
-    // The heap/stack region can only follow a RAM section; a read-only section (flash, constants) inside the range
-    // means the symbols are untrustworthy. Writable sections inside it (such as `._user_heap_stack` itself) are the
-    // same RAM; ranges reaching another RAM bank are excluded by the 16 MiB limit.
-    if (!owner || allocated.some((s) => !(s.flags & SHF_WRITE) && s.addr < end && s.addr + s.size > start)) return null;
-    return { name: "heap-stack", start, end };
-}
-
-// Finds the function containing an address among function symbols sorted by address; returns { name, offset } or null
-function nearestFunction(functions, address) {
-    const addr = (Number(address) & ~1) >>> 0;
-    if (!Array.isArray(functions) || !functions.length || !Number.isFinite(addr)) return null;
+// Finds the function containing an address among function symbols sorted by address; returns { name, offset } or null.
+// Clears the Thumb interworking bit only for ARM (or when machine is omitted for legacy Cortex-M callers); Xtensa uses
+// 16/24-bit variable-length instructions where valid addresses can be odd, and RISC-V has no Thumb bit.
+function nearestFunction(functions, address, machine = EM_ARM) {
+    const raw = Number(address);
+    if (!Array.isArray(functions) || !functions.length || !Number.isFinite(raw)) return null;
+    const isArm = machine == null || machine === EM_ARM;
+    const addr = (isArm ? raw & ~1 : raw) >>> 0;
     let best = null;
     for (const fn of functions) {
         if (fn.address > addr) break; // already sorted by address

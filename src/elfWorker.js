@@ -4,15 +4,9 @@ const fs = require("fs");
 const crypto = require("crypto");
 const { parentPort, workerData, isMainThread } = require("worker_threads");
 const { parseElfSymbols, parseElfSections, refineSameNameSymbols } = require("./elfSymbols");
-const { parseDwarfInternal } = require("./dwarf/parser");
-const { createRuntimeLayoutResolver, resolveRuntimeLayout } = require("./dwarf/runtimeTypes");
-const {
-    buildVariableTypes,
-    buildDisplayNames,
-    createCompositeLayoutResolver,
-    bindVariableSymbols
-} = require("./dwarf/types");
-
+const { OP, invoke, packSymbolsBinary, decodeSessionSummaryBinary } = require("./elfWasm");
+const { parseDwarfSession } = require("./dwarf/parser");
+const { attachExpansionSymbols } = require("./dwarf/types");
 const { createLayoutExpansion } = require("./dwarf/layoutExpansion");
 const { validateLayoutExpansionRequest } = require("./validation");
 
@@ -32,8 +26,7 @@ async function sendChunks(port, kind, entries, acks) {
 
 async function run(port, filePath, generation = 0) {
     let expansion;
-    let resolveLayout;
-    let resolveRuntime;
+    let sessionHandle;
     let symbolNames;
     const acks = new Map();
     port.on("message", (message) => {
@@ -60,26 +53,25 @@ async function run(port, filePath, generation = 0) {
                 port.postMessage({ type: replyType, id: message.id, layout });
                 return;
             }
-            if (!resolveLayout || !symbolNames.has(message.name)) {
+            if (!sessionHandle || !symbolNames.has(message.name)) {
                 port.postMessage({ type: "layoutResult", id: message.id, name: message.name, layout: null });
                 return;
             }
-            let layout = resolveLayout(message.name);
-            const diagnostics = [];
-            const runtimeLayout = resolveRuntimeLayout(message.name, resolveRuntime, (name, error) => {
-                diagnostics.push({
-                    code: error.code || "DWARF_PARSE_FAILED",
-                    stage: "runtime-layouts",
-                    symbol: name,
-                    message: error.message
-                });
+            const resp = invoke(OP.SESSION_LAYOUT, {
+                sessionId: sessionHandle.sessionId,
+                name: message.name,
+                includeComposite: true,
+                includeRuntime: true
             });
-            if (runtimeLayout)
+            let layout = attachExpansionSymbols(resp.layout);
+            const diagnostics = resp.diagnostics || [];
+            if (resp.runtimeLayout) {
                 layout = {
                     ...(layout || { kind: "class", byteSize: 4, members: [] }),
-                    runtimeLayout,
-                    ...(runtimeLayout.truncated ? { truncated: true } : {})
+                    runtimeLayout: resp.runtimeLayout,
+                    ...(resp.runtimeLayout.truncated ? { truncated: true } : {})
                 };
+            }
             layout = expansion.annotate(layout);
             if (layout && Buffer.byteLength(JSON.stringify(layout)) > MAX_LAYOUT_BYTES) {
                 throw Object.assign(new Error("DWARF layout response budget exceeded"), {
@@ -127,26 +119,54 @@ async function run(port, filePath, generation = 0) {
         await sendChunks(port, "symbols", result.symbols, acks);
         await sendChunks(port, "functions", result.functions, acks);
         try {
-            const dwarf = parseDwarfInternal(buffer, { filePath });
-            // Same-named statics were published under STT_FILE identities so symbols never wait for
-            // DWARF; refine them by DWARF source path before any type is keyed by name.
-            const refined = refineSameNameSymbols(result.symbols, dwarf.variables);
-            if (refined.identities.length) {
-                result.symbols = refined.symbols;
-                symbolNames = new Set(result.symbols.map((symbol) => symbol.name));
-                await sendChunks(port, "symbolIdentities", refined.identities, acks);
+            const hasSameName = result.symbols.some((symbol) => !!symbol.elfName);
+            const { response, handle, companions } = parseDwarfSession(buffer, {
+                filePath,
+                includeGraph: false,
+                includeVariables: hasSameName
+            });
+            try {
+                // Same-named statics were published under STT_FILE identities so symbols never wait for
+                // DWARF; refine them by DWARF source path before any type is keyed by name.
+                if (hasSameName) {
+                    const refined = refineSameNameSymbols(result.symbols, response.variables);
+                    if (refined.identities.length) {
+                        result.symbols = refined.symbols;
+                        symbolNames = new Set(result.symbols.map((symbol) => symbol.name));
+                        await sendChunks(port, "symbolIdentities", refined.identities, acks);
+                    }
+                }
+                const summary = decodeSessionSummaryBinary(
+                    invoke(
+                        OP.SESSION_BIND_SUMMARIZE,
+                        {
+                            sessionId: handle.sessionId,
+                            initResolvers: false
+                        },
+                        packSymbolsBinary(result.symbols)
+                    )
+                );
+                await sendChunks(port, "types", summary.types, acks);
+                await sendChunks(port, "displayNames", summary.displayNames, acks);
+                sessionHandle = handle;
+            } catch (innerError) {
+                if (sessionHandle !== handle) handle.close();
+                throw innerError;
             }
-            const parsed = bindVariableSymbols(dwarf, result.symbols);
-            const types = buildVariableTypes(parsed);
-            await sendChunks(port, "types", Array.from(types), acks);
-            await sendChunks(port, "displayNames", Array.from(buildDisplayNames(parsed)), acks);
-            resolveLayout = createCompositeLayoutResolver(parsed);
+            const resolveLayout = {
+                expandType(typeRef) {
+                    const layout = invoke(OP.SESSION_EXPAND_TYPE, {
+                        sessionId: handle.sessionId,
+                        typeRef
+                    });
+                    return attachExpansionSymbols(layout);
+                }
+            };
             expansion = createLayoutExpansion(resolveLayout);
-            resolveRuntime = createRuntimeLayoutResolver(parsed, result.symbols);
             port.postMessage({
                 type: "dwarfReady",
-                diagnostics: parsed.diagnostics,
-                companions: parsed.companions,
+                diagnostics: response.diagnostics || [],
+                companions,
                 heapUsed: process.memoryUsage().heapUsed
             });
         } catch (error) {

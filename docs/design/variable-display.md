@@ -40,11 +40,11 @@ DWARF 元数据将指针目标标记为 `data`、`void`、`function`，运行时
 | 数据符号或数组元素 | `&g_widgets[1]` | ELF 符号 |
 | 数据对象内部成员 | `&g_widgets[2].y`、`&grid[1][2]` | ELF 符号和 DWARF 布局 |
 | 标量内部或填充字节 | `&rxBuf+0x3`、`&g_square.w+0x2` | ELF 符号 |
-| 函数 | `clickHandler()` 或 `name+0x4`（清除 Thumb 位） | ELF 符号 |
+| 函数 | `clickHandler()` 或 `name+0x4`（ARM 清除 Thumb 位；RISC-V/Xtensa 保留字节偏移） | ELF 符号 |
 | 虚表 | 动态类名 | ELF 符号或运行时类型图 |
 | 指向只读数据的 `char *` | `"hello"`，最多 64 字节并转义 | ELF 文件 |
 | 外设寄存器 | `&GPIOA->ODR` | 已绑定的 SVD |
-| 已知区域内无符号的地址 | `0x20001234`，悬停显示区域 | ELF 节 |
+| 已知区域内无符号的地址 | `0x20001234`，悬停显示区域 | ELF 节与运行时堆/栈区间 |
 | 已知区域之外 | `0x12345678`，以警告颜色显示 | 地址 |
 | 零值 | `NULL` | 地址 |
 
@@ -52,7 +52,7 @@ DWARF 元数据将指针目标标记为 `data`、`void`、`function`，运行时
 
 只读 C 字符串的预览来自 ELF 中已分配且只读的 `PROGBITS` 节。文件在解析后发生变化时不使用该预览。它表示文件内容，不能证明目标 Flash 中的字节一致。RAM 字符串由指针展开后读取。外设名称来自工作区绑定的 SVD，每次采样按绑定加载一次。
 
-宿主添加 `pointerText`、结构化的 `pointerInfo` 以及可用的 `pointerString`。`pointerInfo.kind` 可为 `data`、`function`、`vtable`、`peripheral`、`region` 或 `invalid`。数据目标还可附 `memberPath` 和 `memberOffset`。符号注解本身无需读取目标，并按 ELF SHA-256 放入有界 LRU，符号元数据变化时刷新。注解只用于显示，读取和写入仍各自校验地址与权限。
+宿主添加 `pointerText`、结构化的 `pointerInfo` 以及可用的 `pointerString`。`pointerInfo.kind` 可为 `data`、`function`、`vtable`、`peripheral`、`region` 或 `invalid`。数据目标还可附 `memberPath` 和 `memberOffset`。符号注解本身无需读取目标，并按 ELF SHA-256 放入有界 LRU，符号元数据变化时刷新。注解只用于显示，读取和写入仍各自校验地址与权限。函数指针清除 Thumb 最低位，以及未命中 ELF 节时按 `0x40000000–0x5FFFFFFF`（外设区）和 `>= 0xE0000000`（系统区）回退，仅对 ARM ELF 启用；RISC-V 与 Xtensa 保留原始字节偏移且不套用 Cortex-M 固定地址映射，同时把 ELF 推导出的 `runtimeRegions` 一并作为 RAM 区域参与注解。
 
 ## 展开指针
 

@@ -2,7 +2,6 @@
 // DWARF parse budgets: compilation unit, abbreviation, DIE and compressed-section limits across the whole parse, and
 // the partial result they leave: complete units are kept and the unit that ran out is rolled back as a whole.
 const assert = require("assert");
-const fs = require("fs");
 const crypto = require("crypto");
 const { parseAbbrev } = require("../src/dwarf/binary");
 const { buildCompositeLayouts, buildVariableTypes, createCompositeLayoutResolver } = require("../src/dwarf/types");
@@ -121,9 +120,8 @@ async function limits() {
         });
     });
 
-    // Length checks for zstd-compressed sections. fzstd.decompress(dat, buf) returns the caller's buffer preallocated from
-    // ch_size, whose length always equals ch_size, so a later length check proves nothing; an ELF under 1 KB lying about
-    // ch_size could make each required section take ch_size bytes of zero-filled memory (5 sections x 128 MiB = 640 MiB).
+    // Length checks for zstd-compressed sections: an ELF under 1 KB lying about ch_size must never cause each
+    // required section to allocate ch_size bytes (5 sections x 128 MiB = 640 MiB).
     scenario("Bound zstd-compressed debug sections", () => {
         // The zstd CLI's single-frame output for ASCII "DWARF-zstd-test" (15 bytes); the test needs no system zstd.
         const zstdPayload = Buffer.from("28b52ffd045879000044574152462d7a7374642d746573741a9e4eec", "hex");
@@ -152,7 +150,7 @@ async function limits() {
             "a zstd section lying about ch_size must be rejected"
         );
 
-        // Defence in depth: a frame header declaring a window or content size over budget aborts before fzstd preallocates.
+        // Defence in depth: a frame header declaring a window or content size over budget aborts before decoding allocates.
         // Single-segment frame (single_segment=1) + 4-byte FCS (fcf=2) declaring contentSize=0xFFFFFFFF (4 GiB).
         const hugeFcs = Buffer.from("28b52ffda0ffffffff", "hex");
         const huge = zstdSection(1000, hugeFcs);
@@ -195,32 +193,9 @@ async function limits() {
             assert.throws(() => decode(invalid), /invalid|truncated/i);
         }
 
-        // Instrument the actual decoder's allocations, so regressions fail without allocating huge windows.
-        const vm = require("vm");
-        const { createRequire } = require("module");
-        const decoder = { exports: {} };
-        const allocations = [];
-        const guardedUint8Array = new Proxy(Uint8Array, {
-            construct(target, args) {
-                if (typeof args[0] === "number") {
-                    allocations.push(args[0]);
-                    assert.ok(args[0] <= 32 * 1024 * 1024 + 12, "decoder allocated an unchecked window");
-                }
-                return Reflect.construct(target, args);
-            }
-        });
-        vm.runInNewContext(fs.readFileSync(require.resolve("fzstd"), "utf8"), {
-            exports: decoder.exports,
-            Uint8Array: guardedUint8Array
-        });
-        const binaryFile = require.resolve("../src/dwarf/binary");
-        const binaryRequire = createRequire(binaryFile);
-        const binary = { exports: {} };
-        vm.runInNewContext(fs.readFileSync(binaryFile, "utf8"), {
-            module: binary,
-            Buffer,
-            require: (name) => (name === "fzstd" ? decoder.exports : binaryRequire(name))
-        });
+        // Verify the Rust/WASM zstd decoder rejects oversized window headers before allocating large linear memory.
+        const { memoryByteLength } = require("../src/elfWasm");
+        const beforeMemory = memoryByteLength();
         for (const prefix of [Buffer.alloc(0), zstdPayload, skip, Buffer.concat([zstdPayload, skip])]) {
             for (const frame of [
                 Buffer.from("28b52ffda000000004010000", "hex"), // 64 MiB single-segment window
@@ -228,14 +203,14 @@ async function limits() {
                 Buffer.from("28b52ffd00ff010000", "hex") // exponent must not wrap through a 32-bit shift
             ]) {
                 const { section, entry } = zstdSection(15, Buffer.concat([prefix, frame]));
-                assert.throws(() => binary.exports.debugSectionData(section, entry, ".debug_info"), {
+                assert.throws(() => _debugSectionData(section, entry, ".debug_info"), {
                     code: "DWARF_BUDGET_EXCEEDED"
                 });
             }
         }
         assert.ok(
-            allocations.some((size) => size > 1024),
-            "valid prefix must exercise the instrumented decoder"
+            memoryByteLength() - beforeMemory < 32 * 1024 * 1024,
+            "rejected zstd window frames must not grow WASM linear memory by 32 MiB"
         );
     });
 

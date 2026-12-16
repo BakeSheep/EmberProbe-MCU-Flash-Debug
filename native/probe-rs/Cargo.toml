@@ -7,6 +7,7 @@ publish = false
 [dependencies]
 anyhow = "1.0"
 defmt-decoder = "=1.2.0"
+emberprobe-elf-core = { path = "../elf-core", default-features = false, features = ["elf", "ihex"] }
 gdbstub = "=0.7.8"
 probe-rs = { version = "=0.32.0", default-features = false, features = ["builtin-targets", "cmsisdap_v1"] }
 probe-rs-target = "=0.32.0"

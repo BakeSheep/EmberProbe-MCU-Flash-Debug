@@ -13,6 +13,7 @@ const { verifyOpenOcdVsix } = require("./verify-openocd-vsix");
 const { expectedFiles: driverFiles, verifyVsix: verifyDriverVsix } = require("./verify-driver-helper");
 const { verifySamplingTimerVsix } = require("./verify-sampling-timer-vsix");
 const { verifyStlVsix } = require("./verify-stl-vsix");
+const { verify: verifyElfWasm, verifyVsix: verifyElfWasmVsix } = require("./verify-elf-wasm");
 
 const ROOT = path.resolve(__dirname, "..");
 const PROBE_RS_ROOT = path.join(ROOT, "resources/probe-rs");
@@ -93,6 +94,7 @@ async function packagePlatform(manifest, stageRoot, target, driver) {
     if (target !== "win32-x64" && process.platform === "win32") await restoreUnixMode(file, helper);
     await verifyPlatformContents(file, target, manifest);
     await verifyStlVsix(file);
+    await verifyElfWasmVsix(file);
     await verifyProbeRsVsix(file, PROBE_RS_ROOT, true, target);
     await verifyOpenOcdVsix(file, ROOT, target);
     await verifySamplingTimerVsix(file, ROOT, target);
@@ -103,6 +105,7 @@ async function packagePlatform(manifest, stageRoot, target, driver) {
 async function main() {
     const output = path.resolve(process.argv[2] || path.join(ROOT, "dist"));
     const manifest = require("../package.json");
+    verifyElfWasm(undefined, { checkSources: true });
     verifyProbeRs(PROBE_RS_ROOT, true);
     const driver = driverFiles();
     runNpm(["run", "bundle"], ROOT);

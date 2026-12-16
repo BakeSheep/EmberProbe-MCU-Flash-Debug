@@ -7,7 +7,7 @@ const path = require("path");
 const { buildElf32 } = require("./helpers/elf-fixture");
 const { scenario } = require("./helpers/scenario");
 const { imageRanges, elfLoadPlan, writeSegmentElf } = require("../src/services/flashImageBounds");
-const { readElf32Header, readSectionEntries, readSectionNames } = require("../src/elfFormat");
+const { readElf32Header, readSectionEntries, readSectionNames, EM_RISCV, EM_XTENSA } = require("../src/elfFormat");
 const {
     buildFlashBoundsCommand,
     buildFlashProgramCommand,
@@ -62,7 +62,7 @@ try {
         );
         assert.deepStrictEqual(imageRanges({ file: zeroPaddrElf }), expected);
         assert.deepStrictEqual(imageRanges({ file: zeroPaddrElf }, true), expected);
-        assert.throws(() => imageRanges({ file, offset: "-0x08000001" }), /ARM32 address range/);
+        assert.throws(() => imageRanges({ file, offset: "-0x08000001" }), /32-bit address range/);
         const command = buildFlashProgramCommand('"app.elf"', 0, expected);
         assert(command.includes(`{${flash} ${flash + 12}}`), "adjacent intervals are merged");
         assert(command.indexOf("_ep_flash_check") < command.indexOf("set ::_ep_flash_base [_ep_flash_boost"));
@@ -80,7 +80,7 @@ try {
         assert.deepStrictEqual(imageRanges({ file: bin, format: "bin", address: "0x08000000" }), [
             [0x08000000, 0x08000008]
         ]);
-        assert.throws(() => imageRanges({ file: bin, format: "bin", address: "0xfffffffc" }), /ARM32 address range/);
+        assert.throws(() => imageRanges({ file: bin, format: "bin", address: "0xfffffffc" }), /32-bit address range/);
         const error = diagnoseOpenOcdFailure([
             "EP_FLASH_BOUNDS_ERROR Image address 0x08010000 is outside the configured Flash banks"
         ]);
@@ -291,7 +291,7 @@ try {
                 assert.throws(() => elfLoadPlan(file, -16), /exceeds the file or memory range/);
             }
             fs.writeFileSync(file, buildElf32({ sections: [{ ...section, addr: 0xfffffffc }] }));
-            assert.throws(() => elfLoadPlan(file, 1), /ARM32 address range/);
+            assert.throws(() => elfLoadPlan(file, 1), /32-bit address range/);
             fs.writeFileSync(file, buildElf32({ sections: [{ ...section, type: 7 }], programHeaders: [header] }));
             assert.throws(() => elfLoadPlan(file), /special section outside its load segments/);
         }
@@ -338,6 +338,71 @@ try {
             /header limit/
         );
         assert.strictEqual(fs.existsSync(output), false);
+    });
+
+    scenario("Plan and materialize 32-bit RISC-V and Xtensa load images while rejecting unsupported machines", () => {
+        const rvElf = path.join(directory, "ch32v.elf");
+        const rvPayload = Buffer.from([0x13, 0x00, 0x00, 0x00, 0x67, 0x80, 0x00, 0x00]);
+        fs.writeFileSync(
+            rvElf,
+            buildElf32({
+                machine: EM_RISCV,
+                sections: [{ name: ".init", flags: 6, addr: 0x00000000, offset: 128, data: rvPayload, size: 4 }],
+                programHeaders: [{ offset: 128, vaddr: 0x00000000, paddr: 0x00000000, filesz: 8, memsz: 8, flags: 5 }],
+                layout: { flags: 0x11, entry: 0x00000000 }
+            })
+        );
+        const rvPlan = elfLoadPlan(rvElf);
+        assert.strictEqual(rvPlan.needsSegmentElf, true);
+        assert.strictEqual(rvPlan.machine, EM_RISCV);
+        assert.strictEqual(rvPlan.flags, 0x11);
+        assert.deepStrictEqual(imageRanges({ file: rvElf }, true), [[0x00000000, 0x00000008]]);
+        const rvOut = path.join(directory, "ch32v-load.elf");
+        writeSegmentElf(rvElf, rvOut, rvPlan);
+        const rvBuf = fs.readFileSync(rvOut);
+        assert.strictEqual(readElf32Header(rvBuf).machine, EM_RISCV);
+        assert.strictEqual(rvBuf.readUInt32LE(36), 0x11, "e_flags is preserved in synthesized RISC-V ELF");
+
+        const xtElf = path.join(directory, "esp32.elf");
+        const iram = Buffer.from([0x36, 0x41, 0x00, 0xf0]);
+        const irom = Buffer.from([0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x11, 0x22]);
+        fs.writeFileSync(
+            xtElf,
+            buildElf32({
+                machine: EM_XTENSA,
+                sections: [
+                    { name: ".iram0.text", flags: 6, addr: 0x40080000, offset: 160, data: iram, size: 4 },
+                    { name: ".flash.text", flags: 6, addr: 0x42000020, offset: 176, data: irom, size: 4 }
+                ],
+                programHeaders: [
+                    { offset: 160, vaddr: 0x40080000, paddr: 0x40080000, filesz: 4, memsz: 4, flags: 5 },
+                    { offset: 176, vaddr: 0x42000020, paddr: 0x42000020, filesz: 8, memsz: 8, flags: 5 }
+                ],
+                layout: { flags: 0x300, entry: 0x40080000 }
+            })
+        );
+        const xtPlan = elfLoadPlan(xtElf);
+        assert.strictEqual(xtPlan.needsSegmentElf, true);
+        assert.deepStrictEqual(imageRanges({ file: xtElf }, true), [
+            [0x40080000, 0x40080004],
+            [0x42000020, 0x42000028]
+        ]);
+        const xtOut = path.join(directory, "esp32-load.elf");
+        writeSegmentElf(xtElf, xtOut, xtPlan);
+        const xtBuf = fs.readFileSync(xtOut);
+        assert.strictEqual(readElf32Header(xtBuf).machine, EM_XTENSA);
+        assert.strictEqual(xtBuf.readUInt32LE(36), 0x300, "e_flags is preserved in synthesized Xtensa ELF");
+
+        const x86Elf = path.join(directory, "x86.elf");
+        fs.writeFileSync(
+            x86Elf,
+            buildElf32({
+                machine: 0x03,
+                sections: [{ name: ".text", flags: 6, addr: 0x08000000, offset: 128, size: 4 }],
+                programHeaders: [{ offset: 128, vaddr: 0x08000000, paddr: 0x08000000, filesz: 4, memsz: 4, flags: 5 }]
+            })
+        );
+        assert.throws(() => elfLoadPlan(x86Elf), /ARM, RISC-V, or Xtensa/);
     });
 } finally {
     fs.rmSync(directory, { recursive: true, force: true });

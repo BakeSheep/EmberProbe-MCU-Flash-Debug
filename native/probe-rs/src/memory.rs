@@ -1,5 +1,6 @@
 use crate::passive::LiveMemory;
 use anyhow::{Context, Result, ensure};
+use emberprobe_elf_core::elf::{ProbeRsElfError, probe_rs_load_segments, probe_rs_parse_elf};
 use probe_rs::{CoreStatus, MemoryInterface};
 use serde::{Deserialize, Serialize};
 pub const MAX_BYTES: usize = 4096;
@@ -16,216 +17,30 @@ pub struct Elf {
     pub heap_stack: Option<(u64, u64)>,
     pub flash: Vec<(u64, usize, usize)>,
 }
-fn word(data: &[u8], at: usize) -> Result<u32> {
-    Ok(u32::from_le_bytes(
-        data.get(at..at + 4).context("Truncated ELF")?.try_into()?,
-    ))
+
+fn map_elf_error(error: ProbeRsElfError) -> anyhow::Error {
+    match error {
+        ProbeRsElfError::UnmappedSection { index, address } => crate::flash::FlashError(
+            "PROBE_RS_FLASH_ELF_UNMAPPED",
+            format!("ELF section {index} at {address:#010x} is outside its PT_LOAD mapping"),
+        )
+        .into(),
+        ProbeRsElfError::Message(message) => anyhow::anyhow!(message),
+    }
 }
-fn half(data: &[u8], at: usize) -> Result<u16> {
-    Ok(u16::from_le_bytes(
-        data.get(at..at + 2).context("Truncated ELF")?.try_into()?,
-    ))
-}
-fn conventional_ram(start: u64, end: u64) -> bool {
-    (start >= 0x20000000 && end <= 0x40000000) || (start >= 0x10000000 && end <= 0x10080000)
-}
-// Newlib `_sbrk` allocates from `_end`/`end` up to `_estack`, beyond `._user_heap_stack`.
-// Mirror `src/elfSymbols.js` `linkerHeapStackRange` and bind it to physical target RAM later.
-fn linker_heap_stack_range(
-    bytes: &[u8],
-    sections: usize,
-    stride: usize,
-    count: usize,
-    allocated: &[(u64, u64, u32)],
-) -> Result<Option<(u64, u64)>> {
-    let mut symtab = None;
-    for index in 0..count {
-        let at = sections + index * stride;
-        if word(bytes, at + 4)? == 2 {
-            symtab = Some((
-                word(bytes, at + 16)? as usize,
-                word(bytes, at + 20)? as usize,
-                word(bytes, at + 24)? as usize,
-                word(bytes, at + 36)? as usize,
-            ));
-            break;
-        }
-    }
-    let Some((sym_off, sym_size, link, raw_entsize)) = symtab else {
-        return Ok(None);
-    };
-    if link >= count {
-        return Ok(None);
-    }
-    let str_at = sections + link * stride;
-    let str_off = word(bytes, str_at + 16)? as usize;
-    let str_size = word(bytes, str_at + 20)? as usize;
-    if sym_off
-        .checked_add(sym_size)
-        .is_none_or(|end| end > bytes.len())
-        || str_off
-            .checked_add(str_size)
-            .is_none_or(|end| end > bytes.len())
-    {
-        return Ok(None);
-    }
-    let entsize = if raw_entsize == 0 { 16 } else { raw_entsize };
-    if entsize < 16 {
-        return Ok(None);
-    }
-    let sym_count = (sym_size / entsize).min(200_000);
-    let mut end_sym = None;
-    let mut alt_end_sym = None;
-    let mut estack_sym = None;
-    for index in 0..sym_count {
-        if end_sym.is_some() && alt_end_sym.is_some() && estack_sym.is_some() {
-            break;
-        }
-        let off = sym_off + index * entsize;
-        if half(bytes, off + 14)? == 0 {
-            continue;
-        }
-        let name_rel = word(bytes, off)? as usize;
-        if name_rel >= str_size {
-            continue;
-        }
-        let name_start = str_off + name_rel;
-        let name_limit = (str_off + str_size).min(name_start + 9);
-        let slice = &bytes[name_start..name_limit];
-        let Some(nul) = slice.iter().position(|&b| b == 0) else {
-            continue;
-        };
-        match &slice[..nul] {
-            b"_end" if end_sym.is_none() => end_sym = Some(word(bytes, off + 4)? as u64),
-            b"end" if alt_end_sym.is_none() => alt_end_sym = Some(word(bytes, off + 4)? as u64),
-            b"_estack" if estack_sym.is_none() => estack_sym = Some(word(bytes, off + 4)? as u64),
-            _ => {}
-        }
-    }
-    let (Some(start), Some(end)) = (end_sym.or(alt_end_sym), estack_sym) else {
-        return Ok(None);
-    };
-    if end <= start || end - start > 0x100_0000 || !conventional_ram(start, end) {
-        return Ok(None);
-    }
-    let anchored = allocated
-        .iter()
-        .any(|&(s, e, flags)| (flags & 3) == 3 && start >= s && start <= e);
-    let overlaps_readonly = allocated
-        .iter()
-        .any(|&(s, e, flags)| (flags & 1) == 0 && s < end && e > start);
-    if !anchored || overlaps_readonly {
-        return Ok(None);
-    }
-    Ok(Some((start, end)))
-}
+
 pub fn parse_elf(bytes: Vec<u8>) -> Result<Elf> {
-    let flash = elf_load_segments(&bytes)?;
-    let (sections, stride, count) = elf_sections(&bytes)?;
-    ensure!(count > 0, "ELF has no sections");
-    let mut ram = Vec::new();
-    let mut allocated = Vec::new();
-    for index in 0..count {
-        let at = sections + index * stride;
-        let flags = word(&bytes, at + 8)?;
-        let address = word(&bytes, at + 12)? as u64;
-        let size = word(&bytes, at + 20)? as u64;
-        let end = address + size;
-        if flags & 2 != 0 && size > 0 {
-            allocated.push((address, end, flags));
-        }
-        if flags & 3 == 3 && size > 0 && conventional_ram(address, end) {
-            ram.push((address, end));
-        }
-    }
-    ensure!(!ram.is_empty(), "No writable allocated SRAM sections");
-    let heap_stack = linker_heap_stack_range(&bytes, sections, stride, count, &allocated)?;
+    let parsed = probe_rs_parse_elf(&bytes).map_err(map_elf_error)?;
     Ok(Elf {
         bytes,
-        ram,
-        heap_stack,
-        flash,
+        ram: parsed.ram,
+        heap_stack: parsed.heap_stack,
+        flash: parsed.flash,
     })
-}
-fn elf_sections(bytes: &[u8]) -> Result<(usize, usize, usize)> {
-    let offset = word(bytes, 32)? as usize;
-    let stride = half(bytes, 46)? as usize;
-    let count = half(bytes, 48)? as usize;
-    ensure!(
-        (count == 0 && offset == 0)
-            || (offset >= 52
-                && stride >= 40
-                && (1..=16384).contains(&count)
-                && offset
-                    .checked_add(stride * count)
-                    .is_some_and(|end| end <= bytes.len())),
-        "ELF section budget"
-    );
-    Ok((offset, stride, count))
 }
 
 pub(crate) fn elf_load_segments(bytes: &[u8]) -> Result<Vec<(u64, usize, usize)>> {
-    ensure!(
-        (52..=64 * 1024 * 1024).contains(&bytes.len()),
-        "ELF byte budget"
-    );
-    ensure!(
-        &bytes[..6] == b"\x7fELF\x01\x01" && half(bytes, 18)? == 40,
-        "Expected ARM ELF32 LE"
-    );
-    let header = word(bytes, 28)? as usize;
-    let stride = half(bytes, 42)? as usize;
-    let count = half(bytes, 44)? as usize;
-    ensure!(
-        stride >= 32 && count <= 1024 && header + stride * count <= bytes.len(),
-        "ELF segment budget"
-    );
-    let mut flash = Vec::new();
-    let mut mappings = Vec::new();
-    for index in 0..count {
-        let at = header + index * stride;
-        if word(bytes, at)? != 1 {
-            continue;
-        }
-        let offset = word(bytes, at + 4)? as usize;
-        let address = word(bytes, at + 12)? as u64;
-        let size = word(bytes, at + 16)? as usize;
-        ensure!(
-            offset
-                .checked_add(size)
-                .is_some_and(|end| end <= bytes.len()),
-            "Invalid ELF segment"
-        );
-        if size > 0 {
-            flash.push((address, offset, size));
-            mappings.push((word(bytes, at + 8)? as u64, offset, size));
-        }
-    }
-    // A file-backed allocated section outside its load mapping has no verified LMA.
-    // Such a section may still be loaded by GDB.
-    let (sections, stride, count) = elf_sections(bytes)?;
-    for index in 0..count {
-        let at = sections + index * stride;
-        let size = word(bytes, at + 20)? as usize;
-        if size == 0 || word(bytes, at + 8)? & 2 == 0 || word(bytes, at + 4)? == 8 {
-            continue;
-        }
-        let address = word(bytes, at + 12)? as u64;
-        let offset = word(bytes, at + 16)? as usize;
-        let covered = mappings.iter().any(|&(base, start, len)| {
-            offset.checked_sub(start).is_some_and(|delta| {
-                delta <= len && size <= len - delta && address == base + delta as u64
-            })
-        });
-        if !covered {
-            return Err(crate::flash::FlashError(
-                "PROBE_RS_FLASH_ELF_UNMAPPED",
-                format!("ELF section {index} at {address:#010x} is outside its PT_LOAD mapping"),
-            )
-            .into());
-        }
-    }
-    Ok(flash)
+    probe_rs_load_segments(bytes).map_err(map_elf_error)
 }
 // The ELF alone cannot authorize reads: require the selected target's physical memory map too.
 pub fn bind_regions(elf: &mut Elf, ram: &[(u64, u64)], flash: &[(u64, u64)]) -> Result<()> {

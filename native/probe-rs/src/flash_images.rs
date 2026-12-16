@@ -196,49 +196,11 @@ pub(crate) fn read(images: &[Image], banks: &[Range<u64>]) -> Result<Vec<ImageDa
     blocks.into_images(images.len())
 }
 
-fn hex(bytes: &[u8], mut append: impl FnMut(u64, &[u8]) -> Result<()>) -> Result<()> {
-    let mut base = 0;
-    let mut ended = false;
-    for line in std::str::from_utf8(bytes)?
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-    {
-        let encoded = line.strip_prefix(':').context("Invalid Intel HEX marker")?;
-        ensure!(
-            !ended && (10..=520).contains(&encoded.len()) && encoded.len() % 2 == 0,
-            "Invalid Intel HEX record"
-        );
-        let record: Vec<u8> = encoded
-            .as_bytes()
-            .chunks_exact(2)
-            .map(|chunk| {
-                let text = std::str::from_utf8(chunk)?;
-                Ok(u8::from_str_radix(text, 16)?)
-            })
-            .collect::<Result<_>>()?;
-        let len = usize::from(record[0]);
-        ensure!(
-            record.len() == len + 5
-                && record.iter().fold(0u8, |sum, byte| sum.wrapping_add(*byte)) == 0,
-            "Invalid Intel HEX length or checksum"
-        );
-        let offset = u64::from(u16::from_be_bytes([record[1], record[2]]));
-        let data = &record[4..4 + len];
-        match (record[3], offset, data) {
-            (0, _, []) => {}
-            (0, _, _) => append(base + offset, data)?,
-            (1, 0, []) => ended = true,
-            (kind @ (2 | 4), 0, [high, low]) => {
-                base =
-                    u64::from(u16::from_be_bytes([*high, *low])) << if kind == 2 { 4 } else { 16 };
-            }
-            (3 | 5, 0, [_, _, _, _]) => {}
-            _ => bail!("Unsupported Intel HEX record"),
-        }
-    }
-    ensure!(ended, "Intel HEX record is missing EOF");
-    Ok(())
+fn hex(bytes: &[u8], append: impl FnMut(u64, &[u8]) -> Result<()>) -> Result<()> {
+    emberprobe_elf_core::hex::parse_hex_records(bytes, append).map_err(|err| match err {
+        Ok(hex_err) => anyhow::anyhow!(hex_err.probe_rs_message()),
+        Err(callback_err) => callback_err,
+    })
 }
 
 #[cfg(test)]

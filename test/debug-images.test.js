@@ -11,6 +11,7 @@ const { EmberDebugSession } = require("../src/debug/session");
 const { quote } = require("../src/debug/mi");
 const { buildDownloadBoostCommand, DOWNLOAD_CLOCK_RESTORE } = require("../src/hardware/openocdFlash");
 const { MAX_ELF_BYTES } = require("../src/elfFile");
+const { EM_RISCV, EM_XTENSA } = require("../src/elfFormat");
 const { scenario } = require("./helpers/scenario");
 const { buildElf32 } = require("./helpers/elf-fixture");
 
@@ -114,7 +115,7 @@ const consoleCommand = (command) => `-interpreter-exec console ${quote(command)}
         for (const offset of ["-0x20000001", "0xe0000000"])
             assert.throws(
                 () => normalizeDebugImages({ loadFiles: [{ file: badElf, offset }] }, root),
-                /ARM32 address range/
+                /32-bit address range/
             );
         const hexRecord = (type, data = [], address = 0) => {
             const bytes = Buffer.from([data.length, address >> 8, address & 255, type, ...data]);
@@ -134,10 +135,10 @@ const consoleCommand = (command) => `-interpreter-exec console ${quote(command)}
         assert(normalizeDebugImages({ loadFiles: [hex] }, root).loadFiles.length);
         assert.throws(
             () => normalizeDebugImages({ loadFiles: [{ file: hex, offset: "-0x100" }] }, root),
-            /ARM32 address range/
+            /32-bit address range/
         );
         fs.writeFileSync(hex, [hexRecord(4, [255, 255]), hexRecord(0, [1, 2], 65535), hexRecord(1)].join("\n"));
-        assert.throws(() => normalizeDebugImages({ loadFiles: [hex] }, root), /ARM32 address range/);
+        assert.throws(() => normalizeDebugImages({ loadFiles: [hex] }, root), /32-bit address range/);
         fs.writeFileSync(hex, hexRecord(6));
         assert.throws(() => normalizeDebugImages({ loadFiles: [hex] }, root), /record type/);
         fs.writeFileSync(hex, ":00000001FF\n");
@@ -605,14 +606,53 @@ const consoleCommand = (command) => `-interpreter-exec console ${quote(command)}
                     await assert.rejects(fixture.adapter.debugImages.download(), /unambiguous load address/);
                     assert.deepStrictEqual(fixture.mi.commands, []);
                 }
-                const unsupported = path.join(root, "riscv.elf");
-                fs.writeFileSync(unsupported, buildElf32({ machine: 0xf3 }));
+                const unsupported = path.join(root, "x86.elf");
+                fs.writeFileSync(unsupported, buildElf32({ machine: 0x03 }));
                 const passthrough = session({ executable: unsupported });
                 await passthrough.adapter.debugImages.download();
                 assert.deepStrictEqual(
                     passthrough.mi.commands.map(({ command }) => command),
                     ["-target-download"]
                 );
+
+                for (const [label, machine, base] of [
+                    ["riscv", EM_RISCV, 0x00000000],
+                    ["xtensa", EM_XTENSA, 0x40080000]
+                ]) {
+                    const archElf = path.join(root, `${label}.elf`);
+                    fs.writeFileSync(
+                        archElf,
+                        buildElf32({
+                            machine,
+                            sections: [{ name: ".text", flags: 6, offset: 128, addr: base, size: 4 }],
+                            programHeaders: [{ offset: 128, vaddr: base, paddr: base, filesz: 4 }]
+                        })
+                    );
+                    assert.strictEqual(normalizeDebugImages({ loadFiles: [archElf] }, root).loadFiles.length, 1);
+                    const ok = session({ executable: archElf });
+                    await ok.adapter.debugImages.download();
+                    const commands = ok.mi.commands.map(({ command }) => command);
+                    assert.strictEqual(commands.length, 3);
+                    assert.match(commands[0], /-file-exec-file.*image-0\.elf/);
+                    assert.strictEqual(commands[1], "-target-download");
+                    assert.match(commands[2], new RegExp(`-file-exec-file.*${label}\\.elf`));
+
+                    const badArchElf = path.join(root, `${label}-ambiguous.elf`);
+                    fs.writeFileSync(
+                        badArchElf,
+                        buildElf32({
+                            machine,
+                            sections: [{ name: ".text", flags: 6, offset: 160, addr: base, size: 4 }],
+                            programHeaders: [
+                                { offset: 160, vaddr: base, paddr: base, filesz: 4 },
+                                { offset: 160, vaddr: base, paddr: base + 0x1000, filesz: 4 }
+                            ]
+                        })
+                    );
+                    const rejected = session({ executable: badArchElf });
+                    await assert.rejects(rejected.adapter.debugImages.download(), /unambiguous load address/);
+                    assert.deepStrictEqual(rejected.mi.commands, []);
+                }
             }
         );
 

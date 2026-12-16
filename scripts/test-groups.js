@@ -59,6 +59,7 @@ const TEST_GROUPS = Object.freeze({
         "elf-analyze.test.js",
         "elf-service.test.js",
         "elf-symbols.test.js",
+        "elf-wasm-build.test.js",
         "elf-write-readiness.test.js",
         "enum-variables.test.js",
         "extension-shutdown.test.js",
