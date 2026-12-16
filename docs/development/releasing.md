@@ -18,6 +18,9 @@ CI 在 Windows x64、Linux x64 和 macOS ARM64 上构建及测试。Release 汇�
 
 每份包提供对应平台的 probe-rs helper。Windows 和 Linux 包还包含各自的 OpenOCD、XR-DAP 和采样计时器，Windows 包包含 libwdi 与驱动 helper。macOS ARM64 使用系统安装的 OpenOCD。其他平台可自行构建开发包。
 CI 在各平台用隔离的 VS Code 配置安装开发 VSIX，验证扩展启动、helper 协议版本、完整性拒绝和缺包诊断。可用 `node test/e2e/runPackaged.js dist/emberprobe.vsix` 复跑。验证分平台包时传入文件和平台，例如 `node test/e2e/runPackaged.js dist/emberprobe-win32-x64.vsix win32-x64`。Linux 无桌面环境使用 `xvfb-run -a`。实板结果单独记录。
+
+本地运行 `npm run test:e2e` 或 `node test/e2e/runPackaged.js` 时，测试优先使用已安装的 VS Code，并隔离用户配置和扩展目录。Windows 会从 PATH 中的 `bin/code.cmd` 和常见安装目录查找，macOS 和 Linux 会检查常见安装目录。找不到时下载 CI 使用的 1.147.0。各工作区按版本和平台共用 `~/.cache/emberprobe/vscode`。本地可设置 `EMBERPROBE_VSCODE_VERSION=1.85.2` 等完整版本号来测试指定版本，取消该变量即可恢复自动选择。CI 始终使用固定版本。
+
 Linux x64 helper 在 AlmaLinux 8 容器中构建和测试。CI 与发布门禁用 `readelf` 校验产物最高要求 glibc 2.28，VSIX 安装冒烟在 GitHub 的 Linux runner 上运行。
 
 Windows J-Link 驱动功能在本版随未签名的 helper 与 libwdi DLL 发布。Release 工作流在一次性 Windows runner 上构建它们，生成 SHA-256 清单，并验证构建产物与 VSIX 内字节一致；helper 在提权后还会核对配套 DLL 的 SHA-256。哈希校验不能提供发布者身份认证，Windows 可能显示“未知发布者”或根据本机策略阻止运行。发布 job 拆分最小权限：GitHub Release 仅申请 `contents: write`，使用短期 `GITHUB_TOKEN`；VS Code Marketplace 与 Open VSX 发布 job 绑定受保护的 `release` GitHub Environment（仅允许 `v*.*.*` 标签与 `master` 分支部署），仅申请 `contents: read` 和 `id-token: write`，通过 OIDC Trusted Publishing 签发短期凭证，不保存长期 PAT。建议保护 `v*` 标签，防止未审查的提交触发发布。

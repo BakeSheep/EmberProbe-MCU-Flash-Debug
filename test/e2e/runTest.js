@@ -2,6 +2,7 @@
 const path = require("path");
 const fs = require("fs/promises");
 const { runTests } = require("@vscode/test-electron");
+const { resolveVSCode } = require("../helpers/vscode-host");
 
 (async () => {
     const root = path.resolve(__dirname, "../..");
@@ -9,7 +10,7 @@ const { runTests } = require("@vscode/test-electron");
     const extensions = path.join(root, ".vscode-test", "e2e-extensions-" + process.pid);
     try {
         await runTests({
-            version: "1.147.0",
+            vscodeExecutablePath: await resolveVSCode(),
             extensionDevelopmentPath: root,
             extensionTestsPath: path.resolve(__dirname, "suite"),
             launchArgs: [

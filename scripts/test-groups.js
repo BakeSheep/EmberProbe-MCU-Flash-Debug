@@ -157,6 +157,7 @@ const TEST_GROUPS = Object.freeze({
         "validation.test.js",
         "var-write.test.js",
         "verify-sampling-timer-vsix.test.js",
+        "vscode-host.test.js",
         "webview-render-order.test.js",
         "windows-probe-inventory.test.js",
         "write-authorization.test.js",
