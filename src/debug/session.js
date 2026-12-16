@@ -15,6 +15,7 @@ const {
     Event
 } = require("@vscode/debugadapter");
 const { MiClient, quote } = require("./mi");
+const { DEBUG_TCP_REMOTE_TIMEOUT_S, debugMiTimeoutMs } = require("./timeouts");
 const { DebugVariables } = require("./variables");
 const { DebugDataBreakpointGroups } = require("./dataBreakpointGroups");
 const { debugError, adapterLanguage, localizeError } = require("./errors");
@@ -717,6 +718,7 @@ class EmberDebugSession extends DebugSession {
             attach
         };
         this.symbolDirectory.reset();
+        this.mi.timeoutMs = debugMiTimeoutMs(this.config);
         if (this.config.serverGroup || external)
             this.sendEvent(new Event("capabilities", { capabilities: { supportsRestartRequest: false } }));
         if (native && this.mode !== "probe-rs")
@@ -746,6 +748,9 @@ class EmberDebugSession extends DebugSession {
             });
         await this.debugImages.symbols();
         trace?.phase("symbols");
+        if (this.config.__emberprobeBackendKind === "tcp") {
+            await this.mi.command(`-gdb-set remotetimeout ${DEBUG_TCP_REMOTE_TIMEOUT_S}`);
+        }
         await this.mi.command(
             `-target-select ${external ? args.__emberprobeExternalMode : native ? "remote" : "extended-remote"} ${args.gdbTarget}`
         );

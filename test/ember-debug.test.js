@@ -413,6 +413,23 @@ function session() {
         "locals and expressions are bound to the owning task and frame"
     );
     await pinned.adapter.close();
+
+    // TCP-bridged debug sessions scale MiClient timeout and set GDB remotetimeout 10 before -target-select,
+    // while non-TCP sessions keep the original command stream unchanged.
+    const usb = session();
+    await usb.adapter.handle("launch", { ...config });
+    assert.strictEqual(usb.mi.timeoutMs, 15000);
+    assert(!usb.mi.commands.some((c) => c.includes("remotetimeout")), "USB session never sends remotetimeout");
+    await usb.adapter.close();
+
+    const tcp = session();
+    await tcp.adapter.handle("launch", { ...config, __emberprobeBackendKind: "tcp" });
+    assert.strictEqual(tcp.mi.timeoutMs, 25000);
+    const rtIdx = tcp.mi.commands.indexOf("-gdb-set remotetimeout 10");
+    const selIdx = tcp.mi.commands.indexOf("-target-select extended-remote 127.0.0.1:3333");
+    assert(rtIdx >= 0 && rtIdx < selIdx, "TCP debug session sets remotetimeout 10 before -target-select");
+    await tcp.adapter.close();
+
     console.log("Independent EmberProbe MI and DAP tests passed");
 })().catch((error) => {
     console.error(error);

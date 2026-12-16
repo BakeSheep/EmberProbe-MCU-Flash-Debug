@@ -1,7 +1,13 @@
 "use strict";
 
 const assert = require("assert");
-const { FreeRtosSnapshot, numeric, LIMITS } = require("../src/services/freeRtosSnapshot");
+const {
+    FreeRtosSnapshot,
+    numeric,
+    LIMITS,
+    TCP_TIME_BUDGET_MS,
+    snapshotTimeBudgetMs
+} = require("../src/services/freeRtosSnapshot");
 
 function fixture({
     shift = 0,
@@ -458,11 +464,11 @@ function fixture({
             [
                 "-data-read-memory-bytes 0x20001000 1812",
                 "-data-read-memory-bytes 0x20002000 80",
-                "-data-read-memory-bytes 0x20005000 32",
                 "-data-read-memory-bytes 0x20003000 80",
+                "-data-read-memory-bytes 0x20005000 32",
                 "-data-read-memory-bytes 0x20006000 32"
             ],
-            "list heads share one window and each node arrives with its TCB"
+            "list heads share one window, all TCBs are enumerated before optional stack fill scans"
         );
         assert(cold.length > warm.commands.length * 4);
         warm.session.symbolDirectory.reset();
@@ -536,6 +542,65 @@ function fixture({
         assert.deepStrictEqual(retried.diagnostics, [], "a transport failure is not cached");
         assert.strictEqual(retried.tasks[0].stack.totalBytes, 32);
         assert(transient.commands.includes('-data-evaluate-expression "sizeof(TCB_t)"'));
+    }
+    {
+        // Cold symbol loading does not eat target read time budget, and TCP backends receive 30 s budget.
+        assert.strictEqual(snapshotTimeBudgetMs({ config: {} }), LIMITS.timeMs);
+        assert.strictEqual(snapshotTimeBudgetMs({ config: { __emberprobeBackendKind: "tcp" } }), TCP_TIME_BUDGET_MS);
+        const slowSymbols = fixture();
+        const origNow = Date.now;
+        const origLoad = slowSymbols.session.symbolDirectory.load;
+        let fakeNow = 100000;
+        Date.now = () => fakeNow;
+        try {
+            slowSymbols.session.symbolDirectory.load = async () => {
+                fakeNow += LIMITS.timeMs + 5000; // Cold GDB symbol load exceeds 15 s
+                return origLoad();
+            };
+            const res = await new FreeRtosSnapshot(slowSymbols.session).snapshot();
+            assert.strictEqual(res.partial, false, "slow symbol load must not trigger target time budget error");
+            assert.deepStrictEqual(
+                res.tasks.map((t) => t.name),
+                ["Idle", "Worker"]
+            );
+        } finally {
+            Date.now = origNow;
+        }
+    }
+    {
+        // Two-phase degradation: if stack scanning times out or fails on slow wireless links,
+        // all enumerated tasks are still preserved with partial=true and a diagnostic.
+        const slowStack = fixture();
+        const origNow = Date.now;
+        let fakeNow = 200000;
+        Date.now = () => fakeNow;
+        const origCmd = slowStack.session.mi.command;
+        slowStack.session.mi.command = async (value) => {
+            if (value === "-data-read-memory-bytes 0x20005000 32") {
+                fakeNow += LIMITS.timeMs + 1000; // exceed time budget during first stack scan
+            }
+            return origCmd(value);
+        };
+        try {
+            const res = await new FreeRtosSnapshot(slowStack.session).snapshot();
+            assert.strictEqual(res.partial, true);
+            assert.deepStrictEqual(
+                res.tasks.map((t) => t.name),
+                ["Idle", "Worker"],
+                "all tasks remain enumerated even when stack scan hits budget"
+            );
+            assert.strictEqual(res.tasks[0].stack.totalBytes, 32);
+            assert.strictEqual(res.tasks[1].stack.totalBytes, 32);
+            assert.strictEqual(res.tasks[0].stack.fillEstimate, undefined);
+            assert.strictEqual(res.tasks[1].stack.fillEstimate, undefined);
+            assert(res.diagnostics.some((m) => m.includes("Stack fill scan skipped")));
+            assert(
+                !slowStack.commands.includes("-data-read-memory-bytes 0x20006000 32"),
+                "skips remaining stack scans once deadline is exceeded"
+            );
+        } finally {
+            Date.now = origNow;
+        }
     }
     assert.throws(() => numeric("0x100000000"), /ARM32/);
     console.log("FreeRTOS typed layouts, bounded snapshots, stack estimates, partial failures and stale epochs passed");

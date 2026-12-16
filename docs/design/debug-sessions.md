@@ -6,7 +6,7 @@
 
 启动流程先固定路由，在异步准备和启动完成后复核，再把启动租约转为服务租约。桥接包装器仅在启动进行中共享启动任务。停止时必须确认内部会话与端点均已退出，否则保留句柄和租约供再次停止。已停止实例拒绝再次启动，新会话须由分面重新创建，防止复用过时的 GDB 端口。
 
-`DebugLaunch` 按当前激活后端的 `facets.debug` 路由托管调试服务：OpenOCD 与桥接 OpenOCD 后端（`usesOpenOcd !== false`）复用统一 GDB/Tcl 端口分配与生命周期管理，且桥接后端通过 `BridgedOpenOcdWrapper` 将内层 Worker 分发到 `workerFactoryId: "openocd"`、统一传播 `PROBE_EXIT_UNCONFIRMED` 并在停止失败时保留租约；非 OpenOCD 后端若提供 `startManagedDebug`（如 `probe-rs`）则走对应托管流程，否则走通用 `startCustomServer` 路径，绝不将未知后端误按 `probe-rs` 初始化。Agent `debug.start` 是否要求先走独立 Flash 确认由 `facets.debug.capabilities.requiresFlashConfirmationBeforeLaunch` 声明驱动。
+`DebugLaunch` 按当前激活后端的 `facets.debug` 路由托管调试服务：OpenOCD 与桥接 OpenOCD 后端（`usesOpenOcd !== false`）复用统一 GDB/Tcl 端口分配与生命周期管理，且桥接后端通过 `BridgedOpenOcdWrapper` 将内层 Worker 分发到 `workerFactoryId: "openocd"`、统一传播 `PROBE_EXIT_UNCONFIRMED` 并在停止失败时保留租约；非 OpenOCD 后端若提供 `startManagedDebug`（如 `probe-rs`）则走对应托管流程，否则走通用 `startCustomServer` 路径，绝不将未知后端误按 `probe-rs` 初始化。Agent `debug.start` 是否要求先走独立 Flash 确认由 `facets.debug.capabilities.requiresFlashConfirmationBeforeLaunch` 声明驱动。TCP 桥接调试会话（`__emberprobeBackendKind === "tcp"`）将 `MiClient.timeoutMs` 放宽至 `25 s` 并在 `-target-select` 前下发 `-gdb-set remotetimeout 10`，避免无线/TCP 链路抖动触发 GDB 默认 `2 s` RSP 超时断连；USB 与本地调试会话保持原有指令流不变。
 
 内置 DAP 与本地 GDB/MI 保持原有符号、源码、变量和停止代次处理。原生 helper 复用 probe-rs 0.32.0 所用的 [gdbstub 0.7.8](https://docs.rs/crate/gdbstub/0.7.8)，按依赖许可生成随包声明。helper 在打开同一个单核 Cortex-M Session 后绑定临时回环端口，为 GDB 提供通用寄存器、内存、硬件源码断点和运行控制。目标描述包含 Cortex-M 系统寄存器，检测到 FPU 时也包含浮点寄存器。GDB 依据 VFP 描述将 `d0` 至 `d15` 的高低字映射为 `s0` 至 `s31`。GDB 的源码断点和内部临时断点共用硬件比较器。helper 使用项目内的单核 Cortex-M 适配将 gdbstub 与采样主循环接在同一会话。DAP 在初始化时即按会话声明能力。数据断点、RTOS 任务级线程和多核需选择 OpenOCD。
 
@@ -90,7 +90,7 @@ FreeRTOS 任务面板仅做有界暂停读取，支持过滤、排序和运行�
 
 首次自动停在 `main` 通常早于任务创建和调度器启动。任务数与当前 TCB 确认尚无任务时，面板显示启动提示，不遍历仍为零值的链表；继续运行过初始化，再暂停查看任务。`pxEndOfStack`、`ulRunTimeCounter` 是否存在取决于固件配置，缺失时省略对应统计；已经初始化的链表损坏或内存读取失败仍显示部分结果。
 
-首次暂停之后的快照开销：目标架构检查与 TCB、链表的类型布局只取自 GDB 的目标元数据与符号信息，会缓存到符号目录重新加载为止；布局查询若因配置缺字段以外的原因失败，下次暂停会重新查询。此后每次暂停只求值 `pxCurrentTCB`、`xSchedulerRunning`、`uxCurrentNumberOfTasks`，把相邻的内核链表头（就绪数组、延时链表指针及链表、挂起、待就绪与待删除链表）合并为一次不超过 4 KiB 的读取，并用一次读取同时取回 TCB 及其内嵌的链表项。链表头不相邻或整块读取失败时退回逐个读取。栈填充扫描不变。
+首次暂停之后的快照开销：目标架构检查与 TCB、链表的类型布局只取自 GDB 的目标元数据与符号信息，会缓存到符号目录重新加载为止；布局查询若因配置缺字段以外的原因失败，下次暂停会重新查询。此后每次暂停只求值 `pxCurrentTCB`、`xSchedulerRunning`、`uxCurrentNumberOfTasks`，把相邻的内核链表头（就绪数组、延时链表指针及链表、挂起、待就绪与待删除链表）合并为一次不超过 4 KiB 的读取，并用一次读取同时取回 TCB 及其内嵌的链表项。链表头不相邻或整块读取失败时退回逐个读取。符号目录冷加载（`symbolDirectory.load()`）不计入目标读取时间预算（常规 `15 s`，TCP 桥接会话 `30 s`）；任务枚举与可选栈填充扫描分为两阶段执行，先完成全部任务 TCB 枚举，再按任务逐个扫描栈填充，若无线慢链路下扫栈触发预算或读错则降级为 `partial: true` 并附诊断，同时保留已枚举的全部任务。
 
 首次自动停在 `main` 时，若 `xSchedulerRunning` 或任务数确认当前 TCB 为空，面板显示启动提示；两个内核静态变量都被优化掉时无法区分这两种情况，面板报告状态无法确定，而不是猜测。
 

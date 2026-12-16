@@ -4,6 +4,9 @@ const { quote } = require("../debug/mi");
 const { fileKey } = require("../debug/symbolDirectory");
 
 const LIMITS = Object.freeze({ tasks: 256, nodes: 4096, bytes: 256 * 1024, stack: 64 * 1024, timeMs: 15000 });
+const TCP_TIME_BUDGET_MS = 30000;
+const snapshotTimeBudgetMs = (session) =>
+    session?.config?.__emberprobeBackendKind === "tcp" ? TCP_TIME_BUDGET_MS : LIMITS.timeMs;
 // The kernel list heads are .bss statics of tasks.c and normally adjacent, so nearby heads are read as one block.
 const WINDOW = Object.freeze({ span: 4096, gap: 1024 });
 // member names the TCB item each list links. Tasks unblocked while the scheduler is suspended are
@@ -42,13 +45,16 @@ class FreeRtosSnapshot {
             generation,
             bytes: 0,
             nodes: 0,
-            deadline: Date.now() + LIMITS.timeMs,
+            deadline: Infinity,
             result,
             window: [],
             uncacheable: false
         };
         try {
+            // Exclude cold local GDB symbol loading from the target-read time budget.
             const directory = await this.session.symbolDirectory.load();
+            this.session.variableStore.check(generation);
+            context.deadline = Date.now() + snapshotTimeBudgetMs(this.session);
             this.check(context);
             const multiImage = (this.session.config?.symbolFiles?.length || 0) > 1;
             const primary = this.session.config?.primarySymbolFile;
@@ -165,6 +171,7 @@ class FreeRtosSnapshot {
             const tasks = new Map();
             // TCBs already fetched together with the list node embedded in them.
             const tcbs = new Map();
+            const pendingStackScans = [];
             const readTask = async (address, state) => {
                 if (tasks.has(address)) {
                     const task = tasks.get(address);
@@ -204,20 +211,7 @@ class FreeRtosSnapshot {
                     if (base && end >= base && end % 4 === 0 && base % 4 === 0 && end - base < 16 * 1024 * 1024) {
                         const total = end - base + 4;
                         task.stack.totalBytes = total;
-                        if (!includeStackUsage) return;
-                        const scan = Math.min(total, LIMITS.stack);
-                        // FreeRTOS Cortex-M stacks grow down; upstream's fill byte is 0xa5.
-                        const fill = await this.read(base, scan, context);
-                        let unused = 0;
-                        while (unused < fill.length && fill[unused] === 0xa5) unused++;
-                        task.stack.fillEstimate = {
-                            unusedBytes: unused,
-                            scannedBytes: scan,
-                            complete: unused < scan || scan === total
-                        };
-                        if (task.stack.fillEstimate.complete)
-                            task.stack.fillEstimate.usedPercent = ((total - unused) * 100) / total;
-                        else this.diagnostic(context, `Stack fill scan truncated for ${task.name}`);
+                        if (includeStackUsage) pendingStackScans.push({ task, base, total });
                     } else this.diagnostic(context, `Stack bounds are unavailable for ${task.name}`);
                 }
             };
@@ -265,6 +259,29 @@ class FreeRtosSnapshot {
                 } catch (error) {
                     this.check(context);
                     this.diagnostic(context, `Current task: ${error.message}`);
+                }
+            }
+            // Phase 2: scan task stacks only after all tasks are enumerated so a slow or
+            // timing-out stack scan degrades gracefully without hiding tasks.
+            for (const { task, base, total } of pendingStackScans) {
+                try {
+                    const scan = Math.min(total, LIMITS.stack);
+                    // FreeRTOS Cortex-M stacks grow down; upstream's fill byte is 0xa5.
+                    const fill = await this.read(base, scan, context);
+                    let unused = 0;
+                    while (unused < fill.length && fill[unused] === 0xa5) unused++;
+                    task.stack.fillEstimate = {
+                        unusedBytes: unused,
+                        scannedBytes: scan,
+                        complete: unused < scan || scan === total
+                    };
+                    if (task.stack.fillEstimate.complete)
+                        task.stack.fillEstimate.usedPercent = ((total - unused) * 100) / total;
+                    else this.diagnostic(context, `Stack fill scan truncated for ${task.name}`);
+                } catch (error) {
+                    this.session.variableStore.check(generation);
+                    this.diagnostic(context, `Stack fill scan skipped for ${task.name}: ${error.message}`);
+                    if (Date.now() > context.deadline) break;
                 }
             }
         } catch (error) {
@@ -485,4 +502,4 @@ class FreeRtosSnapshot {
     }
 }
 
-module.exports = { FreeRtosSnapshot, LIMITS, numeric };
+module.exports = { FreeRtosSnapshot, LIMITS, TCP_TIME_BUDGET_MS, snapshotTimeBudgetMs, numeric };
