@@ -12,7 +12,7 @@ const {
     runFilesPooled,
     scheduleFiles
 } = require("../scripts/run-tests");
-const { buildGdbSuites, resolveArmGdb, runGdbSuites } = require("../scripts/run-gdb-tests");
+const { buildCppMatrixSuites, buildGdbSuites, resolveArmGdb, runGdbSuites } = require("../scripts/run-gdb-tests");
 const {
     TEST_GROUPS,
     discoverTopLevelTests,
@@ -249,6 +249,16 @@ const {
         );
 
         assert.strictEqual(resolveArmGdb({ IMAGE_GDB: "custom-gdb" }), "custom-gdb");
+        const cppMatrixSuites = buildCppMatrixSuites();
+        assert.deepStrictEqual(
+            cppMatrixSuites.map((suite) => [suite.env.CPP_STANDARD, suite.env.CPP_DWARF]),
+            [
+                ["17", "4"],
+                ["17", "5"],
+                ["20", "4"],
+                ["20", "5"]
+            ]
+        );
         const gdbSuites = buildGdbSuites({ IMAGE_GDB: "gdb-multiarch" });
         assert.strictEqual(gdbSuites.length, 13);
         assert.strictEqual(gdbSuites.filter((suite) => suite.file === "test/gdb/cpp-paused.test.js").length, 4);

@@ -15,9 +15,7 @@ function resolveArmGdb(env = process.env) {
     return "arm-none-eabi-gdb";
 }
 
-function buildGdbSuites(env = process.env) {
-    const armGdb = resolveArmGdb(env);
-    const armEnv = { IMAGE_GDB: armGdb, DEBUGINFOD_URLS: "" };
+function buildCppMatrixSuites() {
     return [
         {
             name: "gdb/cpp-paused (C++17 DWARF4)",
@@ -38,7 +36,15 @@ function buildGdbSuites(env = process.env) {
             name: "gdb/cpp-paused (C++20 DWARF5)",
             file: "test/gdb/cpp-paused.test.js",
             env: { CPP_STANDARD: "20", CPP_DWARF: "5" }
-        },
+        }
+    ];
+}
+
+function buildGdbSuites(env = process.env) {
+    const armGdb = resolveArmGdb(env);
+    const armEnv = { IMAGE_GDB: armGdb, DEBUGINFOD_URLS: "" };
+    return [
+        ...buildCppMatrixSuites(),
         { name: "gdb/runtime-objects (ARM)", file: "test/gdb/runtime-objects.test.js", env: armEnv },
         { name: "gdb/printer-modes", file: "test/gdb/printer-modes.test.js", env: {} },
         { name: "gdb/debug-images (ARM)", file: "test/gdb/debug-images.test.js", env: armEnv },
@@ -101,7 +107,7 @@ async function runGdbSuites(suites, options = {}) {
 
 async function main(args = process.argv.slice(2)) {
     const jobs = parseJobs(args);
-    const suites = buildGdbSuites();
+    const suites = args.includes("--cpp-matrix") ? buildCppMatrixSuites() : buildGdbSuites();
     const results = await runGdbSuites(suites, { jobs });
     const failed = results.filter((result) => result.code !== 0);
     for (const entry of failed) {
@@ -118,4 +124,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { buildGdbSuites, main, resolveArmGdb, runGdbSuites, runOneSuite };
+module.exports = { buildCppMatrixSuites, buildGdbSuites, main, resolveArmGdb, runGdbSuites, runOneSuite };

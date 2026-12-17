@@ -520,7 +520,10 @@ const { initializePrettyPrinting } = require("../../src/services/prettyPrinting"
         console.error(output.join(""));
         const diagnostics = path.resolve(__dirname, "../../test-results");
         fs.mkdirSync(diagnostics, { recursive: true });
-        fs.writeFileSync(path.join(diagnostics, `cpp-gdb-dwarf-${dwarf}.log`), output.join("") + "\n" + error.stack);
+        fs.writeFileSync(
+            path.join(diagnostics, `cpp-gdb-cpp${standard}-dwarf-${dwarf}.log`),
+            output.join("") + "\n" + error.stack
+        );
         throw error;
     } finally {
         const closed =
