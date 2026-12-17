@@ -66,16 +66,17 @@ jobs:
         run: |
           rust_toolchain="$(dirname "$(dirname "$(rustup which cargo)")")"
           cargo_home="${CARGO_HOME:-$HOME/.cargo}"
-          mkdir -p "$cargo_home"
+          mkdir -p "$cargo_home/registry" "$cargo_home/git"
           docker run --rm --workdir /work \
             --env HOST_UID="$(id -u)" \
             --env HOST_GID="$(id -g)" \
             --volume "$PWD:/work" \
-            --volume "$cargo_home:/root/.cargo" \
+            --volume "$cargo_home/registry:/root/.cargo/registry" \
+            --volume "$cargo_home/git:/root/.cargo/git" \
             --volume "$(command -v node):/usr/local/bin/node:ro" \
             --volume "$rust_toolchain:/opt/emberprobe-rust:ro" \
             almalinux:8 bash -euc '
-              trap '\''chown -R "$HOST_UID:$HOST_GID" /root/.cargo /work/native/probe-rs/target /work/resources/probe-rs 2>/dev/null || true'\'' EXIT
+              trap '\''chown -R "$HOST_UID:$HOST_GID" /root/.cargo/registry /root/.cargo/git /work/native/probe-rs/target /work/resources/probe-rs 2>/dev/null || true'\'' EXIT
               dnf -y install binutils gcc git pkgconf-pkg-config systemd-devel
               export PATH="/opt/emberprobe-rust/bin:$PATH"
               export RUSTFMT="/opt/emberprobe-rust/bin/rustfmt"
