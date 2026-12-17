@@ -32,16 +32,16 @@ async function resolveVSCode({
     env = process.env,
     platform = process.platform,
     exists = (file) => fs.statSync(file, { throwIfNoEntry: false })?.isFile(),
-    download = downloadAndUnzipVSCode
+    download = downloadAndUnzipVSCode,
+    cachePath = path.join(os.homedir(), ".cache", "emberprobe", "vscode")
 } = {}) {
     const version = env.CI ? pinnedVersion : env.EMBERPROBE_VSCODE_VERSION;
     if (version && !/^\d+\.\d+\.\d+$/.test(version)) throw new Error("Expected EMBERPROBE_VSCODE_VERSION=x.y.z");
-    const executable =
-        (!version && installedCode(env, platform, exists)) ||
-        (await download({
-            version: version || pinnedVersion,
-            cachePath: path.join(os.homedir(), ".cache", "emberprobe", "vscode")
-        }));
+    let executable = !version && installedCode(env, platform, exists);
+    if (!executable) {
+        fs.mkdirSync(cachePath, { recursive: true });
+        executable = await download({ version: version || pinnedVersion, cachePath });
+    }
     console.log("VS Code test host:", executable);
     return executable;
 }

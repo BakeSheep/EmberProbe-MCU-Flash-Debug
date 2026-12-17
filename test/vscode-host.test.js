@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert/strict");
+const fs = require("fs");
 const path = require("path");
 const os = require("os");
 const { scenario } = require("./helpers/scenario");
@@ -28,6 +29,25 @@ async function main() {
         const override = { ...env, EMBERPROBE_VSCODE_VERSION: "1.85.2" };
         assert.equal(await resolveVSCode({ ...options, env: override }), "1.85.2");
         assert.equal(await resolveVSCode({ ...options, env: { ...override, CI: "true" } }), "1.147.0");
+    });
+    await scenario("create missing parent directories before downloading into the cache", async () => {
+        const root = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-vscode-host-"));
+        const nestedCache = path.join(root, "missing", "emberprobe", "vscode");
+        try {
+            const result = await resolveVSCode({
+                ...local,
+                env: { CI: "true" },
+                cachePath: nestedCache,
+                download: ({ version, cachePath }) => {
+                    assert.equal(cachePath, nestedCache);
+                    assert.ok(fs.statSync(cachePath).isDirectory());
+                    return version;
+                }
+            });
+            assert.equal(result, "1.147.0");
+        } finally {
+            fs.rmSync(root, { recursive: true, force: true });
+        }
     });
     await scenario("reject malformed versions before launching or downloading", async () => {
         await assert.rejects(resolveVSCode({ ...local, env: { EMBERPROBE_VSCODE_VERSION: "../bad" } }), /x.y.z/);

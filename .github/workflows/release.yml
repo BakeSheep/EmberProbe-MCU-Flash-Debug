@@ -82,7 +82,15 @@ jobs:
       - name: Verify native sampling backend identities and notices
         run: node scripts/verify-probe-rs.js --release --linux-abi
 
+      - name: Cache vsce packaging tool
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/emberprobe-vsce-npm
+          key: vsce-${{ runner.os }}-v1-${{ hashFiles('scripts/publish-store.js') }}
+
       - name: Package and verify platform VSIX packages
+        env:
+          NPM_CONFIG_CACHE: ${{ runner.temp }}/emberprobe-vsce-npm
         run: npm run package:platforms
 
       - name: Load Linux XR-DAP from an extracted VSIX
@@ -214,7 +222,6 @@ jobs:
         run: node scripts/publish-store.js openvsx
 
   driver-helper:
-    needs: gates
     timeout-minutes: 20
     name: Build Windows driver helper
     runs-on: windows-latest
@@ -223,6 +230,11 @@ jobs:
         with:
           ref: ${{ inputs.rebuild && github.sha || inputs.tag || github.ref }}
       - uses: microsoft/setup-msbuild@v3
+      - name: Cache WDK redistributable
+        uses: actions/cache@v6
+        with:
+          path: native/vendor/libwdi/wdk
+          key: wdk-redist-v1-${{ hashFiles('scripts/build-driver-helper.ps1') }}
       - name: Build libwdi and helper
         shell: pwsh
         run: ./scripts/build-driver-helper.ps1

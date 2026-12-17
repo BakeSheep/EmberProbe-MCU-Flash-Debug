@@ -34,21 +34,48 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
+          cache: npm
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.100.0
           components: rustfmt
+      - name: Cache Cargo registry and probe-rs build
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/probe-rs/target
+          key: rust-probe-rs-${{ runner.os }}-1.100.0-${{ hashFiles('native/probe-rs/Cargo.lock', 'native/probe-rs/Cargo.toml', 'native/probe-rs/*.patch', 'resources/probe-rs-targets/**', 'scripts/prepare-probe-rs.js', 'scripts/probe-rs-targets.js') }}
+          restore-keys: |
+            rust-probe-rs-${{ runner.os }}-1.100.0-
+      - name: Cache vsce packaging tool
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/emberprobe-vsce-npm
+          key: vsce-${{ runner.os }}-v1-${{ hashFiles('scripts/publish-store.js') }}
+      - name: Cache VS Code test host
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/emberprobe/vscode
+          key: vscode-host-${{ runner.os }}-v1-${{ hashFiles('test/helpers/vscode-host.js') }}
       - run: npm ci
       - name: Build and test Linux helper on glibc 2.28
         if: runner.os == 'Linux'
         shell: bash
         run: |
           rust_toolchain="$(dirname "$(dirname "$(rustup which cargo)")")"
+          cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+          mkdir -p "$cargo_home"
           docker run --rm --workdir /work \
+            --env HOST_UID="$(id -u)" \
+            --env HOST_GID="$(id -g)" \
             --volume "$PWD:/work" \
+            --volume "$cargo_home:/root/.cargo" \
             --volume "$(command -v node):/usr/local/bin/node:ro" \
             --volume "$rust_toolchain:/opt/emberprobe-rust:ro" \
             almalinux:8 bash -euc '
+              trap '\''chown -R "$HOST_UID:$HOST_GID" /root/.cargo /work/native/probe-rs/target /work/resources/probe-rs 2>/dev/null || true'\'' EXIT
               dnf -y install binutils gcc git pkgconf-pkg-config systemd-devel
               export PATH="/opt/emberprobe-rust/bin:$PATH"
               export RUSTFMT="/opt/emberprobe-rust/bin/rustfmt"
@@ -70,6 +97,8 @@ jobs:
       - run: node scripts/verify-probe-rs.js
         if: runner.os != 'Linux'
       - run: npm run package
+        env:
+          NPM_CONFIG_CACHE: ${{ runner.temp }}/emberprobe-vsce-npm
       - name: Validate installed VSIX (Linux)
         if: runner.os == 'Linux'
         run: xvfb-run -a node test/e2e/runPackaged.js
@@ -230,8 +259,16 @@ jobs:
         run: npm run bundle
       - name: Verify bundled OpenOCD and native smoke tests
         run: npm run check:openocd-bundle
+      - name: Cache vsce packaging tool
+        if: runner.os == 'Linux'
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/emberprobe-vsce-npm
+          key: vsce-${{ runner.os }}-v1-${{ hashFiles('scripts/publish-store.js') }}
       - name: Verify VSIX STL budget and exclusions
         if: runner.os == 'Linux'
+        env:
+          NPM_CONFIG_CACHE: ${{ runner.temp }}/emberprobe-vsce-npm
         run: |
           npm run package
           node scripts/verify-stl-vsix.js
@@ -262,6 +299,15 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - name: Cache lint and format metadata
+        uses: actions/cache@v6
+        with:
+          path: |
+            .cache/eslintcache
+            .cache/prettiercache
+          key: quality-cache-${{ runner.os }}-v1-${{ hashFiles('package-lock.json', 'eslint.config.js', '.prettierrc.json', '.prettierignore') }}-${{ github.sha }}
+          restore-keys: |
+            quality-cache-${{ runner.os }}-v1-${{ hashFiles('package-lock.json', 'eslint.config.js', '.prettierrc.json', '.prettierignore') }}-
       - run: npm run quality
       - name: Upload failure diagnostics
         if: failure()
@@ -284,6 +330,11 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.sha }}
       - uses: microsoft/setup-msbuild@v3
+      - name: Cache WDK redistributable
+        uses: actions/cache@v6
+        with:
+          path: native/vendor/libwdi/wdk
+          key: wdk-redist-v1-${{ hashFiles('scripts/build-driver-helper.ps1') }}
       - name: Build libwdi and dedicated helper
         shell: pwsh
         run: ./scripts/build-driver-helper.ps1
@@ -311,6 +362,11 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - name: Cache VS Code test host
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/emberprobe/vscode
+          key: vscode-host-${{ runner.os }}-v1-${{ hashFiles('test/helpers/vscode-host.js') }}
       - run: xvfb-run -a npm run test:e2e
       - name: Upload failure diagnostics
         if: failure()
