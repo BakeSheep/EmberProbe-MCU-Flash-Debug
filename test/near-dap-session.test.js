@@ -392,6 +392,7 @@ class FakeNearDapDevice {
             const rsp = Buffer.alloc(STREAM_STATS_RSP_SIZE);
             rsp[0] = STREAM_SUBCMD_STOP;
             rsp[1] = 0;
+            rsp.writeUInt16LE(this.sessionId, 4);
             rsp[6] = this.lastErrVarIdx;
             rsp[7] = this.lastErrAck;
             rsp.writeUInt32LE(this.stopSamplesCaptured, 8);
@@ -405,6 +406,7 @@ class FakeNearDapDevice {
             rsp[0] = STREAM_SUBCMD_STATS;
             rsp[1] = 0;
             rsp[2] = this.streamConfig ? 1 : 0;
+            rsp.writeUInt16LE(this.sessionId, 4);
             rsp[6] = this.lastErrVarIdx;
             rsp[7] = this.lastErrAck;
             rsp.writeUInt32LE(18, 40);
@@ -1891,9 +1893,13 @@ class FakeNearDapDevice {
                 assert.strictEqual(await sHung.stop(), true);
                 assert.strictEqual(
                     devHung.streamStopCount,
-                    3,
-                    "stop() retries once (3 attempts), never doubled by close()"
+                    4,
+                    "stop() tries 3 attempts + 1 bounded STATS-verified retry, never doubled by close()"
                 );
+                assert.ok(devHung.streamStatsCount >= 1, "timed-out STOP reconciles via STATS first");
+                assert.strictEqual(sHung.lastCloseInfo?.streamStopFailed, true);
+                assert.strictEqual(sHung.lastStopError?.code, "NEARDAP_TIMEOUT");
+                assert.strictEqual(sHung.lastCloseInfo?.exitAck, true);
                 assert.strictEqual(devHung.dapDisconnectSeen, false, "skips DAP_Disconnect when STREAM_STOP timed out");
             } finally {
                 clearInterval(tick);
@@ -2868,26 +2874,71 @@ class FakeNearDapDevice {
     );
 
     await scenario(
-        "NearDapTransport re-sequences idempotent STREAM_CTRL/DAP after timeout, reconciles START orphan, and protects writes",
+        "NearDapTransport re-sequences strictly safe STREAM_CTRL/DAP after timeout, reconciles STOP via STATS+SID, and protects writes/MMIO",
         async () => {
-            assert.strictEqual(isIdempotentStreamCtrl(Buffer.from([STREAM_SUBCMD_STOP])), true);
+            const safeMemRead = Buffer.alloc(12);
+            safeMemRead[0] = STREAM_SUBCMD_MEM_OP;
+            safeMemRead[1] = STREAM_MEM_OP_READ;
+            safeMemRead[2] = 4;
+            safeMemRead.writeUInt32LE(0x20000000, 4);
+            const periphMemRead = Buffer.from(safeMemRead);
+            periphMemRead.writeUInt32LE(0x40010000, 4);
+            const unalignedMemRead = Buffer.from(safeMemRead);
+            unalignedMemRead.writeUInt32LE(0x20000002, 4);
+            const memWrite = Buffer.from(safeMemRead);
+            memWrite[1] = STREAM_MEM_OP_WRITE;
+
+            assert.strictEqual(isIdempotentStreamCtrl(Buffer.from([STREAM_SUBCMD_STOP])), false);
             assert.strictEqual(isIdempotentStreamCtrl(Buffer.from([STREAM_SUBCMD_STATS])), true);
-            assert.strictEqual(isIdempotentStreamCtrl(Buffer.from([STREAM_SUBCMD_MEM_OP, STREAM_MEM_OP_READ])), true);
-            assert.strictEqual(isIdempotentStreamCtrl(Buffer.from([STREAM_SUBCMD_MEM_OP, STREAM_MEM_OP_WRITE])), false);
+            assert.strictEqual(isIdempotentStreamCtrl(safeMemRead), true);
+            assert.strictEqual(isIdempotentStreamCtrl(periphMemRead), false);
+            assert.strictEqual(isIdempotentStreamCtrl(unalignedMemRead), false);
+            assert.strictEqual(isIdempotentStreamCtrl(Buffer.from([STREAM_SUBCMD_MEM_OP, STREAM_MEM_OP_READ])), false);
+            assert.strictEqual(isIdempotentStreamCtrl(memWrite), false);
             assert.strictEqual(isIdempotentStreamCtrl(Buffer.from([STREAM_SUBCMD_START])), false);
             assert.strictEqual(
                 isIdempotentStreamCtrl(
-                    Buffer.from([STREAM_SUBCMD_MEM_OP_BATCH, 1, 0, 0, STREAM_MEM_OP_READ, 4, 0, 0, 0, 0, 0, 0, 0, 0])
+                    Buffer.from([STREAM_SUBCMD_MEM_OP_BATCH, 1, 0, 0, STREAM_MEM_OP_READ, 4, 0, 0, 0, 0x20, 0, 0, 0, 0])
                 ),
                 true
             );
             assert.strictEqual(
                 isIdempotentStreamCtrl(
-                    Buffer.from([STREAM_SUBCMD_MEM_OP_BATCH, 1, 0, 0, STREAM_MEM_OP_WRITE, 4, 0, 0, 0, 0, 0, 0, 0, 0])
+                    Buffer.from([STREAM_SUBCMD_MEM_OP_BATCH, 1, 0, 0, STREAM_MEM_OP_READ, 4, 0, 0, 0, 0x40, 0, 0, 0, 0])
                 ),
                 false
             );
-            assert.strictEqual(isIdempotentDapCmd(Buffer.from([0x02, 0x01])), true);
+            assert.strictEqual(
+                isIdempotentStreamCtrl(
+                    Buffer.from([STREAM_SUBCMD_MEM_OP_BATCH, 1, 0, 0, 2, 4, 0, 0, 0, 0x20, 0, 0, 0, 0])
+                ),
+                false
+            );
+            assert.strictEqual(
+                isIdempotentStreamCtrl(
+                    Buffer.from([
+                        STREAM_SUBCMD_MEM_OP_BATCH,
+                        1,
+                        0,
+                        0,
+                        STREAM_MEM_OP_WRITE,
+                        4,
+                        0,
+                        0,
+                        0,
+                        0x20,
+                        0,
+                        0,
+                        0,
+                        0
+                    ])
+                ),
+                false
+            );
+            assert.strictEqual(isIdempotentDapCmd(Buffer.from([0x00, 0x04])), true);
+            assert.strictEqual(isIdempotentDapCmd(Buffer.from([0x11, 0x00, 0x12, 0x7a, 0x00])), true);
+            assert.strictEqual(isIdempotentDapCmd(Buffer.from([0x02, 0x01])), false);
+            assert.strictEqual(isIdempotentDapCmd(Buffer.from([0x03])), false);
             assert.strictEqual(isIdempotentDapCmd(Buffer.from([0x05, 0x00, 0x01])), false);
 
             const clock = new FakeClock(1000);
@@ -2908,28 +2959,47 @@ class FakeNearDapDevice {
                     if (frame && frame.msgType === BIN_CMD_STREAM_CTRL_SLE) {
                         const sub = frame.payload[0];
                         streamCtrlSeqs.push({ sub, seq: frame.seq });
-                        if (mode === "stop_timeout_then_crc") {
+                        if (mode === "stop_reconcile_already_stopped" && sub === STREAM_SUBCMD_STOP) {
                             if (dropCount === 0) {
                                 dropCount++;
                                 return; // attempt 1 times out
                             }
                             if (dropCount === 1) {
                                 dropCount++;
-                                // attempt 2 (same seq) returns CRC_ERR (expired in-flight on Host)
                                 dev.enqueueRx(
                                     encodeBinFrame(frame.msgType, frame.seq, Buffer.alloc(0), BIN_STATUS_CRC_ERR)
                                 );
                                 return;
                             }
-                            // attempt 3 must carry a fresh seq and succeeds!
-                        } else if (mode === "stop_last_retry_crc") {
+                        } else if (mode === "stop_reconcile_still_running" && sub === STREAM_SUBCMD_STOP) {
+                            if (dropCount === 0) {
+                                dropCount++;
+                                return; // attempt 1 times out
+                            }
+                            if (dropCount === 1) {
+                                dropCount++;
+                                dev.enqueueRx(
+                                    encodeBinFrame(frame.msgType, frame.seq, Buffer.alloc(0), BIN_STATUS_CRC_ERR)
+                                );
+                                return;
+                            }
+                            // bounded fresh-seq STOP after STATS passes through to basePort
+                        } else if (mode === "stop_reconcile_foreign_sid" && sub === STREAM_SUBCMD_STOP) {
+                            if (dropCount === 0) {
+                                dropCount++;
+                                return;
+                            }
+                            dev.enqueueRx(
+                                encodeBinFrame(frame.msgType, frame.seq, Buffer.alloc(0), BIN_STATUS_CRC_ERR)
+                            );
+                            return;
+                        } else if (mode === "stats_last_retry_crc" && sub === STREAM_SUBCMD_STATS) {
                             if (dropCount < 2) {
                                 dropCount++;
                                 return; // attempts 1 & 2 time out
                             }
                             if (dropCount === 2) {
                                 dropCount++;
-                                // final regular retry (attempt 3) receives CRC_ERR -> extra resyncBudget rescues it!
                                 dev.enqueueRx(
                                     encodeBinFrame(frame.msgType, frame.seq, Buffer.alloc(0), BIN_STATUS_CRC_ERR)
                                 );
@@ -2947,6 +3017,7 @@ class FakeNearDapDevice {
                         } else if (mode === "start_orphan" && sub === STREAM_SUBCMD_START) {
                             // Target actually started stream, but START reply dropped over the air.
                             orphanRunning = true;
+                            dev.sessionId++;
                             dev.streamConfig = { flags: 0, rateHz: 200, swdClockHz: 8000000, keepaliveMs: 0, vars: [] };
                             return;
                         }
@@ -2976,22 +3047,61 @@ class FakeNearDapDevice {
             try {
                 await transport.open();
 
-                // 1) STOP timeout -> CRC_ERR -> fresh seq succeeds
-                mode = "stop_timeout_then_crc";
+                // 1a) STOP timeout -> CRC_ERR -> STATS confirms target already stopped (no blind 2nd STOP)
+                mode = "stop_reconcile_already_stopped";
                 dropCount = 0;
                 streamCtrlSeqs.length = 0;
                 const stop1 = await transport.streamStop({ timeoutMs: 200, retries: 3 });
                 assert.strictEqual(stop1.status, 0);
-                assert.strictEqual(streamCtrlSeqs.length, 3);
+                assert.strictEqual(stop1.reconciledViaStats, true);
+                assert.strictEqual(transport.streamActive, false);
+                assert.deepStrictEqual(
+                    streamCtrlSeqs.map((e) => e.sub),
+                    [STREAM_SUBCMD_STOP, STREAM_SUBCMD_STOP, STREAM_SUBCMD_STATS]
+                );
                 assert.strictEqual(streamCtrlSeqs[0].seq, streamCtrlSeqs[1].seq, "first retry keeps seq for cache");
-                assert.notStrictEqual(streamCtrlSeqs[2].seq, streamCtrlSeqs[1].seq, "resync allocates fresh seq");
 
-                // 2) CRC_ERR landing on final retry still recovers via extra resyncBudget
-                mode = "stop_last_retry_crc";
+                // 1b) STOP timeout -> CRC_ERR -> STATS confirms same SID still running -> 1 bounded fresh-seq STOP
+                mode = "idle";
+                const started = await transport.streamStart([{ addr: 0x20000000, size: 4 }], 200);
+                mode = "stop_reconcile_still_running";
                 dropCount = 0;
                 streamCtrlSeqs.length = 0;
                 const stop2 = await transport.streamStop({ timeoutMs: 200, retries: 3 });
-                assert.strictEqual(stop2.status, 0);
+                assert.strictEqual(stop2.subcmd, STREAM_SUBCMD_STOP);
+                assert.strictEqual(stop2.running, false);
+                assert.strictEqual(stop2.sessionId, started.sessionId);
+                assert.strictEqual(transport.streamActive, false);
+                assert.deepStrictEqual(
+                    streamCtrlSeqs.map((e) => e.sub),
+                    [STREAM_SUBCMD_STOP, STREAM_SUBCMD_STOP, STREAM_SUBCMD_STATS, STREAM_SUBCMD_STOP]
+                );
+                assert.notStrictEqual(streamCtrlSeqs[3].seq, streamCtrlSeqs[1].seq);
+
+                // 1c) STOP timeout -> STATS shows foreign SID running -> refuses blind STOP and keeps streamActive=true
+                mode = "idle";
+                await transport.streamStart([{ addr: 0x20000000, size: 4 }], 200);
+                dev.sessionId += 5;
+                mode = "stop_reconcile_foreign_sid";
+                dropCount = 0;
+                streamCtrlSeqs.length = 0;
+                await assert.rejects(transport.streamStop({ timeoutMs: 200, retries: 3 }), { code: "NEARDAP_TIMEOUT" });
+                assert.strictEqual(transport.streamActive, true, "must not silently clear active flag on foreign SID");
+                assert.deepStrictEqual(
+                    streamCtrlSeqs.map((e) => e.sub),
+                    [STREAM_SUBCMD_STOP, STREAM_SUBCMD_STOP, STREAM_SUBCMD_STATS]
+                );
+                mode = "idle";
+                dev.streamConfig = null;
+                transport._streamActive = false;
+                transport._activeStreamSid = null;
+
+                // 2) Idempotent STATS landing CRC_ERR on final retry recovers via extra resyncBudget
+                mode = "stats_last_retry_crc";
+                dropCount = 0;
+                streamCtrlSeqs.length = 0;
+                const stRsp = await transport.streamTargetStats();
+                assert.strictEqual(stRsp.status, 0);
                 assert.strictEqual(streamCtrlSeqs.length, 4);
                 assert.notStrictEqual(streamCtrlSeqs[3].seq, streamCtrlSeqs[2].seq);
 
@@ -3014,18 +3124,56 @@ class FakeNearDapDevice {
                 assert.strictEqual(dev.streamStopCount, 1, "orphan stream stopped automatically after START timeout");
                 assert.strictEqual(dev.streamConfig, null);
 
-                // 5) Wireless idempotent DAP command re-sequences after timeout + CRC_ERR
+                // 5) Wireless idempotent DAP_Info (0x00) re-sequences after timeout + CRC_ERR, while DAP_Connect (0x02) does not
                 mode = "dap_timeout_then_crc";
                 dropCount = 0;
                 dapTimeoutSeqs.length = 0;
-                const dapRsp = await transport.dapExchange(Buffer.from([0x02, 0x01]));
-                assert.deepStrictEqual(dapRsp, Buffer.from([0x02, 0x01]));
+                const dapRsp = await transport.dapExchange(Buffer.from([0x00, 0x04]));
+                assert.strictEqual(dapRsp[0], 0x00);
                 assert.strictEqual(dapTimeoutSeqs.length, 3);
                 assert.strictEqual(dapTimeoutSeqs[0], dapTimeoutSeqs[1]);
                 assert.notStrictEqual(dapTimeoutSeqs[2], dapTimeoutSeqs[1]);
+
+                // 6) Upper-layer inline read retry: retries SRAM transient SWD glitch once, never retries peripheral MMIO
+                const { createInlineStreamMemory } = require("../src/nearDapStreamOps");
+                const readAttempts = [];
+                const mockMemTransport = {
+                    async streamMemRead(addr, opts) {
+                        readAttempts.push(addr);
+                        if (addr === 0x20000000 && readAttempts.filter((a) => a === addr).length === 1) {
+                            throw Object.assign(new Error("transient NO_ACK"), { code: "NEARDAP_TARGET", ack: 7 });
+                        }
+                        if (addr === 0x40010000) {
+                            throw Object.assign(new Error("transient NO_ACK"), { code: "NEARDAP_TARGET", ack: 7 });
+                        }
+                        return {
+                            bytes: Buffer.alloc(opts.size, 0x5a),
+                            value: 0x5a5a5a5a,
+                            size: opts.size,
+                            addr,
+                            ack: 1
+                        };
+                    },
+                    async streamMemWrite() {}
+                };
+                const memAdapter = createInlineStreamMemory(mockMemTransport, 0);
+                const sramBytes = await memAdapter.readMemory(0x20000000, 4);
+                assert.strictEqual(sramBytes.length, 4);
+                assert.strictEqual(
+                    readAttempts.filter((a) => a === 0x20000000).length,
+                    2,
+                    "SRAM transient read retried once"
+                );
+                await assert.rejects(memAdapter.readMemory(0x40010000, 4), { code: "NEARDAP_TARGET" });
+                assert.strictEqual(
+                    readAttempts.filter((a) => a === 0x40010000).length,
+                    1,
+                    "MMIO read must never retry"
+                );
             } finally {
                 mode = "idle";
                 await transport.close();
+                assert.strictEqual(transport.lastExitAck, true);
                 clearInterval(tick);
             }
         }

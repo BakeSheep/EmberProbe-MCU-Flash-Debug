@@ -41,6 +41,9 @@ const LINUX_TCSETS2 = 0x402c542b;
 const LINUX_TCFLSH = 0x540b;
 const LINUX_TIOCEXCL = 0x540c;
 const LINUX_TIOCNXCL = 0x540d;
+const LINUX_TIOCMBIC = 0x5417;
+const LINUX_TIOCM_DTR = 0x0002;
+const LINUX_TIOCM_RTS = 0x0004;
 const LINUX_TCIFLUSH = 0;
 const LINUX_BOTHER = 0x1000;
 const LINUX_CBAUD = 0x100f;
@@ -191,8 +194,8 @@ function getLinuxSerialApi(loadDep = loadKoffi) {
         koffi,
         open: libc.func("int open(const char *, int)"),
         close: libc.func("int close(int)"),
-        read: libc.func("ssize_t read(int, void *, size_t)"),
-        write: libc.func("ssize_t write(int, const void *, size_t)"),
+        read: libc.func("intptr_t read(int, void *, size_t)"),
+        write: libc.func("intptr_t write(int, const void *, size_t)"),
         ioctlPtr: libc.func("int ioctl(int, unsigned long, void *)"),
         ioctlInt: libc.func("int ioctl(int, unsigned long, int)"),
         poll: libc.func("int poll(void *, unsigned long, int)")
@@ -692,6 +695,10 @@ class LinuxSerialPort {
                 throw ioError(`TIOCEXCL failed on ${device} (errno ${this.api.koffi.errno()})`);
             }
             this._configureTermios2(fd, this.baudrate);
+            // De-assert DTR and RTS immediately so CH340/CH330N auto-reset circuits do not hold WS63 in reset.
+            const modemMask = Buffer.alloc(4);
+            modemMask.writeUInt32LE(LINUX_TIOCM_DTR | LINUX_TIOCM_RTS, 0);
+            this.api.ioctlPtr(fd, LINUX_TIOCMBIC, modemMask);
             this.flushInput();
         } catch (error) {
             void this.close();
@@ -857,6 +864,10 @@ function openNearDapSerialPort(port, baudrate = 115200, options = {}) {
 module.exports = {
     Win32SerialPort,
     LinuxSerialPort,
+    LINUX_TIOCMBIC,
+    LINUX_TIOCM_DTR,
+    LINUX_TIOCM_RTS,
+    getLinuxSerialApi,
     loadKoffi,
     isValidWin32SerialPort,
     isValidLinuxSerialPort,

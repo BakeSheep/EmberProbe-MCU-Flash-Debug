@@ -36,6 +36,7 @@ class NearDapTcpBridge {
         this.pipelineReady = pipelineReady;
         this.onError = onError || null;
         this.lastError = null;
+        this.lastConnectionTelemetry = null;
         this.boundPort = 0;
         this._server = null;
         /** @type {"idle" | "active" | "closing"} */
@@ -111,9 +112,22 @@ class NearDapTcpBridge {
         /** @type {Buffer[]} */
         const pendingQueue = [];
         let inFlight = 0;
+        let peakInFlight = 0;
+        let requestsHandled = 0;
+        /** @type {number[]} */
+        const packetCountReplies = [];
         let paused = false;
         let handledAny = false;
         let cleaned = false;
+        const telemetry = {
+            offeredLimit: 1,
+            clientAckedDappV1: false,
+            finalPacketCount: windowSize,
+            peakInFlight: 0,
+            requestsHandled: 0,
+            packetCountReplies
+        };
+        this.lastConnectionTelemetry = telemetry;
 
         const updateBackpressure = () => {
             if (socket.destroyed || this._closed) return;
@@ -133,6 +147,12 @@ class NearDapTcpBridge {
                 const isPktCountQuery = req.length >= 2 && req[0] === 0x00 && req[1] === 0xfe;
                 const ack = isPktCountQuery && req.equals(PIPELINE_ACK);
                 inFlight++;
+                if (inFlight > peakInFlight) {
+                    peakInFlight = inFlight;
+                    telemetry.peakInFlight = peakInFlight;
+                }
+                requestsHandled++;
+                telemetry.requestsHandled = requestsHandled;
                 let exchangePromise;
                 try {
                     exchangePromise = Promise.resolve(this.transport.dapExchange(ack ? req.subarray(0, 2) : req));
@@ -163,22 +183,22 @@ class NearDapTcpBridge {
                                 offer = ready ? Math.min(this.negotiatedLimit, this.transport.packetCount || 1) : 1;
                             }
                             offered = offer > 1 && req.equals(PACKET_SIZE) && rsp.equals(SIZE_1024);
+                            telemetry.offeredLimit = offered ? offer : 1;
                             if (offered) rsp = Buffer.concat([rsp, PIPELINE_V1]);
                         } else if (isPktCountQuery) {
                             if (offered && ack && rsp[0] === 0 && rsp[1] === 1 && rsp[2] > 0) {
                                 windowSize = Math.min(offer, rsp[2]);
+                                telemetry.clientAckedDappV1 = true;
                             }
                             offered = false;
                         }
                         inFlight--;
-                        if (
-                            isPktCountQuery &&
-                            rsp.length >= 3 &&
-                            rsp[0] === 0x00 &&
-                            rsp[1] === 0x01 &&
-                            rsp[2] > windowSize
-                        ) {
-                            rsp = Buffer.concat([Buffer.from([0x00, 0x01, windowSize]), rsp.subarray(3)]);
+                        if (isPktCountQuery && rsp.length >= 3 && rsp[0] === 0x00 && rsp[1] === 0x01) {
+                            if (rsp[2] > windowSize) {
+                                rsp = Buffer.concat([Buffer.from([0x00, 0x01, windowSize]), rsp.subarray(3)]);
+                            }
+                            telemetry.finalPacketCount = rsp[2];
+                            packetCountReplies.push(rsp[2]);
                         }
                         if (!socket.destroyed && !this._closed) {
                             socket.write(encodeTcpDapPacket(rsp, TCP_RSP_TYPE));

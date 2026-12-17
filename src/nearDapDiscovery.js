@@ -23,6 +23,9 @@ const { loadKoffi, normalizeSerialPortName, openNearDapSerialPort } = require(".
 
 const DEFAULT_BINARY_PROBE_TIMEOUT_MS = 90;
 const DEFAULT_AT_PROBE_TIMEOUT_MS = 220;
+const DEFAULT_LINUX_AT_PROBE_TIMEOUT_MS = 1200;
+const LINUX_AT_RETRY_INTERVAL_MS = 200;
+const EXTRA_AT_QUERY_MAX_TIMEOUT_MS = 250;
 const DEFAULT_POSITIVE_TTL_MS = 25000;
 const DEFAULT_NEGATIVE_TTL_MS = 300000;
 const CM_GETIDLIST_FILTER_PRESENT = 0x100;
@@ -301,9 +304,11 @@ async function probeNearDapPort(port, options = {}) {
 
     const clock = { ...SYSTEM_CLOCK, ...options.clock };
     const nowMs = () => clock.monotonicMs?.() ?? clock.now();
+    const isLinuxPort = cleanPort.startsWith("/");
     const highBaudrate = Number(options.highBaudrate) || DEFAULT_HIGH_BAUD;
     const binaryTimeoutMs = Number(options.binaryTimeoutMs) || DEFAULT_BINARY_PROBE_TIMEOUT_MS;
-    const atTimeoutMs = Number(options.atTimeoutMs) || DEFAULT_AT_PROBE_TIMEOUT_MS;
+    const atTimeoutMs =
+        Number(options.atTimeoutMs) || (isLinuxPort ? DEFAULT_LINUX_AT_PROBE_TIMEOUT_MS : DEFAULT_AT_PROBE_TIMEOUT_MS);
     const openPort = options.portFactory || openNearDapSerialPort;
 
     let serial = null;
@@ -361,32 +366,42 @@ async function probeNearDapPort(port, options = {}) {
         }
 
         // Phase 2: read-only AT+E5ROLE? query at 115200 baud (does not switch mode or reset target).
+        // On Linux, opening a CH340/CH341 tty briefly asserts DTR/RTS before TIOCMBIC clears them,
+        // which resets WS63 boards (~300-450 ms until AT ready); retry AT+E5ROLE? across the window.
         await serial.setBaudrate(115200);
         serial.flushInput?.();
-        await serial.write(Buffer.from("\r\nAT+E5ROLE?\r\n", "ascii"));
         const atDeadline = nowMs() + atTimeoutMs;
+        const retrySliceMs = isLinuxPort ? Math.min(atTimeoutMs, LINUX_AT_RETRY_INTERVAL_MS) : atTimeoutMs;
+        const maxAttempts = isLinuxPort ? Math.max(1, Math.ceil(atTimeoutMs / Math.max(20, retrySliceMs))) : 1;
         let roleInfo = null;
         let roleDone = false;
-        while (nowMs() < atDeadline) {
-            const remaining = Math.max(10, Math.round(atDeadline - nowMs()));
-            const line = await serial.readLine(remaining);
-            if (line === null) break;
-            const trimmed = String(line).trim();
-            if (!roleInfo) {
-                const parsed = parseAtRoleLine(trimmed);
-                if (parsed) {
-                    roleInfo = parsed;
-                    continue;
+        for (let attempt = 0; attempt < maxAttempts && !roleDone && nowMs() < atDeadline; attempt++) {
+            await serial.write(Buffer.from("\r\nAT+E5ROLE?\r\n", "ascii"));
+            const sliceDeadline = Math.min(atDeadline, nowMs() + retrySliceMs);
+            while (nowMs() < atDeadline) {
+                const limit = roleInfo ? atDeadline : sliceDeadline;
+                const remaining = Math.round(limit - nowMs());
+                if (remaining <= 0) break;
+                const line = await serial.readLine(Math.max(10, remaining));
+                if (line === null) break;
+                const trimmed = String(line).trim();
+                if (!roleInfo) {
+                    const parsed = parseAtRoleLine(trimmed);
+                    if (parsed) {
+                        roleInfo = parsed;
+                        continue;
+                    }
+                } else if (trimmed === "OK" || trimmed === "ERROR") {
+                    roleDone = true;
+                    break;
                 }
-            } else if (trimmed === "OK" || trimmed === "ERROR") {
-                roleDone = true;
-                break;
             }
+            if (roleInfo) break;
         }
         if (roleInfo) {
             let peerInfo = null;
             let verInfo = null;
-            const extraTimeout = Math.min(atTimeoutMs, 60);
+            const extraTimeout = Math.min(atTimeoutMs, EXTRA_AT_QUERY_MAX_TIMEOUT_MS);
             const queryExtraAt = async (cmd, parser) => {
                 await serial.write(Buffer.from(`${cmd}\r\n`, "ascii"));
                 const deadline = nowMs() + extraTimeout;

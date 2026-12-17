@@ -1002,4 +1002,34 @@ scenario("encodeStreamMemBatchReq and parseStreamMemBatchRsp validate entries, r
     });
 });
 
+scenario("P2.2 parseStreamTargetStats STG1 stage extension and parseStreamHostStats sleRxSidRejected", () => {
+    const ext = Buffer.alloc(STREAM_STATS_RSP_SIZE + 24);
+    ext[0] = 2;
+    ext[1] = 0;
+    ext[6] = 0xff;
+    ext.writeUInt16LE(7, 4);
+    ext.writeUInt32LE(250, 8);
+    ext.writeUInt32LE(10, 20);
+    ext.writeUInt32LE(6, 24);
+    ext.write("STG1", 64, "ascii");
+    ext.writeUInt32LE(1, 68);
+    ext.writeUInt32LE(2, 72);
+    ext.writeUInt32LE(3, 76);
+    ext.writeUInt32LE(2850, 80);
+    ext.writeUInt32LE(10, 84);
+    const parsedTgt = parseStreamTargetStats(ext);
+    assert.strictEqual(parsedTgt.batchesDroppedRing, 1);
+    assert.strictEqual(parsedTgt.batchesDroppedTxSubmit, 2);
+    assert.strictEqual(parsedTgt.batchesDroppedPreempt, 3);
+    assert.strictEqual(parsedTgt.sleCreditWaitUs, 2850);
+    assert.strictEqual(parsedTgt.sleTxSubmitOk, 10);
+
+    const hostBuf = Buffer.alloc(48);
+    hostBuf.writeUInt16LE(7, 2);
+    hostBuf.writeUInt32LE(50, 4);
+    hostBuf.writeUInt32LE(13, 28);
+    const parsedHost = parseStreamHostStats(hostBuf);
+    assert.strictEqual(parsedHost.sleRxSidRejected, 13);
+});
+
 console.log("Near-DAP protocol and plan tests passed");

@@ -1647,6 +1647,43 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
         assert.strictEqual(info.localMac, "E2BB006329A6");
     });
 
+    await scenario(
+        "withNearDapAtSession waits for Linux post-reset AT readiness and scanNearDapTargets uses 2000ms active window",
+        async () => {
+            const board = new FakeSerialBoard({
+                binaryMode: false,
+                supportActiveScan: true,
+                supportV2At: true,
+                scanEntries: [{ mac: "E2826BF1714E", rssi: -84, pinnedTo: "", ageMs: 120 }]
+            });
+            const clock = createFastClock();
+            let bootDropped = false;
+            const origCreatePort = board.createPort.bind(board);
+            const portFactory = (_port, _baud, opts) => {
+                const p = origCreatePort(opts);
+                const origWrite = p.write.bind(p);
+                p.write = async (data) => {
+                    const text = Buffer.from(data).toString("ascii");
+                    if (!bootDropped && text.includes("AT+E5ROLE?")) {
+                        bootDropped = true;
+                        board.enqueueRx(Buffer.from("boot.\r\nAPP|dbg uart init ok.\r\n", "ascii"));
+                        return;
+                    }
+                    return origWrite(data);
+                };
+                return p;
+            };
+
+            const res = await scanNearDapTargets("/dev/ttyUSB0", { portFactory, clock });
+            assert.strictEqual(bootDropped, true, "simulated initial ROM boot drop on Linux tty open");
+            assert.strictEqual(res.active, true);
+            assert.strictEqual(res.targets.length, 1);
+            assert.strictEqual(res.targets[0].mac, "E2826BF1714E");
+            assert.strictEqual(res.targets[0].rssi, -84);
+            assert.ok(board.seenAtCmds.includes("AT+E5SCAN=2000"), "uses 2000 ms default active scan window");
+        }
+    );
+
     console.log("Near-DAP SLE explicit pairing and Wi-Fi tests passed");
 })().catch((error) => {
     console.error(error);

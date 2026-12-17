@@ -1,6 +1,6 @@
 "use strict";
 
-const { nearDapError } = require("./nearDapTransport");
+const { nearDapError, isSafeRereadAddr } = require("./nearDapTransport");
 const {
     FW_FEAT_BIN_SELF_RECOVERY,
     FW_FEAT_STREAM_MEM_BATCH,
@@ -109,13 +109,15 @@ function createInlineStreamMemory(transport, memoryAp) {
     };
 
     const readUnit = async (addr, size) => {
+        const safeReread = isSafeRereadAddr(addr, size);
         for (let attempt = 0; attempt < 2; attempt++) {
             try {
                 return await transport.streamMemRead(addr, { size, apIndex: memoryAp });
             } catch (error) {
-                // Retry once on transient SWD protocol/NO_ACK glitches; reads are side-effect-free.
+                // Retry once on transient SWD protocol/NO_ACK glitches only for safe Code/SRAM addresses;
+                // never blindly re-read peripheral/MMIO registers (< 0x40000000 check).
                 const transientSwd = error?.code === "NEARDAP_TARGET" && error.ack !== 4;
-                if (attempt === 0 && transientSwd) continue;
+                if (attempt === 0 && safeReread && transientSwd) continue;
                 throw error;
             }
         }

@@ -239,6 +239,34 @@ async function probeAndExitBinary(serial, clock, probeTimeoutMs = 150) {
     return false;
 }
 
+const LINUX_AT_READY_TIMEOUT_MS = 1400;
+const LINUX_AT_READY_SLICE_MS = 200;
+
+async function waitForLinuxAtReady(serial, clock, timeoutMs = LINUX_AT_READY_TIMEOUT_MS) {
+    const deadline = nowMs(clock) + timeoutMs;
+    const maxAttempts = Math.max(1, Math.ceil(timeoutMs / LINUX_AT_READY_SLICE_MS));
+    for (let attempt = 0; attempt < maxAttempts && nowMs(clock) < deadline; attempt++) {
+        await serial.write(Buffer.from("\r\nAT+E5ROLE?\r\n", "ascii"));
+        const sliceDeadline = Math.min(deadline, nowMs(clock) + LINUX_AT_READY_SLICE_MS);
+        let sawRole = false;
+        while (nowMs(clock) < deadline) {
+            const limit = sawRole ? deadline : sliceDeadline;
+            const remaining = Math.round(limit - nowMs(clock));
+            if (remaining <= 0) break;
+            const line = await serial.readLine(Math.max(10, remaining));
+            if (line === null) break;
+            const trimmed = String(line).trim();
+            if (!sawRole) {
+                if (parseAtRoleLine(trimmed)) sawRole = true;
+            } else if (trimmed === "OK" || trimmed === "ERROR") {
+                return true;
+            }
+        }
+        if (sawRole) return true;
+    }
+    return false;
+}
+
 /**
  * Opens a Near-DAP serial port, cleanly exits binary mode if active, switches to 115200 AT mode,
  * executes `fn(at)`, and always closes the serial port.
@@ -268,11 +296,16 @@ async function withNearDapAtSession(port, options, fn) {
 
     const serial = await portFactory(cleanPort, highBaudrate, { clock });
     try {
-        await probeAndExitBinary(serial, clock, 150);
+        const exitedBinary = await probeAndExitBinary(serial, clock, 150);
         await serial.setBaudrate(atBaudrate);
         await serial.write(Buffer.from("\r\n", "ascii"));
         await sleep(clock, 25);
         serial.flushInput?.();
+        if (cleanPort.startsWith("/") && !exitedBinary) {
+            // Opening a Linux CH340/CH341 tty briefly asserts DTR/RTS before TIOCMBIC clears them,
+            // resetting WS63 boards (~300-450 ms before AT is ready); wait for AT+E5ROLE? before commands.
+            await waitForLinuxAtReady(serial, clock);
+        }
 
         const sendCommandBuffer = async (cmdBuffer, timeoutMs = 1500) => {
             await serial.write(cmdBuffer);
@@ -420,14 +453,14 @@ function parseScanTargets(lines) {
  */
 async function scanNearDapTargets(port, options = {}) {
     const clock = options.clock || SYSTEM_CLOCK;
-    const scanWindowMs = options.scanWindowMs === undefined ? 1200 : Math.max(0, Number(options.scanWindowMs) || 0);
+    const scanWindowMs = options.scanWindowMs === undefined ? 2000 : Math.max(0, Number(options.scanWindowMs) || 0);
     return withNearDapAtSession(port, options, async (at) => {
         let board = await queryBoardInfoInSession(port, at);
         // Prefer v0.2+ active multi-target scan (`AT+E5SCAN=<ms>`), which discovers all nearby targets
         // without auto-connecting or leaving the board stuck in HOST mode.
         const activeDurationMs = Math.max(200, Math.min(3000, scanWindowMs || 1200));
         const activeRes = await at
-            .sendCommand(`AT+E5SCAN=${activeDurationMs}`, activeDurationMs + 1500)
+            .sendCommand(`AT+E5SCAN=${activeDurationMs}`, activeDurationMs + 4000)
             .catch(() => ({ ok: false, lines: [] }));
         if (activeRes.ok) {
             const targets = parseScanTargets(activeRes.lines);

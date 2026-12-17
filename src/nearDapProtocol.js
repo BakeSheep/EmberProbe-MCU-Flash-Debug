@@ -72,6 +72,8 @@ const BIN_STREAM_DEFAULT_BATCH_BYTES = 1200;
 const BIN_HOST_CTRL_GET_STATS = 0;
 const BIN_HOST_CTRL_SET_SINK_ONLY = 1;
 const BIN_HOST_CTRL_RESET_STATS = 2;
+const BIN_HOST_CTRL_SET_RATE_POLICY = 3;
+const BIN_HOST_CTRL_SET_FLASH_FREEZE = 4;
 const BIN_HOST_STATS_PAYLOAD_SIZE = 48;
 
 const STREAM_PROTO_VERSION = 1;
@@ -785,7 +787,7 @@ function parseStreamTargetStats(payload) {
     }
     const rawErrIdx = payload[6];
     const lastErrAck = payload[7];
-    return {
+    const stats = {
         subcmd: payload[0],
         status: payload[1],
         running: payload[2] !== 0,
@@ -806,6 +808,14 @@ function parseStreamTargetStats(payload) {
         startTsUs: payload.readBigUInt64LE(48),
         lastTsUs: payload.readBigUInt64LE(56)
     };
+    if (payload.length >= STREAM_STATS_RSP_SIZE + 24 && payload.subarray(64, 68).toString("ascii") === "STG1") {
+        stats.batchesDroppedRing = payload.readUInt32LE(68);
+        stats.batchesDroppedTxSubmit = payload.readUInt32LE(72);
+        stats.batchesDroppedPreempt = payload.readUInt32LE(76);
+        stats.sleCreditWaitUs = payload.readUInt32LE(80);
+        stats.sleTxSubmitOk = payload.readUInt32LE(84);
+    }
+    return stats;
 }
 
 /** @param {Buffer} payload */
@@ -834,6 +844,7 @@ function parseStreamHostStats(payload) {
         uartTxFrames: payload.readUInt32LE(16),
         uartTxDrops: payload.readUInt32LE(20),
         sleRxLastFrameLen: payload.readUInt32LE(24),
+        sleRxSidRejected: payload.readUInt32LE(28),
         sleRxFirstUs,
         sleRxLastUs,
         sleRxElapsedUs: elapsedUs,
@@ -1370,6 +1381,8 @@ module.exports = {
     BIN_HOST_CTRL_GET_STATS,
     BIN_HOST_CTRL_SET_SINK_ONLY,
     BIN_HOST_CTRL_RESET_STATS,
+    BIN_HOST_CTRL_SET_RATE_POLICY,
+    BIN_HOST_CTRL_SET_FLASH_FREEZE,
     BIN_HOST_STATS_PAYLOAD_SIZE,
     STREAM_PROTO_VERSION,
     STREAM_SUBCMD_START,

@@ -17,6 +17,7 @@ const {
     STREAM_FLAG_KEEP_CONNECTED,
     STREAM_FLAG_SKIP_SWD_ERR,
     STREAM_MAX_VARS,
+    STREAM_STATUS_OK,
     STREAM_STATUS_PARAM_ERR,
     parseStreamBatch
 } = require("./nearDapProtocol");
@@ -1415,17 +1416,19 @@ class NearDapSamplingSession {
         this.handlers.onDisconnect?.(error);
     }
 
-    async _closeTransport() {
+    async _closeTransport(options = {}) {
         const transport = this.transport;
         this.transport = null;
         this.swd = null;
         this._runtimePlans.clear();
         if (transport) {
             try {
-                await transport.close();
+                await transport.close(options);
             } catch {
                 this._closeFailed = true;
             }
+            this.lastExitAck = transport.lastExitAck ?? null;
+            this.lastExitStatus = transport.lastExitStatus ?? null;
         }
         return !this._closeFailed;
     }
@@ -1446,20 +1449,37 @@ class NearDapSamplingSession {
         this._cancelKeepalive();
         return this._enqueue(async () => {
             let streamStopFailed = false;
+            let disconnectFailed = false;
+            this.lastStopError = null;
             try {
                 if (this._stream) {
                     try {
-                        await this._stopStreamLocked({ discardPending });
-                    } catch {
+                        const stats = await this._stopStreamLocked({ discardPending });
+                        if (stats && (stats.running || stats.status !== STREAM_STATUS_OK)) {
+                            streamStopFailed = true;
+                        }
+                    } catch (error) {
                         streamStopFailed = true;
+                        this.lastStopError = error;
                     }
                 }
                 if (this.swd?.connected && !streamStopFailed) {
-                    await this.swd.disconnect().catch(() => {});
+                    try {
+                        await this.swd.disconnect();
+                    } catch (error) {
+                        disconnectFailed = true;
+                        if (!this.lastStopError) this.lastStopError = error;
+                    }
                 }
             } finally {
-                await this._closeTransport();
+                await this._closeTransport({ skipStreamStop: streamStopFailed });
             }
+            this.lastCloseInfo = {
+                streamStopFailed,
+                disconnectFailed,
+                exitAck: this.lastExitAck ?? null,
+                exitStatus: this.lastExitStatus ?? null
+            };
             return !this._closeFailed;
         });
     }

@@ -1074,6 +1074,69 @@ async function main() {
         }
     );
 
+    await scenario(
+        "probeNearDapPort retries AT+E5ROLE? on Linux tty ports while WS63 finishes CH340 open-reset boot",
+        async () => {
+            let now = 1000;
+            const clock = { now: () => now, monotonicMs: () => now };
+            let baud = 2000000;
+            let roleQueries = 0;
+            const rxLines = [];
+            let closed = false;
+            const linuxResetPort = {
+                flushInput() {},
+                async setBaudrate(next) {
+                    baud = next;
+                },
+                async write(data) {
+                    if (baud !== 115200) return;
+                    const text = Buffer.from(data).toString("ascii");
+                    if (text.includes("AT+E5ROLE?")) {
+                        roleQueries++;
+                        if (roleQueries === 1) {
+                            rxLines.push("boot.", "E528H Near-DAP unified ready: SWDIO RX1, SWCLK IO12, pkt=1024");
+                        } else {
+                            rxLines.push("+E5ROLE:AUTO,TARGET,INIT,E2BB006329A6,000000000000", "OK");
+                        }
+                    } else if (text.includes("AT+E5PEER?")) {
+                        rxLines.push("+E5PEER:E2826BF1714E", "OK");
+                    } else if (text.includes("AT+E5VER?")) {
+                        rxLines.push("+E5VER:0.3.0,2,1024,48,NONE,0,03FF,OFF,0,50c7c49", "OK");
+                    }
+                },
+                async readSome() {
+                    now += 30;
+                    return Buffer.alloc(0);
+                },
+                async readLine(timeoutMs) {
+                    if (rxLines.length) {
+                        now += 10;
+                        return rxLines.shift();
+                    }
+                    now += timeoutMs;
+                    return null;
+                },
+                async close() {
+                    closed = true;
+                }
+            };
+
+            const res = await probeNearDapPort("/dev/ttyUSB0", {
+                clock,
+                portFactory: () => linuxResetPort
+            });
+            assert.strictEqual(res.ok, true);
+            assert.strictEqual(res.inBinary, false);
+            assert.strictEqual(roleQueries, 2, "retried AT+E5ROLE? after initial ROM boot lines");
+            assert.strictEqual(res.localMac, "E2BB006329A6");
+            assert.strictEqual(res.peerPinned, true);
+            assert.strictEqual(res.pinnedMac, "E2826BF1714E");
+            assert.strictEqual(res.fwVersion, "0.3.0");
+            assert.strictEqual(res.gitSha, "50c7c49");
+            assert.strictEqual(closed, true);
+        }
+    );
+
     console.log("Near-DAP discovery and sidebar integration tests passed");
 }
 

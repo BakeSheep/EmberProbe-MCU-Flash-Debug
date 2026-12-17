@@ -21,6 +21,8 @@ const {
     BIN_CMD_STREAM_HOST_CTRL,
     BIN_CMD_TRANSFER_ABORT,
     BIN_HOST_CTRL_GET_STATS,
+    BIN_HOST_CTRL_SET_FLASH_FREEZE,
+    BIN_HOST_CTRL_SET_RATE_POLICY,
     BIN_HOST_CTRL_SET_SINK_ONLY,
     BIN_ROLE_HOST,
     BIN_ROLE_UNPAIR,
@@ -45,8 +47,10 @@ const {
     FW_FEAT_SLE_RX_DMA_ACTIVE,
     STREAM_FLAG_AUTO_ATTACH,
     STREAM_MEM_BATCH_ENTRY_SIZE,
+    STREAM_MEM_BATCH_MAX_OPS,
     STREAM_MEM_BATCH_REQ_HDR_SIZE,
     STREAM_MEM_OP_READ,
+    STREAM_MEM_OP_REQ_SIZE,
     STREAM_MEM_OP_WRITE,
     STREAM_STATUS_OK,
     STREAM_STATUS_SWD_FAIL,
@@ -73,7 +77,25 @@ const {
 const BIN_FLAG_NATIVE_DAP = 0x01;
 const ROLE_RE = /^\+E5ROLE:([A-Z]+),([A-Z]+),([A-Z]+),([0-9A-F]{12}),([0-9A-F]{12})$/;
 const BIN_OK_RE = /^\+E5BIN:OK,(\d+),(\d+)$/;
-const IDEMPOTENT_DAP_CMDS = new Set([0x00, 0x01, 0x02, 0x03, 0x04, 0x11, 0x13]);
+const IDEMPOTENT_DAP_CMDS = new Set([0x00, 0x01, 0x04, 0x11, 0x13]);
+const SAFE_REREAD_MAX_ADDR = 0x40000000;
+
+function readUInt32LE(buf, offset) {
+    return (buf[offset] | (buf[offset + 1] << 8) | (buf[offset + 2] << 16) | (buf[offset + 3] << 24)) >>> 0;
+}
+
+/**
+ * Returns true only for naturally aligned 1/2/4-byte accesses below the Cortex-M peripheral region
+ * (Code/SRAM < 0x40000000), excluding read-to-clear peripheral registers and FIFOs.
+ * @param {number} addr
+ * @param {number} size
+ */
+function isSafeRereadAddr(addr, size) {
+    if (size !== 1 && size !== 2 && size !== 4) return false;
+    const u32 = addr >>> 0;
+    if (u32 >= SAFE_REREAD_MAX_ADDR) return false;
+    return (u32 & (size - 1)) === 0;
+}
 
 function nearDapError(code, message, extra = {}) {
     return Object.assign(new Error(message), { code, ...extra });
@@ -84,28 +106,36 @@ function makeKey(msgType, seq) {
 }
 
 /**
- * Returns true when a STREAM_CTRL payload is strictly side-effect-free / idempotent so it can
+ * Returns true when a STREAM_CTRL payload is strictly side-effect-free / safe to re-read so it can
  * safely allocate a fresh UART sequence number after a timeout or sequence desynchronization.
- * STREAM_START and any write-bearing MEM_OP/MEM_BATCH are never treated as idempotent.
+ * STREAM_START, STREAM_STOP (reconciled via STATS first), EXPECT, writes, peripheral addresses,
+ * and unaligned/short payloads are never blindly re-sequenced.
  * @param {Buffer | Uint8Array} payload
  */
 function isIdempotentStreamCtrl(payload) {
     if (!payload || payload.length < 1) return false;
     const sub = payload[0];
-    if (sub === STREAM_SUBCMD_STOP || sub === STREAM_SUBCMD_STATS) return true;
+    if (sub === STREAM_SUBCMD_STATS) return true;
     if (sub === STREAM_SUBCMD_MEM_OP) {
-        return payload.length >= 2 && payload[1] === STREAM_MEM_OP_READ;
+        if (payload.length < STREAM_MEM_OP_REQ_SIZE || payload[1] !== STREAM_MEM_OP_READ) return false;
+        return isSafeRereadAddr(readUInt32LE(payload, 4), payload[2]);
     }
     if (sub === STREAM_SUBCMD_MEM_OP_BATCH) {
         if (payload.length < STREAM_MEM_BATCH_REQ_HDR_SIZE) return false;
         const count = payload[1];
-        if (count < 1 || payload.length < STREAM_MEM_BATCH_REQ_HDR_SIZE + count * STREAM_MEM_BATCH_ENTRY_SIZE) {
+        const flags = payload[3];
+        if (
+            count < 1 ||
+            count > STREAM_MEM_BATCH_MAX_OPS ||
+            flags !== 0 ||
+            payload.length < STREAM_MEM_BATCH_REQ_HDR_SIZE + count * STREAM_MEM_BATCH_ENTRY_SIZE
+        ) {
             return false;
         }
         for (let i = 0; i < count; i++) {
-            if (payload[STREAM_MEM_BATCH_REQ_HDR_SIZE + i * STREAM_MEM_BATCH_ENTRY_SIZE] !== STREAM_MEM_OP_READ) {
-                return false;
-            }
+            const off = STREAM_MEM_BATCH_REQ_HDR_SIZE + i * STREAM_MEM_BATCH_ENTRY_SIZE;
+            if (payload[off] !== STREAM_MEM_OP_READ) return false;
+            if (!isSafeRereadAddr(readUInt32LE(payload, off + 2), payload[off + 1])) return false;
         }
         return true;
     }
@@ -174,12 +204,17 @@ class NearDapTransport {
         this._rxLoopPromise = null;
         this._binaryMode = false;
         this._streamActive = false;
+        this._activeStreamSid = null;
+        this._streamStopPendingVerify = false;
         this._closed = false;
 
         this.packetSize = DAP_PACKET_SIZE;
         this.packetCount = 1;
         this.serialNumber = "NEARDAP-0001";
         this.lastStatus = null;
+        this.lastExitAck = null;
+        this.lastExitStatus = null;
+        this.lastStreamStopReconciled = false;
         this.streamRxFrames = 0;
         this.streamRxBytes = 0;
         this.streamCrcErrors = 0;
@@ -852,6 +887,9 @@ class NearDapTransport {
                             resyncBudget--;
                             totalAttempts++;
                         }
+                    } else if (sawTimeout && payload[0] === STREAM_SUBCMD_STOP) {
+                        // Host expired the original STOP seq; exit early so streamStop reconciles via STATS + SID.
+                        break;
                     }
                     await this._sleep(5);
                     continue;
@@ -873,15 +911,23 @@ class NearDapTransport {
         });
     }
 
-    async streamHostCtrl(op = BIN_HOST_CTRL_GET_STATS, sinkOnly = false) {
+    async streamHostCtrl(op = BIN_HOST_CTRL_GET_STATS, sinkOnly = false, extra = null) {
         return this._enqueueCtrl(async () => {
             if (!this._binaryMode) {
                 throw nearDapError("NEARDAP_PROTOCOL", "Host stream control requires binary UART mode");
             }
-            const payload =
-                op === BIN_HOST_CTRL_SET_SINK_ONLY
-                    ? Buffer.from([op & 0xff, sinkOnly ? 1 : 0])
-                    : Buffer.from([op & 0xff]);
+            let payload;
+            if (op === BIN_HOST_CTRL_SET_SINK_ONLY) {
+                payload = Buffer.from([op & 0xff, sinkOnly ? 1 : 0]);
+            } else if (op === BIN_HOST_CTRL_SET_RATE_POLICY) {
+                const mode = extra?.mode === "fixed" || extra?.mode === 1 ? 1 : 0;
+                const tier = Math.max(0, Math.min(3, Number(extra?.tier) || 0));
+                payload = Buffer.from([op & 0xff, mode, tier]);
+            } else if (op === BIN_HOST_CTRL_SET_FLASH_FREEZE) {
+                payload = Buffer.from([op & 0xff, extra?.frozen ? 1 : 0]);
+            } else {
+                payload = Buffer.from([op & 0xff]);
+            }
             for (let attempt = 0; attempt < 3; attempt++) {
                 const res = await this._binCommandActive(BIN_CMD_STREAM_HOST_CTRL, payload, 1000);
                 if (!res) continue;
@@ -897,6 +943,26 @@ class NearDapTransport {
             }
             throw nearDapError("NEARDAP_TIMEOUT", "Host stream control timed out");
         });
+    }
+
+    async setSleRatePolicy(mode = "auto", tier = 0) {
+        if (!this._binaryMode || !this.wireless) return false;
+        try {
+            await this.streamHostCtrl(BIN_HOST_CTRL_SET_RATE_POLICY, false, { mode, tier });
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
+    async setSleFlashFreeze(frozen) {
+        if (!this._binaryMode || !this.wireless) return false;
+        try {
+            await this.streamHostCtrl(BIN_HOST_CTRL_SET_FLASH_FREEZE, false, { frozen: Boolean(frozen) });
+            return true;
+        } catch {
+            return false;
+        }
     }
 
     async streamStart(variables, sampleRateHz, options = {}) {
@@ -926,6 +992,9 @@ class NearDapTransport {
                     const stats = await this.streamTargetStats().catch(() => null);
                     if (stats?.running) {
                         await this.streamStop({ timeoutMs: 1000, retries: 1 }).catch(() => {});
+                    } else if (stats && !stats.running) {
+                        this._streamActive = false;
+                        this._activeStreamSid = null;
                     }
                 }
                 throw error;
@@ -943,17 +1012,58 @@ class NearDapTransport {
             );
         }
         this._streamActive = true;
+        this._activeStreamSid = parsed.sessionId || null;
+        this._streamStopPendingVerify = false;
         return parsed;
+    }
+
+    _applyStreamStopResult(parsed, expectedSid) {
+        const sidOk = expectedSid == null || (parsed.sessionId > 0 && parsed.sessionId === expectedSid);
+        if (parsed.subcmd === STREAM_SUBCMD_STOP && parsed.status === STREAM_STATUS_OK && !parsed.running && sidOk) {
+            this._streamActive = false;
+            this._activeStreamSid = null;
+            this._streamStopPendingVerify = false;
+            return true;
+        }
+        return false;
     }
 
     async streamStop(options = {}) {
         const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 2000;
         const retries = Number.isInteger(options.retries) && options.retries > 0 ? options.retries : 3;
+        const expectedSid = this._activeStreamSid;
+        this.lastStreamStopReconciled = false;
         try {
             const rsp = await this._streamCtrlExchange(Buffer.from([STREAM_SUBCMD_STOP]), timeoutMs, retries);
-            return parseStreamTargetStats(rsp);
-        } finally {
-            this._streamActive = false;
+            const parsed = parseStreamTargetStats(rsp);
+            this._applyStreamStopResult(parsed, expectedSid);
+            return parsed;
+        } catch (error) {
+            if (error?.code === "NEARDAP_TIMEOUT" && !this._closed && this._binaryMode) {
+                this._streamStopPendingVerify = true;
+                const stats = await this.streamTargetStats().catch(() => null);
+                if (stats && stats.status === STREAM_STATUS_OK) {
+                    if (!stats.running) {
+                        if (expectedSid == null || stats.sessionId === 0 || stats.sessionId === expectedSid) {
+                            this._streamActive = false;
+                            this._activeStreamSid = null;
+                            this._streamStopPendingVerify = false;
+                            this.lastStreamStopReconciled = true;
+                            return { ...stats, reconciledViaStats: true };
+                        }
+                    } else if (expectedSid == null || stats.sessionId === expectedSid) {
+                        const retryRsp = await this._streamCtrlExchange(
+                            Buffer.from([STREAM_SUBCMD_STOP]),
+                            timeoutMs,
+                            1
+                        );
+                        const retryParsed = parseStreamTargetStats(retryRsp);
+                        this._applyStreamStopResult(retryParsed, expectedSid);
+                        return retryParsed;
+                    }
+                }
+            }
+            throw error;
         }
     }
 
@@ -1109,15 +1219,22 @@ class NearDapTransport {
         throw nearDapError("NEARDAP_TIMEOUT", `Near-DAP CMSIS-DAP command 0x${trimmed[0].toString(16)} timed out`);
     }
 
-    async close() {
+    async close(options = {}) {
         if (this._closed) return;
         const serial = this._serial;
         if (serial && this._binaryMode) {
-            if (this._streamActive) {
-                await this.streamStop({ timeoutMs: 500, retries: 1 }).catch(() => {});
-                this._streamActive = false;
+            if (this._streamActive && options.skipStreamStop !== true) {
+                await this.streamStop({ timeoutMs: 800, retries: 1 }).catch(() => {});
             }
-            await this._binCommandActive(BIN_CMD_EXIT_BIN, Buffer.alloc(0), 250).catch(() => {});
+            this._streamActive = false;
+            this._activeStreamSid = null;
+            this.lastExitAck = false;
+            this.lastExitStatus = null;
+            const exitRes = await this._binCommandActive(BIN_CMD_EXIT_BIN, Buffer.alloc(0), 700).catch(() => null);
+            if (exitRes) {
+                this.lastExitStatus = exitRes.status;
+                this.lastExitAck = exitRes.status === BIN_STATUS_OK;
+            }
             this._binaryMode = false;
         }
         this._closed = true;
@@ -1133,4 +1250,4 @@ class NearDapTransport {
     }
 }
 
-module.exports = { NearDapTransport, nearDapError, isIdempotentStreamCtrl, isIdempotentDapCmd };
+module.exports = { NearDapTransport, nearDapError, isSafeRereadAddr, isIdempotentStreamCtrl, isIdempotentDapCmd };

@@ -136,24 +136,41 @@ async function withNearDapFlashEndpoint(options, task) {
 
     const createTransport = options.transportFactory || ((opts) => new NearDapTransport(opts));
     const createBridge = options.bridgeFactory || ((opts) => new NearDapTcpBridge(opts));
+    const forceInterval = Number(options.forceSleInterval);
+    const hasForcedInterval = mode === "sle" && Number.isInteger(forceInterval) && forceInterval >= 2;
+    const requestedInterval = hasForcedInterval
+        ? Math.min(NEAR_DAP_MAX_SLE_INTERVAL, forceInterval)
+        : flashSleIntervalFor(options);
+    const requestedDmaInterval = hasForcedInterval ? requestedInterval : dmaFlashIntervalFor(options);
+    const negotiatedLimit =
+        mode === "sle"
+            ? Number.isInteger(Number(options.negotiatedLimit)) && Number(options.negotiatedLimit) >= 1
+                ? Math.min(4, Number(options.negotiatedLimit))
+                : 3
+            : 1;
+    const bypassRssiPipelineGate = options.bypassRssiPipelineGate === true;
+    const disableWeakRssiRelax = hasForcedInterval || options.disableWeakRssiRelax === true;
     const transport = createTransport({
         port: serialPort,
         wireless: mode === "sle",
         peer: options.peer,
         peerSave: options.peerSave,
         highBaudrate: options.highBaudrate,
-        sleInterval: flashSleIntervalFor(options),
-        sleRxDmaInterval: dmaFlashIntervalFor(options),
+        sleInterval: requestedInterval,
+        sleRxDmaInterval: requestedDmaInterval,
         linkWaitMs: options.linkWaitMs,
         clock: options.clock,
         portFactory: options.portFactory
     });
 
     let bridge = null;
+    let rateFrozen = false;
+    let ratePinned = false;
     try {
         let status = await transport.open();
         if (
             mode === "sle" &&
+            !disableWeakRssiRelax &&
             isWeakSleRssi(status?.sleRssi) &&
             status.connInterval < NEAR_DAP_FLASH_SLE_INTERVAL &&
             typeof transport.setConnInterval === "function"
@@ -161,12 +178,26 @@ async function withNearDapFlashEndpoint(options, task) {
             const relaxed = await transport.setConnInterval(NEAR_DAP_FLASH_SLE_INTERVAL).catch(() => null);
             if (relaxed?.ok && relaxed.status) status = relaxed.status;
         }
+        if (
+            mode === "sle" &&
+            Number.isInteger(options.fixedRateTier) &&
+            typeof transport.setSleRatePolicy === "function"
+        ) {
+            ratePinned = await transport.setSleRatePolicy("fixed", options.fixedRateTier).catch(() => false);
+        }
+        if (
+            mode === "sle" &&
+            options.freezeAdaptiveRate !== false &&
+            typeof transport.setSleFlashFreeze === "function"
+        ) {
+            rateFrozen = await transport.setSleFlashFreeze(true).catch(() => false);
+        }
         bridge = createBridge({
             transport,
             host: "127.0.0.1",
             port: 0,
             // Three requests matched four on the H750 with less queue pressure.
-            negotiatedLimit: mode === "sle" ? 3 : 1,
+            negotiatedLimit,
             async pipelineReady() {
                 const current = await transport.queryStatus();
                 return Boolean(
@@ -176,7 +207,7 @@ async function withNearDapFlashEndpoint(options, task) {
                     current.baudrate === 2000000 &&
                     current.packetSize === 1024 &&
                     current.connInterval === NEAR_DAP_DMA_FLASH_INTERVAL &&
-                    !isWeakSleRssi(current.sleRssi) &&
+                    (bypassRssiPipelineGate || !isWeakSleRssi(current.sleRssi)) &&
                     (current.features & FW_FEAT_SLE_RX_DMA_ACTIVE) !== 0
                 );
             }
@@ -197,10 +228,21 @@ async function withNearDapFlashEndpoint(options, task) {
                 peer: options.peer || "",
                 anonymous: true
             },
-            status
+            status,
+            requestedInterval: mode === "sle" ? requestedDmaInterval : 0,
+            negotiatedLimit,
+            bypassRssiPipelineGate,
+            rateFrozen,
+            getBridgeTelemetry: () => bridge?.lastConnectionTelemetry || null
         });
     } finally {
         if (bridge) await bridge.stop().catch(() => {});
+        if (rateFrozen && typeof transport.setSleFlashFreeze === "function") {
+            await transport.setSleFlashFreeze(false).catch(() => {});
+        }
+        if (ratePinned && typeof transport.setSleRatePolicy === "function") {
+            await transport.setSleRatePolicy("auto", 0).catch(() => {});
+        }
         await transport.close().catch(() => {});
     }
 }

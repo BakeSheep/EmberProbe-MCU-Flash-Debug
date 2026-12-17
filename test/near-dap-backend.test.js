@@ -223,7 +223,11 @@ function sendTcpDap(socket, req) {
             const cfg = { backend: "openocd", "nearDap.port": "", "nearDap.mode": "sle" };
             const vscode = createStubVscode(cfg);
             const host = createStubHost();
-            const registry = createDefaultBackendRegistry(host, { vscode });
+            const registry = createDefaultBackendRegistry(host, {
+                vscode,
+                discoverProbes: async () => [],
+                discoverWifiProbes: async () => []
+            });
             assert.ok(registry.has("near-dap"));
             assert.strictEqual(registry.get("near-dap").activationMode, "workspace-selected");
             assert.strictEqual(registry.get("near-dap").hideDebuggerRow, true);
@@ -1479,6 +1483,229 @@ function sendTcpDap(socket, req) {
             } finally {
                 await errBridge.stop();
             }
+        }
+    );
+
+    await scenario(
+        "P2.1 Linux serial Koffi binding uses intptr_t + de-asserts DTR/RTS, and Flash isolates interval/window/RSSI gate + telemetry",
+        async () => {
+            const {
+                LinuxSerialPort,
+                LINUX_TIOCMBIC,
+                LINUX_TIOCM_DTR,
+                LINUX_TIOCM_RTS,
+                getLinuxSerialApi
+            } = require("../src/nearDapSerial");
+
+            // 1) Linux Koffi binding uses intptr_t (never ssize_t) for read/write
+            const boundSignatures = [];
+            const fakeKoffi = {
+                load() {
+                    return {
+                        func(sig) {
+                            boundSignatures.push(sig);
+                            return () => 0;
+                        }
+                    };
+                }
+            };
+            // Verify signature binding on fresh module or real koffi if available
+            const realSignatures = [];
+            const api = getLinuxSerialApi(() => fakeKoffi);
+            assert.ok(api && typeof api.read === "function" && typeof api.write === "function");
+            for (const sig of boundSignatures) {
+                realSignatures.push(sig);
+                assert.ok(!sig.includes("ssize_t"), `must not bind ssize_t: ${sig}`);
+            }
+
+            // 2) LinuxSerialPort._open() de-asserts DTR + RTS via TIOCMBIC(0x0006)
+            const ioctlPtrCalls = [];
+            const linuxPort = new LinuxSerialPort("/dev/ttyUSB1", 115200, {
+                api: {
+                    koffi: { errno: () => 0 },
+                    open: () => 42,
+                    close: () => 0,
+                    read: () => 0,
+                    write: () => 0,
+                    ioctlInt: () => 0,
+                    ioctlPtr: (fd, req, buf) => {
+                        ioctlPtrCalls.push({ fd, req, mask: buf.length >= 4 ? buf.readUInt32LE(0) : 0 });
+                        return 0;
+                    },
+                    poll: () => 0
+                }
+            });
+            try {
+                const clearModem = ioctlPtrCalls.find((c) => c.req === LINUX_TIOCMBIC);
+                assert.ok(clearModem, "LinuxSerialPort must invoke TIOCMBIC on open");
+                assert.strictEqual(clearModem.mask, LINUX_TIOCM_DTR | LINUX_TIOCM_RTS);
+            } finally {
+                await linuxPort.close();
+            }
+
+            // 3) withNearDapFlashEndpoint RSSI boundary (-74 / -75 / -76 / 0), bypassRssiPipelineGate,
+            //    forceSleInterval, negotiatedLimit, freezeAdaptiveRate, and NearDapTcpBridge telemetry
+            let currentRssi = -74;
+            const freezeCalls = [];
+            const ratePolicyCalls = [];
+            let createdTransportOpts = null;
+            await withNearDapFlashEndpoint(
+                {
+                    mode: "sle",
+                    port: "/dev/ttyUSB1",
+                    forceSleInterval: 12,
+                    negotiatedLimit: 2,
+                    bypassRssiPipelineGate: false,
+                    fixedRateTier: 0,
+                    transportFactory: (opts) => {
+                        createdTransportOpts = opts;
+                        return {
+                            packetSize: 1024,
+                            packetCount: 6,
+                            open: async () => ({
+                                localMac: "E2BB006329A6",
+                                connInterval: 12,
+                                txPhy: "4M",
+                                mcs: 10,
+                                sleRssi: -85,
+                                features: 1 << 10
+                            }),
+                            setConnInterval: async () => {
+                                throw new Error("forceSleInterval must skip weak-RSSI interval relax");
+                            },
+                            setSleFlashFreeze: async (frozen) => {
+                                freezeCalls.push(frozen);
+                                return true;
+                            },
+                            setSleRatePolicy: async (mode, tier) => {
+                                ratePolicyCalls.push({ mode, tier });
+                                return true;
+                            },
+                            queryStatus: async () => ({
+                                hostReady: true,
+                                pipelined: true,
+                                txPhy: "4M",
+                                baudrate: 2000000,
+                                packetSize: 1024,
+                                connInterval: 12,
+                                sleRssi: currentRssi,
+                                features: 1 << 10
+                            }),
+                            dapExchange: async (req) => {
+                                if (req[0] === 0x00 && req[1] === 0xff) return Buffer.from([0x00, 0x02, 0x00, 0x04]);
+                                if (req[0] === 0x00 && req[1] === 0xfe) return Buffer.from([0x00, 0x01, 0x06]);
+                                return Buffer.from([req[0], 0x00]);
+                            },
+                            close: async () => {}
+                        };
+                    }
+                },
+                async (ep) => {
+                    assert.strictEqual(createdTransportOpts.sleInterval, 12);
+                    assert.strictEqual(createdTransportOpts.sleRxDmaInterval, 12);
+                    assert.strictEqual(ep.requestedInterval, 12);
+                    assert.strictEqual(ep.negotiatedLimit, 2);
+                    assert.strictEqual(ep.rateFrozen, true);
+
+                    const sendDap = (sock, payload) =>
+                        new Promise((resolve, reject) => {
+                            let buf = Buffer.alloc(0);
+                            const onData = (chunk) => {
+                                buf = Buffer.concat([buf, chunk]);
+                                if (buf.length >= 8) {
+                                    const len = buf.readUInt16LE(4);
+                                    if (buf.length >= 8 + len) {
+                                        sock.off("data", onData);
+                                        resolve(buf.subarray(8, 8 + len));
+                                    }
+                                }
+                            };
+                            sock.on("data", onData);
+                            sock.once("error", reject);
+                            sock.write(encodeTcpDapPacket(payload, TCP_REQ_TYPE));
+                        });
+
+                    // -74, -75, and unknown 0 allow negotiatedLimit=2; -76 drops to 1
+                    for (const [rssi, expectedLimit] of [
+                        [-74, 2],
+                        [-75, 2],
+                        [0, 2],
+                        [-76, 1]
+                    ]) {
+                        currentRssi = rssi;
+                        const client = await new Promise((resolve, reject) => {
+                            const s = net.createConnection({ host: ep.host, port: ep.port }, () => resolve(s));
+                            s.once("error", reject);
+                        });
+                        try {
+                            const szRsp = await sendDap(client, Buffer.from([0x00, 0xff]));
+                            const offeredDapp = szRsp.length === 9;
+                            assert.strictEqual(offeredDapp, expectedLimit > 1, `RSSI ${rssi} offer mismatch`);
+                            const cntReq = offeredDapp
+                                ? Buffer.from([0x00, 0xfe, 0x44, 0x41, 0x50, 0x50, 0x01])
+                                : Buffer.from([0x00, 0xfe]);
+                            const cntRsp = await sendDap(client, cntReq);
+                            assert.strictEqual(cntRsp[2], expectedLimit, `RSSI ${rssi} packetCount mismatch`);
+                            const tel = ep.getBridgeTelemetry();
+                            assert.strictEqual(tel.finalPacketCount, expectedLimit);
+                            assert.strictEqual(tel.clientAckedDappV1, expectedLimit > 1);
+                            assert.ok(tel.peakInFlight >= 1);
+                        } finally {
+                            await new Promise((resolve) => {
+                                client.once("close", resolve);
+                                client.destroy();
+                            });
+                            await new Promise((resolve) => setTimeout(resolve, 15));
+                        }
+                    }
+                }
+            );
+            assert.deepStrictEqual(freezeCalls, [true, false], "Flash freeze enabled on open and restored on close");
+            assert.deepStrictEqual(ratePolicyCalls, [
+                { mode: "fixed", tier: 0 },
+                { mode: "auto", tier: 0 }
+            ]);
+
+            // 4) bypassRssiPipelineGate allows -85 dBm only when all other DMA/4M/1.5ms requirements hold
+            let capturedReady = null;
+            let testConnIntv = 12;
+            await withNearDapFlashEndpoint(
+                {
+                    mode: "sle",
+                    port: "/dev/ttyUSB1",
+                    forceSleInterval: 12,
+                    bypassRssiPipelineGate: true,
+                    transportFactory: () => ({
+                        packetSize: 1024,
+                        open: async () => ({ localMac: "E2BB006329A6", connInterval: 12, sleRssi: -85 }),
+                        queryStatus: async () => ({
+                            hostReady: true,
+                            pipelined: true,
+                            txPhy: "4M",
+                            baudrate: 2000000,
+                            packetSize: 1024,
+                            connInterval: testConnIntv,
+                            sleRssi: -85,
+                            features: 1 << 10
+                        }),
+                        dapExchange: async (req) => Buffer.from([req[0], 0x00]),
+                        close: async () => {}
+                    }),
+                    bridgeFactory: (opts) => {
+                        capturedReady = opts.pipelineReady;
+                        return { start: async () => 49155, stop: async () => {} };
+                    }
+                },
+                async () => {
+                    assert.strictEqual(await capturedReady(), true, "bypassRssiPipelineGate unlocks -85 dBm at 1.5 ms");
+                    testConnIntv = 32;
+                    assert.strictEqual(
+                        await capturedReady(),
+                        false,
+                        "bypassRssiPipelineGate still enforces 1.5 ms interval capability check"
+                    );
+                }
+            );
         }
     );
 
