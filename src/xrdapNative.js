@@ -156,59 +156,70 @@ function createXrDapNative(libraryPath = resolveXrDapLibraryPath(), loadDep = lo
     }
 }
 
+const KOFFI_TYPES_SYMBOL = Symbol.for("emberprobe.xrdapKoffiTypes");
+
+function resolveXrDapTypes(koffi) {
+    if (koffi[KOFFI_TYPES_SYMBOL]) return koffi[KOFFI_TYPES_SYMBOL];
+    const types = {
+        XrProbePtr: koffi.pointer("XrProbe", koffi.opaque()),
+        XrVendorInfo: koffi.struct("XrVendorInfo", {
+            version: "uint8",
+            max_depth: "uint8",
+            max_items: "uint16",
+            features: "uint32",
+            ring_bytes: "uint32",
+            packet_size: "uint32",
+            probe_time_us: "uint64"
+        }),
+        XrReadItem: koffi.struct("XrReadItem", {
+            ap: "uint8",
+            size: "uint8",
+            id: "uint16",
+            addr: "uint32"
+        }),
+        XrWriteItem: koffi.struct("XrWriteItem", {
+            ap: "uint8",
+            size: "uint8",
+            id: "uint16",
+            addr: "uint32",
+            value: "uint64"
+        }),
+        XrSubItem: koffi.struct("XrSubItem", {
+            ap: "uint8",
+            size: "uint8",
+            id: "uint16",
+            addr: "uint32",
+            div: "uint16",
+            phase: "uint16",
+            has_phase: "int32"
+        }),
+        XrPollMeta: koffi.struct("XrPollMeta", {
+            abi_version: "uint32",
+            item_count: "uint32",
+            frame_stride: "uint32",
+            written_frames: "uint32",
+            pending_frames: "uint32",
+            remaining_bytes: "uint32",
+            dropped: "uint32",
+            skipped: "uint32",
+            missing: "uint64",
+            failed_values: "uint64",
+            ring_bytes: "uint32",
+            suggested_wait_ms: "uint32",
+            clock_offset_us: "int64",
+            clock_err_us: "int64",
+            sampling_on_probe: "uint8",
+            clock_valid: "uint8",
+            reserved: koffi.array("uint8", 6)
+        })
+    };
+    koffi[KOFFI_TYPES_SYMBOL] = types;
+    return types;
+}
+
 function bindXrDapNative(libraryPath, koffi) {
     const lib = koffi.load(libraryPath);
-    const XrProbePtr = koffi.pointer("XrProbe", koffi.opaque());
-    const XrVendorInfo = koffi.struct("XrVendorInfo", {
-        version: "uint8",
-        max_depth: "uint8",
-        max_items: "uint16",
-        features: "uint32",
-        ring_bytes: "uint32",
-        packet_size: "uint32",
-        probe_time_us: "uint64"
-    });
-    const XrReadItem = koffi.struct("XrReadItem", {
-        ap: "uint8",
-        size: "uint8",
-        id: "uint16",
-        addr: "uint32"
-    });
-    const XrWriteItem = koffi.struct("XrWriteItem", {
-        ap: "uint8",
-        size: "uint8",
-        id: "uint16",
-        addr: "uint32",
-        value: "uint64"
-    });
-    const XrSubItem = koffi.struct("XrSubItem", {
-        ap: "uint8",
-        size: "uint8",
-        id: "uint16",
-        addr: "uint32",
-        div: "uint16",
-        phase: "uint16",
-        has_phase: "int32"
-    });
-    const XrPollMeta = koffi.struct("XrPollMeta", {
-        abi_version: "uint32",
-        item_count: "uint32",
-        frame_stride: "uint32",
-        written_frames: "uint32",
-        pending_frames: "uint32",
-        remaining_bytes: "uint32",
-        dropped: "uint32",
-        skipped: "uint32",
-        missing: "uint64",
-        failed_values: "uint64",
-        ring_bytes: "uint32",
-        suggested_wait_ms: "uint32",
-        clock_offset_us: "int64",
-        clock_err_us: "int64",
-        sampling_on_probe: "uint8",
-        clock_valid: "uint8",
-        reserved: koffi.array("uint8", 6)
-    });
+    const { XrProbePtr, XrVendorInfo, XrReadItem, XrWriteItem, XrSubItem, XrPollMeta } = resolveXrDapTypes(koffi);
 
     const fnDiscover = lib.func("xrdap_discover_json", "int32", [
         "uint8",

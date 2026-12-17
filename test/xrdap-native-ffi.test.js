@@ -47,6 +47,8 @@ async function testNativeFfiBinding() {
     assert.ok(libPath, "The XR-DAP library should exist in resources/xrdap for this platform");
     const native = createXrDapNative(libPath);
     assert.strictEqual(native.available, true, native.reason || "native should load");
+    const rebound = createXrDapNative(libPath);
+    assert.strictEqual(rebound.available, true, rebound.reason || "rebinding should reuse registered koffi types");
 
     const discovered = await native.discover(false, 200);
     assert.ok(Array.isArray(discovered), "discover should return an array");
