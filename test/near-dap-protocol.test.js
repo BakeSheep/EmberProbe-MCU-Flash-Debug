@@ -298,6 +298,79 @@ scenario("Stream batch decoder handles u32 wraparound, delta16 timestamps, and m
     );
 });
 
+scenario("Near-DAP streams fixed graph members without treating a runtime root as the scalar", () => {
+    const address = 0x24000000;
+    const item = {
+        name: "sensor.euler.data[2]",
+        address,
+        size: 64,
+        type: "f32",
+        runtimeExpanded: [],
+        runtimeRanges: [{ start: address, end: address + 64 }],
+        runtimeSegments: [
+            { kind: "member", name: "euler" },
+            { kind: "member", name: "data" },
+            { kind: "index", index: 2 }
+        ],
+        runtimeLayout: {
+            root: 0,
+            types: [
+                {
+                    kind: "class",
+                    byteSize: 64,
+                    fields: [
+                        { name: "euler", offset: 16, type: 1 },
+                        { name: "other", offset: 0, type: 4 }
+                    ]
+                },
+                { kind: "struct", byteSize: 16, fields: [{ name: "data", offset: 4, type: 2 }] },
+                { kind: "array", byteSize: 12, count: 3, target: 3 },
+                { kind: "scalar", byteSize: 4, watchType: "f32" },
+                { kind: "pointer", byteSize: 4, target: 1 }
+            ]
+        }
+    };
+    const plan = compileNearDapPlan({ graphItems: [item], frequencyHz: 200 });
+    assert.deepStrictEqual(plan.streamVars, [{ addr: address + 28, size: 4, isDpReg: false }]);
+    assert.strictEqual(plan.reads[0].name, item.name);
+    assert.strictEqual(plan.hostItems.length, 0);
+    const fallback = (watch, options = {}) => {
+        const result = compileNearDapPlan({ graphItems: [watch], ...options });
+        assert.deepStrictEqual(result.streamVars, []);
+        assert.deepStrictEqual(result.hostItems, [watch]);
+    };
+    fallback(item, { sidebarItems: [item] });
+    fallback(item, { maxVars: 0 });
+    for (const changes of [
+        { runtimeReferencePath: true },
+        { runtimeSeparateRead: true },
+        { runtimeExpanded: [""] },
+        { runtimeRanges: [] },
+        { type: "u32" },
+        { address: 0xfffffff0 },
+        { isComposite: true }
+    ])
+        fallback({ ...item, ...changes });
+    for (const mutate of [
+        (w) => (w.runtimeSegments[2].index = 3),
+        (w) => (w.runtimeSegments[2].index = -1),
+        (w) => (w.runtimeSegments[1].kind = "dereference"),
+        (w) => (w.runtimeLayout.types[0].fields[0].offset = 52),
+        (w) => (w.runtimeLayout.types[1].fields[0].virtual = true),
+        (w) => (w.runtimeLayout.types[1].fields[0].bitSize = 1),
+        (w) => (w.runtimeLayout.types[1].fields[0].expression = [1]),
+        (w) => (w.runtimeLayout.types[1].kind = "reference"),
+        (w) => (w.runtimeLayout.types[1].kind = "pointer"),
+        (w) => (w.runtimeLayout.types[1].stl = "vector"),
+        (w) => (w.runtimeLayout.types[2].count = 4),
+        (w) => (w.runtimeLayout.types[3].enumInfo = {})
+    ]) {
+        const watch = structuredClone(item);
+        mutate(watch);
+        fallback(watch);
+    }
+});
+
 scenario(
     "compileNearDapPlan packs 8-byte scalars, merges overlaps, routes runtime vars to hostItems, and decodes batches",
     () => {
