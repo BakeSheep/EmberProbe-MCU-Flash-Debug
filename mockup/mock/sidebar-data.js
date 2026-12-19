@@ -1105,7 +1105,9 @@
         function tick() {
             if (state.inReset) return;
             state.now = Date.now();
-            state.loopUs = 840 + Math.round(noise(60));
+            const nextLoopUs = 840 + Math.round(noise(60));
+            // Keep each simulated step observable even when the random noise repeats.
+            state.loopUs = nextLoopUs === state.loopUs ? nextLoopUs + 1 : nextLoopUs;
             state.temp = round(state.temp + noise(0.06) + (36.5 - state.temp) * 0.02, 3);
             // The firmware's speed loop: the motor follows a written g_target_rpm.
             var targetRpm = overrides.has("g_target_rpm") ? overrides.get("g_target_rpm") : 1500;
