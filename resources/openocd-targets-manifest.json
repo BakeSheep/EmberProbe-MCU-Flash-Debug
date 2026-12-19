@@ -368,14 +368,14 @@
             "scriptsRoot": "openocd/scripts",
             "binary": "bin/openocd.exe",
             "binarySha256": "13d4982613f70c32849c05b0f09d3b0fd743fd7fd9fb103e4eb720b7ea455c74",
-            "originalPayloadSha256": "07c7db66264ecfc9853b9f55763b28b14ef26f790486e6c2613284a774dde334",
+            "originalPayloadSha256": "41671d3082160663a90187188ea160dbbd490ff49ad43173fbe18ee7d4de7578",
             "requiredFiles": [
                 "bin/openocd.exe",
                 "distro-info/licenses/openocd-0.12.0/COPYING",
                 "bin/libusb-1.0.dll",
                 "bin/libftdi1.dll"
             ],
-            "sha256": "a938dd56c92874be371347f8fd8f4b4aa6c6579e50afbdb8982d37e49d711b09"
+            "sha256": "d5f3cc004c4d6b9f47a0a9c5b262cba4b5207e641fefb92440985172ea65bba5"
         },
         {
             "platform": "linux-x64",
@@ -384,7 +384,7 @@
             "scriptsRoot": "openocd/scripts",
             "binary": "bin/openocd",
             "binarySha256": "8fe8b90990e912373609dd72d91f97092da8bd94efd8f91172c88f446502574b",
-            "originalPayloadSha256": "3770a3ebe0de32a5d6724b4dc753de410e3cb89a2d4ad40d57a0ce797e31c0fd",
+            "originalPayloadSha256": "ce802477791792bfc3b30a2af778a8c8e49d94b34c23370a316a7a6498961bb2",
             "requiredFiles": [
                 "bin/openocd",
                 "distro-info/licenses/openocd-0.12.0/COPYING",
@@ -395,7 +395,7 @@
                 "distro-info/licenses/libudev-241/LICENSE.LGPL2.1",
                 "distro-info/licenses/libudev-241/SOURCE.txt"
             ],
-            "sha256": "e0590211454ff99504cafe506c8b20514bc607a7d8617c400191935eefc5e3ce"
+            "sha256": "e44650748c0844628b02e6af7c629c612721950baa749d9c2568e5f013684db5"
         }
     ],
     "build": {
@@ -425,13 +425,23 @@
     },
     "source": {
         "file": "native/openocd/emberprobe-openocd-source.tar.gz",
-        "sha256": "65542e55cb1c36a1cffbc804407e206e3683384ce6ae4c26ec772050ad7169e9"
+        "sha256": "732957b4587c6d8e1ac16add014ed7a0d195dacc63195118493809c5830e9753"
     },
     "scriptOverrides": [
         {
             "path": "target/stm32c5x.cfg",
             "baseSha256": "9f38050ff1a8751e1d16b9aa44a65dea3066f656b327cc2cb08db0d224731366",
             "sha256": "a4b450ae7cd6a392ae468022cf2d5414ceea10e14972d23a3fc4b6a821c439c8"
+        },
+        {
+            "path": "target/stm32f1x.cfg",
+            "baseSha256": "fe44c3ade7395db34a751c57401ebc2a176ed1ca793c47081cc9f06a8618125e",
+            "sha256": "34ead257bbedf58eb82b14f060e0201b7fa966fae510ae050bbb6bb7a7bbca1b"
+        },
+        {
+            "path": "target/stm32f4x.cfg",
+            "baseSha256": "e42b6d3a3c9f300efbd936ec09358f6c541f7306e22ad7edffdd0f6f902806bf",
+            "sha256": "d14ffdbbd110158aecaf9d7e7b513ea80cca6ad288be96fdd943066f08367b04"
         }
     ],
     "targetHelpers": [

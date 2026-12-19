@@ -70,7 +70,13 @@ async function packageTargets() {
             for (const target of additions) {
                 const dest = path.join(staging, archive.scriptsRoot, target.path);
                 const existing = inventory.find((entry) => entry.path === `${archive.scriptsRoot}/${target.path}`);
-                if (existing && existing.sha256 !== target.sha256)
+                const acceptedExistingHashes = new Set([
+                    target.sha256,
+                    ...(manifest.scriptOverrides || [])
+                        .filter((override) => override.path === target.path)
+                        .map((override) => override.baseSha256)
+                ]);
+                if (existing && !acceptedExistingHashes.has(existing.sha256))
                     throw new Error(`Refusing to replace a different script: ${target.path}`);
                 fs.mkdirSync(path.dirname(dest), { recursive: true });
                 fs.copyFileSync(path.join(root, "resources", "openocd-targets", target.path), dest);
