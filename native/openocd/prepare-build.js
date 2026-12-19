@@ -86,6 +86,12 @@ function prepare(assets, cache) {
           git apply --check "\${XBB_BUILD_ROOT_PATH}/patches/emberprobe-artery-dual.git.patch"
           git apply "\${XBB_BUILD_ROOT_PATH}/patches/emberprobe-artery-dual.git.patch")
       fi
+      # EmberProbe CMSIS-DAP TCP transport and DAPP v1 negotiation
+      if ! grep -q 'static const uint8_t pipeline_v1' "\${XBB_SOURCES_FOLDER_PATH}/\${openocd_src_folder_name}/src/jtag/drivers/cmsis_dap_tcp.c"; then
+        (cd "\${XBB_SOURCES_FOLDER_PATH}/\${openocd_src_folder_name}";
+          git apply --check "\${XBB_BUILD_ROOT_PATH}/patches/emberprobe-cmsis-dap-tcp.git.patch"
+          git apply "\${XBB_BUILD_ROOT_PATH}/patches/emberprobe-cmsis-dap-tcp.git.patch")
+      fi
 `
         );
     recipe = recipe.replace(
@@ -142,26 +148,7 @@ function finish(assets, cache, output) {
                     "Matching upstream tar, Debian patches and .dsc are included in emberprobe-openocd-source.tar.gz downloads/.\n"
             );
         }
-        fs.writeFileSync(
-            path.join(application, "BUILD-INFO.json"),
-            JSON.stringify({ platform, buildId, identity }, null, 4) + "\n"
-        );
-        run(
-            "tar",
-            [
-                "--sort=name",
-                "--mtime=@0",
-                "--owner=0",
-                "--group=0",
-                "--numeric-owner",
-                "-czf",
-                path.join(output, `${platform}.tar.gz`),
-                "-C",
-                application,
-                "."
-            ],
-            repo
-        );
+        packageApplication(application, output, platform, identity);
     }
     const staging = path.join(cache, "corresponding-source-" + buildId.slice(0, 16));
     fs.mkdirSync(staging, { recursive: true });
@@ -175,9 +162,6 @@ function finish(assets, cache, output) {
         fs.cpSync(from, to, { preserveTimestamps: true, verbatimSymlinks: true });
     }
     fs.mkdirSync(path.join(staging, "recipes"), { recursive: true });
-    const { PATCHES } = require("../../scripts/openocd-bundle");
-    for (const name of ["build.sh", "prepare-build.js", "build-lock.json", ...PATCHES])
-        fs.copyFileSync(path.join(__dirname, name), path.join(staging, "recipes", name));
     fs.cpSync(path.join(assets, "scripts"), path.join(staging, "recipes/xpack/scripts"), { recursive: true });
     fs.copyFileSync(path.join(assets, "package.json"), path.join(staging, "recipes/xpack/package.json"));
     fs.copyFileSync(path.join(assets, "package-lock.json"), path.join(staging, "recipes/xpack/package-lock.json"));
@@ -186,6 +170,54 @@ function finish(assets, cache, output) {
         path.join(staging, "recipes/xbb-helper"),
         { recursive: true }
     );
+    packageSources(staging, cache, output, identity);
+}
+
+function packageApplication(application, output, platform, identity) {
+    const buildId = sha256(JSON.stringify(identity));
+    fs.writeFileSync(
+        path.join(application, "BUILD-INFO.json"),
+        JSON.stringify({ platform, buildId, identity }, null, 4) + "\n"
+    );
+    run(
+        "tar",
+        [
+            "--sort=name",
+            "--mtime=@0",
+            "--owner=0",
+            "--group=0",
+            "--numeric-owner",
+            "-czf",
+            path.join(output, `${platform}.tar.gz`),
+            "-C",
+            application,
+            "."
+        ],
+        repo
+    );
+}
+
+// The offline recipe uses the original pinned dependency binaries and rebuilds OpenOCD,
+// Jim Tcl and libjaylink. Distinguish it from a full XBB image build in both archives.
+function rebuild(base, staging, output) {
+    const { buildIdentity, PATCHES } = require("../../scripts/openocd-bundle");
+    const identity = buildIdentity(repo, true);
+    const previous = JSON.parse(fs.readFileSync(path.join(staging, "source-manifest.json"), "utf8"));
+    assert.deepStrictEqual(
+        previous.identity.patches,
+        Object.fromEntries(PATCHES.slice(0, 6).map((name) => [name, identity.patches[name]]))
+    );
+    assert.deepStrictEqual(PATCHES.slice(6), ["0007-cmsis-dap-tcp.patch"]);
+    fs.copyFileSync(path.join(__dirname, "rebuild.sh"), path.join(staging, "recipes/rebuild.sh"));
+    packageApplication(path.join(base, "linux"), output, "linux-x64", identity);
+    packageApplication(path.join(base, "win"), output, "win32-x64", identity);
+    packageSources(staging, staging, output, identity);
+}
+
+function packageSources(staging, cache, output, identity) {
+    const { PATCHES } = require("../../scripts/openocd-bundle");
+    for (const name of ["build.sh", "prepare-build.js", "build-lock.json", ...PATCHES])
+        fs.copyFileSync(path.join(__dirname, name), path.join(staging, "recipes", name));
     fs.mkdirSync(path.join(staging, "downloads"), { recursive: true });
     fs.mkdirSync(path.join(staging, "packaging/scripts"), { recursive: true });
     for (const name of ["openocd-bundle.js", "package-openocd-targets.js"])
@@ -195,7 +227,7 @@ function finish(assets, cache, output) {
     for (const [name, item] of Object.entries(lock.downloads)) {
         const bytes = fs.readFileSync(path.join(cache, "downloads", name));
         assert.strictEqual(sha256(bytes), item.sha256, `Changed source download: ${name}`);
-        fs.writeFileSync(path.join(staging, "downloads", name), bytes);
+        if (cache !== staging) fs.writeFileSync(path.join(staging, "downloads", name), bytes);
     }
     const files = {};
     function walk(directory) {
@@ -229,6 +261,7 @@ if (require.main === module) {
     const [action, assets, cache, output] = process.argv.slice(2);
     if (action === "prepare") prepare(assets, cache);
     else if (action === "finish") finish(assets, cache, output);
-    else throw new Error("Expected prepare or finish");
+    else if (action === "rebuild") rebuild(assets, cache, output);
+    else throw new Error("Expected prepare, finish or rebuild");
 }
 module.exports = { prepare, finish };

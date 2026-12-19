@@ -367,15 +367,15 @@
             "prefix": "",
             "scriptsRoot": "openocd/scripts",
             "binary": "bin/openocd.exe",
-            "binarySha256": "762c94c1a64da3eb0359a233c462ad738e8f24429f72a2e8e41569cb555b991b",
-            "originalPayloadSha256": "e80f35e667540f364416f2f1c1c7f55e79ba5173bd4bc15fe488c5254e55937c",
+            "binarySha256": "13d4982613f70c32849c05b0f09d3b0fd743fd7fd9fb103e4eb720b7ea455c74",
+            "originalPayloadSha256": "07c7db66264ecfc9853b9f55763b28b14ef26f790486e6c2613284a774dde334",
             "requiredFiles": [
                 "bin/openocd.exe",
                 "distro-info/licenses/openocd-0.12.0/COPYING",
                 "bin/libusb-1.0.dll",
                 "bin/libftdi1.dll"
             ],
-            "sha256": "f5cb8d551c721bdca2ee46142b50601f72876a182245dfeee9c704da321c18bc"
+            "sha256": "a938dd56c92874be371347f8fd8f4b4aa6c6579e50afbdb8982d37e49d711b09"
         },
         {
             "platform": "linux-x64",
@@ -383,8 +383,8 @@
             "prefix": "",
             "scriptsRoot": "openocd/scripts",
             "binary": "bin/openocd",
-            "binarySha256": "a60b097fc9f50689a130814b1594356e0e5a5b1a6566384a0c952f209843fabc",
-            "originalPayloadSha256": "cb3bcec291e40fa408bb699c892b98e20692d5dc9a5639e058e4bdbc48a74371",
+            "binarySha256": "8fe8b90990e912373609dd72d91f97092da8bd94efd8f91172c88f446502574b",
+            "originalPayloadSha256": "3770a3ebe0de32a5d6724b4dc753de410e3cb89a2d4ad40d57a0ce797e31c0fd",
             "requiredFiles": [
                 "bin/openocd",
                 "distro-info/licenses/openocd-0.12.0/COPYING",
@@ -395,12 +395,12 @@
                 "distro-info/licenses/libudev-241/LICENSE.LGPL2.1",
                 "distro-info/licenses/libudev-241/SOURCE.txt"
             ],
-            "sha256": "7a2780a298091c4c15c84fcd1e93a4cb67557fca33e14fc322059a80c8da54a9"
+            "sha256": "e0590211454ff99504cafe506c8b20514bc607a7d8617c400191935eefc5e3ce"
         }
     ],
     "build": {
-        "distribution": "EmberProbe OpenOCD 0.12.0-7 + scatter v1 + stldr/STM32C5 + GD32F30x + AT32 dual-bank",
-        "buildId": "fd5e29454daa8bdce31153f3a0579b8a58c0f36b1532ce926baea7bc6d775aef",
+        "distribution": "EmberProbe OpenOCD 0.12.0-7 + scatter v1 + stldr/STM32C5 + GD32F30x + AT32 dual-bank + DAPP v1",
+        "buildId": "0f2312190e6d456241efc04d9eb01c0487212e7cf5044d30e7a405e90b6d9d03",
         "identity": {
             "lockSha256": "d85e60228caed490b7861158c9de972e470202c85e354d206b87e452093a5dd9",
             "patches": {
@@ -409,11 +409,12 @@
                 "0003-stm32c5x-target.patch": "9631a4d6c6269b3289aa48bcea015cfbcffc3fc20acc82c2f1ca8fcab4578dd9",
                 "0004-emberprobe-c5-local-loaders.patch": "be51f8a2f64b17b816363cd3868d9d402481fa10f5d8fe990e649b4e59ae6e41",
                 "0005-gd32f30x-dual-bank.patch": "7539facea99ea968fc2da1fdc31d18644fe2bd3d394dc7985b6a97a0a6f8a904",
-                "0006-artery-dual-bank.patch": "a0de0e644731763a10f6c68e6cc3c46a86f2e8e274bef843fe0ee81e3e3ad289"
+                "0006-artery-dual-bank.patch": "a0de0e644731763a10f6c68e6cc3c46a86f2e8e274bef843fe0ee81e3e3ad289",
+                "0007-cmsis-dap-tcp.patch": "90723eeae323d35a309b529e8c23d53eb5889cca41b1bf53e87d68d229aeef29"
             },
-            "buildScriptSha256": "3fee6dffcaf97cbe11f6d5b0392b9957005bc5a83f0c63605b007a7cf06918eb",
-            "prepareScriptSha256": "ff17ae384f041d498c7ff1a8169f4b36e5d032f4378f9c3f81946d80d43d201f",
-            "image": "ilegeul/debian@sha256:bce3e1f8db63c5fe3ad382bfcaeb8b595214b90b45facf9170de96e2c76334e9",
+            "buildScriptSha256": "0e3db1e136699c9817182c45421bf0565e542f6aaa67cf4286a971f63b378e54",
+            "prepareScriptSha256": "7bcda174e382f99e70b1a0b315ff9d7c1e648a91a52c70f8a60b408592282dd5",
+            "rebuildScriptSha256": "6964d782755a5b67bbd5d21085af6719b51051d6bba33ad9ca3aec959fb48243",
             "openocdRevision": "e5888bda38f4952e2ae92f7dc5b25fc9a2d1c2b3",
             "xpackRevision": "10eb7ea34d422bc3405d1b322952ef4a68c84cc4",
             "submodules": {
@@ -424,7 +425,7 @@
     },
     "source": {
         "file": "native/openocd/emberprobe-openocd-source.tar.gz",
-        "sha256": "a3b0b87a3d0666a8b6a05a9a9e7dbdb2427cff421430048df878fff6a07b6e6b"
+        "sha256": "65542e55cb1c36a1cffbc804407e206e3683384ce6ae4c26ec772050ad7169e9"
     },
     "scriptOverrides": [
         {

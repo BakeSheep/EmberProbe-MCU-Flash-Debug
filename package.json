@@ -1443,9 +1443,11 @@
     "native/openocd/0004-emberprobe-c5-local-loaders.patch",
     "native/openocd/0005-gd32f30x-dual-bank.patch",
     "native/openocd/0006-artery-dual-bank.patch",
+    "native/openocd/0007-cmsis-dap-tcp.patch",
     "native/openocd/build-lock.json",
     "native/openocd/build.sh",
     "native/openocd/prepare-build.js",
+    "native/openocd/rebuild.sh",
     "native/openocd/README.md"
   ],
   "scripts": {

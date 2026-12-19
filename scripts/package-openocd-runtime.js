@@ -96,8 +96,9 @@ function publishFiles(staging, root, files, rename = fs.renameSync) {
 async function packageRuntime(input, root = ROOT, options = {}) {
     assert.ok(input, "Usage: npm run openocd:package -- --input <build-output>");
     input = path.resolve(input);
-    const identity = buildIdentity(root);
     const sourceInput = path.join(input, path.basename(SOURCE_FILE));
+    const source = await archiveJson(sourceInput, "source-manifest.json");
+    const identity = buildIdentity(root, Boolean(source.identity?.rebuildScriptSha256));
     await verifySources(sourceInput, identity);
     const manifest = readJson(path.join(root, "resources/openocd-targets-manifest.json"));
     const previousOverrides = new Map((manifest.scriptOverrides || []).map((item) => [item.path, item.sha256]));
@@ -118,7 +119,8 @@ async function packageRuntime(input, root = ROOT, options = {}) {
             await stageScriptSources(sourceInput, stagedSource, manifest.scriptOverrides, root, staging);
         else fs.copyFileSync(sourceInput, stagedSource);
         manifest.source = { file: SOURCE_FILE, sha256: sha256(fs.readFileSync(stagedSource)) };
-        for (const name of ["build-lock.json", "build.sh", "prepare-build.js", ...PATCHES])
+        const recipes = "rebuildScriptSha256" in identity ? ["rebuild.sh"] : [];
+        for (const name of ["build-lock.json", "build.sh", "prepare-build.js", ...recipes, ...PATCHES])
             fs.copyFileSync(path.join(root, "native/openocd", name), path.join(staging, "native/openocd", name));
         for (const platform of PLATFORMS) {
             const raw = path.join(input, `${platform}.tar.gz`);

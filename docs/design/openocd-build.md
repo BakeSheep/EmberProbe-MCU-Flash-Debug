@@ -29,6 +29,30 @@
 
 仅替换脚本时，原生二进制摘要与 `BUILD-INFO.json` 保留真实构建身份。源码包保留原始构建输入，同时增加 `runtime-script-overrides/` 与条目清单。普通 `--input` 打包也会将登记的脚本替换应用到匹配构建。变更 C 源码、依赖、原生补丁或构建配方时，须重新执行锁定的完整构建。
 
+<a name="dapp"></a>
+
+## CMSIS-DAP TCP 与 DAPP v1
+
+`0007-cmsis-dap-tcp.patch` 只修改 `src/jtag/drivers/cmsis_dap_tcp.c`，保留内置版前六个补丁、适配器注册表、USB HID 和 USB bulk 驱动。所有 CMSIS-DAP TCP 连接使用改进后的分帧、短读写与超时处理。驱动仅在包长查询收到带 `DAPP` 和版本字节 1 的特定应答时，才在下一次包数查询回传标记。未提供能力的端点仍使用标准查询。桥接端按当前无线状态决定是否启用多包传输。显式指定的外部 OpenOCD 路径保持原样。
+
+完整 xPack 构建继续使用 `native/openocd/build.sh`。此次两平台构建使用 `native/openocd/rebuild.sh`，从六补丁版的对应源码重新编译完整 OpenOCD、Jim Tcl、libjaylink 和 Windows HIDAPI，沿用原包的动态库、脚本和授权文件。此路径只适用于脚本中固定的输入。构建身份以 `rebuildScriptSha256` 记录离线配方，完整构建则记录 XBB 镜像摘要。两种构建均核验补丁、源码、两平台二进制和分发清单。
+
+复现本次离线构建时，将以下文件置于同一输入目录。脚本会在解包前逐项校验 SHA-256。
+
+- 从仓库 `7557f8d` 提取 `native/openocd/emberprobe-openocd-source.tar.gz` 和 `resources/openocd-{linux,win32}-x64.tar.gz`。
+- 将 xPack 的 `xpack-gcc-14.2.0-2-linux-x64.tar.gz` 和 `xpack-mingw-w64-gcc-14.2.0-1-linux-x64.tar.gz` 分别保存为 `gcc.tar.gz`、`mingw.tar.gz`。
+- 使用 Debian 10 amd64 的 `libc6` 和 `libc6-dev` 2.28-10+deb10u1、`linux-libc-dev` 4.19.249-2、`patchelf` 0.9+52.20180509-1。文件名用包名加 `.deb`。
+
+在安装了 Node.js 24、GNU Autotools、pkg-config、make、Tcl 和解包工具的 Linux x64 主机运行以下命令。构建目录必须是新目录。目标配置与原生压缩包仍由现有打包命令统一校验和更新。
+
+```sh
+bash native/openocd/rebuild.sh /tmp/openocd-input /tmp/openocd-build
+npm run openocd:package -- --input /tmp/openocd-build/output
+npm run check:openocd-bundle
+python3 native/openocd/local-tcp/check-io.py /tmp/openocd-build/archive/openocd/src/jtag/drivers/cmsis_dap_tcp.c
+python3 native/openocd/local-tcp/check-loopback.py /tmp/openocd-build/linux/bin/openocd
+```
+
 <a name="stm32c0-and-stm32c5"></a>
 
 ## STM32C0 与 STM32C5

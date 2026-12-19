@@ -17,9 +17,10 @@ const PATCHES = [
     "0003-stm32c5x-target.patch",
     "0004-emberprobe-c5-local-loaders.patch",
     "0005-gd32f30x-dual-bank.patch",
-    "0006-artery-dual-bank.patch"
+    "0006-artery-dual-bank.patch",
+    "0007-cmsis-dap-tcp.patch"
 ];
-const DISTRIBUTION = "EmberProbe OpenOCD 0.12.0-7 + scatter v1 + stldr/STM32C5 + GD32F30x + AT32 dual-bank";
+const DISTRIBUTION = "EmberProbe OpenOCD 0.12.0-7 + scatter v1 + stldr/STM32C5 + GD32F30x + AT32 dual-bank + DAPP v1";
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const readJson = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
 
@@ -72,7 +73,7 @@ async function archiveJson(file, name) {
     return JSON.parse(bytes.toString("utf8"));
 }
 
-function buildIdentity(root = ROOT) {
+function buildIdentity(root = ROOT, fromBundle = false) {
     const lock = readJson(path.join(root, "native/openocd/build-lock.json"));
     return {
         lockSha256: sha256(fs.readFileSync(path.join(root, "native/openocd/build-lock.json"))),
@@ -81,7 +82,9 @@ function buildIdentity(root = ROOT) {
         ),
         buildScriptSha256: sha256(fs.readFileSync(path.join(root, "native/openocd/build.sh"))),
         prepareScriptSha256: sha256(fs.readFileSync(path.join(root, "native/openocd/prepare-build.js"))),
-        image: lock.image,
+        ...(fromBundle
+            ? { rebuildScriptSha256: sha256(fs.readFileSync(path.join(root, "native/openocd/rebuild.sh"))) }
+            : { image: lock.image }),
         openocdRevision: lock.openocdRevision,
         xpackRevision: lock.xpackRevision,
         submodules: lock.submodules
@@ -105,6 +108,7 @@ async function verifySources(file, identity, scriptOverrides) {
     }
     for (const name of [
         "openocd/src/target/arm_adi_v5.c",
+        "openocd/src/jtag/drivers/cmsis_dap_tcp.c",
         "openocd/src/flash/nor/artery.c",
         "openocd/src/flash/nor/stm32f1x.c",
         "openocd/src/flash/nor/stldr.c",
@@ -128,6 +132,12 @@ async function verifySources(file, identity, scriptOverrides) {
     assert.strictEqual(entries.get("recipes/build-lock.json").sha256, identity.lockSha256);
     assert.strictEqual(entries.get("recipes/build.sh").sha256, identity.buildScriptSha256);
     assert.strictEqual(entries.get("recipes/prepare-build.js").sha256, identity.prepareScriptSha256);
+    if (identity.rebuildScriptSha256)
+        assert.strictEqual(
+            entries.get("recipes/rebuild.sh")?.sha256,
+            identity.rebuildScriptSha256,
+            "Rebuild recipe mismatch"
+        );
     for (const name of PATCHES)
         assert.strictEqual(entries.get(`recipes/${name}`).sha256, identity.patches[name], `Patch mismatch: ${name}`);
     const overrides = source.runtimeScriptOverrides || [];
@@ -156,7 +166,7 @@ async function verifyBundle(root = ROOT) {
     const manifest = readJson(path.join(root, "resources/openocd-targets-manifest.json"));
     assert.strictEqual(manifest.schemaVersion, 2);
     assert.deepStrictEqual(manifest.archives.map((archive) => archive.platform).sort(), [...PLATFORMS].sort());
-    const identity = buildIdentity(root);
+    const identity = buildIdentity(root, Boolean(manifest.build.identity.rebuildScriptSha256));
     assert.deepStrictEqual(manifest.build.identity, identity);
     assert.strictEqual(manifest.build.buildId, sha256(JSON.stringify(identity)));
     assert.strictEqual(manifest.source.file, SOURCE_FILE);

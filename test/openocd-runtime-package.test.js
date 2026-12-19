@@ -35,7 +35,7 @@ async function main() {
     const sourceDir = path.join(tmp, "sources");
     const source = path.join(input, path.basename(SOURCE_FILE));
     try {
-        for (const name of ["build.sh", "prepare-build.js", ...PATCHES, "README.md"])
+        for (const name of ["build.sh", "prepare-build.js", "rebuild.sh", ...PATCHES, "README.md"])
             put(path.join(root, "native/openocd", name), `fixture ${name}`);
         json(path.join(root, "native/openocd/build-lock.json"), {
             image: "fixture@sha256:" + "a".repeat(64),
@@ -64,6 +64,7 @@ async function main() {
         });
         for (const name of [
             "openocd/src/target/arm_adi_v5.c",
+            "openocd/src/jtag/drivers/cmsis_dap_tcp.c",
             "openocd/src/flash/nor/artery.c",
             "openocd/src/flash/nor/stm32f1x.c",
             "openocd/src/flash/nor/stldr.c",
@@ -234,6 +235,28 @@ async function main() {
         const malicious = path.join(tmp, "malicious.tar.gz");
         await tar.c({ file: malicious, cwd: sourceDir, gzip: true, prefix: "../escape" }, ["source-manifest.json"]);
         await assert.rejects(inspectArchive(malicious), /escapes/);
+        await scenario(
+            "An offline build binds the recompile recipe even with a matching source inventory",
+            async () => {
+                const offline = buildIdentity(root, true);
+                assert.notDeepStrictEqual(offline, identity);
+                const recipe = "recipes/rebuild.sh";
+                const fixture = path.join(tmp, "from-bundle.tar.gz");
+                for (const content of ["fixture rebuild.sh", "changed rebuild.sh"]) {
+                    put(path.join(sourceDir, recipe), content);
+                    json(path.join(sourceDir, "source-manifest.json"), {
+                        identity: offline,
+                        files: { ...sourceFiles, [recipe]: sha256(content) }
+                    });
+                    await tar.c({ file: fixture, cwd: sourceDir, gzip: true }, fs.readdirSync(sourceDir));
+                    if (content.startsWith("changed"))
+                        await assert.rejects(verifySources(fixture, offline), /Rebuild recipe mismatch/);
+                    else await verifySources(fixture, offline);
+                }
+                fs.unlinkSync(path.join(sourceDir, recipe));
+                json(path.join(sourceDir, "source-manifest.json"), { identity, files: sourceFiles });
+            }
+        );
         // Source inventories bind contents as well as the build identity.
         put(path.join(sourceDir, "openocd/COPYING"), "tampered");
         await tar.c({ file: source, cwd: sourceDir, gzip: true }, fs.readdirSync(sourceDir));
@@ -243,7 +266,7 @@ async function main() {
         const names = [
             "resources/openocd-targets-manifest.json",
             ...PLATFORMS.map((platform) => `resources/openocd-${platform}.tar.gz`),
-            ...["build.sh", "prepare-build.js", "build-lock.json", ...PATCHES, "README.md"].map(
+            ...["build.sh", "prepare-build.js", "build-lock.json", "rebuild.sh", ...PATCHES, "README.md"].map(
                 (name) => "native/openocd/" + name
             ),
             "THIRD_PARTY_NOTICES.md"

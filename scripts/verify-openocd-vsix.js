@@ -17,6 +17,7 @@ async function verifyOpenOcdVsix(file, root = ROOT, target = "") {
         "native/openocd/build-lock.json",
         "native/openocd/build.sh",
         "native/openocd/prepare-build.js",
+        "native/openocd/rebuild.sh",
         "native/openocd/README.md",
         "THIRD_PARTY_NOTICES.md"
     ];

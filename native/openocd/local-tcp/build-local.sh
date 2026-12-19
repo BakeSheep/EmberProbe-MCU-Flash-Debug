@@ -8,12 +8,13 @@ image=ilegeul/debian@sha256:bce3e1f8db63c5fe3ad382bfcaeb8b595214b90b45facf9170de
 dest=${1:?Pass an unused output directory}
 test ! -e "$dest" || { echo "Refusing to overwrite $dest" >&2; exit 1; }
 test -f "$cache/p1-win32-deps/lib/libusb-1.0.a"
-echo "a3b0b87a3d0666a8b6a05a9a9e7dbdb2427cff421430048df878fff6a07b6e6b  $archive" | sha256sum -c -
+digest=$(node -p "require(process.argv[1]).source.sha256" "$dir/../../../resources/openocd-targets-manifest.json")
+echo "$digest  $archive" | sha256sum -c -
 base=$(mktemp -d "$HOME/openocd-local.XXXXXXXX")
 echo "Build tree and logs: $base"
 tar -xzf "$archive" -C "$base" ./openocd
 src="$base/openocd"
-patch --batch --fuzz=0 -d "$src" -p1 < "$dir/cmsis-dap-tcp.patch"
+grep -q "static const uint8_t pipeline_v1" "$src/src/jtag/drivers/cmsis_dap_tcp.c"
 python3 "$dir/check-io.py" "$src/src/jtag/drivers/cmsis_dap_tcp.c"
 docker run --rm --pull=never --network none -v "$cache:/cache:ro" -v "$base:/work" \
     -w /work/openocd -u "$(id -u):$(id -g)" "$image" bash -ec '
