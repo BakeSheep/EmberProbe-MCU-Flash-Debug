@@ -1,4 +1,5 @@
 "use strict";
+const { frontendConfiguration } = require("./frontendSettings");
 const fs = require("fs/promises");
 const path = require("path");
 const os = require("os");
@@ -176,7 +177,7 @@ class CubeMxFirmware {
         this.launch2 = options.launch2 || launchPackManager;
     }
     config() {
-        const cfg = this.vscode.workspace.getConfiguration("emberprobe");
+        const cfg = frontendConfiguration(this.vscode);
         const target = this.context.workspaceState.get("mcu.mcuCore", "");
         const iocPath = this.context.workspaceState.get("mcu.iocPath", "");
         const cubemxPath = cfg.get("cubemxPath", "");

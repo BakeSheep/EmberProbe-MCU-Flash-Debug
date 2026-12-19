@@ -15,17 +15,57 @@ const PROBE_OPERATIONS = Object.freeze([
     "backendSetup"
 ]);
 
+const IDLE_COMPATIBLE_OWNERS = Object.freeze({
+    liveWatch: "liveStart",
+    liveStart: "liveWatch"
+});
+
+function idleMatches(entry, name) {
+    return entry.operation === name || IDLE_COMPATIBLE_OWNERS[entry.operation] === name;
+}
+
 class ProbeCoordinator {
     /** @param {(state: Record<string, boolean>) => void} [onChange] */
     constructor(onChange = () => {}) {
         this._state = new Map(PROBE_OPERATIONS.map((name) => [name, null]));
         this.onChange = onChange;
         this.closed = false;
+        this._idle = null;
+        this._idleClosing = null;
     }
 
     // Extension shutdown: existing leases still release, but nothing may start a new probe process.
     close() {
         this.closed = true;
+        this.releaseIdle();
+    }
+
+    // Retain an inactive handle only on behalf of its current owner. A different
+    // operation must be able to open the device immediately after acquire().
+    retainIdle(operation, release) {
+        if (this.closed || !this.isActive(operation)) return null;
+        this.releaseIdle();
+        const entry = { operation, release };
+        this._idle = entry;
+        return () => {
+            if (this._idle === entry) this._idle = null;
+        };
+    }
+
+    releaseIdle() {
+        const entry = this._idle;
+        this._idle = null;
+        const result = entry?.release();
+        if (result && typeof result.then === "function") {
+            const tracked = Promise.resolve(result).finally(() => {
+                if (this._idleClosing === tracked) this._idleClosing = null;
+            });
+            this._idleClosing = tracked;
+        }
+    }
+
+    async waitForIdleRelease() {
+        while (this._idleClosing) await this._idleClosing;
     }
 
     _validate(name) {
@@ -59,6 +99,7 @@ class ProbeCoordinator {
                 retryable: false
             });
         if (this.anyActive()) throw this._busy(name);
+        if (this._idle && !idleMatches(this._idle, name)) this.releaseIdle();
         const lease = new ProbeLease(this, name);
         this._state.set(name, lease);
         this.onChange(this.snapshot());
@@ -83,6 +124,7 @@ class ProbeCoordinator {
         }
         this._state.set(lease.operation, null);
         lease.released = true;
+        if (this._idle && !idleMatches(this._idle, nextOperation)) this.releaseIdle();
         const next = new ProbeLease(this, nextOperation);
         this._state.set(nextOperation, next);
         this.onChange(this.snapshot());
@@ -123,6 +165,7 @@ class ProbeCoordinator {
     }
 
     reset() {
+        this.releaseIdle();
         for (const name of PROBE_OPERATIONS) {
             const lease = this._state.get(name);
             if (lease) lease.released = true;

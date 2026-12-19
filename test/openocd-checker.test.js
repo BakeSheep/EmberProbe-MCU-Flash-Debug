@@ -82,9 +82,11 @@ const {
             workspaceFolders: folders,
             getConfiguration: (_section, uri) => ({
                 inspect: () =>
-                    uri?.id === "a"
-                        ? { workspaceFolderValue: "old-openocd" }
-                        : { workspaceFolderValue: "custom-openocd" },
+                    !uri
+                        ? {}
+                        : uri?.id === "a"
+                          ? { workspaceFolderValue: "old-openocd" }
+                          : { workspaceFolderValue: "custom-openocd" },
                 update: (key, value, target) => {
                     updates.push({ uri: uri?.id || "", key, value, target });
                 }
@@ -99,11 +101,15 @@ const {
             }
         }
     };
-    await persistOpenOcdPath(vscodeMock, "new-openocd", "old-openocd");
-    assert.deepStrictEqual(updates, [
-        { uri: "", key: "openocdPath", value: "new-openocd", target: 2 },
-        { uri: "a", key: "openocdPath", value: "new-openocd", target: 3 }
-    ]);
+    const { bindFrontendSettings, frontendConfiguration } = require("../src/services/frontendSettings");
+    const paths = new Map();
+    bindFrontendSettings(vscodeMock, {
+        get: (key) => paths.get(key),
+        update: async (key, value) => paths.set(key, value)
+    });
+    await persistOpenOcdPath(vscodeMock, "new-openocd");
+    assert.equal(frontendConfiguration(vscodeMock).get("openocdPath"), "new-openocd");
+    assert.deepStrictEqual(updates, []);
 
     await scenario("Recheck probe ownership after validating the picked OpenOCD executable", async () => {
         const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });

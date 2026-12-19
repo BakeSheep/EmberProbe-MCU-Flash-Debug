@@ -69,7 +69,8 @@ function fixture(SessionClass = Session) {
     Object.assign(provider, {
         _context: {
             workspaceState: {
-                get: (key, fallback) => storage.get(key) ?? fallback ?? "configured",
+                get: (key, fallback) =>
+                    storage.get(key) ?? fallback ?? (key.startsWith("mcu.preference.") ? undefined : "configured"),
                 update: async (key, value) => storage.set(key, value)
             }
         },
@@ -102,7 +103,8 @@ function fixture(SessionClass = Session) {
         activeReadPlan: () => [{ name: "tick", address: 0x20000000, size: 4 }],
         treesClosed: () => false
     });
-    return { provider, sidebar, chart, config, vscode };
+    require("../src/services/frontendSettings").bindFrontendSettings(vscode, provider._context.workspaceState);
+    return { provider, sidebar, chart, config, vscode, storage };
 }
 
 async function testAgentTemporaryXrDap() {
@@ -366,7 +368,7 @@ async function testAgentTemporaryXrDap() {
     });
 
     await scenario("Agent sampling settings use the Live Watch services and respect the clock lock", async () => {
-        const { provider, chart, config } = fixture();
+        const { provider, chart, config, storage } = fixture();
         const routes = createAgentRoutes(provider);
         const settings = await routes["sampling.configure"]({
             frequencyHz: 37.3,
@@ -378,8 +380,9 @@ async function testAgentTemporaryXrDap() {
         assert.strictEqual(settings.unlimited, true);
         assert.strictEqual(settings.pointerExpandedOnly, false);
         assert.strictEqual(settings.clock.samplingAdapterSpeedKhz, 5000);
-        assert.strictEqual(config.get("sampleFrequencyHz"), 37.3);
-        assert.strictEqual(config.get("samplingAdapterSpeedKhz"), 5000);
+        assert.strictEqual(config.size, 0);
+        assert.strictEqual(storage.get("mcu.preference.sampleFrequencyHz"), 37.3);
+        assert.strictEqual(storage.get("mcu.preference.samplingAdapterSpeedKhz"), 5000);
         assert.ok(chart.some((message) => message.type === "liveUnlimited" && message.enabled));
         assert.ok(chart.some((message) => message.type === "pointerSampling" && !message.expandedOnly));
         assert.deepStrictEqual((await routes["sampling.status"]()).settings, settings);

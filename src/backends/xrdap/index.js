@@ -1,4 +1,5 @@
 "use strict";
+const { frontendConfiguration } = require("../../services/frontendSettings");
 
 const { HARDWARE_FEATURES, backendError, normalizeConnectionIdentity, normalizeEndpoint } = require("../contract");
 const { SamplingSession } = require("../../samplingSession");
@@ -366,7 +367,7 @@ function createXrDapRttFacet(host, config, modules) {
  */
 function createXrDapBackend(host, modules) {
     const { vscode } = modules;
-    const config = () => vscode?.workspace?.getConfiguration?.("emberprobe") || { get: (_k, f) => f };
+    const config = () => frontendConfiguration(vscode) || { get: (_k, f) => f };
     const getRouter = () => host._backendRouter || modules.getRouter?.() || null;
 
     function isAvailable(context = {}) {

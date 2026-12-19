@@ -1508,6 +1508,7 @@ function stlinkV3Table(requestedKhz) {
                 _postConsumerStatuses: () => {}
             });
             provider._samplingController = undefined;
+            require("../src/services/frontendSettings").bindFrontendSettings(vscode, provider._context.workspaceState);
             provider._sampling.lastManualSpeedKhz = 2000;
 
             const handle = createLivePanelHandler(provider, entry, vscode);
@@ -1554,9 +1555,9 @@ function stlinkV3Table(requestedKhz) {
 
             // Turning adaptive off without speedKhz adopts the adaptive-selected 12000 kHz cleanly.
             await handle({ type: "setSamplingSpeed", adaptive: false, panelId: 2 });
-            assert.strictEqual(cfgValues.samplingAdapterSpeedKhz, 12000);
+            assert.strictEqual(wsState.get("mcu.preference.samplingAdapterSpeedKhz"), 12000);
             assert.strictEqual(wsState.get("liveWatch.manualSamplingSpeedKhz"), 12000);
-            assert.strictEqual(cfgUpdates.at(-1).target, vscode.ConfigurationTarget.Workspace);
+            assert.strictEqual(cfgUpdates.length, 0);
 
             // Invalid manual steps/bounds are rejected without updating settings.
             for (const bad of [
@@ -1573,15 +1574,15 @@ function stlinkV3Table(requestedKhz) {
 
             // Slider updates persist 1000..20000 kHz, and turning adaptive on writes explicit 0.
             await handle({ type: "setSamplingSpeed", adaptive: false, speedKhz: 16000, panelId: 2 });
-            assert.strictEqual(cfgValues.samplingAdapterSpeedKhz, 16000);
+            assert.strictEqual(wsState.get("mcu.preference.samplingAdapterSpeedKhz"), 16000);
             await handle({ type: "setSamplingSpeed", adaptive: true, panelId: 2 });
-            assert.strictEqual(cfgValues.samplingAdapterSpeedKhz, 0);
+            assert.strictEqual(wsState.get("mcu.preference.samplingAdapterSpeedKhz"), 0);
 
             // Agent read in progress also locks sampling clock updates.
             provider._agentOperations.readRunning = true;
             panelMessages.length = 0;
             await handle({ type: "setSamplingSpeed", adaptive: false, speedKhz: 6000, panelId: 2 });
-            assert.strictEqual(cfgValues.samplingAdapterSpeedKhz, 0);
+            assert.strictEqual(wsState.get("mcu.preference.samplingAdapterSpeedKhz"), 0);
             assert.strictEqual(panelMessages.at(-1).type, "liveError");
             assert.strictEqual(panelMessages.at(-2).locked, true);
             provider._agentOperations.readRunning = false;

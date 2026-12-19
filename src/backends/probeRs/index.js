@@ -1,4 +1,5 @@
 "use strict";
+const { frontendConfiguration } = require("../../services/frontendSettings");
 
 const path = require("path");
 const {
@@ -45,7 +46,7 @@ function buildProbeRsNativeInputIdentity(options) {
 
 async function discoverProbeRsProject(host, vscode) {
     const projects = await host._cubemxConfiguration.projectChoices();
-    const cfg = vscode?.workspace?.getConfiguration?.("emberprobe");
+    const cfg = frontendConfiguration(vscode);
     const hasCustomTarget = Boolean(String(cfg?.get?.("probeRsTargetDescription", "") || "").trim());
     const cwd = host._commandContext?.().cwd;
     const [images, models, inventory] = await Promise.all([
@@ -265,7 +266,7 @@ function createProbeRsDiscoveryFacet(host, vscode) {
 
 function createProbeRsBackend(host, { vscode }) {
     const hasConfig = typeof vscode?.workspace?.getConfiguration === "function";
-    const config = () => (hasConfig ? vscode.workspace.getConfiguration("emberprobe") : { get: (_k, f) => f });
+    const config = () => (hasConfig ? frontendConfiguration(vscode) : { get: (_k, f) => f });
     const options = async () => {
         const { cwd } = host._commandContext();
         return { isolated: true, cwd, ...(await host._nativeSamplingService.prepareStandalone(cwd)) };

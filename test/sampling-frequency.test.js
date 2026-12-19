@@ -39,6 +39,31 @@ scenario("Ignore obsolete intervals and read the effective frequency", () => {
         ConfigurationTarget: { Workspace: 2 },
         workspace: { getConfiguration: () => config }
     };
+    const { bindFrontendSettings, frontendConfiguration } = require("../src/services/frontendSettings");
+    const values = new Map();
+    const state = { get: (key) => values.get(key), update: async (key, value) => values.set(key, value) };
+    bindFrontendSettings(vscode, state);
+    await scenario(
+        "Explicit false, zero and empty paths override private choices without settings writes",
+        async () => {
+            const { savePreference } = require("../src/services/frontendSettings");
+            const front = frontendConfiguration(vscode);
+            assert.equal(front.update, undefined);
+            for (const [key, chosen, fixed] of [
+                ["rtt.timestamps", true, false],
+                ["samplingAdapterSpeedKhz", 4000, 0],
+                ["openocdPath", "custom", ""]
+            ]) {
+                await savePreference(vscode, key, chosen);
+                settings.set(key, fixed);
+                assert.strictEqual(front.get(key), fixed);
+                await assert.rejects(savePreference(vscode, key, chosen), { code: "SETTING_CONFLICT" });
+                settings.delete(key);
+                assert.strictEqual(front.get(key), chosen);
+            }
+            assert.deepStrictEqual(targets, []);
+        }
+    );
     const Provider = loadProvider(vscode);
     const provider = Object.create(Provider.prototype);
     const messages = [];
@@ -49,11 +74,15 @@ scenario("Ignore obsolete intervals and read the effective frequency", () => {
     provider._livePanels = new Map([[1, { post: (message) => messages.push(message) }]]);
 
     assert.strictEqual(await provider._sampling.saveFrequency(60), 60);
-    assert.strictEqual(settings.get("sampleFrequencyHz"), 60);
-    assert.deepStrictEqual(targets, [vscode.ConfigurationTarget.Workspace]);
+    assert.strictEqual(values.get("mcu.preference.sampleFrequencyHz"), 60);
+    assert.deepStrictEqual(targets, []);
     assert.deepStrictEqual(intervals, [1000 / 60]);
     assert.strictEqual(messages.at(-1).frequencyHz, 60);
-    assert.strictEqual(configuredFrequencyHz(config), 60, "Reopening this workspace should restore the chosen rate");
+    assert.strictEqual(
+        configuredFrequencyHz(frontendConfiguration(vscode)),
+        60,
+        "Reopening this workspace should restore the chosen rate"
+    );
 
     provider._sampling.setIntervalMs(1000 / 60);
     assert.strictEqual(
@@ -62,14 +91,19 @@ scenario("Ignore obsolete intervals and read the effective frequency", () => {
         "Matching internal interval must preserve the requested rate"
     );
     await assert.rejects(provider._sampling.saveFrequency(0), { code: "INVALID_SAMPLE_FREQUENCY" });
-    assert.strictEqual(settings.get("sampleFrequencyHz"), 60);
+    assert.strictEqual(values.get("mcu.preference.sampleFrequencyHz"), 60);
     settings.set("sampleFrequencyHz", 180);
     provider.samplingFrequencyConfigurationChanged();
     assert.strictEqual(provider._sampling.frequencyHz, 180);
     assert.strictEqual(provider._sampling.intervalMs, 1000 / 180);
     assert.strictEqual(intervals.at(-1), 1000 / 180);
+    await assert.rejects(provider._sampling.saveFrequency(200), { code: "SETTING_CONFLICT" });
+    assert.strictEqual(provider._sampling.frequencyHz, 180);
+    settings.clear();
+    provider.samplingFrequencyConfigurationChanged();
+    assert.strictEqual(provider._sampling.frequencyHz, 60);
     let finishSave;
-    config.update = () => new Promise((resolve) => (finishSave = resolve));
+    state.update = () => new Promise((resolve) => (finishSave = resolve));
     const saving = provider._sampling.saveFrequency(200);
     assert.strictEqual(intervals.at(-1), 5, "apply the runtime rate before workspace persistence finishes");
     finishSave();

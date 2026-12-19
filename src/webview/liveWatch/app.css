@@ -152,6 +152,7 @@ input[type="number"] {
 .side-head #rate {
     min-width: 0;
     margin-left: auto;
+    padding-left: 8px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

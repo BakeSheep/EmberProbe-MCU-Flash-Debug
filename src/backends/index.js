@@ -1,4 +1,5 @@
 "use strict";
+const { frontendConfiguration } = require("../services/frontendSettings");
 
 const contract = require("./contract");
 const { BackendRegistry } = require("./registry");
@@ -49,7 +50,7 @@ function createDefaultBackendRouter(host, modules = {}) {
     router = new BackendRouter({
         registry,
         getConfig: () => {
-            const cfg = modules.vscode?.workspace?.getConfiguration?.("emberprobe");
+            const cfg = frontendConfiguration(modules.vscode);
             if (!cfg || typeof cfg.get !== "function") return fallbackConfig;
             return {
                 get(key, fallback) {

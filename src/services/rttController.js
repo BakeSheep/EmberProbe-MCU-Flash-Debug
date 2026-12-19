@@ -1,4 +1,5 @@
 "use strict";
+const { frontendConfiguration } = require("./frontendSettings");
 
 // RTT orchestration on the extension host: picks the OpenOCD session to attach to (the managed debug server first,
 // then the live-watch session, otherwise a lightweight session under this controller's own "rtt" lease), resolves the
@@ -543,7 +544,7 @@ class RttController {
 
     _autoStartEnabled() {
         if (this._autoStart) return this._autoStart() === true;
-        return this._vscode?.workspace?.getConfiguration("emberprobe").get("rtt.autoStart", false) === true;
+        return frontendConfiguration(this._vscode)?.get("rtt.autoStart", false) === true;
     }
 
     // A probe lease changed: this is what ends a pending wait for an operation that hosts no session.
@@ -660,7 +661,7 @@ class RttController {
 
     _settings() {
         if (this._rttSettings) return this._rttSettings() || {};
-        const configuration = this._vscode.workspace.getConfiguration("emberprobe");
+        const configuration = frontendConfiguration(this._vscode);
         return {
             controlBlockAddress: configuration.get("rtt.controlBlockAddress"),
             searchRange: configuration.get("rtt.searchRange"),

@@ -2,6 +2,8 @@
 
 // Workspace state keys of the selected configuration and the saved watch lists.
 const CACHE_KEYS = {
+    backend: "mcu.backend",
+    nearDapSelection: "mcu.nearDapSelection",
     elfPath: "mcu.elfPath",
     debugger: "mcu.debugger",
     mcuCore: "mcu.mcuCore",

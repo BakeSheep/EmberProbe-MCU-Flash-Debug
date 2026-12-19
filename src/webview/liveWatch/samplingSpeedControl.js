@@ -127,7 +127,7 @@
         return title;
     }
 
-    function create({ document, post, t, noticeArea }) {
+    function create({ document, post, t, noticeArea, formatElapsed }) {
         const option = document.getElementById("samplingClockOption");
         const autoSwitch = document.getElementById("samplingClockAuto");
         const slider = document.getElementById("samplingClockSlider");
@@ -149,11 +149,8 @@
             xrdapOverflowCount: 0,
             xrdapWatchCount: 0,
             xrdapNoticeMax: 0,
-            xrdapDropped: 0,
-            xrdapSkipped: 0,
-            xrdapFailed: 0,
             activeBackend: null,
-            telemetryMetrics: [],
+            baseRateTitle: "",
             watchLimitNotice: null,
             watchLimitNoticeKey: "",
             limits: {
@@ -392,11 +389,7 @@
                 } else if (m.running === false) {
                     state.activeBackend = null;
                 }
-                if (Array.isArray(m.telemetryMetrics)) {
-                    state.telemetryMetrics = m.telemetryMetrics;
-                } else if (m.running === false) {
-                    state.telemetryMetrics = [];
-                }
+                if (m.running === false) state.baseRateTitle = "";
                 if (m.watchLimitNotice && typeof m.watchLimitNotice === "object") {
                     state.watchLimitNotice = m.watchLimitNotice;
                 } else if (m.running === false || m.watchLimitNotice === null) {
@@ -404,17 +397,11 @@
                 }
                 if (hasStreamTelemetry(m)) {
                     state.streamTelemetryActive = true;
-                    if (m.xrdapDroppedFrames !== undefined) state.xrdapDropped = Number(m.xrdapDroppedFrames) || 0;
-                    if (m.xrdapSkippedTicks !== undefined) state.xrdapSkipped = Number(m.xrdapSkippedTicks) || 0;
-                    if (m.xrdapFailedValues !== undefined) state.xrdapFailed = Number(m.xrdapFailedValues) || 0;
                     if (Number.isInteger(m.xrdapMaxItems) && m.xrdapMaxItems > 0) state.xrdapMaxItems = m.xrdapMaxItems;
                     if (Number.isInteger(m.xrdapOverflowCount) && m.xrdapOverflowCount >= 0)
                         state.xrdapOverflowCount = m.xrdapOverflowCount;
                 } else if (m.running === false || m.backend !== undefined || m.activeBackend !== undefined) {
                     state.streamTelemetryActive = false;
-                    state.xrdapDropped = 0;
-                    state.xrdapSkipped = 0;
-                    state.xrdapFailed = 0;
                     state.xrdapOverflowCount = 0;
                     state.xrdapMaxItems = DEFAULT_XRDAP_MAX_ITEMS;
                 }
@@ -427,32 +414,31 @@
                 syncXrDapNotice();
             },
             formatRateText(hz, bytesPerSecond, running) {
-                const value = (Number.isFinite(hz) ? hz : 0).toFixed(1);
+                const safeHz = Number.isFinite(hz) ? Math.max(0, hz) : 0;
+                const safeBytes = Number.isFinite(bytesPerSecond) ? Math.max(0, bytesPerSecond) : 0;
+                const freqText = safeHz > 10000 ? (safeHz / 1000).toFixed(1) + "kHz" : safeHz.toFixed(1) + "Hz";
                 const activeLabel =
                     state.activeBackend && state.activeBackend.showBadge !== false
                         ? state.activeBackend.label || state.activeBackend.id || ""
                         : "";
                 const backendLabel = activeLabel || (state.streamTelemetryActive ? "XR-DAP" : "");
                 const prefix = running && backendLabel ? backendLabel + " | " : "";
-                const showCounters =
-                    running &&
-                    state.streamTelemetryActive &&
-                    (state.xrdapDropped > 0 || state.xrdapSkipped > 0 || state.xrdapFailed > 0);
-                const failText = state.xrdapFailed > 0 ? ` fail:${state.xrdapFailed}` : "";
-                const counters = showCounters
-                    ? ` | drop:${state.xrdapDropped} skip:${state.xrdapSkipped}${failText}`
-                    : "";
-                const inlineMetrics =
-                    running && state.telemetryMetrics.length
-                        ? state.telemetryMetrics
-                              .filter((metric) => metric && metric.inline === true && metric.value !== undefined)
-                              .map((metric) =>
-                                  metric.label ? `${metric.label}:${metric.value}` : String(metric.value)
-                              )
-                              .join(" ")
-                        : "";
-                const inlineSuffix = inlineMetrics ? ` | ${inlineMetrics}` : "";
-                return prefix + (bytesPerSecond / 1000).toFixed(1) + "kb/s | " + value + "Hz" + counters + inlineSuffix;
+                return prefix + (safeBytes / 1000).toFixed(1) + "kb/s | " + freqText;
+            },
+            formatRateTitle(m, requestedFrequencyHz, remainingSeconds) {
+                state.baseRateTitle = rateTitle(m, requestedFrequencyHz, state.baseRateTitle);
+                if (
+                    typeof remainingSeconds !== "number" ||
+                    !Number.isFinite(remainingSeconds) ||
+                    remainingSeconds >= 3600
+                )
+                    return state.baseRateTitle;
+                const formatted =
+                    typeof formatElapsed === "function"
+                        ? formatElapsed(remainingSeconds * 1000)
+                        : `${Math.round(remainingSeconds)}s`;
+                const archiveText = t("lw.archiveRemaining", { time: formatted });
+                return state.baseRateTitle ? state.baseRateTitle + " | " + archiveText : archiveText;
             },
             setRunning(running, starting) {
                 state.locked = Boolean(running || starting);

@@ -1,4 +1,5 @@
 "use strict";
+const { frontendConfiguration, savePreference, checkPreference } = require("./frontendSettings");
 const { isSupportedDebugSession } = require("./debugConfiguration");
 const { withWriteAccessStatus } = require("../writeAccess");
 const {
@@ -114,7 +115,6 @@ class LiveWatchController {
         this.intent = false;
         this.consumers = new Set();
         // Set while this controller writes the frequency setting, so the configuration event does not apply it again.
-        this.savingFrequency = false;
         this.savingSamplingSpeed = false;
         this._hostLoopDelay = null;
         this._runtimeDeniedKey = "";
@@ -655,27 +655,9 @@ class LiveWatchController {
     }
     clearAdaptiveSpeedMemory() {
         this.lastAdaptiveSpeedKhz = null;
-        this._savedSamplingSpeedKhz = null;
-    }
-    shouldClearAdaptiveSpeedOnConfigChange(samplingSpeedOnly = false) {
-        if (!samplingSpeedOnly) return true;
-        if (this.savingSamplingSpeed) return false;
-        if (this._savedSamplingSpeedKhz !== null && this._savedSamplingSpeedKhz !== undefined) {
-            const cfg = this._vscode?.workspace?.getConfiguration?.("emberprobe");
-            let current = 0;
-            try {
-                current = normalizeAdapterSpeed(cfg?.get?.("samplingAdapterSpeedKhz", 0) ?? 0);
-            } catch {
-                current = 0;
-            }
-            const expected = this._savedSamplingSpeedKhz;
-            this._savedSamplingSpeedKhz = null;
-            if (current === expected) return false;
-        }
-        return true;
     }
     samplingSpeedState() {
-        const cfg = this._vscode?.workspace?.getConfiguration?.("emberprobe");
+        const cfg = frontendConfiguration(this._vscode);
         let samplingAdapterSpeedKhz = 0;
         let adapterSpeedKhz = 0;
         try {
@@ -758,15 +740,14 @@ class LiveWatchController {
                     limits
                 );
             }
+            checkPreference(this._vscode, "samplingAdapterSpeedKhz", targetKhz);
             this.lastManualSpeedKhz = targetKhz;
             await this.host._context.workspaceState.update(MANUAL_SAMPLING_SPEED_STATE_KEY, targetKhz);
         }
-        this._savedSamplingSpeedKhz = targetKhz;
+        await savePreference(this._vscode, "samplingAdapterSpeedKhz", targetKhz);
         this.savingSamplingSpeed = true;
         try {
-            await this._vscode.workspace
-                .getConfiguration("emberprobe")
-                .update("samplingAdapterSpeedKhz", targetKhz, this._vscode.ConfigurationTarget.Workspace);
+            this.host.connectionConfigurationChanged?.(true, true);
         } finally {
             this.savingSamplingSpeed = false;
         }
@@ -828,17 +809,9 @@ class LiveWatchController {
             limits.maxFrequencyHz,
             limits.minFrequencyHz
         );
+        checkPreference(this._vscode, "sampleFrequencyHz", value);
         this.setIntervalMs(intervalMsFromHz(value, limits.maxFrequencyHz, limits.minFrequencyHz), value);
-        if (value <= MAX_FREQUENCY_HZ) {
-            this.savingFrequency = true;
-            try {
-                await this._vscode.workspace
-                    .getConfiguration("emberprobe")
-                    .update("sampleFrequencyHz", value, this._vscode.ConfigurationTarget.Workspace);
-            } finally {
-                this.savingFrequency = false;
-            }
-        }
+        if (value <= MAX_FREQUENCY_HZ) await savePreference(this._vscode, "sampleFrequencyHz", value);
         return value;
     }
     _postWebviewBatch(entry, scalarSamples, compositeSamples, t) {
@@ -1268,7 +1241,7 @@ class LiveWatchController {
         if (this.host._chartHistory) {
             const maxBytes =
                 validation.clampInteger(
-                    this._vscode.workspace.getConfiguration("emberprobe").get("chartHistoryMaxMiB", 512),
+                    frontendConfiguration(this._vscode).get("chartHistoryMaxMiB", 512),
                     512,
                     64,
                     4096

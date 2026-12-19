@@ -1,4 +1,5 @@
 "use strict";
+const { bindFrontendSettings, frontendConfiguration } = require("./services/frontendSettings");
 const { OpenOcdDebugController, allocateDebugPorts } = require("./services/debugServerController");
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.MainViewProvider = void 0;
@@ -154,6 +155,7 @@ class MainViewProvider {
         this._rttTerminalController?.settingsChanged();
     }
     constructor(context) {
+        bindFrontendSettings(vscode, context.workspaceState);
         this.commandHandlers = {};
         this._context = context;
         this._webviewAssetRootUri = vscode.Uri.joinPath(context.globalStorageUri, "webview-assets");
@@ -174,7 +176,7 @@ class MainViewProvider {
         // VS Code started the EmberProbe MCP server in this window (the user accepted the MCP trust prompt).
         this._mcpBridgeRequested = false;
         this._samplingController = createSamplingController(this, {
-            frequencyHz: configuredFrequencyHz(vscode.workspace.getConfiguration("emberprobe")),
+            frequencyHz: configuredFrequencyHz(frontendConfiguration(vscode)),
             unlimited: context.workspaceState.get(UNLIMITED_SAMPLING_STATE_KEY) === true,
             pointerExpandedOnly: context.workspaceState.get(POINTER_EXPANDED_ONLY_STATE_KEY) !== false,
             manualSamplingSpeedKhz: context.workspaceState.get(MANUAL_SAMPLING_SPEED_STATE_KEY)
@@ -335,7 +337,9 @@ class MainViewProvider {
     async _handleOpenOcdAction(action) {
         const assertEditable = () => this._assertConnectionEditable({ openocdPath: true });
         if (action === "select") assertEditable();
-        return this._openOcdStatusService.handleAction(action, assertEditable);
+        const result = await this._openOcdStatusService.handleAction(action, assertEditable);
+        if (action === "select" && result) this.connectionConfigurationChanged();
+        return result;
     }
     _postBackendStatus(post = (message) => this._webviewView?.webview.postMessage(message)) {
         if (!this._backendRouter) return;
@@ -574,10 +578,7 @@ class MainViewProvider {
             this._connectedProbes
                 .refresh()
                 .catch((error) => console.error("Probe inventory check failed:", error.message));
-        if (
-            !samplingSpeedOnly ||
-            (samplingSpeedChanged && this._sampling.shouldClearAdaptiveSpeedOnConfigChange(samplingSpeedOnly))
-        )
+        if (!samplingSpeedOnly || (samplingSpeedChanged && !this._sampling.savingSamplingSpeed))
             this._sampling.clearAdaptiveSpeedMemory();
         this._sampling.broadcastSamplingSpeedState();
         if (samplingSpeedChanged && (this._sampling.session || this._sampling.starting))
@@ -1090,16 +1091,15 @@ class MainViewProvider {
         this._sampling.syncSidebarSamples(post);
     }
     samplingFrequencyConfigurationChanged() {
-        if (this._sampling.savingFrequency) return;
         const limits = this._backendRouter?.samplingLimits?.();
-        const value = configuredFrequencyHz(vscode.workspace.getConfiguration("emberprobe"), limits?.maxFrequencyHz);
+        const value = configuredFrequencyHz(frontendConfiguration(vscode), limits?.maxFrequencyHz);
         if (value !== this._sampling.frequencyHz)
             this._sampling.setIntervalMs(intervalMsFromHz(value, limits?.maxFrequencyHz), value);
     }
     // The archive lives only for this extension session, so the limit applies immediately instead of on reload.
     samplingArchiveConfigurationChanged() {
         const mib = validation.clampInteger(
-            vscode.workspace.getConfiguration("emberprobe").get("samplingArchiveMaxMiB", 1024),
+            frontendConfiguration(vscode).get("samplingArchiveMaxMiB", 1024),
             1024,
             64,
             102400
@@ -1400,7 +1400,7 @@ class MainViewProvider {
     // ready.
     async _availableOpenOcdScripts(reveal = true) {
         try {
-            const configured = vscode.workspace.getConfiguration("emberprobe").get("openocdPath", "openocd");
+            const configured = frontendConfiguration(vscode).get("openocdPath", "openocd");
             const executable = this._openOcdStatusService ? await this._resolveOpenOcdPath(configured, reveal) : "";
             if (!executable) return { targets: [], interfaces: [] };
             return {
@@ -1437,7 +1437,7 @@ class MainViewProvider {
                 hideDebuggerRow: backendStatus?.hideDebuggerRow,
                 configFields: backendStatus?.configFields,
                 rtosUnsupported: backendStatus?.capabilities?.rtos?.state === "unsupported",
-                probeRsChip: vscode.workspace.getConfiguration("emberprobe").get("probeRsChip", "")
+                probeRsChip: frontendConfiguration(vscode).get("probeRsChip", "")
             },
             this._lang
         );

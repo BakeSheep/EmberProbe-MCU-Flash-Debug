@@ -115,6 +115,12 @@ function fakeController(channels) {
     return controller;
 }
 
+function privateRttConfig(vscode) {
+    const { bindFrontendSettings, frontendConfiguration } = require("../src/services/frontendSettings");
+    const state = new Map();
+    bindFrontendSettings(vscode, { get: (key) => state.get(key), update: async (key, value) => state.set(key, value) });
+    return frontendConfiguration(vscode);
+}
 function makeService({ channels = oneChannel, settings = {}, vscode } = {}) {
     const controller = fakeController(channels);
     const notices = [];
@@ -1090,7 +1096,9 @@ const panelChannels = (panel) =>
             assert.strictEqual(fs.readFileSync(configuredFile, "utf8"), "configured\r\n");
 
             assert.strictEqual(await service.saveLog(), false, "the terminal can stop a configured recording");
-            assert.deepStrictEqual(updates, [{ key: "rtt.logFile.enabled", value: false, target: 2 }]);
+            assert.deepStrictEqual(updates, []);
+            assert.equal(settings.logEnabled, true);
+            assert.equal(service.agentSettings().recording.enabled, false);
             assert.strictEqual(await service.saveLog(), true);
             const selected = await agent.record({ action: "stop" });
             assert.strictEqual(selected.recording.enabled, true);
@@ -1098,7 +1106,7 @@ const panelChannels = (panel) =>
             controller.emit(0, "selected\n");
             await clock.advance(50);
             assert.strictEqual(fs.readFileSync(selectedFile, "utf8"), "selected\r\n");
-            assert.strictEqual(updates.length, 1);
+            assert.strictEqual(updates.length, 0);
         } finally {
             await service.stopCommand();
             fs.rmSync(workspace, { recursive: true, force: true });
@@ -1119,11 +1127,12 @@ const panelChannels = (panel) =>
             }
         };
         const { service, controller } = makeService({ channels: twoChannels, vscode });
+        const effective = privateRttConfig(vscode);
         const configured = service._settings;
         service._settings = () => ({
             ...configured(),
-            channels: config.get("rtt.channels"),
-            timestamps: config.get("rtt.timestamps")
+            channels: effective.get("rtt.channels"),
+            timestamps: effective.get("rtt.timestamps")
         });
         const agent = new RttAgentService({ _rtt: controller, _rttTerminals: service });
         try {
@@ -1172,6 +1181,7 @@ const panelChannels = (panel) =>
                     })
                 }
             };
+            const effective = privateRttConfig(vscode);
             const { service, controller, clock } = makeService({ settings, vscode });
             const agent = new RttAgentService({ _rtt: controller, _rttTerminals: service });
             try {
@@ -1197,7 +1207,8 @@ const panelChannels = (panel) =>
                 await clock.advance(50);
                 assert.strictEqual(fs.readFileSync(settings.logFile, "utf8"), "firstsecond");
                 await service.setChannels([0, 1], "user");
-                assert.deepStrictEqual(settings.channels, [original, 1]);
+                assert.deepStrictEqual(effective.get("rtt.channels"), [original, 1]);
+                assert.deepStrictEqual(updates, []);
                 assert.notStrictEqual(agent.status().buffers[0].generation, cursor.generation);
             } finally {
                 await service.stopCommand();
@@ -1405,8 +1416,9 @@ const panelChannels = (panel) =>
         vscode.window.showSaveDialog = async (options) => (dialogs.push(options), selected);
         const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rtt-save-"));
         const { service, clock, posted } = makeService({ vscode, settings: { logDirectory: "C:/work" } });
+        const effective = privateRttConfig(vscode);
         await service.toggleTimestamps();
-        assert.deepStrictEqual(updates.pop(), { key: "rtt.timestamps", value: true, target: 2 });
+        assert.strictEqual(effective.get("rtt.timestamps"), true);
         assert.strictEqual(await service.saveLog(), false, "a cancelled dialog saves nothing");
         assert.deepStrictEqual(updates, []);
         assert.strictEqual(posted.at(-1)?.view?.log?.enabled ?? false, false);
@@ -1442,14 +1454,15 @@ const panelChannels = (panel) =>
             // A log the settings turned on is stopped by the button too.
             values["rtt.logFile.enabled"] = true;
             assert.strictEqual(await service.saveLog(), false);
-            assert.strictEqual(values["rtt.logFile.enabled"], false);
+            assert.strictEqual(values["rtt.logFile.enabled"], true);
             assert.strictEqual(dialogs.length, 3);
         } finally {
             fs.rmSync(dir, { recursive: true, force: true });
         }
         vscode.workspace.workspaceFolders = [];
         await service.toggleTimestamps();
-        assert.deepStrictEqual(updates.at(-1), { key: "rtt.timestamps", value: false, target: 1 });
+        assert.deepStrictEqual(updates, []);
+        assert.equal(effective.get("rtt.timestamps"), false);
         service.dispose();
     });
     await scenario(
@@ -1472,6 +1485,7 @@ const panelChannels = (panel) =>
                     }
                 })
             };
+            const effective = privateRttConfig(vscode);
             vscode.window.showQuickPick = async (items, options) => {
                 picks.push({ items, options });
                 return choose(items);
@@ -1486,7 +1500,7 @@ const panelChannels = (panel) =>
                 channels: twoChannels,
                 settings: {
                     get channels() {
-                        return values["rtt.channels"];
+                        return effective.get("rtt.channels");
                     }
                 }
             });
@@ -1524,11 +1538,8 @@ const panelChannels = (panel) =>
                 ]
             );
             assert.strictEqual(offered[1].detail, "rtt.channelSize");
-            assert.deepStrictEqual(updates.pop(), {
-                key: "rtt.channels",
-                value: [{ index: 0, mode: "trim" }, 2],
-                target: 2
-            });
+            assert.deepStrictEqual(updates, []);
+            assert.deepStrictEqual(effective.get("rtt.channels"), [{ index: 0, mode: "trim" }, 2]);
             assert.strictEqual(starts, 1, "a running RTT restarts with the new channels");
             assert.strictEqual(controller.status().state, "running");
             assert.deepStrictEqual(posted.at(-1).view.selectedChannels, [0, 2], "the card shows the new selection");
@@ -1542,7 +1553,7 @@ const panelChannels = (panel) =>
             choose = (items) => items.filter((item) => item.index === 2 || item.other);
             await service.stopCommand();
             assert.strictEqual(await service.selectChannels(), true);
-            assert.deepStrictEqual(values["rtt.channels"], [2, 5]);
+            assert.deepStrictEqual(effective.get("rtt.channels"), [2, 5]);
             assert.strictEqual(starts, 1, "a stopped RTT is not started by the picker");
             assert.strictEqual(await service.selectChannels(), true);
             assert.strictEqual(picks.at(-1).items.find((item) => item.index === 5).description, "rtt.channelNotListed");
@@ -1554,7 +1565,11 @@ const panelChannels = (panel) =>
             choose = (items) => items.filter((item) => item.other);
             assert.strictEqual(await service.selectChannels(), false);
             assert.strictEqual(notices.at(-1).key, "rtt.channelsTooMany");
-            assert.deepStrictEqual(values["rtt.channels"], [2, 5], "a rejected selection leaves the setting alone");
+            assert.deepStrictEqual(
+                effective.get("rtt.channels"),
+                [2, 5],
+                "a rejected selection leaves the setting alone"
+            );
             service.dispose();
         }
     );

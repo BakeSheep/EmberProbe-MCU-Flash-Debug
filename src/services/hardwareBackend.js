@@ -2,9 +2,34 @@
 
 const { FLASH_CHIPS } = require("../hardware/native-flash-options");
 const { HARDWARE_FEATURES: SPI_HARDWARE_FEATURES } = require("../backends/contract");
+const { CACHE_KEYS } = require("../cacheKeys");
 
-function configuredBackend(config, registry = null) {
-    const raw = String(config?.get?.("backend", "openocd") || "openocd").trim();
+const UNSET_SETTING = Symbol("unset");
+
+function readExplicitSetting(config, key) {
+    if (!config) return undefined;
+    if (typeof config.inspect === "function") {
+        const info = config.inspect(key);
+        if (info) {
+            if (info.workspaceFolderValue !== undefined) return info.workspaceFolderValue;
+            if (info.workspaceValue !== undefined) return info.workspaceValue;
+            if (info.globalValue !== undefined) return info.globalValue;
+            return undefined;
+        }
+    }
+    if (typeof config.get === "function") {
+        const value = config.get(key, UNSET_SETTING);
+        return value === UNSET_SETTING ? undefined : value;
+    }
+    return undefined;
+}
+
+function configuredBackend(config, registry = null, workspaceState = null) {
+    const explicit = readExplicitSetting(config, "backend");
+    const saved = explicit === undefined ? workspaceState?.get?.(CACHE_KEYS.backend) : undefined;
+    const raw = String(
+        explicit !== undefined ? explicit : saved || config?.get?.("backend", "openocd") || "openocd"
+    ).trim();
     if (registry && typeof registry.get === "function") {
         const matched = registry.get(raw);
         if (matched && matched.activationMode === "workspace-selected") return matched.id;
@@ -61,6 +86,7 @@ const COMMAND_FEATURES = {
 };
 
 module.exports = {
+    readExplicitSetting,
     configuredBackend,
     isProbeRsOptions,
     configuredNativeHelper,

@@ -1,4 +1,5 @@
 "use strict";
+const { frontendConfiguration } = require("./frontendSettings");
 const fs = require("fs");
 const { configuredFrequencyHz } = require("../samplingFrequency");
 const path = require("path");
@@ -71,9 +72,9 @@ class ConfigurationStore {
 
     /** @returns {Record<string, any>} */
     snapshot() {
-        const cfg = this.vscode.workspace.getConfiguration("emberprobe");
+        const cfg = frontendConfiguration(this.vscode);
         const folder = this.vscode.workspace.workspaceFolders?.[0];
-        const resource = folder ? this.vscode.workspace.getConfiguration("emberprobe", folder.uri) : cfg;
+        const resource = folder ? frontendConfiguration(this.vscode, folder.uri) : cfg;
         return {
             ...Object.fromEntries(
                 Object.entries(SETTINGS).map(([key, definition]) => [
@@ -86,7 +87,7 @@ class ConfigurationStore {
             mcu: this.context.workspaceState.get(this.cacheKeys.mcuCore) || "",
             svd: this.context.workspaceState.get(this.cacheKeys.svdPath) || "",
             probeSerial: "",
-            backend: configuredBackend(cfg, this.getBackendRegistry?.()),
+            backend: configuredBackend(cfg, this.getBackendRegistry?.(), this.context.workspaceState),
             probeRsNativePath: configuredNativeHelper(cfg),
             iocPath: this.context.workspaceState.get("mcu.iocPath") || "",
             sampleFrequencyHz: configuredFrequencyHz(cfg)

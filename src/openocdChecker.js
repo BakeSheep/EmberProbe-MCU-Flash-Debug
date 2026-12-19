@@ -1,4 +1,5 @@
 "use strict";
+const { savePreference } = require("./services/frontendSettings");
 // OpenOCD detection, bundled runtime preparation and path configuration. Design points:
 // - never changes the system PATH, rc files or registry;
 // - runs with emberprobe.openocdPath pointing at an absolute openocd path;
@@ -213,32 +214,13 @@ async function probeDefaultOpenOcd(executable, context, report) {
     }
 }
 
-// Writes the path to the configuration level actually in effect. With a workspace open it prefers Workspace and also
-// replaces Folder overrides still equal to the old path, so a higher-priority setting does not shadow the new value.
-async function persistOpenOcdPath(vscode, fsPath, previousPath) {
-    const folders = vscode.workspace.workspaceFolders || [];
-    const target = folders.length ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
-    await vscode.workspace.getConfiguration("emberprobe").update("openocdPath", fsPath, target);
-    if (folders.length && vscode.ConfigurationTarget.WorkspaceFolder !== undefined) {
-        for (const folder of folders) {
-            const scoped = vscode.workspace.getConfiguration("emberprobe", folder.uri);
-            const inspected = typeof scoped.inspect === "function" ? scoped.inspect("openocdPath") : null;
-            if (
-                inspected?.workspaceFolderValue !== undefined &&
-                String(inspected.workspaceFolderValue).trim() === String(previousPath || "").trim()
-            ) {
-                await scoped.update("openocdPath", fsPath, vscode.ConfigurationTarget.WorkspaceFolder);
-            }
-        }
-    }
+async function persistOpenOcdPath(vscode, fsPath) {
+    await savePreference(vscode, "openocdPath", fsPath);
     return fsPath;
 }
 
-// Lets the user pick openocd(.exe) in a file dialog, validates it and writes the extension setting; returns the final
-// path or null.
 async function pickOpenOcdPath(vscode, context, report, lang, beforeSave = () => {}) {
     const isWin = process.platform === "win32";
-    const previousPath = vscode.workspace.getConfiguration("emberprobe").get("openocdPath", "openocd");
     const exeLabel = i18n.t(lang, "oc.pickExe");
     const allLabel = i18n.t(lang, "oc.allFiles");
     const uris = await vscode.window.showOpenDialog({
@@ -252,9 +234,7 @@ async function pickOpenOcdPath(vscode, context, report, lang, beforeSave = () =>
     const result = await probeOpenOcd(fsPath);
     if (isCompatibleResult(result)) {
         beforeSave();
-        await persistOpenOcdPath(vscode, fsPath, previousPath);
-        // The configuration change listener resets the cache; update it here as well so the rest of this action can use
-        // it immediately
+        await persistOpenOcdPath(vscode, fsPath);
         _cachedResult = result;
         reportStatus(report, {
             state: "ready",

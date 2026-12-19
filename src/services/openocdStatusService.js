@@ -1,4 +1,5 @@
 "use strict";
+const { frontendConfiguration } = require("./frontendSettings");
 
 class OpenOcdStatusService {
     constructor(options) {
@@ -52,9 +53,7 @@ class OpenOcdStatusService {
     async checkEnvironment(showChecking = true) {
         const operation = ++this.operation;
         const report = this.reporter(operation);
-        const configuredPath = String(
-            this.vscode.workspace.getConfiguration("emberprobe").get("openocdPath", "openocd") || ""
-        ).trim();
+        const configuredPath = String(frontendConfiguration(this.vscode).get("openocdPath", "openocd") || "").trim();
         const target = configuredPath || "openocd";
         if (showChecking) report({ state: "checking", key: "oc.checking" });
         const result = await this.probe(target, report);

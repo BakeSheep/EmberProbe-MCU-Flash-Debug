@@ -1,4 +1,5 @@
 "use strict";
+const { frontendConfiguration } = require("./services/frontendSettings");
 const path = require("path");
 const fs = require("fs");
 const crypto = require("crypto");
@@ -106,7 +107,7 @@ function createRttTerminals(host, vscode) {
         panel: () => host.rttPanel,
         t: (key, params) => host._t(key, params),
         settings: () => {
-            const config = vscode.workspace.getConfiguration("emberprobe");
+            const config = frontendConfiguration(vscode);
             const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
             const directory = config.get("rtt.logFile.directory", "") || root;
             const resolved =
@@ -142,13 +143,13 @@ function createProbeServices(host, context, vscode) {
     const externalDebug = new ExternalDebugService({
         state: context.workspaceState,
         coordinator: probeCoordinator,
-        settings: (folder) => vscode.workspace.getConfiguration("emberprobe", vscode.Uri.file(folder))
+        settings: (folder) => frontendConfiguration(vscode, vscode.Uri.file(folder))
     });
     void externalDebug.releaseIfDisabled().catch(console.error);
     const probeDriverService = new ProbeDriverService({
         extensionPath: context.extensionPath,
         verifyReady: async (connection) => {
-            const configured = vscode.workspace.getConfiguration("emberprobe").get("openocdPath", "openocd");
+            const configured = frontendConfiguration(vscode).get("openocdPath", "openocd");
             const executable = await host._resolveOpenOcdPath(configured);
             if (!executable)
                 throw Object.assign(new Error("OpenOCD is required to verify that J-Link is ready"), {
@@ -293,7 +294,7 @@ function createSamplingServices(host, context, vscode) {
         beforePausedRead: () => host._writes.quiesceRuntimeRead()
     });
     const archiveLimitMiB = validation.clampInteger(
-        vscode.workspace.getConfiguration("emberprobe").get("samplingArchiveMaxMiB", 1024),
+        frontendConfiguration(vscode).get("samplingArchiveMaxMiB", 1024),
         1024,
         64,
         102400
@@ -326,7 +327,7 @@ function createSamplingServices(host, context, vscode) {
         }
     });
     const chartHistoryMiB = validation.clampInteger(
-        vscode.workspace.getConfiguration("emberprobe").get("chartHistoryMaxMiB", 512),
+        frontendConfiguration(vscode).get("chartHistoryMaxMiB", 512),
         512,
         64,
         4096
@@ -628,10 +629,12 @@ function createServices(host, context, { vscode }) {
     const backendRegistry = createDefaultBackendRegistry(host, { vscode });
     const backendRouter = new BackendRouter({
         registry: backendRegistry,
-        getConfig: () => vscode.workspace.getConfiguration("emberprobe"),
+        getConfig: () => frontendConfiguration(vscode),
+        workspaceState: context.workspaceState,
         isBusy: () => !!(probe.probeCoordinator.anyActive() || debugBridge.hasAnySession),
         getActiveOperations: () => activeOperationNames(host, probe.probeCoordinator, debugBridge),
         onGenerationChanged: () => {
+            probe.probeCoordinator.releaseIdle();
             writeAuthorization.confirmations.clear();
             peripheralWriteAuthorization.confirmations.clear();
             rttInputAuthorization.confirmations.clear();

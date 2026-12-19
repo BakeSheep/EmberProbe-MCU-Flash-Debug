@@ -1,4 +1,5 @@
 "use strict";
+const { explicit, frontendConfiguration, savePreference } = require("./frontendSettings");
 const path = require("path");
 const { discover, installation, workspaceIoc, supportedPlatform } = require("./cubemxEnvironment");
 const cubeMx2 = require("./cubemx2Environment");
@@ -50,7 +51,7 @@ class CubeMxConfiguration {
             this[product.status] = this.t(product.messages.unsupported);
             return null;
         }
-        const cfg = this.vscode.workspace.getConfiguration("emberprobe");
+        const cfg = frontendConfiguration(this.vscode);
         const configured = cfg.get(product.key, "");
         let tool;
         try {
@@ -73,8 +74,9 @@ class CubeMxConfiguration {
             return null;
         }
         // Do not overwrite a user selection made while discovery was running.
-        if (!configured && tool && !this.vscode.workspace.getConfiguration("emberprobe").get(product.key, ""))
-            await cfg.update(product.key, tool.executable, this.vscode.ConfigurationTarget.Global);
+        const current = frontendConfiguration(this.vscode);
+        if (!configured && tool && !current.get(product.key, "") && explicit(current, product.key) === undefined)
+            await savePreference(this.vscode, product.key, tool.executable);
         this[product.status] = this.t(tool ? product.messages.ready : product.messages.missing);
         this.changed();
         return tool;

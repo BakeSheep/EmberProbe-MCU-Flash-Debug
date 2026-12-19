@@ -1,4 +1,5 @@
 "use strict";
+const { frontendConfiguration, savePreference } = require("./frontendSettings");
 
 // Terminal UI for RTT: the "RTT 终端" view in VS Code's bottom panel (RttPanelHost), fed by cursor reads of the
 // controller's channel buffer on an injected clock, formatted per channel (createRttFormatter: text, raw or hex, with
@@ -192,21 +193,20 @@ class RttTerminalService {
     }
 
     async toggleTimestamps() {
-        const config = this._vscode.workspace.getConfiguration("emberprobe");
+        const config = frontendConfiguration(this._vscode);
         await this.setTimestamps(!config.get("rtt.timestamps", false));
     }
 
     async setTimestamps(enabled) {
-        const config = this._vscode.workspace.getConfiguration("emberprobe");
-        await config.update("rtt.timestamps", enabled, this._configurationTarget());
+        await savePreference(this._vscode, "rtt.timestamps", enabled);
         this.settingsChanged();
     }
 
     // While saving, the button stops. Otherwise every start asks for the file, offering a timestamped name in the
     // folder used last; the choice is not written to the settings, so the next start asks again.
     async saveLog() {
-        const config = this._vscode.workspace.getConfiguration("emberprobe");
-        if (this._logChoice || this._agentLog || config.get("rtt.logFile.enabled", false)) {
+        const config = frontendConfiguration(this._vscode);
+        if (this._logChoice || this._agentLog || (!this._logPaused && config.get("rtt.logFile.enabled", false))) {
             await this.stopRecording();
             return false;
         }
@@ -239,9 +239,8 @@ class RttTerminalService {
         if (agentOnly && !this._agentLog) return;
         this.flush();
         if (!agentOnly) {
-            const config = this._vscode.workspace.getConfiguration("emberprobe");
-            if (!this._agentLog && config.get("rtt.logFile.enabled", false))
-                await config.update("rtt.logFile.enabled", false, this._configurationTarget());
+            const config = frontendConfiguration(this._vscode);
+            if (!this._agentLog && config.get("rtt.logFile.enabled", false)) this._logPaused = true;
             this._logChoice = null;
         }
         this._agentLog = null;
@@ -296,7 +295,7 @@ class RttTerminalService {
 
     _withLogChoice(settings) {
         const logFile = this._agentLog?.file || this._logChoice;
-        if (!logFile) return settings;
+        if (!logFile) return this._logPaused ? { ...settings, logEnabled: false, logFile: "" } : settings;
         return {
             ...settings,
             logEnabled: true,
@@ -309,7 +308,7 @@ class RttTerminalService {
     // Picks the up channels to read from what the firmware listed last plus the configured ones. Configured entries
     // keep their object options; a running attachment restarts so the new set applies.
     async selectChannels() {
-        const config = this._vscode.workspace.getConfiguration("emberprobe");
+        const config = frontendConfiguration(this._vscode);
         const configured = channelEntries(config.get("rtt.channels", [0]));
         const firmware = new Map((this._controller().status()?.firmwareChannels || []).map((ch) => [ch.index, ch]));
         const selected = new Set(configured.map((entry) => entry.index));
@@ -371,7 +370,7 @@ class RttTerminalService {
             throw Object.assign(new Error(`Select 1 to ${MAX_CHANNELS} distinct RTT channels from 0 to 255`), {
                 code: "RTT_INVALID_CHANNELS"
             });
-        const config = this._vscode.workspace.getConfiguration("emberprobe");
+        const config = frontendConfiguration(this._vscode);
         const configured = channelEntries(config.get("rtt.channels", [0]));
         const selected = new Set(configured.map((entry) => entry.index));
         const order = [...channels].sort((a, b) => a - b);
@@ -386,7 +385,7 @@ class RttTerminalService {
         if (restart) rttStartSettings({ channels: next }, origin);
         this._changingChannels = true;
         try {
-            await config.update("rtt.channels", next, this._configurationTarget());
+            await savePreference(this._vscode, "rtt.channels", next);
             this._postStatus();
             if (restart && this.state !== "stopped") {
                 await this.stopCommand();
@@ -416,12 +415,6 @@ class RttTerminalService {
                     .map((entry) => entry.channel)
             }
         };
-    }
-
-    _configurationTarget() {
-        return this._vscode.workspace.workspaceFolders?.length
-            ? this._vscode.ConfigurationTarget.Workspace
-            : this._vscode.ConfigurationTarget.Global;
     }
 
     // Brings the panel to the front; reports when there is nothing to show yet.

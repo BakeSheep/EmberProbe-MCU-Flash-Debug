@@ -412,7 +412,7 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
             assert.strictEqual(ui.status, "cubemx.invalid");
         }
 
-        await scenario("Save discovered CubeMX paths in User settings and preserve manual setting edits", async () => {
+        await scenario("Keep discovered CubeMX paths private and preserve manual setting edits", async () => {
             const cube2Path = path.join(install, "stm32cubemx2-1.1.2.exe");
             await fs.writeFile(cube2Path, "fixture");
             const cube2 = require("../src/services/cubemx2Environment");
@@ -453,6 +453,7 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
                             // VS Code configurations are snapshots; discovery must re-read before saving.
                             const snapshot = new Map(values);
                             return {
+                                inspect: (key) => ({ globalValue: snapshot.get(key) }),
                                 get: (key, fallback) => snapshot.get(key) || fallback,
                                 update: async (key, value, target) => {
                                     writes.push({ key, value, target });
@@ -463,15 +464,17 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
                     }
                 }
             });
+            const paths = new Map();
+            require("../src/services/frontendSettings").bindFrontendSettings(configuration.vscode, {
+                get: (key) => paths.get(key),
+                update: async (key, value) => paths.set(key, value)
+            });
             assert.strictEqual((await configuration.refresh()).executable, tool.executable);
-            assert.strictEqual(values.get("cubemxPath"), tool.executable);
-            assert.strictEqual(values.get("cubemx2Path"), cube2Path);
+            assert.strictEqual(paths.get("mcu.preference.cubemxPath"), tool.executable);
+            assert.strictEqual(paths.get("mcu.preference.cubemx2Path"), cube2Path);
             assert.strictEqual(configuration.status, "cubemx.ready");
             assert.strictEqual(configuration.status2, "cubemx2.ready");
-            assert(
-                writes.every((write) => write.target === 1),
-                "both paths use machine-wide user settings"
-            );
+            assert.deepStrictEqual(writes, []);
             writes.length = 0;
             await configuration.detect("cubemx2");
             assert.strictEqual(writes.length, 0, "keep an explicitly selected installation");
@@ -483,12 +486,13 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
                 changed: () => {}
             });
             assert.strictEqual((await otherWorkspace.detect("cubemx2")).executable, cube2Path);
-            assert.strictEqual(writes.length, 0, "another workspace reuses the same User setting");
+            assert.strictEqual(writes.length, 0, "reopening the same workspace reuses its private path");
             values.set("cubemx2Path", tool.executable);
             assert.strictEqual(await configuration.detect("cubemx2"), null);
             assert.strictEqual(configuration.status2, "cubemx2.invalid");
             assert.strictEqual(values.get("cubemx2Path"), tool.executable, "do not replace an invalid saved path");
             values.delete("cubemx2Path");
+            paths.clear();
             onDiscover = () => values.set("cubemx2Path", "user selection while detecting");
             await configuration.detect("cubemx2");
             assert.strictEqual(values.get("cubemx2Path"), "user selection while detecting");

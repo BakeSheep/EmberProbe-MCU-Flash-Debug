@@ -11,6 +11,8 @@ const {
     normalizeSamplingLimits
 } = require("./contract");
 const { SYSTEM_CLOCK } = require("../samplingClock");
+const { CACHE_KEYS } = require("../cacheKeys");
+const { readExplicitSetting } = require("../services/hardwareBackend");
 
 const DEFAULT_PRIMARY_BACKEND_ID = "openocd";
 const DEFAULT_CONTRIBUTOR_TIMEOUT_MS = 1500;
@@ -30,6 +32,7 @@ function passiveInventorySnapshot(inventory) {
         return freezeSnapshot(
             structuredClone({
                 available: inventory.available !== false,
+                ...(inventory.serialAttachments ? { serialAttachments: inventory.serialAttachments } : {}),
                 devices: Array.isArray(inventory.devices) ? inventory.devices : []
             })
         );
@@ -157,6 +160,7 @@ class BackendRouter {
     /**
      * @param {{
      *   registry: any,
+     *   workspaceState?: any,
      *   getConfig?: () => any,
      *   defaultBackendId?: string,
      *   isBusy?: () => boolean,
@@ -169,6 +173,7 @@ class BackendRouter {
     constructor(options) {
         this.registry = options.registry;
         this.getConfig = options.getConfig || (() => ({ get: (_key, fallback) => fallback }));
+        this.workspaceState = options.workspaceState || null;
         this.defaultBackendId = options.defaultBackendId || DEFAULT_PRIMARY_BACKEND_ID;
         this.isBusy = options.isBusy || (() => false);
         this.getActiveOperations = options.getActiveOperations || (() => []);
@@ -183,10 +188,14 @@ class BackendRouter {
 
     _readRequestedBackendId() {
         const config = this.getConfig();
+        const explicit = readExplicitSetting(config, "backend");
         const value =
-            typeof config?.get === "function"
-                ? config.get("backend", this.defaultBackendId)
-                : config?.backend || this.defaultBackendId;
+            explicit !== undefined
+                ? explicit
+                : this.workspaceState?.get?.(CACHE_KEYS.backend) ||
+                  (typeof config?.get === "function"
+                      ? config.get("backend", this.defaultBackendId)
+                      : config?.backend || this.defaultBackendId);
         const candidate = typeof value === "string" ? value.trim() : "";
         const matched = candidate && this.registry.get(candidate);
         if (matched && matched.activationMode === "workspace-selected") return matched.id;

@@ -1,4 +1,5 @@
 "use strict";
+const { frontendConfiguration } = require("../../services/frontendSettings");
 
 const {
     HARDWARE_FEATURES,
@@ -407,7 +408,7 @@ function createOpenOcdRttFacet(host, currentConfig, sessionCtor) {
  */
 function createOpenOcdBackend(host, modules) {
     const { vscode } = modules;
-    const currentConfig = () => vscode?.workspace?.getConfiguration?.("emberprobe") || { get: (_k, f) => f };
+    const currentConfig = () => frontendConfiguration(vscode) || { get: (_k, f) => f };
     const sessionCtor = (override) =>
         override || modules.ManagedOpenOcdSession || require("../../liveWatch").ManagedOpenOcdSession;
     const debugControllerCtor = (override) =>

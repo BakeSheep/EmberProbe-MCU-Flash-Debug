@@ -85,4 +85,34 @@ assert.throws(
     (error) => error.activeOperation === "shutdown"
 );
 
-console.log("Probe coordinator tests passed");
+// liveWatch and liveStart share idle compatibility; other operations immediately release and waitForIdleRelease awaits async cleanup.
+(async () => {
+    const idleCoordinator = new ProbeCoordinator();
+    let released = 0;
+    let resolveAsync;
+    const finishAsync = new Promise((resolve) => (resolveAsync = resolve));
+
+    const l1 = idleCoordinator.acquire("liveStart").transition("liveWatch");
+    assert.ok(idleCoordinator.retainIdle("liveWatch", () => (released++, finishAsync)));
+    l1.release();
+
+    const l2 = idleCoordinator.acquire("liveStart");
+    assert.strictEqual(released, 0, "liveStart preserves liveWatch idle handle");
+    l2.release();
+
+    const l3 = idleCoordinator.acquire("download");
+    assert.strictEqual(released, 1, "download immediately releases liveWatch idle handle");
+    let waited = false;
+    const waiting = idleCoordinator.waitForIdleRelease().then(() => (waited = true));
+    await Promise.resolve();
+    assert.strictEqual(waited, false, "waitForIdleRelease waits until async cleanup settles");
+    resolveAsync();
+    await waiting;
+    assert.strictEqual(waited, true);
+    l3.release();
+
+    console.log("Probe coordinator tests passed");
+})().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+});

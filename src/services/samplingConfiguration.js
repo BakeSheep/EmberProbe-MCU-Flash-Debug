@@ -1,4 +1,5 @@
 "use strict";
+const { frontendConfiguration, savePreference } = require("./frontendSettings");
 
 const path = require("path");
 const { CACHE_KEYS } = require("../cacheKeys");
@@ -7,6 +8,7 @@ const { chooseElf } = require("../hardware/targetDetection");
 const { cleanWindowsPath } = require("../validation");
 const {
     configuredBackend,
+    readExplicitSetting,
     configuredNativeHelper,
     NATIVE_LIMITS,
     nativeFlashLimit,
@@ -30,8 +32,9 @@ class SamplingConfiguration {
         this.vscode = vscode;
         this.clock = clock;
         this.requestedBackend = configuredBackend(
-            vscode.workspace.getConfiguration("emberprobe"),
-            host?._backendRegistry
+            frontendConfiguration(vscode),
+            host?._backendRegistry,
+            host?._context?.workspaceState
         );
         this.activeBackend = this.requestedBackend;
         this.generation = 0;
@@ -58,13 +61,17 @@ class SamplingConfiguration {
     currentGeneration() {
         if (this.host._backendRouter) return this.host._backendRouter.currentGeneration();
         this.observeBackend(
-            configuredBackend(this.vscode.workspace.getConfiguration("emberprobe"), this.host?._backendRegistry)
+            configuredBackend(
+                frontendConfiguration(this.vscode),
+                this.host?._backendRegistry,
+                this.host?._context?.workspaceState
+            )
         );
         return this.generation;
     }
     status() {
-        const config = this.vscode.workspace.getConfiguration("emberprobe");
-        const requested = configuredBackend(config, this.host?._backendRegistry);
+        const config = frontendConfiguration(this.vscode);
+        const requested = configuredBackend(config, this.host?._backendRegistry, this.host?._context?.workspaceState);
         const router = this.host._backendRouter;
         if (router) {
             const status = router.status();
@@ -179,8 +186,8 @@ class SamplingConfiguration {
         this.assertAvailable(feature);
     }
     async _buildBackendPickerOptions({ detect = true, timeoutMs = 800 } = {}) {
-        const config = this.vscode.workspace.getConfiguration("emberprobe");
-        const current = configuredBackend(config, this.host?._backendRegistry);
+        const config = frontendConfiguration(this.vscode);
+        const current = configuredBackend(config, this.host?._backendRegistry, this.host?._context?.workspaceState);
         const router = this.host._backendRouter;
         const registry = this.host._backendRegistry;
         const candidates =
@@ -247,6 +254,7 @@ class SamplingConfiguration {
                     : Number.isFinite(backend.priority)
                       ? backend.priority
                       : 0,
+                probeSpecific: backend.probeSpecific === true,
                 recommended,
                 displayName,
                 label: recommended ? this.host._t("backend.recommendedLabel", { name: displayName }) : displayName,
@@ -275,17 +283,144 @@ class SamplingConfiguration {
                 a.id.localeCompare(b.id)
         );
 
-        return entries.map(({ id, value, label, description }) => ({
+        return entries.map(({ id, value, displayName, label, description, probeSpecific, recommended }) => ({
             id,
             value,
+            displayName,
             label,
             ...(description ? { description } : {}),
+            probeSpecific,
+            recommended,
             picked: id === pickedId
         }));
     }
+    _composeBackendPickerItems(options, expanded) {
+        const general = options.filter((option) => !option.probeSpecific);
+        const specific = options.filter((option) => option.probeSpecific);
+        if (!specific.length) return general;
+        const groupLabel = this.host._t("backend.specificGroup");
+        const toggleItem = {
+            id: "__toggleProbeSpecific__",
+            toggleProbeSpecific: true,
+            label: `${expanded ? "$(chevron-down)" : "$(chevron-right)"} ${groupLabel}`,
+            ...(expanded ? {} : { description: specific.map((entry) => entry.label).join(" / ") })
+        };
+        if (!expanded) return [...general, toggleItem];
+        return [
+            ...general,
+            toggleItem,
+            ...specific.map((entry) => ({
+                ...entry,
+                label: `$(blank) ${entry.label}`
+            }))
+        ];
+    }
+    async _pickBackendOption(options) {
+        const placeHolder = this.host._t("native.chooseBackend");
+        const hasSpecific = options.some((option) => option.probeSpecific);
+        if (!hasSpecific) {
+            return (
+                (await this.vscode.window.showQuickPick(options, {
+                    placeHolder,
+                    matchOnDescription: true
+                })) || null
+            );
+        }
+        if (typeof this.vscode.window?.createQuickPick === "function") {
+            return new Promise((resolve) => {
+                const qp = this.vscode.window.createQuickPick();
+                qp.placeholder = placeHolder;
+                qp.matchOnDescription = true;
+                let expanded = false;
+                let manuallyExpanded = false;
+                let settled = false;
+                const finish = (choice) => {
+                    if (settled) return;
+                    settled = true;
+                    qp.hide();
+                    qp.dispose();
+                    resolve(choice || null);
+                };
+                const syncItems = (focusTarget = "") => {
+                    const items = this._composeBackendPickerItems(options, expanded);
+                    qp.items = items;
+                    if (focusTarget === "firstSpecific") {
+                        const target =
+                            items.find((item) => item.probeSpecific && item.picked) ||
+                            items.find((item) => item.probeSpecific);
+                        if (target) qp.activeItems = [target];
+                    } else if (focusTarget === "toggle") {
+                        const toggle = items.find((item) => item.toggleProbeSpecific);
+                        if (toggle) qp.activeItems = [toggle];
+                    } else if (focusTarget === "initial") {
+                        const pickedGeneral = items.find((item) => !item.toggleProbeSpecific && item.picked);
+                        const highlightSpecific = options.some(
+                            (option) => option.probeSpecific && (option.picked || option.recommended)
+                        );
+                        const active =
+                            pickedGeneral ||
+                            (highlightSpecific ? items.find((item) => item.toggleProbeSpecific) : items[0]);
+                        if (active) qp.activeItems = [active];
+                    }
+                };
+                syncItems("initial");
+                qp.onDidChangeValue?.((raw) => {
+                    const query = String(raw || "")
+                        .trim()
+                        .toLowerCase();
+                    if (!query) {
+                        if (expanded && !manuallyExpanded) {
+                            expanded = false;
+                            syncItems();
+                        }
+                        return;
+                    }
+                    const matchesSpecific = options.some(
+                        (option) =>
+                            option.probeSpecific &&
+                            `${option.displayName || ""} ${option.label || ""} ${option.id || ""}`
+                                .toLowerCase()
+                                .includes(query)
+                    );
+                    if (matchesSpecific && !expanded) {
+                        expanded = true;
+                        syncItems();
+                    }
+                });
+                qp.onDidAccept(() => {
+                    const active = qp.selectedItems?.[0] || qp.activeItems?.[0];
+                    if (!active) return finish(null);
+                    if (active.toggleProbeSpecific) {
+                        expanded = !expanded;
+                        manuallyExpanded = expanded;
+                        if (expanded && qp.value) qp.value = "";
+                        syncItems(expanded ? "firstSpecific" : "toggle");
+                        return;
+                    }
+                    finish(active);
+                });
+                qp.onDidHide(() => finish(null));
+                qp.show();
+            });
+        }
+        let expanded = false;
+        while (true) {
+            const items = this._composeBackendPickerItems(options, expanded);
+            const selected = await this.vscode.window.showQuickPick(items, {
+                placeHolder,
+                matchOnDescription: true
+            });
+            if (!selected) return null;
+            if (selected.toggleProbeSpecific) {
+                expanded = !expanded;
+                continue;
+            }
+            return selected;
+        }
+    }
     async selectBackend(preferred) {
         this.host._assertConnectionEditable({ mcu: true });
-        const config = this.vscode.workspace.getConfiguration("emberprobe");
+        const config = frontendConfiguration(this.vscode);
         const generation = this.currentGeneration();
         const options = await this._buildBackendPickerOptions({ detect: !preferred });
         if (!preferred) {
@@ -294,17 +429,31 @@ class SamplingConfiguration {
         }
         const selected = preferred
             ? options.find((option) => option.id === preferred) || options.find((option) => option.value === preferred)
-            : await this.vscode.window.showQuickPick(options, {
-                  placeHolder: this.host._t("native.chooseBackend")
-              });
+            : await this._pickBackendOption(options);
         if (!selected) return null;
         this.host._assertConnectionEditable({ mcu: true });
         if (generation !== this.currentGeneration()) return null;
-        await config.update("backend", selected.value, this.vscode.ConfigurationTarget.Workspace);
+        const fixed = readExplicitSetting(config, "backend");
+        if (fixed !== undefined && fixed !== selected.value) {
+            throw Object.assign(new Error(this.host._t("backend.explicitSelection")), {
+                code: "PROBE_CONFIGURATION_CHANGED",
+                i18nKey: "backend.explicitSelection"
+            });
+        }
+        await this.host._context.workspaceState.update(CACHE_KEYS.backend, selected.value);
+        // Workspace state updates do not emit VS Code configuration events.
+        this.host.connectionConfigurationChanged?.();
+        this.currentGeneration();
+        if (this.host._backendRouter?.usesOpenOcdEnvironment?.() === false) {
+            this.host._openOcdStatusService?.suppress?.();
+        } else {
+            this.host.refreshOpenOcdStatus?.(false);
+        }
+        this.host._postPeripheralDebugStatus?.();
         await this.host.updateView();
         return true;
     }
-    chipChoiceSettings(config = this.vscode.workspace.getConfiguration("emberprobe")) {
+    chipChoiceSettings(config = frontendConfiguration(this.vscode)) {
         return {
             generation: this.currentGeneration(),
             chip: config.get("probeRsChip", ""),
@@ -318,9 +467,10 @@ class SamplingConfiguration {
         return Object.keys(settings).every((key) => settings[key] === current[key]);
     }
     async saveChip(config, chip) {
-        await config.update("probeRsChip", chip, this.vscode.ConfigurationTarget.Workspace);
+        await savePreference(this.vscode, "probeRsChip", chip);
+        this.host.connectionConfigurationChanged?.();
         const registry = this._registry();
-        const descriptor = registry.get(configuredBackend(config, registry));
+        const descriptor = registry.get(configuredBackend(config, registry, this.host?._context?.workspaceState));
         if (descriptor?.settingKeys?.includes("probeRsChip")) this.host._notices?.clear("config", AUTO_DETECT_COMMAND);
         await this.host.updateView();
     }
@@ -334,7 +484,7 @@ class SamplingConfiguration {
         }
     }
     async detectChip(interactive) {
-        const config = this.vscode.workspace.getConfiguration("emberprobe");
+        const config = frontendConfiguration(this.vscode);
         const settings = this.chipChoiceSettings(config);
         if ((!interactive && settings.chip) || !this.canEditChip(interactive)) return null;
         const workspaceState = this.host._context.workspaceState;
@@ -373,7 +523,7 @@ class SamplingConfiguration {
         if (!workspaceState || typeof this.vscode?.workspace?.findFiles !== "function") return null;
         const currentElf = workspaceState.get(CACHE_KEYS.elfPath);
         if (!interactive && currentElf) return null;
-        const config = this.vscode.workspace.getConfiguration("emberprobe");
+        const config = frontendConfiguration(this.vscode);
         const hasCustomTarget = portable || Boolean(String(config.get("probeRsTargetDescription", "") || "").trim());
         const images = await elfImages(this.vscode);
         const { elf } = chooseElf(images, {
@@ -421,7 +571,7 @@ class SamplingConfiguration {
     }
     async selectChip() {
         this.canEditChip(true);
-        const config = this.vscode.workspace.getConfiguration("emberprobe");
+        const config = frontendConfiguration(this.vscode);
         const settings = this.chipChoiceSettings(config);
         const chips = await this.host._nativeSamplingService.listChips(settings.cwd);
         this.canEditChip(true);

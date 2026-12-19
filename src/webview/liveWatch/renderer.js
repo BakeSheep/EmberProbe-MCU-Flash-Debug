@@ -133,12 +133,7 @@ function archiveRemainingSeconds() {
 }
 function rateText(hz, bytesPerSecond) {
     if (Number.isFinite(bytesPerSecond)) samplingBytesPerSecond = Math.max(0, bytesPerSecond);
-    var text = samplingSpeedControl.formatRateText(hz, samplingBytesPerSecond, running),
-        remaining = archiveRemainingSeconds();
-    // Only a nearly full archive is worth the toolbar space.
-    if (remaining !== null && remaining < 3600)
-        text += " | " + t("lw.archiveRemaining", { time: formatElapsed(remaining * 1000) });
-    return text;
+    return samplingSpeedControl.formatRateText(hz, samplingBytesPerSecond, running);
 }
 function applyArchiveBudget(budget) {
     if (!budget || typeof budget !== "object") return;
@@ -2235,7 +2230,7 @@ window.EmberProbeMessages.connect(window, {
         if (typeof m.actualHz === "number" && running) {
             $("rate").textContent = rateText(m.actualHz, m.bytesPerSecond);
         }
-        $("rate").title = window.EmberProbeSamplingSpeedControl.rateTitle(m, requestedFrequencyHz, $("rate").title);
+        $("rate").title = samplingSpeedControl.formatRateTitle(m, requestedFrequencyHz, archiveRemainingSeconds());
         starting = false;
         updateRun();
         if (m.error && (m.key || m.message != null)) setStatusMsg(m, "error", "live");
@@ -2394,7 +2389,7 @@ var chartBackground = window.EmberProbeBackgroundIconController.create({
         state.dirty = true;
     }
 });
-var samplingSpeedControl = window.EmberProbeSamplingSpeedControl.create({ document, post, t, noticeArea });
+var samplingSpeedControl = EmberProbeSamplingSpeedControl.create({ document, post, t, noticeArea, formatElapsed });
 $("chartSettingsToggle").onclick = function () {
     setChartSettings($("chartSettingsPopup").hidden);
 };
@@ -2448,7 +2443,7 @@ window.EmberProbeMessages.connect(window, {
         applyArchiveBudget(m.archive);
         if (running && Number.isFinite(m.actualHz)) {
             $("rate").textContent = rateText(m.actualHz, m.bytesPerSecond);
-            $("rate").title = EmberProbeSamplingSpeedControl.rateTitle(m, requestedFrequencyHz, $("rate").title);
+            $("rate").title = samplingSpeedControl.formatRateTitle(m, requestedFrequencyHz, archiveRemainingSeconds());
         }
     },
     chartHistoryStatus: function (m) {

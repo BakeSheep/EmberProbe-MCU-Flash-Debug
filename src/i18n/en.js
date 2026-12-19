@@ -577,6 +577,8 @@ module.exports = Object.freeze({
     "backend.nativeProbeInventoryIncomplete":
         "USB enumeration could not confirm the selected probe. Refresh Connected probes and try again.",
     "backend.helperUnavailable": "The probe-rs helper is unavailable. Check the installation or switch to OpenOCD.",
+    "backend.explicitSelection":
+        "Remove the explicit emberprobe.backend setting in VS Code before switching hardware backends.",
     "backend.legacy":
         "The previous probe-rs sampling setting is retired. Choose a hardware backend in MCU Configuration.",
     "native.chip": "probe-rs MCU model",
@@ -591,6 +593,7 @@ module.exports = Object.freeze({
     "native.detectAmbiguousChip": "Could not determine a unique probe-rs target from {project}.",
     "backend.recommendedLabel": "{name} (Recommended)",
     "backend.specificProbesOnly": "Specific probes only",
+    "backend.specificGroup": "Probe-specific backends",
     "sb.otherConfig": "Other Configuration",
     "sb.debug": "Debug With Reset",
     "sb.attachDebug": "Debug Without Reset",

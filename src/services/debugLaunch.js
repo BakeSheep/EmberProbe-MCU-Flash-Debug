@@ -1,4 +1,5 @@
 "use strict";
+const { frontendConfiguration } = require("./frontendSettings");
 const {
     isSupportedDebugSession,
     normalizeDebugServerOptions,
@@ -146,10 +147,7 @@ class DebugLaunch {
             if (!elfPath || (usesOpenOcd && (!debuggerCfg || !mcuCore))) return warn("msg.configIncomplete");
             // Parsed before taking the probe lease, so an invalid value fails without any startup cleanup. Parsed
             // once, because the OpenOCD arguments and the adapter launch config must see the same value.
-            const rtos = resolveRtos(
-                configuration,
-                this._vscode.workspace.getConfiguration("emberprobe").get("rtos", "")
-            );
+            const rtos = resolveRtos(configuration, frontendConfiguration(this._vscode).get("rtos", ""));
             elfPath = cleanWindowsPath(elfPath);
             const { folder: workspaceFolder } = this.host._commandContext(resource);
             if (!workspaceFolder) return warn("msg.openWorkspaceForDebug");
@@ -167,7 +165,7 @@ class DebugLaunch {
             // Finish a cold start before holding the probe. Background preparation normally already
             // completed; overlap any remainder with OpenOCD/SVD resolution, never a second cold GDB.
             const warming = this.gdbWarmup?.warm(cortexTools.gdbPath);
-            const ownDebug = this._vscode.workspace.getConfiguration("emberprobe", workspaceFolder.uri);
+            const ownDebug = frontendConfiguration(this._vscode, workspaceFolder.uri);
             const images = normalizeDebugImages(configuration || {}, configuration?.cwd || workspaceFolder.uri.fsPath);
             debugFacet.validateImages?.(images, serverOptions, rtos, request);
             const pretty = resolvePrettyPrinting(
@@ -180,8 +178,7 @@ class DebugLaunch {
             );
             // Use the same OpenOCD path as programming, so debugging works when OpenOCD is not on PATH
             const configuredOpenOcdPath =
-                serverOptions.serverpath ||
-                this._vscode.workspace.getConfiguration("emberprobe").get("openocdPath", "openocd");
+                serverOptions.serverpath || frontendConfiguration(this._vscode).get("openocdPath", "openocd");
             const [resolvedSvdPath, openocdPath] = await Promise.all([
                 configuration?.svdFile || configuration?.svdPath || this.host._svdManager.pathForDebug(workspaceFolder),
                 usesOpenOcd ? this.host._resolveOpenOcdPath(configuredOpenOcdPath) : null
@@ -212,7 +209,7 @@ class DebugLaunch {
                     executable: openocdPath,
                     probe: debuggerCfg,
                     target: mcuCore,
-                    cfg: this._vscode.workspace.getConfiguration("emberprobe"),
+                    cfg: frontendConfiguration(this._vscode),
                     interactive,
                     rtos,
                     operation,
@@ -261,7 +258,7 @@ class DebugLaunch {
                             openocdPath,
                             debuggerCfg,
                             mcuCore,
-                            this._vscode.workspace.getConfiguration("emberprobe"),
+                            frontendConfiguration(this._vscode),
                             interactive,
                             rtos,
                             { ...serverOptions, request },
@@ -1035,7 +1032,7 @@ class DebugLaunch {
     }
     async prepareExternal(folder, config) {
         if (!this._vscode.workspace.isTrusted) throw new Error("Debugging requires a trusted workspace");
-        const connection = resolveExternalSettings(this._vscode.workspace.getConfiguration("emberprobe", folder.uri));
+        const connection = resolveExternalSettings(frontendConfiguration(this._vscode, folder.uri));
         if (this.commandPending || this.starting || this.managedServer || this.host._debugBridge.hasAnySession)
             throw Object.assign(new Error("Stop the active debug session before external attach"), {
                 code: "PROBE_BUSY"
@@ -1065,7 +1062,7 @@ class DebugLaunch {
                 validated
             );
             if (!tools) return undefined;
-            const own = this._vscode.workspace.getConfiguration("emberprobe", folder.uri);
+            const own = frontendConfiguration(this._vscode, folder.uri);
             const pretty = resolvePrettyPrinting(
                 validated,
                 {

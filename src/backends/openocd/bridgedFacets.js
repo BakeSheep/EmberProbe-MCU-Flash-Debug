@@ -1,4 +1,5 @@
 "use strict";
+const { frontendConfiguration } = require("../../services/frontendSettings");
 
 const { CACHE_KEYS } = require("../../cacheKeys");
 const { assertObservedFlashIdentity } = require("../../flashAuthorization");
@@ -655,7 +656,7 @@ function createBridgedRttFacet(host, config, currentConfig) {
  * transport-bridged backend (wireless, serial, or network DAP) without altering normal USB OpenOCD defaults.
  */
 function createBridgedOpenOcdFacets(host, config) {
-    const currentConfig = () => config.vscode.workspace.getConfiguration("emberprobe");
+    const currentConfig = () => frontendConfiguration(config.vscode);
     const flash = createBridgedFlashFacet(host, config, currentConfig);
     const debug = createBridgedDebugFacet(config, currentConfig);
     const rtt = createBridgedRttFacet(host, config, currentConfig);
