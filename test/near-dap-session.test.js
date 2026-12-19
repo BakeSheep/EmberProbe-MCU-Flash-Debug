@@ -565,7 +565,7 @@ class FakeNearDapDevice {
         return Buffer.from([sub, 1]);
     }
 
-    createPort() {
+    createPort(clock = null) {
         const self = this;
         let lineBuf = "";
         return {
@@ -722,19 +722,21 @@ class FakeNearDapDevice {
                 if (self.rxChunks.length) return self.rxChunks.shift();
                 return new Promise((resolve) => {
                     let done = false;
+                    const cancelTimer = () => (clock ? clock.cancel(timer) : clearTimeout(timer));
                     const waiter = (buf) => {
                         if (done) return;
                         done = true;
-                        clearTimeout(timer);
+                        cancelTimer();
                         resolve(buf);
                     };
-                    const timer = setTimeout(() => {
+                    const onTimeout = () => {
                         if (done) return;
                         done = true;
                         const idx = self.rxWaiters.indexOf(waiter);
                         if (idx >= 0) self.rxWaiters.splice(idx, 1);
                         resolve(Buffer.alloc(0));
-                    }, 5);
+                    };
+                    const timer = clock ? clock.schedule(onTimeout, 5) : setTimeout(onTimeout, 5);
                     self.rxWaiters.push(waiter);
                 });
             },
@@ -3459,7 +3461,7 @@ class FakeNearDapDevice {
                 wireless: true,
                 clock: coldClock,
                 portFactory: () => {
-                    const port = coldDevice.createPort();
+                    const port = coldDevice.createPort(coldClock);
                     const origWrite = port.write.bind(port);
                     port.write = async (data) => {
                         if (data.toString("ascii").includes("AT+E5STAT?")) {
@@ -3470,12 +3472,15 @@ class FakeNearDapDevice {
                     return port;
                 }
             });
-            const openCold = coldTransport.open();
+            let coldSettled = false;
+            const openCold = coldTransport.open().finally(() => {
+                coldSettled = true;
+            });
             try {
-                for (let elapsed = 0; elapsed < 1000 && atQueryTimes.length < 3; elapsed += 10) {
+                for (let elapsed = 0; elapsed < 2000 && !coldSettled; elapsed += 10) {
                     await coldClock.advance(10);
-                    await new Promise((r) => setImmediate(r));
                 }
+                assert.strictEqual(coldSettled, true, "cold Linux open should settle within virtual clock budget");
                 await openCold;
                 assert.strictEqual(atQueryTimes.length, 3);
                 assert.ok(
@@ -3502,7 +3507,7 @@ class FakeNearDapDevice {
                 port: "/dev/ttyUSB1",
                 wireless: false,
                 clock: wiredClock,
-                portFactory: () => wiredDevice.createPort()
+                portFactory: () => wiredDevice.createPort(wiredClock)
             });
             const wiredSecond = new NearDapTransport({
                 port: "/dev/ttyUSB1",
@@ -3531,7 +3536,15 @@ class FakeNearDapDevice {
                     }
                     return origWrite(data);
                 };
-                await wiredSecond.open(parked);
+                let parkedSettled = false;
+                const openParked = wiredSecond.open(parked).finally(() => {
+                    parkedSettled = true;
+                });
+                for (let elapsed = 0; elapsed < 500 && !parkedSettled; elapsed += 10) {
+                    await wiredClock.advance(10);
+                }
+                assert.strictEqual(parkedSettled, true, "parked wired open should settle within virtual clock budget");
+                await openParked;
                 assert.deepStrictEqual(preambleWrites, [], "parked open must skip CRLF preamble");
                 assert.strictEqual(firstAtTime, startMs, "parked open must send AT+E5STAT? without sleeping");
             } finally {
