@@ -9,9 +9,9 @@ const {
     uidBaseForTarget,
     flashSizeBaseForTarget,
     decodeCpuid
-} = require("./chip/rules");
-const { createChipParser } = require("./chip/parser");
-const { FAULT_REGS } = require("./faultInfo");
+} = require("../chip/rules");
+const { createChipParser } = require("../chip/parser");
+const { FAULT_REGS } = require("../faultInfo");
 
 const DHCSR = 0xe000edf0;
 const DCRSR = 0xe000edf4;
@@ -30,7 +30,20 @@ const SYSRESETREQ = 1 << 2;
 const VECTKEY = 0x05fa0000;
 const AIRCR_PRIGROUP = 0x700;
 const REGISTER_SELECTORS = { sp: 13, lr: 14, pc: 15, xpsr: 16, special: 20 };
-const RESET_TRANSPORT_ERRORS = new Set(["XRDAP_WRITE_FAILED", "XRDAP_STATUS", "XRDAP_IO", "XRDAP_TIMEOUT"]);
+
+const DEFAULT_OPTIONAL_READ_ERRORS = new Set(["XRDAP_ITEM", "SWD_FAULT", "NEARDAP_SWD_FAULT"]);
+const DEFAULT_RESET_TRANSPORT_ERRORS = new Set([
+    "XRDAP_WRITE_FAILED",
+    "XRDAP_STATUS",
+    "XRDAP_IO",
+    "XRDAP_TIMEOUT",
+    "SWD_WRITE_FAILED",
+    "SWD_FAULT",
+    "NEARDAP_WRITE_FAILED",
+    "NEARDAP_STATUS",
+    "NEARDAP_IO",
+    "NEARDAP_TIMEOUT"
+]);
 
 const hex = (word) => "0x" + (word >>> 0).toString(16).toUpperCase().padStart(8, "0");
 const readWord = async (memory, address) => (await memory.read(address, 4)).readUInt32LE(0);
@@ -39,11 +52,36 @@ const now = (memory) => memory.clock.monotonicMs?.() ?? memory.clock.now();
 const delay = (memory, ms) => new Promise((resolve) => memory.clock.schedule(resolve, ms));
 const failure = (code, message) => Object.assign(new Error(message), { code, retryable: false });
 
+function isOptionalReadError(memory, error) {
+    const allowed = memory.optionalReadErrorCodes || DEFAULT_OPTIONAL_READ_ERRORS;
+    return allowed instanceof Set ? allowed.has(error?.code) : Array.isArray(allowed) && allowed.includes(error?.code);
+}
+
+function isResetTransportError(memory, error) {
+    const allowed = memory.resetTransportErrorCodes || DEFAULT_RESET_TRANSPORT_ERRORS;
+    return allowed instanceof Set ? allowed.has(error?.code) : Array.isArray(allowed) && allowed.includes(error?.code);
+}
+
+function identityReads(target) {
+    return [
+        ["cpuid", CPUID_ADDR, 1],
+        ["idcode", idcodeBaseForTarget(target), 1],
+        ["uid", uidBaseForTarget(target), 3]
+    ].filter(([, address]) => address);
+}
+
+function formatIdentityWord(value, words = 1) {
+    return (value >>> 0)
+        .toString(16)
+        .toUpperCase()
+        .padStart(words * 8, "0");
+}
+
 async function optionalWord(memory, address) {
     try {
         return await readWord(memory, address);
     } catch (error) {
-        if (error.code !== "XRDAP_ITEM") throw error;
+        if (!isOptionalReadError(memory, error)) throw error;
         return null;
     }
 }
@@ -55,7 +93,7 @@ async function waitForStatus(memory, predicate, timeoutMs, reset = false) {
             const word = await optionalWord(memory, DHCSR);
             if (word !== null && predicate(word)) return word;
         } catch (error) {
-            if (!reset || !RESET_TRANSPORT_ERRORS.has(error.code)) throw error;
+            if (!reset || !isResetTransportError(memory, error)) throw error;
         }
         await delay(memory, 2);
     }
@@ -81,7 +119,10 @@ async function readCoreRegister(memory, name) {
 async function assertCortexM(memory) {
     const chip = decodeCpuid(await readWord(memory, CPUID_ADDR));
     if (!chip?.core?.startsWith("Cortex-M"))
-        throw failure("XRDAP_UNSUPPORTED_TARGET", "The target CPUID does not identify a supported Cortex-M");
+        throw failure(
+            memory.unsupportedTargetErrorCode || "XRDAP_UNSUPPORTED_TARGET",
+            "The target CPUID does not identify a supported Cortex-M"
+        );
 }
 
 async function resetRun(memory) {
@@ -95,7 +136,7 @@ async function resetRun(memory) {
             await memory.writeWord(AIRCR, VECTKEY | (aircr & AIRCR_PRIGROUP) | SYSRESETREQ);
         } catch (error) {
             // The reset can interrupt its own acknowledgment. Poll for the transition without resending it.
-            if (!RESET_TRANSPORT_ERRORS.has(error.code)) throw error;
+            if (!isResetTransportError(memory, error)) throw error;
         }
         return await waitForStatus(memory, (word) => (word & S_RESET_ST) !== 0, 500, true);
     } finally {
@@ -114,7 +155,20 @@ async function controlCortexM(memory, action) {
     return { state: stateOf(await changeHaltState(memory, halt)) };
 }
 
-async function readChipInfoXrDap(memory, { target, clockHz, canWrite }) {
+async function readBatchedRegisters(memory, entries) {
+    const active = entries.filter(([address]) => address);
+    if (!active.length || typeof memory.readRanges !== "function") return null;
+    try {
+        const buffers = await memory.readRanges(active.map(([address, count]) => ({ address, size: count * 4 })));
+        if (!Array.isArray(buffers) || buffers.length !== active.length) return null;
+        return new Map(active.map(([address], index) => [address, buffers[index]]));
+    } catch (error) {
+        if (!isOptionalReadError(memory, error)) throw error;
+        return null;
+    }
+}
+
+async function readChipInfo(memory, { target, clockHz, canWrite, probeName = "SWD" }) {
     const parser = createChipParser(target);
     const reads = [
         [CPUID_ADDR, 1],
@@ -125,22 +179,38 @@ async function readChipInfoXrDap(memory, { target, clockHz, canWrite }) {
         [ROM_PIDR0_ADDR, 4],
         [ROM_CIDR_ADDR, 4]
     ];
-    for (const [address, count] of reads) {
-        if (!address) continue;
-        try {
-            const bytes = await memory.read(address, count * 4);
+    const batched = await readBatchedRegisters(memory, [...reads, [DHCSR, 1]]);
+    let status = null;
+    if (batched) {
+        for (const [address, count] of reads) {
+            if (!address) continue;
+            const bytes = batched.get(address);
+            if (!bytes) continue;
             parser.acceptMemory(
                 address,
                 Array.from({ length: count }, (_, index) => bytes.readUInt32LE(index * 4))
             );
-        } catch (error) {
-            if (error.code !== "XRDAP_ITEM") throw error;
         }
+        const dhcsrBytes = batched.get(DHCSR);
+        status = dhcsrBytes ? dhcsrBytes.readUInt32LE(0) : null;
+    } else {
+        for (const [address, count] of reads) {
+            if (!address) continue;
+            try {
+                const bytes = await memory.read(address, count * 4);
+                parser.acceptMemory(
+                    address,
+                    Array.from({ length: count }, (_, index) => bytes.readUInt32LE(index * 4))
+                );
+            } catch (error) {
+                if (!isOptionalReadError(memory, error)) throw error;
+            }
+        }
+        status = await optionalWord(memory, DHCSR);
     }
-    const status = await optionalWord(memory, DHCSR);
     const targetState = status === null ? "unknown" : stateOf(status);
     const info = {
-        probeName: "XR-DAP",
+        probeName,
         targetName: target,
         transport: "SWD",
         endian: "little",
@@ -164,20 +234,44 @@ async function exceptionHandler(memory, xpsr) {
     return handler === null ? "" : hex(handler);
 }
 
-async function readFaultInfoXrDap(memory, canWrite) {
+async function readFaultInfo(memory, canWrite, { probeLabel = "Cortex-M" } = {}) {
     const values = {};
     const registers = {};
-    await assertCortexM(memory);
-    const targetState = stateOf(await readWord(memory, DHCSR));
-    for (const [name, address] of Object.entries(FAULT_REGS)) {
-        const value = await optionalWord(memory, address);
-        if (value !== null) {
+    const faultEntries = Object.entries(FAULT_REGS);
+    const batched = await readBatchedRegisters(memory, [
+        [CPUID_ADDR, 1],
+        [DHCSR, 1],
+        ...faultEntries.map(([, address]) => [address, 1])
+    ]);
+    let targetState;
+    if (batched) {
+        const chip = decodeCpuid(batched.get(CPUID_ADDR).readUInt32LE(0));
+        if (!chip?.core?.startsWith("Cortex-M"))
+            throw failure(
+                memory.unsupportedTargetErrorCode || "XRDAP_UNSUPPORTED_TARGET",
+                "The target CPUID does not identify a supported Cortex-M"
+            );
+        targetState = stateOf(batched.get(DHCSR).readUInt32LE(0));
+        for (const [name, address] of faultEntries) {
+            const bytes = batched.get(address);
+            if (!bytes) continue;
+            const value = bytes.readUInt32LE(0);
             values[name] = value;
             registers[name] = hex(value);
         }
+    } else {
+        await assertCortexM(memory);
+        targetState = stateOf(await readWord(memory, DHCSR));
+        for (const [name, address] of faultEntries) {
+            const value = await optionalWord(memory, address);
+            if (value !== null) {
+                values[name] = value;
+                registers[name] = hex(value);
+            }
+        }
     }
     if (values.cfsr === undefined && values.hfsr === undefined)
-        throw failure("FAULT_READ_FAILED", "The XR-DAP target did not return its fault registers");
+        throw failure("FAULT_READ_FAILED", `The ${probeLabel} target did not return its fault registers`);
     const result = {
         targetState,
         registers,
@@ -217,4 +311,10 @@ async function readFaultInfoXrDap(memory, canWrite) {
     return result;
 }
 
-module.exports = { controlCortexM, readChipInfoXrDap, readFaultInfoXrDap };
+module.exports = {
+    controlCortexM,
+    readChipInfo,
+    readFaultInfo,
+    identityReads,
+    formatIdentityWord
+};

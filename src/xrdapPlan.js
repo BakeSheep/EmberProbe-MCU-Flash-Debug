@@ -1,93 +1,33 @@
 "use strict";
 
 const { MAX_COMPOSITE_BYTES } = require("./dwarf/layoutLimits");
-const { SIDEBAR_INTERVAL_MS } = require("./services/multiRatePlan");
+const {
+    DEFAULT_UNLIMITED_PERIOD_US,
+    addressInRanges,
+    alignedReadChunks,
+    mergeOverlappingRanges,
+    gcd,
+    subscriptionTiming
+} = require("./sampling/streamReadPlan");
 
 const MAX_XRDAP_ITEMS = 32;
 const ALLOWED_SCALAR_SIZES = new Set([1, 2, 4, 8]);
-const DEFAULT_UNLIMITED_PERIOD_US = 200;
-const MIN_PERIOD_US = 10;
-const MAX_PERIOD_US = 10_000_000;
-const SIDEBAR_PERIOD_US = SIDEBAR_INTERVAL_MS * 1000;
 const unsupported = (reason) => ({ supported: /** @type {const} */ (false), reason });
 
 function isXrDapMemoryAp(ap) {
     return Number.isInteger(ap) && ap >= 0 && ap <= 255;
 }
 
-function clampPeriodUs(value, fallback = DEFAULT_UNLIMITED_PERIOD_US) {
-    const num = Number(value);
-    if (!Number.isFinite(num)) return fallback;
-    return Math.min(MAX_PERIOD_US, Math.max(MIN_PERIOD_US, Math.round(num)));
-}
-
-function addressInRanges(address, size, ramSectionRanges) {
-    if (!Array.isArray(ramSectionRanges) || !ramSectionRanges.length) return true;
-    const end = address + size;
-    return ramSectionRanges.some(
-        (range) =>
-            range &&
-            Number.isFinite(range.start) &&
-            Number.isFinite(range.end) &&
-            address >= range.start &&
-            end <= range.end
-    );
-}
-
-function* alignedReadChunks(address, size, ap, maxWidth = 8) {
-    let offset = 0;
-    while (offset < size) {
-        const at = address + offset;
-        const remaining = size - offset;
-        let chunkSize = 1;
-        if (at % 4 === 0 && remaining >= 4) chunkSize = remaining >= 8 && maxWidth === 8 ? 8 : 4;
-        else if (at % 2 === 0 && remaining >= 2) chunkSize = 2;
-        yield { ap, size: chunkSize, addr: at, offset };
-        offset += chunkSize;
-    }
-}
-
-function gcd(a, b) {
-    while (b) {
-        const remainder = a % b;
-        a = b;
-        b = remainder;
-    }
-    return a;
-}
-
-function subscriptionTiming(hz, hasGraph, hasSidebar, unlimited, unlimitedPeriodUs) {
-    if (!hasGraph) return { periodUs: SIDEBAR_PERIOD_US, graphDiv: 1, sidebarDiv: 1 };
-    const sidebarHz = 1000 / SIDEBAR_INTERVAL_MS;
-    if (!unlimited && hasSidebar && hz < sidebarHz) {
-        // Frequencies are specified in tenths of a hertz. Use a base tick that services both rates.
-        const graphTenths = Math.max(1, Math.round(hz * 10));
-        const sidebarTenths = Math.round(sidebarHz * 10);
-        const common = gcd(graphTenths, sidebarTenths);
-        const sidebarDiv = graphTenths / common;
-        return {
-            periodUs: clampPeriodUs(SIDEBAR_PERIOD_US / sidebarDiv),
-            graphDiv: sidebarTenths / common,
-            sidebarDiv
-        };
-    }
-    const periodUs = unlimited ? clampPeriodUs(unlimitedPeriodUs) : clampPeriodUs(1_000_000 / hz, 33333);
-    return { periodUs, graphDiv: 1, sidebarDiv: Math.ceil(SIDEBAR_PERIOD_US / periodUs) };
-}
-
 // Compile the union of overlapping ranges. Each chunk records a common divisor of its consumers'
 // rates so a whole logical value can always be assembled from one probe frame.
+/**
+ * @param {Array<{ name: string, address: number, size: number, graphDiv: number, sidebarDiv: number }>} watches
+ * @param {number} memoryAp
+ * @param {number} maxItems
+ * @param {number} maxWidth
+ */
 function planChunks(watches, memoryAp, maxItems, maxWidth) {
-    const groups = [];
-    const sorted = [...watches].sort((left, right) => left.address - right.address);
-    for (const watch of sorted) {
-        const end = watch.address + watch.size;
-        const previous = groups.at(-1);
-        if (previous && watch.address < previous.end) {
-            previous.end = Math.max(previous.end, end);
-            previous.watches.push(watch);
-        } else groups.push({ start: watch.address, end, watches: [watch] });
-    }
+    const groups = mergeOverlappingRanges(watches);
 
     const items = [];
     const reads = [];

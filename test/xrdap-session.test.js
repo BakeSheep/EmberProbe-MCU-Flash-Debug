@@ -963,14 +963,22 @@ function testRateTitleXrDapFormatting() {
     });
     assert.strictEqual(freqInput.max, "100000");
     assert.strictEqual(ctrl.formatRateText(5000, 20000, true), "XR-DAP | 20.0kb/s | 5000.0Hz");
+    assert.strictEqual(ctrl.formatRateText(10000, 40000, true), "XR-DAP | 40.0kb/s | 10000.0Hz");
+    assert.strictEqual(ctrl.formatRateText(10001, 40004, true), "XR-DAP | 40.0kb/s | 10.0kHz");
+    assert.strictEqual(ctrl.formatRateText(25600, 102400, true), "XR-DAP | 102.4kb/s | 25.6kHz");
     ctrl.receiveStatus({
         backend: "xrdap",
         running: true,
         xrdapDroppedFrames: 1,
         xrdapSkippedTicks: 5,
-        xrdapFailedValues: 12
+        xrdapFailedValues: 12,
+        telemetryMetrics: [{ id: "link", label: "Link", value: "USB", inline: true }]
     });
-    assert.strictEqual(ctrl.formatRateText(4900, 19600, true), "XR-DAP | 19.6kb/s | 4900.0Hz | drop:1 skip:5 fail:12");
+    assert.strictEqual(
+        ctrl.formatRateText(4900, 19600, true),
+        "XR-DAP | 19.6kb/s | 4900.0Hz",
+        "rate bar hides drop/skip/fail counters and inline telemetry metrics"
+    );
 }
 
 async function testSessionStatsReportsXrDapItemLimitAndOverflow() {

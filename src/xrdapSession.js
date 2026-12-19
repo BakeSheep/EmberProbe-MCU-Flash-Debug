@@ -10,20 +10,18 @@ const { RuntimeObjectReader } = require("./services/runtimeObjectReader");
 const { SIDEBAR_INTERVAL_MS } = require("./services/multiRatePlan");
 const { validatePeripheralRequest } = require("./memoryWrite");
 const { sameTarget, targetMismatchError } = require("./chip/targetIdentity");
-const { CPUID_ADDR, idcodeBaseForTarget, uidBaseForTarget } = require("./chip/rules");
 const { validateWritePreconditions, verifyWritePreconditions } = require("./writePreconditions");
 const { assertSidebarWriteCurrent } = require("./writeAccess");
 const { transactXrDapRtt } = require("./xrdapRtt");
 const { MAX_TARGET_TRANSACTION_MS } = require("./rttTarget");
-const { controlCortexM, readChipInfoXrDap, readFaultInfoXrDap } = require("./xrdapCore");
-
-function identityReads(target) {
-    return [
-        ["cpuid", CPUID_ADDR, 1],
-        ["idcode", idcodeBaseForTarget(target), 1],
-        ["uid", uidBaseForTarget(target), 3]
-    ].filter(([, address]) => address);
-}
+const {
+    controlCortexM,
+    readChipInfo,
+    readFaultInfo,
+    identityReads,
+    formatIdentityWord
+} = require("./hardware/cortexMCore");
+const { validateScalarWriteItems } = require("./sampling/streamWriteOps");
 
 const CAP_WRITE = 1 << 1;
 const CAP_SAMPLE = 1 << 2;
@@ -40,7 +38,6 @@ const MAX_PENDING_HOST_FRAMES = 32;
 const SUB_START_COMMAND = 0x83;
 const STATUS_NO_TARGET = 0x04;
 const FALLBACK_CLOCK_HZ = 4_000_000;
-const ALLOWED_SCALAR_BYTES = new Set([1, 2, 4, 8]);
 
 function staticReadBytes(res, size) {
     if (!res || res.status !== 0) return null;
@@ -60,26 +57,9 @@ function staticReadBytes(res, size) {
 }
 
 function validateXrDapWriteItems(items) {
-    if (items.length > 64)
-        throw Object.assign(new Error("At most 64 variables can be written at once"), { code: "INVALID_PARAMS" });
-    return items.map((item, idx) => {
-        const addr = item?.address;
-        const bytes = item?.bytes ? Buffer.from(item.bytes) : null;
-        const size = bytes ? bytes.length : 0;
-        const align = size === 8 ? 4 : size;
-        if (
-            !item?.name ||
-            !Number.isInteger(addr) ||
-            addr < 0 ||
-            addr + size > 0x100000000 ||
-            !ALLOWED_SCALAR_BYTES.has(size) ||
-            addr % align !== 0
-        ) {
-            throw Object.assign(new Error(`Unsupported XRDAP write item: ${item?.name || idx}`), {
-                code: "XRDAP_UNSUPPORTED_WRITE_ITEM"
-            });
-        }
-        return { name: item.name, size, address: addr >>> 0, bytes };
+    return validateScalarWriteItems(items, {
+        errorCode: "XRDAP_UNSUPPORTED_WRITE_ITEM",
+        label: "XRDAP write"
     });
 }
 
@@ -99,13 +79,6 @@ function* writeBatches(plan, ap, maxItems, maxWidth, recheckEachItem) {
         }
     }
     if (batch.length) yield batch;
-}
-
-function formatIdentityWord(value, words = 1) {
-    return (value >>> 0)
-        .toString(16)
-        .toUpperCase()
-        .padStart(words * 8, "0");
 }
 
 class XrDapSamplingSession {
@@ -1038,12 +1011,21 @@ class XrDapSamplingSession {
 
     readChipInfo() {
         const epoch = this.targetEpoch;
-        return this._enqueue(() => readChipInfoXrDap(this._nativeMemory(epoch, 2500), this));
+        return this._enqueue(() =>
+            readChipInfo(this._nativeMemory(epoch, 2500), {
+                target: this.target,
+                clockHz: this.clockHz,
+                canWrite: this.canWrite,
+                probeName: "XR-DAP"
+            })
+        );
     }
 
     readFaultInfo() {
         const epoch = this.targetEpoch;
-        return this._enqueue(() => readFaultInfoXrDap(this._nativeMemory(epoch, 2500), this.canWrite));
+        return this._enqueue(() =>
+            readFaultInfo(this._nativeMemory(epoch, 2500), this.canWrite, { probeLabel: "XR-DAP" })
+        );
     }
 
     controlTarget(action) {
