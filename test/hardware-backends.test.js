@@ -556,6 +556,79 @@ function mockSession(options, overrides = {}) {
     );
 
     await scenario(
+        "samplingWorker parks quiet AT handle on stop, reattaches a fresh session, retries once on IO error, and closes on releaseIdle",
+        async () => {
+            const port = createFakeWorkerPort();
+            const startSerials = [];
+            const closedHandles = [];
+            const handlersBySession = [];
+            let failFirstReattachedStart = false;
+            let sessionIndex = 0;
+
+            samplingWorker.run(port, { backendId: "mock-park", port: "/dev/ttyUSB1" }, (_opts, handlers) => {
+                const idx = ++sessionIndex;
+                handlersBySession.push(handlers);
+                return {
+                    capabilities: { drainOnStop: true },
+                    async start(idleSerial = null) {
+                        startSerials.push({ idx, idleSerial });
+                        if (idleSerial && failFirstReattachedStart) {
+                            failFirstReattachedStart = false;
+                            throw Object.assign(new Error("stale handle"), { code: "NEARDAP_IO" });
+                        }
+                        return true;
+                    },
+                    async stop(opts = {}) {
+                        if (opts.park) {
+                            const handle = { id: idx, closeIdle: () => closedHandles.push(idx) };
+                            opts.park(handle);
+                        }
+                        return true;
+                    }
+                };
+            });
+
+            // 1. Cold start -> stop with parkIdle parks handle #1.
+            port.emitHost({ id: 1, method: "start", args: [] });
+            await new Promise((r) => setImmediate(r));
+            port.emitHost({ id: 2, method: "stop", args: [{ parkIdle: true }] });
+            await new Promise((r) => setImmediate(r));
+            const stop1 = port.sent.find((m) => m.id === 2);
+            assert.strictEqual(stop1?.result, true);
+            assert.strictEqual(stop1?.parked, true);
+
+            // 2. Reattach creates fresh session #2 using handle #1; stale events from session #1 are ignored.
+            port.emitHost({ reattach: true, options: { backendId: "mock-park", port: "/dev/ttyUSB1" } });
+            handlersBySession[0].onError(new Error("stale"));
+            port.emitHost({ id: 3, method: "start", args: [] });
+            await new Promise((r) => setImmediate(r));
+            assert.strictEqual(startSerials[0].idleSerial, null);
+            assert.strictEqual(startSerials[1].idx, 2);
+            assert.strictEqual(startSerials[1].idleSerial?.id, 1);
+            assert.ok(!port.sent.some((m) => m.event === "onError"));
+
+            // 3. Stop parks handle #2; reattach with NEARDAP_IO retries once with a fresh open (session #4).
+            port.emitHost({ id: 4, method: "stop", args: [{ parkIdle: true }] });
+            await new Promise((r) => setImmediate(r));
+            failFirstReattachedStart = true;
+            port.emitHost({ reattach: true, options: { backendId: "mock-park", port: "/dev/ttyUSB1" } });
+            port.emitHost({ id: 5, method: "start", args: [] });
+            await new Promise((r) => setImmediate(r));
+            assert.strictEqual(startSerials[2].idx, 3);
+            assert.strictEqual(startSerials[2].idleSerial?.id, 2);
+            assert.strictEqual(startSerials[3].idx, 4);
+            assert.strictEqual(startSerials[3].idleSerial, null);
+
+            // 4. Stop parks handle #4; releaseIdle closes it synchronously without touching active ops.
+            port.emitHost({ id: 6, method: "stop", args: [{ parkIdle: true }] });
+            await new Promise((r) => setImmediate(r));
+            assert.deepStrictEqual(closedHandles, []);
+            port.emitHost({ releaseIdle: true });
+            assert.deepStrictEqual(closedHandles, [4]);
+        }
+    );
+
+    await scenario(
         "LiveWatchController automatically falls back from overlay to primary on recoverable overlay error and processes batched frames",
         async () => {
             const registry = new BackendRegistry();

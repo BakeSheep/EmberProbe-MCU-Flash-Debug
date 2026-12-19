@@ -194,7 +194,7 @@ function createProvider() {
         assert.strictEqual(slider.max, "4");
         assert.strictEqual(doc.getElementById("frequency").value, "30");
 
-        // A nearly full archive shows its remaining time and warns at 10 min and again at 1 min.
+        // A nearly full archive keeps remaining time out of the rate text (shown in tooltip) and warns at 10 min and 1 min.
         graph.send({ type: "liveStatus", running: true, actualHz: 900, bytesPerSecond: 64000 });
         const values = (remainingSeconds) =>
             graph.send({
@@ -206,8 +206,10 @@ function createProvider() {
             });
         values(7200);
         assert.strictEqual(rate.textContent, "64.0kb/s | 900.0Hz", "a distant limit stays out of the toolbar");
+        assert.strictEqual(rate.title.includes("archive"), false);
         values(1800);
-        assert.strictEqual(rate.textContent, "64.0kb/s | 900.0Hz | archive 30:00 left");
+        assert.strictEqual(rate.textContent, "64.0kb/s | 900.0Hz", "rate bar hides archive countdown");
+        assert.ok(rate.title.includes("archive 30:00 left"), "tooltip retains archive remaining time");
         const archive = () => doc.querySelector('#lwNotice [data-notice-id="archive"]');
         assert.strictEqual(archive(), null);
         values(590);
@@ -220,8 +222,23 @@ function createProvider() {
         values(45);
         assert.ok(archive().textContent.includes("reach its limit in 00:45"));
         values(5000);
+        assert.strictEqual(rate.title.includes("archive"), false, "raising the limit clears archive tooltip suffix");
         values(400);
         assert.ok(archive().textContent.includes("reach its limit in 06:40"), "raising the limit re-arms the warnings");
+        graph.send({
+            type: "chartValues",
+            samples: [],
+            actualHz: 12500,
+            bytesPerSecond: 200000,
+            activeBackend: { id: "near-dap", label: "Near-DAP" },
+            telemetryMetrics: [{ id: "link", label: "Link", value: "SLE 4M", inline: true }],
+            archive: { usedBytes: 1, maxBytes: 2, bytesPerSecond: 1, remainingSeconds: 300 }
+        });
+        assert.strictEqual(
+            rate.textContent,
+            "Near-DAP | 200.0kb/s | 12.5kHz",
+            "rate bar shows only backend, kb/s and kHz above 10kHz"
+        );
         graph.send({ type: "liveStatus", running: false, actualHz: 0, bytesPerSecond: 0 });
         assert.strictEqual(rate.textContent, "0.0kb/s | 0.0Hz", "stopped sampling shows no archive estimate");
         graph.assertHealthy();

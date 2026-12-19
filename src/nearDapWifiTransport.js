@@ -4,14 +4,11 @@ const net = require("net");
 const { SYSTEM_CLOCK } = require("./samplingClock");
 const { nearDapError } = require("./nearDapTransport");
 const {
+    BIN_PROTO_VERSION,
     BIN_STREAM_DEFAULT_BATCH_BYTES,
     BIN_STREAM_MAX_PAYLOAD,
     DAP_PACKET_SIZE,
     DEFAULT_WIFI_PORT,
-    FW_FEAT_ATOMIC_CMD,
-    FW_FEAT_STREAM_MEM_BATCH,
-    FW_FEAT_STREAM_MEM_OP,
-    FW_FEAT_TIMESTAMP,
     STREAM_FLAG_AUTO_ATTACH,
     STREAM_MEM_OP_READ,
     STREAM_MEM_OP_WRITE,
@@ -24,6 +21,8 @@ const {
     STREAM_SUBCMD_STOP,
     TCP_REQ_TYPE,
     TCP_RSP_TYPE,
+    TCP_STATUS_REQ_TYPE,
+    TCP_STATUS_RSP_TYPE,
     TCP_STREAM_CTRL_REQ_TYPE,
     TCP_STREAM_CTRL_RSP_TYPE,
     TCP_STREAM_DATA_TYPE,
@@ -33,14 +32,13 @@ const {
     encodeStreamMemOpReq,
     encodeStreamStartReq,
     encodeTcpDapPacket,
+    parseBinStatus,
     parseNearDapWifiHost,
     parseStreamMemBatchRsp,
     parseStreamMemOpRsp,
     parseStreamStartRsp,
     parseStreamTargetStats
 } = require("./nearDapProtocol");
-
-const NEARDAP_SERIAL_RE = /^NEARDAP-([0-9A-F]{12})$/i;
 
 /**
  * Resolves Wi-Fi endpoint host and port from flexible session/transport options.
@@ -79,6 +77,7 @@ class NearDapWifiTransport {
      *   port?: number,
      *   connectTimeoutMs?: number,
      *   ioTimeoutMs?: number,
+     *   expectedLocalMac?: string,
      *   clock?: typeof SYSTEM_CLOCK,
      *   socketFactory?: (opts: { host: string, port: number }) => any,
      *   onStreamData?: (seq: number, payload: Buffer, rxMs: number) => void,
@@ -86,6 +85,7 @@ class NearDapWifiTransport {
      * }} options
      */
     constructor(options = {}) {
+        this.expectedLocalMac = options.expectedLocalMac || "";
         const resolved = resolveWifiEndpoint(options);
         this.host = resolved.host;
         this.port = resolved.port;
@@ -112,8 +112,8 @@ class NearDapWifiTransport {
         this.packetCount = 1;
         this.serialNumber = `NEARDAP-WIFI-${this.host}`;
         this.targetMac = "";
-        this.dapCapabilities = 0;
         this.features = 0;
+        this._rawStatus = null;
         this.lastStatus = null;
         this.streamRxFrames = 0;
         this.streamRxBytes = 0;
@@ -142,38 +142,43 @@ class NearDapWifiTransport {
     }
 
     _buildStatus() {
+        const raw = this._rawStatus;
         return {
-            protoVer: 2,
-            flags: 0x80,
-            sleEnabled: false,
+            protoVer: raw?.protoVer ?? BIN_PROTO_VERSION,
+            flags: raw?.flags ?? 0x80,
+            sleEnabled: raw?.sleEnabled ?? false,
             connected: this.isOpen,
-            hostReady: this.isOpen,
-            peerPinned: false,
-            advertising: false,
-            scanning: false,
-            pipelined: false,
-            streamSupported: true,
+            linkReady: this.isOpen,
+            peerPinned: raw?.peerPinned ?? false,
+            advertising: raw?.advertising ?? false,
+            scanning: raw?.scanning ?? false,
+            pipelined: raw?.pipelined ?? false,
+            streamSupported: raw ? raw.streamSupported : true,
             packetSize: this.packetSize,
-            baudrate: 0,
-            savedMode: "WIFI",
-            activeRole: "WIFI",
-            linkState: this.isOpen ? "READY" : "IDLE",
+            baudrate: raw?.baudrate ?? 0,
+            boardMode: raw?.boardMode || "WIFI",
+            sleLinkSide: raw?.sleLinkSide || "NONE",
+            wifiSaved: raw?.wifiSaved ?? true,
+            linkState: this.isOpen ? "READY" : "OFF",
             txPhy: "WIFI",
-            mcs: 0,
-            connInterval: 0,
-            connIntervalMs: 0,
-            mtuSize: BIN_STREAM_MAX_PAYLOAD,
-            localMac: "",
-            peerMac: this.targetMac,
-            pinnedMac: "",
-            fwVersion: "",
-            gitSha: "",
-            maxStreamVars: 0,
-            swdOwner: this.isOpen ? "WIFI" : "NONE",
-            sleRssi: null,
+            mcs: raw?.mcs ?? 0,
+            connInterval: raw?.connInterval ?? 0,
+            connIntervalMs: raw?.connIntervalMs ?? 0,
+            mtuSize: raw?.mtuSize || BIN_STREAM_MAX_PAYLOAD,
+            localMac: this.targetMac,
+            peerMac: "",
+            pinnedMac: raw?.pinnedMac || "",
+            fwVersion: raw?.fwVersion || "",
+            gitSha: raw?.gitSha || "",
+            maxStreamVars: raw?.maxStreamVars ?? 0,
+            swdOwner: raw?.swdOwner || (this.isOpen ? "WIFI" : "NONE"),
+            sleRssi: raw?.sleRssi ?? null,
             features: this.features,
-            wifiState: this.isOpen ? "READY" : "OFF",
-            wifiRssi: null,
+            wifiState: this.isOpen ? raw?.wifiState || "READY" : "OFF",
+            wifiRssi: raw?.wifiRssi ?? null,
+            wifiIp: raw?.wifiIp || this.host,
+            wifiEndpoint: this.isOpen ? `${this.host}:${this.port}` : "",
+            recommendedPipeline: raw?.recommendedPipeline ?? 1,
             wifiHost: this.host,
             wifiPort: this.port
         };
@@ -188,9 +193,7 @@ class NearDapWifiTransport {
         this._attachSocketListeners(socket);
 
         try {
-            await this._probeDapInfo();
-            this.lastStatus = this._buildStatus();
-            return this.lastStatus;
+            return await this._queryWifiStatus();
         } catch (error) {
             await this.close().catch(() => {});
             throw error;
@@ -351,45 +354,24 @@ class NearDapWifiTransport {
         }
     }
 
-    async _probeDapInfo() {
-        const pktSizeRsp = await this.dapExchange(Buffer.from([0x00, 0xff]));
-        if (pktSizeRsp && pktSizeRsp.length >= 4 && pktSizeRsp[0] === 0x00 && pktSizeRsp[1] === 2) {
-            const sz = pktSizeRsp.readUInt16LE(2);
-            if (sz >= 64 && sz <= BIN_STREAM_MAX_PAYLOAD) this.packetSize = sz;
+    async _queryWifiStatus() {
+        const rsp = await this._exchange(TCP_STATUS_REQ_TYPE, TCP_STATUS_RSP_TYPE, Buffer.alloc(0), this.ioTimeoutMs);
+        const parsed = parseBinStatus(rsp);
+        if (this.expectedLocalMac && parsed.localMac !== this.expectedLocalMac)
+            throw nearDapError("NEARDAP_BOARD_CHANGED", "Near-DAP Wi-Fi board changed", {
+                i18nKey: "neardap.boardChanged"
+            });
+        if (parsed.packetSize >= 64 && parsed.packetSize <= BIN_STREAM_MAX_PAYLOAD) {
+            this.packetSize = parsed.packetSize;
         }
-        try {
-            const serRsp = await this.dapExchange(Buffer.from([0x00, 0x03]));
-            if (serRsp && serRsp.length >= 2 && serRsp[0] === 0x00 && serRsp[1] > 0) {
-                const len = Math.min(serRsp[1], serRsp.length - 2);
-                const text = serRsp
-                    .subarray(2, 2 + len)
-                    .toString("ascii")
-                    .replace(/\0+$/, "")
-                    .trim();
-                if (text) {
-                    this.serialNumber = text;
-                    const match = NEARDAP_SERIAL_RE.exec(text);
-                    if (match) this.targetMac = match[1].toUpperCase();
-                }
-            }
-        } catch {
-            // Optional metadata; ignore if firmware omits serial number.
+        this.features = parsed.features;
+        if (parsed.localMac && parsed.localMac !== "000000000000") {
+            this.targetMac = parsed.localMac;
+            this.serialNumber = `NEARDAP-${parsed.localMac}`;
         }
-        try {
-            const capRsp = await this.dapExchange(Buffer.from([0x00, 0xf0]));
-            if (capRsp && capRsp.length >= 3 && capRsp[0] === 0x00 && capRsp[1] >= 1) {
-                this.dapCapabilities = capRsp[2];
-                let feat = 0;
-                if ((this.dapCapabilities & 0x10) !== 0) feat |= FW_FEAT_ATOMIC_CMD;
-                if ((this.dapCapabilities & 0x20) !== 0) feat |= FW_FEAT_TIMESTAMP;
-                // v0.2+ Near-DAP firmware advertises both ATOMIC_COMMANDS (0x10) and TEST_DOMAIN_TIMER (0x20).
-                // Probe 0x05 batch support optimistically on v0.2+ Wi-Fi; older firmware replies 2-byte PARAM_ERR cleanly.
-                if ((this.dapCapabilities & 0x30) === 0x30) feat |= FW_FEAT_STREAM_MEM_OP | FW_FEAT_STREAM_MEM_BATCH;
-                this.features = feat;
-            }
-        } catch {
-            // Optional capability probe; keep features=0 on legacy firmware.
-        }
+        this._rawStatus = parsed;
+        this.lastStatus = this._buildStatus();
+        return this.lastStatus;
     }
 
     _exchange(reqType, expectedRspType, payload, timeoutMs = this.ioTimeoutMs, expectedSubcmd = null) {
@@ -451,6 +433,7 @@ class NearDapWifiTransport {
     }
 
     async queryStatus() {
+        if (this.isOpen) return this._queryWifiStatus();
         this.lastStatus = this._buildStatus();
         return this.lastStatus;
     }

@@ -1669,6 +1669,15 @@
         });
         quick.index = Math.min(quick.index, Math.max(0, quick.visible.length - 1));
         list.setAttribute("aria-multiselectable", String(!!quick.settings.canPickMany));
+        function renderQuickLabel(label) {
+            return String(label || "")
+                .split(/(\$\([a-z0-9-]+\))/gi)
+                .map(function (part) {
+                    var match = /^\$\(([a-z0-9-]+)\)$/i.exec(part);
+                    return match ? icon(match[1]) : esc(part);
+                })
+                .join("");
+        }
         list.innerHTML = quick.visible
             .map(function (item, index) {
                 return (
@@ -1685,7 +1694,7 @@
                           ">"
                         : "") +
                     '<span class="quick-label">' +
-                    esc(item.label) +
+                    renderQuickLabel(item.label) +
                     "</span>" +
                     (item.description ? '<span class="p-category">' + esc(item.description) + "</span>" : "") +
                     (item.detail ? '<span class="p-key">' + esc(item.detail) + "</span>" : "") +

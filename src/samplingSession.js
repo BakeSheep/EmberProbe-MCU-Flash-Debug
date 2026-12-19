@@ -15,28 +15,36 @@ const {
 const DEFAULT_WORKER_PATH = path.join(__dirname, "samplingWorker.js");
 class SamplingSession {
     constructor(options, handlers = {}, workerPath = DEFAULT_WORKER_PATH) {
-        this.options = options;
+        const { idleKeepAlive = null, ...workerOptions } = options || {};
+        this.options = workerOptions;
         this.handlers = handlers;
-        this.mode = options.mode === "debug" ? "debug" : "standalone";
-        this.workerFactoryId = resolveWorkerBackendId(options);
+        this._idleKeepAlive = idleKeepAlive;
+        this._startFailed = false;
+        this._disconnected = false;
+        this.mode = workerOptions.mode === "debug" ? "debug" : "standalone";
+        this.workerFactoryId = resolveWorkerBackendId(workerOptions);
         this.backendId =
-            String(options?.backendId || options?.samplingBackend || options?.backend || this.workerFactoryId).trim() ||
-            this.workerFactoryId;
-        if (workerPath === DEFAULT_WORKER_PATH && options?.workerFactoryId) {
+            String(
+                workerOptions?.backendId ||
+                    workerOptions?.samplingBackend ||
+                    workerOptions?.backend ||
+                    this.workerFactoryId
+            ).trim() || this.workerFactoryId;
+        if (workerPath === DEFAULT_WORKER_PATH && workerOptions?.workerFactoryId) {
             assertWorkerSessionFactory(this.workerFactoryId);
         }
         const defaults = getWorkerSessionDefaults(this.workerFactoryId);
         const optionPolicy = {
-            ...(options.sessionPolicy || {}),
-            ...(typeof options.recordConnectionSuccess === "boolean"
-                ? { recordConnectionSuccess: options.recordConnectionSuccess }
+            ...(workerOptions.sessionPolicy || {}),
+            ...(typeof workerOptions.recordConnectionSuccess === "boolean"
+                ? { recordConnectionSuccess: workerOptions.recordConnectionSuccess }
                 : {})
         };
         this.sessionPolicy = normalizeSessionPolicy({
             ...defaults.sessionPolicy,
             ...optionPolicy
         });
-        this.limits = options.limits || null;
+        this.limits = workerOptions.limits || null;
         this.samplingEnabled = false;
         this.deliveryEnabled = this.mode !== "debug";
         this.stopped = false;
@@ -48,20 +56,25 @@ class SamplingSession {
         this.nextId = 0;
         this.pending = new Map();
         const initialCaps =
-            defaults.initialCapabilities || options.capabilities
-                ? { ...(defaults.initialCapabilities || {}), ...(options.capabilities || {}) }
+            defaults.initialCapabilities || workerOptions.capabilities
+                ? { ...(defaults.initialCapabilities || {}), ...(workerOptions.capabilities || {}) }
                 : null;
         this._hostCapabilities = initialCaps ? Object.freeze(initialCaps) : null;
         this.capabilities = initialCaps ? this._applyHostCapabilityLocks(initialCaps) : null;
-        this.worker = new Worker(workerPath, {
-            workerData: {
-                ...options,
-                backendId: this.backendId,
-                workerFactoryId: this.workerFactoryId,
-                isolated: false
-            }
-        });
-        this.worker.on("message", (message) => {
+        const workerData = {
+            ...workerOptions,
+            backendId: this.backendId,
+            workerFactoryId: this.workerFactoryId,
+            isolated: false
+        };
+        const reused = this._idleKeepAlive?.takeWorker?.() || null;
+        if (reused) {
+            this.worker = reused;
+            this.worker.postMessage({ reattach: true, options: workerData });
+        } else {
+            this.worker = new Worker(workerPath, { workerData });
+        }
+        this._onWorkerMessage = (message) => {
             if (
                 this.sessionPolicy.filterStaleDegraded &&
                 message.state?.generation !== this.generation &&
@@ -122,6 +135,7 @@ class SamplingSession {
             } else if (message.event) {
                 if (message.event === "onConnectionConfirmed" && (this.stopping || this.stopped)) return;
                 if (message.event === "onDisconnect" || message.event === "onDegraded") this.samplingEnabled = false;
+                if (message.event === "onDisconnect") this._disconnected = true;
                 if (["onDisconnect", "onDegraded", "onError"].includes(message.event) && message.args[0]?.message) {
                     message.args[0] = deserializeError(message.args[0]);
                     reportTargetMismatch(message.args[0]);
@@ -135,14 +149,23 @@ class SamplingSession {
                     const error = deserializeError(message.error);
                     reportTargetMismatch(error);
                     request.reject(error);
-                } else request.resolve({ result: message.result, state: message.state });
+                } else request.resolve({ result: message.result, state: message.state, parked: message.parked });
             }
-        });
-        this.worker.on("error", (error) => this.fail(error));
-        this.worker.on("exit", (code) => {
+        };
+        this._onWorkerError = (error) => this.fail(error);
+        this._onWorkerExit = (code) => {
             this.exited = true;
             if (this.pending.size || !this.stopping) this.fail(new Error(`Sampling worker exited (${code})`));
-        });
+        };
+        this.worker.on("message", this._onWorkerMessage);
+        this.worker.on("error", this._onWorkerError);
+        this.worker.on("exit", this._onWorkerExit);
+    }
+    _detachWorkerListeners() {
+        if (!this.worker) return;
+        this.worker.off("message", this._onWorkerMessage);
+        this.worker.off("error", this._onWorkerError);
+        this.worker.off("exit", this._onWorkerExit);
     }
     _applyHostCapabilityLocks(capabilities) {
         const merged = { ...capabilities };
@@ -167,6 +190,7 @@ class SamplingSession {
     }
     fail(error) {
         this.stopped = true;
+        this._disconnected = true;
         this.samplingEnabled = false;
         for (const request of this.pending.values()) request.reject(error);
         this.pending.clear();
@@ -284,7 +308,13 @@ class SamplingSession {
         return this.samplingEnabled;
     }
     async start() {
-        const response = await this.request("start");
+        let response;
+        try {
+            response = await this.request("start");
+        } catch (error) {
+            this._startFailed = true;
+            throw error;
+        }
         this.nativeDebugCleanupPending =
             this.mode === "debug" &&
             this.sessionPolicy.requiresCleanupConfirmationOnDebugExit &&
@@ -329,15 +359,41 @@ class SamplingSession {
         if (discardPending) this._drainingGeneration = null;
         if (!this.stopping) {
             const drains = this.capabilities?.drainOnStop === true;
+            const canPark =
+                Boolean(this._idleKeepAlive?.parkWorker) &&
+                !this.cleanupError &&
+                !this.exited &&
+                !this._startFailed &&
+                !this._disconnected &&
+                !this.pollingFailed;
             this._drainingGeneration = drains && !discardPending && this.deliveryEnabled ? this.generation : null;
             this.samplingEnabled = false;
             this.deliveryEnabled = false;
             this.generation++;
-            this.stopping = this.request("stop", !drains && typeof args[0] === "object" ? [] : args)
+            const requestArgs = canPark
+                ? [{ ...(args[0] && typeof args[0] === "object" ? args[0] : {}), parkIdle: true }]
+                : !drains && typeof args[0] === "object"
+                  ? []
+                  : args;
+            this.stopping = this.request("stop", requestArgs)
                 .then(async (response) => {
                     this._drainingGeneration = null;
                     if (response.result !== true) return false;
                     this.nativeDebugCleanupPending = false;
+                    if (canPark && response.parked === true) {
+                        const worker = this.worker;
+                        this._detachWorkerListeners();
+                        if (this._idleKeepAlive.parkWorker(worker)) {
+                            this.exited = true;
+                            this.worker = null;
+                            return true;
+                        }
+                        this.exited = true;
+                        await (this._idleKeepAlive.releaseWorker
+                            ? this._idleKeepAlive.releaseWorker(worker)
+                            : worker.terminate());
+                        return this.confirmChildExit();
+                    }
                     await this.worker.terminate();
                     return this.confirmChildExit();
                 })

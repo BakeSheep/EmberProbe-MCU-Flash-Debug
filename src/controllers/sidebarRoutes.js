@@ -159,6 +159,7 @@ const PROBE_ACTIONS = {
     probeCardAction: (host, message) => host._connectedProbes.runCardAction(message),
     refreshConnectedProbes: async (host) => {
         host._connectedProbes.inventory().resetBackoff();
+        await host._connectedProbes.refreshContributors?.();
         await host._connectedProbes.refresh();
         const status = host._samplingConfiguration?.status?.();
         const canScan = status?.capabilities?.targetScan?.state === "available";

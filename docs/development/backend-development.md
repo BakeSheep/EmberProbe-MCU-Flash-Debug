@@ -2,6 +2,8 @@
 
 本指南面向希望通过 PR 为 EmberProbe 接入新硬件/目标访问后端（例如 `probe-rs`、高速采样加速层、Wi-Fi/网络调试器、串口探针或厂商私有协议）的开发者。
 
+如果需求是增加芯片型号、Flash 布局或厂商工具版本，先用[芯片适配范围表](../design/target-compatibility.md#先决定一次适配需要改什么)判断能否复用已有后端。该表属于重构提案，现有实现与检查要求以下文为准。
+
 在动手之前，建议先阅读[硬件与目标访问后端架构设计](../design/hardware-backends.md)以了解整体分层与安全不变量；涉及界面文案时遵循[界面文案规范](ui-copy.md)。
 
 ## 第一步：确定后端形态与分面
@@ -22,7 +24,8 @@
 
 1. **后端适配器目录**：`src/backends/<id>/`
    - `index.js`：导出 `create<Name>Backend(host, modules)`，返回符合 `validateBackendDescriptor` 契约的描述符（含 `usesOpenOcdEnvironment`、`usesLegacyHealthChannel`、`hideDebuggerRow`、`configFields`、`handleConfigCommand`、`checkHealth`、`connectionIdentity`、`assertSessionCurrent` / `isConnectionCurrent` 及所需 `facets`）。
-   - 可选拆分模块：如 `samplingSession.js`（Worker 内运行）、`rttTransport.js`（实现 `IRttTransport`）、`endpointDiscovery.js`（只读发现）。若需通过本地 TCP CMSIS-DAP 桥接 OpenOCD，直接调用 `createBridgedOpenOcdFacets`（`src/backends/openocd/bridgedFacets.js`）。
+   - 可选拆分模块：如 `samplingSession.js`（Worker 内运行）、`rttTransport.js`（实现 `IRttTransport`）、`endpointDiscovery.js`（只读发现）。若需通过本地 TCP CMSIS-DAP 桥接 OpenOCD，直接调用 `createBridgedOpenOcdFacets`（`src/backends/openocd/bridgedFacets.js`）与共享桥接器 `CmsisDapTcpBridge`（`src/hardware/cmsisDapTcpBridge.js`）。
+   - **优先复用共享硬件与采样基础库**：串口通信与枚举直接复用 `src/hardware/serialTransport.js` / `serialDiscovery.js`，本机 2.4 GHz Wi-Fi 扫描复用 `src/hardware/wifiScanner.js`，Cortex-M 芯片信息/故障读取/核控制复用 `src/hardware/cortexMCore.js`，CMSIS-DAP ADIv5 MEM-AP 访问复用 `src/hardware/cmsisDapSwd.js`；自主推流后端的对齐读块规划、标量写回验事务、单调滑窗吞吐估算与流活性看门狗直接复用 `src/sampling/streamReadPlan.js`、`streamWriteOps.js`、`streamThroughput.js` 与 `streamWatchdog.js`。
 2. **注册后端与 Worker 工厂**：
    - `src/backends/index.js`：在 `createDefaultBackendRegistry(host, modules)` 中注册该后端。
    - `src/backends/workerRegistry.js`（仅独立采样 Worker 需要）：注册对应 `workerFactoryId` 工厂及 `sessionPolicy`（无需修改 `samplingSession.js` / `samplingWorker.js`）。

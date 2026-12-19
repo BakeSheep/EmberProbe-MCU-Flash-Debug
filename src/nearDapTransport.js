@@ -2,7 +2,7 @@
 
 const crypto = require("crypto");
 const { SYSTEM_CLOCK } = require("./samplingClock");
-const { openNearDapSerialPort, normalizeSerialPortName } = require("./nearDapSerial");
+const { openSerialPort, normalizeSerialPortName } = require("./hardware/serialTransport");
 const {
     BIN_CMD_DAP_SLE,
     BIN_CMD_DAP_WIRED,
@@ -13,8 +13,8 @@ const {
     BIN_CMD_REBOOT,
     BIN_CMD_SCAN,
     BIN_CMD_SET_INTV,
+    BIN_CMD_SET_MODE,
     BIN_CMD_SET_PEER,
-    BIN_CMD_SET_ROLE,
     BIN_CMD_STREAM_CTRL_SLE,
     BIN_CMD_STREAM_CTRL_WIRED,
     BIN_CMD_STREAM_DATA,
@@ -24,10 +24,13 @@ const {
     BIN_HOST_CTRL_SET_FLASH_FREEZE,
     BIN_HOST_CTRL_SET_RATE_POLICY,
     BIN_HOST_CTRL_SET_SINK_ONLY,
-    BIN_ROLE_HOST,
-    BIN_ROLE_UNPAIR,
-    BIN_SESSION_FLAG_WIRED,
+    BIN_MODE_UNPAIR,
     BIN_SESSION_FLAG_SLE_RX_DMA,
+    BIN_SESSION_FLAG_WIRED,
+    BIN_SESSION_PROFILE_DEBUG_RTT,
+    BIN_SESSION_PROFILE_DEFAULT,
+    BIN_SESSION_PROFILE_FLASH,
+    BIN_SESSION_PROFILE_STREAM,
     BIN_STATUS_BUSY,
     BIN_STATUS_CRC_ERR,
     BIN_STATUS_OK,
@@ -42,9 +45,8 @@ const {
     DEFAULT_AT_BAUD,
     DEFAULT_HIGH_BAUD,
     DEFAULT_SLE_INTERVAL,
-    FW_FEAT_WIRED_SESSION_PAUSE,
     FW_FEAT_SLE_RX_DMA,
-    FW_FEAT_SLE_RX_DMA_ACTIVE,
+    FW_FEAT_WIRED_SESSION_PAUSE,
     STREAM_FLAG_AUTO_ATTACH,
     STREAM_MEM_BATCH_ENTRY_SIZE,
     STREAM_MEM_BATCH_MAX_OPS,
@@ -65,6 +67,7 @@ const {
     encodeStreamMemOpReq,
     encodeStreamStartReq,
     normalizeNearDapPeer,
+    parseAtStatLine,
     parseBinScanResponse,
     parseBinStatus,
     parseStreamHostStats,
@@ -75,10 +78,39 @@ const {
 } = require("./nearDapProtocol");
 
 const BIN_FLAG_NATIVE_DAP = 0x01;
-const ROLE_RE = /^\+E5ROLE:([A-Z]+),([A-Z]+),([A-Z]+),([0-9A-F]{12}),([0-9A-F]{12})$/;
+const MIN_PROBE_STATUS_LEN = 29;
 const BIN_OK_RE = /^\+E5BIN:OK,(\d+),(\d+)$/;
 const IDEMPOTENT_DAP_CMDS = new Set([0x00, 0x01, 0x04, 0x11, 0x13]);
 const SAFE_REREAD_MAX_ADDR = 0x40000000;
+
+const SESSION_PROFILE_MAP = Object.freeze({
+    default: BIN_SESSION_PROFILE_DEFAULT,
+    flash: BIN_SESSION_PROFILE_FLASH,
+    "debug-rtt": BIN_SESSION_PROFILE_DEBUG_RTT,
+    debug_rtt: BIN_SESSION_PROFILE_DEBUG_RTT,
+    stream: BIN_SESSION_PROFILE_STREAM
+});
+
+function resolveSessionProfile(profile) {
+    if (typeof profile === "number" && Number.isInteger(profile) && profile >= 0 && profile <= 3) {
+        return profile;
+    }
+    if (typeof profile === "string") {
+        const key = profile.trim().toLowerCase();
+        if (Object.prototype.hasOwnProperty.call(SESSION_PROFILE_MAP, key)) {
+            return SESSION_PROFILE_MAP[key];
+        }
+    }
+    return BIN_SESSION_PROFILE_DEFAULT;
+}
+
+function defaultNearDapPortFactory(port, baudrate, opts) {
+    return openSerialPort(port, baudrate, {
+        ...opts,
+        errorCode: "NEARDAP_IO",
+        unsupportedCode: "NEARDAP_UNSUPPORTED_PLATFORM"
+    });
+}
 
 function readUInt32LE(buf, offset) {
     return (buf[offset] | (buf[offset + 1] << 8) | (buf[offset + 2] << 16) | (buf[offset + 3] << 24)) >>> 0;
@@ -166,8 +198,10 @@ class NearDapTransport {
      *   atBaudrate?: number,
      *   highBaudrate?: number,
      *   sleInterval?: number,
-     *   sleRxDmaInterval?: number,
+     *   forceSleInterval?: boolean,
+     *   profile?: "default" | "flash" | "debug-rtt" | "stream" | number,
      *   linkWaitMs?: number,
+     *   expectedLocalMac?: string,
      *   clock?: typeof SYSTEM_CLOCK,
      *   portFactory?: (port: string, baudrate: number, opts?: any) => any,
      *   onStreamData?: (seq: number, payload: Buffer, rxMs: number) => void,
@@ -175,6 +209,7 @@ class NearDapTransport {
      * }} options
      */
     constructor(options) {
+        this.expectedLocalMac = options.expectedLocalMac || "";
         this.portName = normalizeSerialPortName(options.port);
         if (!this.portName) throw nearDapError("NEARDAP_INVALID_ARG", "Near-DAP serial port is required");
         this.wireless = options.wireless !== false;
@@ -183,12 +218,13 @@ class NearDapTransport {
         this.unpairOnStart = options.unpair === true;
         this.atBaudrate = Number(options.atBaudrate) || DEFAULT_AT_BAUD;
         this.highBaudrate = Number(options.highBaudrate) || DEFAULT_HIGH_BAUD;
+        this.sessionProfile = resolveSessionProfile(options.profile);
+        this.forceSleInterval = options.forceSleInterval === true;
         this.targetSleInterval =
             options.sleInterval === undefined ? DEFAULT_SLE_INTERVAL : Math.max(0, Number(options.sleInterval) || 0);
-        this.sleRxDmaInterval = options.sleRxDmaInterval || 0;
         this.linkWaitMs = Number(options.linkWaitMs) > 0 ? Number(options.linkWaitMs) : 6000;
         this.clock = options.clock || SYSTEM_CLOCK;
-        this.portFactory = options.portFactory || openNearDapSerialPort;
+        this.portFactory = options.portFactory || defaultNearDapPortFactory;
         this.onStreamData = options.onStreamData || null;
         this.onFatalError = options.onFatalError || null;
 
@@ -248,46 +284,66 @@ class NearDapTransport {
         return seq;
     }
 
-    async open() {
+    async open(idleSerial = null) {
         if (this._closed) throw nearDapError("NEARDAP_CLOSED", "Near-DAP transport is closed");
         if (this._serial) return this.lastStatus;
-        this._serial = await this.portFactory(this.portName, this.highBaudrate, { clock: this.clock });
+        this._serial = idleSerial || (await this.portFactory(this.portName, this.highBaudrate, { clock: this.clock }));
         try {
-            const status = await this._setupSession();
-            return status;
+            return await this._setupSession(!!idleSerial);
         } catch (error) {
             await this.close().catch(() => {});
             throw error;
         }
     }
 
-    async _setupSession() {
-        let status = await this._probeBinaryInit(50);
+    _checkBoard(status) {
+        if (this.expectedLocalMac && status.localMac !== this.expectedLocalMac)
+            throw nearDapError("NEARDAP_BOARD_CHANGED", "Near-DAP serial board changed", {
+                i18nKey: "neardap.boardChanged"
+            });
+    }
+
+    async _setupSession(fromAt = false) {
+        const isLinuxPort = this.portName.startsWith("/");
+        // A retained port acknowledged EXIT_BIN. Run the full role/peer and fresh session handshake.
+        let status = fromAt ? null : await this._probeBinaryInit(isLinuxPort ? 40 : 50, isLinuxPort ? 1 : 2);
         if (status) {
+            this._checkBoard(status);
             this._applyStatusMeta(status);
             this._binaryMode = true;
         }
 
         if (!this._binaryMode) {
             await this._serial.setBaudrate(this.atBaudrate);
-            await this._serial.write(Buffer.from("\r\n", "ascii"));
-            await this._sleep(20);
-            this._serial.flushInput();
-
-            let atStatus = await this._queryRoleAt(600);
-            if (!atStatus && !this._closed) {
-                // Firmware with BIN_SELF_RECOVERY exits binary mode after UART framing errors at 115200 baud.
-                await this._sleep(80);
+            if (!fromAt) {
                 await this._serial.write(Buffer.from("\r\n", "ascii"));
                 await this._sleep(20);
-                this._serial.flushInput();
-                atStatus = await this._queryRoleAt(600);
+            }
+            this._serial.flushInput();
+
+            let atStatus = null;
+            if (isLinuxPort && !fromAt) {
+                // Opening a Linux CH340/CH341 tty briefly pulses DTR/RTS and resets WS63 (~370-850 ms boot).
+                // Poll in short slices so AT+E5STAT? succeeds right after boot instead of stalling on a 600 ms timeout.
+                const atDeadline = this._nowMs() + 1400;
+                while (!atStatus && this._nowMs() < atDeadline && !this._closed) {
+                    const remaining = atDeadline - this._nowMs();
+                    atStatus = await this._queryStatAt(Math.min(150, Math.max(30, remaining)));
+                }
+            } else {
+                atStatus = await this._queryStatAt(600);
+                if (!atStatus && !this._closed) {
+                    // Firmware with BIN_SELF_RECOVERY exits binary mode after UART framing errors at 115200 baud.
+                    await this._sleep(80);
+                    await this._serial.write(Buffer.from("\r\n", "ascii"));
+                    await this._sleep(20);
+                    this._serial.flushInput();
+                    atStatus = await this._queryStatAt(600);
+                }
             }
             if (atStatus) {
+                this._checkBoard(atStatus);
                 this.serialNumber = `NEARDAP-${atStatus.localMac}`;
-                if (this.wireless && atStatus.activeRole !== "HOST") {
-                    atStatus = (await this._setRoleAt("HOST", 1500)) || atStatus;
-                }
             }
 
             status = await this._enterBinaryFromAt(this.highBaudrate);
@@ -297,45 +353,38 @@ class NearDapTransport {
                     `Failed to enter Near-DAP binary mode @ ${this.highBaudrate} baud on ${this.portName}`
                 );
             }
+            this._checkBoard(status);
             this._applyStatusMeta(status);
             this._binaryMode = true;
         }
 
         this._startRxLoop();
 
-        let targetInterval = this.targetSleInterval;
-        const v2 = status.protoVer >= 2;
-        const needsHost = this.wireless && status.activeRole !== "HOST";
-        if (v2 && needsHost) await this._beginBinarySession(0);
-        if (needsHost) {
-            const res = await this._binCommandActive(BIN_CMD_SET_ROLE, Buffer.from([BIN_ROLE_HOST, 0]), 1500);
-            if (!res || res.status !== BIN_STATUS_OK || res.payload.length < BIN_STATUS_PAYLOAD_SIZE) {
-                throw nearDapError("NEARDAP_STATUS", "Near-DAP did not acknowledge the HOST role");
-            }
-            status = parseBinStatus(res.payload);
-            if (status.activeRole !== "HOST") {
-                throw nearDapError("NEARDAP_STATUS", "Near-DAP did not switch to HOST");
-            }
-            this._applyStatusMeta(status);
+        let flags = 0;
+        if (!this.wireless && status.features & FW_FEAT_WIRED_SESSION_PAUSE) {
+            flags |= BIN_SESSION_FLAG_WIRED;
         }
-        if (v2) {
-            let flags = 0;
-            if (!this.wireless && status.features & FW_FEAT_WIRED_SESSION_PAUSE) flags = BIN_SESSION_FLAG_WIRED;
-            if (this.wireless && status.baudrate === 2000000 && status.features & FW_FEAT_SLE_RX_DMA) {
-                flags = BIN_SESSION_FLAG_SLE_RX_DMA;
+        if (this.wireless) {
+            if (status.boardMode !== "SLE") {
+                throw nearDapError(
+                    "NEARDAP_SLE_LINK",
+                    `Near-DAP board is in ${status.boardMode} mode; switch it to SLE mode first`,
+                    { i18nKey: "neardap.sleModeRequired" }
+                );
             }
-            // Reattaching to a binary TARGET already established a plain session.
-            // A fresh nonce after SET_ROLE lets the firmware re-evaluate RX DMA.
-            if (!needsHost || flags) {
-                const accepted = await this._beginBinarySession(flags);
-                if (accepted && flags === BIN_SESSION_FLAG_SLE_RX_DMA) {
-                    const current = await this.queryStatus();
-                    if (current) status = current;
-                    if (this.sleRxDmaInterval && current?.features & FW_FEAT_SLE_RX_DMA_ACTIVE) {
-                        targetInterval = this.sleRxDmaInterval;
-                    }
-                }
+            if (status.baudrate === 2000000 && status.features & FW_FEAT_SLE_RX_DMA) {
+                flags |= BIN_SESSION_FLAG_SLE_RX_DMA;
             }
+        }
+        await this._beginBinarySession(flags, this.sessionProfile);
+        const refreshed = await this.queryStatus();
+        if (refreshed) status = refreshed;
+        if (this.wireless && status.boardMode !== "SLE") {
+            throw nearDapError(
+                "NEARDAP_SLE_LINK",
+                `Near-DAP board is in ${status.boardMode} mode; switch it to SLE mode first`,
+                { i18nKey: "neardap.sleModeRequired" }
+            );
         }
 
         if (this.wireless) {
@@ -401,12 +450,16 @@ class NearDapTransport {
                     this._applyStatusMeta(status);
                 }
             }
-            const weakRssi = typeof status.sleRssi === "number" && status.sleRssi < 0 && status.sleRssi < -75;
-            if (weakRssi && this.targetSleInterval > 0 && targetInterval < this.targetSleInterval) {
-                targetInterval = this.targetSleInterval;
-            }
-            if (status.pipelined && targetInterval > 0 && status.connInterval !== targetInterval && !this._closed) {
-                const updated = await this.setConnInterval(targetInterval);
+            const shouldApplyHostInterval =
+                this.forceSleInterval || this.sessionProfile === BIN_SESSION_PROFILE_DEFAULT;
+            if (
+                shouldApplyHostInterval &&
+                status.pipelined &&
+                this.targetSleInterval > 0 &&
+                status.connInterval !== this.targetSleInterval &&
+                !this._closed
+            ) {
+                const updated = await this.setConnInterval(this.targetSleInterval);
                 if (updated.ok && updated.status) status = updated.status;
             }
         }
@@ -415,16 +468,18 @@ class NearDapTransport {
         return status;
     }
 
-    async _beginBinarySession(flags) {
+    async _beginBinarySession(flags, profile = BIN_SESSION_PROFILE_DEFAULT) {
         const nonce = crypto.randomBytes(8);
-        let payload = flags ? Buffer.concat([nonce, Buffer.from([flags])]) : nonce;
+        const payload = Buffer.concat([nonce, Buffer.from([flags & 0xff, profile & 0xff])]);
         for (let attempt = 0; attempt < 3; attempt++) {
             const res = await this._binCommandActive(BIN_CMD_NEW_SESSION, payload, 500);
-            if (res?.status === BIN_STATUS_UNKNOWN_CMD) return false;
-            if (res?.status === BIN_STATUS_OK && res.payload.equals(nonce)) return payload.length === 9;
-            if (res?.status === BIN_STATUS_PARAM_ERR && payload.length === 9) {
-                payload = nonce;
-                continue;
+            if (res?.status === BIN_STATUS_OK && res.payload.equals(nonce)) return true;
+            if (res?.status === BIN_STATUS_UNKNOWN_CMD || res?.status === BIN_STATUS_PARAM_ERR) {
+                throw nearDapError(
+                    "NEARDAP_FIRMWARE_UPGRADE_REQUIRED",
+                    "Near-DAP firmware rejected Protocol v3 NEW_SESSION; upgrade firmware to v0.4.0+",
+                    { i18nKey: "err.NEARDAP_FIRMWARE_UPGRADE_REQUIRED" }
+                );
             }
             if (res?.status === BIN_STATUS_BUSY && attempt < 2) {
                 await this._sleep(50);
@@ -446,12 +501,12 @@ class NearDapTransport {
         if (status.localMac) this.serialNumber = `NEARDAP-${status.localMac}`;
     }
 
-    async _probeBinaryInit(timeoutMs = 120) {
+    async _probeBinaryInit(timeoutMs = 120, attempts = 2) {
         this._parser.clear();
         this._serial.flushInput();
-        for (let attempt = 0; attempt < 2; attempt++) {
+        for (let attempt = 0; attempt < attempts; attempt++) {
             const res = await this._binCommandSyncInit(BIN_CMD_PING, Buffer.alloc(0), timeoutMs);
-            if (res && res.status === BIN_STATUS_OK && res.payload.length >= BIN_STATUS_PAYLOAD_SIZE) {
+            if (res && res.status === BIN_STATUS_OK && res.payload.length >= MIN_PROBE_STATUS_LEN) {
                 return parseBinStatus(res.payload);
             }
         }
@@ -479,43 +534,14 @@ class NearDapTransport {
         return null;
     }
 
-    async _queryRoleAt(timeoutMs = 600) {
-        await this._serial.write(Buffer.from("AT+E5ROLE?\r\n", "ascii"));
+    async _queryStatAt(timeoutMs = 600) {
+        await this._serial.write(Buffer.from("AT+E5STAT?\r\n", "ascii"));
         const deadline = this._nowMs() + timeoutMs;
         while (this._nowMs() < deadline && !this._closed) {
             const line = await this._serial.readLine(Math.min(200, Math.max(30, deadline - this._nowMs())));
             if (line === null) continue;
-            const match = ROLE_RE.exec(line);
-            if (match) {
-                return {
-                    bootMode: match[1],
-                    activeRole: match[2],
-                    linkState: match[3],
-                    localMac: match[4],
-                    peerMac: match[5]
-                };
-            }
-            if (line === "ERROR") return null;
-        }
-        return null;
-    }
-
-    async _setRoleAt(mode, timeoutMs = 1500) {
-        await this._serial.write(Buffer.from(`AT+E5ROLE=${mode}\r\n`, "ascii"));
-        const deadline = this._nowMs() + timeoutMs;
-        while (this._nowMs() < deadline && !this._closed) {
-            const line = await this._serial.readLine(Math.min(200, Math.max(30, deadline - this._nowMs())));
-            if (line === null) continue;
-            const match = ROLE_RE.exec(line);
-            if (match) {
-                return {
-                    bootMode: match[1],
-                    activeRole: match[2],
-                    linkState: match[3],
-                    localMac: match[4],
-                    peerMac: match[5]
-                };
-            }
+            const parsed = parseAtStatLine(line);
+            if (parsed) return parsed;
             if (line === "ERROR") return null;
         }
         return null;
@@ -544,7 +570,7 @@ class NearDapTransport {
         const pingDeadline = this._nowMs() + 800;
         while (this._nowMs() < pingDeadline && !this._closed) {
             const res = await this._binCommandSyncInit(BIN_CMD_PING, Buffer.alloc(0), 120);
-            if (res && res.status === BIN_STATUS_OK && res.payload.length >= BIN_STATUS_PAYLOAD_SIZE) {
+            if (res && res.status === BIN_STATUS_OK && res.payload.length >= MIN_PROBE_STATUS_LEN) {
                 return parseBinStatus(res.payload);
             }
             await this._sleep(20);
@@ -753,7 +779,7 @@ class NearDapTransport {
         if (!this._binaryMode || this._closed) {
             throw nearDapError("NEARDAP_CLOSED", "Near-DAP transport is not in active binary mode");
         }
-        const res = await this._binCommandActive(BIN_CMD_SET_ROLE, Buffer.from([BIN_ROLE_UNPAIR, 0]), 1500);
+        const res = await this._binCommandActive(BIN_CMD_SET_MODE, Buffer.from([BIN_MODE_UNPAIR]), 1500);
         if (!res) throw nearDapError("NEARDAP_TIMEOUT", "Near-DAP UNPAIR command timed out");
         if (res.status !== BIN_STATUS_OK) {
             throw nearDapError(
@@ -1155,10 +1181,7 @@ class NearDapTransport {
     async transferAbort() {
         if (!this._serial || this._closed || !this._binaryMode) return;
         const route = this.wireless ? BIN_CMD_DAP_SLE : BIN_CMD_DAP_WIRED;
-        const frame =
-            (this.lastStatus?.protoVer || 0) >= 2
-                ? encodeBinFrame(BIN_CMD_TRANSFER_ABORT, 0, Buffer.from([route]), 0)
-                : encodeBinFrame(route, this._allocSeq(), Buffer.from([0x07]), BIN_FLAG_NATIVE_DAP);
+        const frame = encodeBinFrame(BIN_CMD_TRANSFER_ABORT, 0, Buffer.from([route]), 0);
         await this._serial.write(frame).catch(() => {});
     }
 
@@ -1245,6 +1268,15 @@ class NearDapTransport {
             await this._rxLoopPromise?.catch(() => {});
             this._rxLoopPromise = null;
             this._serial = null;
+            if (this.lastExitAck && options.park) {
+                try {
+                    // Also reap any cancelled Win32 wait before exposing a synchronously closable handle.
+                    await serial.setBaudrate(this.atBaudrate);
+                    if (options.park(serial)) return;
+                } catch {
+                    // A failed handoff must never keep the port locked.
+                }
+            }
             await serial.close().catch(() => {});
         }
     }

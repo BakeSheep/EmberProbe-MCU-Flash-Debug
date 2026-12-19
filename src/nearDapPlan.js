@@ -2,7 +2,7 @@
 
 const { MAX_COMPOSITE_BYTES } = require("./dwarf/layoutLimits");
 const { SIDEBAR_INTERVAL_MS } = require("./services/multiRatePlan");
-const { alignedReadChunks } = require("./xrdapPlan");
+const { alignedReadChunks, mergeOverlappingRanges } = require("./sampling/streamReadPlan");
 const {
     BIN_STREAM_DEFAULT_BATCH_BYTES,
     BIN_STREAM_MAX_PAYLOAD,
@@ -12,13 +12,7 @@ const {
 } = require("./nearDapProtocol");
 
 const DEFAULT_UNLIMITED_FREQUENCY_HZ = 25000;
-const LEGACY_STOP_SAFE_SINGLE_MAX_HZ = 16000;
-const LEGACY_STOP_SAFE_MULTI_MAX_HZ = 9900;
 const DELTA_TS_RATE_THRESHOLD_HZ = 200;
-// Sustained 2M UART stream payload budget (~164 KiB/s, below 200 KB/s wire ceiling) and WS63 SWD CPU budget
-// (leaving ~25% headroom for SLE radio, UART TX, and stream control commands).
-const UNLIMITED_STREAM_BYTES_PER_SEC = 168000;
-const UNLIMITED_SWD_BUDGET_US_PER_SEC = 750000;
 const unsupported = (reason) => ({ supported: /** @type {const} */ (false), reason });
 
 function clampStreamRateHz(value, fallback = 30) {
@@ -27,67 +21,12 @@ function clampStreamRateHz(value, fallback = 30) {
     return Math.min(STREAM_MAX_RATE_HZ, Math.max(1, Math.round(num)));
 }
 
-function estimateUnlimitedRateHz(streamVars, requestedMaxHz, { legacyStopSafe = false } = {}) {
-    let cap = clampStreamRateHz(requestedMaxHz, DEFAULT_UNLIMITED_FREQUENCY_HZ);
-    if (!streamVars.length) return cap;
-    if (legacyStopSafe) {
-        const legacyCap = streamVars.length <= 1 ? LEGACY_STOP_SAFE_SINGLE_MAX_HZ : LEGACY_STOP_SAFE_MULTI_MAX_HZ;
-        cap = Math.min(cap, legacyCap);
-    }
-    let dataBytes = 0;
-    for (let i = 0; i < streamVars.length; i++) dataBytes += streamVars[i].size;
-    const recordBytes = 2 + dataBytes;
-    const bwCapHz = Math.max(1, Math.floor(UNLIMITED_STREAM_BYTES_PER_SEC / recordBytes));
-
-    let estSwdUs;
-    if (streamVars.length === 1) {
-        estSwdUs = 18;
-    } else {
-        let runs = 0;
-        let extraChunks = 0;
-        let i = 0;
-        while (i < streamVars.length) {
-            const first = streamVars[i];
-            const page = first.addr & ~0x3ff;
-            let count = 1;
-            while (i + count < streamVars.length) {
-                const next = streamVars[i + count];
-                if (
-                    next.size !== first.size ||
-                    next.addr !== (first.addr + count * first.size) >>> 0 ||
-                    (next.addr & ~0x3ff) !== page
-                ) {
-                    break;
-                }
-                count++;
-            }
-            runs++;
-            extraChunks += count - 1;
-            i += count;
-        }
-        estSwdUs = runs * 22 + extraChunks * 10;
-    }
-    const cpuCapHz = Math.max(1, Math.floor(UNLIMITED_SWD_BUDGET_US_PER_SEC / estSwdUs));
-    return clampStreamRateHz(Math.min(cap, bwCapHz, cpuCapHz), DEFAULT_UNLIMITED_FREQUENCY_HZ);
-}
-
 /**
  * Merges overlapping static variable ranges and splits them into naturally aligned 1/2/4-byte SWD slots
  * compatible with WS63 onboard autonomous streaming (1..48 slots).
  */
 function compileStreamChunks(watches, memoryAp, maxVars) {
-    const groups = [];
-    const sorted = [...watches].sort((a, b) => a.address - b.address);
-    for (const watch of sorted) {
-        const end = watch.address + watch.size;
-        const previous = groups.at(-1);
-        if (previous && watch.address < previous.end) {
-            previous.end = Math.max(previous.end, end);
-            previous.watches.push(watch);
-        } else {
-            groups.push({ start: watch.address, end, watches: [watch] });
-        }
-    }
+    const groups = mergeOverlappingRanges(watches);
 
     const streamVars = [];
     const reads = [];
@@ -209,7 +148,6 @@ function compileNearDapPlan({
     memoryAp = 0,
     unlimited = false,
     unlimitedFrequencyHz = DEFAULT_UNLIMITED_FREQUENCY_HZ,
-    legacyStopSafe = false,
     maxVars = STREAM_MAX_VARS,
     maxBatchBytes = BIN_STREAM_DEFAULT_BATCH_BYTES,
     maxFlushMs = 20
@@ -270,6 +208,7 @@ function compileNearDapPlan({
     }
 
     let sampleRateHz;
+    let autoMaxRate = false;
     let graphDiv = 1;
     let sidebarDiv = 1;
     if (!hasGraph) {
@@ -277,9 +216,11 @@ function compileNearDapPlan({
         graphDiv = 0;
         sidebarDiv = 1;
     } else if (unlimited) {
-        sampleRateHz = estimateUnlimitedRateHz(compiled.streamVars, unlimitedFrequencyHz, { legacyStopSafe });
+        autoMaxRate = true;
+        const cap = Number(unlimitedFrequencyHz);
+        sampleRateHz = Number.isFinite(cap) && cap === 0 ? 0 : clampStreamRateHz(cap, DEFAULT_UNLIMITED_FREQUENCY_HZ);
         graphDiv = 1;
-        sidebarDiv = Math.max(1, Math.round(sampleRateHz / sidebarHz));
+        sidebarDiv = Math.max(1, Math.round((sampleRateHz || DEFAULT_UNLIMITED_FREQUENCY_HZ) / sidebarHz));
     } else if (requestedHz < 1) {
         sampleRateHz = 1;
         graphDiv = Math.max(1, Math.round(1 / requestedHz));
@@ -296,15 +237,16 @@ function compileNearDapPlan({
         sidebarDiv: read.inSidebar ? sidebarDiv : 0
     }));
     const varSizes = compiled.streamVars.map((entry) => entry.size);
-    const useDeltaTs = sampleRateHz >= DELTA_TS_RATE_THRESHOLD_HZ;
+    const useDeltaTs = autoMaxRate || sampleRateHz >= DELTA_TS_RATE_THRESHOLD_HZ;
     const unlimitedActive = unlimited === true && reads.some((read) => read.graphDiv > 0);
     const effectiveFlushMs = Math.max(5, Math.min(50, Math.round(Number(maxFlushMs) || 20)));
     const recordBytes = (useDeltaTs ? 2 : 4) + varSizes.reduce((sum, sz) => sum + sz, 0);
-    const minBatchBytes = Math.max(64, STREAM_BATCH_HDR_SIZE + recordBytes);
+    const minBatchBytes = Math.max(64, STREAM_BATCH_HDR_SIZE + recordBytes + (varSizes.length > 1 ? 10 : 0));
     const effectiveMaxBatchBytes = Math.max(
         minBatchBytes,
         Math.min(BIN_STREAM_MAX_PAYLOAD, Math.round(Number(maxBatchBytes) || BIN_STREAM_DEFAULT_BATCH_BYTES))
     );
+    const nominalHz = sampleRateHz > 0 ? sampleRateHz : DEFAULT_UNLIMITED_FREQUENCY_HZ;
 
     return {
         supported: /** @type {const} */ (true),
@@ -315,16 +257,25 @@ function compileNearDapPlan({
         graphNames,
         sidebarNames,
         sampleRateHz,
+        autoMaxRate,
         useDeltaTs,
         maxBatchBytes: effectiveMaxBatchBytes,
         maxFlushMs: effectiveFlushMs,
         graphPeriodMs: 1000 / requestedHz,
-        periodMs: 1000 / sampleRateHz,
+        periodMs: 1000 / nominalHz,
         unlimitedActive
     };
 }
 
 const isDivDue = (div, sampleIdx) => div === 1 || (div > 1 && sampleIdx % div === 0);
+
+function isReadFaulted(read, faultedVarMask) {
+    if (!faultedVarMask) return false;
+    for (let idx = read.first; idx < read.end; idx++) {
+        if ((faultedVarMask & (1n << BigInt(idx))) !== 0n) return true;
+    }
+    return false;
+}
 
 /**
  * Decodes a WS63 stream batch into EmberProbe chart/sidebar frames while preserving hardware microsecond timing.
@@ -332,8 +283,9 @@ const isDivDue = (div, sampleIdx) => div === 1 || (div > 1 && sampleIdx % div ==
  * @param {any} plan
  * @param {{ probeBaseUs: bigint | null, hostBaseMs: number | null, lastDeliveredUs: bigint | null, lastFrameSeq: number | null, lastEndSampleIdx: number | null }} sync
  * @param {number} hostNowMs
+ * @param {bigint} [faultedVarMask]
  */
-function decodeStreamBatchToFrames(batch, plan, sync, hostNowMs) {
+function decodeStreamBatchToFrames(batch, plan, sync, hostNowMs, faultedVarMask = 0n) {
     const gaps = [];
     const frames = [];
     let graphFrames = 0;
@@ -375,13 +327,16 @@ function decodeStreamBatchToFrames(batch, plan, sync, hostNowMs) {
         });
     }
 
-    const swdFailed = batch.hadSwdError;
+    const swdFailed = batch.hadSwdError && !batch.faultIsolated;
+    const hasFaultMask = typeof faultedVarMask === "bigint" && faultedVarMask !== 0n;
     const batchSamples = batch.samples;
     const sampleCount = batchSamples.length;
     const reads = plan.reads;
     const readCount = reads.length;
     const singleFastRead =
-        readCount === 1 && !swdFailed && reads[0].end - reads[0].first === 1 && reads[0].offset === 0 ? reads[0] : null;
+        readCount === 1 && !swdFailed && !hasFaultMask && reads[0].end - reads[0].first === 1 && reads[0].offset === 0
+            ? reads[0]
+            : null;
 
     for (let i = 0; i < sampleCount; i++) {
         const entry = batchSamples[i];
@@ -417,7 +372,7 @@ function decodeStreamBatchToFrames(batch, plan, sync, hostNowMs) {
             const graph = isDivDue(read.graphDiv, sampleIdx);
             const sidebar = isDivDue(read.sidebarDiv, sampleIdx);
             if (!graph && !sidebar) continue;
-            if (swdFailed) {
+            if (swdFailed || (hasFaultMask && isReadFaulted(read, faultedVarMask))) {
                 samples.push({ name: read.name, bytes: null, failed: true, graph, sidebar });
                 continue;
             }
@@ -453,10 +408,7 @@ function decodeStreamBatchToFrames(batch, plan, sync, hostNowMs) {
 
 module.exports = {
     DEFAULT_UNLIMITED_FREQUENCY_HZ,
-    LEGACY_STOP_SAFE_SINGLE_MAX_HZ,
-    LEGACY_STOP_SAFE_MULTI_MAX_HZ,
     DELTA_TS_RATE_THRESHOLD_HZ,
-    estimateUnlimitedRateHz,
     compileStreamChunks,
     compileNearDapPlan,
     decodeStreamBatchToFrames

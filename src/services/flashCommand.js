@@ -1,4 +1,5 @@
 "use strict";
+const { frontendConfiguration } = require("./frontendSettings");
 const { isSupportedDebugSession } = require("./debugConfiguration");
 const { cleanWindowsPath } = require("../validation");
 const { CACHE_KEYS } = require("../cacheKeys");
@@ -43,7 +44,7 @@ async function runDownload(host, vscode, resource) {
     if (host._chipInfoRunning) return warn("msg.chipBusyForDownload");
     if (host._sampling.starting) return warn("msg.liveBusyForDownload");
     const backend = flashResolved?.backend.id || host._samplingConfiguration?.status?.()?.backend || "openocd";
-    const config = vscode.workspace.getConfiguration("emberprobe");
+    const config = frontendConfiguration(vscode);
     // Refuse before RTT and live watch are interrupted: a download that cannot reserve the probe changes nothing.
     try {
         host._probeCoordinator.assertAvailable("download", ["rtt", "liveWatch"]);
@@ -62,7 +63,10 @@ async function runDownload(host, vscode, resource) {
     // this command finishes and a session is available again.
     const rttYielded = host._rtt?.yieldForRestart("download");
     if (rttYielded) await rttYielded;
-    const liveStopped = host._sampling.running || host._sampling.session ? host._sampling.stop() : null;
+    const liveStopped =
+        host._sampling.running || host._sampling.session
+            ? host._sampling.stop(resumeSampling ? { preserveIntent: true } : undefined)
+            : null;
     if (liveStopped) await liveStopped;
     const downloadLease = host._probeCoordinator.acquire("download");
     host._downloadLease = downloadLease;
@@ -139,7 +143,7 @@ async function runDownload(host, vscode, resource) {
             notify({ level: "success", key: "msg.downloadSuccess" });
             return true;
         }
-        const configuredExecutable = vscode.workspace.getConfiguration("emberprobe").get("openocdPath", "openocd");
+        const configuredExecutable = frontendConfiguration(vscode).get("openocdPath", "openocd");
         const executable = await host._resolveOpenOcdPath(configuredExecutable);
         if (!executable) return warn("notice.openocdRequired");
         const debuggerCfg =
@@ -204,6 +208,10 @@ async function runDownload(host, vscode, resource) {
                     params: { error: error.message }
                 });
             }
+        } else if (resumeSampling && !host._sampling.running && !host._sampling.session && host._sampling.intent) {
+            host._sampling.intent = false;
+            host._samplingCoordinator?.setDebugIntent?.(host._debugBridge, false);
+            host._postConsumerStatuses?.({ key: "sb.stopped", source: "none", connectionState: "disconnected" });
         }
         host._rtt?.onSessionsChanged();
     }

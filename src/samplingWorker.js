@@ -86,6 +86,123 @@ const ALLOWED_WORKER_METHODS = new Set([
     "stats"
 ]);
 
+const isSidebarOnly = (entry) => !!entry.consumers && !entry.consumers.graphNames?.length;
+
+// The sidebar shows only the latest value of each variable, so a queued sidebar-only tick is replaced
+// by the next one instead of accumulating. Graph ticks are never merged: each one is a waveform point.
+function coalesceSidebarEntry(queued, entry) {
+    if (!entry.samples || !isSidebarOnly(entry) || entry.preserveSidebarFrames) return 0;
+    for (const previous of queued) {
+        if (previous.frames) return 0;
+    }
+    for (let index = queued.length - 1; index >= 0; index--) {
+        const previous = queued[index];
+        if (previous.gap || !previous.samples) break;
+        if (!isSidebarOnly(previous) || previous.preserveSidebarFrames || previous.generation !== entry.generation)
+            continue;
+        queued.splice(index, 1);
+        const names = new Set(entry.samples.map((sample) => sample.name));
+        const kept = previous.samples.filter((sample) => !names.has(sample.name));
+        if (kept.length) {
+            entry.samples = kept.concat(entry.samples);
+            entry.bytes += kept.reduce((n, sample) => n + sampleBytes(sample), 0);
+        }
+        entry.queuedAt = previous.queuedAt;
+        return previous.bytes;
+    }
+    return 0;
+}
+
+function trimBacklog(queued, queuedBytes, gap, time) {
+    let dropped = 0;
+    let nextBytes = queuedBytes;
+    let nextGap = gap;
+    while (
+        queued.length &&
+        (nextBytes > MAX_BACKLOG_BYTES ||
+            queued.length > MAX_BACKLOG_BATCHES ||
+            time - queued[0].queuedAt > MAX_BACKLOG_AGE_MS)
+    ) {
+        const oldest = queued.shift();
+        nextBytes -= oldest.bytes;
+        if (oldest.gap) {
+            if (nextGap?.generation === oldest.generation) {
+                nextGap.gap.endT = oldest.gap.endT;
+                nextGap.gap.sidebar ||= oldest.gap.sidebar;
+                delete nextGap.gap.chart;
+            } else nextGap = { generation: oldest.generation, gap: oldest.gap };
+            continue;
+        }
+        dropped++;
+        const chart = !isSidebarOnly(oldest);
+        const sidebar = oldest.preserveSidebarFrames && oldest.consumers?.sidebarNames?.length > 0;
+        if (!chart && !sidebar) continue;
+        // Consecutive drops of one generation form one interval; a newer plan replaces an older marker.
+        const firstT = oldest.frames ? oldest.frames[0].t : oldest.t;
+        if (nextGap?.generation === oldest.generation) {
+            nextGap.gap.endT = Math.max(nextGap.gap.endT, oldest.t);
+            nextGap.gap.batches++;
+            if (chart) delete nextGap.gap.chart;
+        } else {
+            nextGap = {
+                generation: oldest.generation,
+                gap: { startT: firstT, endT: oldest.t, batches: 1, ...(!chart && { chart: false }) }
+            };
+        }
+        if (sidebar) nextGap.gap.sidebar = true;
+    }
+    return { queuedBytes: nextBytes, gap: nextGap, dropped };
+}
+
+function takeFlushBatch(queued, queuedBytes, gap) {
+    const batch = [];
+    if (gap) batch.push(gap);
+    let nextBytes = queuedBytes;
+    let bytes = 0;
+    while (queued.length && batch.length < CHUNK_BATCHES && (bytes < CHUNK_BYTES || !bytes)) {
+        const entry = queued.shift();
+        nextBytes -= entry.bytes;
+        bytes += entry.bytes;
+        batch.push(
+            entry.gap
+                ? { gap: entry.gap, generation: entry.generation }
+                : entry.frames
+                  ? {
+                        frames: entry.frames,
+                        t: entry.t,
+                        generation: entry.generation,
+                        consumers: entry.consumers
+                    }
+                  : {
+                        samples: entry.samples,
+                        t: entry.t,
+                        generation: entry.generation,
+                        consumers: entry.consumers
+                    }
+        );
+    }
+    return { batch, queuedBytes: nextBytes };
+}
+
+function buildStopArgs(args, parkIdle, onPark) {
+    if (!args[0] || typeof args[0] !== "object") return args;
+    const next = { ...args[0] };
+    delete next.parkIdle;
+    if (parkIdle) next.park = onPark;
+    return [next];
+}
+
+async function startWithIdleRetry(session, idle, recreate) {
+    try {
+        return { session, result: await session.start(idle) };
+    } catch (error) {
+        if (!["NEARDAP_IO", "NEARDAP_BINARY_UNAVAILABLE"].includes(error?.code)) throw error;
+        await Promise.resolve(session.stop({ discardPending: true })).catch(() => {});
+        const fresh = recreate();
+        return { session: fresh, result: await fresh.start() };
+    }
+}
+
 // The socket/transport, command queue, sampling clock and write exclusion all have one owner.
 // Samples are acquired here and queued until the extension host acknowledges a chunk, so a busy host
 // delays delivery instead of slowing the clock. Past the backlog budget the oldest batches are dropped and
@@ -106,7 +223,16 @@ function run(
         dropNotified = false,
         droppedBatches = 0,
         draining = false,
-        finishDrain = null;
+        finishDrain = null,
+        parkedSerial = null,
+        pendingIdleSerial = null,
+        sessionOptions = { ...options, isolated: false },
+        session = null;
+    function releaseParkedSerial() {
+        const serial = parkedSerial;
+        parkedSerial = null;
+        serial?.closeIdle?.();
+    }
     const backlogStats = () => ({
         backlogBatches: queued.length,
         backlogBytes: queuedBytes,
@@ -141,10 +267,13 @@ function run(
         flush();
         updateHostHold();
     }
-    const session = makeSession(
-        { ...options, isolated: false },
-        {
+    function createSession(nextOptions) {
+        /** @type {any} */
+        let created = null;
+        const isCurrent = () => session === created;
+        created = makeSession(nextOptions, {
             onSample(samples, t, consumers, delivery) {
+                if (!isCurrent()) return;
                 const entry = {
                     samples,
                     t,
@@ -158,7 +287,7 @@ function run(
                 enqueue(entry);
             },
             onSampleFrames(frames, consumers, delivery) {
-                if (!Array.isArray(frames) || !frames.length) return;
+                if (!isCurrent() || !Array.isArray(frames) || !frames.length) return;
                 enqueue({
                     frames,
                     t: frames[frames.length - 1].t,
@@ -170,6 +299,7 @@ function run(
                 });
             },
             onSampleGap(marker, delivery) {
+                if (!isCurrent()) return;
                 enqueue({
                     gap: marker,
                     t: marker.endT,
@@ -178,80 +308,29 @@ function run(
                     bytes: 128
                 });
             },
-            onStatus: (...args) => event("onStatus", args),
-            onConnectionConfirmed: () => event("onConnectionConfirmed", []),
-            onTargetIdentity: (...args) => event("onTargetIdentity", args),
-            onError: (...args) => event("onError", args),
+            onStatus: (...args) => isCurrent() && event("onStatus", args),
+            onConnectionConfirmed: () => isCurrent() && event("onConnectionConfirmed", []),
+            onTargetIdentity: (...args) => isCurrent() && event("onTargetIdentity", args),
+            onError: (...args) => isCurrent() && event("onError", args),
             onDegraded: (...args) => {
-                if (session.capabilities?.clearBacklogOnDegraded) clearBacklog();
+                if (!isCurrent()) return;
+                if (created.capabilities?.clearBacklogOnDegraded) clearBacklog();
                 event("onDegraded", args);
             },
-            onDisconnect: (...args) => event("onDisconnect", args)
-        }
-    );
-    const sidebarOnly = (entry) => !!entry.consumers && !entry.consumers.graphNames?.length;
-    // The sidebar shows only the latest value of each variable, so a queued sidebar-only tick is replaced
-    // by the next one instead of accumulating. Graph ticks are never merged: each one is a waveform point.
+            onDisconnect: (...args) => isCurrent() && event("onDisconnect", args)
+        });
+        return created;
+    }
+    session = createSession(sessionOptions);
     function coalesceSidebar(entry) {
-        if (!entry.samples || !sidebarOnly(entry) || entry.preserveSidebarFrames) return;
-        for (const previous of queued) {
-            if (previous.frames) return;
-        }
-        for (let index = queued.length - 1; index >= 0; index--) {
-            const previous = queued[index];
-            if (previous.gap || !previous.samples) break;
-            if (!sidebarOnly(previous) || previous.preserveSidebarFrames || previous.generation !== entry.generation)
-                continue;
-            queued.splice(index, 1);
-            queuedBytes -= previous.bytes;
-            const names = new Set(entry.samples.map((sample) => sample.name));
-            const kept = previous.samples.filter((sample) => !names.has(sample.name));
-            if (kept.length) {
-                entry.samples = kept.concat(entry.samples);
-                entry.bytes += kept.reduce((n, sample) => n + sampleBytes(sample), 0);
-            }
-            entry.queuedAt = previous.queuedAt;
-            return;
-        }
+        queuedBytes -= coalesceSidebarEntry(queued, entry);
     }
     function enforceBudget() {
-        const time = now();
-        let dropped = 0;
-        while (
-            queued.length &&
-            (queuedBytes > MAX_BACKLOG_BYTES ||
-                queued.length > MAX_BACKLOG_BATCHES ||
-                time - queued[0].queuedAt > MAX_BACKLOG_AGE_MS)
-        ) {
-            const oldest = queued.shift();
-            queuedBytes -= oldest.bytes;
-            if (oldest.gap) {
-                if (gap?.generation === oldest.generation) {
-                    gap.gap.endT = oldest.gap.endT;
-                    gap.gap.sidebar ||= oldest.gap.sidebar;
-                    delete gap.gap.chart;
-                } else gap = { generation: oldest.generation, gap: oldest.gap };
-                continue;
-            }
-            dropped++;
-            const chart = !sidebarOnly(oldest);
-            const sidebar = oldest.preserveSidebarFrames && oldest.consumers?.sidebarNames?.length > 0;
-            if (!chart && !sidebar) continue;
-            // Consecutive drops of one generation form one interval; a newer plan replaces an older marker.
-            const firstT = oldest.frames ? oldest.frames[0].t : oldest.t;
-            if (gap?.generation === oldest.generation) {
-                gap.gap.endT = Math.max(gap.gap.endT, oldest.t);
-                gap.gap.batches++;
-                if (chart) delete gap.gap.chart;
-            } else
-                gap = {
-                    generation: oldest.generation,
-                    gap: { startT: firstT, endT: oldest.t, batches: 1, ...(!chart && { chart: false }) }
-                };
-            if (sidebar) gap.gap.sidebar = true;
-        }
-        if (!dropped) return;
-        droppedBatches += dropped;
+        const trimmed = trimBacklog(queued, queuedBytes, gap, now());
+        queuedBytes = trimmed.queuedBytes;
+        gap = trimmed.gap;
+        if (!trimmed.dropped) return;
+        droppedBatches += trimmed.dropped;
         if (dropNotified) return;
         dropNotified = true;
         event("onError", [
@@ -274,34 +353,11 @@ function run(
     }
     function flush() {
         if (waiting || deliveryHold || (!queued.length && !gap)) return;
-        const batch = [];
-        if (gap) batch.push(gap);
+        const flushed = takeFlushBatch(queued, queuedBytes, gap);
+        queuedBytes = flushed.queuedBytes;
         gap = null;
-        let bytes = 0;
-        while (queued.length && batch.length < CHUNK_BATCHES && (bytes < CHUNK_BYTES || !bytes)) {
-            const entry = queued.shift();
-            queuedBytes -= entry.bytes;
-            bytes += entry.bytes;
-            batch.push(
-                entry.gap
-                    ? { gap: entry.gap, generation: entry.generation }
-                    : entry.frames
-                      ? {
-                            frames: entry.frames,
-                            t: entry.t,
-                            generation: entry.generation,
-                            consumers: entry.consumers
-                        }
-                      : {
-                            samples: entry.samples,
-                            t: entry.t,
-                            generation: entry.generation,
-                            consumers: entry.consumers
-                        }
-            );
-        }
         waiting = true;
-        port.postMessage({ event: "samples", batch, state: state() });
+        port.postMessage({ event: "samples", batch: flushed.batch, state: state() });
     }
     function clearBacklog() {
         queued = [];
@@ -337,6 +393,29 @@ function run(
             updateHostHold();
             return;
         }
+        if (message.releaseIdle) {
+            releaseParkedSerial();
+            port.postMessage({ event: "idleReleased" });
+            return;
+        }
+        if (message.reattach) {
+            const reused = parkedSerial;
+            parkedSerial = null;
+            clearBacklog();
+            generation = 0;
+            targetInvalidations = 0;
+            waiting = false;
+            deliveryHold = false;
+            draining = false;
+            finishDrain = null;
+            preserveSidebarFrames = false;
+            dropNotified = false;
+            droppedBatches = 0;
+            pendingIdleSerial = reused;
+            sessionOptions = { ...message.options, isolated: false };
+            session = createSession(sessionOptions);
+            return;
+        }
         const { id, method, args } = message;
         try {
             if (!ALLOWED_WORKER_METHODS.has(method)) throw new Error("Unknown sampling operation");
@@ -353,6 +432,7 @@ function run(
             if (!drainsOnStop && session.unlimitedActive && ["stop", "setSamplingPlan"].includes(method))
                 clearBacklog();
             let result;
+            let parkIdle = false;
             if (method === "setDeliveryHold") {
                 // The host pauses delivery (for example while its archive drains) without pausing acquisition.
                 deliveryHold = !draining && args[0] === true;
@@ -366,8 +446,31 @@ function run(
             } else if (method === "stats") result = stats();
             else if (typeof session[method] !== "function") {
                 throw backendError("BACKEND_UNSUPPORTED", `Sampling session does not support ${method}`);
-            } else if (method === "stop" && drainsOnStop) result = await stopWithDrain(args);
-            else if (drainsOnStop && setsGeneration) {
+            } else if (method === "start" && pendingIdleSerial) {
+                const idle = pendingIdleSerial;
+                pendingIdleSerial = null;
+                const started = await startWithIdleRetry(session, idle, () => {
+                    session = createSession(sessionOptions);
+                    return session;
+                });
+                session = started.session;
+                result = started.result;
+            } else if (method === "stop") {
+                parkIdle = args[0]?.parkIdle === true;
+                const stopArgs = buildStopArgs(args, parkIdle, (serial) => {
+                    if (!serial?.closeIdle) return false;
+                    releaseParkedSerial();
+                    parkedSerial = serial;
+                    return true;
+                });
+                try {
+                    result = drainsOnStop ? await stopWithDrain(stopArgs) : await session.stop(...stopArgs);
+                    if (result !== true) releaseParkedSerial();
+                } catch (error) {
+                    releaseParkedSerial();
+                    throw error;
+                }
+            } else if (drainsOnStop && setsGeneration) {
                 const delivery = { generation, preserveSidebarFrames };
                 result =
                     method === "setWatch"
@@ -375,7 +478,12 @@ function run(
                         : await session[method](args[0], delivery);
             } else result = await session[method](...args);
             updateHostHold();
-            port.postMessage({ id, result, state: state() });
+            port.postMessage({
+                id,
+                result,
+                state: state(),
+                ...(parkIdle ? { parked: Boolean(parkedSerial) } : {})
+            });
         } catch (error) {
             port.postMessage({
                 id,
@@ -385,6 +493,9 @@ function run(
         }
     });
     port.on("close", () => {
+        releaseParkedSerial();
+        pendingIdleSerial?.closeIdle?.();
+        pendingIdleSerial = null;
         clearBacklog();
         finishDrain?.();
         session.setHostHold?.(false);

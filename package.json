@@ -61,7 +61,6 @@
     "onCommand:mcu-vscode.nearDapConfigure",
     "onCommand:mcu-vscode.nearDapPair",
     "onCommand:mcu-vscode.nearDapConfigureWifi",
-    "onCommand:mcu-vscode.nearDapStopWifi",
     "onDebugResolve:emberprobe"
   ],
   "contributes": {
@@ -197,10 +196,6 @@
       {
         "command": "mcu-vscode.nearDapConfigureWifi",
         "title": "EmberProbe: Near-DAP 通过 USB 配置 Wi-Fi"
-      },
-      {
-        "command": "mcu-vscode.nearDapStopWifi",
-        "title": "EmberProbe: Near-DAP 关闭板卡 Wi-Fi 模式"
       }
     ],
     "menus": {
@@ -525,6 +520,14 @@
             "maximum": 3200,
             "description": "高级设置：仅星闪无线模式的无线连接间隔（单位 0.125 ms，默认 32 即 4.00 ms）。 / Advanced: NearLink wireless connection interval in 0.125 ms slots (default 32 = 4.00 ms).",
             "order": 14
+          },
+          "emberprobe.nearDap.flashKeepAliveMs": {
+            "type": "integer",
+            "default": 30000,
+            "minimum": 0,
+            "maximum": 120000,
+            "description": "星闪烧录成功后独占指定串口的保活时间（毫秒）。设为 0 可立即释放。自动选端口时不保活。 / Keep the selected serial port open exclusively after a successful NearLink flash (ms). Set to 0 to release immediately. Disabled for automatic port selection.",
+            "order": 16
           },
           "emberprobe.nearDap.memoryAp": {
             "type": "integer",

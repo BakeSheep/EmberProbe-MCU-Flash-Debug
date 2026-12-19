@@ -22,6 +22,7 @@ function inventorySignature(inventory) {
 class ProbeInventoryService {
     constructor(options = {}) {
         this.listProbes = options.listProbes || listProbes;
+        this.listSerialAttachments = options.listSerialAttachments;
         this.reconcile = options.reconcile || (async (inventory) => inventory);
         this.now = options.now || Date.now;
         this.platform = options.platform || process.platform;
@@ -34,7 +35,12 @@ class ProbeInventoryService {
 
     async scan() {
         const revision = ++this.started;
-        const inventory = await this.reconcile(await this.listProbes({ family: "all" }));
+        const [probes, serialAttachments] = await Promise.all([
+            this.listProbes({ family: "all" }),
+            this.listSerialAttachments?.()
+        ]);
+        const reconciled = await this.reconcile(probes);
+        const inventory = serialAttachments ? { ...reconciled, serialAttachments } : reconciled;
         if (revision > this.completed) {
             const signature = inventorySignature(inventory);
             this.stableScans = this.latest?.signature === signature ? this.stableScans + 1 : 0;

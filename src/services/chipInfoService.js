@@ -1,4 +1,5 @@
 "use strict";
+const { frontendConfiguration } = require("./frontendSettings");
 const { serializeError } = require("./errorEnvelope");
 const { decodeCpuid } = require("../chip/rules");
 const { resolvedConnectionIdentity, assertWriteIdentity } = require("../hardware/probeConnection");
@@ -226,7 +227,7 @@ class ChipInfoService {
             await this.yieldRtt?.("chipInfo");
             lease = this.coordinator.acquire("chipInfo");
             router?.assertOperationCurrent(chipResolved, "chipInfo");
-            const cfg = this.vscode.workspace.getConfiguration("emberprobe");
+            const cfg = frontendConfiguration(this.vscode);
             const configured = cfg.get("openocdPath", "openocd");
             const executable = await this.resolveExecutable(configured);
             if (!executable) reject("chip.notReady", "OPENOCD_NOT_READY");
@@ -351,7 +352,7 @@ class ChipInfoService {
             await this.yieldRtt?.("chipInfo");
             lease = this.coordinator.acquire("chipInfo");
             this.post({ state: "reading", key: "chip.controlling" });
-            const cfg = this.vscode.workspace.getConfiguration("emberprobe");
+            const cfg = frontendConfiguration(this.vscode);
             const options = custom
                 ? await this.customOptions(operation.backend, !forAgent)
                 : await this.openOcdControlOptions(probe, target, !forAgent);
@@ -368,24 +369,33 @@ class ChipInfoService {
                     : chipConnectionIdentity(physical, session);
                 assertWriteIdentity(custom ? identity : physical);
                 this.assertControlIdentity(identity);
+                const postTransition = (result) => {
+                    transitioned = true;
+                    // Show the verified transition even if the subsequent full information read fails.
+                    this.info = {
+                        ...this.info,
+                        targetState: result.state,
+                        haltReason: "",
+                        pc: "",
+                        sp: "",
+                        lr: "",
+                        stateError: "",
+                        readAt: new Date().toISOString()
+                    };
+                    this.post(null, this.info);
+                };
+                if (custom && typeof operation.facet.controlAndRead === "function") {
+                    return operation.facet.controlAndRead(options, action, {
+                        onTransition: postTransition,
+                        assertCurrent: () => router?.assertOperationCurrent(operation, "chipInfo")
+                    });
+                }
                 const result = custom
                     ? await operation.facet.control(options, action)
                     : session
                       ? await session.controlTarget(action)
                       : await this.chipInfo.controlTarget(options, action);
-                transitioned = true;
-                // Show the verified transition even if the subsequent full information read fails.
-                this.info = {
-                    ...this.info,
-                    targetState: result.state,
-                    haltReason: "",
-                    pc: "",
-                    sp: "",
-                    lr: "",
-                    stateError: "",
-                    readAt: new Date().toISOString()
-                };
-                this.post(null, this.info);
+                postTransition(result);
                 router?.assertOperationCurrent(operation, "chipInfo");
                 return custom
                     ? operation.facet.read(options)
@@ -423,7 +433,7 @@ class ChipInfoService {
     }
 
     async openOcdControlOptions(probe, target, interactive) {
-        const config = this.vscode.workspace.getConfiguration("emberprobe");
+        const config = frontendConfiguration(this.vscode);
         const executable = await this.resolveExecutable(config.get("openocdPath", "openocd"));
         if (!executable)
             throw Object.assign(new Error(this.t("chip.notReady")), {

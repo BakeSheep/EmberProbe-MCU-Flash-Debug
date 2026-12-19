@@ -1021,6 +1021,79 @@ async function main() {
             assert.ok(primaryInv.devices.some((d) => d.id === wirelessCard.id && d.backendId === "mock-wireless"));
         }
     );
+
+    await scenario(
+        "Contributed cards with unique family and trustedSerial support persistent probe aliases alongside card actions",
+        async () => {
+            const { ConnectedProbes } = require("../src/services/connectedProbes");
+            const { render } = require("./helpers/render-webview");
+            const { getModernWebviewContent } = require("../src/modernView");
+            const cardA = {
+                id: "neardap:mac:E2BB006329A6",
+                backendId: "near-dap",
+                family: "near-dap",
+                title: "Near-DAP",
+                detail: "星闪 · 已连接 · E2BB006329A6",
+                serial: "E2BB006329A6",
+                trustedSerial: "E2BB006329A6",
+                icon: "wireless",
+                selectable: true,
+                selected: true,
+                cardActions: [
+                    { id: "configure", labelKey: "neardap.quickConfig", titleKey: "neardap.quickConfigTitle" }
+                ]
+            };
+            const cardDup1 = {
+                ...cardA,
+                id: "neardap:mac:AABBCCDDEEFF",
+                trustedSerial: "AABBCCDDEEFF",
+                serial: "AABBCCDDEEFF"
+            };
+            const cardDup2 = { ...cardDup1, id: "neardap:wifi:192.168.1.9:4441" };
+            const globalData = new Map();
+            const host = {
+                _context: {
+                    workspaceState: { get: () => undefined, update: async () => {} },
+                    globalState: {
+                        get: (k, d) => (globalData.has(k) ? globalData.get(k) : d),
+                        update: async (k, v) => (v === undefined ? globalData.delete(k) : globalData.set(k, v))
+                    }
+                },
+                _samplingConfiguration: { currentGeneration: () => 1 },
+                _t: (k) => k,
+                _webviewView: { webview: { postMessage() {} } }
+            };
+            const vscode = { window: { showInputBox: async () => "  Bench Host  " } };
+            const connected = new ConnectedProbes(host, {
+                vscode,
+                listProbes: async () => ({ available: true, devices: [] })
+            });
+            const published = connected.publish({ available: true, devices: [], cards: [cardA, cardDup1, cardDup2] });
+            const shownA = published.devices.find((d) => d.id === cardA.id);
+            const shownDup = published.devices.find((d) => d.id === cardDup1.id);
+            assert.strictEqual(shownA.canEditAlias, true);
+            assert.strictEqual(shownDup.canEditAlias, false);
+            await connected.editAlias(cardA.id);
+            const afterAlias = connected.publish({ available: true, devices: [], cards: [cardA] });
+            assert.strictEqual(afterAlias.devices[0].alias, "Bench Host");
+
+            const webview = render(
+                getModernWebviewContent({ elf: "a.elf", debugger: "cmsis-dap.cfg", mcu: "m.cfg" }, "zh")
+            );
+            try {
+                webview.send({ type: "connectedProbes", ...afterAlias });
+                const cardEl = webview.document.querySelector("#connectedProbeList > .probe-card");
+                assert.ok(cardEl.querySelector("button.probe-alias-edit"));
+                assert.ok(cardEl.querySelector('button.probe-card-action[data-action-id="configure"]'));
+                assert.strictEqual(cardEl.querySelector(".probe-card-heading > strong")?.textContent, "Bench Host");
+                assert.strictEqual(cardEl.querySelector(".probe-card-heading > span")?.textContent, "Near-DAP");
+                assert.strictEqual(cardEl.querySelector(".row-copy > small")?.textContent, cardA.detail);
+                webview.assertHealthy();
+            } finally {
+                webview.close();
+            }
+        }
+    );
     console.log("Connected probe selection tests passed");
 }
 

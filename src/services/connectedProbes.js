@@ -3,6 +3,7 @@ const validation = require("../validation");
 const { hostCardAction, normalizeProbeCardItem } = require("../backends/contract");
 const { resolveJlinkDriverTarget } = require("./jlinkDriverChoice");
 const { ProbeSelectionStore } = require("./probeSelectionStore");
+const { listSerialAttachments } = require("../hardware/serialDiscovery");
 const { ProbeInventoryService } = require("./probeInventoryService");
 const { normalizeProbeSerial, probeFamily, trustedSerial } = require("../hardware/probeConnection");
 const {
@@ -36,6 +37,19 @@ function probeAliasKeys(inventory) {
         // The native catalog may collapse duplicate entries to one row and mark it ambiguous.
         counts.set(key, (counts.get(key) || 0) + (device.nativeAmbiguous ? 2 : 1));
     }
+    for (const card of Array.isArray(inventory?.cards) ? inventory.cards : []) {
+        if (!card?.id || keys.has(card.id) || !card.family || !card.trustedSerial) continue;
+        let serial;
+        try {
+            serial = normalizeProbeSerial(card.trustedSerial, card.family);
+        } catch {
+            continue;
+        }
+        if (!serial) continue;
+        const key = "mcu.probeAlias." + JSON.stringify([card.family, serial]);
+        keys.set(card.id, key);
+        counts.set(key, (counts.get(key) || 0) + 1);
+    }
     for (const [id, key] of keys) if (counts.get(key) !== 1) keys.delete(id);
     return keys;
 }
@@ -67,7 +81,9 @@ function preserveCardMetadata(raw, described) {
     };
 }
 
-function displayContributedCard(card) {
+function displayContributedCard(card, aliasKeys, globalState) {
+    const key = aliasKeys?.get(card.id);
+    const alias = key ? globalState?.get(key) : "";
     return {
         id: card.id,
         ...(card.backendId ? { backendId: card.backendId } : {}),
@@ -77,13 +93,14 @@ function displayContributedCard(card) {
         ...(card.detail ? { detail: card.detail } : {}),
         ...(card.tooltip ? { tooltip: card.tooltip } : {}),
         serial: card.serial || "",
-        trustedSerial: "",
+        trustedSerial: card.trustedSerial || "",
         defaultConfig: "",
         icon: card.icon || "usb",
         matchesDebugger: false,
         selected: card.selected === true,
         selectable: card.selectable === true,
-        canEditAlias: false,
+        canEditAlias: Boolean(key),
+        ...(typeof alias === "string" && alias ? { alias } : {}),
         contributed: true,
         ...(card.reasonKey ? { reasonKey: card.reasonKey } : {}),
         ...(card.badges ? { badges: card.badges } : {}),
@@ -117,6 +134,7 @@ class ConnectedProbes {
         if (!this.inventoryService)
             this.inventoryService = new ProbeInventoryService({
                 listProbes: this._listProbes,
+                listSerialAttachments,
                 reconcile: (inventory) => this.host._probeDriverService.reconcileInventory(inventory)
             });
         return this.inventoryService;
@@ -136,7 +154,16 @@ class ConnectedProbes {
         const systemPromise = this.inventory().scan();
         if (router && typeof router.listPassiveProbes === "function") {
             const cwd = this.host._commandContext?.().cwd;
-            return router.listPassiveProbes({ systemInventoryPromise: systemPromise, cwd });
+            const primary = router.activeBackend?.();
+            const result = await router.listPassiveProbes({ systemInventoryPromise: systemPromise, cwd });
+            if (primary?.facets?.discovery?.onSerialAttachments && primary === router.activeBackend()) {
+                const scan = await systemPromise.catch(() => null);
+                const attachments = scan?.inventory?.serialAttachments;
+                if (scan?.current !== false && Array.isArray(attachments)) {
+                    void primary.facets.discovery.onSerialAttachments(attachments);
+                }
+            }
+            return result;
         }
         if (!this._usesLegacyNativeCatalog()) return (await systemPromise).inventory;
         try {
@@ -233,7 +260,7 @@ class ConnectedProbes {
             ),
             debugger: configuredDebugger
         };
-        const aliasKeys = probeAliasKeys(physicalInventory);
+        const aliasKeys = probeAliasKeys(inventory);
         const globalState = this.host._context.globalState;
         view.devices = view.devices.map((device) => {
             const merged = preserveCardMetadata(rawById.get(device.id), device);
@@ -248,7 +275,7 @@ class ConnectedProbes {
             const seen = new Set(view.devices.map((device) => device.id));
             const extras = contributedCards
                 .filter((card) => card?.id && !seen.has(card.id))
-                .map(displayContributedCard);
+                .map((card) => displayContributedCard(card, aliasKeys, globalState));
             if (extras.length) view.devices = [...view.devices, ...extras];
             return view;
         };
@@ -412,6 +439,22 @@ class ConnectedProbes {
     async selectedDeviceId(inventory) {
         const view = this.view(inventory || (await this.scan()));
         return view.state === "selected" ? view.deviceId : "";
+    }
+    async refreshContributors() {
+        const router = this.host._backendRouter;
+        if (!router?.registry?.listWithFacet || this.driverSwitching || this.host._probeCoordinator?.anyActive?.()) {
+            return;
+        }
+        const primary = router.activeBackend?.();
+        const contributors = router.registry
+            .listWithFacet("discovery")
+            .filter(
+                (backend) =>
+                    backend.id !== primary?.id && typeof backend.facets?.discovery?.refreshDiscovery === "function"
+            );
+        await Promise.all(
+            contributors.map((backend) => backend.facets.discovery.refreshDiscovery().catch(() => false))
+        );
     }
     // The list's card shows each J-Link's driver and switches it; only an operation the driver blocks notifies.
     async refresh() {
@@ -638,6 +681,10 @@ class ConnectedProbes {
         const probe = probeFamily({ probe: current }) === device.family ? current : device.defaultConfig;
         this.host._assertConnectionEditable({ probeSerial: true });
         if (probe !== current) await this.host._context.workspaceState.update(CACHE_KEYS.debugger, probe);
+        if (this.host._context?.workspaceState?.get?.(CACHE_KEYS.backend)) {
+            await this.host._context.workspaceState.update(CACHE_KEYS.backend, undefined);
+            this.host._backendRouter?.observeConfiguration?.();
+        }
         try {
             // Without a trusted serial the device is the only one of its family and is chosen as the unique device,
             // so only an earlier pick is forgotten; a chip recorded in automatic mode stays for that script.

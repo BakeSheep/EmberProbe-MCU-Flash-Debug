@@ -1,24 +1,28 @@
 "use strict";
 
 const net = require("net");
+const {
+    TCP_SIGNATURE,
+    TCP_REQ_TYPE,
+    TCP_RSP_TYPE,
+    encodeTcpDapPacket,
+    TcpDapFrameParser: GenericTcpDapFrameParser
+} = require("./hardware/cmsisDapTcpBridge");
 
-// Near-DAP high-speed binary UART, SLE autonomous streaming, and CMSIS-DAP TCP framing protocol.
+// Near-DAP v4 high-speed binary UART, symmetric SLE autonomous streaming, mDNS, and CMSIS-DAP TCP framing protocol.
 
+const BIN_PROTO_VERSION = 4;
 const BIN_MAGIC_0 = 0xa5;
 const BIN_MAGIC_1 = 0x5a;
 const BIN_MAGIC = Buffer.from([BIN_MAGIC_0, BIN_MAGIC_1]);
 const BIN_HEADER_SIZE = 8;
 const BIN_CRC_SIZE = 2;
-const BIN_STATUS_PAYLOAD_SIZE = 29;
-const BIN_STATUS_EXT_PAYLOAD_SIZE = 35;
-const BIN_STATUS_V2_EXT_PAYLOAD_SIZE = 43;
-const BIN_STATUS_V2_WIFI_PAYLOAD_SIZE = 45;
-const BIN_STATUS_V2_FULL_PAYLOAD_SIZE = 53;
+const BIN_STATUS_PAYLOAD_SIZE = 58;
 
 const BIN_CMD_PING = 0x01;
 const BIN_CMD_DAP_WIRED = 0x02;
 const BIN_CMD_DAP_SLE = 0x03;
-const BIN_CMD_SET_ROLE = 0x04;
+const BIN_CMD_SET_MODE = 0x12; // 0x04 was the ambiguous pre-v4 role command.
 const BIN_CMD_EXIT_BIN = 0x05;
 const BIN_CMD_SET_PEER = 0x06;
 const BIN_CMD_SET_INTV = 0x07;
@@ -34,6 +38,10 @@ const BIN_CMD_REBOOT = 0x10;
 
 const BIN_SESSION_FLAG_WIRED = 0x01;
 const BIN_SESSION_FLAG_SLE_RX_DMA = 0x02;
+const BIN_SESSION_PROFILE_DEFAULT = 0;
+const BIN_SESSION_PROFILE_FLASH = 1;
+const BIN_SESSION_PROFILE_DEBUG_RTT = 2;
+const BIN_SESSION_PROFILE_STREAM = 3;
 const BIN_SCAN_ENTRY_SIZE = 18;
 
 const FW_FEAT_NRESET = 1 << 0;
@@ -47,11 +55,17 @@ const FW_FEAT_HIGH_RATE_STOP_SAFE = 1 << 7;
 const FW_FEAT_STREAM_MEM_BATCH = 1 << 8;
 const FW_FEAT_SLE_RX_DMA = 1 << 9;
 const FW_FEAT_SLE_RX_DMA_ACTIVE = 1 << 10;
+const FW_FEAT_SESSION_PROFILE = 1 << 11;
+const FW_FEAT_STREAM_AUTO_RATE = 1 << 12;
+const FW_FEAT_WIFI_STATUS_FRAME = 1 << 13;
+const FW_FEAT_MODE_SELECT = 1 << 14;
+const FW_FEAT_SYMMETRIC_SLE = 1 << 15;
 
-const BIN_ROLE_AUTO = 0;
-const BIN_ROLE_HOST = 1;
-const BIN_ROLE_TARGET = 2;
-const BIN_ROLE_UNPAIR = 3;
+const BIN_MODE_IDLE = 0;
+const BIN_MODE_WIRED = 1;
+const BIN_MODE_SLE = 2;
+const BIN_MODE_WIFI = 3;
+const BIN_MODE_UNPAIR = 4;
 
 const BIN_STATUS_OK = 0x00;
 const BIN_STATUS_SLE_LINK = 0x01;
@@ -98,6 +112,8 @@ const STREAM_FLAG_AUTO_ATTACH = 1 << 1;
 const STREAM_FLAG_KEEP_CONNECTED = 1 << 2;
 const STREAM_FLAG_SYNTHETIC = 1 << 3;
 const STREAM_FLAG_SKIP_SWD_ERR = 1 << 4;
+const STREAM_FLAG_AUTO_MAX_RATE = 1 << 5;
+const STREAM_FLAG_ISOLATE_FAULT = 1 << 6;
 
 const STREAM_VAR_FLAG_DP_REG = 1 << 0;
 
@@ -106,6 +122,8 @@ const STREAM_BATCH_FLAG_FINAL = 1 << 1;
 const STREAM_BATCH_FLAG_OVERRUN = 1 << 2;
 const STREAM_BATCH_FLAG_SWD_ERR = 1 << 3;
 const STREAM_BATCH_FLAG_RING_DROP = 1 << 4;
+const STREAM_BATCH_FLAG_FAULT_ISOLATED = 1 << 5;
+const STREAM_BATCH_FLAG_FAULT_MASK = 1 << 6;
 
 const STREAM_STATUS_OK = 0;
 const STREAM_STATUS_PARAM_ERR = 1;
@@ -123,20 +141,23 @@ const STREAM_START_RSP_SIZE = 32;
 const STREAM_STATS_RSP_SIZE = 64;
 const STREAM_BATCH_HDR_SIZE = 24;
 
-const TCP_SIGNATURE = 0x00504144; // "DAP\0" little-endian
-const TCP_REQ_TYPE = 1;
-const TCP_RSP_TYPE = 2;
 const TCP_STREAM_CTRL_REQ_TYPE = 3;
 const TCP_STREAM_CTRL_RSP_TYPE = 4;
 const TCP_STREAM_DATA_TYPE = 5;
+const TCP_STATUS_REQ_TYPE = 6;
+const TCP_STATUS_RSP_TYPE = 7;
 const DEFAULT_WIFI_PORT = 4441;
 const WIFI_DISCOVERY_PORT = 4441;
 const WIFI_DISCOVERY_REQUEST = Buffer.from("NEARDAP?1\n", "ascii");
+const MDNS_MULTICAST_ADDR = "224.0.0.251";
+const MDNS_PORT = 5353;
+const MDNS_SERVICE_TYPE = "_neardap._tcp.local";
 
-const BIN_BOOT_MODES = Object.freeze({ 0: "AUTO", 1: "HOST", 2: "TARGET" });
-const BIN_ROLES = Object.freeze({ 0: "TARGET", 1: "HOST" });
+const BOARD_MODES = Object.freeze({ 0: "IDLE", 1: "WIRED", 2: "SLE", 3: "WIFI" });
+const BOARD_MODE_VALUES = Object.freeze({ IDLE: 0, WIRED: 1, SLE: 2, WIFI: 3 });
+const SLE_LINK_SIDES = Object.freeze({ 0: "NONE", 1: "INITIATOR", 2: "RESPONDER" });
 const BIN_LINK_STATES = Object.freeze({
-    0: "INIT",
+    0: "OFF",
     1: "IDLE",
     2: "ADV",
     3: "SCAN",
@@ -155,7 +176,7 @@ const WIFI_STATE_NAMES = Object.freeze({
     5: "UNAVAILABLE"
 });
 
-const AT_ROLE_RE = /^\+E5ROLE:([A-Z]+),([A-Z]+),([A-Z]+),([0-9A-F]{12}),([0-9A-F]{12})$/;
+const AT_MODE_RE = /^\+E5MODE:(IDLE|WIRED|SLE|WIFI)$/;
 const AT_PEER_RE = /^\+E5PEER:(ANY|[0-9A-F]{12})$/;
 const AT_SCAN_ENTRY_RE = /^\+E5SCAN:([0-9A-F]{12}),(-?\d+),(ANY|[0-9A-F]{12}),(\d+)$/;
 const AT_WIFI_RE = /^\+E5WIFI:([A-Z]+),(\d+\.\d+\.\d+\.\d+),(\d+)$/;
@@ -339,6 +360,18 @@ class BinFrameParser {
 /** @param {Buffer} payload */
 function parseBinStatus(payload) {
     if (!payload || payload.length < BIN_STATUS_PAYLOAD_SIZE) {
+        if (payload && payload.length >= 29 && payload[0] < BIN_PROTO_VERSION) {
+            throw Object.assign(
+                new Error(
+                    `Near-DAP firmware protocol v${payload[0]} is unsupported; upgrade firmware to v0.4.0+ (protocol v${BIN_PROTO_VERSION})`
+                ),
+                {
+                    code: "NEARDAP_FIRMWARE_UPGRADE_REQUIRED",
+                    i18nKey: "err.NEARDAP_FIRMWARE_UPGRADE_REQUIRED",
+                    protoVer: payload[0]
+                }
+            );
+        }
         throw Object.assign(
             new Error(`Short Near-DAP status payload: ${payload?.length || 0} < ${BIN_STATUS_PAYLOAD_SIZE}`),
             {
@@ -347,57 +380,61 @@ function parseBinStatus(payload) {
         );
     }
     const protoVer = payload[0];
+    if (protoVer < BIN_PROTO_VERSION) {
+        throw Object.assign(
+            new Error(
+                `Near-DAP firmware protocol v${protoVer} is unsupported; upgrade firmware to v0.4.0+ (protocol v${BIN_PROTO_VERSION})`
+            ),
+            {
+                code: "NEARDAP_FIRMWARE_UPGRADE_REQUIRED",
+                i18nKey: "err.NEARDAP_FIRMWARE_UPGRADE_REQUIRED",
+                protoVer
+            }
+        );
+    }
     const flags = payload[1];
     const packetSize = payload.readUInt16LE(2);
     const baudrate = payload.readUInt32LE(4);
-    const savedMode = payload[8];
-    const activeRole = payload[9];
+    const boardModeCode = payload[8];
+    const sideAndWifi = payload[9];
     const linkState = payload[10];
     const txPhy = payload[11];
     const mcs = payload[12];
     const connInterval = payload.readUInt16LE(13);
     const mtuSize = payload.readUInt16LE(15);
     const localMac = payload.subarray(17, 23).toString("hex").toUpperCase();
-    const peerMac = payload.subarray(23, 29).toString("hex").toUpperCase();
+    const rawPeerMac = payload.subarray(23, 29).toString("hex").toUpperCase();
+    const peerMac = rawPeerMac !== "000000000000" ? rawPeerMac : "";
     const peerPinned = (flags & 0x08) !== 0;
-    const rawPinned =
-        peerPinned && payload.length >= BIN_STATUS_EXT_PAYLOAD_SIZE
-            ? payload.subarray(29, 35).toString("hex").toUpperCase()
-            : "";
+    const rawPinned = peerPinned ? payload.subarray(29, 35).toString("hex").toUpperCase() : "";
     const pinnedMac = rawPinned && rawPinned !== "000000000000" ? rawPinned : "";
-    let fwVersion = "";
-    let maxStreamVars = 0;
-    let swdOwner = "NONE";
-    let sleRssi = null;
-    let features = 0;
-    let wifiState = "";
-    let wifiRssi = null;
-    let gitSha = "";
-    if (payload.length >= BIN_STATUS_V2_EXT_PAYLOAD_SIZE) {
-        const fwMajor = payload[35];
-        const fwMinor = payload[36];
-        const fwPatch = payload[37];
-        if (fwMajor || fwMinor || fwPatch) fwVersion = `${fwMajor}.${fwMinor}.${fwPatch}`;
-        maxStreamVars = payload[38];
-        swdOwner = SWD_OWNER_NAMES[payload[39]] || "NONE";
-        const rawSleRssi = payload.readInt8(40);
-        sleRssi = rawSleRssi < 0 ? rawSleRssi : null;
-        features = payload.readUInt16LE(41);
-    }
-    if (payload.length >= BIN_STATUS_V2_WIFI_PAYLOAD_SIZE) {
-        wifiState = WIFI_STATE_NAMES[payload[43]] || "OFF";
-        const rawWifiRssi = payload.readInt8(44);
-        wifiRssi = rawWifiRssi < 0 ? rawWifiRssi : null;
-    }
-    if (payload.length >= BIN_STATUS_V2_FULL_PAYLOAD_SIZE) {
-        gitSha = payload.subarray(45, 53).toString("ascii").replace(/\0+$/, "").trim();
-    }
+    const fwMajor = payload[35];
+    const fwMinor = payload[36];
+    const fwPatch = payload[37];
+    const fwVersion = fwMajor || fwMinor || fwPatch ? `${fwMajor}.${fwMinor}.${fwPatch}` : "";
+    const maxStreamVars = payload[38];
+    const swdOwner = SWD_OWNER_NAMES[payload[39]] || "NONE";
+    const rawSleRssi = payload.readInt8(40);
+    const sleRssi = rawSleRssi < 0 ? rawSleRssi : null;
+    const features = payload.readUInt16LE(41);
+    const wifiState = WIFI_STATE_NAMES[payload[43]] || "OFF";
+    const rawWifiRssi = payload.readInt8(44);
+    const wifiRssi = rawWifiRssi < 0 ? rawWifiRssi : null;
+    const gitSha = payload.subarray(45, 53).toString("ascii").replace(/\0+$/, "").trim();
+    const recommendedPipeline = Math.max(1, payload[53]);
+    const hasWifiIp = (payload[54] | payload[55] | payload[56] | payload[57]) !== 0;
+    const wifiIp = hasWifiIp ? `${payload[54]}.${payload[55]}.${payload[56]}.${payload[57]}` : "";
+    const wifiEndpoint = wifiState === "READY" && wifiIp ? `${wifiIp}:${DEFAULT_WIFI_PORT}` : "";
+    const boardMode = BOARD_MODES[boardModeCode] || "IDLE";
+    const sleLinkSide = SLE_LINK_SIDES[sideAndWifi & 0x03] || "NONE";
+    const wifiSaved = (sideAndWifi & 0x04) !== 0;
+    const linkReady = (flags & 0x04) !== 0;
     return {
         protoVer,
         flags,
         sleEnabled: (flags & 0x01) !== 0,
         connected: (flags & 0x02) !== 0,
-        hostReady: (flags & 0x04) !== 0,
+        linkReady,
         peerPinned,
         advertising: (flags & 0x10) !== 0,
         scanning: (flags & 0x20) !== 0,
@@ -405,8 +442,9 @@ function parseBinStatus(payload) {
         streamSupported: (flags & 0x80) !== 0,
         packetSize,
         baudrate,
-        savedMode: BIN_BOOT_MODES[savedMode] || String(savedMode),
-        activeRole: BIN_ROLES[activeRole] || String(activeRole),
+        boardMode,
+        sleLinkSide,
+        wifiSaved,
         linkState: BIN_LINK_STATES[linkState] || String(linkState),
         txPhy: BIN_PHY_NAMES[txPhy] || `PHY${txPhy}`,
         mcs,
@@ -423,7 +461,10 @@ function parseBinStatus(payload) {
         sleRssi,
         features,
         wifiState,
-        wifiRssi
+        wifiRssi,
+        wifiIp,
+        wifiEndpoint,
+        recommendedPipeline
     };
 }
 
@@ -547,8 +588,10 @@ function encodeStreamStartReq(variables, sampleRateHz, options = {}) {
             code: "NEARDAP_INVALID_ARG"
         });
     }
+    const flags = (options.flags ?? STREAM_FLAG_AUTO_ATTACH) & 0xff;
+    const autoMaxRate = (flags & STREAM_FLAG_AUTO_MAX_RATE) !== 0;
     const rate = Math.round(Number(sampleRateHz));
-    if (!Number.isInteger(rate) || rate < 1 || rate > STREAM_MAX_RATE_HZ) {
+    if (!Number.isInteger(rate) || (!autoMaxRate && rate < 1) || rate < 0 || rate > STREAM_MAX_RATE_HZ) {
         throw Object.assign(new Error(`Near-DAP sample rate must be 1..${STREAM_MAX_RATE_HZ} Hz`), {
             code: "NEARDAP_INVALID_ARG"
         });
@@ -560,7 +603,6 @@ function encodeStreamStartReq(variables, sampleRateHz, options = {}) {
         });
     }
     const swdClockHz = Math.max(100000, Math.round(Number(options.swdClockHz ?? 8000000)));
-    const flags = (options.flags ?? STREAM_FLAG_AUTO_ATTACH) & 0xff;
     const maxFlushMs = Math.max(1, Math.min(1000, Math.round(Number(options.maxFlushMs ?? 20))));
     const apIndex = (options.apIndex ?? 0) & 0xff;
     const rawKeepalive = Number(options.keepaliveMs ?? 0);
@@ -808,12 +850,16 @@ function parseStreamTargetStats(payload) {
         startTsUs: payload.readBigUInt64LE(48),
         lastTsUs: payload.readBigUInt64LE(56)
     };
-    if (payload.length >= STREAM_STATS_RSP_SIZE + 24 && payload.subarray(64, 68).toString("ascii") === "STG1") {
+    const tag = payload.length >= STREAM_STATS_RSP_SIZE + 24 ? payload.subarray(64, 68).toString("ascii") : "";
+    if (tag === "STG1" || tag === "STG2") {
         stats.batchesDroppedRing = payload.readUInt32LE(68);
         stats.batchesDroppedTxSubmit = payload.readUInt32LE(72);
         stats.batchesDroppedPreempt = payload.readUInt32LE(76);
         stats.sleCreditWaitUs = payload.readUInt32LE(80);
         stats.sleTxSubmitOk = payload.readUInt32LE(84);
+        if (tag === "STG2" && payload.length >= STREAM_STATS_RSP_SIZE + 32) {
+            stats.faultedVarMask = payload.readBigUInt64LE(88);
+        }
     }
     return stats;
 }
@@ -875,13 +921,19 @@ function parseStreamBatch(payload, varSizes = null) {
     const sampleCount = payload.readUInt16LE(20);
     const recordBytes = payload[22];
     const varCount = payload[23];
-    const expectedLen = STREAM_BATCH_HDR_SIZE + sampleCount * recordBytes;
+    const hasMask = (flags & STREAM_BATCH_FLAG_FAULT_MASK) !== 0;
+    const isolated = (flags & STREAM_BATCH_FLAG_FAULT_ISOLATED) !== 0;
+    const expectedLen = STREAM_BATCH_HDR_SIZE + sampleCount * recordBytes + (hasMask ? 10 : 0);
     if (payload.length < expectedLen) {
         throw Object.assign(new Error(`Truncated stream batch: ${payload.length} < ${expectedLen}`), {
             code: "NEARDAP_PROTOCOL"
         });
     }
 
+    const faultedVarMask = hasMask ? payload.readBigUInt64LE(expectedLen - 10) : 0n;
+    if ((isolated && !hasMask) || (hasMask && (!faultedVarMask || faultedVarMask >> BigInt(varCount)))) {
+        throw Object.assign(new Error("Invalid stream fault mask"), { code: "NEARDAP_PROTOCOL" });
+    }
     const deltaTs = (flags & STREAM_BATCH_FLAG_DELTA_TS) !== 0;
     const sizes = varSizes ? varSizes : new Array(varCount).fill(4);
     if (sizes.length !== varCount) {
@@ -939,6 +991,10 @@ function parseStreamBatch(payload, varSizes = null) {
         hadOverrun: (flags & STREAM_BATCH_FLAG_OVERRUN) !== 0,
         hadSwdError: (flags & STREAM_BATCH_FLAG_SWD_ERR) !== 0,
         hadRingDrop: (flags & STREAM_BATCH_FLAG_RING_DROP) !== 0,
+        faultIsolated: isolated,
+        faultedVarMask,
+        lastErrVarIdx: hasMask ? payload[expectedLen - 2] : null,
+        lastErrAck: hasMask ? payload[expectedLen - 1] : 0,
         sessionId,
         frameSeq,
         firstSampleIdx,
@@ -1090,15 +1146,82 @@ function parseNearDapWifiHost(value) {
 }
 
 /** @param {string} line */
-function parseAtRoleLine(line) {
-    const match = AT_ROLE_RE.exec(String(line || "").trim());
-    if (!match) return null;
+function parseAtModeLine(line) {
+    const match = AT_MODE_RE.exec(String(line || "").trim());
+    return match ? match[1] : null;
+}
+
+/**
+ * Parses `+E5STAT:<MODE>,<MAC12>,<FW>,<SHA>,<SLE_STATE>,<PEER|NONE>,<PIN|ANY>,<SLERSSI>,`
+ * `<WIFI_STATE>,<WIFI_IP>,<WIFI_SAVED>,<WIFIRSSI>,<SWD_OWNER>,<FEATURES_HEX>,<SSID_HEX>`.
+ * @param {string} line
+ */
+function parseAtStatLine(line) {
+    const text = String(line || "").trim();
+    const idx = text.indexOf("+E5STAT:");
+    if (idx < 0) return null;
+    const parts = text
+        .slice(idx + "+E5STAT:".length)
+        .split(",")
+        .map((part) => part.trim());
+    if (parts.length !== 15) return null;
+    const [
+        rawMode,
+        rawMac,
+        fwVersion,
+        rawSha,
+        rawSleState,
+        rawPeer,
+        rawPinned,
+        rawSleRssi,
+        rawWifiState,
+        rawWifiIp,
+        rawWifiSaved,
+        rawWifiRssi,
+        rawSwdOwner,
+        rawFeatures,
+        rawSsidHex
+    ] = parts;
+    const boardMode = rawMode.toUpperCase();
+    if (!Object.prototype.hasOwnProperty.call(BOARD_MODE_VALUES, boardMode)) return null;
+    if (!/^[0-9A-Fa-f]{12}$/.test(rawMac)) return null;
+    const sleRssiNum = Number.parseInt(rawSleRssi, 10);
+    const wifiRssiNum = Number.parseInt(rawWifiRssi, 10);
+    const features = Number.parseInt(rawFeatures, 16);
+    if (!Number.isFinite(sleRssiNum) || !Number.isFinite(wifiRssiNum) || !Number.isFinite(features)) return null;
+    const peerMac = /^[0-9A-Fa-f]{12}$/.test(rawPeer) ? rawPeer.toUpperCase() : "";
+    const pinnedMac = /^[0-9A-Fa-f]{12}$/.test(rawPinned) ? rawPinned.toUpperCase() : "";
+    const wifiState = rawWifiState.toUpperCase();
+    const wifiIp = net.isIPv4(rawWifiIp) && rawWifiIp !== "0.0.0.0" ? rawWifiIp : "";
+    const wifiEndpoint = wifiState === "READY" && wifiIp ? `${wifiIp}:${DEFAULT_WIFI_PORT}` : "";
+    let wifiSsid = "";
+    if (
+        rawSsidHex &&
+        rawSsidHex.toUpperCase() !== "NONE" &&
+        /^[0-9A-Fa-f]+$/.test(rawSsidHex) &&
+        rawSsidHex.length % 2 === 0
+    ) {
+        wifiSsid = Buffer.from(rawSsidHex, "hex").toString("utf8");
+    }
     return {
-        bootMode: match[1],
-        activeRole: match[2],
-        linkState: match[3],
-        localMac: match[4],
-        peerMac: match[5]
+        boardMode,
+        localMac: rawMac.toUpperCase(),
+        fwVersion: fwVersion || "",
+        gitSha: rawSha && rawSha !== "unknown" ? rawSha : "",
+        linkState: rawSleState.toUpperCase(),
+        peerMac,
+        peerKnown: true,
+        peerPinned: Boolean(pinnedMac),
+        pinnedMac,
+        sleRssi: sleRssiNum < 0 ? sleRssiNum : null,
+        wifiState,
+        wifiIp,
+        wifiEndpoint,
+        wifiSaved: rawWifiSaved === "1",
+        wifiRssi: wifiRssiNum < 0 ? wifiRssiNum : null,
+        swdOwner: rawSwdOwner.toUpperCase() || "NONE",
+        features: features >>> 0,
+        wifiSsid
     };
 }
 
@@ -1224,6 +1347,137 @@ function parseWifiDiscoveryReply(message, remoteAddress) {
 }
 
 /**
+ * Builds a compact RFC 6762 mDNS PTR query for `_neardap._tcp.local`.
+ * @param {string} [serviceName]
+ */
+function encodeMdnsPtrQuery(serviceName = MDNS_SERVICE_TYPE) {
+    const labels = String(serviceName || MDNS_SERVICE_TYPE)
+        .split(".")
+        .filter(Boolean);
+    const parts = [Buffer.from([0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0])];
+    for (const label of labels) {
+        const b = Buffer.from(label, "ascii");
+        if (b.length > 63) throw new Error("mDNS label exceeds 63 bytes");
+        parts.push(Buffer.from([b.length]), b);
+    }
+    parts.push(Buffer.from([0, 0, 12, 0, 1])); // root NUL, QTYPE=PTR(12), QCLASS=IN(1)
+    return Buffer.concat(parts);
+}
+
+function readDnsName(buf, startOffset) {
+    const labels = [];
+    let off = startOffset;
+    let endOffset = -1;
+    let jumps = 0;
+    while (off < buf.length) {
+        const len = buf[off];
+        if (len === 0) {
+            if (endOffset < 0) endOffset = off + 1;
+            return { name: labels.join("."), nextOffset: endOffset };
+        }
+        if ((len & 0xc0) === 0xc0) {
+            if (off + 1 >= buf.length || ++jumps > 16) return null;
+            const ptr = ((len & 0x3f) << 8) | buf[off + 1];
+            if (ptr >= buf.length) return null;
+            if (endOffset < 0) endOffset = off + 2;
+            off = ptr;
+            continue;
+        }
+        if ((len & 0xc0) !== 0 || off + 1 + len > buf.length) return null;
+        labels.push(buf.subarray(off + 1, off + 1 + len).toString("ascii"));
+        off += 1 + len;
+    }
+    return null;
+}
+
+/**
+ * Parses an mDNS response containing Near-DAP PTR/SRV/TXT/A records (`_neardap._tcp.local`).
+ * @param {Buffer} message
+ * @param {string} [remoteAddress]
+ */
+function parseMdnsNearDapReply(message, remoteAddress = "") {
+    if (!Buffer.isBuffer(message) || message.length < 12) return null;
+    const flags = message.readUInt16BE(2);
+    if ((flags & 0x8000) === 0) return null;
+    const qdCount = message.readUInt16BE(4);
+    const rrCount = message.readUInt16BE(6) + message.readUInt16BE(8) + message.readUInt16BE(10);
+    if (rrCount === 0 || rrCount > 64) return null;
+
+    let off = 12;
+    for (let i = 0; i < qdCount; i++) {
+        const q = readDnsName(message, off);
+        if (!q || q.nextOffset + 4 > message.length) return null;
+        off = q.nextOffset + 4;
+    }
+
+    let matchedService = false;
+    let port = DEFAULT_WIFI_PORT;
+    let host = "";
+    let mac = "";
+    let busy = false;
+    let fwVersion = "";
+
+    for (let i = 0; i < rrCount; i++) {
+        const owner = readDnsName(message, off);
+        if (!owner || owner.nextOffset + 10 > message.length) break;
+        const rrType = message.readUInt16BE(owner.nextOffset);
+        const rdLen = message.readUInt16BE(owner.nextOffset + 8);
+        const rdataStart = owner.nextOffset + 10;
+        const rdataEnd = rdataStart + rdLen;
+        if (rdataEnd > message.length) break;
+        const ownerLower = owner.name.toLowerCase();
+
+        if (rrType === 12 && ownerLower === MDNS_SERVICE_TYPE) {
+            const target = readDnsName(message, rdataStart);
+            if (target?.name.toLowerCase().endsWith("." + MDNS_SERVICE_TYPE)) matchedService = true;
+        } else if (rrType === 33 && ownerLower.endsWith("." + MDNS_SERVICE_TYPE) && rdLen >= 6) {
+            matchedService = true;
+            const srvPort = message.readUInt16BE(rdataStart + 4);
+            if (srvPort >= 1 && srvPort <= 65535) port = srvPort;
+        } else if (rrType === 16 && ownerLower.endsWith("." + MDNS_SERVICE_TYPE)) {
+            matchedService = true;
+            let p = rdataStart;
+            while (p < rdataEnd) {
+                const segLen = message[p++];
+                if (p + segLen > rdataEnd) break;
+                const entry = message.subarray(p, p + segLen).toString("ascii");
+                p += segLen;
+                const eq = entry.indexOf("=");
+                if (eq <= 0) continue;
+                const k = entry.slice(0, eq).toLowerCase();
+                const v = entry.slice(eq + 1).trim();
+                if (k === "mac" && /^[0-9A-Fa-f]{12}$/.test(v)) mac = v.toUpperCase();
+                else if (k === "busy") busy = v === "1";
+                else if (k === "fw") fwVersion = v;
+            }
+        } else if (rrType === 1 && rdLen === 4) {
+            const ip = `${message[rdataStart]}.${message[rdataStart + 1]}.${message[rdataStart + 2]}.${message[rdataStart + 3]}`;
+            if (ip !== "0.0.0.0") host = ip;
+        }
+        off = rdataEnd;
+    }
+
+    const fallbackHost = String(remoteAddress || "").trim();
+    const resolvedHost = host || (net.isIPv4(fallbackHost) && fallbackHost !== "0.0.0.0" ? fallbackHost : "");
+    if (!matchedService || !mac || !resolvedHost) return null;
+    const endpoint = `${resolvedHost}:${port}`;
+    const address = port === DEFAULT_WIFI_PORT ? resolvedHost : endpoint;
+    return {
+        mac,
+        host: resolvedHost,
+        port,
+        rssi: null,
+        channel: 0,
+        busy,
+        fwVersion,
+        state: "READY",
+        endpoint,
+        address,
+        source: "mdns"
+    };
+}
+
+/**
  * Classifies a negative dBm RSSI reading into a 5-tier quality level.
  * @param {number | null | undefined} rssi
  * @returns {"excellent" | "good" | "fair" | "weak" | "unavailable"}
@@ -1236,101 +1490,24 @@ function classifyRssiLevel(rssi) {
     return "weak";
 }
 
-/**
- * Encodes a CMSIS-DAP TCP packet matching OpenOCD's cmsis_dap_tcp and Near-DAP Wi-Fi streaming protocol.
- * @param {Buffer | Uint8Array} payload
- * @param {number} [pktType]
- * @param {number} [flags]
- */
-function encodeTcpDapPacket(payload, pktType = TCP_REQ_TYPE, flags = 0) {
-    const body = Buffer.isBuffer(payload) ? payload : Buffer.from(payload);
-    const frame = Buffer.allocUnsafe(8 + body.length);
-    frame.writeUInt32LE(TCP_SIGNATURE, 0);
-    frame.writeUInt16LE(body.length, 4);
-    frame[6] = pktType & 0xff;
-    frame[7] = flags & 0xff;
-    body.copy(frame, 8);
-    return frame;
-}
-
-/**
- * Stateful streaming parser for Near-DAP Wi-Fi TCP frames ("DAP\0" + u16le len + u8 type + u8 flags).
- */
-class TcpDapFrameParser {
-    /** @param {{ maxPayload?: number }} [options] */
+class TcpDapFrameParser extends GenericTcpDapFrameParser {
     constructor(options = {}) {
-        this.maxPayload = options.maxPayload ?? BIN_STREAM_MAX_PAYLOAD;
-        this._chunks = [];
-        this._length = 0;
-        this._buf = Buffer.alloc(0);
-    }
-
-    get bufferedBytes() {
-        return this._buf.length + this._length;
-    }
-
-    clear() {
-        this._chunks = [];
-        this._length = 0;
-        this._buf = Buffer.alloc(0);
-    }
-
-    /** @param {Buffer | Uint8Array} chunk */
-    push(chunk) {
-        if (!chunk || !chunk.length) return;
-        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-        this._chunks.push(buf);
-        this._length += buf.length;
-    }
-
-    _compact() {
-        if (!this._chunks.length) return;
-        this._buf = this._buf.length ? Buffer.concat([this._buf, ...this._chunks]) : Buffer.concat(this._chunks);
-        this._chunks = [];
-        this._length = 0;
-    }
-
-    /** @returns {{ type: number, flags: number, payload: Buffer } | null} */
-    popFrame() {
-        if (this._chunks.length) this._compact();
-        if (this._buf.length < 8) return null;
-        const sig = this._buf.readUInt32LE(0);
-        if (sig !== TCP_SIGNATURE) {
-            throw Object.assign(new Error(`Invalid Near-DAP TCP signature: 0x${sig.toString(16)}`), {
-                code: "NEARDAP_PROTOCOL"
-            });
-        }
-        const length = this._buf.readUInt16LE(4);
-        if (length > this.maxPayload) {
-            throw Object.assign(new Error(`Near-DAP TCP frame too large: ${length} > ${this.maxPayload}`), {
-                code: "NEARDAP_PROTOCOL"
-            });
-        }
-        const total = 8 + length;
-        if (this._buf.length < total) return null;
-        const type = this._buf[6];
-        const flags = this._buf[7];
-        const payload = Buffer.from(this._buf.subarray(8, total));
-        this._buf = this._buf.subarray(total);
-        return { type, flags, payload };
+        super({ maxPayload: BIN_STREAM_MAX_PAYLOAD, errorCode: "NEARDAP_PROTOCOL", ...options });
     }
 }
 
 module.exports = {
+    BIN_PROTO_VERSION,
     BIN_MAGIC_0,
     BIN_MAGIC_1,
     BIN_MAGIC,
     BIN_HEADER_SIZE,
     BIN_CRC_SIZE,
     BIN_STATUS_PAYLOAD_SIZE,
-    BIN_STATUS_EXT_PAYLOAD_SIZE,
-    BIN_STATUS_V2_EXT_PAYLOAD_SIZE,
-    BIN_STATUS_V2_WIFI_PAYLOAD_SIZE,
-    BIN_STATUS_V2_FULL_PAYLOAD_SIZE,
     BIN_CMD_PING,
     BIN_CMD_DAP_WIRED,
     BIN_CMD_DAP_SLE,
-    BIN_CMD_SET_ROLE,
+    BIN_CMD_SET_MODE,
     BIN_CMD_EXIT_BIN,
     BIN_CMD_SET_PEER,
     BIN_CMD_SET_INTV,
@@ -1345,6 +1522,10 @@ module.exports = {
     BIN_CMD_REBOOT,
     BIN_SESSION_FLAG_WIRED,
     BIN_SESSION_FLAG_SLE_RX_DMA,
+    BIN_SESSION_PROFILE_DEFAULT,
+    BIN_SESSION_PROFILE_FLASH,
+    BIN_SESSION_PROFILE_DEBUG_RTT,
+    BIN_SESSION_PROFILE_STREAM,
     BIN_SCAN_ENTRY_SIZE,
     FW_FEAT_NRESET,
     FW_FEAT_TIMESTAMP,
@@ -1357,10 +1538,16 @@ module.exports = {
     FW_FEAT_STREAM_MEM_BATCH,
     FW_FEAT_SLE_RX_DMA,
     FW_FEAT_SLE_RX_DMA_ACTIVE,
-    BIN_ROLE_TARGET,
-    BIN_ROLE_HOST,
-    BIN_ROLE_AUTO,
-    BIN_ROLE_UNPAIR,
+    FW_FEAT_SESSION_PROFILE,
+    FW_FEAT_STREAM_AUTO_RATE,
+    FW_FEAT_WIFI_STATUS_FRAME,
+    FW_FEAT_MODE_SELECT,
+    FW_FEAT_SYMMETRIC_SLE,
+    BIN_MODE_IDLE,
+    BIN_MODE_WIRED,
+    BIN_MODE_SLE,
+    BIN_MODE_WIFI,
+    BIN_MODE_UNPAIR,
     BIN_STATUS_OK,
     BIN_STATUS_SLE_LINK,
     BIN_STATUS_PARAM_ERR,
@@ -1376,6 +1563,9 @@ module.exports = {
     DEFAULT_WIFI_PORT,
     WIFI_DISCOVERY_PORT,
     WIFI_DISCOVERY_REQUEST,
+    MDNS_MULTICAST_ADDR,
+    MDNS_PORT,
+    MDNS_SERVICE_TYPE,
     BIN_STREAM_MAX_PAYLOAD,
     BIN_STREAM_DEFAULT_BATCH_BYTES,
     BIN_HOST_CTRL_GET_STATS,
@@ -1404,12 +1594,16 @@ module.exports = {
     STREAM_FLAG_KEEP_CONNECTED,
     STREAM_FLAG_SYNTHETIC,
     STREAM_FLAG_SKIP_SWD_ERR,
+    STREAM_FLAG_AUTO_MAX_RATE,
+    STREAM_FLAG_ISOLATE_FAULT,
     STREAM_VAR_FLAG_DP_REG,
     STREAM_BATCH_FLAG_DELTA_TS,
     STREAM_BATCH_FLAG_FINAL,
     STREAM_BATCH_FLAG_OVERRUN,
     STREAM_BATCH_FLAG_SWD_ERR,
     STREAM_BATCH_FLAG_RING_DROP,
+    STREAM_BATCH_FLAG_FAULT_ISOLATED,
+    STREAM_BATCH_FLAG_FAULT_MASK,
     STREAM_STATUS_OK,
     STREAM_STATUS_PARAM_ERR,
     STREAM_STATUS_SWD_FAIL,
@@ -1430,8 +1624,11 @@ module.exports = {
     TCP_STREAM_CTRL_REQ_TYPE,
     TCP_STREAM_CTRL_RSP_TYPE,
     TCP_STREAM_DATA_TYPE,
-    BIN_BOOT_MODES,
-    BIN_ROLES,
+    TCP_STATUS_REQ_TYPE,
+    TCP_STATUS_RSP_TYPE,
+    BOARD_MODES,
+    BOARD_MODE_VALUES,
+    SLE_LINK_SIDES,
     BIN_LINK_STATES,
     BIN_PHY_NAMES,
     SWD_OWNER_NAMES,
@@ -1443,13 +1640,16 @@ module.exports = {
     parseBinScanResponse,
     normalizeNearDapPeer,
     parseNearDapWifiHost,
-    parseAtRoleLine,
+    parseAtModeLine,
+    parseAtStatLine,
     parseAtPeerLine,
     parseAtScanLine,
     parseAtWifiLine,
     parseAtWifiInfoLine,
     parseAtVerLine,
     parseWifiDiscoveryReply,
+    encodeMdnsPtrQuery,
+    parseMdnsNearDapReply,
     classifyRssiLevel,
     dapCommandLength,
     encodeStreamStartReq,

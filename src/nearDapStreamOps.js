@@ -2,7 +2,6 @@
 
 const { nearDapError, isSafeRereadAddr } = require("./nearDapTransport");
 const {
-    FW_FEAT_BIN_SELF_RECOVERY,
     FW_FEAT_STREAM_MEM_BATCH,
     FW_FEAT_STREAM_MEM_OP,
     STREAM_MEM_BATCH_MAX_OPS,
@@ -17,10 +16,10 @@ const {
     STREAM_STATUS_UNAVAILABLE,
     STREAM_STATUS_VALUE_MISMATCH
 } = require("./nearDapProtocol");
-const { preconditionSpans, verifyWritePreconditions } = require("./writePreconditions");
+const { preconditionSpans } = require("./writePreconditions");
+const { validateScalarWriteItems, executeVerifiedWriteTransaction } = require("./sampling/streamWriteOps");
 const { RuntimeObjectReader, RUNTIME_CYCLE_BYTES, RUNTIME_CYCLE_READS } = require("./services/runtimeObjectReader");
 
-const ALLOWED_SCALAR_BYTES = new Set([1, 2, 4, 8]);
 const DEFAULT_STREAM_KEEPALIVE_MS = 5000;
 const MAX_CACHED_RUNTIME_PLANS = 64;
 const INLINE_SINGLE_PERIPHERAL_READ_MAX = 6;
@@ -32,27 +31,10 @@ const INLINE_HYBRID_FALLBACK_CODE = "NEARDAP_INLINE_HYBRID_FALLBACK";
  * @param {Array<{ name?: string, address?: number, bytes?: Uint8Array | Buffer }>} items
  */
 function validateWriteItems(items) {
-    if (items.length > 64) {
-        throw Object.assign(new Error("At most 64 variables can be written at once"), { code: "INVALID_PARAMS" });
-    }
-    return items.map((item, idx) => {
-        const addr = item?.address;
-        const bytes = item?.bytes ? Buffer.from(item.bytes) : null;
-        const size = bytes ? bytes.length : 0;
-        const align = size === 8 ? 4 : size;
-        if (
-            !item?.name ||
-            !Number.isInteger(addr) ||
-            addr < 0 ||
-            addr + size > 0x100000000 ||
-            !ALLOWED_SCALAR_BYTES.has(size) ||
-            addr % align !== 0
-        ) {
-            throw Object.assign(new Error(`Unsupported Near-DAP write item: ${item?.name || idx}`), {
-                code: "NEARDAP_UNSUPPORTED_WRITE_ITEM"
-            });
-        }
-        return { name: item.name, size, address: addr >>> 0, bytes };
+    return validateScalarWriteItems(items, {
+        maxItems: 64,
+        errorCode: "NEARDAP_UNSUPPORTED_WRITE_ITEM",
+        label: "Near-DAP write"
     });
 }
 
@@ -187,81 +169,23 @@ function isInlineUnsupportedError(error) {
  *   clock: { now: () => number }
  * }} params
  */
-async function executeWriteTransaction({ plan, preconditions, readMemory, writeMemory, assertCurrent, clock }) {
-    const progress = plan.map(({ name, size }) => ({ name, remaining: size, state: "notWritten" }));
-    const writtenCount = () => progress.filter((item) => item.state === "written").length;
-    const verify = async () => {
-        assertCurrent();
-        await verifyWritePreconditions(
-            preconditions,
-            async (address, size) => {
-                assertCurrent();
-                return readMemory(address, size);
-            },
-            writtenCount()
-        );
-        assertCurrent();
-    };
-    const readStatic = async (entry) => {
-        assertCurrent();
-        try {
-            const bytes = await readMemory(entry.address, entry.size);
-            assertCurrent();
-            return { name: entry.name, bytes };
-        } catch (error) {
-            if (error?.code === "NEARDAP_SWD_FAULT") return { name: entry.name, bytes: null };
-            throw error;
-        }
-    };
-    const readSamples = async () => {
-        const t = clock.now();
-        const out = [];
-        for (const entry of plan) {
-            out.push({ ...(await readStatic(entry)), t });
-        }
-        return out;
-    };
-
-    try {
-        assertCurrent();
-        if (preconditions.length) await verify();
-        const before = await readSamples();
-        if (before.some(({ bytes }) => !bytes)) {
-            throw nearDapError("NEARDAP_WRITE_FAILED", "Could not read all Near-DAP variables before writing");
-        }
-        for (let i = 0; i < plan.length; i++) {
-            if (preconditions.length) await verify();
-            assertCurrent();
-            progress[i].state = "unknown";
-            await writeMemory(plan[i].address, plan[i].bytes);
-            progress[i].remaining = 0;
-            progress[i].state = "written";
-        }
-        assertCurrent();
-        const after = await readSamples();
-        if (preconditions.length) await verify();
-        assertCurrent();
-        return { before, after, halted: false };
-    } catch (error) {
-        const writtenItems = writtenCount();
-        const resultUnknown = progress.some((item) => item.state === "unknown");
-        error.retryable = false;
-        error.details = {
-            ...error.details,
-            written: writtenItems > 0 ? true : resultUnknown ? null : false,
-            writtenItems,
-            totalItems: plan.length,
-            resultUnknown,
-            results: progress.map(({ name, state }) => ({ name, state })),
-            verified: false
-        };
-        throw error;
-    }
+function executeWriteTransaction({ plan, preconditions, readMemory, writeMemory, assertCurrent, clock }) {
+    return executeVerifiedWriteTransaction({
+        plan,
+        preconditions,
+        readMemory,
+        writeMemory,
+        assertCurrent,
+        clock,
+        swdFaultCodes: new Set(["NEARDAP_SWD_FAULT", "SWD_FAULT"]),
+        writeFailedError: () =>
+            nearDapError("NEARDAP_WRITE_FAILED", "Could not read all Near-DAP variables before writing")
+    });
 }
 
 /**
  * Resolves the keepalive timeout to pass in STREAM_START bytes 18..19.
- * Uses 5000 ms by default on v0.2+ firmware advertising BIN_SELF_RECOVERY, or 0 on legacy firmware.
+ * Protocol v3 firmware always supports keepalive self-recovery, defaulting to 5000 ms unless explicitly disabled.
  * @param {any} session
  */
 function resolveStreamKeepaliveMs(session) {
@@ -270,25 +194,7 @@ function resolveStreamKeepaliveMs(session) {
         if (!Number.isFinite(explicit) || explicit <= 0) return 0;
         return Math.max(STREAM_MIN_KEEPALIVE_MS, Math.min(65535, Math.round(explicit)));
     }
-    if (((session?.statusInfo?.features || 0) & FW_FEAT_BIN_SELF_RECOVERY) !== 0) {
-        return DEFAULT_STREAM_KEEPALIVE_MS;
-    }
-    return 0;
-}
-
-/**
- * Orders stream variable slots for fault isolation so firmware's reported lastErrVarIdx is probed first.
- * @param {number} varCount
- * @param {number | null | undefined} lastErrVarIdx
- */
-function resolveSwdFaultSlotOrder(varCount, lastErrVarIdx) {
-    const order = [];
-    const hint = Number.isInteger(lastErrVarIdx) && lastErrVarIdx >= 0 && lastErrVarIdx < varCount ? lastErrVarIdx : -1;
-    if (hint >= 0) order.push(hint);
-    for (let i = 0; i < varCount; i++) {
-        if (i !== hint) order.push(i);
-    }
-    return order;
+    return DEFAULT_STREAM_KEEPALIVE_MS;
 }
 
 /**
@@ -346,7 +252,7 @@ function buildNearDapTelemetryMetrics(session) {
 }
 
 /**
- * Wraps NearDapSwd behind the Cortex-M core memory adapter expected by xrdapCore helpers.
+ * Wraps CmsisDapSwd behind the Cortex-M core memory adapter expected by cortexMCore helpers.
  * @param {any} session
  * @param {number} epoch
  * @param {number} timeoutMs
@@ -354,28 +260,9 @@ function buildNearDapTelemetryMetrics(session) {
 function createSwdCoreMemory(session, epoch, timeoutMs) {
     const deadline = session._nowMs() + timeoutMs;
     const check = () => session._assertReadCurrent(epoch, deadline);
-    const mapReadErr = (error) => {
-        if (error?.code === "NEARDAP_SWD_FAULT") {
-            return Object.assign(new Error(error.message), { code: "XRDAP_ITEM", cause: error });
-        }
-        if (error?.code === "NEARDAP_WRITE_FAILED") {
-            return Object.assign(new Error(error.message), { code: "XRDAP_WRITE_FAILED", cause: error });
-        }
-        if (error?.code === "NEARDAP_IO" || error?.code === "NEARDAP_TIMEOUT" || error?.code === "NEARDAP_STATUS") {
-            return Object.assign(new Error(error.message), {
-                code: error.code.replace("NEARDAP_", "XRDAP_"),
-                cause: error
-            });
-        }
-        return error;
-    };
     const write = async (address, bytes) => {
         check();
-        try {
-            await session.swd.writeMemory(address, bytes, session.memoryAp);
-        } catch (error) {
-            throw mapReadErr(error);
-        }
+        await session.swd.writeMemory(address, bytes, session.memoryAp);
         check();
     };
     return {
@@ -385,14 +272,20 @@ function createSwdCoreMemory(session, epoch, timeoutMs) {
         check,
         read: async (address, size) => {
             check();
-            try {
-                const bytes = await session.swd.readMemory(address, size, session.memoryAp);
-                check();
-                return bytes;
-            } catch (error) {
-                throw mapReadErr(error);
-            }
+            const bytes = await session.swd.readMemory(address, size, session.memoryAp);
+            check();
+            return bytes;
         },
+        ...(typeof session.swd?.readRanges === "function"
+            ? {
+                  readRanges: async (ranges) => {
+                      check();
+                      const blocks = await session.swd.readRanges(ranges, session.memoryAp);
+                      check();
+                      return blocks;
+                  }
+              }
+            : {}),
         write,
         writeWord: async (address, value) => {
             const bytes = Buffer.alloc(4);
@@ -1084,7 +977,6 @@ module.exports = {
     splitRangeToInlineReadOps,
     executeInlineHybridPoll,
     resolveStreamKeepaliveMs,
-    resolveSwdFaultSlotOrder,
     buildNearDapTelemetryMetrics,
     createSwdCoreMemory,
     sameHardwareStreamConfig,

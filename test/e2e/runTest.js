@@ -8,13 +8,14 @@ const { resolveVSCode } = require("../helpers/vscode-host");
     const root = path.resolve(__dirname, "../..");
     const userData = path.join(root, ".vscode-test", "e2e-user-data-" + process.pid);
     const extensions = path.join(root, ".vscode-test", "e2e-extensions-" + process.pid);
+    const workspace = await fs.mkdtemp(path.join(require("os").tmpdir(), "emberprobe-e2e-"));
     try {
         await runTests({
             vscodeExecutablePath: await resolveVSCode(),
             extensionDevelopmentPath: root,
             extensionTestsPath: path.resolve(__dirname, "suite"),
             launchArgs: [
-                path.resolve(__dirname, "fixtures"),
+                workspace,
                 "--user-data-dir=" + userData,
                 "--extensions-dir=" + extensions,
                 "--disable-extensions",
@@ -37,7 +38,7 @@ const { resolveVSCode } = require("../helpers/vscode-host");
             if (logError.code !== "ENOENT") console.error("Cannot preserve VS Code logs:", logError);
         }
     } finally {
-        for (const directory of [userData, extensions])
+        for (const directory of [userData, extensions, workspace])
             await fs.rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     }
 })().catch((error) => {

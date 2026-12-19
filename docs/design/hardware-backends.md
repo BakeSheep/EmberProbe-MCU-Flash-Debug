@@ -2,6 +2,8 @@
 
 面向贡献者与编码代理，说明 EmberProbe 前后端解耦架构、硬件后端服务提供者接口（SPI）、核心不变量与验证边界。接入新后端的实操步骤见[后端开发指南](../development/backend-development.md)。
 
+为已有后端适配新料号、CPU 架构或厂商 OpenOCD 时，参见[芯片兼容性架构与分阶段重构方案](target-compatibility.md)。其中的迁移方案和验收目标与本页记录的现行契约分开维护。
+
 相关设计文档：[探针选择与连接](probe-selection.md)、[调试会话](debug-sessions.md)、[采样流水线](sampling-pipeline.md)、[RTT](rtt.md)、[动态变量写入](dynamic-variable-writes.md)、[Agent 信任边界](agent-trust-boundaries.md)。
 
 ## 解耦范围与边界
@@ -106,12 +108,20 @@ flowchart TD
   - `openocdRunner.js`、`openocd/index.js` 与 `bridgedFacets.js` 共用 `src/hardware/openocdFlashExec.js` 的命令生成、verify Tcl、时钟跟踪与结果判定，以及 `src/hardware/openocdDiagnostics.js` 的逐运行实例 `createTcpPeekDrainFilter`。
   - 无线、串口或网络 CMSIS-DAP-TCP 桥接后端直接调用 `createBridgedOpenOcdFacets(host, config)`，复用统一 `flash`（含侧栏下载与完整 Agent 烧录/校验）、`debug`（由 `BridgedOpenOcdWrapper` 统一管理开桥、内部会话、并发停止共享、晚到取消与 `PROBE_EXIT_UNCONFIRMED` 传播）及 `rtt` 分面。
   - 所有桥接专属选项（`cmsisDapTcp`、`resetConfig`、`allowFlashSpeedBoost`、`allowHighRtt`、`skipWorkAreaBackup` 以及 Windows `peek_socket` 10035 配对过滤）均受 `isVerifiedBridgedTcp` 门禁保护，**仅在已验证的 TCP 桥接上下文生效**，普通 USB OpenOCD 即使误传上述参数也保持原行为与 `-work-area-backup 1`。
-- **Near-DAP 串口 / 无线链路稳健性不变量（`src/nearDapSerial.js`、`src/nearDapTransport.js`、`src/nearDapStreamWatchdog.js`、`src/nearDapStreamOps.js`、`src/nearDapFlash.js`）**：
-  - `Win32SerialPort` 保留规避 CH341S64 驱动 DPC 蓝屏的非阻塞 `COMMTIMEOUTS`，将 `ReadFile` 与 `WaitCommEvent` 分离到独立 `OVERLAPPED`/事件句柄；在等待空转或超时后通过 `ClearCommError(cbInQue)` 兜底抢救已入队字节、`flushInput()` 显式取消挂起等待、限制同步空转次数。
-  - `NearDapTransport` 仅对严格幂等命令（`STOP`、`STATS`、纯读 `MEM_OP`/`MEM_BATCH` 与非传输类 DAP 查询）在超时后允许换发新 `seq` 与独立重同步预算，绝不对 `START` 或任何写事务盲目换序重发；`streamStart` 超时后自动探测并清理孤儿流。
-  - `NearDapStreamWatchdog` 独立监测保活状态与实际 `STREAM_DATA` 到达时间（静默阈值 `>= 2500 ms`），不再吞掉 `queryStatus()` 的 `null`/异常/非 `READY` 状态；在 `30 s` 滑动窗口内执行最多 3 次有限自动恢复（含最长 `4 s` SLE 链路等待与 `neardap_stream_recovered` gap 上报），耗尽后通过 `NEARDAP_STREAM_STALLED` / `NEARDAP_SLE_LINK` 明确断线，防止永久卡死在 `0 Hz`。
+- **可复用硬件通信与流式采样共享层（`src/hardware/`、`src/sampling/`）**：
+  - `src/hardware/` 提供跨后端共享的基础传输与协议组件：`serialTransport.js`（Win32 CH341S64 安全 OVERLAPPED + Linux `termios2` 非标准高波特率串口）、`serialDiscovery.js`（Win32 CfgMgr32 / Linux sysfs 串口候选枚举）、`wifiScanner.js`（本机 2.4 GHz Wi-Fi 扫描）、`cortexMCore.js`（Cortex-M CPUID/芯片信息/故障寄存器/核控制）、`cmsisDapSwd.js`（ADIv5 MEM-AP 批量读写与 `STICKYERR` 恢复）、`cmsisDapTcpBridge.js`（含 `"DAP\0"` 帧编解码与 DAPP v1 流水线协商的本地 TCP 桥）。
+  - `src/sampling/` 提供板端自主推流后端共享组件：`streamReadPlan.js`（对齐读块拆分、地址范围与采样计划收集）、`streamWriteOps.js`（标量写校验与前置条件写回验事务）、`streamThroughput.js`（单调锚点滑窗吞吐估算与微秒单调时钟）、`streamWatchdog.js`（传输无关的保活与静默有界自动恢复）。
+- **Near-DAP 协议 v3 与串口 / 无线链路稳健性不变量（`src/nearDapTransport.js`、`src/nearDapWifiTransport.js`、`src/nearDapStreamOps.js`、`src/nearDapSession.js`、`src/nearDapFlash.js`）**：
+  - `Win32SerialPort`（`src/hardware/serialTransport.js`）保留规避 CH341S64 驱动 DPC 蓝屏的非阻塞 `COMMTIMEOUTS`，将 `ReadFile` 与 `WaitCommEvent` 分离到独立 `OVERLAPPED`/事件句柄；在等待空转或超时后通过 `ClearCommError(cbInQue)` 兜底抢救已入队字节、`flushInput()` 显式取消挂起等待、限制同步空转次数。
+  - **协议 v3 强契约（Breaking）**：`parseBinStatus` 严格要求 54 字节 v3 状态载荷（`protoVer >= 3`），旧版 v1/v2 固件直接抛出 `NEARDAP_FIRMWARE_UPGRADE_REQUIRED`；Wi-Fi TCP（端口 4441）通过单次 `STATUS_REQ (type=6)` / `STATUS_RSP (type=7)` 获取同等 54 字节状态（含 `localMac`、`features`、`fwVersion`、`wifiRssi`、`recommendedPipeline`）。
+  - **会话级策略与临时 HOST 租约下沉至固件**：`NearDapTransport` 仅需单次 10 字节 `NEW_SESSION`（`nonce(8B) + flags + profile`）携带 `BIN_SESSION_FLAG_TEMP_HOST`、`BIN_SESSION_FLAG_SLE_RX_DMA`、`BIN_SESSION_FLAG_WIRED` 与场景画像（`DEFAULT` / `FLASH` / `DEBUG_RTT` / `STREAM`）；固件在 `NEW_SESSION` 时自动完成临时 HOST 晋升、SLE 间隔选择、弱信号（`RSSI < -75 dBm`）退避及烧录速率冻结，并在 `EXIT_BIN` 或断连时原子恢复角色、解冻速率并重置画像，宿主不再执行 AT/二进制 `SET_ROLE` 回滚或手动 `setSleFlashFreeze` / `setConnInterval` 策略循环。
+  - **板端自主限速与故障隔离**：Unlimited 模式通过 `STREAM_FLAG_AUTO_MAX_RATE` 将实际安全采样率计算交由固件完成；`STREAM_FLAG_ISOLATE_FAULT` 使固件在 SWD 故障时本地隔离故障槽位并置位批次 `FAULT_ISOLATED` 标志与 `STG2` 64 位 `faultedVarMask`，宿主在不中断健康变量流的前提下通过异步 `STREAM_STATS` 同步隔离掩码并报错。
+  - `NearDapTransport` 仅对严格幂等命令（`STATS`、纯读 `MEM_OP`/`MEM_BATCH` 与非传输类 DAP 查询）在超时后允许换发新 `seq` 与独立重同步预算，绝不对 `START` 或任何写事务盲目换序重发；`streamStart` 超时后自动探测并清理孤儿流。
+  - `NearDapSamplingSession` 通过共享 `StreamLivenessWatchdog`（`src/sampling/streamWatchdog.js`）独立监测保活状态与实际 `STREAM_DATA` 到达时间（静默阈值 `>= 2500 ms`），在 `30 s` 滑动窗口内执行最多 3 次有限自动恢复（含最长 `4 s` SLE 链路等待与 `neardap_stream_recovered` gap 上报），耗尽后通过 `NEARDAP_STREAM_STALLED` / `NEARDAP_SLE_LINK` 明确断线，防止永久卡死在 `0 Hz`。
   - 混合模式宿主轮询（含静态溢出项与指针/C++ `RuntimeObjectReader` 对象）在固件声明 `FW_FEAT_STREAM_MEM_BATCH` 时优先走不停流内联批量读（`executeInlineHybridPoll`），仅在固件拒绝或忙时回退 `_withSwdBus`。
-  - 桥接 OpenOCD 端点按实测 `sleRssi` 分级调度：长时 Debug/RTT 在强信号下采用 `2.50 ms`（`0x14`）DMA 间隔，当 `sleRssi < -75 dBm` 时 Debug/RTT 与 Flash 均自动放宽至 `4.00 ms`（`0x20`）且 Flash 流水线门控回退至单窗口（`w=1`）。
+  - 内置 OpenOCD 的 CMSIS-DAP TCP 驱动支持可选的 [DAPP v1 协商](openocd-build.md#dapp)。星闪烧录时，`withNearDapFlashEndpoint` 直接向 `CmsisDapTcpBridge` 透传固件 54 字节状态中计算好的 `recommendedPipeline`（受 `negotiatedLimit` 上限约束），由固件基于 `hostReady`、4M PHY、2 Mbaud、1024 B、RX DMA、`0x0C` 间隔与 RSSI 统一裁决流水线深度。
+  - 指定串口的星闪烧录成功后，扩展先停止 TCP 桥、确认 `EXIT_BIN`（固件同步解冻速率并恢复临时 HOST 角色）并排空串口 I/O，再独占保留处于 AT 模式的串口句柄。这样可避免 CH34x 再次打开时重置 WS63。空闲期不访问 SWD，也不发送心跳。`emberprobe.nearDap.flashKeepAliveMs` 默认为 30000 毫秒，范围为 0 至 120000，0 表示立即释放。外部串口工具需要等到释放后才能连接。自动选择端口、有线和 Wi-Fi 不保留句柄。
+  - 后续烧录仍需获取 `download` 租约，重新握手、创建二进制会话并验证设备身份。切换配置或操作、保活到期、扩展关闭时立即释放空闲句柄。复用句柄时遇到串口 I/O 错误或设备无法进入二进制模式，只在调用烧录任务前重开一次串口。身份不匹配和写入失败不重试。
 
 ## 核心不变量与安全边界
 

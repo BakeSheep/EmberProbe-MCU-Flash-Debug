@@ -369,6 +369,80 @@ const { scenario } = require("./helpers/scenario");
             () => unavailableChip.read(true),
             (error) => error.code === "OPENOCD_NOT_READY"
         );
+
+        await scenario(
+            "Custom backend control uses single controlAndRead session and preserves transition on refresh failure",
+            async () => {
+                const events = [];
+                const posts = [];
+                let failRefresh = false;
+                const coordinator = new ProbeCoordinator();
+                const backend = {
+                    id: "mock-direct",
+                    connectionIdentity: () => ({
+                        backendId: "mock-direct",
+                        probe: "mock-direct",
+                        probeSerial: "COM17",
+                        target: "stm32h7x.cfg",
+                        transport: "swd"
+                    }),
+                    facets: {
+                        chipInfo: {
+                            read: async () => {
+                                events.push("read");
+                                return { core: "Cortex-M7", uid: "ABC", targetState: "running" };
+                            },
+                            control: async () => {
+                                events.push("control");
+                                assert.fail("control must not be called when controlAndRead is available");
+                            },
+                            controlAndRead: async (_opts, action, { onTransition, assertCurrent }) => {
+                                events.push(`controlAndRead:${action}`);
+                                onTransition({ state: "halted" });
+                                assertCurrent();
+                                if (failRefresh) {
+                                    throw Object.assign(new Error("refresh failed"), { code: "NEARDAP_IO" });
+                                }
+                                return { core: "Cortex-M7", uid: "ABC", targetState: "halted" };
+                            }
+                        }
+                    }
+                };
+                const router = {
+                    requireOperation: (op) => ({ backend, facet: backend.facets.chipInfo, op }),
+                    assertOperationCurrent: () => {},
+                    activeBackend: () => backend
+                };
+                const service = new ChipInfoService({
+                    vscode: { workspace: { getConfiguration: () => ({ get: () => "" }) } },
+                    context: { workspaceState: { get: () => "stm32h7x.cfg" } },
+                    cacheKeys: { debugger: "debugger", mcuCore: "target" },
+                    chipInfo: { readChipInfo: async () => ({}) },
+                    coordinator,
+                    t: (key) => key,
+                    resolveExecutable: async (value) => value,
+                    commandContext: () => ({ cwd: temp }),
+                    getBackendRouter: () => router,
+                    onPost: (message) => posts.push(message),
+                    onDiagnostics() {},
+                    isDebugActive: () => false
+                });
+
+                assert.strictEqual((await service.read(true)).uid, "ABC");
+                events.length = 0;
+                const controlled = await service.control("pause", true);
+                assert.strictEqual(controlled.targetState, "halted");
+                assert.deepStrictEqual(events, ["controlAndRead:pause"]);
+
+                failRefresh = true;
+                posts.length = 0;
+                const partial = await service.control("pause", true);
+                assert.strictEqual(partial.targetState, "halted");
+                assert.strictEqual(partial.refreshError.code, "NEARDAP_IO");
+                assert.ok(posts.some((m) => m.type === "chipInfo" && m.info.targetState === "halted"));
+                assert.strictEqual(coordinator.isActive("chipInfo"), false);
+            }
+        );
     } finally {
         fixture.dispose();
     }

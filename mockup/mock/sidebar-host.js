@@ -1793,33 +1793,46 @@
                 case "mcu-vscode.selectIoc":
                     configuration.select(cmd);
                     break;
-                case "mcu-vscode.selectBackend":
-                    quickPick(
-                        {
-                            placeholder: tr("native.chooseBackend"),
-                            items: [
-                                { label: tr("backend.recommendedLabel", { name: "OpenOCD" }), value: "openocd" },
-                                {
-                                    label: "Near-DAP",
-                                    value: "near-dap",
-                                    description: tr("backend.specificProbesOnly")
-                                },
-                                {
-                                    label: "XR-DAP",
-                                    value: "openocd",
-                                    description: tr("backend.specificProbesOnly")
-                                },
-                                { label: "probe-rs", value: "probe-rs" }
-                            ]
-                        },
-                        function (choice) {
-                            if (!choice) return send({ type: "commandCancelled", cmd: cmd });
-                            activeBackend = choice.value;
-                            postBackendStatus();
-                            send({ type: "commandSuccess", cmd: cmd });
-                        }
-                    );
+                case "mcu-vscode.selectBackend": {
+                    var openBackendPicker = function (expanded) {
+                        var specificItems = [
+                            {
+                                label: "$(blank) Near-DAP",
+                                value: "near-dap",
+                                description: tr("backend.specificProbesOnly")
+                            },
+                            {
+                                label: "$(blank) XR-DAP",
+                                value: "openocd",
+                                description: tr("backend.specificProbesOnly")
+                            }
+                        ];
+                        var items = [
+                            { label: tr("backend.recommendedLabel", { name: "OpenOCD" }), value: "openocd" },
+                            { label: "probe-rs", value: "probe-rs" },
+                            {
+                                label:
+                                    (expanded ? "$(chevron-down) " : "$(chevron-right) ") + tr("backend.specificGroup"),
+                                ...(expanded ? {} : { description: "Near-DAP / XR-DAP" }),
+                                toggleProbeSpecific: true
+                            },
+                            ...(expanded ? specificItems : [])
+                        ];
+                        quickPick(
+                            items,
+                            { placeHolder: tr("native.chooseBackend"), matchOnDescription: true },
+                            function (choice) {
+                                if (!choice) return send({ type: "commandCancelled", cmd: cmd });
+                                if (choice.toggleProbeSpecific) return openBackendPicker(!expanded);
+                                activeBackend = choice.value;
+                                postBackendStatus();
+                                send({ type: "commandSuccess", cmd: cmd });
+                            }
+                        );
+                    };
+                    openBackendPicker(false);
                     break;
+                }
                 case "mcu-vscode.switchToOpenOcd":
                     activeBackend = "openocd";
                     postBackendStatus();

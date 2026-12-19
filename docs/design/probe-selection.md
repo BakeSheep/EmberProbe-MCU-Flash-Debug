@@ -122,9 +122,12 @@ J-Link 不走这个后端，因此 J-Link 读取成功与此故障可以同时�
 
 Near-DAP 作为 `workspace-selected` 主后端注册在 `src/backends/nearDap/`（`emberprobe.backend = "near-dap"`），对外提供星闪无线（SLE）、USB 有线直连与局域网 Wi-Fi 三种链路模式，不干扰 `openocd` / `probe-rs` 基线，也不受 `xrdap` 叠加层（`overlayTargets: ["openocd"]`）接管。
 
-- **零 I/O 被动发现与显式扫描**：`listPassiveProbes` 与 `discoverEndpoints` 严格保持只读零 I/O，不打开串口、不发送 UDP 广播、不派生枚举子进程，仅基于工作区配置、活跃会话遥测（`nearDapLink`）与后端内存缓存生成标准卡片和 `cardActions`。主动串口探测与局域网 UDP 4441 发现仅由卡片 `scan`/`configure` 动作、刷新按钮（`targetScan` 租约）以及连接/配对/配网向导触发。
+- 支持 `MODE_SELECT` 的板卡通过 USB 在同一个 AT 会话内验证 MAC、写入 `E5MODE` 并回读。固件独立保存连接方式、星闪绑定和 Wi-Fi 凭据。双向绑定分别设置两端的对端 MAC，逐板校验对端地址。用回读结果更新设备记录，避免重新打开串口导致复位。重连中的 Wi-Fi 卡片不提供 TCP 端点。仅网络发现和手动填写地址不写板卡配置。
+- 侧栏以本机 MAC 标识物理调试器，每块板只渲染一张平级卡片，显示一种模式。Wi-Fi 就绪时替换同板的串口展示，显式选中的有线模式优先。未知身份按端点展示，保存的地址不额外生成设备。绑定地址、实际星闪对端和本机地址分别处理。工作区选择保留两种端点各自的 MAC，换板后须重新选择。未确认在线的配置不标记为正在使用。显式操作使用卡片快照绑定的身份，找不到指定调试器时不得回退到另一块板。
+- USB 设备经主动识别后，有线和星闪主板的身份随系统串口清单维护。串口消失或同一端口的接入标识变化时，清除旧设备身份。清单读取失败时保留上次结果。同一次 USB 接入中，板卡报告 Wi-Fi 就绪并给出地址后，即使跨网段没有 UDP 回包，仍保留此地址供连接时核验 MAC。30 秒后丢弃过期的信号强度、占用标记和仅从网络获知的地址。主动扫描按代次更新，避免旧扫描覆盖较新结果。
+- **零 I/O 被动发现与显式扫描**：`listPassiveProbes` 与 `discoverEndpoints` 严格保持只读零 I/O，不打开串口、不发送 UDP 广播、不派生枚举子进程，仅基于系统清单快照、工作区配置、活跃会话遥测（`nearDapLink`）与后端内存缓存生成标准卡片和 `cardActions`。显式扫描遇到串口打开后板卡重新入网时，在同一串口会话内只读查询 Wi-Fi 状态，等待约 10 秒，快速检测不等待。Near-DAP 作为主后端时，独立的串口接入事件只识别明确选中的端口或带有 Near-DAP 标识的设备，每次接入最多一次。通用串口探测与局域网 UDP 4441 发现由卡片 `scan`/`configure` 动作、刷新按钮（`targetScan` 租约）以及连接/配对/配网向导触发。
 - **采样与流式会话**：`workerRegistry` 注册 `"near-dap"` Worker 工厂（`NearDapSamplingSession`），使用通用 `batchedFrames` / `drainOnStop` / `noWriteHaltRisk` 策略；板端自主定时推流上限为 48 项，遇到旧固件返回 `STREAM_STATUS_PARAM_ERR` 时逐级回退（48 → 32 → 16）并将溢出项交由主机轮询。
-- **桥接 OpenOCD 烧录、调试与 RTT**：通过 `createBridgedOpenOcdFacets` 复用 `BridgedOpenOcdWrapper`、受 `isVerifiedBridgedTcp` 保护的 `cmsis-dap-tcp.cfg`、`reset_config none`、8 MHz 高速 SWD 提速（含 3 次 CPUID 校验与自动降速回退）以及观察端点身份校验。星闪与有线模式按需拉起本机 `127.0.0.1` `NearDapTcpBridge`（串口路径通过 `serialPort` 字段传递，避免与 OpenOCD 数值 Tcl `port` 冲突），Wi-Fi 模式直连目标板 TCP 端点。烧录与校验将 Near-DAP 端点标记为匿名（`anonymous: true`），Agent 仅支持逐次确认并在开桥时核对观察到的端点与绑定 peer。
+- **桥接 OpenOCD 烧录、调试与 RTT**：通过 `createBridgedOpenOcdFacets` 复用 `BridgedOpenOcdWrapper`、受 `isVerifiedBridgedTcp` 保护的 `cmsis-dap-tcp.cfg`、`reset_config none`、8 MHz 高速 SWD 提速（含 3 次 CPUID 校验与自动降速回退）以及观察端点身份校验。星闪与有线模式按需拉起本机 `127.0.0.1` `NearDapTcpBridge`（串口路径通过 `serialPort` 字段传递，避免与 OpenOCD 数值 Tcl `port` 冲突），已知 MAC 的 Wi-Fi 模式通过本地桥复用核对过本机 MAC 的 TCP 连接，未知身份的手动地址仍直连。烧录与校验将 Near-DAP 端点标记为匿名（`anonymous: true`），Agent 仅支持逐次确认并在开桥时核对观察到的端点与绑定 peer。
 - **直接 SWD 控制与向导隔离**：芯片读取、目标控制与故障诊断直接走 `NearDapSamplingSession`；`prepareConnection` 输出确定性连接身份（仅在实时/临时采样会话附加随机 `nearDapSessionId`），确保 `ChipInfoService` 读后控制核对一致。配对、Wi-Fi 配网、LED 定位与重启向导位于 `src/backends/nearDap/actions.js`，通过 `ProbeCoordinator` 持有通用 `backendSetup` 租约，向导提交串口/Wi-Fi 变更前再次核对板端 MAC，Wi-Fi 密码仅经串口发给板卡而不写入工作区设置。
 
 ## 写入授权与连接身份

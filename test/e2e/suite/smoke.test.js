@@ -49,8 +49,7 @@ async function run() {
         "mcu-vscode.disableAgentAccess",
         "mcu-vscode.nearDapConfigure",
         "mcu-vscode.nearDapPair",
-        "mcu-vscode.nearDapConfigureWifi",
-        "mcu-vscode.nearDapStopWifi"
+        "mcu-vscode.nearDapConfigureWifi"
     ]) {
         assert.ok(commands.has(command), `Expected command ${command}`);
     }
@@ -101,7 +100,8 @@ async function run() {
     const settings = extension.packageJSON.contributes.configuration.flatMap((group) =>
         Object.entries(group.properties)
     );
-    assert.strictEqual(settings.length, 51);
+    assert.strictEqual(settings.length, 52);
+    assert.strictEqual(config.get("nearDap.flashKeepAliveMs"), 30000);
     assert.strictEqual(config.get("backend"), "openocd");
     assert.strictEqual(config.get("probeRsChip"), "");
     assert.strictEqual(config.get("probeRsNativePath"), "");
@@ -197,6 +197,45 @@ async function run() {
     await vscode.commands.executeCommand("workbench.view.extension.mcu-vscode-container");
     await waitFor(() => extension.exports.viewState().sidebar, "sidebar renderer");
     const provider = extension.exports.debugTestProvider;
+    await scenario("Frontend controls leave project settings untouched", async () => {
+        const settingsPath = path.join(workspace, ".vscode", "settings.json");
+        const snapshot = () => (fs.existsSync(settingsPath) ? fs.readFileSync(settingsPath, "utf8") : null);
+        const before = snapshot();
+        assert.strictEqual(before, null, "activation and sidebar must leave a clean workspace free of settings.json");
+        const state = provider._context.workspaceState;
+        const saved = state.get("mcu.backend");
+        const prefs = ["sampleFrequencyHz", "samplingAdapterSpeedKhz", "rtt.timestamps", "rtt.channels"]
+            .map((key) => "mcu.preference." + key)
+            .concat("liveWatch.manualSamplingSpeedKhz");
+        const original = prefs.map((key) => state.get(key));
+        try {
+            for (const backend of ["near-dap", "openocd", "probe-rs", "openocd"]) {
+                assert.equal(await provider._samplingConfiguration.selectBackend(backend), true);
+                assert.equal(provider._samplingConfiguration.status().backend, backend);
+                assert.equal(state.get("mcu.backend"), backend);
+                assert.strictEqual(snapshot(), before);
+                assert.equal(
+                    vscode.workspace.getConfiguration("emberprobe").inspect("backend").workspaceValue,
+                    undefined
+                );
+            }
+            await provider._sampling.saveFrequency(60);
+            await provider._sampling.setSamplingSpeed({ adaptive: false, speedKhz: 4000 });
+            await provider._rttTerminals.toggleTimestamps();
+            await provider._rttTerminals.setChannels([0, 2], "user");
+            assert.deepEqual(
+                prefs.slice(0, 4).map((key) => state.get(key)),
+                [60, 4000, true, [0, 2]]
+            );
+            assert.strictEqual(snapshot(), before);
+        } finally {
+            for (const [i, key] of prefs.entries()) await state.update(key, original[i]);
+            provider.samplingFrequencyConfigurationChanged();
+            await state.update("mcu.backend", saved);
+            provider.connectionConfigurationChanged();
+        }
+        console.log("✓ backend, sampling and RTT controls leave settings.json absent");
+    });
     await scenario("Preserve settings edited in VS Code during Agent confirmation", async () => {
         const key = "cubemx2Path";
         const retained = vscode.workspace.getConfiguration("emberprobe");
@@ -343,6 +382,8 @@ async function run() {
         const config = vscode.workspace.getConfiguration("emberprobe");
         const previousBackend = config.inspect("backend").workspaceValue;
         const previousChip = config.inspect("probeRsChip").workspaceValue;
+        const chipKey = "mcu.preference.probeRsChip";
+        const savedChip = provider._context.workspaceState.get(chipKey);
         const previousProject = provider._context.workspaceState.get("mcu.iocPath");
         const listChips = provider._nativeSamplingService.listChips;
         fs.writeFileSync(project, "Mcu.CPN=STM32H750VBT6\n");
@@ -350,6 +391,8 @@ async function run() {
         try {
             await config.update("backend", "probe-rs", vscode.ConfigurationTarget.Workspace);
             await config.update("probeRsChip", undefined, vscode.ConfigurationTarget.Workspace);
+            const settingsFile = path.join(workspace, ".vscode", "settings.json");
+            const original = fs.readFileSync(settingsFile, "utf8");
             provider._nativeSamplingService.listChips = async () => [
                 { name: "STM32H750VB", packageVariants: ["STM32H750VBTx"] },
                 { name: "STM32C593RET6" }
@@ -360,11 +403,13 @@ async function run() {
             ]) {
                 await provider._context.workspaceState.update("mcu.iocPath", await fs.promises.realpath(file));
                 assert.strictEqual(await provider.commandHandlers["mcu-vscode.autoDetect"](), true);
-                assert.strictEqual(vscode.workspace.getConfiguration("emberprobe").get("probeRsChip"), chip);
+                assert.strictEqual(provider._context.workspaceState.get(chipKey), chip);
+                assert.strictEqual(fs.readFileSync(settingsFile, "utf8"), original);
                 assert.ok(provider.getModernWebviewContent().includes(chip));
             }
         } finally {
             provider._nativeSamplingService.listChips = listChips;
+            await provider._context.workspaceState.update(chipKey, savedChip);
             await config.update("probeRsChip", previousChip, vscode.ConfigurationTarget.Workspace);
             await config.update("backend", previousBackend, vscode.ConfigurationTarget.Workspace);
             await provider._context.workspaceState.update("mcu.iocPath", previousProject);
@@ -411,9 +456,12 @@ async function run() {
     const preludeModules = [...sidebarHtml.matchAll(/root\.(Ember\w+) = /g)].map((match) => match[1]);
     assert.ok(preludeModules.length >= 5);
     assert.strictEqual(new Set(preludeModules).size, preludeModules.length, "prelude modules are not repeated");
+    // Activation may already have detected a USB debugger. A passive refresh must preserve it.
+    const configuredDebugger = provider._context.workspaceState.get("mcu.debugger");
     const probes = await provider._connectedProbes.refresh();
     assert.ok(probes && typeof probes.state === "string" && Array.isArray(probes.devices));
-    assert.strictEqual(probes.debugger, "");
+    assert.strictEqual(probes.debugger, configuredDebugger || "");
+    assert.strictEqual(provider._context.workspaceState.get("mcu.debugger"), configuredDebugger);
     console.log(`✓ connected-probe list scanned read-only (${probes.state}, ${probes.devices.length} device(s))`);
     assert.ok(
         !fs.existsSync(path.join(workspace, ".emberprobe")),
