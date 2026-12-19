@@ -1003,6 +1003,33 @@ async function main() {
             assert.strictEqual(wifiProbes[1].host, "10.0.5.42", "routed TCP hint discovered");
             assert.strictEqual(wifiProbes[2].host, "192.168.1.50");
 
+            // Known routed endpoints get the cold-start grace period. UDP/mDNS remain
+            // bounded by the caller timeout while TCP verifies the saved hint.
+            let routedProbeTimeout = 0;
+            await discoverNearDapWifiProbes({
+                timeoutMs: 400,
+                hintHosts: ["192.168.1.231:4441"],
+                dgramFactory: fakeUdpFactory,
+                tcpProbeFn: async (_hint, options) => {
+                    routedProbeTimeout = options.timeoutMs;
+                    await new Promise((resolve) => setTimeout(resolve, 5));
+                    return {
+                        mac: "E2826BF1714E",
+                        host: "192.168.1.231",
+                        port: 4441,
+                        rssi: null,
+                        channel: 0,
+                        busy: false,
+                        state: "READY",
+                        endpoint: "192.168.1.231:4441",
+                        address: "192.168.1.231",
+                        source: "tcp"
+                    };
+                },
+                networkInterfacesFn: () => ({})
+            });
+            assert.strictEqual(routedProbeTimeout, 1300, "routed TCP hint gets cold-start grace");
+
             // 4. Passive UDP 4441 READY announce listener receives unsolicited firmware broadcasts
             const announced = [];
             let announceMsgCb = null;

@@ -47,6 +47,10 @@ const WIFI_STARTUP_TIMEOUT_MS = 10000;
 const WIFI_STARTUP_POLL_MS = 500;
 const DEFAULT_NEGATIVE_TTL_MS = 300000;
 const TCP_PROBE_DEFAULT_TIMEOUT_MS = 450;
+// A routed probe can complete the TCP handshake quickly while the first status
+// frame is delayed by the board's Wi-Fi task. Keep a known endpoint alive long
+// enough to cover that cold-start response.
+const TCP_PROBE_HINT_TIMEOUT_MS = 1300;
 
 const CANDIDATE_NAME_PATTERN = /near[- _]?dap|e528h|ws63|ch340|ch330|ch341|ch343|ch9102|cp210|usb[- ]?serial/i;
 const DEDICATED_NEARDAP_NAME_PATTERN = /near[- _]?dap|e528h|ws63/i;
@@ -614,7 +618,7 @@ async function discoverNearDapWifiProbes(options = {}) {
     const tcpTasks = [...uniqueHints].map((hint) =>
         Promise.resolve(
             tcpProbe(hint, {
-                timeoutMs: Math.min(timeoutMs, TCP_PROBE_DEFAULT_TIMEOUT_MS),
+                timeoutMs: Math.max(timeoutMs, TCP_PROBE_HINT_TIMEOUT_MS),
                 clock,
                 socketFactory: options.socketFactory
             })
