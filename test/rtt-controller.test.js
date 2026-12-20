@@ -2404,6 +2404,122 @@ function makeController(host, options = {}) {
             await thirdController.stop();
         }
     );
+
+    await scenario(
+        "defmt channel decodes wire bytes into readDecoded while preserving raw bytes and cleaning up on stop",
+        async () => {
+            const host = fakeHost({
+                readElfSymbols: () => ({
+                    elf: { path: "/fw/dart.elf", sha256: "deadbeef" },
+                    symbols: [{ name: "_SEGGER_RTT", address: 0x20000400, size: 168 }],
+                    memory: { sections: [] }
+                })
+            });
+            const { session } = fakeHostSession({
+                channels: {
+                    up: [{ index: 0, name: "defmt", size: 1024, flags: 0, mode: "skip" }],
+                    down: []
+                }
+            });
+            host.debugLaunch.managedServer = session;
+            const decoderEvents = [];
+            let deliverBytes = null;
+            let stoppedDecoder = false;
+            const controller = new RttController(host, {
+                vscode: fakeVscode,
+                clock: new FakeClock(),
+                rttSettings: () => ({ channels: [{ index: 0, format: "defmt" }] }),
+                resolveDefmtHelper: async () => "/fake/emberprobe-probe-rs",
+                createDefmtDecoder: (opts) => ({
+                    async start() {
+                        decoderEvents.push({ event: "start", executable: opts.executable, elfPath: opts.elfPath });
+                    },
+                    feed(chunk) {
+                        decoderEvents.push({ event: "feed", hex: Buffer.from(chunk).toString("hex") });
+                        opts.onText("0.001 [INFO] calibrated\n");
+                    },
+                    async stop() {
+                        stoppedDecoder = true;
+                    },
+                    stats: () => ({
+                        encoding: "rzcobs",
+                        hasTimestamp: true,
+                        locations: true,
+                        framesDecoded: 1,
+                        malformedFrames: 0,
+                        droppedInputBytes: 0,
+                        elfSha256: opts.elfSha256
+                    })
+                }),
+                transport: {
+                    startBlock: async () => ({
+                        channels: {
+                            up: [{ index: 0, name: "defmt", size: 1024, flags: 0, mode: "skip" }],
+                            down: []
+                        }
+                    }),
+                    openChannels: async (_s, { onOpened, onData }) => {
+                        deliverBytes = onData;
+                        onOpened();
+                    },
+                    isChannelConnected: () => true,
+                    close: async () => {}
+                }
+            });
+
+            await controller.start();
+            assert.strictEqual(controller.state, "running");
+            assert.strictEqual(controller.channelFormat(0), "defmt");
+            assert.deepStrictEqual(decoderEvents, [
+                { event: "start", executable: "/fake/emberprobe-probe-rs", elfPath: "/fw/dart.elf" }
+            ]);
+
+            deliverBytes(0, Buffer.from([0x05, 0x2a, 0x3b, 0x00]));
+            assert.deepStrictEqual([...controller.read(0).data], [0x05, 0x2a, 0x3b, 0x00]);
+            assert.strictEqual(controller.readDecoded(0).data.toString("utf8"), "0.001 [INFO] calibrated\n");
+            assert.strictEqual(controller.status().channels.up[0].defmt.encoding, "rzcobs");
+
+            await controller.stop();
+            assert.strictEqual(stoppedDecoder, true);
+        }
+    );
+
+    await scenario("defmt channel fails cleanly when no firmware ELF is selected", async () => {
+        const host = fakeHost({
+            readElfSymbols: () => ({ symbols: [], memory: { sections: [] } })
+        });
+        const { session } = fakeHostSession({
+            channels: {
+                up: [{ index: 0, name: "defmt", size: 1024, flags: 0, mode: "skip" }],
+                down: []
+            }
+        });
+        host.debugLaunch.managedServer = session;
+        const controller = new RttController(host, {
+            vscode: fakeVscode,
+            clock: new FakeClock(),
+            rttSettings: () => ({
+                controlBlockAddress: "0x20000400",
+                channels: [{ index: 0, format: "defmt" }]
+            }),
+            transport: {
+                startBlock: async () => ({
+                    channels: {
+                        up: [{ index: 0, name: "defmt", size: 1024, flags: 0, mode: "skip" }],
+                        down: []
+                    }
+                }),
+                openChannels: async () => {
+                    throw new Error("should not open channels without ELF");
+                },
+                close: async () => {}
+            }
+        });
+        await assert.rejects(controller.start(), { code: "RTT_DEFMT_ELF_REQUIRED" });
+        assert.strictEqual(controller.state, "stopped");
+        assert.strictEqual(controller.error.code, "RTT_DEFMT_ELF_REQUIRED");
+    });
+
     console.log("RTT controller tests passed");
 })().catch((error) => {
     console.error(error);

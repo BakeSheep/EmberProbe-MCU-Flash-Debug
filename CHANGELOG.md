@@ -6,6 +6,9 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 ## [Unreleased]
 
+- RTT 通道新增 `format: "defmt"` 支持，通过随附的 `emberprobe-probe-rs --defmt-decode` 子命令基于工作区 ELF 的 `.defmt` 表实时解码 Rust `defmt` 日志（兼容 OpenOCD、probe-rs 与 XR-DAP 后端）；终端、文本日志与 MCP `rtt_read`（`utf8`）显示解码后的日志级别、固件时间戳与源码位置，`rtt.bin` 与 `rtt_read`（`base64`）继续保留原始字节流。
+- Add `format: "defmt"` support for RTT channels, decoding Rust `defmt` frames from the workspace ELF `.defmt` table via the bundled `emberprobe-probe-rs --defmt-decode` helper across OpenOCD, probe-rs, and XR-DAP backends; the RTT terminal, text logs, and MCP `rtt_read` (`utf8`) receive decoded log levels, firmware timestamps, and source locations while `rtt.bin` and `rtt_read` (`base64`) preserve raw wire bytes.
+
 ## [0.9.6] - 2026-12-20
 
 ### 安装、探针与工作区配置 / Installation, probes, and workspace settings

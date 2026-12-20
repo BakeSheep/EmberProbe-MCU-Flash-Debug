@@ -611,6 +611,38 @@ function writeFixture() {
         assert.deepStrictEqual(writes, []);
     });
 
+    await scenario(
+        "Agent rtt.read returns decoded UTF-8 lines for defmt channels while base64 preserves wire bytes",
+        () => {
+            const rawBuf = new RttBuffer({ generation: 4 });
+            const decodedBuf = new RttBuffer({ generation: 4 });
+            rawBuf.append(Buffer.from([0x05, 0x2a, 0x3b, 0x00]));
+            decodedBuf.append(Buffer.from("0.005 [INFO] hello 42 (src/main.rs:10)\n", "utf8"));
+            const host = {
+                _rtt: {
+                    channelFormat: (ch) => (ch === 0 ? "defmt" : "text"),
+                    channelEncoding: () => "utf-8",
+                    read: (ch, req) => {
+                        assert.strictEqual(ch, 0);
+                        return rawBuf.read(req);
+                    },
+                    readDecoded: (ch, req) => {
+                        assert.strictEqual(ch, 0);
+                        return decodedBuf.read(req);
+                    }
+                }
+            };
+            const routes = createAgentRoutes(host);
+            const textReply = routes["rtt.read"]({ channel: 0, encoding: "utf8" });
+            assert.strictEqual(textReply.format, "defmt");
+            assert.strictEqual(textReply.text, "0.005 [INFO] hello 42 (src/main.rs:10)\n");
+            assert.strictEqual(textReply.generation, 4);
+            const rawReply = routes["rtt.read"]({ channel: 0, encoding: "base64" });
+            assert.strictEqual(rawReply.format, undefined);
+            assert.deepStrictEqual(Buffer.from(rawReply.dataBase64, "base64"), Buffer.from([0x05, 0x2a, 0x3b, 0x00]));
+        }
+    );
+
     console.log("RTT Agent tests passed");
 })().catch((error) => {
     console.error(error);

@@ -79,7 +79,12 @@ const RTT_ERROR_KEYS = Object.freeze({
     PROBE_CONNECTION_BUSY_TIMEOUT: "rtt.err.targetBudget",
     LIVE_READ_CANCELLED: "rtt.err.cancelled",
     RTT_XRDAP_UNSUPPORTED: "rtt.err.xrdapUnsupported",
-    XRDAP_UNSUPPORTED_FIRMWARE: "rtt.err.xrdapFirmware"
+    XRDAP_UNSUPPORTED_FIRMWARE: "rtt.err.xrdapFirmware",
+    RTT_DEFMT_ELF_REQUIRED: "rtt.err.defmtElfRequired",
+    RTT_DEFMT_HELPER_UNAVAILABLE: "rtt.err.defmtHelperUnavailable",
+    RTT_DEFMT_HELPER_OLD: "rtt.err.defmtHelperOld",
+    RTT_DEFMT_TABLE_MISSING: "rtt.err.defmtTableMissing",
+    RTT_DEFMT_INIT_FAILED: "rtt.err.defmtInitFailed"
 });
 
 const clampLogBytes = (value) => {
@@ -653,6 +658,8 @@ class RttTerminalService {
             // A known generation starts at zero, even if its first poll follows an eviction.
             if (entry.generation !== generation) {
                 entry.cursor = 0;
+                entry.rawGeneration = generation;
+                entry.rawCursor = 0;
                 entry.inputRemainder = undefined;
             }
             entry.generation = generation;
@@ -663,9 +670,9 @@ class RttTerminalService {
         const settings = this._settings();
         return createRttFormatter({
             format,
-            encoding,
+            encoding: format === "defmt" ? "utf-8" : encoding,
             timestamps: settings.timestamps === true,
-            virtualTerminals: channel === 0 && settings.virtualTerminals !== false,
+            virtualTerminals: format !== "defmt" && channel === 0 && settings.virtualTerminals !== false,
             clock: this.clock
         });
     }
@@ -680,6 +687,8 @@ class RttTerminalService {
             formatter: null,
             generation: undefined,
             cursor: undefined,
+            rawGeneration: undefined,
+            rawCursor: undefined,
             ansi: new AnsiStripper(),
             active: true,
             log: null,
@@ -770,11 +779,17 @@ class RttTerminalService {
     // left the running state mid-read: its status stops the tick.
     _drain(entry) {
         const controller = this._controller();
+        const isDefmt = entry.format === "defmt";
+        if (isDefmt && entry.log?.raw && !this._drainRawLog(controller, entry)) return false;
+        const readChannel =
+            isDefmt && typeof controller.readDecoded === "function"
+                ? (channel, request) => controller.readDecoded(channel, request)
+                : (channel, request) => controller.read(channel, request);
         for (let read = 0; read < MAX_READS_PER_TICK; read++) {
             let result;
             const hadCursor = entry.cursor !== undefined;
             try {
-                result = controller.read(entry.channel, {
+                result = readChannel(entry.channel, {
                     generation: entry.generation,
                     cursor: entry.cursor,
                     maxBytes: READ_CHUNK_BYTES
@@ -797,11 +812,33 @@ class RttTerminalService {
             entry.generation = result.generation;
             entry.cursor = result.nextCursor;
             if (result.data?.length) {
-                if (entry.log?.raw) entry.log.appendBytes(result.data);
+                if (!isDefmt && entry.log?.raw) entry.log.appendBytes(result.data);
                 const text = entry.formatter.push(result.data, result.cursor);
                 this._emit(entry, text);
                 this._appendLog(entry, text);
             }
+            if (!result.more) break;
+        }
+        return true;
+    }
+
+    // Raw binary recordings for defmt channels always record the wire bytes from the raw RttBuffer.
+    _drainRawLog(controller, entry) {
+        for (let read = 0; read < MAX_READS_PER_TICK; read++) {
+            let result;
+            try {
+                result = controller.read(entry.channel, {
+                    generation: entry.rawGeneration,
+                    cursor: entry.rawCursor,
+                    maxBytes: READ_CHUNK_BYTES,
+                    encoding: "base64"
+                });
+            } catch {
+                return false;
+            }
+            entry.rawGeneration = result.generation;
+            entry.rawCursor = result.nextCursor;
+            if (result.data?.length) entry.log.appendBytes(result.data);
             if (!result.more) break;
         }
         return true;

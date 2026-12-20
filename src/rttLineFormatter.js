@@ -223,18 +223,84 @@ class RttHexFormatter {
     }
 }
 
+const DEFMT_LEVEL_ANSI = Object.freeze({
+    TRACE: "\x1b[2m",
+    DEBUG: "\x1b[36m",
+    INFO: "\x1b[32m",
+    WARN: "\x1b[33m",
+    ERROR: "\x1b[31m"
+});
+const DEFMT_LEVEL_PATTERN = /^((?:\[[^\]]+\]\s+)*)((?:[^\s[]+\s+)?)\[(TRACE|DEBUG|INFO|WARN|ERROR)\]/;
+
+// Applies SGR color to the level tag of a decoded defmt line; AnsiStripper strips it for plain-text logs.
+function colorizeDefmtLine(line) {
+    return String(line ?? "").replace(DEFMT_LEVEL_PATTERN, (match, prefix, timestamp, tag) => {
+        const color = DEFMT_LEVEL_ANSI[tag];
+        return color ? `${prefix}${timestamp}${color}[${tag}]\x1b[0m` : match;
+    });
+}
+
+// Decoded defmt frames arrive as plain UTF-8 lines; format them without SEGGER virtual terminal escapes and apply
+// SGR level colors for the terminal view (AnsiStripper removes colors when writing plain-text logs).
+class RttDefmtFormatter {
+    constructor({ timestamps = false, clock = SYSTEM_CLOCK, formatTime = formatTimestamp } = {}) {
+        this._lines = new RttLineFormatter({
+            timestamps,
+            clock,
+            formatTime,
+            encoding: "utf-8",
+            virtualTerminals: false
+        });
+        this._partial = "";
+    }
+
+    get timestamps() {
+        return this._lines.timestamps;
+    }
+
+    setTimestamps(enabled) {
+        this._lines.setTimestamps(enabled);
+    }
+
+    push(chunk) {
+        const formatted = this._lines.push(chunk);
+        if (!formatted) return "";
+        const combined = this._partial + formatted;
+        const lastNewline = combined.lastIndexOf("\n");
+        if (lastNewline < 0) {
+            this._partial = combined;
+            return "";
+        }
+        this._partial = combined.slice(lastNewline + 1);
+        return combined
+            .slice(0, lastNewline + 1)
+            .split("\n")
+            .map((line) => (line ? colorizeDefmtLine(line) : line))
+            .join("\n");
+    }
+
+    flush() {
+        const tail = this._partial + this._lines.flush();
+        this._partial = "";
+        return tail ? colorizeDefmtLine(tail) : "";
+    }
+}
+
 /** @param {{ format?: string, encoding?: string, timestamps?: boolean, virtualTerminals?: boolean, clock?: any }} [settings] */
 function createRttFormatter({ format = "text", ...options } = {}) {
     if (format === "raw") return new RttRawFormatter(options);
     if (format === "hex") return new RttHexFormatter(options);
+    if (format === "defmt") return new RttDefmtFormatter(options);
     return new RttLineFormatter(options);
 }
 
 module.exports = {
     AnsiStripper,
+    RttDefmtFormatter,
     RttHexFormatter,
     RttLineFormatter,
     RttRawFormatter,
+    colorizeDefmtLine,
     createRttFormatter,
     formatTimestamp
 };

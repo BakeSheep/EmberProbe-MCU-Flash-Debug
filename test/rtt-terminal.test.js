@@ -1607,6 +1607,66 @@ const panelChannels = (panel) =>
         assert.strictEqual(host._rttTerminals._settings().logFile, path.resolve("logs", "rtt.log"));
         host._rttTerminals.dispose();
     });
+
+    await scenario("defmt channel renders decoded colored output while raw log saves exact wire bytes", async () => {
+        const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-rtt-defmt-term-"));
+        try {
+            const rawFile = path.join(tmp, "rtt.bin");
+            const rawBuf = new RttBuffer({ generation: 1 });
+            const decodedBuf = new RttBuffer({ generation: 1 });
+            const clock = new FakeClock();
+            const panel = fakePanel();
+            const controller = {
+                status: () => ({
+                    state: "running",
+                    channels: {
+                        up: [
+                            {
+                                index: 0,
+                                name: "defmt",
+                                size: 1024,
+                                flags: 0,
+                                mode: "skip",
+                                format: "defmt",
+                                encoding: "utf-8"
+                            }
+                        ],
+                        down: []
+                    },
+                    buffers: [{ channel: 0, connected: true, ...rawBuf.stats() }]
+                }),
+                read: (_ch, req) => rawBuf.read(req),
+                readDecoded: (_ch, req) => decodedBuf.read(req)
+            };
+            const service = new RttTerminalService({
+                vscode: fakeVscode(),
+                clock,
+                controller: () => controller,
+                panel: () => panel,
+                settings: () => ({
+                    channels: [{ index: 0, format: "defmt" }],
+                    virtualTerminals: true,
+                    logEnabled: true,
+                    logFile: rawFile,
+                    logDirectory: tmp,
+                    logRaw: true
+                })
+            });
+            service.onStatus(controller.status());
+            rawBuf.append(Buffer.from([0xff, 0x31, 0x05, 0x00]));
+            decodedBuf.append(Buffer.from("0.005 [INFO] imu ready\n", "utf8"));
+            await clock.advance(60);
+            service.dispose();
+            const output = panel.messages
+                .filter((m) => m.type === "rttOutput")
+                .map((m) => m.text)
+                .join("");
+            assert.strictEqual(output, "0.005 \x1b[32m[INFO]\x1b[0m imu ready\r\n");
+            assert.deepStrictEqual(fs.readFileSync(rawFile), Buffer.from([0xff, 0x31, 0x05, 0x00]));
+        } finally {
+            fs.rmSync(tmp, { recursive: true, force: true });
+        }
+    });
     console.log("RTT terminal tests passed");
 })().catch((error) => {
     console.error(error);

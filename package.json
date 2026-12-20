@@ -578,7 +578,8 @@
                       "enum": [
                         "text",
                         "raw",
-                        "hex"
+                        "hex",
+                        "defmt"
                       ]
                     },
                     "encoding": {
@@ -608,7 +609,7 @@
             "default": [
               0
             ],
-            "markdownDescription": "要读取的 RTT up 通道，最多 16 个，例如 `[0, { \"index\": 1, \"mode\": \"trim\", \"format\": \"hex\" }]`。对象写法还可以设置 `format`（text、raw、hex）、`encoding` 和 `down`（输入发往的 down 通道）。省略 mode 保持固件模式；设置 mode 需要精确控制块地址和从 VS Code 启动。block 可能阻塞固件，停止 RTT 不恢复原模式。修改后手动重新启动 RTT 生效。 / RTT up channels, up to 16, e.g. `[0, { \"index\": 1, \"mode\": \"trim\", \"format\": \"hex\" }]`. The object form also sets `format` (text, raw, hex), `encoding` and `down` (the down channel that receives input). Omit mode to retain firmware behavior. Overrides require an exact control block address and a start from VS Code. Block can stall firmware; stopping RTT does not restore modes. Manually restart RTT to apply changes.",
+            "markdownDescription": "要读取的 RTT up 通道，最多 16 个，例如 `[0, { \"index\": 1, \"mode\": \"trim\", \"format\": \"hex\" }]`。对象写法还可以设置 `format`（text、raw、hex、defmt）、`encoding` 和 `down`（输入发往的 down 通道）。设为 `defmt` 时使用工作区 ELF 的 `.defmt` 表实时解码日志（兼容所有硬件后端，自动忽略 `encoding` 和 `virtualTerminals`，`rtt.bin` 仍保留原始字节）。省略 mode 保持固件模式；设置 mode 需要精确控制块地址和从 VS Code 启动。block 可能阻塞固件，停止 RTT 不恢复原模式。修改后手动重新启动 RTT 生效。 / RTT up channels, up to 16, e.g. `[0, { \"index\": 1, \"mode\": \"trim\", \"format\": \"hex\" }]`. The object form also sets `format` (text, raw, hex, defmt), `encoding` and `down` (the down channel that receives input). Setting `format` to `defmt` decodes frames using the workspace ELF's `.defmt` table across all hardware backends (ignoring `encoding` and `virtualTerminals`, while `rtt.bin` keeps raw wire bytes). Omit mode to retain firmware behavior. Overrides require an exact control block address and a start from VS Code. Block can stall firmware; stopping RTT does not restore modes. Manually restart RTT to apply changes.",
             "order": 1
           },
           "emberprobe.rtt.autoStart": {

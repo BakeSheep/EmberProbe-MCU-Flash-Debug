@@ -183,7 +183,7 @@ const commands = Object.freeze({
 });
 
 const CHANNEL_MODES = ["skip", "trim", "block"];
-const CHANNEL_FORMATS = ["text", "raw", "hex"];
+const CHANNEL_FORMATS = ["text", "raw", "hex", "defmt"];
 // WHATWG labels, all available from TextDecoder in the extension host (verified on VS Code 1.136 / Electron 42).
 const CHANNEL_ENCODINGS = ["utf-8", "gbk", "gb18030", "big5", "shift_jis", "euc-kr", "latin1"];
 const CHANNEL_FIELDS = ["index", "mode", "format", "encoding", "down"];
