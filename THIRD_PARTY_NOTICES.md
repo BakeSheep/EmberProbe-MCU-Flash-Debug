@@ -1,5 +1,13 @@
 # Third-Party Notices
 
+The extension includes a zero-import WebAssembly parser (`resources/elf-wasm/emberprobe_elf_wasm.wasm`) built from the
+EmberProbe Rust crates in `native/elf-core/` and `native/elf-wasm/` (MIT), linking `object`, `gimli`, `ihex`,
+`cpp_demangle`, `rustc-demangle`, `flate2` (`miniz_oxide`), `ruzstd`, `serde`, and `serde_json` under their respective
+permissive licenses (MIT / Apache-2.0 / 0BSD / Unlicense / Zlib / Unicode-3.0). `native/probe-rs/` shares
+`native/elf-core/` (`object` and `ihex`) for ELF32 and Intel HEX parsing. `resources/elf-wasm/manifest.json` records
+the WASM artifact size and SHA-256 digest, and `resources/elf-wasm/THIRD_PARTY_NOTICES.txt` retains the generated
+dependency versions, license declarations, and license texts from the locked Cargo graph.
+
 The optional native sampling helper directly links probe-rs 0.32.0 (MIT OR Apache-2.0), including its USB and Rust
 runtime dependencies, with the EmberProbe patches in `native/probe-rs/` (`0001-cmsis-dap-read-interface-string.patch`
 and `0002-configure-ahb-ap-cacheability.patch`) and EmberProbe-authored `native/probe-rs/apm32-flash.c` (MIT). Each
@@ -15,7 +23,6 @@ The bundled extension includes the following npm runtime packages:
 - `@isaacs/fs-minipass` 4.0.1 — ISC License, Copyright (c) Isaac Z. Schlueter and Contributors
 - `minizlib` 3.1.0 — MIT License, Copyright (c) 2017-2023 Isaac Z. Schlueter and Contributors; Node.js contributors; Joyent, Inc. and other Node contributors
 - `fast-xml-parser` 5.12.1 and its runtime dependencies (`@nodable/entities`, `fast-xml-builder`, `is-unsafe`, `path-expression-matcher`, `strnum`, `anynum`, and `xml-naming`) — MIT License
-- `fzstd` 0.1.1 — MIT License
 - `jsonc-parser` 3.3.1 — MIT License
 - `yauzl` 3.4.0 and `pend` 1.2.0 — MIT License
 - `koffi` 3.3.8 and its Windows and Linux x64 native bindings — MIT License, Copyright (c) 2026 Niels Martignène. The packaged dependencies retain the Koffi license.

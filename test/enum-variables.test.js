@@ -4,7 +4,8 @@ const assert = require("assert");
 const c = require("../src/dwarf/constants");
 const { buildVariableTypes, buildCompositeLayouts } = require("../src/dwarf/types");
 const { createRuntimeLayoutResolver } = require("../src/dwarf/runtimeTypes");
-const { createFormReader } = require("../src/dwarf/forms");
+const { parseDwarfInternal } = require("../src/dwarf/parser");
+const { buildDwarfElf } = require("./helpers/elf-fixture");
 const { RuntimeObjectReader } = require("../src/services/runtimeObjectReader");
 const { LiveWatchService } = require("../src/services/liveWatchService");
 const { ElfService } = require("../src/services/elfService");
@@ -162,7 +163,7 @@ const parsed = {
         );
     }
 
-    // Exact signed/unsigned LEB constants, including the endpoints and malformed inputs.
+    // Exact signed/unsigned LEB constants, including the endpoints and malformed inputs, via gimli WASM.
     const leb = (number, signed) => {
         const result = [];
         let value = BigInt(number);
@@ -174,18 +175,37 @@ const parsed = {
             if (done) return Buffer.from(result);
         }
     };
+    const buildConstEnumElf = (form, valueBytes, terminate = true) => {
+        const abbrev = Buffer.from([1, 0x11, 1, 0, 0, 2, c.DW_TAG_enumerator, 0, 0x03, 0x08, 0x1c, form, 0, 0, 0]);
+        const body = Buffer.concat([
+            Buffer.from([1, 2]),
+            Buffer.from("E\0"),
+            valueBytes,
+            terminate ? Buffer.from([0]) : Buffer.alloc(0)
+        ]);
+        const unit = Buffer.alloc(11 + body.length);
+        unit.writeUInt32LE(unit.length - 4, 0);
+        unit.writeUInt16LE(4, 4);
+        unit.writeUInt32LE(0, 6);
+        unit[10] = 4;
+        body.copy(unit, 11);
+        return buildDwarfElf(unit, abbrev);
+    };
     for (const [value, signed] of [
         [18446744073709551615n, false],
         [-9223372036854775808n, true],
         [-1n, true],
         [3n, false]
     ]) {
-        const read = createFormReader({ buf: leb(value, signed) });
-        const result = read({ p: 0 }, signed ? 0x0d : 0x0f, { exactInteger: true });
-        assert.strictEqual(String(result.integer64 ?? result), String(value));
+        const p = parseDwarfInternal(buildConstEnumElf(signed ? 0x0d : 0x0f, leb(value, signed)));
+        assert.deepStrictEqual(p.diagnostics, []);
+        const enumerator = [...p.dies.values()].find((d) => d.tag === c.DW_TAG_enumerator);
+        assert.strictEqual(String(enumerator.constantValue?.integer64 ?? enumerator.constantValue), String(value));
     }
-    for (const bytes of [Buffer.from([128]), Buffer.alloc(10, 255), leb(1n << 64n, false)])
-        assert.throws(() => createFormReader({ buf: bytes })({ p: 0 }, 0x0f, { exactInteger: true }));
+    for (const bytes of [Buffer.from([128]), Buffer.alloc(10, 255), leb(1n << 64n, false)]) {
+        const p = parseDwarfInternal(buildConstEnumElf(0x0f, bytes, false));
+        assert(p.diagnostics.some((d) => d.code === "DWARF_CU_INVALID"));
+    }
     const oversized = { ...parsed, childrenMap: new Map(parsed.childrenMap), dies: new Map(parsed.dies) };
     oversized.childrenMap.set(
         2,

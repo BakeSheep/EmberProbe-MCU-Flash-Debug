@@ -63,6 +63,15 @@ jobs:
       - name: Check release consistency
         run: npm run check:release
 
+      - name: Download the ELF parser tested by the gates
+        uses: actions/download-artifact@v8
+        with:
+          name: tested-elf-wasm
+          path: resources/elf-wasm
+
+      - name: Verify ELF parser against the release sources
+        run: node scripts/verify-elf-wasm.js --check-sources
+
       - name: Download native driver helper
         uses: actions/download-artifact@v8
         with:

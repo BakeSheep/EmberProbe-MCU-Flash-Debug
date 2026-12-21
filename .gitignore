@@ -1,4 +1,6 @@
 node_modules/
+native/elf-core/target/
+native/elf-wasm/target/
 native/probe-rs/target/
 resources/probe-rs/
 dist/

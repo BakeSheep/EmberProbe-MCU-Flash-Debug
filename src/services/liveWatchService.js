@@ -296,8 +296,10 @@ function runtimePointerRanges(sections, regions = []) {
 
 function runtimeWritableRanges(memory) {
     const sections = memory?.sections || [];
+    // A stack top alone does not prove that the intervening addresses are writable heap.
     const regions = (memory?.runtimeRegions || []).filter(
         (region) =>
+            region.writable === true &&
             Number.isSafeInteger(region.start) &&
             Number.isSafeInteger(region.end) &&
             region.start > 0 &&

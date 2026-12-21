@@ -96,8 +96,10 @@ function buildElf32({ sections = [], symbols = [], programHeaders = [], machine 
     buffer.writeUInt16LE(layout.type ?? 2, 16);
     buffer.writeUInt16LE(machine, 18);
     buffer.writeUInt32LE(layout.version ?? 1, 20);
+    if (layout.entry !== undefined) buffer.writeUInt32LE(layout.entry >>> 0, 24);
     buffer.writeUInt32LE(phoff, 28);
     buffer.writeUInt32LE(shoff, 32);
+    if (layout.flags !== undefined) buffer.writeUInt32LE(layout.flags >>> 0, 36);
     buffer.writeUInt16LE(52, 40);
     buffer.writeUInt16LE(programHeaders.length ? phentsize : 0, 42);
     buffer.writeUInt16LE(programHeaders.length, 44);

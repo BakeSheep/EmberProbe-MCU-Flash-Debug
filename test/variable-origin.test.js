@@ -12,6 +12,21 @@ const { getModernWebviewContent } = require("../src/modernView");
 const { getLiveWatchContent } = require("../src/liveWatchView");
 const { cstr: string, u32, uleb } = require("./helpers/dwarf-tree");
 
+const { scenario } = require("./helpers/scenario");
+
+scenario("Do not hide user code in projects named after their architecture", () => {
+    for (const sourceFile of [
+        "/work/riscv-demo/src/main.c",
+        "/work/xtensa-app/src/main.c",
+        "C:\\work\\riscv32-unknown-elf\\src\\counter.c",
+        "/work/xtensa-esp32-elf/examples/main.c"
+    ]) {
+        assert.strictEqual(classifyVariableOrigin({ name: "counter", sourceFile }), "user", sourceFile);
+    }
+    assert.strictEqual(originFromPath("/opt/riscv64-unknown-elf/lib/gcc/helper.c"), "runtime");
+    assert.strictEqual(originFromPath("C:\\tools\\xtensa-esp-elf\\include\\stdio.h"), "runtime");
+});
+
 // Path rules: library/vendor trees and generated vendor files; segments are anchored.
 for (const [file, origin] of [
     ["C:/proj/Core/Src/main.c", ""],
@@ -26,6 +41,17 @@ for (const [file, origin] of [
     ["C:/proj/USB_DEVICE/App/usb_device.c", "middleware"],
     ["C:/proj/Middlewares/ST/STM32_USB_Device_Library/Core/Src/usbd_core.c", "middleware"],
     ["/build/arm-none-eabi/newlib/libc/reent/impure.c", "runtime"],
+    ["/opt/toolchain/riscv-none-embed/include/stdio.h", "runtime"],
+    ["/opt/espressif/tools/riscv32-esp-elf/newlib/libc/stdlib/malloc.c", "runtime"],
+    ["/opt/espressif/tools/xtensa-esp32s3-elf/lib/gcc/libgcc.c", "runtime"],
+    ["C:/esp/esp-idf/components/esp_driver_uart/src/uart.c", "vendor"],
+    ["C:/esp/esp-idf/components/driver/gpio/gpio.c", "vendor"],
+    ["C:/esp/esp-idf/components/freertos/FreeRTOS-Kernel/tasks.c", "rtos"],
+    ["C:/esp/esp-idf/components/lwip/lwip/src/core/tcp.c", "middleware"],
+    ["C:/ch32/Peripheral/src/ch32v30x_gpio.c", "vendor"],
+    ["C:/ch32/Core/core_riscv.c", "vendor"],
+    ["C:/esp-app/main/app_main.c", ""],
+    ["C:/ch32/User/main.c", ""],
     // A project path that merely resembles a library folder stays user code.
     ["C:/Work/Drivers-demo/BSP/led.c", ""],
     // Board support is frequently user-written, even under Drivers/.

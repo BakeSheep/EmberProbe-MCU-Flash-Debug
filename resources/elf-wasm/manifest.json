@@ -1,0 +1,8 @@
+{
+  "protocol": 1,
+  "target": "wasm32-unknown-unknown",
+  "file": "emberprobe_elf_wasm.wasm",
+  "size": 1023836,
+  "sha256": "c6cc5599667aecf0abcb748c59e2d57788d6a7765d0f3d869c2adc5c7764b78a",
+  "sourceSha256": "1288fff6a4c81ae31c1ddad7f9d8bd654e413c5c033002a8a68a4e9757735d18"
+}

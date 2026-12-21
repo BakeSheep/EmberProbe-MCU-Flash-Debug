@@ -1,5 +1,7 @@
 "use strict";
 const { Worker } = require("worker_threads");
+const { SYSTEM_CLOCK } = require("../samplingClock");
+const { SYMBOL_TIMEOUT_MS } = require("../elfWasm");
 const { isCppRuntimeSymbol, isItaniumMangled } = require("../elfSymbols");
 const { companionsUnchanged } = require("../dwarf/files");
 const { validateLayoutExpansionRequest, validateLayoutExpansionTarget } = require("../validation");
@@ -33,6 +35,8 @@ class ElfService {
         this.cleanPath = options.cleanPath;
         this.t = options.t;
         this.workerPath = options.workerPath || null;
+        this.clock = options.clock || SYSTEM_CLOCK;
+        this.parseTimer = null;
         this.onChange = options.onChange || (() => {});
         this.cache = null;
         this.loadIdentity = null;
@@ -48,7 +52,13 @@ class ElfService {
         this.symbolExpansionBytes = new Map();
     }
 
+    _cancelParseTimer() {
+        if (this.parseTimer !== null) this.clock.cancel(this.parseTimer);
+        this.parseTimer = null;
+    }
+
     invalidate() {
+        this._cancelParseTimer();
         this.generation++;
         this.loadIdentity = null;
         if (this.worker) {
@@ -277,6 +287,9 @@ class ElfService {
         const fail = (error) => {
             if (generation !== this.generation || failed) return;
             failed = true;
+            this._cancelParseTimer();
+            this.resolveSymbols = null;
+            this.resolveDwarf = null;
             this.loadIdentity = null;
             const failure = Object.assign(new Error(error.message || String(error)), {
                 code: error.code || "ELF_READ_FAILED"
@@ -295,10 +308,21 @@ class ElfService {
             result.warnings.push(`${failure.code}: ${failure.message}`);
             this.onChange("failed", result);
         };
+        // An in-Worker timer cannot interrupt a synchronous WASM call. The host owns the
+        // deadline and terminates the entire instance, including its linear memory.
+        this.parseTimer = this.clock.schedule(
+            () =>
+                fail({
+                    code: "ELF_SYMBOL_BUDGET_EXCEEDED",
+                    message: "ELF symbol processing budget exceeded"
+                }),
+            SYMBOL_TIMEOUT_MS
+        );
         worker.on("message", (message) => {
             if (generation !== this.generation || failed) return;
             switch (message.type) {
                 case "metadata":
+                    this._cancelParseTimer();
                     result.elf = message.elf;
                     result.memory = message.memory;
                     result.warnings.push(...message.warnings);
@@ -325,6 +349,15 @@ class ElfService {
                     this.onChange("identities", result);
                     break;
                 case "functionsDone":
+                    this._cancelParseTimer();
+                    this.parseTimer = this.clock.schedule(
+                        () =>
+                            fail({
+                                code: "DWARF_BUDGET_EXCEEDED",
+                                message: "DWARF parsing time budget exceeded"
+                            }),
+                        30000
+                    );
                     this.resolveSymbols?.(result);
                     this.resolveSymbols = null;
                     this.rejectSymbols = null;
@@ -361,6 +394,7 @@ class ElfService {
                     break;
                 }
                 case "dwarfReady":
+                    this._cancelParseTimer();
                     result.companions = message.companions || [];
                     result.diagnostics.push(...message.diagnostics);
                     result.typeMetadataIncomplete = message.diagnostics.some((entry) => entry.code !== "DWARF_MISSING");
@@ -406,7 +440,7 @@ class ElfService {
         });
         worker.on("error", fail);
         worker.on("exit", (code) => {
-            if (generation === this.generation && code !== 0) fail(new Error(`ELF worker exited (${code})`));
+            if (generation === this.generation) fail(new Error(`ELF worker exited (${code})`));
         });
         return this.symbolsPromise;
     }

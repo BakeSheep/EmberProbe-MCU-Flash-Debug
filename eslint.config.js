@@ -9,10 +9,7 @@ const FILE_LINE_CEILINGS = {
     "src/webview/liveWatch/renderer.js": 2562
 };
 // Webview modules are excluded: their UMD factory function is the whole file.
-const FUNCTION_LINE_CEILINGS = {
-    "src/dwarf/parser.js": 769,
-    "src/dwarf/runtimeTypes.js": 324
-};
+const FUNCTION_LINE_CEILINGS = {};
 const sizeOptions = (max) => ({ max, skipBlankLines: true, skipComments: true });
 
 module.exports = [

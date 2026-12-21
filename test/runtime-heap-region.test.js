@@ -2,8 +2,13 @@
 // Runtime objects whose STL storage lives on the newlib heap beyond `._user_heap_stack`, and member
 // failures that must not take the whole object down.
 const assert = require("assert");
+const { scenario } = require("./helpers/scenario");
 const { parseElfSections } = require("../src/elfSymbols");
-const { filterRuntimeRamPlan, runtimePointerRanges } = require("../src/services/liveWatchService");
+const {
+    filterRuntimeRamPlan,
+    runtimePointerRanges,
+    runtimeWritableRanges
+} = require("../src/services/liveWatchService");
 const { RuntimeObjectReader } = require("../src/services/runtimeObjectReader");
 const { buildMemoryElf } = require("./helpers/memory-fixture");
 
@@ -22,11 +27,13 @@ const linker = [
 
 {
     const memory = parseElfSections(buildMemoryElf(sections, linker));
-    assert.deepStrictEqual(memory.runtimeRegions, [{ name: "heap-stack", start: DTCM + 0x800, end: DTCM + 0x20000 }]);
+    assert.deepStrictEqual(memory.runtimeRegions, [
+        { name: "heap-stack", writable: false, start: DTCM + 0x800, end: DTCM + 0x20000 }
+    ]);
     // `end` stands in for `_end`.
     assert.deepStrictEqual(
         parseElfSections(buildMemoryElf(sections, [{ name: "end", value: DTCM + 0x800 }, linker[1]])).runtimeRegions,
-        [{ name: "heap-stack", start: DTCM + 0x800, end: DTCM + 0x20000 }]
+        [{ name: "heap-stack", writable: false, start: DTCM + 0x800, end: DTCM + 0x20000 }]
     );
     // Without both symbols, or when the region is not anchored in RAM or overlaps another section, nothing is added.
     for (const symbols of [
@@ -58,6 +65,34 @@ const linker = [
     assert.deepStrictEqual(plan.allowed[0].runtimeRanges, ranges);
     assert(!plan.ranges.some((range) => range.end > DTCM + 0x1000), "writable watch ranges are unchanged");
 }
+
+scenario("Never use stack estimates or conflicting heap symbols as writable RAM", () => {
+    const heap = [
+        { name: "_heap_start", value: DTCM + 0x800 },
+        { name: "_heap_end", value: DTCM + 0x1000 }
+    ];
+    const estimate = [linker[0], { name: "__StackTop", value: DTCM + 0x20000 }];
+    const parse = (symbols, entries = sections) => parseElfSections(buildMemoryElf(entries, symbols));
+    for (const stack of [linker, estimate]) {
+        const inferred = parse(stack);
+        assert.strictEqual(inferred.runtimeRegions[0].writable, false);
+        assert.deepStrictEqual(runtimeWritableRanges(inferred), runtimeWritableRanges({ sections: inferred.sections }));
+        const memory = parse([...stack, ...heap]);
+        assert.deepStrictEqual(memory.runtimeRegions, [
+            { name: "heap-stack", start: DTCM + 0x800, end: DTCM + 0x1000, writable: true }
+        ]);
+        assert.strictEqual(Math.max(...runtimeWritableRanges(memory).map((r) => r.end)), DTCM + 0x1000);
+        for (const invalid of [
+            [heap[0]],
+            [heap[1]],
+            [...heap, { name: "_heap_end", value: DTCM + 0x1100 }],
+            [heap[0], { name: "_heap_end", value: DTCM + 1 }]
+        ])
+            assert.strictEqual(parse([...stack, ...invalid]).runtimeRegions, undefined);
+        const reserved = { name: ".reserved", type: 8, flags: 2, addr: DTCM + 0xf00, size: 16 };
+        assert.strictEqual(parse([...stack, ...heap], [...sections, reserved]).runtimeRegions, undefined);
+    }
+});
 
 (async () => {
     // struct { std::vector<int> values; int marker; } with the vector's storage on the heap.

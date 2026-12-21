@@ -1,8 +1,9 @@
 "use strict";
 
 const fs = require("fs");
-const { readElf32Header } = require("../elfFormat");
+const { readElf32Header, isSupportedElf32Machine, EM_ARM } = require("../elfFormat");
 const { MAX_ELF_BYTES } = require("../elfFile");
+const { OP, invoke } = require("../elfWasm");
 
 const ADDRESS_LIMIT = 0x100000000;
 const MAX_HEADERS = 4096;
@@ -22,7 +23,7 @@ function offsetValue(offset = "0") {
 function relocate(start, length, offset) {
     const base = start + offset;
     if (!Number.isSafeInteger(base) || base < 0 || base + length > ADDRESS_LIMIT)
-        throw new Error("Load image relocation exceeds the ARM32 address range");
+        throw new Error("Load image relocation exceeds the 32-bit address range");
     return [base, base + length];
 }
 
@@ -47,21 +48,12 @@ function inspectExecutableHeader(file, expected = undefined) {
         const magic = Buffer.from([0x7f, 0x45, 0x4c, 0x46]);
         const isElf = header.subarray(0, 4).equals(magic.subarray(0, header.length));
         if (isElf && header.length < 20) throw new Error("Truncated ELF header");
-        const armElf32 = isElf && header[4] === 1 && header[5] === 1 && header.readUInt16LE(18) === 0x28;
-        return { armElf32, size: before.size, mtimeMs: before.mtimeMs };
+        const machine = isElf ? header.readUInt16LE(18) : 0;
+        const supportedElf32 = isElf && header[4] === 1 && header[5] === 1 && isSupportedElf32Machine(machine);
+        return { supportedElf32, armElf32: supportedElf32, machine, size: before.size, mtimeMs: before.mtimeMs };
     } finally {
         fs.closeSync(fd);
     }
-}
-
-function checkSegmentPayloadBudget(segments) {
-    // Overlapping file ranges are read and emitted once for each segment that refers to them.
-    if (segments.reduce((size, segment) => size + segment.size, 0) > MAX_ELF_BYTES)
-        throw new Error("ELF load segment payload exceeds the 64 MiB limit");
-}
-
-function overlaps(start, size, otherStart, otherSize) {
-    return otherSize > 0 && start < otherStart + otherSize && otherStart < start + size;
 }
 
 function hasNonZeroRange(fd, start, end) {
@@ -75,64 +67,57 @@ function hasNonZeroRange(fd, start, end) {
     return false;
 }
 
-function hasUncoveredPayload(fd, load, covered) {
-    const sorted = covered.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-    let cursor = load.start;
-    const limit = load.start + load.bytes;
-    for (const [start, end] of sorted) {
-        if (start > cursor && hasNonZeroRange(fd, cursor, Math.min(start, limit))) return true;
-        if (end > cursor) cursor = Math.min(end, limit);
-        if (cursor >= limit) break;
+// Keep the original stride for file bounds and reads, but send only the fixed ELF32 fields.
+// This caps both tables together at 4096 * (32 + 40) bytes even for large padded executables.
+function readHeaderTable(fd, start, count, stride, width, label) {
+    const table = Buffer.alloc(count * width);
+    if (!count) return table;
+    if (stride === width) return readAt(fd, table, start, label);
+    for (let i = 0; i < count; i++) {
+        readAt(fd, table.subarray(i * width, (i + 1) * width), start + i * stride, label);
     }
-    return cursor < limit && hasNonZeroRange(fd, cursor, limit);
+    return table;
 }
 
-function inspectElfLoad(fd, size, offset, mode) {
+function inspectElfTables(fd, size, offset, mode) {
     const headerBuf = readAt(fd, Buffer.alloc(52), 0, "ELF load image");
     const header = readElf32Header(headerBuf);
-    if (header.machine !== 0x28) throw new Error("ELF load image must target ARM");
+    if (!isSupportedElf32Machine(header.machine)) throw new Error("ELF load image must target ARM, RISC-V, or Xtensa");
     if (header.phnum > MAX_HEADERS || header.phentsize < 32 || header.phoff + header.phnum * header.phentsize > size)
         throw new Error("Invalid ELF load segment table");
-    const segment = Buffer.alloc(32);
-    const loads = [];
-    let allPhysicalAddressesZero = true;
-    for (let index = 0; index < header.phnum; index++) {
-        readAt(fd, segment, header.phoff + index * header.phentsize, "ELF load segment");
-        if (segment.readUInt32LE(0) !== 1) continue;
-        const start = segment.readUInt32LE(4);
-        const virtual = segment.readUInt32LE(8);
-        const physical = segment.readUInt32LE(12);
-        const bytes = segment.readUInt32LE(16);
-        const memory = segment.readUInt32LE(20);
-        const flags = segment.readUInt32LE(24);
-        if (memory && physical) allPhysicalAddressesZero = false;
+    const phdrBuf = readHeaderTable(fd, header.phoff, header.phnum, header.phentsize, 32, "ELF load segment");
+    headerBuf.writeUInt16LE(32, 42);
+
+    let shdrBuf = Buffer.alloc(0);
+    let hasShdr = false;
+    if (mode === "gdb" && (header.shoff || header.shnum)) {
         if (
-            start + bytes > size ||
-            (mode !== "validate" &&
-                (bytes > memory || virtual + memory > ADDRESS_LIMIT || physical + bytes > ADDRESS_LIMIT))
+            !header.shoff ||
+            !header.shnum ||
+            header.shnum > MAX_HEADERS ||
+            header.shentsize < 40 ||
+            header.shoff + header.shnum * header.shentsize > size
         )
-            throw new Error("ELF load segment exceeds the file or memory range");
-        loads.push({ start, virtual, physical, bytes, memory, flags });
+            throw new Error("Invalid ELF load section table");
+        shdrBuf = readHeaderTable(fd, header.shoff, header.shnum, header.shentsize, 40, "ELF load section");
+        headerBuf.writeUInt16LE(40, 46);
+        hasShdr = true;
     }
-    // Match OpenOCD's ELF address selection for tools that zero out all p_paddr fields.
-    const useVirtual =
-        mode !== "validate" && allPhysicalAddressesZero && loads.filter((load) => load.memory).length > 1;
-    const loadAddress = (load) => (useVirtual ? load.virtual : load.physical);
-    const segments = loads
-        .filter((load) => load.bytes)
-        .map((load) => {
-            const addr = loadAddress(load);
-            const range = relocate(addr, load.bytes, offset);
-            return { fileOffset: load.start, loadAddr: addr, size: load.bytes, flags: load.flags, range };
-        });
-    return {
-        header,
-        entry: headerBuf.readUInt32LE(24),
-        flags: headerBuf.readUInt32LE(36),
-        loads,
-        loadAddress,
-        segments
-    };
+
+    const packed = Buffer.concat([headerBuf, phdrBuf, shdrBuf]);
+    return invoke(
+        OP.ELF_LOAD_TABLES,
+        {
+            headerLen: headerBuf.length,
+            phdrLen: phdrBuf.length,
+            shdrLen: shdrBuf.length,
+            hasShdr,
+            fileSize: size,
+            offset,
+            mode
+        },
+        packed
+    );
 }
 
 // Plan both GDB's section-based download and a complete image for scatter-loading payloads.
@@ -144,88 +129,19 @@ function elfLoadPlan(file, offset = 0, expected = undefined) {
         const before = fs.fstatSync(fd);
         if (!before.isFile()) throw new Error("Expected a regular ELF load image");
         assertExecutableStamp(before, expected);
-        const size = before.size;
-        const info = inspectElfLoad(fd, size, displacement, "openocd");
-        const { header, loads, loadAddress, segments } = info;
-        checkSegmentPayloadBudget(segments);
-        const loadCount = segments.length;
-        const coveredByLoad = new Map(loads.map((load) => [load, []]));
-        const sectionRanges = [];
-        let hasMappedSection = false;
-        let unsupportedStandalone = false;
-        if (header.shoff || header.shnum) {
-            if (
-                !header.shoff ||
-                !header.shnum ||
-                header.shnum > MAX_HEADERS ||
-                header.shentsize < 40 ||
-                header.shoff + header.shnum * header.shentsize > size
-            )
-                throw new Error("Invalid ELF load section table");
-            const section = Buffer.alloc(40);
-            for (let index = 0; index < header.shnum; index++) {
-                readAt(fd, section, header.shoff + index * header.shentsize, "ELF load section");
-                const bytes = section.readUInt32LE(20);
-                const flags = section.readUInt32LE(8);
-                const type = section.readUInt32LE(4);
-                if (!bytes || !(flags & 2) || type === 8) continue;
-                const virtual = section.readUInt32LE(12);
-                const start = section.readUInt32LE(16);
-                if (start + bytes > size || virtual + bytes > ADDRESS_LIMIT)
-                    throw new Error("ELF load section exceeds the file or memory range");
-                let address;
-                for (const load of loads) {
-                    const delta = virtual - load.virtual;
-                    if (delta >= 0 && start === load.start + delta && delta + bytes <= load.bytes) {
-                        const lma = loadAddress(load) + delta;
-                        if (address !== undefined && address !== lma)
-                            throw new Error("ELF section has no unambiguous load address");
-                        address = lma;
-                        coveredByLoad.get(load).push([start, start + bytes]);
-                    }
-                }
-                const range = relocate(address ?? virtual, bytes, displacement);
-                sectionRanges.push(range);
-                if (address === undefined) {
-                    // BFD loads an independent section at sh_addr. A partial mapping or conflicting destination
-                    // cannot be reproduced by appending a second load segment at that address.
-                    if (
-                        loads.some((load) => overlaps(virtual, bytes, load.virtual, load.memory)) ||
-                        segments.some(
-                            (seg) =>
-                                overlaps(start, bytes, seg.fileOffset, seg.size) ||
-                                overlaps(virtual, bytes, seg.loadAddr, seg.size)
-                        )
-                    )
-                        throw new Error("ELF section has no unambiguous load address");
-                    segments.push({
-                        fileOffset: start,
-                        loadAddr: virtual,
-                        size: bytes,
-                        flags: 4 | (flags & 1 ? 2 : 0) | (flags & 4 ? 1 : 0),
-                        range
-                    });
-                    // A synthetic PROGBITS section can reproduce ordinary raw data. Leave special section
-                    // semantics to BFD when using the original ELF.
-                    if (type !== 1 || flags & (0x800 | 0x80000000)) unsupportedStandalone = true;
-                } else {
-                    hasMappedSection = true;
-                }
-            }
-        }
-        if (segments.length > loadCount) checkSegmentPayloadBudget(segments);
-        const needsSegmentElf = loads.some(
-            (load) => load.bytes > 0 && (!hasMappedSection || hasUncoveredPayload(fd, load, coveredByLoad.get(load)))
-        );
-        if (needsSegmentElf && unsupportedStandalone)
+        const plan = inspectElfTables(fd, before.size, displacement, "gdb");
+        const needsSegmentElf =
+            plan.hasFileBackedLoad &&
+            (!plan.hasMappedSection || plan.uncoveredGaps.some(([start, end]) => hasNonZeroRange(fd, start, end)));
+        if (needsSegmentElf && plan.unsupportedStandalone)
             throw new Error("Cannot materialize an ELF with a special section outside its load segments");
         assertExecutableStamp(fs.fstatSync(fd), before);
         return {
-            machine: header.machine,
-            entry: info.entry,
-            flags: info.flags,
-            segments,
-            sectionRanges,
+            machine: plan.machine,
+            entry: plan.entry,
+            flags: plan.flags,
+            segments: plan.segments,
+            sectionRanges: plan.sectionRanges,
             needsSegmentElf
         };
     } finally {
@@ -236,84 +152,30 @@ function elfLoadPlan(file, offset = 0, expected = undefined) {
 // Expose each planned payload as a PROGBITS section at its original load address for GDB download and verification.
 function writeSegmentElf(sourceFile, targetFile, plan) {
     const segments = plan?.segments || [];
-    if (!segments.length) throw new Error("ELF has no loadable segments");
-    if (segments.length + 2 > MAX_HEADERS) throw new Error("Temporary ELF exceeds the section header limit");
-    checkSegmentPayloadBudget(segments);
-    const phoff = 52;
-    const phentsize = 32;
-    const shentsize = 40;
-    const names = ["", ...segments.map((_, index) => `.ep_load_${index}`), ".shstrtab"];
-    const nameOffsets = [];
-    const shstrChunks = [];
-    let shstrPos = 0;
-    for (const name of names) {
-        nameOffsets.push(shstrPos);
-        const encoded = Buffer.from(`${name}\0`, "ascii");
-        shstrChunks.push(encoded);
-        shstrPos += encoded.length;
-    }
-    const shstrtab = Buffer.concat(shstrChunks);
-    const pad4 = (value) => (4 - (value % 4)) % 4;
-    let cursor = phoff + segments.length * phentsize;
-    const placed = segments.map((seg) => {
-        const outOffset = cursor;
-        cursor += seg.size + pad4(seg.size);
-        return { ...seg, outOffset };
+    const packed = invoke(OP.BUILD_SEGMENT_ELF, {
+        machine: plan?.machine || EM_ARM,
+        entry: (plan?.entry || 0) >>> 0,
+        flags: (plan?.flags || 0) >>> 0,
+        segments: segments.map((seg) => ({
+            fileOffset: Number(seg.fileOffset) || 0,
+            loadAddr: (Number(seg.loadAddr) || 0) >>> 0,
+            size: Number(seg.size) || 0,
+            flags: (Number(seg.flags) || 0) >>> 0
+        }))
     });
-    const shstrOffset = cursor;
-    cursor += shstrtab.length + pad4(shstrtab.length);
-    const shoff = cursor;
-    if (shoff + (placed.length + 2) * shentsize > MAX_ELF_BYTES)
-        throw new Error("Temporary ELF exceeds the 64 MiB limit");
 
-    const header = Buffer.alloc(52);
-    header.set([0x7f, 0x45, 0x4c, 0x46, 1, 1, 1]);
-    header.writeUInt16LE(2, 16); // ET_EXEC
-    header.writeUInt16LE(plan.machine || 0x28, 18);
-    header.writeUInt32LE(1, 20);
-    header.writeUInt32LE((plan.entry || 0) >>> 0, 24);
-    header.writeUInt32LE(phoff, 28);
-    header.writeUInt32LE(shoff, 32);
-    header.writeUInt32LE((plan.flags || 0) >>> 0, 36);
-    header.writeUInt16LE(52, 40);
-    header.writeUInt16LE(phentsize, 42);
-    header.writeUInt16LE(placed.length, 44);
-    header.writeUInt16LE(shentsize, 46);
-    header.writeUInt16LE(placed.length + 2, 48);
-    header.writeUInt16LE(placed.length + 1, 50);
-
-    const phTable = Buffer.alloc(placed.length * phentsize);
-    const shTable = Buffer.alloc((placed.length + 2) * shentsize);
-    for (let index = 0; index < placed.length; index++) {
-        const seg = placed[index];
-        const phOff = index * phentsize;
-        const pFlags = seg.flags || 7;
-        const align = seg.loadAddr % 4 === 0 ? 4 : 1;
-        phTable.writeUInt32LE(1, phOff + 0); // PT_LOAD
-        phTable.writeUInt32LE(seg.outOffset, phOff + 4);
-        phTable.writeUInt32LE(seg.loadAddr >>> 0, phOff + 8);
-        phTable.writeUInt32LE(seg.loadAddr >>> 0, phOff + 12);
-        phTable.writeUInt32LE(seg.size, phOff + 16);
-        phTable.writeUInt32LE(seg.size, phOff + 20);
-        phTable.writeUInt32LE(pFlags, phOff + 24);
-        phTable.writeUInt32LE(align, phOff + 28);
-
-        const shOff = (index + 1) * shentsize;
-        const shFlags = 2 | (pFlags & 2 ? 1 : 0) | (pFlags & 1 ? 4 : 0);
-        shTable.writeUInt32LE(nameOffsets[index + 1], shOff + 0);
-        shTable.writeUInt32LE(1, shOff + 4); // SHT_PROGBITS
-        shTable.writeUInt32LE(shFlags, shOff + 8);
-        shTable.writeUInt32LE(seg.loadAddr >>> 0, shOff + 12);
-        shTable.writeUInt32LE(seg.outOffset, shOff + 16);
-        shTable.writeUInt32LE(seg.size, shOff + 20);
-        shTable.writeUInt32LE(align, shOff + 32);
-    }
-    const shstrShOff = (placed.length + 1) * shentsize;
-    shTable.writeUInt32LE(nameOffsets[placed.length + 1], shstrShOff + 0);
-    shTable.writeUInt32LE(3, shstrShOff + 4); // SHT_STRTAB
-    shTable.writeUInt32LE(shstrOffset, shstrShOff + 16);
-    shTable.writeUInt32LE(shstrtab.length, shstrShOff + 20);
-    shTable.writeUInt32LE(1, shstrShOff + 32);
+    let cursor = 0;
+    const prefixLen = packed.readUInt32LE(cursor);
+    cursor += 4;
+    const prefix = packed.subarray(cursor, cursor + prefixLen);
+    cursor += prefixLen;
+    const suffixLen = packed.readUInt32LE(cursor);
+    cursor += 4;
+    const suffix = packed.subarray(cursor, cursor + suffixLen);
+    cursor += suffixLen;
+    const padLen = packed.readUInt32LE(cursor);
+    cursor += 4;
+    const paddings = packed.subarray(cursor, cursor + padLen);
 
     const src = fs.openSync(sourceFile, "r");
     let dst;
@@ -325,24 +187,21 @@ function writeSegmentElf(sourceFile, targetFile, plan) {
                 written += fs.writeSync(dst, buffer, written, buffer.length - written);
             }
         };
-        writeAll(header);
-        writeAll(phTable);
+        writeAll(prefix);
         const chunk = Buffer.alloc(65536);
         const zeros = Buffer.alloc(4);
-        for (const seg of placed) {
+        for (let index = 0; index < segments.length; index++) {
+            const seg = segments[index];
             for (let offset = 0; offset < seg.size;) {
                 const length = Math.min(chunk.length, seg.size - offset);
                 readAt(src, chunk.subarray(0, length), seg.fileOffset + offset, "ELF load segment payload");
                 writeAll(chunk.subarray(0, length));
                 offset += length;
             }
-            const padding = pad4(seg.size);
+            const padding = paddings[index] || 0;
             if (padding) writeAll(zeros.subarray(0, padding));
         }
-        writeAll(shstrtab);
-        const shstrPadding = pad4(shstrtab.length);
-        if (shstrPadding) writeAll(zeros.subarray(0, shstrPadding));
-        writeAll(shTable);
+        writeAll(suffix);
     } finally {
         if (dst !== undefined) fs.closeSync(dst);
         fs.closeSync(src);
@@ -360,45 +219,16 @@ function elfRanges(file, size, offset, mode) {
     }
     const fd = fs.openSync(file, "r");
     try {
-        const { segments } = inspectElfLoad(fd, size, offset, mode);
-        return segments.map((seg) => seg.range);
+        const plan = inspectElfTables(fd, size, offset, mode);
+        return plan.segments.map((seg) => seg.range);
     } finally {
         fs.closeSync(fd);
     }
 }
 
 function hexRanges(file, offset, collect = true) {
-    const ranges = [];
-    let base = 0;
-    let ended = false;
-    for (const line of fs.readFileSync(file, "utf8").split(/\r?\n/)) {
-        const text = line.trim();
-        if (!text) continue;
-        if (ended || !/^:[\da-f]+$/i.test(text) || text.length > 521 || text.length % 2 !== 1)
-            throw new Error("Invalid Intel HEX record");
-        const record = Buffer.from(text.slice(1), "hex");
-        if (record.length < 5) throw new Error("Truncated Intel HEX record");
-        const count = record[0];
-        const address = record.readUInt16BE(1);
-        const type = record[3];
-        if (record.length !== count + 5 || record.reduce((sum, byte) => (sum + byte) % 256, 0))
-            throw new Error("Invalid Intel HEX length or checksum");
-        if (type === 0) {
-            if (!count) continue;
-            const range = relocate(base + address, count, offset);
-            if (!collect) continue;
-            const last = ranges.at(-1);
-            if (last && last[1] === range[0]) last[1] = range[1];
-            else ranges.push(range);
-            if (ranges.length > MAX_HEADERS) throw new Error("Intel HEX load range budget exceeded");
-        } else if (type === 1 && count === 0 && address === 0) ended = true;
-        else if ((type === 2 || type === 4) && count === 2 && address === 0)
-            base = record.readUInt16BE(4) * (type === 2 ? 16 : 65536);
-        else if (!((type === 3 || type === 5) && count === 4 && address === 0))
-            throw new Error("Unsupported Intel HEX record type or length");
-    }
-    if (!ended) throw new Error("Intel HEX end-of-file record is missing");
-    return ranges;
+    const bytes = fs.readFileSync(file);
+    return invoke(OP.HEX_RANGES, { offset, collect }, bytes);
 }
 
 function imageRanges({ file, format = "elf", offset = undefined, address = undefined }, forGdb = false) {

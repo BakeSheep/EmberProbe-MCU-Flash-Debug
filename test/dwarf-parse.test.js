@@ -10,6 +10,7 @@ const fixtures = require("./fixtures/dwarf-formats.json");
 const { parseDwarf } = require("../src/dwarf");
 const { parseDwarfInternal } = require("../src/dwarf/parser");
 const elf = require("../src/elfSymbols");
+const { EM_RISCV, EM_XTENSA } = require("../src/elfFormat");
 const { ElfService } = require("../src/services/elfService");
 const c = require("../src/dwarf/constants");
 const {
@@ -80,15 +81,27 @@ async function forms() {
     }
 
     scenario("Reject truncated, unterminated and recursively indirect forms", () => {
-        const { createFormReader } = require("../src/dwarf/forms");
-        const reader = createFormReader({ buf: Buffer.from([10, 3, 0]), str: null, lineStr: null });
-        assert.throws(() => reader({ p: 0 }, 0x09, {}), /Truncated/);
-        assert.throws(
-            () => createFormReader({ buf: Buffer.from("name"), str: null, lineStr: null })({ p: 0 }, 0x08, {}),
-            /Unterminated/
+        const buildRawCu = (abbrevBytes, dieBytes) => {
+            const unit = Buffer.alloc(11 + dieBytes.length);
+            unit.writeUInt32LE(unit.length - 4, 0);
+            unit.writeUInt16LE(4, 4);
+            unit.writeUInt32LE(0, 6);
+            unit[10] = 4;
+            dieBytes.copy(unit, 11);
+            return buildDwarfElf(unit, abbrevBytes);
+        };
+        const truncatedBlock = parseDwarfInternal(
+            buildRawCu(Buffer.from([1, 0x11, 0, 0x02, 0x09, 0, 0, 0]), Buffer.from([1, 10, 3, 0]))
         );
-        const indirect = createFormReader({ buf: Buffer.alloc(100, 0x16), str: null, lineStr: null });
-        assert.throws(() => indirect({ p: 0 }, 0x16, {}), /nesting/);
+        assert(truncatedBlock.diagnostics.some((d) => d.code === "DWARF_CU_INVALID"));
+        const unterminatedStr = parseDwarfInternal(
+            buildRawCu(Buffer.from([1, 0x11, 0, 0x03, 0x08, 0, 0, 0]), Buffer.from([1, ...Buffer.from("name")]))
+        );
+        assert(unterminatedStr.diagnostics.some((d) => d.code === "DWARF_CU_INVALID"));
+        const indirectLoop = parseDwarfInternal(
+            buildRawCu(Buffer.from([1, 0x11, 0, 0x03, 0x16, 0, 0, 0]), Buffer.from([1, ...Buffer.alloc(100, 0x16)]))
+        );
+        assert(indirectLoop.diagnostics.some((d) => d.code === "DWARF_CU_INVALID"));
     });
 
     scenario("Verify absolute location expressions and companion path containment", () => {
@@ -190,6 +203,103 @@ async function forms() {
         } finally {
             fs.rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
         }
+    });
+
+    scenario("Parse 32-bit RISC-V and Xtensa DWARF, DW_AT_MIPS_linkage_name and non-4 address_size", () => {
+        const {
+            attr,
+            base,
+            composite,
+            fixed,
+            fixture,
+            member,
+            nameAttr,
+            node,
+            pointer,
+            typeAttr,
+            variable
+        } = require("./helpers/dwarf-tree");
+        const rvFixture = fixture(
+            [
+                [
+                    base("u32", "unsigned int", 4, c.DW_ATE_unsigned),
+                    pointer("u32ptr", "u32"),
+                    composite(
+                        "Packet",
+                        "Packet",
+                        8,
+                        [
+                            node("flags", c.DW_TAG_member, [
+                                nameAttr("flags"),
+                                typeAttr("u32"),
+                                attr(c.DW_AT_data_bit_offset, 0x0b, 3),
+                                attr(c.DW_AT_bit_size, 0x0b, 5)
+                            ]),
+                            member("next", "next", "u32ptr", 4)
+                        ],
+                        c.DW_TAG_structure_type
+                    ),
+                    node("var-state", c.DW_TAG_variable, [
+                        nameAttr("state"),
+                        attr(0x2007, 8, "_ZN3app5stateE"),
+                        typeAttr("Packet"),
+                        attr(c.DW_AT_location, 0x18, [3, ...fixed(0x20000100)])
+                    ])
+                ]
+            ],
+            {
+                machine: EM_RISCV,
+                sections: [{ name: ".sdata", flags: 3, addr: 0x20000100, size: 8 }],
+                symbols: [{ name: "_ZN3app5stateE", value: 0x20000100, size: 8, info: 0x11, section: 3 }]
+            }
+        );
+        const rvParsed = parseDwarf(rvFixture.buffer, { runtime: true });
+        assert.deepStrictEqual(rvParsed.diagnostics, []);
+        assert.strictEqual(rvParsed.types.get("_ZN3app5stateE").kind, "struct");
+        const rvLayout = rvParsed.layouts.get("_ZN3app5stateE");
+        assert.strictEqual(rvLayout.byteSize, 8);
+        assert.strictEqual(rvLayout.members[0].bitOffset, 3);
+        assert.strictEqual(rvLayout.members[0].bitSize, 5);
+        assert.strictEqual(rvLayout.members[1].isPointer, true);
+
+        const xtFixture = fixture(
+            [
+                [
+                    base("i32", "int", 4, c.DW_ATE_signed),
+                    pointer("i32ptr", "i32"),
+                    composite(
+                        "EspCfg",
+                        "EspCfg",
+                        8,
+                        [member("id", "id", "i32", 0), member("ptr", "ptr", "i32ptr", 4)],
+                        c.DW_TAG_structure_type
+                    ),
+                    variable("espCfg", "EspCfg", 0x3ffb0000)
+                ]
+            ],
+            {
+                version: 5,
+                machine: EM_XTENSA,
+                sections: [{ name: ".dram0.data", flags: 3, addr: 0x3ffb0000, size: 8 }],
+                symbols: [{ name: "espCfg", value: 0x3ffb0000, size: 8, info: 0x11, section: 3 }]
+            }
+        );
+        const xtParsed = parseDwarf(xtFixture.buffer, { runtime: true });
+        assert.deepStrictEqual(xtParsed.diagnostics, []);
+        assert.strictEqual(xtParsed.types.get("espCfg").kind, "struct");
+        assert.deepStrictEqual(
+            xtParsed.layouts.get("espCfg").members.map((field) => field.name),
+            ["id", "ptr"]
+        );
+
+        const badAddrSize = fixture([[base("int")]], { machine: EM_RISCV, addrSize: 8 });
+        const badParsed = parseDwarfInternal(badAddrSize.buffer);
+        assert.ok(
+            badParsed.diagnostics.some(
+                (item) =>
+                    item.code === "DWARF_CU_INVALID" && item.message === "ELF32 DWARF address size must be 4, got 8"
+            )
+        );
     });
 
     console.log("DWARF4/5 formats, verified companions and type-loss guards passed");

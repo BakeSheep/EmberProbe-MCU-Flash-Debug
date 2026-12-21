@@ -35,8 +35,12 @@ const messages = [
     "DWARF_ADDRESS_UNRESOLVED: Split DWARF address index is unavailable",
     "DWARF_INVALID_ELF: ELF 节头表越界或条目大小无效",
     "ELF_READ_FAILED: 未找到符号表（.symtab）：请使用 Debug 构建且不要 strip",
+    "ELF_READ_FAILED: 仅支持 32 位 ELF",
+    "ELF_READ_FAILED: 仅支持小端 ELF",
+    "DWARF_CU_INVALID: ELF32 DWARF address size must be 4, got 8",
     "ELF_TOO_LARGE: ELF exceeds the 64 MiB limit",
-    "e_machine=0x3e 非 ARM，解析结果可能不准确"
+    "e_machine=0x3e 非 ARM，解析结果可能不准确",
+    "e_machine=0x3e 不是受支持的 32 位目标架构，解析结果可能不准确"
 ];
 for (const raw of messages) {
     const zh = formatDiagnostic(raw, translate("zh"));
@@ -52,6 +56,14 @@ assert(formatDiagnostic(depth, translate("en")).includes("depth limit"));
 assert(formatDiagnostic(messages[3], translate("zh")).includes("4096"));
 assert(formatDiagnostic(messages[12], translate("zh")).includes(".debug_info"));
 assert(formatDiagnostic(messages[13], translate("zh")).includes("object.dwo"));
+assert.strictEqual(
+    formatDiagnostic("e_machine=0x3e 非 ARM，解析结果可能不准确", translate("en")),
+    formatDiagnostic("e_machine=0x3e 不是受支持的 32 位目标架构，解析结果可能不准确", translate("en"))
+);
+assert.strictEqual(
+    formatDiagnostic("e_machine=0x3e 非 ARM，解析结果可能不准确", translate("zh")),
+    formatDiagnostic("e_machine=0x3e 不是受支持的 32 位目标架构，解析结果可能不准确", translate("zh"))
+);
 assert.strictEqual(
     formatDiagnostic("custom external diagnostic <x>", translate("zh")),
     "custom external diagnostic <x>"

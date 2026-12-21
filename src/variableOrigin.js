@@ -7,17 +7,17 @@
 
 // Segment-anchored so a project folder such as C:/Work/Drivers-demo is not matched.
 const RUNTIME_PATH =
-    /(?:^|\/)(?:newlib(?:-cygwin|-nano)?|libgcc|libstdc\+\+(?:-v3)?|libsupc\+\+|picolibc|libc|libm|microlib|arm-none-eabi|gcc-arm[^/]*|arm-gnu-toolchain[^/]*|armclang|armcc)(?:\/|$)/;
+    /(?:^|\/)(?:newlib(?:-cygwin|-nano)?|libgcc|libstdc\+\+(?:-v3)?|libsupc\+\+|picolibc|libc|libm|microlib|arm-none-eabi|gcc-arm[^/]*|arm-gnu-toolchain[^/]*|armclang|armcc|(?:riscv(?:32|64)?|xtensa)-(?:none|unknown|esp|esp32(?:s[23])?)-(?:elf|embed|eabi)\/(?:lib|include|libexec|sysroot))(?:\/|$)/;
 const RTOS_PATH =
     /(?:^|\/)(?:freertos(?:-kernel)?|cmsis_rtos(?:_v2)?|cmsis-rtos2?|threadx|azure_rtos|rt-thread|rtthread|ucos[^/]*|micrium|zephyr|rtx[45]?)(?:\/|$)|(?:^|\/)cmsis_os2?\.c$/;
 const MIDDLEWARE_PATH =
     /(?:^|\/)(?:middlewares|third_party|usb_device|usb_host|usbx|fatfs|filex|lwip|netxduo|mbedtls|segger|touchgfx|lvgl|tinyusb|x-cube-[^/]+)(?:\/|$)/;
 const VENDOR_PATH =
-    /(?:^|\/)(?:cmsis|nrfx|mcux-sdk|[^/]*_hal_driver|[^/]*_stdperiph_driver|[^/]*_standard_peripheral|[^/]*_ll_driver|std_periph[^/]*)(?:\/|$)/;
+    /(?:^|\/)(?:cmsis|nrfx|mcux-sdk|[^/]*_hal_driver|[^/]*_stdperiph_driver|[^/]*_standard_peripheral|[^/]*_ll_driver|std_periph[^/]*|esp-idf\/components\/(?:soc|hal|esp_hw_support|esp_rom|esp_system|esp_common|esp_driver_[^/]+|driver|riscv|xtensa|efuse|spi_flash|bootloader_support|esp_timer|esp_pm|esp_mm|esp_psram|esp_app_format|esp_partition|esp_phy|esp_wifi|bt|heap|log|pthread|vfs))(?:\/|$)/;
 // Vendor/CubeMX files that hold only generated objects. main.c and freertos.c are
 // excluded: they mix generated objects with USER CODE sections.
 const VENDOR_FILE =
-    /(?:^|\/)(?:stm32\w*_(?:hal|ll)(?:_\w+)?|stm32\w*_it|\w+_hal_msp|\w+_hal_timebase\w*|system_(?:stm32|gd32|at32|ch32|mm32|n32|hk32|apm32|py32|air32|cw32|hc32|mk|nrf|lpc|sam|efm32|efr32|armcm|mimxrt|tm4c|msp432|xmc)\w*|syscalls|sysmem|startup_\w+|fsl_\w+|nrfx_\w+|gd32\w+_\w+|clock_config|pin_mux)\.[cs]$/;
+    /(?:^|\/)(?:stm32\w*_(?:hal|ll)(?:_\w+)?|stm32\w*_it|\w+_hal_msp|\w+_hal_timebase\w*|system_(?:stm32|gd32|at32|ch32|mm32|n32|hk32|apm32|py32|air32|cw32|hc32|mk|nrf|lpc|sam|efm32|efr32|armcm|mimxrt|tm4c|msp432|xmc)\w*|ch32v\w*_(?:hal|ll|it|adc|bkp|can|crc|dac|dbgmcu|dma|eth|exti|flash|fsmc|gpio|i2c|iwdg|misc|opa|pwr|rcc|rng|rtc|sdio|spi|tim|usart|wwdg)(?:_\w+)?|core_riscv|syscalls|sysmem|startup_\w+|fsl_\w+|nrfx_\w+|gd32\w+_\w+|clock_config|pin_mux)\.[cs]$/;
 
 const HAL_HANDLE_TYPE = /\b\w+_HandleTypeDef\b/;
 const CMSIS_RTOS_TYPE = /^(?:(?:const|volatile|struct)\s+)*os[A-Z]\w*\b/;

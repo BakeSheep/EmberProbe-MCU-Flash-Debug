@@ -1,118 +1,182 @@
 "use strict";
-const { parseDwarfInternal: _parseDwarfInternal } = require("./dwarf/parser");
-const { readULEB, readSLEB, debugSectionData } = require("./dwarf/binary");
-const {
-    encodingToWatchType,
-    buildVariableTypes,
-    buildCompositeLayouts,
-    buildDisplayNames,
-    bindVariableSymbols
-} = require("./dwarf/types");
-const { parseElfSymbols, qualifySameNameSymbols } = require("./elfSymbols");
-const { createRuntimeLayoutResolver, resolveRuntimeLayout } = require("./dwarf/runtimeTypes");
-const { MAX_DIAGNOSTICS } = require("./dwarf/diagnostics");
-// Module-level parse cache: one Buffer object is parsed fully once, and the variable type and composite layout views
-// share the result. The outer layer still caches final results by ELF SHA-256; the two caches serve different purposes.
-const _parseCache = new WeakMap();
 
-function _parseDwarfCached(buffer, options = {}) {
-    const buf = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
-    // Test budgets change the result, so such parses never enter or read the shared cache.
-    const cacheable = !options.filePath && !options.budgets;
-    let parsed = cacheable ? _parseCache.get(buf) : undefined;
-    if (parsed === undefined) {
-        parsed = _parseDwarfInternal(buf, options);
-        let symbols = [];
-        try {
-            // Compilation-unit identities of same-named statics must come from DWARF source files before binding, as on
-            // the Worker path.
-            symbols = qualifySameNameSymbols(parseElfSymbols(buf).symbols, parsed.variables);
-        } catch {
-            // Synthetic or stripped DWARF can still be inspected without a symbol table.
-        }
-        parsed = { ...bindVariableSymbols(parsed, symbols), symbols };
-        if (cacheable) _parseCache.set(buf, parsed);
+const { OP, invoke, packSymbolsBinary, decodeSessionSummaryBinary, decodeAllLayoutsBinary } = require("./elfWasm");
+const { parseDwarfSession } = require("./dwarf/parser");
+const { readULEB, readSLEB, debugSectionData } = require("./dwarf/binary");
+const { encodingToWatchType, attachExpansionSymbols } = require("./dwarf/types");
+const { parseElfSymbols, qualifySameNameSymbols } = require("./elfSymbols");
+
+// Module-level parse cache: one Buffer object is parsed once in WASM linear memory, and the variable type and
+// composite layout views share the result without keeping unbounded WASM sessions alive across unrelated buffers.
+const _parseCache = new WeakMap();
+let _activeSessionEntry = null;
+
+function releaseSession(entry) {
+    if (!entry?.handle) return;
+    entry.handle.close();
+    entry.handle = null;
+    if (_activeSessionEntry === entry) _activeSessionEntry = null;
+}
+
+function _openEntry(buf, options = {}) {
+    let symbols = [];
+    try {
+        symbols = parseElfSymbols(buf).symbols;
+    } catch (error) {
+        if (error.code === "ELF_SYMBOL_BUDGET_EXCEEDED") throw error;
+        // Synthetic or stripped DWARF can still be inspected without a symbol table.
     }
-    return parsed;
+    const hasSameName = symbols.some((symbol) => !!symbol.elfName);
+    const { response, handle, companions } = parseDwarfSession(buf, {
+        ...options,
+        includeGraph: false,
+        includeVariables: hasSameName
+    });
+    try {
+        if (hasSameName) {
+            symbols = qualifySameNameSymbols(symbols, response.variables);
+        }
+        const summary = decodeSessionSummaryBinary(
+            invoke(
+                OP.SESSION_BIND_SUMMARIZE,
+                {
+                    sessionId: handle.sessionId,
+                    initResolvers: false
+                },
+                packSymbolsBinary(symbols)
+            )
+        );
+        return {
+            handle,
+            symbols,
+            types: new Map(summary.types),
+            displayNames: new Map(summary.displayNames),
+            layouts: null,
+            layoutDiagnostics: null,
+            runtimeLayouts: null,
+            runtimeDiagnostics: null,
+            diagnostics: response.diagnostics || [],
+            companions
+        };
+    } catch (error) {
+        handle.close();
+        throw error;
+    }
+}
+
+function _parseDwarfCached(buffer, options = {}, needSession = false) {
+    const buf = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
+    // Test budgets and split-DWARF file paths change the result, so such parses never enter or read the shared cache.
+    const cacheable = !options.filePath && !options.budgets;
+    let entry = cacheable ? _parseCache.get(buf) : undefined;
+    if (entry === undefined || (needSession && !entry.handle)) {
+        if (_activeSessionEntry && _activeSessionEntry !== entry) releaseSession(_activeSessionEntry);
+        const reopened = _openEntry(buf, options);
+        if (entry) {
+            entry.handle = reopened.handle;
+            entry.symbols = reopened.symbols;
+            entry.types = reopened.types;
+            entry.displayNames = reopened.displayNames;
+            entry.diagnostics = reopened.diagnostics;
+            entry.companions = reopened.companions;
+        } else {
+            entry = reopened;
+        }
+        if (cacheable) {
+            _parseCache.set(buf, entry);
+            _activeSessionEntry = entry;
+        }
+    }
+    return entry;
 }
 
 function parseDwarfVariableTypes(buffer) {
     try {
-        const parsed = _parseDwarfCached(buffer);
-        return parsed ? buildVariableTypes(parsed) : new Map();
-    } catch (e) {
-        return new Map(); // any exception degrades to an empty table
-    }
-}
-function parseCompositeLayout(buffer) {
-    try {
-        const parsed = _parseDwarfCached(buffer);
-        return parsed ? buildCompositeLayouts(parsed, () => {}) : new Map();
-    } catch (e) {
+        const entry = _parseDwarfCached(buffer, {}, false);
+        return entry ? new Map(entry.types) : new Map();
+    } catch {
         return new Map();
     }
 }
+
+function parseCompositeLayout(buffer) {
+    try {
+        const buf = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
+        const cached = _parseCache.get(buf);
+        if (cached?.layouts) return new Map(cached.layouts);
+        const entry = _parseDwarfCached(buf, {}, true);
+        if (!entry) return new Map();
+        try {
+            const resp = decodeAllLayoutsBinary(
+                invoke(OP.SESSION_ALL_LAYOUTS, {
+                    sessionId: entry.handle.sessionId,
+                    includeRuntime: false
+                }),
+                attachExpansionSymbols
+            );
+            entry.layouts = resp.layouts;
+            entry.layoutDiagnostics = resp.diagnostics;
+            return new Map(resp.layouts);
+        } finally {
+            releaseSession(entry);
+        }
+    } catch {
+        return new Map();
+    }
+}
+
 function parseDwarf(buffer, options = {}) {
     try {
-        // Normalize to one Buffer first so a Uint8Array input is not wrapped separately by both view entry points.
         const buf = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
-        const parsed = _parseDwarfCached(buf, options);
-        if (!parsed)
+        const wantRuntime = !!options.runtime;
+        const cacheable = !options.filePath && !options.budgets;
+        const cached = cacheable ? _parseCache.get(buf) : undefined;
+        if (cached && (wantRuntime ? cached.runtimeLayouts : cached.layouts)) {
+            const layouts = wantRuntime ? cached.runtimeLayouts : cached.layouts;
+            const extraDiags = wantRuntime ? cached.runtimeDiagnostics : cached.layoutDiagnostics;
             return {
-                types: new Map(),
-                layouts: new Map(),
-                displayNames: new Map(),
-                diagnostics: [{ code: "DWARF_PARSE_FAILED", stage: "parse", message: "DWARF parsing failed" }]
+                types: new Map(cached.types),
+                layouts: new Map(layouts),
+                displayNames: new Map(cached.displayNames),
+                symbols: cached.symbols,
+                diagnostics: [...cached.diagnostics, ...(extraDiags || [])],
+                companions: cached.companions
             };
-        const types = buildVariableTypes(parsed);
+        }
+        const entry = _parseDwarfCached(buf, options, true);
+        const types = new Map(entry.types);
+        const displayNames = new Map(entry.displayNames);
         try {
-            const diagnostics = [...parsed.diagnostics];
-            const layouts = buildCompositeLayouts(parsed, (name, error) => {
-                diagnostics.push({
-                    code: error.code || "DWARF_PARSE_FAILED",
-                    stage: "layouts",
-                    symbol: name,
-                    message: error.message
-                });
-            });
-            const resolveRuntime = options.runtime ? createRuntimeLayoutResolver(parsed, parsed.symbols) : null;
-            const seenRuntime = new Set();
-            const runtimeError = (name, error) => {
-                if (diagnostics.length < MAX_DIAGNOSTICS)
-                    diagnostics.push({
-                        code: error.code || "DWARF_PARSE_FAILED",
-                        stage: "runtime-layouts",
-                        symbol: name,
-                        message: error.message
-                    });
-            };
-            for (const variable of options.runtime ? parsed.variables : []) {
-                const name = variable.linkageName || variable.name;
-                if (seenRuntime.has(name)) continue;
-                seenRuntime.add(name);
-                const runtimeLayout = resolveRuntimeLayout(name, resolveRuntime, runtimeError);
-                if (runtimeLayout)
-                    layouts.set(name, {
-                        ...(layouts.get(name) || { kind: "class", byteSize: 4, members: [] }),
-                        runtimeLayout,
-                        ...(runtimeLayout.truncated ? { truncated: true } : {})
-                    });
+            const resp = decodeAllLayoutsBinary(
+                invoke(OP.SESSION_ALL_LAYOUTS, {
+                    sessionId: entry.handle.sessionId,
+                    includeRuntime: wantRuntime
+                }),
+                attachExpansionSymbols
+            );
+            if (wantRuntime) {
+                entry.runtimeLayouts = resp.layouts;
+                entry.runtimeDiagnostics = resp.diagnostics;
+            } else {
+                entry.layouts = resp.layouts;
+                entry.layoutDiagnostics = resp.diagnostics;
             }
+            const diagnostics = [...entry.diagnostics, ...resp.diagnostics];
             return {
                 types,
-                layouts,
-                displayNames: buildDisplayNames(parsed),
-                symbols: parsed.symbols,
+                layouts: new Map(resp.layouts),
+                displayNames,
+                symbols: entry.symbols,
                 diagnostics,
-                companions: parsed.companions
+                companions: entry.companions
             };
         } catch (error) {
             return {
                 types,
                 layouts: new Map(),
-                displayNames: new Map(),
+                displayNames,
                 diagnostics: [
-                    ...parsed.diagnostics,
+                    ...entry.diagnostics,
                     {
                         code: error.code || "DWARF_PARSE_FAILED",
                         stage: "layouts",
@@ -120,17 +184,19 @@ function parseDwarf(buffer, options = {}) {
                     }
                 ]
             };
+        } finally {
+            releaseSession(entry);
         }
     } catch (e) {
         return {
             types: new Map(),
             layouts: new Map(),
             displayNames: new Map(),
-            // Only structured codes the parser throws on purpose (such as DWARF_BUDGET_EXCEEDED) are kept; any other
-            // exception (such as ERR_INVALID_ARG_TYPE from Buffer.from(null)) becomes DWARF_PARSE_FAILED.
             diagnostics: [
                 {
-                    code: e.code === "DWARF_BUDGET_EXCEEDED" ? e.code : "DWARF_PARSE_FAILED",
+                    code: ["DWARF_BUDGET_EXCEEDED", "ELF_SYMBOL_BUDGET_EXCEEDED"].includes(e.code)
+                        ? e.code
+                        : "DWARF_PARSE_FAILED",
                     stage: "parse",
                     message: e.message || String(e)
                 }
@@ -138,6 +204,7 @@ function parseDwarf(buffer, options = {}) {
         };
     }
 }
+
 module.exports = {
     parseDwarf,
     parseDwarfVariableTypes,
