@@ -6,6 +6,12 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 ## [Unreleased]
 
+- RTT 终端改用 xterm.js，支持光标移动、清屏、局部刷新和宽字符对齐。raw 输入模式支持功能键，重连后会丢弃旧连接的待发输入，回放历史输出时不会向固件自动应答。
+- The RTT terminal now uses xterm.js for cursor movement, screen clearing, partial redraws, and wide-character alignment. Raw input supports function keys and discards stale input after reconnection. Replaying terminal history sends no automatic replies to the firmware.
+
+- 在 RTT 终端按 `Ctrl+F`（macOS 为 `Cmd+F`）可搜索当前通道，支持区分大小写、全字匹配和正则表达式。按住 `Ctrl`（macOS 为 `Cmd`）单击可跳转到工作区源码位置或打开网页链接。启用 `editor.mouseWheelZoom` 后，按住同一修饰键滚动滚轮即可缩放终端文字。
+- Press `Ctrl+F` (`Cmd+F` on macOS) in the RTT terminal to search the current channel with case-sensitive, whole-word, and regular expression options. Hold `Ctrl` (`Cmd` on macOS) and click to open a workspace source location or web link. With `editor.mouseWheelZoom` enabled, hold the same key and scroll to zoom the terminal text.
+
 - RTT 通道新增 `format: "defmt"` 支持，通过随附的 `emberprobe-probe-rs --defmt-decode` 子命令基于工作区 ELF 的 `.defmt` 表实时解码 Rust `defmt` 日志（兼容 OpenOCD、probe-rs 与 XR-DAP 后端）；终端、文本日志与 MCP `rtt_read`（`utf8`）显示解码后的日志级别、固件时间戳与源码位置，`rtt.bin` 与 `rtt_read`（`base64`）继续保留原始字节流。
 - Add `format: "defmt"` support for RTT channels, decoding Rust `defmt` frames from the workspace ELF `.defmt` table via the bundled `emberprobe-probe-rs --defmt-decode` helper across OpenOCD, probe-rs, and XR-DAP backends; the RTT terminal, text logs, and MCP `rtt_read` (`utf8`) receive decoded log levels, firmware timestamps, and source locations while `rtt.bin` and `rtt_read` (`base64`) preserve raw wire bytes.
 

@@ -461,8 +461,9 @@ class RttTerminalService {
             else if (state === "stop-failed") this._enterStopped();
             else if (previous !== "stopped") this._enterStopped();
         }
-        this._flushPanel();
+        // Publish the attachment before its first output (including the reattachment notice).
         this._postStatus();
+        this._flushPanel();
     }
 
     _postStatus() {
@@ -494,6 +495,7 @@ class RttTerminalService {
             history: Object.fromEntries(this._history),
             channels: [...this._channels.values()].map((entry) => ({
                 index: entry.channel,
+                generation: entry.generation,
                 name: entry.name,
                 active: entry.active,
                 hasInput: entry.down > 0
@@ -809,7 +811,11 @@ class RttTerminalService {
             }
             if (reset) this._mark(entry, "rtt.termReattached");
             if (gap) this._mark(entry, "rtt.termGap", { bytes: gap });
-            entry.generation = result.generation;
+            if (entry.generation !== result.generation) {
+                // Reads can notice a buffer replacement before the next controller status.
+                entry.generation = result.generation;
+                this._postPanel(this._panelStatus());
+            }
             entry.cursor = result.nextCursor;
             if (result.data?.length) {
                 if (!isDefmt && entry.log?.raw) entry.log.appendBytes(result.data);
@@ -908,10 +914,13 @@ class RttTerminalService {
     }
 
     // Keystrokes, including control characters, go out as typed. The firmware echoes what it wants shown.
-    sendRaw(channel, data) {
+    sendRaw(channel, data, generation = undefined) {
         if (this.state !== "running") return { ok: false, message: this._t("rtt.err.notRunning") };
         const entry = this._channels.get(channel);
         if (!entry?.active || !entry.down) return { ok: false, message: this._t("rtt.inputUnavailable", { channel }) };
+        // Panel input crosses an asynchronous message boundary. Direct callers send synchronously.
+        if (generation !== undefined && (generation !== entry.generation || this._settings().inputMode !== "raw"))
+            return { ok: false, message: this._t("rtt.input.invalid") };
         const bytes = Buffer.from(String(data ?? ""), "utf8");
         const max = Math.min(entry.down - 1, MAX_WRITE_BYTES);
         if (bytes.length > max)
@@ -1041,7 +1050,7 @@ class RttTerminalService {
             if (!entry.pending) continue;
             const text = entry.pending;
             entry.pending = "";
-            this._postPanel({ type: "rttOutput", channel: entry.channel, text });
+            this._postPanel({ type: "rttOutput", channel: entry.channel, generation: entry.generation, text });
         }
     }
 

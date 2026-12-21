@@ -5,8 +5,10 @@ const { scenario } = require("./helpers/scenario");
 const { render } = require("./helpers/render-webview");
 const { getModernWebviewContent } = require("../src/modernView");
 const { getLiveWatchContent } = require("../src/liveWatchView");
+const { getRttPanelContent } = require("../src/rttPanelView");
 const { createSidebarHandler } = require("../src/controllers/sidebarRoutes");
 const { createLivePanelHandler } = require("../src/controllers/livePanelRoutes");
+const { createRttPanelHandler } = require("../src/controllers/rttPanelRoutes");
 const { broadcastWebviewSettings } = require("../src/services/webviewSettings");
 const pageZoom = require("../src/webview/pageZoom");
 
@@ -24,11 +26,12 @@ function wheel(page, target, options = {}) {
 }
 
 (async () => {
-    await scenario("Both page routes read the editor setting and updates reach all open pages", async () => {
+    await scenario("All page routes read the editor setting and updates reach all open pages", async () => {
         let enabled = false;
         const sidebar = [],
             first = [],
-            second = [];
+            second = [],
+            rtt = [];
         const vscode = {
             workspace: {
                 getConfiguration: (section) => {
@@ -44,8 +47,13 @@ function wheel(page, target, options = {}) {
             }
         };
         const entry = { panelId: 1, post: (message) => first.push(message) };
+        const rttPanel = {
+            _view: { webview: { postMessage: (message) => rtt.push(message) } },
+            post: (message) => rtt.push(message)
+        };
         const host = {
             _webviewView: { webview: { postMessage: (message) => sidebar.push(message) } },
+            _rttPanelHost: rttPanel,
             _livePanels: new Map([
                 [1, entry],
                 [2, { post: (message) => second.push(message) }]
@@ -53,16 +61,19 @@ function wheel(page, target, options = {}) {
         };
         await createSidebarHandler(host, host._webviewView, vscode)({ type: "getWebviewSettings" });
         await createLivePanelHandler(host, entry, vscode)({ type: "getWebviewSettings", panelId: 1 });
+        await createRttPanelHandler(host, rttPanel, vscode)({ type: "getWebviewSettings" });
         assert.deepStrictEqual(sidebar, [{ type: "webviewSettings", mouseWheelZoom: false }]);
         assert.deepStrictEqual(first, sidebar);
+        assert.deepStrictEqual(rtt, sidebar);
         enabled = true;
         broadcastWebviewSettings(host, vscode);
-        for (const posts of [sidebar, first, second])
+        for (const posts of [sidebar, first, second, rtt])
             assert.deepStrictEqual(posts.at(-1), { type: "webviewSettings", mouseWheelZoom: true });
         host._webviewView = null;
         enabled = "true";
         broadcastWebviewSettings(host, vscode);
         assert.strictEqual(second.at(-1).mouseWheelZoom, false, "only boolean true enables zoom");
+        assert.strictEqual(rtt.at(-1).mouseWheelZoom, false, "only boolean true enables zoom on RTT panel");
     });
 
     for (const [name, html, targetId] of [
@@ -119,6 +130,82 @@ function wheel(page, target, options = {}) {
             }
         });
     }
+
+    scenario("rttPanel scales xterm fontSize without CSS zoom distortion and preserves page state", () => {
+        const html = getRttPanelContent("en");
+        const page = render(html);
+        try {
+            const target = page.document.getElementById("output"),
+                root = page.document.documentElement;
+            const status = {
+                type: "rttPanelStatus",
+                state: "running",
+                inputMode: "line",
+                history: {},
+                channels: [
+                    { index: 0, name: "Terminal", active: true, hasInput: true },
+                    { index: 1, name: "Trace", active: true, hasInput: false }
+                ]
+            };
+            page.send(status);
+            const activeFontSize = () => {
+                const st = page.window.eval("state");
+                return st.channels.get(st.selected).terminal.terminal.options.fontSize;
+            };
+            let received = 0;
+            target.addEventListener("wheel", () => received++);
+            assert.ok(page.messages.some((message) => message.type === "getWebviewSettings"));
+            wheel(page, target);
+            assert.strictEqual(root.style.zoom, "", "xterm keeps unzoomed CSS coordinates");
+            assert.strictEqual(activeFontSize(), 13, "disabled by default");
+            assert.strictEqual(received, 1);
+
+            page.send({ type: "webviewSettings", mouseWheelZoom: true });
+            wheel(page, target, { ctrlKey: false });
+            assert.strictEqual(activeFontSize(), 13, "ordinary wheels retain their behavior");
+            assert.strictEqual(received, 2);
+            assert.strictEqual(wheel(page, target).defaultPrevented, true);
+            assert.strictEqual(received, 2, "zoom captures before terminal wheel handlers");
+            assert.strictEqual(root.style.zoom, "", "CSS zoom stays unset on RTT panel");
+            assert.strictEqual(activeFontSize(), 14);
+            assert.strictEqual(page.getState().pageZoom, 1.1);
+            assert.strictEqual(page.document.getElementById("inputRow").style.getPropertyValue("--rtt-zoom"), "1.1");
+
+            wheel(page, target, { deltaY: 100 });
+            assert.strictEqual(activeFontSize(), 13);
+            for (let i = 0; i < 30; i++) wheel(page, target);
+            assert.strictEqual(page.getState().pageZoom, 2, "upper bound");
+            assert.strictEqual(activeFontSize(), 26);
+            for (let i = 0; i < 30; i++) wheel(page, target, { deltaY: 100 });
+            assert.strictEqual(page.getState().pageZoom, 0.5, "lower bound");
+            assert.strictEqual(activeFontSize(), 7);
+
+            page.send({ type: "webviewSettings", mouseWheelZoom: false });
+            wheel(page, target);
+            assert.strictEqual(page.getState().pageZoom, 0.5, "setting changes take effect immediately");
+            assert.strictEqual(received, 3);
+
+            page.document.querySelector('#tabs [data-channel="1"]').click();
+            assert.strictEqual(page.getState().selected, 1);
+            assert.strictEqual(page.getState().pageZoom, 0.5, "other state saves preserve zoom");
+            assert.strictEqual(activeFontSize(), 7, "newly mounted channel inherits scaled font size");
+
+            const restored = render(html, page.getState());
+            try {
+                restored.send(status);
+                restored.assertHealthy();
+                assert.strictEqual(restored.document.documentElement.style.zoom, "");
+                const restoredState = restored.window.eval("state");
+                assert.strictEqual(restoredState.pageZoom.factor, 0.5);
+                assert.strictEqual(restoredState.channels.get(1).terminal.terminal.options.fontSize, 7);
+            } finally {
+                restored.close();
+            }
+            page.assertHealthy();
+        } finally {
+            page.close();
+        }
+    });
 
     scenario("Wheel units, small deltas, platform modifiers, independent pages and disposal", () => {
         const page = render(

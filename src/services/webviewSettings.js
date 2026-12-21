@@ -10,6 +10,7 @@ function webviewSettings(vscode) {
 function broadcastWebviewSettings(host, vscode) {
     const settings = webviewSettings(vscode);
     host._webviewView?.webview.postMessage(settings);
+    host._rttPanelHost?.post(settings);
     for (const entry of host._livePanels.values()) entry.post(settings);
 }
 

@@ -32,6 +32,7 @@
         var history = {};
         var timer = null;
         var ticks = 0;
+        let generation = 0;
 
         function send(message) {
             if (stopped || !iframe || !iframe.contentWindow) return;
@@ -46,6 +47,7 @@
             return Array.from(channels.values()).map(function (channel) {
                 var item = {
                     index: channel.index,
+                    generation: channel.generation,
                     name: channel.name,
                     active: channel.active,
                     hasInput: channel.down > 0
@@ -71,7 +73,7 @@
 
         function append(channel, text) {
             channel.scrollback = (channel.scrollback + text).slice(-MAX_SCROLLBACK);
-            if (ready) send({ type: "rttOutput", channel: channel.index, text: text });
+            if (ready) send({ type: "rttOutput", channel: channel.index, generation: channel.generation, text });
         }
 
         function writeLog(channel, chunk) {
@@ -219,6 +221,7 @@
                     const virtualTerminals = settings.virtualTerminals && item.index === 0;
                     const formatKey = JSON.stringify([format, encoding, virtualTerminals]);
                     if (!channel.active || channel.formatKey !== formatKey) {
+                        channel.generation = ++generation;
                         channel.formatter = createRttFormatter({ format, encoding, virtualTerminals });
                         channel.formatKey = formatKey;
                         channel.offset = 0;
@@ -357,6 +360,17 @@
                 case "ready":
                     sendSnapshot();
                     break;
+                case "getWebviewSettings":
+                    send({ type: "webviewSettings", mouseWheelZoom: false });
+                    break;
+                case "copyText":
+                    if (typeof message.text === "string" && root.navigator?.clipboard?.writeText)
+                        Promise.resolve(root.navigator.clipboard.writeText(message.text)).catch(() => {});
+                    break;
+                case "rttOpenExternal":
+                case "rttOpenSourceLink":
+                    options.onOpenLink?.(message);
+                    break;
                 case "rttSend": {
                     var valid =
                         Number.isSafeInteger(message.channel) &&
@@ -377,13 +391,20 @@
                         Number.isInteger(channel) &&
                         channel >= 0 &&
                         channel <= 255 &&
+                        message.generation === channels.get(channel)?.generation &&
                         typeof data === "string" &&
                         data.length &&
                         bytes(data).length <= 1024;
                     const result = valid
                         ? sendInput(channel, data, true)
                         : { ok: false, message: tr("rtt.input.invalid") };
-                    if (!result.ok) send({ type: "rttInputProblem", channel, message: result.message });
+                    if (!result.ok)
+                        send({
+                            type: "rttInputProblem",
+                            channel,
+                            generation: message.generation,
+                            message: result.message
+                        });
                     break;
                 }
                 case "rttClear": {
@@ -420,7 +441,10 @@
             reload: function () {
                 ready = false;
             },
-            // The view/title clear button.
+            // The view/title find and clear buttons.
+            find: function () {
+                send({ type: "rttFindRequest" });
+            },
             clear: function () {
                 send({ type: "rttClearRequest" });
             },
