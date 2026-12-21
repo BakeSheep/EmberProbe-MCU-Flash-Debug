@@ -8,7 +8,7 @@
 
 ### 怎么用
 
-- **下载**：在侧栏点击下载，或在资源管理器中右键 ELF。
+- **下载**：在侧栏点击下载，或在资源管理器中右键 ELF。展开烧录按钮下方的 **其他** 可开启 **烧录前编译**（默认关闭，对应设置 `emberprobe.flash.buildBeforeFlash`）：开启后先保存已打开的修改文件并执行 CMake 编译（优先调用 CMake Tools 的 `cmake.build`，否则查找 `CMakeCache.txt` 并执行 `cmake --build`），编译成功后才停止采样并烧录；编译失败或工作区未受信任时取消烧录，不影响正在运行的采样和 RTT。
 - **调试**：启动 `launch` 配置时自动下载固件，再停在入口处。
 - **Agent**：通过 MCP 的 `flash_program` 工具烧录，需要在对话中确认，见 [Agent 权限](agent.md#agent-权限)。
 

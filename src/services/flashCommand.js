@@ -5,6 +5,36 @@ const { cleanWindowsPath } = require("../validation");
 const { CACHE_KEYS } = require("../cacheKeys");
 const { COMMAND_FAILURE_TITLES } = require("./noticeService");
 const { toUiError } = require("./errorEnvelope");
+const { isBuildBeforeFlashEnabled, isBuildRunning, runPreFlashBuild } = require("./preFlashBuild");
+
+function checkDownloadBusy(host, notify, warn) {
+    // A second click while flashing must not replace the running download's progress.
+    if (host._downloadRunning) {
+        host._notices.notify("flash", "download-busy", { level: "warning", key: "msg.downloadBusy" });
+        return true;
+    }
+    if (
+        host.debugLaunch.starting ||
+        host._debugBridge.hasAnySession ||
+        isSupportedDebugSession(host.debugLaunch.liveSession())
+    ) {
+        warn("msg.debugBusyForDownload");
+        return true;
+    }
+    if (host._agentOps.readRunning) {
+        warn("msg.agentReadBusy");
+        return true;
+    }
+    if (host._chipInfoRunning) {
+        warn("msg.chipBusyForDownload");
+        return true;
+    }
+    if (host._sampling.starting) {
+        warn("msg.liveBusyForDownload");
+        return true;
+    }
+    return false;
+}
 
 // The sidebar's program command: stops sampling, programs the selected ELF through FlashService while holding the
 // download lease, then refreshes the ELF bindings and resumes sampling that was running. host is the
@@ -16,9 +46,9 @@ async function runDownload(host, vscode, resource) {
         notify({ level: "warning", key, params });
         return false;
     };
-    const fail = (error, detail = "") => {
+    const fail = (error, detail = "", titleKey = /** @type {string} */ (COMMAND_FAILURE_TITLES[cmd])) => {
         console.error("Programming failed:", error.message);
-        notify({ level: "error", titleKey: COMMAND_FAILURE_TITLES[cmd], error, detail });
+        notify({ level: "error", titleKey, error, detail });
         throw error;
     };
     const router = host._backendRouter;
@@ -29,20 +59,29 @@ async function runDownload(host, vscode, resource) {
     } catch (error) {
         return fail(error);
     }
-    // A second click while flashing must not replace the running download's progress.
-    if (host._downloadRunning) {
-        host._notices.notify("flash", "download-busy", { level: "warning", key: "msg.downloadBusy" });
+    if (isBuildRunning(host)) {
+        host._notices.notify("flash", "download-busy", { level: "warning", key: "flash.buildBusy" });
         return false;
     }
-    if (
-        host.debugLaunch.starting ||
-        host._debugBridge.hasAnySession ||
-        isSupportedDebugSession(host.debugLaunch.liveSession())
-    )
-        return warn("msg.debugBusyForDownload");
-    if (host._agentOps.readRunning) return warn("msg.agentReadBusy");
-    if (host._chipInfoRunning) return warn("msg.chipBusyForDownload");
-    if (host._sampling.starting) return warn("msg.liveBusyForDownload");
+    if (checkDownloadBusy(host, notify, warn)) return false;
+    if (isBuildBeforeFlashEnabled(vscode)) {
+        const elfPath = host._context.workspaceState.get(CACHE_KEYS.elfPath);
+        const cleanElfPath = elfPath ? cleanWindowsPath(elfPath) : "";
+        notify({ level: "info", busy: true, key: "flash.building" });
+        try {
+            await runPreFlashBuild({ host, vscode, elfPath: cleanElfPath });
+        } catch (error) {
+            host._notices.clear("flash", "download-busy");
+            return fail(error, "", "notice.buildFailed");
+        }
+        try {
+            if (router) flashResolved = router.requireOperation("flash");
+            else host._samplingConfiguration?.assertAvailable("flash");
+        } catch (error) {
+            return fail(error);
+        }
+        if (checkDownloadBusy(host, notify, warn)) return false;
+    }
     const backend = flashResolved?.backend.id || host._samplingConfiguration?.status?.()?.backend || "openocd";
     const config = frontendConfiguration(vscode);
     // Refuse before RTT and live watch are interrupted: a download that cannot reserve the probe changes nothing.

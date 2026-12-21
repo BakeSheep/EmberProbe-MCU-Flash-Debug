@@ -4,6 +4,8 @@ const { connectedProbeId } = require("../validation");
 const { commandArea, COMMAND_FAILURE_TITLES } = require("../services/noticeService");
 const { serializeError, toUiError } = require("../services/errorEnvelope");
 const { RtosViewService } = require("../services/rtosViewService");
+const { savePreference } = require("../services/frontendSettings");
+const { isBuildBeforeFlashEnabled } = require("../services/preFlashBuild");
 const { SHARED_ROUTES, routeFor } = require("./webviewRoutes");
 
 const REPOSITORY_URL = "https://github.com/BakeSheep/EmberProbe-MCU-Flash-Debug";
@@ -50,8 +52,9 @@ async function executeCommand({ host, post }, message) {
     if (result !== false && host._notices.get(area, cmd)?.busy) host._notices.clear(area, cmd);
 }
 
-function initCheck({ host, post }) {
+function initCheck({ host, post, vscode }) {
     host._getMemoryAnalysisController().refresh();
+    post({ type: "buildBeforeFlashStatus", enabled: isBuildBeforeFlashEnabled(vscode) });
     host._sidebarReady = true;
     host._sidebarDataBreakpoints?.changed();
     // Acknowledge the webview's init check directly
@@ -270,6 +273,16 @@ const SIDEBAR_ROUTES = {
         page.host._writes.cancelUiWrite(String(message.name || "").trim(), message.seq, page),
     noticeDismiss: ({ host }, message) => host._notices.dismiss(message.area, message.id),
     memoryRefresh: ({ host }) => host._getMemoryAnalysisController().refresh(),
+    setBuildBeforeFlash: async ({ host, post, vscode }, message) => {
+        const enabled = message.enabled === true;
+        try {
+            await savePreference(vscode, "flash.buildBeforeFlash", enabled);
+            host._notices.clear("flash", "build-before-flash");
+        } catch (error) {
+            host._notices.notify("flash", "build-before-flash", { level: "error", error });
+        }
+        post({ type: "buildBeforeFlashStatus", enabled: isBuildBeforeFlashEnabled(vscode) });
+    },
     memorySelectSource: async ({ host, post }) => {
         try {
             await host._getMemoryAnalysisController().selectSource();

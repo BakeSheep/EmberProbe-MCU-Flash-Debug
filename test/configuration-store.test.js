@@ -18,12 +18,13 @@ scenario("Expose grouped bilingual settings without removed configuration keys",
             "emberprobe.connection",
             "emberprobe.sampling",
             "emberprobe.rtt",
-            "emberprobe.experimental"
+            "emberprobe.experimental",
+            "emberprobe.flash"
         ]
     );
     assert.deepStrictEqual(
         groups.map((group) => Object.keys(group.properties).length),
-        [7, 7, 20, 15, 3]
+        [7, 7, 20, 15, 3, 1]
     );
     for (const key of ["openocdPath", "gdbPath", "objdumpPath", "cubemxPath", "cubemx2Path"])
         assert.ok(groups[0].properties[`emberprobe.${key}`], `${key} belongs with tools and paths`);
@@ -36,7 +37,7 @@ scenario("Expose grouped bilingual settings without removed configuration keys",
     );
     const entries = groups.flatMap((group) => Object.entries(group.properties));
     const keys = entries.map(([key]) => key);
-    assert.strictEqual(keys.length, 52);
+    assert.strictEqual(keys.length, 53);
     const keepAlive = groups[2].properties["emberprobe.nearDap.flashKeepAliveMs"];
     assert.deepStrictEqual([keepAlive.minimum, keepAlive.default, keepAlive.maximum], [0, 30000, 120000]);
     assert.strictEqual(new Set(keys).size, keys.length);

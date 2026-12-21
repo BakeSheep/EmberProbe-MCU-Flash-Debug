@@ -11,7 +11,8 @@ const keys = new Set([
     "rtt.timestamps",
     "rtt.channels",
     "cubemxPath",
-    "cubemx2Path"
+    "cubemx2Path",
+    "flash.buildBeforeFlash"
 ]);
 function bindFrontendSettings(vscode, state) {
     states.set(vscode.workspace, state);

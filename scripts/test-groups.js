@@ -106,6 +106,7 @@ const TEST_GROUPS = Object.freeze({
         "peripheral-live-access.test.js",
         "platform-vsix.test.js",
         "pointer-symbolizer.test.js",
+        "pre-flash-build.test.js",
         "pretty-printing-modes.test.js",
         "probe-automatic.test.js",
         "probe-connection-service.test.js",

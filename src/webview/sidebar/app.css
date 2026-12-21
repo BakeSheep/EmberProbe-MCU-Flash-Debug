@@ -151,6 +151,25 @@ details{border-bottom:1px solid var(--vscode-sideBarSectionHeader-border,transpa
 .other-block-head .memory-refresh {
     height: 20px;
 }
+.flash-build-row {
+    min-height: 32px;
+    margin: 0 0 6px;
+    padding: 5px 8px;
+    border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, #454545));
+    border-radius: 4px;
+    font-size: 12px;
+}
+.flash-build-row > .agent-toggle {
+    flex: none;
+}
+#memoryUsageBlock {
+    padding: 6px 8px;
+    border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, #454545));
+    border-radius: 4px;
+}
+#memoryUsageBlock > .other-block-head {
+    font-size: 12px;
+}
 /* Notice slots line up with the content of the card around them. */
 #noticeGlobal {
     margin: 6px 9px;

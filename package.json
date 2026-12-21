@@ -776,6 +776,19 @@
             "order": 3
           }
         }
+      },
+      {
+        "id": "emberprobe.flash",
+        "title": "EmberProbe: 烧录 / Flashing",
+        "order": 6,
+        "properties": {
+          "emberprobe.flash.buildBeforeFlash": {
+            "type": "boolean",
+            "default": false,
+            "description": "烧录前先运行 CMake 编译。优先调用 CMake Tools 的 cmake.build，否则查找 CMakeCache.txt 并执行 cmake --build。编译失败或工作区未受信任时取消烧录。 / Run a CMake build before flashing. Prefers CMake Tools cmake.build; otherwise locates CMakeCache.txt and runs cmake --build. Aborts flashing if the build fails or the workspace is untrusted.",
+            "order": 1
+          }
+        }
       }
     ],
     "debuggers": [

@@ -1,0 +1,428 @@
+"use strict";
+
+const assert = require("assert");
+const path = require("path");
+const EventEmitter = require("events");
+const { scenario } = require("./helpers/scenario");
+const { bindFrontendSettings } = require("../src/services/frontendSettings");
+const { runDownload } = require("../src/services/flashCommand");
+const { SIDEBAR_ROUTES } = require("../src/controllers/sidebarRoutes");
+const {
+    isBuildBeforeFlashEnabled,
+    isBuildRunning,
+    findCmakeBuildDir,
+    runPreFlashBuild
+} = require("../src/services/preFlashBuild");
+
+function createFakeSpawn({ exitCode = 0, exitSignal = null, error = null, stdout = "", stderr = "" } = {}) {
+    const calls = [];
+    const spawnFn = (command, args, options) => {
+        calls.push({ command, args, options });
+        const child = new EventEmitter();
+        child.stdout = new EventEmitter();
+        child.stderr = new EventEmitter();
+        child.exitCode = null;
+        child.signalCode = null;
+        child.kill = () => {
+            child.signalCode = "SIGTERM";
+            child.emit("close", null, "SIGTERM");
+        };
+        setImmediate(() => {
+            if (error) {
+                child.emit("error", error);
+                return;
+            }
+            if (stdout) child.stdout.emit("data", Buffer.from(stdout));
+            if (stderr) child.stderr.emit("data", Buffer.from(stderr));
+            child.exitCode = exitCode;
+            child.signalCode = exitSignal;
+            child.emit("close", exitCode, exitSignal);
+        });
+        return child;
+    };
+    return { spawnFn, calls };
+}
+
+function createWorkspaceState(initial = {}) {
+    const map = new Map(Object.entries(initial));
+    return {
+        get: (key) => map.get(key),
+        update: async (key, value) => {
+            if (value === undefined) map.delete(key);
+            else map.set(key, value);
+        }
+    };
+}
+
+function createDownloadHost({ state, vscode, events = [] }) {
+    const notices = new Map();
+    const host = {
+        _context: { workspaceState: state },
+        _notices: {
+            revision: 0,
+            notify(area, id, notice) {
+                this.revision++;
+                notices.set(`${area}\n${id}`, notice);
+                events.push(["notice", id, notice.level, notice.key || notice.titleKey || ""]);
+            },
+            clear(area, id) {
+                notices.delete(`${area}\n${id}`);
+            },
+            get(area, id) {
+                return notices.get(`${area}\n${id}`);
+            }
+        },
+        _probeCoordinator: {
+            assertAvailable() {
+                events.push(["probe-assert"]);
+            },
+            acquire() {
+                events.push(["probe-acquire"]);
+                return { released: false, release: () => events.push(["probe-release"]) };
+            }
+        },
+        _downloadRunning: false,
+        debugLaunch: { starting: false, liveSession: () => null },
+        _debugBridge: { hasAnySession: false },
+        _agentOps: { readRunning: false },
+        _chipInfoRunning: false,
+        _sampling: {
+            starting: false,
+            intent: true,
+            running: true,
+            session: { id: 1 },
+            intervalMs: 50,
+            stop: async () => events.push(["sampling-stop"]),
+            start: async () => events.push(["sampling-start"])
+        },
+        _rtt: {
+            yieldForRestart: async () => events.push(["rtt-yield"]),
+            onSessionsChanged: () => events.push(["rtt-changed"])
+        },
+        _t: (key) => key,
+        _commandContext: () => ({ cwd: "/ws" }),
+        _resolveOpenOcdPath: async () => "fake-openocd",
+        _probeConnectionService: {
+            resolveProbe: async () => "stlink.cfg",
+            prepare: async () => ({}),
+            recordSuccess: async () => {}
+        },
+        _firmwareRecord: { record: () => {} },
+        _elfView: { refreshBindings: async () => events.push(["elf-refresh"]) },
+        _flashService: {
+            runner: null,
+            download: async () => events.push(["flash"])
+        }
+    };
+    return { host, notices };
+}
+
+function createVscodeStub({
+    buildBeforeFlash = false,
+    explicitSetting = undefined,
+    isTrusted = true,
+    cmakeTools = null,
+    executeCommand = async () => 0,
+    workspaceFolders = []
+} = {}) {
+    const events = [];
+    const workspace = {
+        isTrusted,
+        workspaceFolders,
+        saveAll: async (includeUntitled) => {
+            events.push(["saveAll", includeUntitled]);
+            return true;
+        },
+        getConfiguration: () => ({
+            inspect: (key) =>
+                key === "flash.buildBeforeFlash" && explicitSetting !== undefined
+                    ? { workspaceValue: explicitSetting }
+                    : undefined,
+            get: (key, fallback) => {
+                if (key === "flash.buildBeforeFlash") {
+                    return explicitSetting !== undefined ? explicitSetting : buildBeforeFlash;
+                }
+                return fallback;
+            }
+        })
+    };
+    const vscode = {
+        workspace,
+        env: { language: "zh-CN" },
+        extensions: { getExtension: () => cmakeTools },
+        commands: {
+            executeCommand: async (...args) => {
+                events.push(["cmd", ...args]);
+                return executeCommand(...args);
+            }
+        }
+    };
+    return { vscode, events };
+}
+
+(async () => {
+    scenario("findCmakeBuildDir walks up from ELF without escaping workspace root", () => {
+        const wsRoot = path.resolve("/repo");
+        const cacheDirs = new Set([path.join(wsRoot, "build", "Debug", "CMakeCache.txt")]);
+        const found = findCmakeBuildDir(
+            path.join(wsRoot, "build", "Debug", "bin", "app.elf"),
+            [{ uri: { fsPath: wsRoot } }],
+            { existsSync: (p) => cacheDirs.has(p) }
+        );
+        assert.strictEqual(found, path.join(wsRoot, "build", "Debug"));
+
+        const outsideCache = new Set([path.resolve("/CMakeCache.txt")]);
+        const escaped = findCmakeBuildDir(path.join(wsRoot, "app.elf"), [{ uri: { fsPath: wsRoot } }], {
+            existsSync: (p) => outsideCache.has(p)
+        });
+        assert.strictEqual(escaped, "");
+
+        const candidateCache = new Set([path.join(wsRoot, "cmake-build-debug", "CMakeCache.txt")]);
+        const fromCandidate = findCmakeBuildDir(path.join(wsRoot, "out", "app.elf"), [{ uri: { fsPath: wsRoot } }], {
+            existsSync: (p) => candidateCache.has(p)
+        });
+        assert.strictEqual(fromCandidate, path.join(wsRoot, "cmake-build-debug"));
+
+        assert.strictEqual(
+            findCmakeBuildDir(path.join(wsRoot, "app.elf"), [{ uri: { fsPath: wsRoot } }], {
+                existsSync: () => false
+            }),
+            ""
+        );
+    });
+
+    await scenario("runPreFlashBuild rejects untrusted workspaces before saving or spawning", async () => {
+        const { vscode, events } = createVscodeStub({ isTrusted: false });
+        const host = {};
+        await assert.rejects(() => runPreFlashBuild({ host, vscode, elfPath: "/ws/build/app.elf" }), {
+            i18nKey: "flash.buildUntrusted"
+        });
+        assert.deepStrictEqual(events, []);
+        assert.strictEqual(isBuildRunning(host), false);
+    });
+
+    await scenario("runPreFlashBuild prefers CMake Tools and maps exit codes", async () => {
+        let activated = false;
+        const cmakeTools = {
+            isActive: false,
+            activate: async () => {
+                activated = true;
+            }
+        };
+        const ok = createVscodeStub({ cmakeTools, executeCommand: async () => 0 });
+        const res = await runPreFlashBuild({ host: {}, vscode: ok.vscode, elfPath: "/ws/build/app.elf" });
+        assert.strictEqual(activated, true);
+        assert.deepStrictEqual(res, { tool: "cmake-tools", code: 0 });
+        assert.deepStrictEqual(ok.events, [
+            ["saveAll", false],
+            ["cmd", "cmake.build"]
+        ]);
+
+        const failed = createVscodeStub({ cmakeTools, executeCommand: async () => 2 });
+        await assert.rejects(
+            () => runPreFlashBuild({ host: {}, vscode: failed.vscode, elfPath: "/ws/build/app.elf" }),
+            {
+                i18nKey: "flash.buildFailed",
+                i18nParams: { code: 2 }
+            }
+        );
+
+        const cancelled = createVscodeStub({ cmakeTools, executeCommand: async () => undefined });
+        await assert.rejects(
+            () => runPreFlashBuild({ host: {}, vscode: cancelled.vscode, elfPath: "/ws/build/app.elf" }),
+            { i18nKey: "flash.buildCancelled" }
+        );
+    });
+
+    await scenario("runPreFlashBuild falls back to cmake --build and handles ENOENT / missing cache", async () => {
+        const wsRoot = path.resolve("/ws");
+        const buildDir = path.join(wsRoot, "build");
+        const { vscode } = createVscodeStub({ workspaceFolders: [{ uri: { fsPath: wsRoot } }] });
+        const okSpawn = createFakeSpawn({ exitCode: 0, stdout: "built\n" });
+        const result = await runPreFlashBuild({
+            host: {},
+            vscode,
+            elfPath: path.join(buildDir, "app.elf"),
+            deps: {
+                existsSync: (p) => p === path.join(buildDir, "CMakeCache.txt"),
+                spawn: okSpawn.spawnFn
+            }
+        });
+        assert.deepStrictEqual(result, { tool: "cmake-cli", buildDir, code: 0 });
+        assert.deepStrictEqual(okSpawn.calls, [
+            { command: "cmake", args: ["--build", buildDir], options: { cwd: buildDir, shell: false } }
+        ]);
+
+        const enoent = createFakeSpawn({ error: Object.assign(new Error("spawn cmake ENOENT"), { code: "ENOENT" }) });
+        await assert.rejects(
+            () =>
+                runPreFlashBuild({
+                    host: {},
+                    vscode,
+                    elfPath: path.join(buildDir, "app.elf"),
+                    deps: {
+                        existsSync: (p) => p === path.join(buildDir, "CMakeCache.txt"),
+                        spawn: enoent.spawnFn
+                    }
+                }),
+            { i18nKey: "flash.buildCommandMissing" }
+        );
+
+        await assert.rejects(
+            () =>
+                runPreFlashBuild({
+                    host: {},
+                    vscode,
+                    elfPath: path.join(wsRoot, "app.elf"),
+                    deps: { existsSync: () => false }
+                }),
+            { i18nKey: "flash.buildDirNotFound" }
+        );
+    });
+
+    await scenario("runDownload runs CMake build before interrupting RTT/sampling and guards concurrency", async () => {
+        const events = [];
+        let releaseBuild;
+        const buildGate = new Promise((resolve) => {
+            releaseBuild = resolve;
+        });
+        const state = createWorkspaceState({
+            "mcu.elfPath": "/ws/build/app.elf",
+            "mcu.debugger": "stlink.cfg",
+            "mcu.mcuCore": "stm32f4x.cfg"
+        });
+        const { vscode } = createVscodeStub({
+            buildBeforeFlash: true,
+            cmakeTools: { isActive: true },
+            executeCommand: async () => {
+                events.push(["build-start"]);
+                await buildGate;
+                events.push(["build-done"]);
+                return 0;
+            }
+        });
+        bindFrontendSettings(vscode, state);
+        const { host } = createDownloadHost({ state, vscode, events });
+
+        const first = runDownload(host, vscode);
+        await new Promise((resolve) => setImmediate(resolve));
+        assert.strictEqual(isBuildRunning(host), true);
+        assert.strictEqual(
+            events.some(([name]) => name === "rtt-yield" || name === "sampling-stop" || name === "probe-acquire"),
+            false,
+            "build must not interrupt RTT or sampling"
+        );
+        assert.strictEqual(await runDownload(host, vscode), false);
+        assert.strictEqual(host._notices.get("flash", "download-busy").key, "flash.buildBusy");
+
+        releaseBuild();
+        assert.strictEqual(await first, true);
+        const buildIdx = events.findIndex(([name]) => name === "build-done");
+        const rttIdx = events.findIndex(([name]) => name === "rtt-yield");
+        const flashIdx = events.findIndex(([name]) => name === "flash");
+        assert.ok(buildIdx >= 0 && rttIdx > buildIdx && flashIdx > rttIdx);
+        assert.strictEqual(isBuildRunning(host), false);
+    });
+
+    await scenario("runDownload aborts without interrupting sampling when build fails", async () => {
+        const events = [];
+        const state = createWorkspaceState({
+            "mcu.elfPath": "/ws/build/app.elf",
+            "mcu.debugger": "stlink.cfg",
+            "mcu.mcuCore": "stm32f4x.cfg"
+        });
+        const { vscode } = createVscodeStub({
+            buildBeforeFlash: true,
+            cmakeTools: { isActive: true },
+            executeCommand: async () => 1
+        });
+        bindFrontendSettings(vscode, state);
+        const { host } = createDownloadHost({ state, vscode, events });
+
+        await assert.rejects(() => runDownload(host, vscode), { i18nKey: "flash.buildFailed" });
+        assert.strictEqual(
+            events.some(([name]) => name === "rtt-yield" || name === "sampling-stop" || name === "flash"),
+            false
+        );
+        assert.strictEqual(host._notices.get("flash", "mcu-vscode.download").titleKey, "notice.buildFailed");
+    });
+
+    await scenario("runDownload re-checks debug busy state after build finishes", async () => {
+        const events = [];
+        const state = createWorkspaceState({
+            "mcu.elfPath": "/ws/build/app.elf",
+            "mcu.debugger": "stlink.cfg",
+            "mcu.mcuCore": "stm32f4x.cfg"
+        });
+        let host;
+        const { vscode } = createVscodeStub({
+            buildBeforeFlash: true,
+            cmakeTools: { isActive: true },
+            executeCommand: async () => {
+                host._debugBridge.hasAnySession = true;
+                return 0;
+            }
+        });
+        bindFrontendSettings(vscode, state);
+        ({ host } = createDownloadHost({ state, vscode, events }));
+
+        assert.strictEqual(await runDownload(host, vscode), false);
+        assert.strictEqual(
+            events.some(([name]) => name === "flash" || name === "rtt-yield"),
+            false
+        );
+        assert.strictEqual(host._notices.get("flash", "mcu-vscode.download").key, "msg.debugBusyForDownload");
+    });
+
+    await scenario("runDownload skips build when disabled", async () => {
+        const events = [];
+        const state = createWorkspaceState({
+            "mcu.elfPath": "/ws/build/app.elf",
+            "mcu.debugger": "stlink.cfg",
+            "mcu.mcuCore": "stm32f4x.cfg"
+        });
+        const { vscode } = createVscodeStub({
+            buildBeforeFlash: false,
+            cmakeTools: { isActive: true },
+            executeCommand: async () => {
+                events.push(["should-not-build"]);
+                return 0;
+            }
+        });
+        bindFrontendSettings(vscode, state);
+        const { host } = createDownloadHost({ state, vscode, events });
+
+        assert.strictEqual(await runDownload(host, vscode), true);
+        assert.strictEqual(
+            events.some(([name]) => name === "should-not-build"),
+            false
+        );
+    });
+
+    await scenario("setBuildBeforeFlash persists preference and reports setting conflict", async () => {
+        const state = createWorkspaceState();
+        const { vscode } = createVscodeStub({ buildBeforeFlash: false });
+        bindFrontendSettings(vscode, state);
+        const posted = [];
+        const { host } = createDownloadHost({ state, vscode });
+
+        await SIDEBAR_ROUTES.setBuildBeforeFlash({ host, vscode, post: (m) => posted.push(m) }, { enabled: true });
+        assert.strictEqual(isBuildBeforeFlashEnabled(vscode), true);
+        assert.deepStrictEqual(posted.at(-1), { type: "buildBeforeFlashStatus", enabled: true });
+
+        const locked = createVscodeStub({ explicitSetting: false });
+        bindFrontendSettings(locked.vscode, state);
+        const lockedPosted = [];
+        await SIDEBAR_ROUTES.setBuildBeforeFlash(
+            { host, vscode: locked.vscode, post: (m) => lockedPosted.push(m) },
+            { enabled: true }
+        );
+        assert.strictEqual(host._notices.get("flash", "build-before-flash").level, "error");
+        assert.deepStrictEqual(lockedPosted.at(-1), { type: "buildBeforeFlashStatus", enabled: false });
+    });
+
+    console.log("Pre-flash CMake build tests passed");
+})().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+});

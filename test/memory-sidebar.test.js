@@ -198,6 +198,29 @@ const { buildMemoryElf, snapshot, memoryMap, h750Regions } = require("./helpers/
             ["primary-actions", "flash-notice-box", "memory-inline"]
         );
         assert.strictEqual(card.querySelector(".flash-notice-box #statusText")?.id, "statusText");
+        const buildToggle = dom.document.getElementById("buildBeforeFlashToggle");
+        assert.ok(buildToggle);
+        assert.strictEqual(buildToggle.closest("#memoryAnalysisSection"), section);
+        assert.strictEqual(buildToggle.getAttribute("aria-checked"), "false");
+        assert.strictEqual(dom.document.getElementById("buildBeforeFlashLabel").textContent, "烧录前编译");
+        const buildRow = buildToggle.closest(".flash-build-row");
+        assert.strictEqual(buildRow.nextElementSibling.id, "memoryUsageBlock");
+        assert.strictEqual(dom.window.getComputedStyle(buildRow).borderRadius, "4px");
+        assert.strictEqual(
+            dom.window.getComputedStyle(dom.document.getElementById("memoryUsageBlock")).borderRadius,
+            "4px"
+        );
+        buildToggle.click();
+        assert.deepStrictEqual(dom.messages.at(-1), { type: "setBuildBeforeFlash", enabled: true });
+        assert.strictEqual(buildToggle.disabled, true);
+        dom.send({ type: "buildBeforeFlashStatus", enabled: true });
+        assert.strictEqual(buildToggle.getAttribute("aria-checked"), "true");
+        assert.strictEqual(buildToggle.disabled, false);
+        dom.send({ type: "setLang", lang: "en" });
+        assert.strictEqual(dom.document.getElementById("buildBeforeFlashLabel").textContent, "Build before flash");
+        assert.strictEqual(buildToggle.title, "Run a CMake build before flashing");
+        dom.send({ type: "setLang", lang: "zh" });
+        assert.strictEqual(dom.document.getElementById("buildBeforeFlashLabel").textContent, "烧录前编译");
         const refresh = dom.document.getElementById("memoryRefresh");
         assert.strictEqual(refresh.closest("summary"), null);
         assert.strictEqual(

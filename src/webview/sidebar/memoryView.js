@@ -140,6 +140,22 @@
         const body = document.getElementById("memoryBody");
         const refresh = document.getElementById("memoryRefresh");
         const select = document.getElementById("memorySelectSource");
+        const buildToggle = document.getElementById("buildBeforeFlashToggle");
+        let buildBeforeFlash = false;
+        if (buildToggle) {
+            buildToggle.onclick = () => {
+                if (buildToggle.disabled || !api) return;
+                buildToggle.disabled = true;
+                buildToggle.classList.add("animate");
+                api.postMessage({ type: "setBuildBeforeFlash", enabled: !buildBeforeFlash });
+            };
+        }
+        function receiveBuildBeforeFlash(message) {
+            buildBeforeFlash = message.enabled === true;
+            if (!buildToggle) return;
+            buildToggle.setAttribute("aria-checked", String(buildBeforeFlash));
+            buildToggle.disabled = message.busy === true;
+        }
         let last = { state: "idle" },
             completedResult = null,
             requestId = -1;
@@ -195,6 +211,7 @@
         repaint();
         return {
             render: repaint,
+            receiveBuildBeforeFlash,
             receive(message) {
                 if (message.requestId != null && message.requestId < requestId) return;
                 if (message.requestId != null) requestId = message.requestId;

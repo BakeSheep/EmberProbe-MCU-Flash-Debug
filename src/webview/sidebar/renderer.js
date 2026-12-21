@@ -1312,6 +1312,7 @@ EmberProbePageZoom.create({
 window.EmberProbeMessages.connect(window, {
     ...dataBreakpoints.routes,
     memoryAnalysis: (m) => memoryView?.receive(m),
+    buildBeforeFlashStatus: (m) => memoryView?.receiveBuildBeforeFlash?.(m),
     initSuccess: () => setStat("ready", "sb.ready"),
     ...agentControls.routes,
     agentAccess: (m) => renderAgentAccess(m),
