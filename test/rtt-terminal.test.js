@@ -166,8 +166,8 @@ const panelChannels = (panel) =>
         const { service, panel } = makeService({ channels: twoChannels });
         await service.startCommand();
         assert.deepStrictEqual(panelChannels(panel), [
-            { index: 0, name: "Terminal", active: true, hasInput: true },
-            { index: 2, name: "Log", active: true, hasInput: false }
+            { index: 0, name: "Terminal", generation: 1, active: true, hasInput: true },
+            { index: 2, name: "Log", generation: 1, active: true, hasInput: false }
         ]);
         assert.ok(panel.visible > 0, "the panel tab appears");
         assert.deepStrictEqual(panel.reveals, [true], "a user start brings it forward without taking focus");
@@ -373,6 +373,26 @@ const panelChannels = (panel) =>
             ["a", "\u0003", "\u001b[A", "\r"]
         );
         assert.strictEqual(fired(), "");
+        await service.stopCommand();
+    });
+
+    await scenario("raw panel input must still match the live buffer generation at delivery", async () => {
+        const settings = { inputMode: "raw" };
+        const { service, controller, panel, clock } = makeService({ settings });
+        await service.startCommand();
+        const generation = service.panelSnapshot().channels[0].generation;
+        assert.strictEqual(generation, 1);
+        controller.emit(0, "query");
+        await clock.advance(50);
+        assert.strictEqual(panel.messages.findLast((m) => m.type === "rttOutput").generation, generation);
+        controller.reattach();
+        const next = panelChannels(panel)[0].generation;
+        assert.strictEqual(next, 2);
+        assert.strictEqual(service.sendRaw(0, "old", generation).ok, false);
+        assert.strictEqual(service.sendRaw(0, "new", next).ok, true);
+        settings.inputMode = "line";
+        assert.strictEqual(service.sendRaw(0, "late", next).ok, false);
+        assert.deepStrictEqual(controller.writes, [{ channel: 0, data: "new" }]);
         await service.stopCommand();
     });
 
@@ -682,7 +702,9 @@ const panelChannels = (panel) =>
         channels.up[0].name = "Console";
         channels.up.pop();
         await service.startCommand();
-        assert.deepStrictEqual(panelChannels(panel), [{ index: 0, name: "Console", active: true, hasInput: false }]);
+        assert.deepStrictEqual(panelChannels(panel), [
+            { index: 0, name: "Console", generation: 2, active: true, hasInput: false }
+        ]);
         assert.ok(service.panelSnapshot().channels[0].text.startsWith("kept\r\n"));
         await service.stopCommand();
     });
@@ -1326,6 +1348,7 @@ const panelChannels = (panel) =>
                 assert.strictEqual(fired(), "\r\nrtt.termGap 24\r\n");
                 result = { ...result, generation: 2, cursor: 7, nextCursor: 7, reset: true };
                 service.flush();
+                assert.strictEqual(panelChannels(panel)[0].generation, 2);
                 result = { ...result, reset: false };
                 service.flush();
                 const expected = "\r\nrtt.termGap 24\r\n\r\nrtt.termReattached\r\n\r\nrtt.termGap 7\r\n";

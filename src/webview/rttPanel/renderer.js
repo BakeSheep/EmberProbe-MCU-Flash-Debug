@@ -90,7 +90,9 @@ function copyText(text) {
 function sendRaw(data) {
     if (!api || !data || state.inputMode !== "raw" || !usable()) return;
     showInputError("");
-    api.postMessage({ type: "rttSendRaw", channel: state.selected, data });
+    const generation = selectedChannel().generation;
+    if (Number.isSafeInteger(generation) && generation >= 0)
+        api.postMessage({ type: "rttSendRaw", channel: state.selected, generation, data });
 }
 
 function openExternalLink(url) {
@@ -233,9 +235,15 @@ function syncChannels(list, activate = true) {
     for (const item of [...(list || [])].sort((a, b) => a.index - b.index)) {
         const channel = state.channels.get(item.index) || {
             index: item.index,
+            generation: item.generation,
             terminal: createChannelTerminal(item.index),
             unread: false
         };
+        if (channel.generation !== item.generation) {
+            channel.terminal.changeAttachment();
+            channel.generation = item.generation;
+            if (item.index === state.selected) showInputError("");
+        }
         channel.name = item.name || "";
         channel.active = item.active === true;
         channel.hasInput = item.hasInput === true;
@@ -435,7 +443,7 @@ EmberProbeMessages.connect(window, {
     },
     rttOutput(message) {
         const channel = state.channels.get(message.channel);
-        if (!channel || typeof message.text !== "string") return;
+        if (!channel || message.generation !== channel.generation || typeof message.text !== "string") return;
         channel.terminal.write(message.text);
         if (channel.index !== state.selected && !channel.unread) {
             channel.unread = true;
@@ -457,7 +465,8 @@ EmberProbeMessages.connect(window, {
         input.focus?.();
     },
     rttInputProblem(message) {
-        if (message.channel === state.selected) showInputError(message.message || t("rtt.input.invalid"));
+        if (message.channel === state.selected && message.generation === selectedChannel()?.generation)
+            showInputError(message.message || t("rtt.input.invalid"));
     },
     rttClearRequest() {
         const channel = selectedChannel();

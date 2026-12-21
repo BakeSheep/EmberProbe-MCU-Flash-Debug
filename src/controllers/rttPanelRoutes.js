@@ -35,16 +35,18 @@ const RTT_PANEL_ROUTES = {
     },
     // A keystroke in raw mode; only a refusal is reported back.
     rttSendRaw: async ({ host, post }, message) => {
-        const { channel, data } = message;
+        const { channel, generation, data } = message;
         const valid =
             validChannel(channel) &&
+            Number.isSafeInteger(generation) &&
+            generation >= 0 &&
             typeof data === "string" &&
             data.length > 0 &&
             Buffer.byteLength(data, "utf8") <= MAX_WRITE_BYTES;
         const result = valid
-            ? await host._rttTerminals.sendRaw(channel, data)
+            ? await host._rttTerminals.sendRaw(channel, data, generation)
             : { ok: false, message: host._t("rtt.input.invalid") };
-        if (!result.ok) post({ type: "rttInputProblem", channel, message: result.message });
+        if (!result.ok) post({ type: "rttInputProblem", channel, generation, message: result.message });
     },
     rttClear: ({ host }, message) => {
         if (validChannel(message.channel)) host._rttTerminals.clearChannel(message.channel);

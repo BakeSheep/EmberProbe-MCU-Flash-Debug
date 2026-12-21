@@ -28,7 +28,7 @@
             resultCount: 0
         };
 
-        function updateCount(resultIndex, resultCount) {
+        function updateCount(resultIndex, resultCount, truncated = false) {
             searchState.resultIndex = resultIndex;
             searchState.resultCount = resultCount;
             if (!searchState.query) {
@@ -42,7 +42,8 @@
                 return;
             }
             const current = resultIndex >= 0 ? String(resultIndex + 1) : "?";
-            count.textContent = t("rtt.search.count", { current, total: resultCount });
+            const total = truncated ? resultCount + "+" : resultCount;
+            count.textContent = t("rtt.search.count", { current, total });
             count.classList.remove("empty");
         }
 
@@ -142,7 +143,7 @@
 
         function handleResults(results) {
             if (!searchState.open || !searchState.query) return;
-            updateCount(results?.resultIndex ?? -1, results?.resultCount ?? 0);
+            updateCount(results?.resultIndex ?? -1, results?.resultCount ?? 0, results?.truncated);
         }
 
         input.addEventListener("input", () => {

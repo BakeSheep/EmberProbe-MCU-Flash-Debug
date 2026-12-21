@@ -4,6 +4,7 @@ const assert = require("assert");
 const { JSDOM } = require("jsdom");
 const { scenario } = require("./helpers/scenario");
 const { render } = require("./helpers/render-webview");
+const { FakeClock } = require("./helpers/fake-clock");
 const { findSourceLinks, createSourceLinkProvider } = require("../src/webview/rttPanel/links");
 const { installStyleCspShim, toHexColor } = require("../src/webview/rttPanel/terminalEngine");
 const { getRttPanelContent } = require("../src/rttPanelView");
@@ -17,7 +18,7 @@ function runningStatus(overrides = {}) {
         state: "running",
         inputMode: "line",
         history: {},
-        channels: [{ index: 0, name: "Terminal", active: true, hasInput: true }],
+        channels: [{ index: 0, name: "Terminal", generation: 1, active: true, hasInput: true }],
         ...overrides
     };
 }
@@ -287,7 +288,8 @@ function sendXtermKey(view, channelIndex, init) {
     await scenario(
         "Ctrl+F and rttFindRequest drive SearchAddon with toggles, match count and Escape close",
         async () => {
-            const view = render(getRttPanelContent("en"));
+            const clock = new FakeClock();
+            const view = render(getRttPanelContent("en"), {}, { clock });
             try {
                 const doc = view.document;
                 view.send({
@@ -303,7 +305,7 @@ function sendXtermKey(view, channelIndex, init) {
                         }
                     ]
                 });
-                await flushChannel(view, 0);
+                await clock.advance(0);
                 const bar = doc.getElementById("searchBar");
                 const input = doc.getElementById("searchInput");
                 const count = doc.getElementById("searchCount");
@@ -341,7 +343,7 @@ function sendXtermKey(view, channelIndex, init) {
                     new view.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })
                 );
                 assert.strictEqual(bar.hidden, true);
-                panelState(view).channels.get(0).terminal.terminal.clearSelection();
+                assert.strictEqual(panelState(view).channels.get(0).terminal.hasSelection(), false);
 
                 view.send({ type: "rttFindRequest" });
                 assert.strictEqual(bar.hidden, false);
@@ -384,8 +386,8 @@ function sendXtermKey(view, channelIndex, init) {
                 input.dispatchEvent(new view.window.Event("input"));
                 assert.strictEqual(count.textContent, "1/2");
                 view.send({ type: "rttClearRequest" });
-                await flushChannel(view, 0);
-                await new Promise((resolve) => setTimeout(resolve, 250));
+                await clock.advance(0);
+                await clock.advance(250);
                 assert.strictEqual(count.textContent, "No results");
 
                 input.dispatchEvent(
@@ -412,6 +414,146 @@ function sendXtermKey(view, channelIndex, init) {
         }
     );
 
+    await scenario("clearing is ordered after queued snapshot and live writes, before new output", async () => {
+        const view = render(getRttPanelContent("en"));
+        try {
+            const output = (text) => view.send({ type: "rttOutput", channel: 0, text });
+            view.send(
+                runningStatus({
+                    type: "rttPanelSnapshot",
+                    channels: [{ index: 0, active: true, text: "old snapshot" }]
+                })
+            );
+            view.send({ type: "rttClearRequest" });
+            await flushChannel(view, 0);
+            assert.strictEqual(channelText(view, 0), "");
+            output("before\r\n\x1b]0;unfinished");
+            view.send({ type: "rttClearRequest" });
+            output("after\r\n");
+            await flushChannel(view, 0);
+            assert.strictEqual(channelText(view, 0), "after\n");
+            view.assertHealthy();
+        } finally {
+            view.close();
+        }
+    });
+
+    await scenario("search releases its selection on Escape but preserves a later manual selection", async () => {
+        const view = render(getRttPanelContent("en"));
+        try {
+            view.send(runningStatus({ inputMode: "raw" }));
+            view.send({ type: "rttOutput", channel: 0, generation: 1, text: "match other" });
+            await flushChannel(view, 0);
+            const terminal = panelState(view).channels.get(0).terminal.terminal;
+            const input = view.document.getElementById("searchInput");
+            const escape = () =>
+                input.dispatchEvent(new view.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+            const interrupt = () => sendXtermKey(view, 0, { key: "c", keyCode: 67, ctrlKey: true });
+            view.send({ type: "rttFindRequest" });
+            input.value = "match";
+            input.dispatchEvent(new view.window.Event("input"));
+            assert.strictEqual(terminal.getSelection(), "match");
+            escape();
+            interrupt();
+            assert.strictEqual(view.messages.at(-1).data, "\x03");
+            view.send({ type: "rttFindRequest" });
+            terminal.select(6, 0, 5);
+            escape();
+            interrupt();
+            assert.deepStrictEqual(view.messages.at(-1), { type: "copyText", text: "other" });
+        } finally {
+            view.close();
+        }
+    });
+
+    await scenario("search distinguishes exactly 1000 matches from a truncated result count", async () => {
+        const view = render(getRttPanelContent("en"));
+        try {
+            view.send(runningStatus());
+            view.send({
+                type: "rttOutput",
+                channel: 0,
+                generation: 1,
+                text: "hit exact\r\n".repeat(1000) + "hit\r\n".repeat(200)
+            });
+            await flushChannel(view, 0);
+            view.send({ type: "rttFindRequest" });
+            const input = view.document.getElementById("searchInput");
+            for (const [query, count] of [
+                ["exact", "1000"],
+                ["hit", "1000+"]
+            ]) {
+                input.value = query;
+                input.dispatchEvent(new view.window.Event("input"));
+                assert.strictEqual(view.document.getElementById("searchCount").textContent.split("/")[1], count);
+            }
+        } finally {
+            view.close();
+        }
+    });
+
+    await scenario("keys and paste still work while replayed terminal responses are suppressed", async () => {
+        const view = render(getRttPanelContent("en"));
+        try {
+            view.send(
+                runningStatus({
+                    type: "rttPanelSnapshot",
+                    inputMode: "raw",
+                    channels: [
+                        {
+                            index: 0,
+                            generation: 1,
+                            active: true,
+                            hasInput: true,
+                            text: "shell\x1b[6n\x1b[?1004h\x1b]10;?\x07"
+                        }
+                    ]
+                })
+            );
+            sendXtermKey(view, 0, { key: "a", keyCode: 65 });
+            const terminal = panelState(view).channels.get(0).terminal;
+            const paste = new view.window.Event("paste", { bubbles: true });
+            Object.defineProperty(paste, "clipboardData", { value: { getData: () => "bc" } });
+            terminal.pane.querySelector(".xterm-helper-textarea").dispatchEvent(paste);
+            await flushChannel(view, 0);
+            terminal.focus();
+            assert.deepStrictEqual(
+                view.messages.filter((m) => m.type === "rttSendRaw").map((m) => m.data),
+                ["a", "bc"]
+            );
+            view.assertHealthy();
+        } finally {
+            view.close();
+        }
+    });
+
+    await scenario("raw responses from a queued query cannot cross an attachment boundary", async () => {
+        const view = render(getRttPanelContent("en"));
+        try {
+            const status = (generation) =>
+                runningStatus({ inputMode: "raw", channels: [{ index: 0, active: true, hasInput: true, generation }] });
+            const output = (generation, text) => view.send({ type: "rttOutput", channel: 0, generation, text });
+            const sent = () => view.messages.filter((m) => m.type === "rttSendRaw");
+            view.send(status(1));
+            output(1, "kept\r\n\x1b[6n\x1b[6");
+            view.send(status(2));
+            view.send({ type: "rttInputProblem", channel: 0, generation: 1, message: "stale" });
+            assert.strictEqual(view.document.getElementById("inputError").hidden, true);
+            output(1, "late\x1b[6n");
+            output(2, "n");
+            await flushChannel(view, 0);
+            assert.deepStrictEqual(sent(), []);
+            assert.strictEqual(channelText(view, 0), "kept\nn");
+            output(2, "\x1b[6n");
+            await flushChannel(view, 0);
+            assert.deepStrictEqual(sent(), [{ type: "rttSendRaw", channel: 0, generation: 2, data: "\x1b[2;2R" }]);
+            sendXtermKey(view, 0, { key: "x", keyCode: 88 });
+            assert.deepStrictEqual(sent().at(-1), { type: "rttSendRaw", channel: 0, generation: 2, data: "x" });
+        } finally {
+            view.close();
+        }
+    });
+
     await scenario("raw mode routes VT keystrokes via xterm onData and preserves selection copy", async () => {
         const view = render(getRttPanelContent("en"));
         try {
@@ -433,7 +575,7 @@ function sendXtermKey(view, channelIndex, init) {
             assert.deepStrictEqual(sent(), ["a", "\r", "\x7f", "\x1b[A", "\x03"]);
 
             // Selecting text makes Ctrl+C copy via host fallback instead of sending \x03.
-            view.send({ type: "rttOutput", channel: 0, text: "copy-me\r\n" });
+            view.send({ type: "rttOutput", channel: 0, generation: 1, text: "copy-me\r\n" });
             await flushChannel(view, 0);
             panelState(view).channels.get(0).terminal.terminal.select(0, 0, 7);
             sendXtermKey(view, 0, { key: "c", keyCode: 67, ctrlKey: true });
@@ -444,7 +586,7 @@ function sendXtermKey(view, channelIndex, init) {
             );
             panelState(view).channels.get(0).terminal.terminal.clearSelection();
 
-            view.send({ type: "rttInputProblem", channel: 0, message: "too long" });
+            view.send({ type: "rttInputProblem", channel: 0, generation: 1, message: "too long" });
             assert.strictEqual(doc.getElementById("inputError").textContent, "too long");
             view.send({ type: "rttInputProblem", channel: 3, message: "other" });
             assert.strictEqual(doc.getElementById("inputError").textContent, "too long");
@@ -465,11 +607,26 @@ function sendXtermKey(view, channelIndex, init) {
                 inputMode: "raw",
                 history: {},
                 channels: [
-                    { index: 0, name: "Shell", active: true, hasInput: true, text: "boot\r\n\x1b[6n\x1b[c\r\n" },
-                    { index: 1, name: "Aux", active: true, hasInput: true, text: "aux\r\n\x1b[6n\r\n" }
+                    {
+                        index: 0,
+                        name: "Shell",
+                        generation: 1,
+                        active: true,
+                        hasInput: true,
+                        text: "boot\r\n\x1b[6n\x1b[c\x1b[?1004h\r\n"
+                    },
+                    {
+                        index: 1,
+                        name: "Aux",
+                        generation: 1,
+                        active: true,
+                        hasInput: true,
+                        text: "aux\r\n\x1b[6n\x1b[?1004h\r\n"
+                    }
                 ]
             });
             await flushChannel(view, 0);
+            panelState(view).channels.get(0).terminal.focus();
             assert.strictEqual(sent().length, beforeReplay, "snapshot replay must suppress terminal query responses");
             doc.querySelector('#tabs [data-channel="1"]').click();
             await flushChannel(view, 1);
@@ -781,8 +938,8 @@ function sendXtermKey(view, channelIndex, init) {
             _t: (key) => key,
             _copyToClipboard: (text) => copied.push(text),
             _rttTerminals: {
-                sendRaw: (channel, data) => {
-                    raw.push([channel, data]);
+                sendRaw: (channel, data, generation) => {
+                    raw.push([channel, data, generation]);
                     return data === "bad" ? { ok: false, message: "refused" } : { ok: true };
                 },
                 clearChannel: (channel) => cleared.push(channel)
@@ -801,21 +958,24 @@ function sendXtermKey(view, channelIndex, init) {
             { _view: { webview: { postMessage: (m) => replies.push(m) } } },
             vscode
         );
-        await handle({ type: "rttSendRaw", channel: 0, data: "a" });
-        await handle({ type: "rttSendRaw", channel: 0, data: "bad" });
+        await handle({ type: "rttSendRaw", channel: 0, generation: 1, data: "a" });
+        await handle({ type: "rttSendRaw", channel: 0, generation: 1, data: "bad" });
         for (const invalid of [
+            { channel: 0, generation: undefined, data: "a" },
+            { channel: 0, generation: -1, data: "a" },
+            { channel: 0, generation: "1", data: "a" },
             { channel: -1, data: "a" },
             { channel: 0, data: "" },
             { channel: 0, data: 3 },
             { channel: 0, data: "x".repeat(MAX_WRITE_BYTES + 1) }
         ])
-            await handle({ type: "rttSendRaw", ...invalid });
+            await handle({ type: "rttSendRaw", generation: 1, ...invalid });
         assert.deepStrictEqual(raw, [
-            [0, "a"],
-            [0, "bad"]
+            [0, "a", 1],
+            [0, "bad", 1]
         ]);
-        assert.deepStrictEqual(replies[0], { type: "rttInputProblem", channel: 0, message: "refused" });
-        assert.strictEqual(replies.length, 5);
+        assert.deepStrictEqual(replies[0], { type: "rttInputProblem", channel: 0, generation: 1, message: "refused" });
+        assert.strictEqual(replies.length, 8);
         assert.ok(replies.slice(1).every((reply) => reply.message === "rtt.input.invalid"));
 
         await handle({ type: "rttClear", channel: 2 });
@@ -846,7 +1006,7 @@ function sendXtermKey(view, channelIndex, init) {
             "rttSendRaw"
         ]);
         // A view that is gone must not break a reply.
-        await createRttPanelHandler(host, {}, vscode)({ type: "rttSendRaw", channel: 0, data: "bad" });
+        await createRttPanelHandler(host, {}, vscode)({ type: "rttSendRaw", channel: 0, generation: 1, data: "bad" });
     });
 
     console.log("RTT panel tests passed");

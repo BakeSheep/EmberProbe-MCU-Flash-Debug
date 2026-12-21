@@ -541,10 +541,10 @@ function testRttRawModeAndLog() {
         const keystroke = view.messages.findLast((message) => message.type === "rttSendRaw");
         assert.equal(keystroke.channel, 1);
         env.deliver(panel, keystroke);
-        env.deliver(panel, { type: "rttSendRaw", channel: 1, data: "ersion\r" });
+        env.deliver(panel, { ...keystroke, data: "ersion\r" });
         env.advance(40);
         assert.match(latest(panel, "rttOutput").text, /gcc 13\.3\.1/);
-        env.deliver(panel, { type: "rttSendRaw", channel: 1, data: "a".repeat(64) });
+        env.deliver(panel, { ...keystroke, data: "a".repeat(64) });
         assert.equal(latest(panel, "rttInputProblem").channel, 1);
         send("rttSaveLog");
         assert.ok(files.some(([name, contents]) => name.endsWith(".bin.1") && contents.length === 64));

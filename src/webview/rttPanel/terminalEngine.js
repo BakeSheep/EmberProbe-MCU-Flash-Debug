@@ -5,6 +5,8 @@
 })(globalThis, function (linksApi) {
     const MAX_PENDING_CHARS = 1024 * 1024;
     const DEFAULT_SCROLLBACK = 10000;
+    const SEARCH_LIMIT = 1000;
+    const REPORT_MODES = new Set([9, 1000, 1002, 1003, 1004]);
     const DEFAULT_FONT_SIZE = 13;
     const DEFAULT_FONT_FAMILY = "monospace";
     const FALLBACK_BG = "#1e1e1e";
@@ -270,6 +272,8 @@
         let disposed = false;
         let active = false;
         let replaying = 0;
+        let inputEvent = null;
+        let searchSelection = null;
         let pendingText = "";
         let pane = null;
         let terminal = null;
@@ -386,7 +390,8 @@
             });
 
             fitAddon = new xterm.FitAddon();
-            searchAddon = new xterm.SearchAddon();
+            // One extra match distinguishes exactly SEARCH_LIMIT from a truncated total.
+            searchAddon = new xterm.SearchAddon({ highlightLimit: SEARCH_LIMIT + 1 });
             terminal.loadAddon(fitAddon);
             terminal.loadAddon(searchAddon);
             if (xterm.WebLinksAddon) {
@@ -409,34 +414,35 @@
                 );
             }
 
-            if (terminal.parser) {
-                const suppressDuringReplay = () => replaying > 0;
-                const suppressOscQuery = (data) => replaying > 0 && String(data || "").includes("?");
-                disposables.push(
-                    terminal.parser.registerCsiHandler({ final: "c" }, suppressDuringReplay),
-                    terminal.parser.registerCsiHandler({ prefix: ">", final: "c" }, suppressDuringReplay),
-                    terminal.parser.registerCsiHandler({ final: "n" }, suppressDuringReplay),
-                    terminal.parser.registerCsiHandler({ prefix: "?", final: "n" }, suppressDuringReplay),
-                    terminal.parser.registerCsiHandler({ intermediates: "$", final: "p" }, suppressDuringReplay),
-                    terminal.parser.registerCsiHandler(
-                        { prefix: "?", intermediates: "$", final: "p" },
-                        suppressDuringReplay
-                    ),
-                    terminal.parser.registerCsiHandler({ final: "t" }, suppressDuringReplay),
-                    terminal.parser.registerDcsHandler({ intermediates: "$", final: "q" }, suppressDuringReplay),
-                    terminal.parser.registerOscHandler(4, suppressOscQuery),
-                    terminal.parser.registerOscHandler(10, suppressOscQuery),
-                    terminal.parser.registerOscHandler(11, suppressOscQuery),
-                    terminal.parser.registerOscHandler(12, suppressOscQuery)
+            // xterm mixes replies and user input on onData. During asynchronous replay, allow only
+            // data emitted in the dispatch of a real input event. eventPhase returns to NONE after dispatch.
+            for (const type of ["keydown", "keypress", "input", "paste", "compositionend"]) {
+                pane.addEventListener(
+                    type,
+                    (event) => {
+                        if (replaying) inputEvent = event;
+                    },
+                    true
                 );
             }
-
             disposables.push(
+                // Replayed DECSET must not enable later focus or mouse reports.
+                terminal.parser.registerCsiHandler(
+                    { prefix: "?", final: "h" },
+                    (params) => replaying > 0 && params.some((mode) => REPORT_MODES.has(mode))
+                ),
                 terminal.onData((data) => {
-                    if (isRawMode() && isWritable()) onData(data);
+                    if (replaying && !inputEvent?.eventPhase) return;
+                    if (active && isRawMode() && isWritable()) onData(data);
                 }),
                 searchAddon.onDidChangeResults((results) => {
-                    if (active) onSearchResults(results);
+                    searchSelection = terminal.getSelectionPosition();
+                    if (active)
+                        onSearchResults({
+                            ...results,
+                            resultCount: Math.min(results.resultCount, SEARCH_LIMIT),
+                            truncated: results.resultCount > SEARCH_LIMIT
+                        });
                 })
             );
 
@@ -522,15 +528,23 @@
             }
             replaying++;
             terminal.write(text, () => {
-                replaying = Math.max(0, replaying - 1);
+                replaying--;
+                if (!replaying) inputEvent = null;
                 callback?.();
             });
+        }
+
+        function changeAttachment() {
+            // Silence outstanding replies immediately. Queue CAN + DECSTR and disable mouse tracking
+            // after old writes so a partial escape or reporting mode cannot cross the boundary.
+            writeReplay("\x18\x1b[!p\x1b[?1000l");
         }
 
         function clear() {
             pendingText = "";
             clearSearch();
-            if (mounted && terminal) terminal.reset();
+            // CAN aborts any unfinished sequence. RIS resets the screen in write order, unlike reset().
+            if (mounted) writeReplay("\x18\x1bc");
         }
 
         function syncInputMode() {
@@ -592,7 +606,19 @@
         }
 
         function clearSearch() {
-            if (mounted && searchAddon && !disposed) searchAddon.clearDecorations();
+            if (!mounted || !searchAddon || disposed) return;
+            searchAddon.clearDecorations();
+            const current = terminal.getSelectionPosition();
+            if (
+                searchSelection &&
+                current &&
+                current.start.x === searchSelection.start.x &&
+                current.start.y === searchSelection.start.y &&
+                current.end.x === searchSelection.end.x &&
+                current.end.y === searchSelection.end.y
+            )
+                terminal.clearSelection();
+            searchSelection = null;
         }
 
         function flush() {
@@ -650,6 +676,7 @@
             setActive,
             write,
             writeReplay,
+            changeAttachment,
             clear,
             syncInputMode,
             applyAppearance,
