@@ -1,6 +1,7 @@
 mod arm_access;
 mod catalog;
 mod clock;
+mod defmt;
 mod engine;
 mod flash;
 mod flash_images;
@@ -31,6 +32,17 @@ fn main() {
                 eprintln!("{error:#}");
                 std::process::exit(1);
             }
+        }
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some("--defmt-decode") {
+        let Some(elf_path) = std::env::args().nth(2) else {
+            eprintln!("Usage: emberprobe-probe-rs --defmt-decode <elf-path>");
+            std::process::exit(1);
+        };
+        if let Err(error) = defmt::run_cli(&elf_path) {
+            eprintln!("{error:#}");
+            std::process::exit(1);
         }
         return;
     }

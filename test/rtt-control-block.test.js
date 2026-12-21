@@ -56,12 +56,13 @@ scenario("mixed channel settings are frozen, preserve firmware modes and reject 
 scenario("channels take a format, an encoding and a down channel, and bad values are refused", () => {
     const { channels, encoding } = normalizeRttSettings({
         encoding: "gbk",
-        channels: [0, { index: 1, format: "hex", encoding: "latin1", down: 3 }]
+        channels: [0, { index: 1, format: "hex", encoding: "latin1", down: 3 }, { index: 2, format: "defmt" }]
     });
     assert.strictEqual(encoding, "gbk");
     assert.deepStrictEqual(channels, [
         { index: 0, format: "text", encoding: "gbk", down: 0 },
-        { index: 1, format: "hex", encoding: "latin1", down: 3 }
+        { index: 1, format: "hex", encoding: "latin1", down: 3 },
+        { index: 2, format: "defmt", encoding: "gbk", down: 2 }
     ]);
     for (const settings of [
         { encoding: "koi8-r" },

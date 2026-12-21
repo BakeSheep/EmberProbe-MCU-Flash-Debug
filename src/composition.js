@@ -93,6 +93,7 @@ function createRttController(host, vscode, ManagedOpenOcdSession) {
     return new RttController(host, {
         vscode,
         ManagedOpenOcdSession,
+        resolveDefmtHelper: () => host._nativeSamplingService.resolveExecutable(host._configurationStore.snapshot()),
         onStatus: (status) => host._rttTerminals.onStatus(status),
         onBeforeStop: () => host._rttTerminalController?.flush(),
         onData: (channel) => host._rttTerminalController?.dataArrived(channel),

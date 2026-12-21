@@ -15,6 +15,7 @@ const net = require("net");
 const { SYSTEM_CLOCK } = require("../samplingClock");
 const { rttStartSettings, resolveControlBlock } = require("../rttControlBlock");
 const { RttBuffer } = require("../rttBuffer");
+const { RttDefmtDecoder } = require("../rttDefmtDecoder");
 const { MAX_SERVER_COMMANDS, MAX_WRITE_BYTES } = require("../rttControl");
 const { findFreePort } = require("../liveWatch");
 const { writableRamSectionRanges } = require("./liveWatchService");
@@ -79,6 +80,8 @@ class RttController {
         this._findFreePort = options.findFreePort || findFreePort;
         this._rttSettings = options.rttSettings;
         this._ramRegions = options.ramRegions;
+        this._resolveDefmtHelper = options.resolveDefmtHelper || null;
+        this._createDefmtDecoder = options.createDefmtDecoder || ((opts) => new RttDefmtDecoder(opts));
         this.onStatus = options.onStatus || (() => {});
         this.onBeforeStop = options.onBeforeStop || (() => {});
         this.onData = options.onData || (() => {});
@@ -96,6 +99,8 @@ class RttController {
         this._ownSession = null;
         this._lease = null;
         this._buffers = new Map(); // up channel index -> RttBuffer
+        this._decodedBuffers = new Map(); // defmt up channel index -> RttBuffer (UTF-8 decoded lines)
+        this._defmtDecoders = new Map(); // defmt up channel index -> RttDefmtDecoder
         this._bufferGeneration = 0;
         this._injectedTransport = options.transport || null;
         this._transport = options.transport || null;
@@ -216,7 +221,7 @@ class RttController {
             block: this._block
                 ? { source: this._block.source, address: this._block.address, size: this._block.size }
                 : null,
-            channels: this.channels,
+            channels: this._publicChannels(),
             missingChannels: this.missingChannels,
             firmwareChannels: this.firmwareChannels,
             configuredPollingIntervalMs: this._runSettings?.configuredPollingIntervalMs ?? null,
@@ -244,6 +249,19 @@ class RttController {
         const buffer = this._buffers.get(channel);
         if (!buffer) throw rttError("RTT_UNKNOWN_CHANNEL", `RTT channel ${channel} is not available`, { channel });
         return buffer.read(request);
+    }
+
+    // Cursor read of decoded UTF-8 lines for defmt channels; non-defmt channels fall back to raw read().
+    readDecoded(channel, request = {}) {
+        if (this.state !== "running")
+            throw rttError("RTT_NOT_RUNNING", `RTT is ${this.state || "stopped"}`, { state: this.state });
+        const buffer = this._decodedBuffers.get(channel) || this._buffers.get(channel);
+        if (!buffer) throw rttError("RTT_UNKNOWN_CHANNEL", `RTT channel ${channel} is not available`, { channel });
+        return buffer.read(request);
+    }
+
+    channelFormat(channel) {
+        return this.channels?.up?.find((entry) => entry.index === channel)?.format ?? "text";
     }
 
     // Writes to a down channel through the active RTT transport. Returns the bytes accepted.
@@ -854,6 +872,11 @@ class RttController {
             this._servers = servers;
             const generation = ++this._bufferGeneration;
             this._buffers = new Map(up.map((channel) => [channel.index, new RttBuffer({ generation })]));
+            this._decodedBuffers = new Map(
+                this.channels.up
+                    .filter((channel) => channel.format === "defmt")
+                    .map((channel) => [channel.index, new RttBuffer({ generation })])
+            );
             this._rates = new Map(
                 up.map((channel) => [channel.index, { bytes: 0, time: this.clock.monotonicMs(), rate: null }])
             );
@@ -888,6 +911,8 @@ class RttController {
             }
             this._scheduleMetrics(run);
         };
+        await this._startDefmtDecoders(run, this.channels.up);
+        if (run !== this._attachRun || this.state !== "starting") return;
         const result = await this._transport.openChannels(this._session(), {
             up: this.channels.up,
             down: this.channels.down || [],
@@ -908,11 +933,12 @@ class RttController {
                 if (!buffer) return;
                 buffer.append(chunk);
                 this._stallRecovered = false;
-                try {
-                    this.onData(channel);
-                } catch {
-                    /* A data consumer must not break the transport. */
+                const decoder = this._defmtDecoders.get(channel);
+                if (decoder) {
+                    decoder.feed(chunk);
+                    return;
                 }
+                this._notifyData(channel);
             },
             onChannelLost: (channel, error) => {
                 void this._enqueue(() => {
@@ -1346,10 +1372,12 @@ class RttController {
 
     // The attachment without its host: a restart keeps the session and its lease.
     async _detachRtt() {
+        await this._stopDefmtDecoders();
         if (this._transport?.close) {
             await this._transport.close(this._hostSession);
         }
         this._buffers.clear();
+        this._decodedBuffers.clear();
         this._rates.clear();
         this._stallWatch.clear();
         this.targetTelemetry = { available: false, reason: "RTT_NOT_RUNNING", sampledAt: null, channels: [] };
@@ -1359,6 +1387,102 @@ class RttController {
         this._block = null;
         this._retry = null;
         this._startAttempts = 0;
+    }
+
+    _publicChannels() {
+        if (!this.channels || !this._defmtDecoders.size) return this.channels;
+        return {
+            ...this.channels,
+            up: this.channels.up.map((channel) => {
+                const decoder = this._defmtDecoders.get(channel.index);
+                return decoder ? { ...channel, defmt: decoder.stats() } : channel;
+            })
+        };
+    }
+
+    _notifyData(channel) {
+        try {
+            this.onData(channel);
+        } catch {
+            /* A data consumer must not break the transport. */
+        }
+    }
+
+    _defmtElf() {
+        let info = null;
+        try {
+            info = this.host.readElfSymbols?.() || null;
+        } catch (error) {
+            if (TRANSIENT_ELF_ERRORS.includes(error?.code)) throw Object.assign(error, { retryable: true });
+        }
+        const elfPath = String(
+            info?.elf?.path || this.host._context?.workspaceState?.get(CACHE_KEYS.elfPath) || ""
+        ).trim();
+        if (!elfPath) throw rttError("RTT_DEFMT_ELF_REQUIRED", "Select a firmware ELF to decode defmt RTT output");
+        return { elfPath, elfSha256: String(info?.elf?.sha256 || "") };
+    }
+
+    async _startDefmtDecoders(run, up) {
+        await this._stopDefmtDecoders();
+        const defmtChannels = up.filter((channel) => channel.format === "defmt");
+        if (!defmtChannels.length) return;
+        const { elfPath, elfSha256 } = this._defmtElf();
+        let executable;
+        if (this._resolveDefmtHelper) {
+            try {
+                executable = await this._resolveDefmtHelper();
+            } catch (error) {
+                throw rttError(
+                    "RTT_DEFMT_HELPER_UNAVAILABLE",
+                    error?.message || "The emberprobe-probe-rs helper is required to decode defmt RTT output",
+                    error?.code ? { causeCode: error.code } : undefined
+                );
+            }
+        }
+        if (run !== this._attachRun || this.state !== "starting") return;
+        for (const channel of defmtChannels) {
+            const decoder = this._createDefmtDecoder({
+                executable,
+                elfPath,
+                elfSha256,
+                clock: this.clock,
+                onText: (text) => {
+                    if (run !== this._attachRun || this.state !== "running") return;
+                    const decoded = this._decodedBuffers.get(channel.index);
+                    if (!decoded) return;
+                    decoded.append(Buffer.from(text, "utf8"));
+                    this._notifyData(channel.index);
+                },
+                onError: (error) => {
+                    void this._enqueue(() =>
+                        run === this._attachRun && this.state === "running" ? this._fail(error) : undefined
+                    );
+                }
+            });
+            this._defmtDecoders.set(channel.index, decoder);
+            try {
+                await decoder.start();
+            } catch (error) {
+                await this._stopDefmtDecoders();
+                throw error;
+            }
+            if (run !== this._attachRun || this.state !== "starting") {
+                await this._stopDefmtDecoders();
+                return;
+            }
+        }
+    }
+
+    async _stopDefmtDecoders() {
+        const decoders = [...this._defmtDecoders.values()];
+        this._defmtDecoders.clear();
+        for (const decoder of decoders) {
+            try {
+                await decoder.stop();
+            } catch {
+                /* Teardown must not prevent releasing the probe. */
+            }
+        }
     }
 
     _armSettle() {

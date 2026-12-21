@@ -128,6 +128,23 @@ class RttAgentService {
         if (encoding !== "utf8" && encoding !== "base64") invalid("encoding must be utf8 or base64");
         // A UTF-8 read needs room for one whole character, or a small limit could never pass a multi-byte one.
         const limit = encoding === "utf8" ? Math.max(maxBytes, MAX_UTF8_BYTES) : maxBytes;
+        const format = this.host._rtt.channelFormat?.(channel) ?? "text";
+        if (encoding === "utf8" && format === "defmt" && typeof this.host._rtt.readDecoded === "function") {
+            const { data, ...reply } = this.host._rtt.readDecoded(channel, {
+                generation,
+                cursor,
+                maxBytes: limit,
+                encoding: "utf8"
+            });
+            const end = utf8Boundary(data, data.length);
+            return {
+                channel,
+                ...reply,
+                nextCursor: reply.cursor + end,
+                text: data.subarray(0, end).toString("utf8"),
+                format: "defmt"
+            };
+        }
         const textEncoding = this.host._rtt.channelEncoding(channel);
         const multibyte = encoding === "utf8" && textEncoding !== "utf-8";
         const { data, ...reply } = this.host._rtt.read(channel, {

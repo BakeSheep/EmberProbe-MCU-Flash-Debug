@@ -5,6 +5,7 @@ const { scenario } = require("./helpers/scenario");
 const { FakeClock } = require("./helpers/fake-clock");
 const {
     AnsiStripper,
+    RttDefmtFormatter,
     RttHexFormatter,
     RttLineFormatter,
     RttRawFormatter,
@@ -144,4 +145,18 @@ scenario("the hex format shows absolute offsets and printable bytes", async () =
 scenario("default timestamps are local HH:MM:SS.mmm", () => {
     const at = new Date(2026, 10, 3, 9, 5, 7, 42).getTime();
     assert.strictEqual(formatTimestamp(at), "09:05:07.042");
+});
+
+scenario("the defmt format colors level tags, supports host timestamps and ignores virtual terminals", () => {
+    const clock = new FakeClock();
+    const formatter = createRttFormatter({ format: "defmt", virtualTerminals: true, clock, formatTime: stamp });
+    assert.ok(formatter instanceof RttDefmtFormatter);
+    assert.strictEqual(formatter.push(Buffer.from("0.001 [INFO] ready\n")), "0.001 \x1b[32m[INFO]\x1b[0m ready\r\n");
+    formatter.setTimestamps(true);
+    assert.strictEqual(formatter.timestamps, true);
+    const out = formatter.push(Buffer.from("[WARN] partial"));
+    assert.strictEqual(out, "");
+    const flushed = formatter.flush();
+    assert.strictEqual(flushed, "[t1000] \x1b[33m[WARN]\x1b[0m partial");
+    assert.strictEqual(new AnsiStripper().push(flushed), "[t1000] [WARN] partial");
 });
