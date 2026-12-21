@@ -1252,22 +1252,27 @@ input[type="number"]::-webkit-outer-spin-button {
     color: var(--vscode-foreground);
 }
 .imp-arrow {
-    display: inline-block;
+    display: grid;
+    place-items: center;
     flex: none;
-    width: 12px;
+    width: 17px;
+    height: 17px;
     padding: 0;
     border: 0;
     background: transparent;
     text-align: start;
     font-size: 9px;
     color: var(--vscode-descriptionForeground);
-    transition: transform 0.15s;
     cursor: pointer;
+}
+.imp-arrow > span {
+    transition: transform 0.15s;
+    pointer-events: none;
 }
 .imp-arrow:hover {
     background: transparent;
 }
-.imp-arrow.open {
+.imp-arrow.open > span {
     transform: rotate(90deg);
 }
 .imp-name-wrap {
@@ -1297,7 +1302,7 @@ input[type="number"]::-webkit-outer-spin-button {
     padding-inline-start: var(--picker-indent, 0px);
 }
 .imp-row.leaf > .imp-name-wrap {
-    padding-inline-start: calc(16px + var(--picker-indent, 0px));
+    padding-inline-start: calc(21px + var(--picker-indent, 0px));
 }
 .imp-name-wrap > input[type="checkbox"] {
     flex: none;

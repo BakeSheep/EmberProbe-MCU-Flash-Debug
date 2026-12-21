@@ -193,6 +193,50 @@
         const searchExpanded = new Map();
         const empty = document.createElement("div");
         empty.className = "empty";
+        let viewport;
+        let press;
+        let deferred;
+
+        // A layout reply can insert rows above the pressed disclosure. Keep the DOM
+        // still through the native click, without capturing a drag or synthesizing one.
+        function beginPress(event) {
+            if (event.button !== 0 || event.isPrimary === false) return;
+            const row = event.target.closest("[data-picker-path]");
+            if (row) press = { id: event.pointerId, row };
+        }
+        function endPress(event) {
+            if (!press || (event.type !== "blur" && press.id !== event.pointerId)) return;
+            const { row } = press;
+            press = null;
+            if (!deferred) return;
+            setTimeout(() => {
+                if (press || !deferred) return;
+                const redraw = deferred;
+                deferred = null;
+                const top = row.getBoundingClientRect().top;
+                redraw();
+                if (viewport.contains(row) && viewport.offsetHeight)
+                    viewport.scrollTop += (row.getBoundingClientRect().top - top) / viewportScale();
+            }, 0);
+        }
+        function deferRender(redraw) {
+            deferred = press ? redraw : null;
+            return !!press;
+        }
+        function viewportScale() {
+            return viewport.getBoundingClientRect().height / viewport.offsetHeight || 1;
+        }
+        function revealFirstChild(record) {
+            const first = record.list.firstElementChild;
+            if (!first || !viewport.offsetHeight) return;
+            const scale = viewportScale();
+            const top = viewport.getBoundingClientRect().top + viewport.clientTop * scale;
+            const bottom = top + viewport.clientHeight * scale;
+            const rowTop = record.row.getBoundingClientRect().top;
+            if (rowTop >= bottom) return;
+            const delta = Math.min(first.getBoundingClientRect().bottom - bottom, rowTop - top);
+            if (delta > 0) viewport.scrollTop += Math.ceil(delta / scale);
+        }
 
         function pool() {
             const all = page.symbols();
@@ -362,7 +406,9 @@
             name.className = nameClass;
             name.textContent = branch.label;
             name.title = path;
-            name.onclick = () => arrow.click();
+            row.onclick = (event) => {
+                if (!event.target.closest("button, input, label")) arrow.click();
+            };
             wrap.append(arrow);
             if (selection) wrap.append(selection);
             wrap.append(name);
@@ -375,7 +421,9 @@
             const arrow = document.createElement("button");
             arrow.type = "button";
             arrow.className = page.arrowClass;
-            arrow.textContent = "▶";
+            const icon = document.createElement("span");
+            icon.textContent = "▶";
+            arrow.append(icon);
             const body = document.createElement("div");
             body.className = page.childrenClass;
             runtime.createVariableNotices(body, t, document.createElement("div"));
@@ -391,6 +439,7 @@
                 depth
             };
             let options;
+            let revealOnLoad = false;
             function update(force = false) {
                 const { filtered, autoOpen, draw } = options;
                 const open = filtered ? (searchExpanded.get(key) ?? autoOpen) : (page.expanded()[key] ?? autoOpen);
@@ -403,7 +452,12 @@
                     if (list.parentElement !== body) body.prepend(list);
                     draw(record);
                     runtime.finishVariableNotices(body);
+                    if (revealOnLoad && !page.pending.has(path)) {
+                        revealOnLoad = false;
+                        revealFirstChild(record);
+                    }
                 } else if (!open && record.open) {
+                    revealOnLoad = false;
                     runtime.resetVariableNotices(body, t);
                     list.replaceChildren();
                     body.replaceChildren();
@@ -426,6 +480,10 @@
                 if (options.filtered) searchExpanded.set(key, !record.open);
                 else page.expanded()[key] = !record.open;
                 update();
+                if (record.open) {
+                    revealOnLoad = !depth && page.pending.has(path);
+                    if (!revealOnLoad) revealFirstChild(record);
+                }
             };
             return record;
         }
@@ -582,6 +640,13 @@
             return record;
         }
         function render(content, query, rows) {
+            if (!viewport) {
+                viewport = content;
+                viewport.addEventListener("pointerdown", beginPress);
+                window.addEventListener("pointerup", endPress, true);
+                window.addEventListener("pointercancel", endPress, true);
+                window.addEventListener("blur", endPress);
+            }
             const symbols = pool();
             scheduleSearch(query, symbols);
             const matches = new Map();
@@ -632,6 +697,8 @@
             return visible && !!(cached?.selection || runtime.runtimeSelection(symbol, tree));
         }
         function clearRows() {
+            press = null;
+            deferred = null;
             roots.clear();
         }
         function reset() {
@@ -644,7 +711,18 @@
             backgroundRequests.clear();
             clearRows();
         }
-        return { pool, render, requestLayout, resolved, cancelSearch, invalidate, sampleChanged, reset, clearRows };
+        return {
+            pool,
+            render,
+            deferRender,
+            requestLayout,
+            resolved,
+            cancelSearch,
+            invalidate,
+            sampleChanged,
+            reset,
+            clearRows
+        };
     }
     return {
         isUserVariable,

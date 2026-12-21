@@ -1940,6 +1940,33 @@ fn build_root_layout(
     }
 }
 
+// The type index has already verified the candidate DIE graphs. Expansion offsets
+// are local to each unit. Align only matching slots in the disposable candidate
+// so PartialEq still checks their presence and all other layout metadata.
+fn align_expansion_refs(selected: &CompositeLayout, candidate: &mut CompositeLayout) {
+    if selected.truncated != Some(true) || candidate.truncated != Some(true) {
+        return;
+    }
+    if let (Some(left), Some(right)) = (&selected.members, &mut candidate.members) {
+        for (a, b) in left.iter().zip(right) {
+            if a.expansion_type_ref.is_some() && b.expansion_type_ref.is_some() {
+                b.expansion_type_ref = a.expansion_type_ref;
+            }
+            if let (Some(x), Some(y)) = (&a.composite_layout, &mut b.composite_layout) {
+                align_expansion_refs(x, y);
+            }
+        }
+    }
+    if let (Some(a), Some(b)) = (&selected.element_type, &mut candidate.element_type) {
+        if a.expansion_type_ref.is_some() && b.expansion_type_ref.is_some() {
+            b.expansion_type_ref = a.expansion_type_ref;
+        }
+        if let (Some(x), Some(y)) = (&a.composite_layout, &mut b.composite_layout) {
+            align_expansion_refs(x, y);
+        }
+    }
+}
+
 /// Stateful lazy composite layout resolver (mirrors `createCompositeLayoutResolver`).
 pub struct CompositeLayoutResolver {
     index: VariableTypeIndex,
@@ -2013,7 +2040,7 @@ impl CompositeLayoutResolver {
                 if cand == var_type_ref {
                     continue;
                 }
-                let other = match build_root_layout(
+                let mut other = match build_root_layout(
                     cand,
                     &graph.dies,
                     &graph.children_map,
@@ -2026,6 +2053,9 @@ impl CompositeLayoutResolver {
                         return Err(err);
                     }
                 };
+                if let (Some(selected), Some(candidate)) = (&layout, &mut other) {
+                    align_expansion_refs(selected, candidate);
+                }
                 if layout != other {
                     self.index.ambiguous_names.insert(name.to_string());
                     return Ok(None);

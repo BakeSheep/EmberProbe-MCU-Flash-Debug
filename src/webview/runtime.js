@@ -450,6 +450,12 @@
         const out = [];
         const { showRaw = false, includePointers = false, maxArray = 16, onBranch, targetPath } = options;
         const maxDepth = symbol?.layoutExpansions ? MAX_LAYOUT_PATH_DEPTH : MAX_COMPOSITE_DEPTH;
+        // The static layout budget counts composite edges only. Detached expansions
+        // have a separate path limit that includes the terminal segment.
+        const childDepth = (depth, child) =>
+            symbol?.layoutExpansions || child.compositeLayout || child.members || child.kind === "array"
+                ? depth + 1
+                : depth;
         let visits = 0;
         const walk = (node, path, offset, labelPath, depth = 0, flags = {}) => {
             if (!node || node.unobservable || depth > maxDepth || out.length >= 1000 || ++visits > MAX_LAYOUT_VISITS)
@@ -466,7 +472,7 @@
             flags = { ...flags, isConst: flags.isConst || !!node.isConst };
             const promoted = !showRaw && summaryRow(node, path, offset);
             if (promoted) {
-                walk(promoted.node, promoted.path, promoted.offset, labelPath, depth + 1, {
+                walk(promoted.node, promoted.path, promoted.offset, labelPath, childDepth(depth, promoted.node), {
                     ...flags,
                     isConst: flags.isConst || promoted.isConst
                 });
@@ -491,7 +497,7 @@
                         childPath,
                         offset + index * (Number(elementType.byteSize) || 0),
                         labelPath + "[" + index + "]",
-                        depth + 1,
+                        childDepth(depth, element),
                         { ...flags, layoutExpanded: flags.layoutExpanded || !!element.expansionRoot }
                     );
                 }
@@ -505,7 +511,7 @@
                         childPath,
                         offset + (Number(member.offset) || 0),
                         layoutMemberPath(labelPath, member),
-                        depth + 1,
+                        childDepth(depth, member),
                         { ...flags, layoutExpanded: flags.layoutExpanded || !!member.expansionRoot }
                     );
                 }

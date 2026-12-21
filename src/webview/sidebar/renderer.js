@@ -803,6 +803,7 @@ function sbScalarRow(sym, already) {
     return b;
 }
 function renderAvailable() {
+    if (variablePicker.deferRender(renderAvailable)) return;
     EmberProbeRuntime.renderElfDiagnostics(
         document.getElementById("availableDiagnostics"),
         variableWarnings,

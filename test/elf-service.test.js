@@ -4,6 +4,7 @@ const fs = require("fs");
 const assert = require("assert");
 const { ElfService } = require("../src/services/elfService");
 const { createFixture } = require("./helpers/service-fixture");
+const { scenario } = require("./helpers/scenario");
 (async () => {
     const fixture = createFixture();
     const { elf } = fixture;
@@ -85,6 +86,23 @@ const { createFixture } = require("./helpers/service-fixture");
             new Map([["pointer", { kind: "scalar", typeName: "struct Sensor *", watchType: "u32" }]])
         );
         assert.strictEqual(pointer.isComposite, false, "a pointer to a struct must remain a scalar pointer");
+
+        scenario("Offer pointer graphs for typedefs without allowing pointer storage writes", () => {
+            const handle = { name: "handle", size: 4 };
+            const value = { name: "value", size: 4 };
+            const type = { kind: "scalar", typeName: "Handle", watchType: "u32" };
+            elfService._enrich(
+                { symbols: [handle, value] },
+                new Map([
+                    ["handle", { ...type, isPointer: true, pointerTarget: "data" }],
+                    ["value", type]
+                ])
+            );
+            assert.strictEqual(handle.hasRuntimeLayout, true);
+            assert.strictEqual(handle.hasDwarfWriteType, false);
+            assert.strictEqual(handle.isComposite, false);
+            assert.strictEqual(value.hasRuntimeLayout, false);
+        });
 
         // ELF size has a hard limit before parsing. autoDetect picks the workspace .elf with the newest mtime, and
         // without a limit a multi-GB .elf would be read whole and fed to the DWARF parser.

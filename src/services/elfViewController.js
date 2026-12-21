@@ -268,9 +268,16 @@ class ElfViewController {
             sidebarPost({ type: "availableVariableTypes", version, symbols });
             for (const post of graphPosts) post({ type: "variableTypes", version, symbols });
         } else if (phase === "dwarfReady") {
-            sidebarPost({ type: "availableTypesDone", version, warnings: displayWarnings(result) });
-            for (const post of graphPosts)
-                post({ type: "variableTypesDone", version, warnings: displayWarnings(result) });
+            // The first symbol stream only knew the main ELF hash. Rebind both views to
+            // the final split-DWARF identity before accepting requests for its layouts.
+            if (result.companions?.length) {
+                this.sendSnapshot(sidebarPost, "availableVariables");
+                for (const post of graphPosts) this.sendSnapshot(post, "variablesList");
+            } else {
+                sidebarPost({ type: "availableTypesDone", version, warnings: displayWarnings(result) });
+                for (const post of graphPosts)
+                    post({ type: "variableTypesDone", version, warnings: displayWarnings(result) });
+            }
             const generation = this.host._elfService?.generation;
             this.rebindPromise = this.hydrateSelectedLayouts(result, (name, layout) =>
                 this.postMemberLayout(name, layout, version, generation)

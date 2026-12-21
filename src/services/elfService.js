@@ -134,6 +134,7 @@ class ElfService {
             symbol.hasRuntimeLayout =
                 !!knownKind &&
                 (info.isReference ||
+                    info.isPointer ||
                     /\*\s*$/.test(symbol.typeName) ||
                     ["struct", "class", "union", "array"].includes(info.kind));
             symbol.isComposite =

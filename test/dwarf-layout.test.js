@@ -1002,6 +1002,56 @@ async function deepLayouts() {
         return { name, address: 0x20000000, size: layout.byteSize, isComposite: true, compositeLayout: layout };
     }
 
+    scenario("Compare truncated layouts across units without losing the selected expansion reference", () => {
+        const f = fixture();
+        const candidate = (count) => {
+            const array = f.array(f.integer, count);
+            const fields = [f.member("healthy", f.integer), f.member("large", array, 4)];
+            return { array, type: f.struct("Shared", fields, 300000) };
+        };
+        const first = candidate(70000);
+        const second = candidate(70000);
+        const different = candidate(70001);
+        for (const type of [first.type, second.type]) f.variable("shared", type);
+        for (const type of [first.type, different.type]) f.variable("conflict", type);
+        for (const array of [first.array, second.array]) f.variable("matrix", f.array(array));
+        const resolve = createCompositeLayoutResolver(f);
+        try {
+            const layout = resolve("shared");
+            assert.strictEqual(layout?.members[0].watchType, "i32");
+            assert.strictEqual(layout.members[1].unobservable, "expansion-budget");
+            assert.strictEqual(layout.members[1][EXPANSION_TYPE_REF], first.array);
+            const element = resolve("matrix").elementType;
+            assert.strictEqual(element.unobservable, "expansion-budget");
+            assert.strictEqual(element[EXPANSION_TYPE_REF], first.array);
+            assert.strictEqual(resolve("conflict"), null);
+        } finally {
+            resolve.close();
+        }
+    });
+
+    scenario("Show scalar fields and elements at the last permitted composite depth", () => {
+        const f = fixture();
+        f.variable("field", f.chain(MAX_COMPOSITE_DEPTH + 1));
+        f.variable("element", f.chain(MAX_COMPOSITE_DEPTH, f.array(f.integer)));
+        f.variable("limited", f.chain(MAX_COMPOSITE_DEPTH + 2));
+        const layouts = buildCompositeLayouts(f);
+        for (const name of ["field", "element", "limited"]) {
+            const layout = layouts.get(name);
+            const root = symbol(layout, name);
+            const leaves = runtime.displayLayoutLeaves(root, layout, name, root.address);
+            assert.strictEqual(leaves.length, name === "limited" ? 0 : 1);
+            assert.deepStrictEqual(
+                leaves.map((leaf) => leaf.path),
+                elf.expandCompositeLeaves(root, layout).map((leaf) => leaf.path)
+            );
+            assert.strictEqual(
+                runtime.displayUnavailableRows(layout, name, 64, root).length,
+                name === "limited" ? 1 : 0
+            );
+        }
+    });
+
     // A limit belongs to one branch; scalar and composite siblings remain observable.
     {
         const f = fixture();

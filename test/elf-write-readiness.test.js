@@ -259,6 +259,42 @@ const { writePlan } = require("../src/services/agentPlans");
             ]);
     });
 
+    await scenario("Publish the final split-DWARF identity to both pickers on cold load", async () => {
+        const host = Object.create(loadProvider().prototype);
+        const sidebar = [];
+        const graph = [];
+        const result = { symbols: [{ name: "drive", isComposite: true }], elf: { sha256: "main" }, warnings: [] };
+        const layout = { kind: "struct", members: [] };
+        host._elfService = { generation: 4, cache: result, ready: async () => result, layout: async () => layout };
+        host._watchLists = { invalidate() {} };
+        host._webviewView = { webview: { postMessage: (message) => sidebar.push(message) } };
+        host._livePanels = new Map([[1, { ready: true, post: (message) => graph.push(message) }]]);
+        host._elfView.hydrateSelectedLayouts = host._elfView.rebindWatchLists = async () => {};
+        host._syncSidebarTarget = host._syncGraphTarget = () => {};
+        host._sampling.refreshSamplingPlan = async () => {};
+        host._elfView.onElfChange("metadata", result);
+        result.companions = [{ sha256: "dwo" }];
+        result.dwarfReady = true;
+        host._elfView.onElfChange("dwarfReady", result);
+        await host._elfView.rebindPromise;
+        for (const messages of [sidebar, graph]) {
+            assert.strictEqual(messages[0].version, "main");
+            const reset = messages.findLast((message) => message.type.endsWith("Reset"));
+            assert.strictEqual(reset.version, "main:dwo");
+            assert.strictEqual(reset.generation, 4);
+            assert.strictEqual(messages.at(-1).version, reset.version);
+            assert.ok(messages.at(-1).type.endsWith("TypesDone"));
+            assert.strictEqual(await host._elfView.resolveLayout("drive", reset.version, reset), layout);
+        }
+        result.companions = [{ sha256: "replacement" }];
+        await assert.rejects(host._elfView.resolveLayout("drive", "main:dwo", { generation: 4 }), {
+            code: "ELF_CHANGED"
+        });
+        await assert.rejects(host._elfView.resolveLayout("drive", "main:replacement", { generation: 3 }), {
+            code: "ELF_CHANGED"
+        });
+    });
+
     await scenario("Reject bitfield write plans", async () => {
         const symbol = { name: "sensor", address: 0x20000000, size: 4 };
         const layout = {

@@ -67,7 +67,17 @@ scenario("Keep a disclosure focused through unrelated replies and expand with on
             assert.strictEqual(page.messages.filter((message) => message.type === "resolveCompositeLayout").length, 1);
             reply("target", 1);
             assert.strictEqual(list.querySelector('[data-picker-path="target.ready"]'), null);
+            // The clicked row was at the bottom when the first page of members arrived.
+            Object.defineProperties(list, { offsetHeight: { value: 100 }, clientHeight: { value: 100 } });
+            list.getBoundingClientRect = () => ({ top: 0, height: 150 });
+            const bounds = window.HTMLElement.prototype.getBoundingClientRect;
+            window.HTMLElement.prototype.getBoundingClientRect = function () {
+                if (this.dataset.pickerPath === "target") return { top: 108 };
+                if (this.dataset.pickerPath === "target.ready") return { bottom: 192 };
+                return bounds.call(this);
+            };
             reply("target", 2);
+            assert.strictEqual(list.scrollTop, 28, "reveal the first child in layout pixels at 150% zoom");
             assert.ok(list.querySelector('[data-picker-path="target.ready"]'));
             assert.strictEqual(arrow(), toggle);
             page.assertHealthy();
@@ -729,6 +739,71 @@ scenario("A summarized ELF root keeps its display name and canonical member path
         isComposite: true,
         compositeLayout: layout
     };
+    await scenario("Keep a nested row steady through a layout reply and expand from its padding", async () => {
+        for (const sidebar of [true, false]) {
+            const clock = new FakeClock();
+            const page = render(
+                sidebar ? getModernWebviewContent({}, "en") : getLiveWatchContent({}, "en"),
+                {},
+                { clock }
+            );
+            const { window, document } = page;
+            const row = (name) => document.querySelector(`[data-picker-path="${name}"]`);
+            const arrow = (name) => row(name).querySelector("button[aria-expanded]");
+            const branch = "raw_device.settings";
+            const pointer = (type) => new window.MouseEvent(type, { bubbles: true, button: 0 });
+            try {
+                const prefix = sidebar ? "availableVariables" : "variablesList";
+                const version = "nested";
+                page.send({ type: prefix + "Reset", version });
+                page.send({
+                    type: prefix + "Chunk",
+                    version,
+                    symbols: [{ name: "above", isComposite: true }, structuredClone(symbol)]
+                });
+                if (!sidebar) document.getElementById("import").click();
+                page.send({ type: prefix + "Done", version });
+                page.send({ type: sidebar ? "availableTypesDone" : "variableTypesDone", version });
+                arrow("above").click();
+                arrow(symbol.name).click();
+                const toggle = arrow(branch);
+                const wrap = toggle.parentElement;
+                wrap.dispatchEvent(pointer("pointerdown"));
+                page.send({ type: "compositeLayoutResult", name: "above", version, layout });
+                assert.strictEqual(row("above.settings"), null);
+                wrap.dispatchEvent(pointer("pointerup"));
+                assert.strictEqual(row("above.settings"), null, "do not move the target before click");
+                wrap.click();
+                assert.ok(row(branch + ".gain"));
+                await clock.advance(0);
+                assert.ok(row("above.settings"));
+                assert.strictEqual(arrow(branch), toggle);
+                assert.strictEqual(toggle.getAttribute("aria-expanded"), "true");
+                row(branch)
+                    .querySelector(sidebar ? ".av-watch" : "input")
+                    .click();
+                assert.strictEqual(toggle.getAttribute("aria-expanded"), "true", "selection is independent");
+                row(branch)
+                    .querySelector(sidebar ? ".available-name" : ".imp-name")
+                    .click();
+                assert.strictEqual(toggle.getAttribute("aria-expanded"), "false");
+                toggle.dispatchEvent(pointer("pointerdown"));
+                page.send({
+                    type: "compositeLayoutResult",
+                    name: "above",
+                    version,
+                    layout: { ...layout, members: [] }
+                });
+                toggle.dispatchEvent(pointer("pointercancel"));
+                await clock.advance(0);
+                assert.strictEqual(row("above.settings"), null);
+                assert.strictEqual(toggle.getAttribute("aria-expanded"), "false");
+                page.assertHealthy();
+            } finally {
+                page.close();
+            }
+        }
+    });
     for (const language of ["zh", "en"]) {
         const page = render(getLiveWatchContent({}, language));
         try {

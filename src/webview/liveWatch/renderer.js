@@ -1341,12 +1341,12 @@ function importChecked() {
     };
 }
 function renderImport() {
+    if (importPicker.deferRender(renderImport)) return;
     renderElfDiagnostics();
     const checked = importChecked();
-    var result = importPicker.render($("impList"), ($("impFilter").value || "").trim().toLowerCase(), {
+    const result = importPicker.render($("impList"), $("impFilter").value.trim().toLowerCase(), {
         composite: (s, arrow) => importCompositeRow(s, arrow, checked(s.name)),
-        branchControls: (leaves, path, typeName, composite) =>
-            importBranchControls(leaves, path, typeName, composite, checked),
+        branchControls: (leaves, path, type, item) => importBranchControls(leaves, path, type, item, checked),
         leaf: (lf) => importLeafRow(lf, checked(lf.path)),
         scalar: (s) => importScalarRow(s, checked(s.name))
     });
