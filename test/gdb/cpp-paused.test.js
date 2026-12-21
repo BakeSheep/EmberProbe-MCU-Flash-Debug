@@ -9,6 +9,8 @@ const { execFileSync } = require("child_process");
 const { EmberDebugSession } = require("../../src/debug/session");
 const { MiClient, quote } = require("../../src/debug/mi");
 const { initializePrettyPrinting } = require("../../src/services/prettyPrinting");
+const { waitFor } = require("../helpers/wait");
+const { scenario } = require("../helpers/scenario");
 
 (async () => {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "cpp-native-gdb-")));
@@ -39,7 +41,7 @@ const { initializePrettyPrinting } = require("../../src/services/prettyPrinting"
         });
         try {
             await mi.command(command);
-            await stopped;
+            return await stopped;
         } finally {
             clearTimeout(timer);
             mi.off("record", listener);
@@ -99,7 +101,37 @@ const { initializePrettyPrinting } = require("../../src/services/prettyPrinting"
         await mi.command('-break-insert "checkpoint"');
         adapter.ready = true;
         adapter.threads.add(1);
-        await stopAt("-exec-run");
+        const pausedFile = path.resolve(__dirname, "../fixtures/cpp-paused.cpp").replace(/\\/g, "/");
+        await scenario("GDB stops at both instantiations of a single source breakpoint", async () => {
+            const line =
+                fs
+                    .readFileSync(pausedFile, "utf8")
+                    .split("\n")
+                    .findIndex((s) => s.includes("return value + value;")) + 1;
+            assert(line > 0);
+            const source = { path: pausedFile };
+            const result = await adapter.handle("setBreakpoints", { source, breakpoints: [{ line }] });
+            const [initial] = result.breakpoints;
+            assert(initial.verified, initial.message);
+            const [item] = adapter.breakpoints.get(pausedFile).values();
+            assert.strictEqual(item.locations.length, 2);
+            const hits = new Set();
+            for (const command of ["-exec-run", "-exec-continue"]) {
+                const { data } = await stopAt(command);
+                assert.strictEqual(data.reason, "breakpoint-hit");
+                assert.strictEqual(data.bkptno, item.number);
+                hits.add(data.frame.func);
+                await waitFor(() => !adapter.breakpointSyncPending, "GDB breakpoint list did not synchronize");
+                assert(!mi.closed && !adapter.ended);
+                assert.strictEqual(item.dap.id, initial.id);
+                assert(item.dap.verified, item.dap.message);
+                assert.strictEqual(item.locations.length, 2);
+                assert.strictEqual(item.dap.instructionReference, item.locations[0].addr);
+            }
+            assert.strictEqual(hits.size, 2);
+            await adapter.handle("setBreakpoints", { source, breakpoints: [] });
+        });
+        await stopAt("-exec-continue");
 
         const contextFrames = (await adapter.handle("stackTrace", { threadId: 1, levels: 2 })).stackFrames;
         const contextScopes = (await adapter.handle("scopes", { frameId: contextFrames[0].id })).scopes;
@@ -115,7 +147,6 @@ const { initializePrettyPrinting } = require("../../src/services/prettyPrinting"
         });
         assert.strictEqual((await evaluate("::reviewCounter")).result, "101");
         assert.strictEqual((await evaluate("reviewCounter")).result, "7", "global edits must not write the parameter");
-        const pausedFile = path.resolve(__dirname, "../fixtures/cpp-paused.cpp").replace(/\\/g, "/");
         const scopedGlobal = contextDirectory.find((item) => item.name === "app::reviewTotal");
         const anonymousStatic = (await adapter.symbolDirectory.variables("statics", pausedFile)).find(
             (item) => item.name === "(anonymous namespace)::reviewHidden"

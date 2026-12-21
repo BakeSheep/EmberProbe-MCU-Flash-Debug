@@ -45,6 +45,83 @@ const stopped = '*stopped,reason="breakpoint-hit",thread-id="1"';
 const running = '*running,thread-id="all"';
 
 (async () => {
+    await scenario("MI2 locations survive insert, notifications, stop and breakpoint reconciliation", async () => {
+        const multi =
+            'bkpt={number="1",enabled="y",addr="<MULTIPLE>"},' +
+            '{number="1.1",addr="0x0800fc50",func="twice<int>",line="843"},' +
+            '{number="1.2",addr="0x0800fc54",func="twice<double>",line="843"}';
+        const other = 'bkpt={number="10",addr="<MULTIPLE>"},{number="10.1",addr="0x08001234"}';
+        const { session, mi, feed, commands, events } = setup((command) => {
+            if (command.startsWith("-break-insert")) return "^done," + multi;
+            if (command === "-break-list")
+                return `^done,BreakpointTable={body=[${multi},${other},bkpt={number="11",addr="0x08000000"}]}`;
+            return "^done";
+        });
+        try {
+            const args = { source: { path: __filename }, breakpoints: [{ line: 843 }] };
+            const [initial] = (await session.setBreakpoints(args)).breakpoints;
+            assert(initial.verified);
+            assert.strictEqual(initial.instructionReference, "0x0800fc50");
+            const group = session.breakpoints.get(__filename);
+            const [item] = group.values();
+            feed("=breakpoint-created," + other);
+            assert.strictEqual(group.size, 1);
+            feed("=breakpoint-modified," + multi.replace("0x0800fc50", "<PENDING>"));
+            assert(item.dap.verified);
+            assert.strictEqual(item.dap.instructionReference, "0x0800fc54");
+            feed("=breakpoint-modified," + multi.replaceAll(/0x[0-9a-f]+/g, "<PENDING>"));
+            assert.strictEqual(item.dap.verified, false);
+            assert.strictEqual(item.dap.instructionReference, undefined);
+            assert.match(item.dap.message, /none resolved/);
+            feed(running);
+            feed("=breakpoint-modified," + multi);
+            feed(stopped + ',bkptno="1",locno="2"');
+            await tick();
+            await session.queue;
+            assert(commands.includes("-break-list"));
+            assert(events.some((event) => event.event === "stopped" && event.body.reason === "breakpoint"));
+            assert.deepStrictEqual(item.dap, initial);
+            assert.deepStrictEqual(
+                item.locations.map((loc) => [loc.number, loc.func]),
+                [
+                    ["1.1", "twice<int>"],
+                    ["1.2", "twice<double>"]
+                ]
+            );
+            assert(!mi.closed && !session.ended);
+            await session.setBreakpoints({ ...args, breakpoints: [] });
+            assert.strictEqual(commands.at(-1), "-break-delete 1");
+        } finally {
+            await session.close();
+        }
+    });
+
+    await scenario(
+        "unexpected MI closure reports its cause once and fails the entire configuration queue",
+        async () => {
+            const { session, commands, responses, events, mi } = setup(() => "^done,bad-record");
+            // Use the actual DAP error serialization, including the message shown by VS Code.
+            delete session.sendErrorResponse;
+            request(session, 1, "setBreakpoints", { source: { path: __filename }, breakpoints: [{ line: 843 }] });
+            request(session, 2, "setFunctionBreakpoints");
+            request(session, 3, "setDataBreakpoints");
+            request(session, 4, "configurationDone");
+            request(session, 5, "threads");
+            await session.queue;
+            assert(mi.closed && session.ended);
+            assert.strictEqual(commands.length, 1);
+            assert.strictEqual(responses.length, 5);
+            const cause = "Invalid MI result (GDB/MI record: 1^done,bad-record)";
+            assert(events.some((event) => event.body?.category === "stderr" && event.body.output.trim() === cause));
+            for (const [index, response] of responses.entries()) {
+                assert.strictEqual(response.success, false);
+                assert.strictEqual(response.message, cause);
+                assert.strictEqual(response.body.error.showUser, index === 0);
+                assert.strictEqual(response.body.breakpoints, undefined);
+            }
+        }
+    );
+
     await scenario("continue cancels queued data breakpoint metadata before touching GDB", async () => {
         const { session, commands, responses } = setup((command) =>
             command.startsWith("-exec-") ? "^running" : "^done"

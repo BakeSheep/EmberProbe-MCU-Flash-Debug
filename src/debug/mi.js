@@ -10,6 +10,28 @@ function quote(value) {
     return JSON.stringify(String(value));
 }
 
+// MI2 emits sibling tuples for locations in insert results, notifications and
+// breakpoint tables. Give consumers the same locations array as nested MI output.
+function appendBreakpointLocation(parent, location) {
+    if (parent?.addr !== "<MULTIPLE>") return false;
+    const match = typeof location?.number === "string" && /^(\d+)\.\d+$/.exec(location.number);
+    if (!match || match[1] !== parent.number) return false;
+    if (!Array.isArray(parent.locations)) parent.locations = [];
+    parent.locations.push(location);
+    return true;
+}
+
+function normalizeBreakpointTable(table) {
+    if (!Array.isArray(table?.body)) return;
+    let parent;
+    table.body = table.body.filter((entry) => {
+        const bkpt = entry.bkpt || entry;
+        if (appendBreakpointLocation(parent, bkpt)) return false;
+        parent = bkpt;
+        return true;
+    });
+}
+
 function parseRecord(line) {
     line = line.trimEnd();
     const match = /^(\d*)([\^*+=~@&])(.*)$/.exec(line);
@@ -77,6 +99,16 @@ function parseRecord(line) {
                 Object.assign(record.data, value());
                 continue;
             }
+            if (
+                input.slice(offset, offset + 2) === ",{" &&
+                record.data.bkpt?.addr === "<MULTIPLE>" &&
+                ((record.kind === "^" && record.class === "done") ||
+                    (record.kind === "=" && ["breakpoint-created", "breakpoint-modified"].includes(record.class)))
+            ) {
+                offset++;
+                if (!appendBreakpointLocation(record.data.bkpt, value())) throw new Error("Invalid MI location");
+                continue;
+            }
             const field = /^,([\w-]+)=/.exec(input.slice(offset));
             if (!field) throw new Error("Invalid MI result");
             offset += field[0].length;
@@ -84,6 +116,7 @@ function parseRecord(line) {
         }
     }
     if (offset !== input.length) throw new Error("Trailing MI data");
+    normalizeBreakpointTable(record.data.BreakpointTable);
     return record;
 }
 

@@ -3,7 +3,7 @@
 const assert = require("assert");
 const { EventEmitter } = require("events");
 const { EmberDebugSession } = require("../src/debug/session");
-const { MiClient, quote } = require("../src/debug/mi");
+const { MiClient, parseRecord, quote } = require("../src/debug/mi");
 const { DebugSessionBridge } = require("../src/services/debugSessionBridge");
 const { AgentDebugInspection } = require("../src/services/agentDebugInspection");
 const { RtosViewService } = require("../src/services/rtosViewService");
@@ -15,6 +15,7 @@ class Mi extends EventEmitter {
         super();
         this.commands = [];
         this.breaks = [];
+        this.breakpointReply = null;
     }
     async command(command) {
         this.commands.push(command);
@@ -26,7 +27,7 @@ class Mi extends EventEmitter {
         if (command === "-stack-info-frame") return { frame: { level: "1" } };
         if (command === "-break-list") return { BreakpointTable: { body: this.breaks.map((bkpt) => ({ bkpt })) } };
         if (command.startsWith("-break-insert")) {
-            const bkpt = { number: "7", addr: "0x08000000", line: "12", enabled: "y" };
+            const bkpt = this.breakpointReply || { number: "7", addr: "0x08000000", line: "12", enabled: "y" };
             this.breaks.push(bkpt);
             return { bkpt };
         }
@@ -80,6 +81,52 @@ function bridgeSetup(type = "emberprobe", options = {}) {
 }
 
 (async () => {
+    await scenario("MI parses and maps multiple-location breakpoints", async () => {
+        const record = parseRecord(
+            '18^done,bkpt={number="1",type="breakpoint",disp="keep",enabled="y",addr="<MULTIPLE>",' +
+                'times="0",original-location="main.cpp:12",locations=[{number="1.1",enabled="y",' +
+                'addr="0x0800fc50",file="main.cpp",fullname="/workspace/main.cpp",line="12",' +
+                'thread-groups=["i1"]},{number="1.2",enabled="y",addr="0x0800fc54",line="12"}]}'
+        );
+        assert.strictEqual(record.data.bkpt.addr, "<MULTIPLE>");
+        assert.deepStrictEqual(
+            record.data.bkpt.locations.map((location) => location.number),
+            ["1.1", "1.2"]
+        );
+
+        const legacy = parseRecord(
+            '19^done,bkpt={number="2",enabled="y",addr="<MULTIPLE>"},{number="2.1",enabled="y",' +
+                'addr="0x08001000",line="8"}'
+        );
+        assert.strictEqual(legacy.data.bkpt.locations[0].addr, "0x08001000");
+        assert.throws(
+            () => parseRecord('^done,bkpt={number="2",addr="<MULTIPLE>"},{number="20.1",addr="0x08001000"}'),
+            /Invalid MI location/
+        );
+        assert.throws(
+            () => parseRecord('=thread-created,bkpt={number="2",addr="<MULTIPLE>"},{number="2.1"}'),
+            /Invalid MI result/
+        );
+
+        const { mi, adapter } = setup();
+        mi.breakpointReply = {
+            number: "7",
+            addr: "<MULTIPLE>",
+            line: "12",
+            enabled: "y",
+            locations: [
+                { number: "7.1", addr: "0x0800fc50", line: "843", file: "main.cpp", fullname: "/workspace/main.cpp" },
+                { number: "7.2", addr: "0x0800fc54", line: "843" }
+            ]
+        };
+        const result = await adapter.setBreakpoints({ source: { path: __filename }, breakpoints: [{ line: 12 }] });
+        assert.strictEqual(result.breakpoints[0].verified, true);
+        assert.strictEqual(result.breakpoints[0].instructionReference, "0x0800fc50");
+        assert.strictEqual(result.breakpoints[0].line, 843);
+        assert.strictEqual(adapter.breakpoints.get(__filename).get(JSON.stringify([12, ""])).locations.length, 2);
+        adapter.end();
+    });
+
     await scenario("CLI forwarding, single output and input validation", async () => {
         const { mi, adapter, events } = setup();
         for (const command of [

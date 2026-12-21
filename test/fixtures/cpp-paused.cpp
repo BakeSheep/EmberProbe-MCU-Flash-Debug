@@ -90,7 +90,13 @@ extern "C" __attribute__((noinline)) void checkpoint(ReviewPair p = {22}, int re
     (void)(app::reviewTotal + reviewHidden + localReference);
 }
 
+template <class T> __attribute__((noinline)) T twice(T value) {
+    return value + value;
+}
+
 int main() {
+    twice(1);
+    twice(2.0);
     ReviewPair p = {11};
     { auto owner = std::make_shared<int>(9); expiredWeak = owner; }
     for (int index = 0; index < 260; ++index) dequeValues[index] = index;
