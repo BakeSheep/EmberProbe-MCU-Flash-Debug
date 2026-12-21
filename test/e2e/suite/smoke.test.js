@@ -101,7 +101,7 @@ async function run() {
     const settings = extension.packageJSON.contributes.configuration.flatMap((group) =>
         Object.entries(group.properties)
     );
-    assert.strictEqual(settings.length, 52);
+    assert.strictEqual(settings.length, 53);
     assert.strictEqual(config.get("nearDap.flashKeepAliveMs"), 30000);
     assert.strictEqual(config.get("backend"), "openocd");
     assert.strictEqual(config.get("probeRsChip"), "");
