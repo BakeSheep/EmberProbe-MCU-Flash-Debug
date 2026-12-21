@@ -49,6 +49,41 @@ const { createWorkerElfService } = require("./helpers/elf-service");
         fs.rmSync(temp, { recursive: true, force: true });
     }
 
+    await scenario("Abort stalled ELF and DWARF phases, discard late replies and clear timers on retry", async () => {
+        const { FakeClock } = require("./helpers/fake-clock");
+        const clock = new FakeClock();
+        const service = createWorkerElfService(__filename, { clock });
+        try {
+            const first = service.load();
+            const old = service.worker;
+            const timeout = assert.rejects(first, { code: "ELF_SYMBOL_BUDGET_EXCEEDED" });
+            await clock.advance(9999);
+            assert.strictEqual(service.worker, old);
+            await clock.advance(1);
+            await timeout;
+            assert.strictEqual(service.worker, null);
+            assert.strictEqual(service.loadIdentity, null);
+            assert.strictEqual(clock.tasks.size, 0);
+            const retry = service.ready();
+            const worker = service.worker;
+            old.emit("message", { type: "metadata", elf: { path: "stale" }, warnings: [] });
+            assert.strictEqual(service.cache.elf, null);
+            worker.emit("message", { type: "metadata", elf: { path: __filename }, warnings: [] });
+            assert.strictEqual(clock.tasks.size, 0);
+            worker.emit("message", { type: "functionsDone" });
+            const dwarfTimeout = assert.rejects(retry, { code: "DWARF_BUDGET_EXCEEDED" });
+            await clock.advance(30000);
+            await dwarfTimeout;
+            assert.strictEqual(service.worker, null);
+            const cancelled = service.load();
+            service.invalidate();
+            await assert.rejects(cancelled, /ELF changed/);
+            assert.strictEqual(clock.tasks.size, 0);
+        } finally {
+            service.invalidate();
+        }
+    });
+
     await scenario("Coalesce concurrent ELF loads and recover from worker startup failure", async () => {
         const temp = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-elf-concurrency-"));
         const file = path.join(temp, "firmware.elf");

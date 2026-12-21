@@ -116,6 +116,43 @@ function buildElf() {
     assert.strictEqual(nearestFunction(functions, 0x07000000), null, "below the first function");
     assert.strictEqual(nearestFunction([], 0x08000000), null);
 
+    scenario("Deduplicate large groups by name, address and size without losing ambiguity", () => {
+        const group = Array.from({ length: 4096 }, (_, i) => ({
+            name: "state",
+            value: 0x20000000 + i * 4,
+            size: 4,
+            info: 1
+        }));
+        const { symbols } = parseElfSymbols(
+            buildElf32({
+                sections: [{ name: ".bss", type: 8, addr: 0x20000000, flags: 3, size: group.length * 4 }],
+                symbols: [...group, ...group, { ...group[0], size: 2 }]
+            })
+        );
+        assert.strictEqual(symbols.length, group.length);
+        assert.strictEqual(symbols[0].sameNameCount, group.length + 1);
+        assert.strictEqual(symbols[0].addressAmbiguous, true);
+        assert.strictEqual(symbols[1].addressAmbiguous, undefined);
+    });
+
+    scenario("Only defined global linker markers can grant heap writes", () => {
+        const start = { name: "_heap_start", value: 0x20000100, size: 0, info: 0x10, section: 1 };
+        const end = { name: "_heap_end", value: 0x20001000, size: 0, info: 0x10, section: 0xfff1 };
+        const parse = (...symbols) =>
+            parseElfSections(
+                buildElf32({
+                    sections: [{ name: ".bss", type: 8, flags: 3, addr: 0x20000000, size: 0x100 }],
+                    symbols
+                })
+            ).runtimeRegions;
+        for (const invalid of [{ info: 0 }, { info: 0x20 }, { info: 0x11 }, { section: 99 }, { size: 4 }]) {
+            assert.strictEqual(parse({ ...start, ...invalid }, end), undefined);
+            assert.strictEqual(parse(start, { ...end, ...invalid }), undefined);
+        }
+        const unrelated = { name: "end", value: 0x20000000, size: 4, info: 0x01, section: 1 };
+        assert.strictEqual(parse(start, end, unrelated)[0].writable, true);
+    });
+
     scenario("Parse 32-bit RISC-V (CH32V) and Xtensa (ESP32) ELFs without ARM-only assumptions", () => {
         // CH32V / RV32: Flash at 0x00000000, $x mapping symbol ignored, RV32C 2-byte aligned function, _end.._eusrstack.
         const ch32v = buildElf32({
@@ -154,7 +191,7 @@ function buildElf() {
             offset: 2
         });
         assert.deepStrictEqual(parseElfSections(ch32v).runtimeRegions, [
-            { name: "heap-stack", start: 0x20000020, end: 0x20004000 }
+            { name: "heap-stack", writable: false, start: 0x20000020, end: 0x20004000 }
         ]);
 
         // ESP32 / Xtensa: IRAM at 0x40080000, odd function address preserved, _heap_start.._heap_end.
@@ -187,7 +224,7 @@ function buildElf() {
             "explicit EM_ARM still clears the Thumb bit"
         );
         assert.deepStrictEqual(parseElfSections(esp32).runtimeRegions, [
-            { name: "heap-stack", start: 0x3ffb1000, end: 0x3ffe0000 }
+            { name: "heap-stack", writable: true, start: 0x3ffb1000, end: 0x3ffe0000 }
         ]);
 
         // Unsupported ELF32 machine emits the generalized warning.

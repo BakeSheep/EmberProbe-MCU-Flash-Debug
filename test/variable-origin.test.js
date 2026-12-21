@@ -12,6 +12,21 @@ const { getModernWebviewContent } = require("../src/modernView");
 const { getLiveWatchContent } = require("../src/liveWatchView");
 const { cstr: string, u32, uleb } = require("./helpers/dwarf-tree");
 
+const { scenario } = require("./helpers/scenario");
+
+scenario("Do not hide user code in projects named after their architecture", () => {
+    for (const sourceFile of [
+        "/work/riscv-demo/src/main.c",
+        "/work/xtensa-app/src/main.c",
+        "C:\\work\\riscv32-unknown-elf\\src\\counter.c",
+        "/work/xtensa-esp32-elf/examples/main.c"
+    ]) {
+        assert.strictEqual(classifyVariableOrigin({ name: "counter", sourceFile }), "user", sourceFile);
+    }
+    assert.strictEqual(originFromPath("/opt/riscv64-unknown-elf/lib/gcc/helper.c"), "runtime");
+    assert.strictEqual(originFromPath("C:\\tools\\xtensa-esp-elf\\include\\stdio.h"), "runtime");
+});
+
 // Path rules: library/vendor trees and generated vendor files; segments are anchored.
 for (const [file, origin] of [
     ["C:/proj/Core/Src/main.c", ""],

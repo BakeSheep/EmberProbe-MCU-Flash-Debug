@@ -67,14 +67,26 @@ function hasNonZeroRange(fd, start, end) {
     return false;
 }
 
+// Keep the original stride for file bounds and reads, but send only the fixed ELF32 fields.
+// This caps both tables together at 4096 * (32 + 40) bytes even for large padded executables.
+function readHeaderTable(fd, start, count, stride, width, label) {
+    const table = Buffer.alloc(count * width);
+    if (!count) return table;
+    if (stride === width) return readAt(fd, table, start, label);
+    for (let i = 0; i < count; i++) {
+        readAt(fd, table.subarray(i * width, (i + 1) * width), start + i * stride, label);
+    }
+    return table;
+}
+
 function inspectElfTables(fd, size, offset, mode) {
     const headerBuf = readAt(fd, Buffer.alloc(52), 0, "ELF load image");
     const header = readElf32Header(headerBuf);
     if (!isSupportedElf32Machine(header.machine)) throw new Error("ELF load image must target ARM, RISC-V, or Xtensa");
     if (header.phnum > MAX_HEADERS || header.phentsize < 32 || header.phoff + header.phnum * header.phentsize > size)
         throw new Error("Invalid ELF load segment table");
-    const phLen = header.phnum * header.phentsize;
-    const phdrBuf = phLen ? readAt(fd, Buffer.alloc(phLen), header.phoff, "ELF load segment") : Buffer.alloc(0);
+    const phdrBuf = readHeaderTable(fd, header.phoff, header.phnum, header.phentsize, 32, "ELF load segment");
+    headerBuf.writeUInt16LE(32, 42);
 
     let shdrBuf = Buffer.alloc(0);
     let hasShdr = false;
@@ -87,8 +99,8 @@ function inspectElfTables(fd, size, offset, mode) {
             header.shoff + header.shnum * header.shentsize > size
         )
             throw new Error("Invalid ELF load section table");
-        const shLen = header.shnum * header.shentsize;
-        shdrBuf = readAt(fd, Buffer.alloc(shLen), header.shoff, "ELF load section");
+        shdrBuf = readHeaderTable(fd, header.shoff, header.shnum, header.shentsize, 40, "ELF load section");
+        headerBuf.writeUInt16LE(40, 46);
         hasShdr = true;
     }
 

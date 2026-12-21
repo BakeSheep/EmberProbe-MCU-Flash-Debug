@@ -74,7 +74,7 @@ function fixture(rootType = 1) {
         symbols: [symbol],
         memory: {
             sections: [{ addr: base, size: 512, flags: 3 }],
-            runtimeRegions: [{ start: base + 512, end: base + 4096 }]
+            runtimeRegions: [{ start: base + 512, end: base + 4096, writable: true }]
         }
     };
     const read = async (address, size) => Buffer.from(memory.subarray(address - base, address - base + size));
@@ -94,6 +94,29 @@ function fixture(rootType = 1) {
 }
 
 (async () => {
+    await scenario("Reject heap writes inferred from stack bounds and enforce the explicit heap end", async () => {
+        const { buildMemoryElf } = require("./helpers/memory-fixture");
+        const { parseElfSections } = require("../src/elfSymbols");
+        const f = fixture();
+        const sections = [{ name: ".bss", addr: f.base, size: 512, flags: 3, type: 8 }];
+        const stack = [
+            { name: "_end", value: f.base + 512 },
+            { name: "__StackTop", value: f.base + 4096 }
+        ];
+        f.result.memory = parseElfSections(buildMemoryElf(sections, stack));
+        await assert.rejects(f.plan("motor->gain"), { code: "WRITE_NOT_ALLOWED" });
+        f.result.memory = parseElfSections(
+            buildMemoryElf(sections, [
+                ...stack,
+                { name: "_heap_start", value: f.base + 512 },
+                { name: "_heap_end", value: f.base + 1100 }
+            ])
+        );
+        assert.strictEqual((await f.plan("motor->gain")).items[0].address, f.base + 1024);
+        f.word(f.base, f.base + 1100);
+        await assert.rejects(f.plan("motor->gain"));
+    });
+
     await scenario("Resolve current pointer chains and bounded array elements in linker heap RAM", async () => {
         const f = fixture();
         const plan = await f.plan("motor->next->gain");

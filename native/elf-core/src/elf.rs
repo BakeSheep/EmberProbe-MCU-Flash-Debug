@@ -4,7 +4,7 @@
 //! - `native/probe-rs` (`memory.rs`, `flash_images.rs`)
 //! - `native/elf-wasm` (`elfFormat.js`, `elfSymbols.js`, `flashImageBounds.js`)
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use object::LittleEndian as LE;
@@ -152,12 +152,13 @@ pub struct ProgramHeaderInfo {
     pub flags: u32,
 }
 
-/// Heap-stack runtime region inferred from linker symbols `_end`/`end` and `_estack`.
+/// Only an explicit heap pair can extend the host write plan beyond allocated sections.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 pub struct RuntimeRegion {
     pub name: String,
+    pub writable: bool,
     pub start: u64,
     pub end: u64,
 }
@@ -305,15 +306,12 @@ pub fn is_conventional_ram(start: u64, end: u64) -> bool {
     (start >= 0x2000_0000 && end <= 0x4000_0000) || (start >= 0x1000_0000 && end <= 0x1008_0000)
 }
 
-/// Extracts `_end`/`end` .. `_estack` heap/stack runtime region from `.symtab`.
-///
-/// Mirrors both `src/elfSymbols.js` (`require_conventional_ram = false`) and
-/// `native/probe-rs/src/memory.rs` (`require_conventional_ram = true`).
-pub fn linker_heap_stack_range(
+/// The native helper additionally binds inferred ranges to the physical RAM map.
+fn linker_heap_stack_range(
     bytes: &[u8],
     entries: &[SectionEntry],
     require_conventional_ram: bool,
-) -> Option<(u64, u64)> {
+) -> Option<RuntimeRegion> {
     let symtab = entries.iter().find(|s| s.sh_type == SHT_SYMTAB)?;
     let strtab = entries.get(symtab.link as usize)?;
     let sym_off = symtab.offset as usize;
@@ -336,7 +334,10 @@ pub fn linker_heap_stack_range(
         return None;
     }
 
-    let count = (sym_size / entsize).min(MAX_SYMBOLS);
+    let count = sym_size / entsize;
+    if count > MAX_SYMBOLS || sym_size % entsize != 0 || strtab.sh_type != SHT_STRTAB {
+        return None;
+    }
     let mut end_sym: Option<u64> = None;
     let mut alt_end_sym: Option<u64> = None;
     let mut estack_sym: Option<u64> = None;
@@ -367,72 +368,84 @@ pub fn linker_heap_stack_range(
             continue;
         };
         let value = u64::from(sym.st_value.get(LE));
-        match &slice[..nul] {
-            b"_end" if end_sym.is_none() => end_sym = Some(value),
-            b"end" if alt_end_sym.is_none() => alt_end_sym = Some(value),
-            b"_estack" if estack_sym.is_none() => estack_sym = Some(value),
-            b"_eusrstack" if eusrstack_sym.is_none() => eusrstack_sym = Some(value),
-            b"__StackTop" if stack_top_sym.is_none() => stack_top_sym = Some(value),
-            b"_heap_start" if heap_start_sym.is_none() => heap_start_sym = Some(value),
-            b"_heap_end" if heap_end_sym.is_none() => heap_end_sym = Some(value),
-            _ => {}
-        }
-        if require_conventional_ram && end_sym.is_some() && estack_sym.is_some() {
-            break;
-        }
-    }
-
-    let validate = |start: u64, end: u64| -> Option<(u64, u64)> {
-        if end <= start || end - start > MAX_HEAP_STACK_BYTES {
-            return None;
-        }
-        if require_conventional_ram && !is_conventional_ram(start, end) {
-            return None;
-        }
-        let anchored = entries.iter().any(|s| {
-            if (s.flags & (SHF_WRITE | SHF_ALLOC)) != (SHF_WRITE | SHF_ALLOC) || s.size == 0 {
-                return false;
+        let name = &slice[..nul];
+        let slot = match name {
+            b"_end" => &mut end_sym,
+            b"end" => &mut alt_end_sym,
+            b"_estack" => &mut estack_sym,
+            b"_eusrstack" => &mut eusrstack_sym,
+            b"__StackTop" => &mut stack_top_sym,
+            b"_heap_start" => &mut heap_start_sym,
+            b"_heap_end" => &mut heap_end_sym,
+            _ => continue,
+        };
+        let section = sym.st_shndx.get(LE);
+        let marker = sym.st_type() == STT_NOTYPE
+            && sym.st_size.get(LE) == 0
+            && (section == SHN_ABS || usize::from(section) < entries.len());
+        if matches!(name, b"_heap_start" | b"_heap_end") {
+            // A local label or a weak default must not authorize writes beyond allocated sections.
+            if !marker || sym.st_bind() != elf::STB_GLOBAL {
+                return None;
             }
-            let s_start = u64::from(s.addr);
-            let s_end = s_start + u64::from(s.size);
-            start >= s_start && start <= s_end
-        });
-        if !anchored {
-            return None;
+        } else if !marker {
+            // Ordinary variables such as "end" are unrelated to linker estimates.
+            continue;
         }
-        let overlaps_ro = entries.iter().any(|s| {
-            if (s.flags & SHF_ALLOC) == 0 || (s.flags & SHF_WRITE) != 0 || s.size == 0 {
-                return false;
-            }
-            let s_start = u64::from(s.addr);
-            let s_end = s_start + u64::from(s.size);
-            s_start < end && s_end > start
-        });
-        if overlaps_ro {
-            return None;
-        }
-        Some((start, end))
-    };
-
-    if require_conventional_ram {
-        return validate(end_sym.or(alt_end_sym)?, estack_sym?);
-    }
-
-    let candidates = [
-        (
-            end_sym.or(alt_end_sym),
-            estack_sym.or(eusrstack_sym).or(stack_top_sym),
-        ),
-        (heap_start_sym.or(end_sym).or(alt_end_sym), heap_end_sym),
-    ];
-    for (start_opt, end_opt) in candidates {
-        if let (Some(start), Some(end)) = (start_opt, end_opt)
-            && let Some(range) = validate(start, end)
+        if slot
+            .replace(value)
+            .is_some_and(|previous| previous != value)
         {
-            return Some(range);
+            return None;
         }
     }
-    None
+
+    // A partial or invalid heap pair must never fall back to a more permissive stack top.
+    let explicit = heap_start_sym.is_some() || heap_end_sym.is_some();
+    let (start, end) = if explicit {
+        (heap_start_sym?, heap_end_sym?)
+    } else if require_conventional_ram {
+        (end_sym.or(alt_end_sym)?, estack_sym?)
+    } else {
+        (
+            end_sym.or(alt_end_sym)?,
+            estack_sym.or(eusrstack_sym).or(stack_top_sym)?,
+        )
+    };
+    if end <= start || end - start > MAX_HEAP_STACK_BYTES {
+        return None;
+    }
+    if require_conventional_ram && !is_conventional_ram(start, end) {
+        return None;
+    }
+    let anchored = entries.iter().any(|s| {
+        if (s.flags & (SHF_WRITE | SHF_ALLOC)) != (SHF_WRITE | SHF_ALLOC) || s.size == 0 {
+            return false;
+        }
+        let s_start = u64::from(s.addr);
+        let s_end = s_start + u64::from(s.size);
+        start >= s_start && start <= s_end
+    });
+    if !anchored {
+        return None;
+    }
+    let overlaps_ro = entries.iter().any(|s| {
+        if (s.flags & SHF_ALLOC) == 0 || (s.flags & SHF_WRITE) != 0 || s.size == 0 {
+            return false;
+        }
+        let s_start = u64::from(s.addr);
+        let s_end = s_start + u64::from(s.size);
+        s_start < end && s_end > start
+    });
+    if overlaps_ro {
+        return None;
+    }
+    Some(RuntimeRegion {
+        name: "heap-stack".to_string(),
+        start,
+        end,
+        writable: explicit,
+    })
 }
 
 /// Parses ELF32 sections, program headers, and optional heap-stack runtime region.
@@ -482,13 +495,8 @@ pub fn parse_elf_sections(bytes: &[u8]) -> Result<ParsedElfSections, ElfError> {
         }
     }
 
-    let runtime_regions = linker_heap_stack_range(bytes, &entries, false).map(|(start, end)| {
-        vec![RuntimeRegion {
-            name: "heap-stack".to_string(),
-            start,
-            end,
-        }]
-    });
+    let runtime_regions =
+        linker_heap_stack_range(bytes, &entries, false).map(|region| vec![region]);
 
     Ok(ParsedElfSections {
         sections,
@@ -588,8 +596,10 @@ pub fn parse_elf_symbols(bytes: &[u8]) -> Result<ParsedElfSymbols, ElfError> {
         Ok(text)
     };
 
-    let mut seen_vars: HashMap<String, Vec<RawElfSymbol>> = HashMap::new();
-    let mut var_order: Vec<String> = Vec::new();
+    let mut seen_vars: HashMap<String, usize> = HashMap::new();
+    let mut groups: Vec<Vec<RawElfSymbol>> = Vec::new();
+    // Use the group index instead of copying each name into the deduplication set.
+    let mut locations = HashSet::new();
     let mut seen_funcs: HashMap<(String, u32), (usize, ElfFunctionSymbol)> = HashMap::new();
     let mut next_func_order: usize = 0;
     let mut object_file = String::new();
@@ -671,35 +681,24 @@ pub fn parse_elf_symbols(bytes: &[u8]) -> Result<ParsedElfSymbols, ElfError> {
             continue;
         }
 
-        let entry = RawElfSymbol {
-            name: name.clone(),
-            address: st_value,
-            size: st_size,
-            object_file: if st_bind == STB_LOCAL && !object_file.is_empty() {
-                Some(object_file.clone())
-            } else {
-                None
-            },
-        };
-
-        let list = seen_vars.entry(name.clone()).or_insert_with(|| {
-            var_order.push(name);
-            Vec::new()
+        let group = *seen_vars.entry(name.clone()).or_insert_with(|| {
+            groups.push(Vec::new());
+            groups.len() - 1
         });
-        if !list
-            .iter()
-            .any(|existing| existing.address == entry.address && existing.size == entry.size)
-        {
-            list.push(entry);
+        if locations.insert((group, st_value, st_size)) {
+            groups[group].push(RawElfSymbol {
+                name,
+                address: st_value,
+                size: st_size,
+                object_file: if st_bind == STB_LOCAL && !object_file.is_empty() {
+                    Some(object_file.clone())
+                } else {
+                    None
+                },
+            });
         }
     }
-
-    let mut symbols = Vec::new();
-    for name in var_order {
-        if let Some(entries) = seen_vars.remove(&name) {
-            symbols.extend(entries);
-        }
-    }
+    let symbols = groups.into_iter().flatten().collect();
 
     let mut ordered_funcs: Vec<(usize, ElfFunctionSymbol)> = seen_funcs
         .into_values()
@@ -887,7 +886,7 @@ pub fn probe_rs_parse_elf(bytes: &[u8]) -> Result<ProbeRsElfSummary, ProbeRsElfE
             "No writable allocated SRAM sections".to_string(),
         ));
     }
-    let heap_stack = linker_heap_stack_range(bytes, &sections, true);
+    let heap_stack = linker_heap_stack_range(bytes, &sections, true).map(|r| (r.start, r.end));
     Ok(ProbeRsElfSummary {
         ram,
         heap_stack,

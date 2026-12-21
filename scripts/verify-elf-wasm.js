@@ -2,10 +2,39 @@
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
-const { sourceSha256, WASM_FILE, WASM_TARGET } = require("./build-elf-wasm");
+const { sourceSha256, WASM_FILE, WASM_TARGET, MAX_MEMORY_PAGES } = require("./build-elf-wasm");
 
 const REPO_ROOT = path.resolve(__dirname, "..");
 const DEFAULT_ROOT = path.resolve(REPO_ROOT, "resources/elf-wasm");
+
+// WebAssembly.Module has already validated section boundaries and unsigned LEB128 values.
+// Read the memory declaration without allocating or growing an instance.
+function verifyMemoryLimit(bytes) {
+    let cursor = 8;
+    function readUnsigned() {
+        let value = 0;
+        for (let shift = 0; shift < 35; shift += 7) {
+            const byte = bytes[cursor++];
+            value += (byte & 127) * 2 ** shift;
+            if (!(byte & 128)) return value;
+        }
+        throw new Error("Invalid WASM integer");
+    }
+    while (cursor < bytes.length) {
+        const id = bytes[cursor++];
+        const size = readUnsigned();
+        if (id === 5) {
+            // One unshared wasm32 memory with an explicit maximum.
+            if (readUnsigned() === 1 && readUnsigned() === 1) {
+                readUnsigned();
+                if (readUnsigned() === MAX_MEMORY_PAGES) return;
+            }
+            break;
+        }
+        cursor += size;
+    }
+    throw new Error("Invalid ELF WASM memory limit");
+}
 
 function verify(root = DEFAULT_ROOT, { checkSources = false, repoRoot = REPO_ROOT } = {}) {
     const manifest = JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "utf8"));
@@ -29,6 +58,7 @@ function verify(root = DEFAULT_ROOT, { checkSources = false, repoRoot = REPO_ROO
     const mod = new WebAssembly.Module(bytes);
     if (WebAssembly.Module.imports(mod).length !== 0)
         throw new Error("ELF WASM module must have zero external host imports");
+    verifyMemoryLimit(bytes);
     if (!fs.statSync(path.join(root, "THIRD_PARTY_NOTICES.txt")).size)
         throw new Error("ELF WASM dependency notices missing");
     return manifest;

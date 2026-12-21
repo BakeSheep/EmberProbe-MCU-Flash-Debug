@@ -37,6 +37,38 @@ assert.ok(
         (s) => s.run === "cargo test --locked --manifest-path native/probe-rs/Cargo.toml"
     )
 );
+scenario("Rebuild cached native helpers when shared parser inputs change", () => {
+    const cache = ci.jobs["native-probe-rs"].steps.find((step) => step.id === "prebuilt-probe-rs");
+    const inputs = cache.with.key
+        .match(/hashFiles\(([^)]+)\)/)[1]
+        .split(",")
+        .map((value) => value.trim());
+    for (const file of ["native/elf-core/Cargo.toml", "native/elf-core/src/**", "native/probe-rs/Cargo.lock"])
+        assert(inputs.includes("'" + file + "'"), file);
+});
+
+scenario("Publish only the ELF parser rebuilt, verified and tested by the release gates", () => {
+    const steps = ci.jobs["elf-wasm"].steps;
+    const build = steps.findIndex((step) => step.run === "npm run build:elf-wasm");
+    const verify = steps.findIndex(
+        (step, i) => i > build && step.run === "node scripts/verify-elf-wasm.js --check-sources"
+    );
+    const tests = steps.findIndex((step) => step.run?.includes("node test/elf-worker.test.js"));
+    const upload = steps.findIndex((step) => step.with?.name === "tested-elf-wasm");
+    assert(build >= 0 && build < verify && verify < tests && tests < upload);
+    assert.strictEqual(steps[upload].uses, "actions/upload-artifact@v7");
+    assert.strictEqual(steps[upload].with.path, "resources/elf-wasm/");
+    assert.strictEqual(steps[upload].with["if-no-files-found"], "error");
+    const releaseSteps = release.jobs.build.steps;
+    const download = releaseSteps.findIndex((step) => step.with?.name === "tested-elf-wasm");
+    const check = releaseSteps.findIndex((step) => step.run === "node scripts/verify-elf-wasm.js --check-sources");
+    const pack = releaseSteps.findIndex((step) => step.run === "npm run package:platforms");
+    assert(download >= 0 && download < check && check < pack);
+    assert.strictEqual(releaseSteps[download].uses, "actions/download-artifact@v8");
+    assert.strictEqual(releaseSteps[download].with.path, "resources/elf-wasm");
+    assert(!releaseSteps.some((step) => step.run?.includes("build:elf-wasm")));
+});
+
 const linuxNative = ci.jobs["native-probe-rs"].steps.find((step) => step.if === "runner.os == 'Linux'");
 assert.match(linuxNative.run, /docker run[\s\S]*almalinux:8[\s\S]*node scripts\/build-probe-rs\.js/);
 assert.match(linuxNative.run, /node scripts\/verify-probe-rs\.js --linux-abi/);

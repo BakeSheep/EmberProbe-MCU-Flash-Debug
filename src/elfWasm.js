@@ -3,6 +3,8 @@
 const fs = require("fs");
 const path = require("path");
 
+const { isMainThread } = require("worker_threads");
+const SYMBOL_TIMEOUT_MS = 10000;
 const WASM_FILENAME = "emberprobe_elf_wasm.wasm";
 
 const STATUS_OK_JSON = 0;
@@ -53,6 +55,7 @@ function getInstance() {
     const instance = new WebAssembly.Instance(mod, {});
     const exports = /** @type {any} */ (instance.exports);
     cachedInstance = {
+        identity: Symbol(),
         memory: /** @type {WebAssembly.Memory} */ (exports.memory),
         alloc: /** @type {(len: number) => number} */ (exports.ep_alloc),
         dealloc: /** @type {(ptr: number, len: number) => void} */ (exports.ep_dealloc),
@@ -90,7 +93,13 @@ function invoke(op, request = null, binary = null) {
     try {
         reqSlot = copyIntoWasm(wasm, reqBuf);
         binSlot = copyIntoWasm(wasm, binary);
-        const status = wasm.invoke(op, reqSlot.ptr, reqSlot.len, binSlot.ptr, binSlot.len) >>> 0;
+        const call = () => wasm.invoke(op, reqSlot.ptr, reqSlot.len, binSlot.ptr, binSlot.len) >>> 0;
+        // Standalone synchronous readers have no parent Worker watchdog. V8 can interrupt
+        // the call from outside the event loop. The fixed script never evaluates ELF data.
+        const status =
+            op === OP.ELF_SYMBOLS && isMainThread
+                ? require("vm").runInNewContext("call()", { call }, { timeout: SYMBOL_TIMEOUT_MS })
+                : call();
         const outLen = wasm.resultLen() >>> 0;
         const outPtr = wasm.resultPtr() >>> 0;
         const copy = outLen > 0 ? Buffer.from(new Uint8Array(wasm.memory.buffer, outPtr, outLen)) : Buffer.alloc(0);
@@ -109,10 +118,15 @@ function invoke(op, request = null, binary = null) {
         }
         throw new Error(`Unexpected WASM status: ${status}`);
     } catch (error) {
-        if (error instanceof WebAssembly.RuntimeError) {
+        const timedOut = error.code === "ERR_SCRIPT_EXECUTION_TIMEOUT";
+        if (timedOut || error instanceof WebAssembly.RuntimeError) {
             trapped = true;
             if (cachedInstance === wasm) cachedInstance = null;
         }
+        if (timedOut)
+            throw Object.assign(new Error("ELF symbol processing budget exceeded"), {
+                code: "ELF_SYMBOL_BUDGET_EXCEEDED"
+            });
         throw error;
     } finally {
         if (!trapped) {
@@ -129,26 +143,32 @@ function invoke(op, request = null, binary = null) {
 
 const sessionRegistry = new FinalizationRegistry((held) => {
     try {
-        if (cachedInstance && cachedInstance === held.instance) invoke(OP.SESSION_CLOSE, { sessionId: held.sessionId });
+        if (cachedInstance?.identity === held.identity) invoke(OP.SESSION_CLOSE, { sessionId: held.sessionId });
     } catch {
         // Ignore teardown failures during GC.
     }
 });
 
 function trackSession(sessionId) {
-    const instance = getInstance();
+    // Session IDs start at one again after a trap. Bind handles to the instance
+    // without keeping its entire linear memory alive while waiting for GC.
+    const identity = getInstance().identity;
     const token = { sessionId };
     let closed = false;
     const handle = {
-        sessionId,
+        get sessionId() {
+            if (closed || cachedInstance?.identity !== identity)
+                throw Object.assign(new Error("Unknown DWARF session"), { code: "INVALID_SESSION" });
+            return sessionId;
+        },
         close() {
             if (closed) return;
             closed = true;
             sessionRegistry.unregister(token);
-            if (cachedInstance === instance) invoke(OP.SESSION_CLOSE, { sessionId });
+            if (cachedInstance?.identity === identity) invoke(OP.SESSION_CLOSE, { sessionId });
         }
     };
-    sessionRegistry.register(handle, { instance, sessionId }, token);
+    sessionRegistry.register(handle, { identity, sessionId }, token);
     return handle;
 }
 
@@ -371,6 +391,7 @@ function decodeAllLayoutsBinary(buf, transformLayout) {
 }
 
 module.exports = {
+    SYMBOL_TIMEOUT_MS,
     OP,
     invoke,
     trackSession,

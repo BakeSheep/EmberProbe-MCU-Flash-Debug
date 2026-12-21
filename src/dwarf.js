@@ -22,7 +22,8 @@ function _openEntry(buf, options = {}) {
     let symbols = [];
     try {
         symbols = parseElfSymbols(buf).symbols;
-    } catch {
+    } catch (error) {
+        if (error.code === "ELF_SYMBOL_BUDGET_EXCEEDED") throw error;
         // Synthetic or stripped DWARF can still be inspected without a symbol table.
     }
     const hasSameName = symbols.some((symbol) => !!symbol.elfName);
@@ -193,7 +194,9 @@ function parseDwarf(buffer, options = {}) {
             displayNames: new Map(),
             diagnostics: [
                 {
-                    code: e.code === "DWARF_BUDGET_EXCEEDED" ? e.code : "DWARF_PARSE_FAILED",
+                    code: ["DWARF_BUDGET_EXCEEDED", "ELF_SYMBOL_BUDGET_EXCEEDED"].includes(e.code)
+                        ? e.code
+                        : "DWARF_PARSE_FAILED",
                     stage: "parse",
                     message: e.message || String(e)
                 }

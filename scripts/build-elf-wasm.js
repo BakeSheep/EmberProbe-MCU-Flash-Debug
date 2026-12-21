@@ -1,9 +1,11 @@
 "use strict";
 const fs = require("fs");
 const path = require("path");
+const os = require("os");
 const crypto = require("crypto");
 const { spawnSync } = require("child_process");
 
+const MAX_MEMORY_PAGES = 8192; // 512 MiB of linear memory, separate from the Worker V8 heap.
 const WASM_TARGET = "wasm32-unknown-unknown";
 const WASM_FILE = "emberprobe_elf_wasm.wasm";
 
@@ -20,6 +22,7 @@ function listRustFiles(dir) {
 
 function sourceSha256(root = path.resolve(__dirname, "..")) {
     const fixed = [
+        path.join(root, "scripts", "build-elf-wasm.js"),
         path.join(root, "native", "elf-core", "Cargo.toml"),
         path.join(root, "native", "elf-wasm", "Cargo.toml"),
         path.join(root, "native", "elf-wasm", "Cargo.lock")
@@ -54,7 +57,7 @@ function notices(metadata) {
             .readdirSync(root)
             .filter((name) => /^(?:licen[cs]e|copying|notice)(?:[._-]|$)/i.test(name));
         if (entry.license_file) candidates.push(entry.license_file);
-        for (const name of [...new Set(candidates)]) {
+        for (const name of [...new Set(candidates)].sort()) {
             const file = path.resolve(root, name);
             const relative = path.relative(root, file);
             if (relative.startsWith("..") || path.isAbsolute(relative)) throw new Error("License path escapes package");
@@ -64,16 +67,23 @@ function notices(metadata) {
             sections.push(`--- ${name} ---\n${fs.readFileSync(file, "utf8")}\n`);
         }
     }
-    return "EmberProbe ELF/DWARF/HEX WebAssembly parser dependency notices\n" + sections.join("\n");
+    return "EmberProbe ELF/DWARF/HEX WebAssembly parser dependency notices\n" + sections.join("\n").trimEnd() + "\n";
 }
 
 function build({ root = path.resolve(__dirname, ".."), cargo = process.env.CARGO || "cargo", run = spawnSync } = {}) {
     const manifest = path.join(root, "native", "elf-wasm", "Cargo.toml");
+    const cargoHome = process.env.CARGO_HOME || path.join(os.homedir(), ".cargo");
+    const flags = [
+        "--remap-path-prefix=" + root + "=/emberprobe",
+        "--remap-path-prefix=" + cargoHome + "=/cargo",
+        "-Clink-arg=--max-memory=" + MAX_MEMORY_PAGES * 65536
+    ];
     const result = run(
         cargo,
         ["build", "--release", "--locked", "--target", WASM_TARGET, "--manifest-path", manifest],
         {
             cwd: root,
+            env: { ...process.env, CARGO_ENCODED_RUSTFLAGS: flags.join("\x1f") },
             stdio: "inherit",
             windowsHide: true
         }
@@ -132,4 +142,4 @@ if (require.main === module) {
     }
 }
 
-module.exports = { build, notices, sourceSha256, WASM_FILE, WASM_TARGET };
+module.exports = { build, notices, sourceSha256, WASM_FILE, WASM_TARGET, MAX_MEMORY_PAGES };

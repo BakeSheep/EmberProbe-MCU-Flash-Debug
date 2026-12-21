@@ -11,6 +11,10 @@ probe-rs 原生采样程序独立构建，不需要 Node 原生插件。安装 R
 开发环境也可在 VS Code 用户设置中将 `emberprobe.probeRsNativePath` 设为已构建程序的绝对路径。
 构建和 `npm run test:probe-rs` 会校验 crates.io 的 probe-rs 0.32.0 源码包 SHA-256，按顺序应用 CMSIS-DAP 与 AHB AP 缓存属性补丁，再比较构建缓存中的实际源码。直接运行 Cargo 前，用 `node scripts/prepare-probe-rs.js` 准备该源码。
 
+修改 `native/elf-core/`、`native/elf-wasm/` 或 `scripts/build-elf-wasm.js` 后，使用 Rust 1.100.0 和 `wasm32-unknown-unknown` 目标运行 `npm run build:elf-wasm`，再运行 `node scripts/verify-elf-wasm.js --check-sources`。将 `resources/elf-wasm/` 中更新的解析器、清单和许可声明随源码提交。原生 helper 的预构建缓存键覆盖共享核心的清单和源码。
+
+发布工作流下载本次 CI 构建并测试的 `tested-elf-wasm`，核对发布源码指纹、模块哈希、导入和内存限制，再按平台打包。每个 VSIX 内的解析器、清单及许可声明都必须与该产物逐字节一致。不同目录下独立重建的模块可能有不同哈希，请保留同一次工作流产物用于核对。
+
 常规构建使用仓库随附的 APM32 Flash 算法。修改 `native/probe-rs/apm32-flash.c` 后，使用 Arm GNU Toolchain 15.2.Rel1 运行 `node scripts/build-apm32-flash.js` 更新算法数据。加 `--check` 可复现并比较字节。`node scripts/build-apm32-flash.js --test` 使用主机 C 编译器执行寄存器模型测试，支持用 `CC` 指定编译器。
 CI 在 Windows x64、Linux x64 和 macOS ARM64 上构建及测试。Release 汇集产物并检查平台矩阵、哈希和 Linux 的 glibc 基线。
 `npm run package:platforms` 为每个目标创建独立暂存目录，恢复 Unix helper 的执行权限，并校验 VSIX 中的平台标记、包内字节和许可证。

@@ -26,8 +26,9 @@ const { createRuntimeLayoutResolver } = require("../src/dwarf/runtimeTypes");
 const { buildDebugSections, buildDwarfElf, buildElf32 } = require("./helpers/elf-fixture");
 const { scenario } = require("./helpers/scenario");
 
-// Minimal valid WebAssembly module with zero imports: (module)
-const EMPTY_WASM = Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+// Minimal module with a single bounded memory (memory 1 8192).
+const WASM_HEADER = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+const EMPTY_WASM = Buffer.from([...WASM_HEADER, 5, 5, 1, 1, 1, 0x80, 0x40]);
 // Minimal valid WebAssembly module importing (import "env" "f" (func)): must be rejected by verify().
 const IMPORTING_WASM = Buffer.from([
     0x00,
@@ -114,6 +115,10 @@ async function run() {
             writeFixture(Buffer.from("not-wasm-bytes!!"));
             assert.throws(() => verify(temp), /magic header/);
 
+            for (const memory of [[], [5, 3, 1, 0, 1], [5, 5, 1, 1, 1, 0x81, 0x40]]) {
+                writeFixture(Buffer.from([...WASM_HEADER, ...memory]));
+                assert.throws(() => verify(temp), /memory limit/);
+            }
             writeFixture(IMPORTING_WASM);
             assert.throws(() => verify(temp), /zero external host imports/);
 
@@ -210,7 +215,12 @@ async function run() {
             const staged = build({
                 root: temp,
                 cargo: "fake-cargo",
-                run(cmd, args) {
+                run(cmd, args, options) {
+                    if (args[0] === "build") {
+                        const flags = options.env.CARGO_ENCODED_RUSTFLAGS.split("\x1f");
+                        assert.ok(flags.includes("-Clink-arg=--max-memory=536870912"));
+                        assert.ok(flags.includes("--remap-path-prefix=" + temp + "=/emberprobe"));
+                    }
                     calls.push([cmd, args[0]]);
                     if (args[0] === "build") return { status: 0 };
                     if (args[0] === "metadata") {
@@ -249,6 +259,42 @@ async function run() {
         } finally {
             fs.rmSync(temp, { recursive: true, force: true });
         }
+    });
+
+    await scenario("Discard the interrupted synchronous parser and retry with a new WASM instance", () => {
+        const { loadModule } = require("./helpers/load-module");
+        let calls = 0;
+        const bridge = loadModule("src/elfWasm.js", {
+            vm: {
+                runInNewContext(script, context, options) {
+                    assert.strictEqual(options.timeout, 10000);
+                    if (!calls++) throw Object.assign(new Error("timeout"), { code: "ERR_SCRIPT_EXECUTION_TIMEOUT" });
+                    return context.call();
+                }
+            }
+        });
+        const data = buildElf32({
+            sections: [{ name: ".data", flags: 3, size: 4 }],
+            symbols: [{ name: "counter", value: 0x20000000, size: 4 }]
+        });
+        const oldSession = bridge.invoke(OP.SESSION_OPEN, {}, packElfAndCompanions(data)).sessionId;
+        const stale = bridge.trackSession(oldSession);
+        assert.throws(() => bridge.invoke(OP.ELF_SYMBOLS, null, data), { code: "ELF_SYMBOL_BUDGET_EXCEEDED" });
+        assert.throws(() => bridge.invoke(OP.SESSION_BIND_SUMMARIZE, { sessionId: oldSession }), {
+            code: "INVALID_SESSION"
+        });
+        const replacement = bridge.trackSession(
+            bridge.invoke(OP.SESSION_OPEN, {}, packElfAndCompanions(data)).sessionId
+        );
+        assert.strictEqual(replacement.sessionId, oldSession);
+        assert.throws(() => stale.sessionId, { code: "INVALID_SESSION" });
+        stale.close();
+        assert.doesNotThrow(() => bridge.invoke(OP.SESSION_BIND_SUMMARIZE, { sessionId: replacement.sessionId }));
+        replacement.close();
+        assert.strictEqual(
+            bridge.decodeElfSymbolsBinary(bridge.invoke(OP.ELF_SYMBOLS, null, data)).symbols[0].name,
+            "counter"
+        );
     });
 
     await scenario("WASM bridge handles C++/Rust demangling, session lifecycle, and packing", () => {

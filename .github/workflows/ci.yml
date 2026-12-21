@@ -41,7 +41,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: resources/probe-rs
-          key: probe-rs-prebuilt-${{ runner.os }}-1.100.0-${{ hashFiles('native/probe-rs/Cargo.toml', 'native/probe-rs/Cargo.lock', 'native/probe-rs/*.patch', 'native/probe-rs/apm32-flash*.c', 'native/probe-rs/src/**', 'src/hardware/native-flash-targets.json', 'resources/probe-rs-targets/**', 'scripts/prepare-probe-rs.js', 'scripts/probe-rs-targets.js', 'scripts/probe-rs-notices.js', 'scripts/build-probe-rs.js', 'scripts/build-apm32-flash.js') }}
+          key: probe-rs-prebuilt-${{ runner.os }}-1.100.0-${{ hashFiles('native/elf-core/Cargo.toml', 'native/elf-core/src/**', 'native/probe-rs/Cargo.toml', 'native/probe-rs/Cargo.lock', 'native/probe-rs/*.patch', 'native/probe-rs/apm32-flash*.c', 'native/probe-rs/src/**', 'src/hardware/native-flash-targets.json', 'resources/probe-rs-targets/**', 'scripts/prepare-probe-rs.js', 'scripts/probe-rs-targets.js', 'scripts/probe-rs-notices.js', 'scripts/build-probe-rs.js', 'scripts/build-apm32-flash.js') }}
       - uses: dtolnay/rust-toolchain@stable
         if: steps.prebuilt-probe-rs.outputs.cache-hit != 'true'
         with:
@@ -301,8 +301,20 @@ jobs:
       - run: npm ci
       - run: |
           node test/elf-wasm-build.test.js
+          node test/elf-analyze.test.js
           node test/dwarf-parse.test.js
           node test/dwarf-budget.test.js
+          node test/elf-worker.test.js
+          node test/flash-image-bounds.test.js
+          node test/runtime-heap-region.test.js
+          node test/runtime-write-plan.test.js
+      - name: Upload tested ELF parser
+        uses: actions/upload-artifact@v7
+        with:
+          name: tested-elf-wasm
+          path: resources/elf-wasm/
+          if-no-files-found: error
+          retention-days: 7
       - name: Upload failure diagnostics
         if: failure()
         uses: actions/upload-artifact@v7

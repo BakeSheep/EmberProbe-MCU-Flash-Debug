@@ -18,6 +18,48 @@ const { parseLine } = require("../src/openocdRunner");
 
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-image-bounds-"));
 try {
+    scenario("Read only ELF32 fields from padded tables and validate the original file extent", () => {
+        const { loadModule } = require("./helpers/load-module");
+        const { elfLoadPlan: inspect } = loadModule("src/services/flashImageBounds.js", {
+            fs: {
+                ...fs,
+                readSync(fd, buffer, offset, length, position) {
+                    assert(length <= 52, "padded entries must be read individually");
+                    return fs.readSync(fd, buffer, offset, length, position);
+                }
+            }
+        });
+        const file = path.join(directory, "wide-tables.elf");
+        const address = 0x08000000;
+        const original = buildElf32({
+            sections: [{ name: ".text", flags: 6, addr: address, offset: 128, size: 4 }],
+            programHeaders: [{ type: 0 }, { offset: 128, vaddr: address, paddr: address, filesz: 4 }]
+        });
+        const header = readElf32Header(original);
+        const stride = 65535;
+        const phoff = original.length;
+        const shoff = phoff + stride * header.phnum;
+        const padded = Buffer.alloc(shoff + stride * header.shnum);
+        original.copy(padded);
+        padded.writeUInt32LE(phoff, 28);
+        padded.writeUInt32LE(shoff, 32);
+        padded.writeUInt16LE(stride, 42);
+        padded.writeUInt16LE(stride, 46);
+        for (const [start, dest, count, width] of [
+            [header.phoff, phoff, header.phnum, 32],
+            [header.shoff, shoff, header.shnum, 40]
+        ]) {
+            for (let i = 0; i < count; i++)
+                original.copy(padded, dest + i * stride, start + i * width, start + (i + 1) * width);
+        }
+        fs.writeFileSync(file, padded);
+        assert.deepStrictEqual(inspect(file).sectionRanges, [[address, address + 4]]);
+        fs.truncateSync(file, padded.length - 1);
+        assert.throws(() => inspect(file), /Invalid ELF load section table/);
+        fs.truncateSync(file, shoff - 1);
+        assert.throws(() => inspect(file), /Invalid ELF load segment table/);
+    });
+
     scenario("Use ELF physical load addresses including SRAM data and ignore BSS", () => {
         assert(requiresFlashBounds("gigadevice/gd32f30x-3072.cfg"));
         assert(requiresFlashBounds("artery/at32f4x-1024.cfg"));

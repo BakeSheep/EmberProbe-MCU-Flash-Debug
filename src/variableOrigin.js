@@ -7,7 +7,7 @@
 
 // Segment-anchored so a project folder such as C:/Work/Drivers-demo is not matched.
 const RUNTIME_PATH =
-    /(?:^|\/)(?:newlib(?:-cygwin|-nano)?|libgcc|libstdc\+\+(?:-v3)?|libsupc\+\+|picolibc|libc|libm|microlib|arm-none-eabi|gcc-arm[^/]*|arm-gnu-toolchain[^/]*|armclang|armcc|riscv(?:32|64)?-[^/]+|xtensa-[^/]+)(?:\/|$)/;
+    /(?:^|\/)(?:newlib(?:-cygwin|-nano)?|libgcc|libstdc\+\+(?:-v3)?|libsupc\+\+|picolibc|libc|libm|microlib|arm-none-eabi|gcc-arm[^/]*|arm-gnu-toolchain[^/]*|armclang|armcc|(?:riscv(?:32|64)?|xtensa)-(?:none|unknown|esp|esp32(?:s[23])?)-(?:elf|embed|eabi)\/(?:lib|include|libexec|sysroot))(?:\/|$)/;
 const RTOS_PATH =
     /(?:^|\/)(?:freertos(?:-kernel)?|cmsis_rtos(?:_v2)?|cmsis-rtos2?|threadx|azure_rtos|rt-thread|rtthread|ucos[^/]*|micrium|zephyr|rtx[45]?)(?:\/|$)|(?:^|\/)cmsis_os2?\.c$/;
 const MIDDLEWARE_PATH =

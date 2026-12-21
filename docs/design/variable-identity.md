@@ -23,7 +23,7 @@ ELF/DWARF 诊断说明随界面所选语言显示为中文或英文，切换语�
 分类在扩展侧完成（`src/variableOrigin.js`），每个符号得到 `origin`：`user`、`vendor`、`rtos`、`middleware` 或 `runtime`。依据按优先级排列：
 
 1. **源文件路径**：DWARF 编译单元的 `DW_AT_name`（相对路径与 `DW_AT_comp_dir` 拼接）。路径按目录段匹配，项目所在目录名不会误判。
-   - `runtime`：`newlib`、`libgcc`、`libstdc++`、`picolibc`、`arm-none-eabi`、`riscv*-*`、`xtensa-*` 等工具链目录。
+   - `runtime`：`newlib`、`libgcc`、`libstdc++`、`picolibc`、`arm-none-eabi` 以及 `riscv32-unknown-elf/lib`、`xtensa-esp32s3-elf/include` 等工具链目录。RISC-V 和 Xtensa 需要匹配工具链目标名和其下的库、头文件或 sysroot 目录，项目名中的架构前缀不能单独决定变量来源。
    - `rtos`：`FreeRTOS`、`CMSIS_RTOS(_V2)`、`ThreadX`/`AZURE_RTOS`、`RT-Thread`、`uC/OS`、`Zephyr`、`RTX` 目录及 `cmsis_os*.c`。
    - `middleware`：`Middlewares`、`Third_Party`、`USB_DEVICE`/`USB_HOST`、`FATFS`、`LWIP`、`SEGGER`、`TouchGFX`、`LVGL`、`TinyUSB` 等。
    - `vendor`：`CMSIS`、`*_HAL_Driver`、`*_StdPeriph_Driver`、`nrfx`、`mcux-sdk` 与 `esp-idf/components` 官方组件目录，以及只含生成对象或厂商启动/外设驱动的文件：`stm32*_hal*.c`、`stm32*_it.c`、`*_hal_msp.c`、`*_hal_timebase*.c`、`ch32v*` 外设驱动、`core_riscv.c`、`system_<厂商>*.c`、`syscalls.c`、`sysmem.c`、`fsl_*.c` 等。
@@ -38,5 +38,12 @@ ELF/DWARF 诊断说明随界面所选语言显示为中文或英文，切换语�
 ELF32 头/节表/符号表解析、DWARF v2–v5 调试信息解析与类型/复合布局/运行时布局求解、Intel HEX 烧录边界解析以及 Itanium C++ / Rust 符号反修饰均统一收口在共享纯 Rust 核心库 `native/elf-core/`（基于 `object`、`gimli`、`ihex`、`cpp_demangle`、`rustc-demangle`、`flate2` 与 `ruzstd`）。ELF32 与加载映像解析支持 32 位小端 ARM（`EM_ARM`）、RISC-V（`EM_RISCV`）和 Xtensa（`EM_XTENSA`）目标架构：
 
 - **扩展侧（Node.js 18+）**：`native/elf-wasm/` 将 `emberprobe-elf-core` 编译为零外部导入（0 host imports）的 WebAssembly 模块，由 `scripts/build-elf-wasm.js` 与 `scripts/verify-elf-wasm.js` 产出并校验 `resources/elf-wasm/emberprobe_elf_wasm.wasm`、`manifest.json` 与 `THIRD_PARTY_NOTICES.txt`。`src/elfWasm.js` 同步按需实例化 WASM；`src/elfWorker.js` 与 `src/dwarf.js` 在 WASM 线性内存中持有有状态 DWARF 会话，按需返回变量类型摘要与单个变量的复合/运行时布局，避免向 JS 序列化整张 DIE 映射表。符号解析仅对 ARM 清除函数符号的 Thumb 最低位（保留 RISC-V 压缩指令与 Xtensa 奇数指令地址），识别 `_end.._estack`/`_eusrstack`/`__StackTop` 与 `_heap_start.._heap_end` 推导运行时堆/栈区间；DWARF 解析校验 `address_size == 4` 并支持 `DW_AT_MIPS_linkage_name` 回退。
-- **原生采样/烧录侧（`native/probe-rs/`）**：通过 Cargo 路径依赖复用 `emberprobe-elf-core`（仅启用 `elf` 与 `ihex` feature），共享 Cortex-M ARM ELF32（`EM_ARM`）节/段校验、常规 RAM 内的 `_end.._estack` 堆/栈范围提取以及 Intel HEX 严格校验规则。
+- **原生采样/烧录侧（`native/probe-rs/`）**：通过 Cargo 路径依赖复用 `emberprobe-elf-core`（仅启用 `elf` 与 `ihex` feature），共享 Cortex-M ARM ELF32（`EM_ARM`）节/段校验、常规 RAM 内的堆区和栈顶边界校验以及 Intel HEX 严格校验规则。
 - **安全预算与宿主边界**：全局 DIE（200 万）、CU（2 万）、缩写/属性、zlib/zstd 解压字节（含 RFC 8878 帧窗/内容上限预检）与单 CU 原子回滚（`DWARF_PARTIAL`）均在 Rust 内强制执行；Split DWARF `.dwo` 文件路径校验与磁盘读取保留在 JS 宿主侧（`src/dwarf/files.js`），WASM 模块本身不具备文件系统或系统调用权限。
+
+### 解析预算和恢复
+
+- 每个 WASM 实例的线性内存最多 512 MiB，独立于 Worker 的 V8 老生代上限。校验脚本直接检查模块的内存声明。超时或陷阱后丢弃实例，旧会话句柄不能访问新实例中编号相同的会话。
+- 宿主从创建 Worker 到收到元数据最多等待 10 秒。符号和函数分块传输完成后，再给 DWARF 解析及其摘要传输 30 秒。超时会终止 Worker，下一次加载可重试。同步主线程的符号解析通过 V8 对固定函数调用施加 10 秒超时。相同名称的符号按组、地址和大小去重，保留地址相同但大小不同的歧义标记。
+- GDB 加载计划保留原文件中的表跨度校验。每张表最多 4096 项，分别只读取每项的 32 字节程序头与 40 字节节头，合计不超过 288 KiB。读取后再调整传入 WASM 的表步长，大文件中的填充字节不参与分配。
+- 显式堆区和仅凭栈顶推断的区域按[动态写入规则](dynamic-variable-writes.md)分别判定权限。

@@ -178,7 +178,12 @@ async function run(port, filePath, generation = 0) {
     } catch (error) {
         port.postMessage({
             type: "failed",
-            error: { code: error.code === "ELF_TOO_LARGE" ? error.code : "ELF_READ_FAILED", message: error.message }
+            error: {
+                code: ["ELF_TOO_LARGE", "ELF_SYMBOL_BUDGET_EXCEEDED"].includes(error.code)
+                    ? error.code
+                    : "ELF_READ_FAILED",
+                message: error.message
+            }
         });
     }
 }
