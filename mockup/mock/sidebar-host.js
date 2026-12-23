@@ -82,11 +82,21 @@
             claude: "installed",
             codex: "outdated",
             gemini: "notInstalled",
+            grokbuild: "notInstalled",
             opencode: "notInstalled",
             cursor: "notInstalled",
             antigravity: "notInstalled",
+            copilotCli: "notInstalled",
             dsh: "notInstalled",
-            workbuddy: "notInstalled"
+            kimi: "notInstalled",
+            mcode: "notInstalled",
+            workbuddy: "notInstalled",
+            codebuddy: "notInstalled",
+            hermes: "notInstalled",
+            pi: "notInstalled",
+            omp: "notInstalled",
+            zcode: "notInstalled",
+            qoder: "notInstalled"
         };
         var MCP_ACTIONS = {
             notInstalled: ["install"],

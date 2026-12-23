@@ -1023,11 +1023,21 @@ module.exports = Object.freeze({
     "mcp.client.claude": "Claude Code",
     "mcp.client.codex": "Codex",
     "mcp.client.gemini": "Gemini CLI",
+    "mcp.client.grokbuild": "Grok Build",
     "mcp.client.opencode": "OpenCode",
     "mcp.client.cursor": "Cursor",
     "mcp.client.antigravity": "Antigravity",
+    "mcp.client.copilotCli": "GitHub Copilot CLI",
     "mcp.client.dsh": "DeepSeek Harness (DSH)",
+    "mcp.client.kimi": "Kimi Code",
+    "mcp.client.mcode": "MiniMax Code",
     "mcp.client.workbuddy": "WorkBuddy",
+    "mcp.client.codebuddy": "CodeBuddy CLI",
+    "mcp.client.hermes": "Hermes Agent",
+    "mcp.client.pi": "Pi",
+    "mcp.client.omp": "Oh My Pi",
+    "mcp.client.zcode": "ZCode",
+    "mcp.client.qoder": "Qoder CLI",
     "mcp.client.json": "其他客户端",
     "mcp.method.cursor": "打开 Cursor 安装链接",
     "mcp.method.json": "复制 mcpServers JSON 到剪贴板",
@@ -1076,6 +1086,26 @@ module.exports = Object.freeze({
         "已复制 WorkBuddy 配置。将 mcpServers.emberprobe 合并到生效的 WorkBuddy MCP 配置，再到连接器中启用 EmberProbe。",
     "mcp.configCopied.dsh":
         "DSH 配置已复制：保存为 emberprobe.cordis.yml，再运行 dsh web --patch <文件路径>；请在 EmberProbe 中启用当前工作区的 Agent 访问",
+    "mcp.configCopied.grokbuild":
+        "Grok Build TOML 已复制：将 mcp_servers.emberprobe 合并到 ~/.grok/config.toml，保留其他条目。请在 EmberProbe 中启用 Agent 访问",
+    "mcp.configCopied.copilotCli":
+        "GitHub Copilot CLI JSON 已复制：将 mcpServers.emberprobe 合并到 $COPILOT_HOME/mcp-config.json（默认 ~/.copilot/mcp-config.json），保留其他条目。请在 EmberProbe 中启用 Agent 访问",
+    "mcp.configCopied.kimi":
+        "Kimi Code JSON 已复制：将 mcpServers.emberprobe 合并到 $KIMI_CODE_HOME/mcp.json（默认 ~/.kimi-code/mcp.json），保留其他条目。请在 EmberProbe 中启用 Agent 访问",
+    "mcp.configCopied.mcode":
+        "MiniMax Code JSON 已复制：将 mcpServers.emberprobe 合并到 ~/.minimax/mcp.json（或 MINIMAX_DATA_DIR/mcp.json），保留其他条目。请在 EmberProbe 中启用 Agent 访问",
+    "mcp.configCopied.codebuddy":
+        "CodeBuddy CLI JSON 已复制：将 mcpServers.emberprobe 合并到生效的 ~/.codebuddy/.mcp.json、mcp.json 或 ~/.codebuddy.json，保留其他条目。请在 EmberProbe 中启用 Agent 访问",
+    "mcp.configCopied.hermes":
+        "Hermes Agent YAML 已复制：将 mcp_servers.emberprobe 合并到 Hermes 的 config.yaml（默认 ~/.hermes/config.yaml，Windows 为 %LOCALAPPDATA%\\hermes\\config.yaml），保留其他条目。请在 EmberProbe 中启用 Agent 访问",
+    "mcp.configCopied.pi":
+        "Pi JSON 已复制：将 mcpServers.emberprobe 合并到 ~/.pi/agent/mcp.json（或 $PI_CODING_AGENT_DIR/mcp.json），保留其他条目。请在 EmberProbe 中启用 Agent 访问",
+    "mcp.configCopied.omp":
+        "Oh My Pi JSON 已复制：将 mcpServers.emberprobe 合并到当前配置目录下的 mcp.json（默认 ~/.omp/agent/mcp.json），保留其他条目。请在 EmberProbe 中启用 Agent 访问",
+    "mcp.configCopied.zcode":
+        "ZCode JSON 已复制：将 mcp.servers.emberprobe 合并到 ~/.zcode/cli/config.json，保留其他条目。请在 EmberProbe 中启用 Agent 访问",
+    "mcp.configCopied.qoder":
+        "Qoder CLI JSON 已复制：将 mcpServers.emberprobe 合并到 ~/.qoder/settings.json 或 ~/.qoder-cn/settings.json，保留其他条目。请在 EmberProbe 中启用 Agent 访问",
     "live.elfFirst": "请先在侧栏选择 ELF 固件",
     "live.elfReadFail": "无法读取 ELF：{path}",
     "live.elfTooLarge": "ELF 超过 {limit} MiB 安全上限，已拒绝解析：{path}",

@@ -4,7 +4,13 @@ const jsonc = require("jsonc-parser");
 const YAML = require("yaml");
 const { parseForESLint, getStaticTOMLValue } = require("toml-eslint-parser");
 const { scenario } = require("./helpers/scenario");
-const { editConfig, readEntry, removeConfig, yamlTargets } = require("../src/services/mcpConfigEdits");
+const {
+    editConfig,
+    isConfigUpToDate,
+    readEntry,
+    removeConfig,
+    yamlTargets
+} = require("../src/services/mcpConfigEdits");
 const { configSnippet } = require("../src/services/mcpClientConfig");
 
 const spec = { command: "C:\\Program Files\\Code.exe", args: ["C:\\用户\\mcp.js"], env: { ELECTRON_RUN_AS_NODE: "1" } };
@@ -170,13 +176,34 @@ scenario("Update an existing DSH server by name, retaining its id and custom opt
 });
 
 scenario("Read the EmberProbe entry and nothing else", () => {
-    for (const client of ["claude", "cursor", "gemini", "antigravity", "opencode", "codex", "dsh"]) {
+    for (const client of [
+        "claude",
+        "cursor",
+        "gemini",
+        "grokbuild",
+        "antigravity",
+        "copilotCli",
+        "opencode",
+        "codex",
+        "dsh",
+        "kimi",
+        "mcode",
+        "workbuddy",
+        "codebuddy",
+        "hermes",
+        "pi",
+        "omp",
+        "zcode",
+        "qoder"
+    ]) {
         assert.strictEqual(readEntry(client, ""), undefined, client);
         const source = snippet(client === "cursor" ? "json" : client);
         assert.ok(readEntry(client, editConfig(client, "", source)), client);
     }
+    assert.strictEqual(readEntry("antigravity", "   \n"), undefined);
     assert.strictEqual(readEntry("claude", '{"mcpServers":{"other":{}}}'), undefined);
     assert.throws(() => readEntry("json", ""), /No configuration file adapter/);
+    assert.throws(() => readEntry("claude", '{"mcpServers":[]}'), /JSON/);
     assert.throws(
         () => readEntry("claude", '{"secret":"DO_NOT_ECHO",broken}'),
         (error) => {
@@ -336,6 +363,220 @@ scenario("Remove stale ELECTRON_RUN_AS_NODE when upgrading to a native node.exe 
     assert.strictEqual(dshEntry.config.command, nodeSpec.command);
     assert.ok(!Object.hasOwn(dshEntry.config, "env"));
     assert.strictEqual(editConfig("dsh", dshUpgraded, nodeSnippet("dsh")), dshUpgraded);
+});
+
+scenario(
+    "Preserve client-specific JSON semantics for Copilot CLI, Kimi, CodeBuddy, OMP, ZCode, Qoder, WorkBuddy and Antigravity",
+    () => {
+        // Copilot CLI: default tools on fresh install, preserve user tools and JSONC comments on upgrade.
+        const copilotFresh = editConfig("copilotCli", "", snippet("copilotCli"));
+        assert.deepStrictEqual(jsonc.parse(copilotFresh).mcpServers.emberprobe.tools, ["*"]);
+        const copilotCustom =
+            '{\n  // Copilot CLI\n  "mcpServers": {\n    "emberprobe": {"type": "http", "url": "https://old", "tools": ["chip_read"], "timeout": 5000},\n  },\n}\n';
+        const copilotMerged = editConfig("copilotCli", copilotCustom, snippet("copilotCli"));
+        assert.ok(copilotMerged.includes("// Copilot CLI"));
+        const copilotEntry = jsonc.parse(copilotMerged).mcpServers.emberprobe;
+        assert.strictEqual(copilotEntry.type, "local");
+        assert.deepStrictEqual(copilotEntry.tools, ["chip_read"]);
+        assert.strictEqual(copilotEntry.timeout, 5000);
+        assert.ok(!Object.hasOwn(copilotEntry, "url"));
+        assert.strictEqual(isConfigUpToDate("copilotCli", copilotMerged, snippet("copilotCli")), true);
+
+        // Kimi Code: strip type/transport/url when switching to stdio and keep toolTimeoutMs.
+        const kimiBefore = JSON.stringify({
+            custom: "keep",
+            mcpServers: {
+                emberprobe: { transport: "sse", type: "sse", url: "https://old", enabled: false, toolTimeoutMs: 1234 }
+            }
+        });
+        const kimiMerged = JSON.parse(editConfig("kimi", kimiBefore, snippet("kimi")));
+        assert.strictEqual(kimiMerged.custom, "keep");
+        assert.strictEqual(kimiMerged.mcpServers.emberprobe.enabled, true);
+        assert.strictEqual(kimiMerged.mcpServers.emberprobe.toolTimeoutMs, 1234);
+        assert.ok(!Object.hasOwn(kimiMerged.mcpServers.emberprobe, "type"));
+        assert.ok(!Object.hasOwn(kimiMerged.mcpServers.emberprobe, "transport"));
+        assert.ok(!Object.hasOwn(kimiMerged.mcpServers.emberprobe, "url"));
+
+        // MiniMax Code & Pi: write type: stdio + enabled: true and preserve native options.
+        for (const client of ["mcode", "pi"]) {
+            const before = JSON.stringify({
+                autoEnableCodemode: false,
+                mcpServers: { emberprobe: { command: "old", enabled: false, exposure: "direct", timeout: 30 } }
+            });
+            const merged = JSON.parse(editConfig(client, before, snippet(client)));
+            assert.strictEqual(merged.autoEnableCodemode, false);
+            assert.strictEqual(merged.mcpServers.emberprobe.type, "stdio");
+            assert.strictEqual(merged.mcpServers.emberprobe.enabled, true);
+            assert.strictEqual(merged.mcpServers.emberprobe.exposure, "direct");
+            assert.strictEqual(merged.mcpServers.emberprobe.timeout, 30);
+        }
+
+        // CodeBuddy CLI: handle null mcpServers, JSONC comments, and disabledMcpServers cleanup.
+        const cbNull = editConfig("codebuddy", '{"mcpServers": null, "projects": {}}', snippet("codebuddy"));
+        assert.strictEqual(jsonc.parse(cbNull).mcpServers.emberprobe.type, "stdio");
+        assert.deepStrictEqual(jsonc.parse(cbNull).projects, {});
+        const cbDisabled =
+            '{\n  // user config\n  "disabledMcpServers": ["emberprobe", "other"],\n  "mcpServers": {"emberprobe": ' +
+            JSON.stringify(JSON.parse(snippet("codebuddy")).mcpServers.emberprobe) +
+            "},\n}\n";
+        assert.strictEqual(isConfigUpToDate("codebuddy", cbDisabled, snippet("codebuddy")), false);
+        const cbEnabled = editConfig("codebuddy", cbDisabled, snippet("codebuddy"));
+        assert.ok(cbEnabled.includes("// user config"));
+        assert.deepStrictEqual(jsonc.parse(cbEnabled).disabledMcpServers, ["other"]);
+        assert.strictEqual(isConfigUpToDate("codebuddy", cbEnabled, snippet("codebuddy")), true);
+        assert.throws(() => editConfig("codebuddy", '{"disabledMcpServers": {}}', snippet("codebuddy")), /JSON/);
+
+        // Oh My Pi: clean disabledServers and enabledServers on edit and remove.
+        const ompBefore = JSON.stringify({
+            disabledServers: ["emberprobe", "other"],
+            enabledServers: ["emberprobe"],
+            mcpServers: { emberprobe: JSON.parse(snippet("omp")).mcpServers.emberprobe }
+        });
+        assert.strictEqual(isConfigUpToDate("omp", ompBefore, snippet("omp")), false);
+        const ompEnabled = editConfig("omp", ompBefore, snippet("omp"));
+        assert.deepStrictEqual(JSON.parse(ompEnabled).disabledServers, ["other"]);
+        assert.deepStrictEqual(JSON.parse(ompEnabled).enabledServers, []);
+        assert.strictEqual(isConfigUpToDate("omp", ompEnabled, snippet("omp")), true);
+        const ompRemoved = JSON.parse(
+            removeConfig(
+                "omp",
+                JSON.stringify({
+                    disabledServers: ["emberprobe"],
+                    enabledServers: ["emberprobe"],
+                    mcpServers: { emberprobe: { command: "x" } }
+                })
+            )
+        );
+        assert.deepStrictEqual(ompRemoved.disabledServers, []);
+        assert.deepStrictEqual(ompRemoved.enabledServers, []);
+        assert.deepStrictEqual(ompRemoved.mcpServers, {});
+
+        // ZCode: nested mcp.servers object while preserving sibling keys and rejecting invalid containers.
+        const zcodeBefore = JSON.stringify({
+            hooks: { post: "keep" },
+            mcp: { version: 2, servers: { other: { command: "keep" }, emberprobe: { command: "old", enabled: false } } }
+        });
+        const zcodeMerged = JSON.parse(editConfig("zcode", zcodeBefore, snippet("zcode")));
+        assert.deepStrictEqual(zcodeMerged.hooks, { post: "keep" });
+        assert.strictEqual(zcodeMerged.mcp.version, 2);
+        assert.strictEqual(zcodeMerged.mcp.servers.other.command, "keep");
+        assert.strictEqual(zcodeMerged.mcp.servers.emberprobe.enabled, true);
+        assert.strictEqual(zcodeMerged.mcp.servers.emberprobe.command, spec.command);
+        const zcodeRemoved = JSON.parse(removeConfig("zcode", JSON.stringify(zcodeMerged)));
+        assert.deepStrictEqual(zcodeRemoved.mcp.servers, { other: { command: "keep" } });
+        assert.throws(() => editConfig("zcode", '{"mcp": []}', snippet("zcode")), /JSON/);
+        assert.throws(() => editConfig("zcode", '{"mcp": {"servers": []}}', snippet("zcode")), /JSON/);
+
+        // Qoder CLI: JSONC comments, clear transport, preserve cwd/timeout/includeTools/disabled.
+        const qoderBefore =
+            '{\n  // qoder settings\n  "model": {"name": "auto"},\n  "mcpServers": {"emberprobe": {"transport": "sse", "url": "https://old", "cwd": "/work", "timeout": 12000, "disabled": true, "includeTools": ["chip_read"]}},\n}\n';
+        const qoderMerged = editConfig("qoder", qoderBefore, snippet("qoder"));
+        assert.ok(qoderMerged.includes("// qoder settings"));
+        const qoderEntry = jsonc.parse(qoderMerged).mcpServers.emberprobe;
+        assert.strictEqual(qoderEntry.type, "stdio");
+        assert.strictEqual(qoderEntry.cwd, "/work");
+        assert.strictEqual(qoderEntry.timeout, 12000);
+        assert.strictEqual(qoderEntry.disabled, true);
+        assert.deepStrictEqual(qoderEntry.includeTools, ["chip_read"]);
+        assert.ok(!Object.hasOwn(qoderEntry, "transport") && !Object.hasOwn(qoderEntry, "url"));
+
+        // Antigravity: strip legacy serverUrl and re-enable disabled: true.
+        const agyBefore = JSON.stringify({
+            mcpServers: { emberprobe: { serverUrl: "https://old", disabled: true, custom: 1 } }
+        });
+        const agyMerged = JSON.parse(editConfig("antigravity", agyBefore, snippet("antigravity")));
+        assert.strictEqual(agyMerged.mcpServers.emberprobe.disabled, false);
+        assert.strictEqual(agyMerged.mcpServers.emberprobe.custom, 1);
+        assert.ok(!Object.hasOwn(agyMerged.mcpServers.emberprobe, "serverUrl"));
+
+        // WorkBuddy: refuse connector-managed entry and clear disabled on normal entry.
+        const wbConnector = JSON.stringify({
+            mcpServers: { emberprobe: { url: "https://connector", managedBy: "connector" } }
+        });
+        assert.throws(() => editConfig("workbuddy", wbConnector, snippet("workbuddy")), /WorkBuddy connector/);
+        assert.throws(() => removeConfig("workbuddy", wbConnector), /WorkBuddy connector/);
+        const wbDisabled = JSON.stringify({ mcpServers: { emberprobe: { command: "old", disabled: true } } });
+        const wbMerged = JSON.parse(editConfig("workbuddy", wbDisabled, snippet("workbuddy")));
+        assert.ok(!Object.hasOwn(wbMerged.mcpServers.emberprobe, "disabled"));
+    }
+);
+
+scenario("Edit and remove Grok Build TOML including HTTP header tables", () => {
+    const original =
+        '[models]\ndefault = "grok-4.7"\n\n[mcp_servers.emberprobe]\nurl = "https://old"\n\n[mcp_servers.emberprobe.headers]\nAuthorization = "Bearer old"\n\n[mcp_servers.other]\ncommand = "keep"\n';
+    const next = editConfig("grokbuild", original, snippet("grokbuild"));
+    const parsed = parseToml(next);
+    assert.strictEqual(parsed.models.default, "grok-4.7");
+    assert.strictEqual(parsed.mcp_servers.emberprobe.command, spec.command);
+    assert.ok(!Object.hasOwn(parsed.mcp_servers.emberprobe, "url"));
+    assert.ok(!Object.hasOwn(parsed.mcp_servers.emberprobe, "headers"));
+    assert.ok(!Object.hasOwn(parsed.mcp_servers.emberprobe, "tool_timeout_sec"));
+    assert.strictEqual(parsed.mcp_servers.other.command, "keep");
+    assert.strictEqual(editConfig("grokbuild", next, snippet("grokbuild")), next);
+    const removed = parseToml(removeConfig("grokbuild", next));
+    assert.deepStrictEqual(Object.keys(removed.mcp_servers), ["other"]);
+});
+
+scenario("Edit, upgrade and remove Hermes YAML while preserving comments and native fields", () => {
+    const emptyAdded = editConfig("hermes", "# hermes config\n", snippet("hermes"));
+    assert.ok(emptyAdded.startsWith("# hermes config\n"));
+    assert.strictEqual(YAML.parse(emptyAdded).mcp_servers.emberprobe.command, spec.command);
+    assert.strictEqual(editConfig("hermes", emptyAdded, snippet("hermes")), emptyAdded);
+
+    const existing =
+        "# top comment\r\nmodel:\r\n  default: claude\r\nmcp_servers:\r\n  other:\r\n    command: npx\r\n  emberprobe:\r\n    url: https://old\r\n    transport: sse\r\n    headers:\r\n      X-Old: secret\r\n    enabled: false\r\n    timeout: 60 # keep comment\r\n    connect_timeout: 10\r\n    auth: oauth\r\n    env:\r\n      CUSTOM: keep\r\n      EMBERPROBE_WORKSPACE: /old\r\n";
+    const updated = editConfig("hermes", existing, snippet("hermes"));
+    assert.ok(updated.includes("# top comment\r\n"));
+    assert.ok(updated.includes("# keep comment"));
+    const entry = readEntry("hermes", updated);
+    assert.strictEqual(entry.command, spec.command);
+    assert.deepStrictEqual(entry.args, spec.args);
+    assert.strictEqual(entry.enabled, true);
+    assert.strictEqual(entry.timeout, 60);
+    assert.strictEqual(entry.connect_timeout, 10);
+    assert.strictEqual(entry.auth, "oauth");
+    assert.deepStrictEqual(entry.env, { CUSTOM: "keep", ...spec.env });
+    assert.ok(!Object.hasOwn(entry, "url") && !Object.hasOwn(entry, "headers") && !Object.hasOwn(entry, "transport"));
+    assert.strictEqual(editConfig("hermes", updated, snippet("hermes")), updated);
+
+    // Upgrading to a POSIX/native spec without args or env clears stale ELECTRON_RUN_AS_NODE and args.
+    const posixSnippet = configSnippet("hermes", { command: "/s/mcp", args: [], env: {} });
+    const onlyStale = editConfig("hermes", "", snippet("hermes"));
+    const downgraded = editConfig("hermes", onlyStale, posixSnippet);
+    assert.deepStrictEqual(readEntry("hermes", downgraded), { command: "/s/mcp", enabled: true });
+    assert.strictEqual(editConfig("hermes", downgraded, posixSnippet), downgraded);
+
+    // Null mcp_servers header and flow root maps are handled cleanly.
+    const fromNull = editConfig("hermes", "model:\n  default: a\nmcp_servers:\n", posixSnippet);
+    assert.deepStrictEqual(readEntry("hermes", fromNull), { command: "/s/mcp", enabled: true });
+    const fromFlow = editConfig("hermes", "{model: {default: a}}\n", posixSnippet);
+    assert.deepStrictEqual(readEntry("hermes", fromFlow), { command: "/s/mcp", enabled: true });
+
+    // Removal preserves unrelated sections and comments.
+    const removed = removeConfig("hermes", updated);
+    assert.ok(removed.includes("# top comment\r\n"));
+    assert.strictEqual(readEntry("hermes", removed), undefined);
+    assert.strictEqual(YAML.parse(removed).mcp_servers.other.command, "npx");
+    assert.strictEqual(removeConfig("hermes", ""), "");
+    assert.strictEqual(removeConfig("hermes", "model:\n  default: a\n"), "model:\n  default: a\n");
+
+    // Reject malformed YAML, non-maps, duplicate keys, anchors/tags and prototype keys.
+    for (const bad of [
+        "secret: [DO_NOT_ECHO",
+        "- item",
+        "mcp_servers: []",
+        "mcp_servers:\n  emberprobe: []",
+        "mcp_servers:\n  emberprobe:\n    env: []",
+        "mcp_servers:\n  emberprobe: &a\n    command: old",
+        "mcp_servers:\n  emberprobe:\n    command: !custom old",
+        "mcp_servers:\n  __proto__:\n    polluted: true",
+        "mcp_servers:\n  a: {}\n  a: {}"
+    ]) {
+        assert.throws(
+            () => editConfig("hermes", bad, snippet("hermes")),
+            (error) => /Hermes YAML/.test(error.message) && !error.message.includes("DO_NOT_ECHO")
+        );
+    }
 });
 
 console.log("MCP native configuration edit tests passed");

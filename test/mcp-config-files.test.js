@@ -5,6 +5,7 @@ const fsp = require("fs/promises");
 const os = require("os");
 const path = require("path");
 const jsonc = require("jsonc-parser");
+const YAML = require("yaml");
 const { getStaticTOMLValue, parseForESLint } = require("toml-eslint-parser");
 const { scenario } = require("./helpers/scenario");
 const { configSnippet } = require("../src/services/mcpClientConfig");
@@ -33,8 +34,12 @@ async function write(file, text) {
 }
 function readServer(client, text) {
     if (client === "dsh") return yamlTargets(text).targets[0].toJSON().config;
-    if (client === "codex") return getStaticTOMLValue(parseForESLint(text).ast).mcp_servers.emberprobe;
-    return client === "opencode" ? jsonc.parse(text).mcp.emberprobe : JSON.parse(text).mcpServers.emberprobe;
+    if (client === "hermes") return YAML.parse(text).mcp_servers.emberprobe;
+    if (client === "codex" || client === "grokbuild")
+        return getStaticTOMLValue(parseForESLint(text).ast).mcp_servers.emberprobe;
+    if (client === "opencode") return jsonc.parse(text).mcp.emberprobe;
+    if (client === "zcode") return JSON.parse(text).mcp.servers.emberprobe;
+    return jsonc.parse(text).mcpServers.emberprobe;
 }
 function assertClean(home) {
     assert.deepStrictEqual(
@@ -84,7 +89,51 @@ function assertClean(home) {
             for (const [client, env, expected] of [
                 ["claude", { CLAUDE_CONFIG_DIR: custom }, path.join(custom, ".claude.json")],
                 ["codex", { CODEX_HOME: custom }, path.join(custom, "config.toml")],
+                ["grokbuild", {}, path.join(options.home, ".grok", "config.toml")],
+                ["copilotCli", {}, path.join(options.home, ".copilot", "mcp-config.json")],
+                ["copilotCli", { COPILOT_HOME: custom }, path.join(custom, "mcp-config.json")],
+                ["kimi", {}, path.join(options.home, ".kimi-code", "mcp.json")],
+                ["kimi", { KIMI_CODE_HOME: custom }, path.join(custom, "mcp.json")],
+                ["mcode", {}, path.join(options.home, ".minimax", "mcp.json")],
+                ["mcode", { MINIMAX_DATA_DIR: custom }, path.join(custom, "mcp.json")],
+                ["mcode", { MAVIS_DATA_DIR: custom }, path.join(custom, "mcp.json")],
                 ["workbuddy", { WORKBUDDY_CONFIG_DIR: custom }, path.join(custom, "mcp.json")],
+                ["workbuddy", { WORKBUDDY_AI_CONFIG_DIR: custom }, path.join(custom, "mcp.json")],
+                ["codebuddy", {}, path.join(options.home, ".codebuddy", ".mcp.json")],
+                ["codebuddy", { CODEBUDDY_CONFIG_DIR: custom }, path.join(custom, ".mcp.json")],
+                ["hermes", { HERMES_HOME: custom }, path.join(custom, "config.yaml")],
+                ["pi", {}, path.join(options.home, ".pi", "agent", "mcp.json")],
+                ["pi", { PI_CODING_AGENT_DIR: custom }, path.join(custom, "mcp.json")],
+                ["omp", {}, path.join(options.home, ".omp", "agent", "mcp.json")],
+                [
+                    "omp",
+                    { OMP_PROFILE: "work" },
+                    path.join(options.home, ".omp", "profiles", "work", "agent", "mcp.json")
+                ],
+                [
+                    "omp",
+                    { PI_PROFILE: "team" },
+                    path.join(options.home, ".omp", "profiles", "team", "agent", "mcp.json")
+                ],
+                [
+                    "omp",
+                    { PI_CONFIG_DIR: ".custom-omp", OMP_PROFILE: "dev" },
+                    path.join(options.home, ".custom-omp", "profiles", "dev", "agent", "mcp.json")
+                ],
+                ["omp", { PI_CODING_AGENT_DIR: custom }, path.join(custom, "mcp.json")],
+                [
+                    "omp",
+                    {
+                        OMP_PROFILE: "default",
+                        PI_PROFILE: "team",
+                        PI_CODING_AGENT_DIR: path.join(options.home, ".omp", "profiles", "team", "agent")
+                    },
+                    path.join(options.home, ".omp", "agent", "mcp.json")
+                ],
+                ["zcode", {}, path.join(options.home, ".zcode", "cli", "config.json")],
+                ["qoder", {}, path.join(options.home, ".qoder", "settings.json")],
+                ["qoder", { QODER_CONFIG_DIR: custom }, path.join(custom, "settings.json")],
+                ["qoder", { QODERCN_CONFIG_DIR: custom }, path.join(custom, "settings.json")],
                 [
                     "opencode",
                     { OPENCODE_CONFIG: path.join(custom, "special.jsonc") },
@@ -93,6 +142,19 @@ function assertClean(home) {
                 ["opencode", { XDG_CONFIG_HOME: custom }, path.join(custom, "opencode", "opencode.json")]
             ])
                 assert.deepStrictEqual((await configTargets(client, { ...options, env })).targets, [expected]);
+
+            assert.deepStrictEqual((await configTargets("hermes", { ...options, platform: "linux" })).targets, [
+                path.join(options.home, ".hermes", "config.yaml")
+            ]);
+            assert.deepStrictEqual((await configTargets("hermes", { ...options, platform: "win32" })).targets, [
+                path.join(options.home, "AppData", "Local", "hermes", "config.yaml")
+            ]);
+            assert.deepStrictEqual(
+                (await configTargets("hermes", { ...options, platform: "win32", env: { LOCALAPPDATA: custom } }))
+                    .targets,
+                [path.join(custom, "hermes", "config.yaml")]
+            );
+
             const dsh = await configTargets("dsh", { ...options, env: { DSH_HOME: custom } });
             assert.deepStrictEqual(
                 dsh.targets,
@@ -100,14 +162,86 @@ function assertClean(home) {
             );
             for (const [client, env] of [
                 ["codex", { CODEX_HOME: "relative" }],
+                ["copilotCli", { COPILOT_HOME: "relative" }],
+                ["kimi", { KIMI_CODE_HOME: "relative" }],
+                ["mcode", { MINIMAX_DATA_DIR: "relative" }],
+                ["mcode", { MAVIS_DATA_DIR: "relative" }],
                 ["workbuddy", { WORKBUDDY_CONFIG_DIR: "relative" }],
+                ["workbuddy", { WORKBUDDY_AI_CONFIG_DIR: "relative" }],
+                ["codebuddy", { CODEBUDDY_CONFIG_DIR: "relative" }],
+                ["hermes", { HERMES_HOME: "relative" }],
+                ["pi", { PI_CODING_AGENT_DIR: "relative" }],
+                ["omp", { PI_CODING_AGENT_DIR: "relative" }],
+                ["qoder", { QODER_CONFIG_DIR: "relative" }],
+                ["qoder", { QODERCN_CONFIG_DIR: "relative" }],
                 ["opencode", { OPENCODE_CONFIG: "relative.json" }]
             ]) {
                 await assert.rejects(configTargets(client, { ...options, env }), /absolute paths/);
             }
+            for (const profile of ["../escape", "BadCase", "CON", "com1.txt", "a."]) {
+                await assert.rejects(
+                    configTargets("omp", { ...options, env: { OMP_PROFILE: profile } }),
+                    /Invalid Oh My Pi profile/
+                );
+            }
+            await assert.rejects(
+                configTargets("omp", { ...options, env: { PI_CONFIG_DIR: "../escape" } }),
+                /stay inside the home directory/
+            );
             await assert.rejects(configTargets("json", options), /No configuration file adapter/);
             await assert.rejects(configTargets("toString", options), /No configuration file adapter/);
         });
+
+        await scenario(
+            "Follow CodeBuddy precedence, absent guards, and Qoder/WorkBuddy edition auto-detection",
+            async () => {
+                const options = fixture();
+                const legacy = path.join(options.home, ".codebuddy.json");
+                const deprecated = path.join(options.home, ".codebuddy", "mcp.json");
+                const recommended = path.join(options.home, ".codebuddy", ".mcp.json");
+                const cbSnippet = configSnippet("codebuddy", spec);
+                await write(legacy, '{"mcpServers":{}}');
+                assert.deepStrictEqual((await configTargets("codebuddy", options)).targets, [legacy]);
+
+                // Creating a higher-priority CodeBuddy file between preview and commit aborts cleanly.
+                const pending = await prepareClientInstall("codebuddy", cbSnippet, options);
+                await write(deprecated, '{"mcpServers":{}}');
+                await assert.rejects(commitClientInstall(pending), /configuration changed/);
+                assert.strictEqual(await fsp.readFile(legacy, "utf8"), '{"mcpServers":{}}');
+
+                assert.deepStrictEqual((await configTargets("codebuddy", options)).targets, [deprecated]);
+                await write(recommended, '{"disabledMcpServers":["emberprobe"],"mcpServers":{}}');
+                assert.deepStrictEqual((await configTargets("codebuddy", options)).targets, [recommended]);
+                await commitClientInstall(await prepareClientInstall("codebuddy", cbSnippet, options));
+                assert.deepStrictEqual(JSON.parse(await fsp.readFile(recommended, "utf8")).disabledMcpServers, []);
+                assert.strictEqual((await clientStatus("codebuddy", cbSnippet, options)).state, "installed");
+
+                // Qoder auto-detects ~/.qoder-cn when present alone, and targets both editions when both exist.
+                const qoderOnlyCn = fixture();
+                fs.mkdirSync(path.join(qoderOnlyCn.home, ".qoder-cn"));
+                assert.deepStrictEqual((await configTargets("qoder", qoderOnlyCn)).targets, [
+                    path.join(qoderOnlyCn.home, ".qoder-cn", "settings.json")
+                ]);
+                fs.mkdirSync(path.join(qoderOnlyCn.home, ".qoder"));
+                assert.deepStrictEqual((await configTargets("qoder", qoderOnlyCn)).targets, [
+                    path.join(qoderOnlyCn.home, ".qoder", "settings.json"),
+                    path.join(qoderOnlyCn.home, ".qoder-cn", "settings.json")
+                ]);
+
+                // WorkBuddy auto-detects ~/.workbuddy-ai when present alone, and targets both when both exist.
+                const wbAi = fixture();
+                fs.mkdirSync(path.join(wbAi.home, ".workbuddy-ai"));
+                assert.deepStrictEqual((await configTargets("workbuddy", wbAi)).targets, [
+                    path.join(wbAi.home, ".workbuddy-ai", "mcp.json")
+                ]);
+                fs.mkdirSync(path.join(wbAi.home, ".workbuddy"));
+                assert.deepStrictEqual((await configTargets("workbuddy", wbAi)).targets, [
+                    path.join(wbAi.home, ".workbuddy", "mcp.json"),
+                    path.join(wbAi.home, ".workbuddy-ai", "mcp.json")
+                ]);
+                assertClean(options.home);
+            }
+        );
 
         await scenario("Prefer an existing WorkBuddy .mcp.json and preserve its JSONC settings", async () => {
             const options = fixture();

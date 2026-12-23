@@ -774,7 +774,27 @@ function cursorApi() {
             const result = await registration.installClient();
             assert.deepStrictEqual(
                 state.picks.map((pick) => pick.client),
-                ["claude", "codex", "gemini", "opencode", "cursor", "antigravity", "dsh", "workbuddy", "json"]
+                [
+                    "claude",
+                    "codex",
+                    "gemini",
+                    "grokbuild",
+                    "opencode",
+                    "cursor",
+                    "antigravity",
+                    "copilotCli",
+                    "dsh",
+                    "kimi",
+                    "mcode",
+                    "workbuddy",
+                    "codebuddy",
+                    "hermes",
+                    "pi",
+                    "omp",
+                    "zcode",
+                    "qoder",
+                    "json"
+                ]
             );
             assert.strictEqual(state.picks[0].description, "mcp.method.native");
             assert.strictEqual(state.picks[1].description, "mcp.method.native");
@@ -1002,7 +1022,23 @@ function cursorApi() {
         await scenario(
             "Copy named client configurations with setup guidance and no CLI or link side effects",
             async () => {
-                for (const client of ["antigravity", "dsh", "gemini", "opencode", "workbuddy"]) {
+                for (const client of [
+                    "antigravity",
+                    "copilotCli",
+                    "dsh",
+                    "gemini",
+                    "grokbuild",
+                    "hermes",
+                    "kimi",
+                    "mcode",
+                    "codebuddy",
+                    "opencode",
+                    "pi",
+                    "omp",
+                    "workbuddy",
+                    "zcode",
+                    "qoder"
+                ]) {
                     const { registration, clipboard, cli, opened, messages, state } = setup(
                         {},
                         {
@@ -1017,11 +1053,23 @@ function cursorApi() {
                     const spec =
                         client === "dsh"
                             ? YAML.parse(result.snippet)[0].insert[0].config
-                            : client === "opencode"
-                              ? JSON.parse(result.snippet).mcp.emberprobe
-                              : JSON.parse(result.snippet).mcpServers.emberprobe;
+                            : client === "hermes"
+                              ? YAML.parse(result.snippet).mcp_servers.emberprobe
+                              : client === "grokbuild"
+                                ? {
+                                      command: /command = "([^"]+)"/.exec(result.snippet)?.[1],
+                                      args: [/args = \["([^"]+)"\]/.exec(result.snippet)?.[1]],
+                                      env: { ELECTRON_RUN_AS_NODE: "1" }
+                                  }
+                                : client === "opencode"
+                                  ? JSON.parse(result.snippet).mcp.emberprobe
+                                  : client === "zcode"
+                                    ? JSON.parse(result.snippet).mcp.servers.emberprobe
+                                    : JSON.parse(result.snippet).mcpServers.emberprobe;
                     assert.ok(!Object.hasOwn(spec.env || spec.environment, "EMBERPROBE_WORKSPACE"));
-                    assert.ok(fs.existsSync(spec.args?.[0] || spec.command[1]), "the exported launcher exists");
+                    const launcherArg =
+                        client === "grokbuild" ? JSON.parse(`"${spec.args[0]}"`) : spec.args?.[0] || spec.command[1];
+                    assert.ok(fs.existsSync(launcherArg), "the exported launcher exists");
                     const method = "native";
                     assert.ok(
                         state.picks

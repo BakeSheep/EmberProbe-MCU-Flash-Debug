@@ -80,6 +80,69 @@ scenario("Preserve DSH YAML and Cursor install-link formats", () => {
     assert.deepStrictEqual(config, { command: spec.command, args: spec.args, env: spec.env });
 });
 
+scenario("Export cc-switch synced JSON, TOML and YAML client snippets", () => {
+    const grok = configSnippet("grokbuild", spec);
+    assert.strictEqual(
+        grok,
+        "[mcp_servers.emberprobe]\n" +
+            'command = "C:\\\\Program Files\\\\Microsoft VS Code\\\\Code.exe"\n' +
+            'args = ["C:\\\\用户\\\\Ember Probe\\\\mcp.js"]\n\n' +
+            "[mcp_servers.emberprobe.env]\n" +
+            '"ELECTRON_RUN_AS_NODE" = "1"\n' +
+            '"EMBERPROBE_MCP_TOOLSETS" = "core,cubemx"\n'
+    );
+    assert.ok(!grok.includes("tool_timeout_sec"), "Grok Build does not write Codex-only timeout keys");
+
+    const copilotCli = JSON.parse(configSnippet("copilotCli", spec)).mcpServers.emberprobe;
+    assert.deepStrictEqual(copilotCli, {
+        type: "local",
+        command: spec.command,
+        args: spec.args,
+        env,
+        tools: ["*"]
+    });
+
+    const kimi = JSON.parse(configSnippet("kimi", spec)).mcpServers.emberprobe;
+    assert.deepStrictEqual(kimi, { command: spec.command, args: spec.args, env, enabled: true });
+    assert.ok(!Object.hasOwn(kimi, "type") && !Object.hasOwn(kimi, "transport"));
+
+    for (const client of ["mcode", "pi", "omp"]) {
+        assert.deepStrictEqual(JSON.parse(configSnippet(client, spec)).mcpServers.emberprobe, {
+            type: "stdio",
+            command: spec.command,
+            args: spec.args,
+            env,
+            enabled: true
+        });
+    }
+
+    for (const client of ["codebuddy", "qoder"]) {
+        assert.deepStrictEqual(JSON.parse(configSnippet(client, spec)).mcpServers.emberprobe, {
+            type: "stdio",
+            command: spec.command,
+            args: spec.args,
+            env
+        });
+    }
+
+    assert.deepStrictEqual(JSON.parse(configSnippet("zcode", spec)), {
+        mcp: {
+            servers: {
+                emberprobe: { type: "stdio", command: spec.command, args: spec.args, env, enabled: true }
+            }
+        }
+    });
+
+    const hermes = YAML.parse(configSnippet("hermes", spec));
+    assert.deepStrictEqual(hermes, {
+        mcp_servers: {
+            emberprobe: { command: spec.command, args: spec.args, env, enabled: true }
+        }
+    });
+    const hermesPosix = YAML.parse(configSnippet("hermes", { command: "/s/mcp", args: [], env: {} }));
+    assert.deepStrictEqual(hermesPosix, { mcp_servers: { emberprobe: { command: "/s/mcp", enabled: true } } });
+});
+
 scenario("Generate Gemini user-scope CLI arguments without granting client trust", () => {
     assert.deepStrictEqual(installArgs("gemini", spec), [
         "mcp",

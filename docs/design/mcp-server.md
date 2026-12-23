@@ -27,10 +27,23 @@ OpenCode 优先使用 `OPENCODE_CONFIG` 指定的绝对路径；未指定时查�
 `$XDG_CONFIG_HOME/opencode`（默认 `~/.config/opencode`），同目录优先 `opencode.jsonc`，没有文件时创建用户配置
 `opencode.json`。工程内的 `opencode.json` 由用户自行维护，其中的同名服务器可能覆盖用户配置。环境变量路径覆盖必须为绝对路径。未被当前 VS Code 进程继承的环境设置不会被探测到，请核对安装对话框中的目标路径。
 
-WorkBuddy 使用 `$WORKBUDDY_CONFIG_DIR`（默认 `~/.workbuddy`）的用户级 JSONC。已有 `.mcp.json` 时优先合并，否则使用 `mcp.json`。预览和提交之间如果出现优先级更高的文件，本次写入会中止。配置位于 `mcpServers.emberprobe`。
+WorkBuddy 使用 `$WORKBUDDY_CONFIG_DIR`（默认 `~/.workbuddy`）与国际版 `$WORKBUDDY_AI_CONFIG_DIR`（默认 `~/.workbuddy-ai`）的用户级 JSONC；未指定环境变量时按已存在的目录自动识别（均不存在时默认 `~/.workbuddy`）。同目录已有 `.mcp.json` 时优先合并，否则使用 `mcp.json`，预览和提交之间出现优先级更高的文件会中止写入。配置位于 `mcpServers.emberprobe`，拒绝覆盖或删除 `managedBy: "connector"` 的连接器托管条目，启用时清除 `disabled`。
+
+其余与 [cc-switch](https://github.com/farion1231/cc-switch/tree/main/src-tauri/src/mcp) 同步的客户端：
+
+- **Grok Build**：`~/.grok/config.toml`，复用 Codex 的 `[mcp_servers.emberprobe]` TOML 语法树编辑（不写 `type` 和 Codex 专用的 `tool_timeout_sec`），切换为 stdio 时清理 `url`/`headers`/`http_headers`。
+- **GitHub Copilot CLI**：`$COPILOT_HOME/mcp-config.json`（默认 `~/.copilot/mcp-config.json`），JSONC `mcpServers.emberprobe` 写入 `type: "local"`，新建条目默认 `tools: ["*"]` 并在升级时保留用户自定义的 `tools`。
+- **Kimi Code**：`$KIMI_CODE_HOME/mcp.json`（默认 `~/.kimi-code/mcp.json`），严格 JSON `mcpServers.emberprobe` 写入 `enabled: true`，stdio 不写 `type`/`transport` 并在切换时清理它们。
+- **MiniMax Code**：`$MINIMAX_DATA_DIR/mcp.json`（回退 `MAVIS_DATA_DIR`，默认 `~/.minimax/mcp.json`），严格 JSON `mcpServers.emberprobe` 写入 `type: "stdio"` 和 `enabled: true`。
+- **CodeBuddy CLI**：按 `$CODEBUDDY_CONFIG_DIR/.mcp.json`（默认 `~/.codebuddy/.mcp.json`）、`mcp.json`、`~/.codebuddy.json` 顺序沿用首个已存在文件，均不存在时创建 `.mcp.json`，并用 `absent` 守卫防止提交前出现更高优先级文件；JSONC `mcpServers.emberprobe` 写入 `type: "stdio"`，启用时从顶层 `disabledMcpServers` 中移除 `emberprobe`。
+- **Hermes Agent**：`$HERMES_HOME/config.yaml`（默认 POSIX `~/.hermes/config.yaml`、Windows `%LOCALAPPDATA%\hermes\config.yaml`），YAML `mcp_servers.emberprobe` 不写 `type`，省略空 `args`/`env` 并写入 `enabled: true`，原位更新 AST 以保留注释和 `timeout`/`connect_timeout`/`tools`/`sampling`/`roots`/`auth` 等字段，拒绝别名、标签、锚点和原型键。
+- **Pi**：`$PI_CODING_AGENT_DIR/mcp.json`（默认 `~/.pi/agent/mcp.json`），严格 JSON `mcpServers.emberprobe` 写入 `type: "stdio"` 和 `enabled: true`。
+- **Oh My Pi**：按 `OMP_PROFILE`/`PI_PROFILE`、`PI_CONFIG_DIR`（限制在家目录内）和 `PI_CODING_AGENT_DIR` 解析 `mcp.json`（默认 `~/.omp/agent/mcp.json`），严格 JSON `mcpServers.emberprobe` 写入 `type: "stdio"` 和 `enabled: true`，并在启用和移除时清理顶层 `disabledServers`/`enabledServers`。
+- **ZCode**：`~/.zcode/cli/config.json`，严格 JSON 嵌套路径 `mcp.servers.emberprobe` 写入 `type: "stdio"` 和 `enabled: true`。
+- **Qoder CLI**：按 `$QODER_CONFIG_DIR/settings.json`（默认 `~/.qoder/settings.json`）与国内版 `$QODERCN_CONFIG_DIR/settings.json`（默认 `~/.qoder-cn/settings.json`）解析，未设环境变量时自动识别已存在目录；JSONC `mcpServers.emberprobe` 写入 `type: "stdio"` 并清理旧 `transport` 字段，保留 `cwd`、`timeout`、`disabled` 等原生字段。
 
 自动合并保留其他服务器、设置、注释以及 EmberProbe 条目中的自定义选项和额外环境变量；更新启动命令、参数、
-支持的超时字段。JSONC 和 TOML 使用语法树定位编辑，DSH 只替换匹配的 MCP 条目，不重新序列化
+支持的超时字段。JSONC 和 TOML 使用语法树定位编辑，Hermes 通过 YAML AST 原位更新并保留注释，DSH 只替换匹配的 MCP 条目，不重新序列化
 其他 YAML 插件或执行 `!!js`。损坏/歧义配置、管理条目使用 YAML 标签/锚点、非 UTF-8 或超过 2 MiB 的文件会拒绝写入，
 改为复制配置并说明失败原因。不会删除同名服务器再重试。
 

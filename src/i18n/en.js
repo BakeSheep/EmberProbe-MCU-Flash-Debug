@@ -1108,11 +1108,21 @@ module.exports = Object.freeze({
     "mcp.client.claude": "Claude Code",
     "mcp.client.codex": "Codex",
     "mcp.client.gemini": "Gemini CLI",
+    "mcp.client.grokbuild": "Grok Build",
     "mcp.client.opencode": "OpenCode",
     "mcp.client.cursor": "Cursor",
     "mcp.client.antigravity": "Antigravity",
+    "mcp.client.copilotCli": "GitHub Copilot CLI",
     "mcp.client.dsh": "DeepSeek Harness (DSH)",
+    "mcp.client.kimi": "Kimi Code",
+    "mcp.client.mcode": "MiniMax Code",
     "mcp.client.workbuddy": "WorkBuddy",
+    "mcp.client.codebuddy": "CodeBuddy CLI",
+    "mcp.client.hermes": "Hermes Agent",
+    "mcp.client.pi": "Pi",
+    "mcp.client.omp": "Oh My Pi",
+    "mcp.client.zcode": "ZCode",
+    "mcp.client.qoder": "Qoder CLI",
     "mcp.client.json": "Other clients",
     "mcp.method.cursor": "Open the Cursor install link",
     "mcp.method.json": "Copy mcpServers JSON to the clipboard",
@@ -1162,6 +1172,26 @@ module.exports = Object.freeze({
         "WorkBuddy configuration copied. Merge mcpServers.emberprobe into the active WorkBuddy MCP configuration, then enable EmberProbe in Connectors.",
     "mcp.configCopied.dsh":
         "DSH configuration copied: save as emberprobe.cordis.yml and run dsh web --patch <file-path>; enable Agent access for this workspace in EmberProbe",
+    "mcp.configCopied.grokbuild":
+        "Grok Build TOML copied: merge mcp_servers.emberprobe into ~/.grok/config.toml, preserving other entries. Enable Agent access in EmberProbe",
+    "mcp.configCopied.copilotCli":
+        "GitHub Copilot CLI JSON copied: merge mcpServers.emberprobe into $COPILOT_HOME/mcp-config.json (default ~/.copilot/mcp-config.json), preserving other entries. Enable Agent access in EmberProbe",
+    "mcp.configCopied.kimi":
+        "Kimi Code JSON copied: merge mcpServers.emberprobe into $KIMI_CODE_HOME/mcp.json (default ~/.kimi-code/mcp.json), preserving other entries. Enable Agent access in EmberProbe",
+    "mcp.configCopied.mcode":
+        "MiniMax Code JSON copied: merge mcpServers.emberprobe into ~/.minimax/mcp.json (or MINIMAX_DATA_DIR/mcp.json), preserving other entries. Enable Agent access in EmberProbe",
+    "mcp.configCopied.codebuddy":
+        "CodeBuddy CLI JSON copied: merge mcpServers.emberprobe into your active ~/.codebuddy/.mcp.json, mcp.json, or ~/.codebuddy.json, preserving other entries. Enable Agent access in EmberProbe",
+    "mcp.configCopied.hermes":
+        "Hermes Agent YAML copied: merge mcp_servers.emberprobe into Hermes config.yaml (default ~/.hermes/config.yaml, or %LOCALAPPDATA%\\hermes\\config.yaml on Windows), preserving other entries. Enable Agent access in EmberProbe",
+    "mcp.configCopied.pi":
+        "Pi JSON copied: merge mcpServers.emberprobe into ~/.pi/agent/mcp.json (or $PI_CODING_AGENT_DIR/mcp.json), preserving other entries. Enable Agent access in EmberProbe",
+    "mcp.configCopied.omp":
+        "Oh My Pi JSON copied: merge mcpServers.emberprobe into your active mcp.json (default ~/.omp/agent/mcp.json), preserving other entries. Enable Agent access in EmberProbe",
+    "mcp.configCopied.zcode":
+        "ZCode JSON copied: merge mcp.servers.emberprobe into ~/.zcode/cli/config.json, preserving other entries. Enable Agent access in EmberProbe",
+    "mcp.configCopied.qoder":
+        "Qoder CLI JSON copied: merge mcpServers.emberprobe into ~/.qoder/settings.json or ~/.qoder-cn/settings.json, preserving other entries. Enable Agent access in EmberProbe",
     "live.elfFirst": "Select an ELF firmware in the sidebar first",
     "live.elfReadFail": "Cannot read ELF: {path}",
     "live.elfTooLarge": "ELF exceeds the {limit} MiB safety limit and was not parsed: {path}",

@@ -43,6 +43,7 @@ const PAGE_PRELUDE = {
         "rtos.js",
         "watchWrites.js",
         "writeList.js",
+        "mcpClientIcons.js",
         "agentControls.js",
         "dataBreakpoints.js",
         "easterEgg.js"

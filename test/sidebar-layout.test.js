@@ -4,6 +4,8 @@ const assert = require("assert");
 const { scenario } = require("./helpers/scenario");
 const { render } = require("./helpers/render-webview");
 const { getModernWebviewContent } = require("../src/modernView");
+const { CLIENTS } = require("../src/services/mcpClientConfig");
+const { ICONS: MCP_CLIENT_ICONS } = require("../src/webview/sidebar/mcpClientIcons");
 
 const configured = { elf: "app.elf", debugger: "interface/stlink.cfg", mcu: "stm32f4x.cfg" };
 
@@ -467,7 +469,12 @@ try {
     const mcpMenu = doc.getElementById("mcpClientsSection");
     assert.strictEqual(mcpMenu.parentElement.closest("details"), agents);
     assert.strictEqual(mcpMenu.open, false);
-    assert.strictEqual(doc.getElementById("mcpClientList").closest("details"), mcpMenu);
+    const mcpList = doc.getElementById("mcpClientList");
+    assert.strictEqual(mcpList.closest("details"), mcpMenu);
+    const mcpListStyle = view.window.getComputedStyle(mcpList);
+    assert.strictEqual(mcpListStyle.overflowY, "auto");
+    assert.strictEqual(mcpListStyle.overflowX, "hidden");
+    assert.match(mcpListStyle.maxHeight, /220px/);
     const mcpLabel = doc.getElementById("mcpLabel");
     const checkMcpConnection = doc.getElementById("mcpCheckConnection");
     const mcpNotice = () => doc.querySelector('[data-notice-id="mcp-connection"]');
@@ -535,6 +542,16 @@ try {
         "one change runs at a time"
     );
     assert.strictEqual(config.open, false, "installing the MCP server needs no MCU configuration");
+    mcpList.scrollTop = 96;
+    view.send({
+        type: "mcpClients",
+        busy: "",
+        clients: [
+            { client: "copilot", state: "builtin", actions: [], files: [] },
+            { client: "claude", state: "installed", actions: ["uninstall"], files: ["/home/.claude.json"] }
+        ]
+    });
+    assert.strictEqual(mcpList.scrollTop, 96, "re-rendering client status keeps the list scroll position");
     view.send({ type: "mcpClients", clients: [], busy: "", error: "write failed" });
     assert.strictEqual(doc.getElementById("mcpClientError").textContent, "write failed");
     view.messages.length = 0;
@@ -703,4 +720,66 @@ scenario("Full-access switch uses confirmed host state and reports failure witho
         page.close();
     }
 });
+scenario("MCP client rows render monochrome theme-colored vector icons for every supported client", () => {
+    const allClients = ["copilot", ...CLIENTS];
+    for (const id of allClients) {
+        assert.ok(Object.hasOwn(MCP_CLIENT_ICONS, id), `missing vector icon definition for MCP client "${id}"`);
+    }
+    const page = render(getModernWebviewContent(configured, "en"), {}, { keepStyles: true });
+    try {
+        page.send({
+            type: "mcpClients",
+            busy: "",
+            clients: [
+                ...allClients.map((client, index) => ({
+                    client,
+                    state:
+                        client === "copilot"
+                            ? "builtin"
+                            : client === "json"
+                              ? "manual"
+                              : index % 4 === 1
+                                ? "installed"
+                                : index % 4 === 2
+                                  ? "outdated"
+                                  : index % 4 === 3
+                                    ? "invalid"
+                                    : "notInstalled",
+                    actions: client === "copilot" ? [] : [client === "json" ? "copy" : "install"],
+                    files: []
+                })),
+                { client: "unknownClient", state: "notInstalled", actions: ["install"], files: [] }
+            ]
+        });
+        for (const client of [...allClients, "unknownClient"]) {
+            const row = page.document.querySelector(`#mcpClientList [data-client="${client}"]`);
+            assert.ok(row, `row missing for ${client}`);
+            const svg = row.querySelector(":scope > svg.mcp-client-icon");
+            assert.ok(svg, `vector icon missing for ${client}`);
+            assert.strictEqual(svg.nextElementSibling?.className, "row-copy");
+            assert.strictEqual(svg.getAttribute("aria-hidden"), "true");
+            assert.ok(svg.getAttribute("viewBox"));
+            const paths = svg.querySelectorAll("path");
+            assert.ok(paths.length >= 1, `vector icon must contain path geometry for ${client}`);
+            for (const path of paths) assert.ok(path.getAttribute("d")?.trim().length > 5);
+            // Icons must inherit extension theme colors rather than embedding official brand colors.
+            assert.strictEqual(svg.getAttribute("fill"), "currentColor");
+            assert.strictEqual(
+                /#[0-9a-f]{3,8}|rgb\(|hsl\(|url\(|fill=|stroke=|style=/i.test(svg.innerHTML),
+                false,
+                `icon markup for ${client} must not embed hardcoded brand colors`
+            );
+            const iconStyle = page.window.getComputedStyle(svg);
+            assert.strictEqual(iconStyle.width, "14px");
+            assert.strictEqual(iconStyle.height, "14px");
+            assert.strictEqual(row.querySelector(".mcp-client-name")?.id, `mcpClient-${client}`);
+            const button = row.querySelector("button");
+            if (button) assert.strictEqual(button.getAttribute("aria-describedby"), `mcpClient-${client}`);
+        }
+        page.assertHealthy();
+    } finally {
+        page.close();
+    }
+});
+
 console.log("Sidebar layout: peer MCU/Agent cards, confirmed permissions and shared flash notices");

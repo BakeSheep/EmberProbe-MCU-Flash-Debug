@@ -5,11 +5,21 @@ const CLIENTS = Object.freeze([
     "claude",
     "codex",
     "gemini",
+    "grokbuild",
     "opencode",
     "cursor",
     "antigravity",
+    "copilotCli",
     "dsh",
+    "kimi",
+    "mcode",
     "workbuddy",
+    "codebuddy",
+    "hermes",
+    "pi",
+    "omp",
+    "zcode",
+    "qoder",
     "json"
 ]);
 const CLI_CLIENTS = Object.freeze({ claude: "claude", codex: "codex", gemini: "gemini" });
@@ -30,12 +40,20 @@ function tomlString(value) {
     return JSON.stringify(value).replace(/\u007f/g, "\\u007f");
 }
 
-function codexConfig(config) {
+// JSON flow values are valid YAML; escape line breaks YAML would otherwise normalize.
+function yamlFlow(value) {
+    return JSON.stringify(value).replace(
+        /[\u0085\u2028\u2029]/g,
+        (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`
+    );
+}
+
+function tomlConfig(config, { includeTimeout = false } = {}) {
     return [
         `[mcp_servers.${SERVER_NAME}]`,
         `command = ${tomlString(config.command)}`,
         `args = [${config.args.map(tomlString).join(", ")}]`,
-        `tool_timeout_sec = ${LONG_CALL_TIMEOUT_MS / 1000}`,
+        ...(includeTimeout ? [`tool_timeout_sec = ${LONG_CALL_TIMEOUT_MS / 1000}`] : []),
         ...(config.env
             ? [
                   "",
@@ -54,21 +72,25 @@ function dshConfig(config) {
         ...config,
         toolCallTimeoutMs: LONG_CALL_TIMEOUT_MS
     };
-    // JSON flow values are valid YAML; escape line breaks YAML would otherwise normalize.
     return [
         "- insert:",
         "    - id: mcp-emberprobe",
         '      name: "@deepseek-ai/dsh-mcp-client"',
         "      config:",
-        ...Object.entries(values).map(([key, value]) => {
-            const scalar = JSON.stringify(value).replace(
-                /[\u0085\u2028\u2029]/g,
-                (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`
-            );
-            return `        ${key}: ${scalar}`;
-        }),
+        ...Object.entries(values).map(([key, value]) => `        ${key}: ${yamlFlow(value)}`),
         ""
     ].join("\n");
+}
+
+function hermesConfig(config) {
+    const lines = ["mcp_servers:", `  ${SERVER_NAME}:`, `    command: ${yamlFlow(config.command)}`];
+    if (config.args.length) lines.push(`    args: ${yamlFlow(config.args)}`);
+    if (config.env) {
+        lines.push("    env:");
+        for (const [key, value] of Object.entries(config.env)) lines.push(`      ${yamlFlow(key)}: ${yamlFlow(value)}`);
+    }
+    lines.push("    enabled: true", "");
+    return lines.join("\n");
 }
 
 /**
@@ -82,8 +104,10 @@ function configSnippet(client, spec) {
     if (!CLIENTS.includes(client)) throw new Error(`Unsupported MCP client: ${client}`);
     if (client === "cursor") return cursorInstallLink(spec);
     const config = stdioConfig(spec);
-    if (client === "codex") return codexConfig(config);
+    if (client === "codex") return tomlConfig(config, { includeTimeout: true });
+    if (client === "grokbuild") return tomlConfig(config);
     if (client === "dsh") return dshConfig(config);
+    if (client === "hermes") return hermesConfig(config);
     if (client === "opencode") {
         return JSON.stringify(
             {
@@ -100,6 +124,25 @@ function configSnippet(client, spec) {
             null,
             2
         );
+    }
+    if (client === "zcode") {
+        return JSON.stringify(
+            { mcp: { servers: { [SERVER_NAME]: { type: "stdio", ...config, enabled: true } } } },
+            null,
+            2
+        );
+    }
+    if (client === "copilotCli") {
+        return JSON.stringify({ mcpServers: { [SERVER_NAME]: { type: "local", ...config, tools: ["*"] } } }, null, 2);
+    }
+    if (client === "kimi") {
+        return JSON.stringify({ mcpServers: { [SERVER_NAME]: { ...config, enabled: true } } }, null, 2);
+    }
+    if (["mcode", "pi", "omp"].includes(client)) {
+        return JSON.stringify({ mcpServers: { [SERVER_NAME]: { type: "stdio", ...config, enabled: true } } }, null, 2);
+    }
+    if (["codebuddy", "qoder"].includes(client)) {
+        return JSON.stringify({ mcpServers: { [SERVER_NAME]: { type: "stdio", ...config } } }, null, 2);
     }
     const timeout =
         client === "gemini"

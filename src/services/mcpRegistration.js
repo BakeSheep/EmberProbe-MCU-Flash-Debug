@@ -289,10 +289,14 @@ class McpRegistration {
         this.nodeCache = new Map();
         this.nodeProbe = null;
         this.runCli = options.runCli || ((file, args) => runCli(file, args, { platform: this.platform }));
-        this.prepareInstall = options.prepareInstall || prepareClientInstall;
-        this.prepareUninstall = options.prepareUninstall || prepareClientUninstall;
+        this.prepareInstall =
+            options.prepareInstall ||
+            ((client, snippet) => prepareClientInstall(client, snippet, { platform: this.platform }));
+        this.prepareUninstall =
+            options.prepareUninstall || ((client) => prepareClientUninstall(client, { platform: this.platform }));
         this.commitInstall = options.commitInstall || commitClientInstall;
-        this.readStatus = options.readStatus || clientStatus;
+        this.readStatus =
+            options.readStatus || ((client, snippet) => clientStatus(client, snippet, { platform: this.platform }));
         this.busyClient = "";
         this.connectionCheck = null;
         this.emitter = null;

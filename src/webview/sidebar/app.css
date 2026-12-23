@@ -382,7 +382,12 @@ details{border-bottom:1px solid var(--vscode-sideBarSectionHeader-border,transpa
     border-bottom: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, #454545));
 }
 .mcp-client-list {
+    max-height: min(220px, calc(45 * var(--emberprobe-vh, 1vh)));
+    overflow-y: auto;
+    overflow-x: hidden;
     padding: 4px 8px;
+    scrollbar-width: thin;
+    scrollbar-color: var(--vscode-scrollbarSlider-background, #8887) transparent;
 }
 .mcp-refresh {
     margin-inline-start: auto;
@@ -396,6 +401,23 @@ details{border-bottom:1px solid var(--vscode-sideBarSectionHeader-border,transpa
     align-items: center;
     gap: 6px;
     min-height: 24px;
+}
+.mcp-client-icon {
+    flex: none;
+    width: 14px;
+    height: 14px;
+    color: var(--vscode-icon-foreground, var(--vscode-sideBar-foreground, var(--vscode-foreground)));
+    fill: currentColor;
+}
+.mcp-client-notInstalled .mcp-client-icon,
+.mcp-client-manual .mcp-client-icon {
+    opacity: 0.72;
+}
+.mcp-client-outdated .mcp-client-icon {
+    color: var(--vscode-editorWarning-foreground, var(--vscode-charts-yellow, #cca700));
+}
+.mcp-client-invalid .mcp-client-icon {
+    color: var(--vscode-errorForeground, #f14c4c);
 }
 .mcp-client .row-copy {
     display: flex;

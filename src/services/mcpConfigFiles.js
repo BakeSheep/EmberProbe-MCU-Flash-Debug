@@ -3,11 +3,29 @@ const fs = require("fs/promises");
 const os = require("os");
 const path = require("path");
 const { randomUUID } = require("crypto");
-const { isDeepStrictEqual } = require("util");
-const { editConfig, readEntry, removeConfig, yamlTargets } = require("./mcpConfigEdits");
+const { editConfig, isConfigUpToDate, readEntry, removeConfig, yamlTargets } = require("./mcpConfigEdits");
 
 const MAX_CONFIG_BYTES = 2 * 1024 * 1024;
-const FILE_CLIENTS = Object.freeze(["claude", "codex", "gemini", "opencode", "antigravity", "dsh", "workbuddy"]);
+const FILE_CLIENTS = Object.freeze([
+    "claude",
+    "codex",
+    "gemini",
+    "grokbuild",
+    "opencode",
+    "antigravity",
+    "copilotCli",
+    "dsh",
+    "kimi",
+    "mcode",
+    "workbuddy",
+    "codebuddy",
+    "hermes",
+    "pi",
+    "omp",
+    "zcode",
+    "qoder"
+]);
+const OMP_RESERVED_DEVICES = /^(?:CON|PRN|AUX|NUL|COM\d|LPT\d)$/;
 
 async function exists(file, io) {
     try {
@@ -19,15 +37,134 @@ async function exists(file, io) {
     }
 }
 
+function trimmedEnv(env, key) {
+    const value = env[key];
+    return typeof value === "string" ? value.trim() : "";
+}
+
 function absolute(value, fallback) {
-    if (!value) return fallback;
-    if (!path.isAbsolute(value)) throw new Error("MCP configuration overrides must use absolute paths");
-    return value;
+    const trimmed = typeof value === "string" ? value.trim() : "";
+    if (!trimmed) return fallback;
+    if (!path.isAbsolute(trimmed)) throw new Error("MCP configuration overrides must use absolute paths");
+    return trimmed;
+}
+
+async function editionDirs(home, env, editions, io) {
+    const configured = editions
+        .map((edition) => trimmedEnv(env, edition.envKey))
+        .filter(Boolean)
+        .map((dir) => absolute(dir, ""));
+    if (configured.length) return configured;
+    const found = [];
+    for (const edition of editions) {
+        const dir = path.join(home, edition.dirName);
+        if (await exists(dir, io)) found.push(dir);
+    }
+    return found.length ? found : [path.join(home, editions[0].dirName)];
+}
+
+function normalizeOmpProfile(raw) {
+    const name = typeof raw === "string" ? raw.trim() : "";
+    if (!name || name === "default") return "";
+    const reserved = name.split(".")[0].toUpperCase();
+    if (
+        name.length > 64 ||
+        !/^[a-z0-9][a-z0-9._-]*$/.test(name) ||
+        name.endsWith(".") ||
+        OMP_RESERVED_DEVICES.test(reserved)
+    ) {
+        throw new Error("Invalid Oh My Pi profile");
+    }
+    return name;
+}
+
+function ompTarget(home, env) {
+    const rawDir = trimmedEnv(env, "PI_CONFIG_DIR").replace(/^[\\/]+/, "");
+    const segments = (rawDir || ".omp").split(/[\\/]+/).filter(Boolean);
+    if (segments.some((part) => part === "..")) {
+        throw new Error("PI_CONFIG_DIR must stay inside the home directory");
+    }
+    const root = path.join(home, ...segments);
+    const selected = env.OMP_PROFILE !== undefined ? env.OMP_PROFILE : env.PI_PROFILE;
+    const profile = normalizeOmpProfile(selected);
+    if (profile) return path.join(root, "profiles", profile, "agent", "mcp.json");
+    let inheritedProfile = "";
+    try {
+        inheritedProfile = normalizeOmpProfile(env.PI_PROFILE);
+    } catch {
+        inheritedProfile = "";
+    }
+    const rawAgent = trimmedEnv(env, "PI_CODING_AGENT_DIR");
+    const inheritedPath = inheritedProfile ? path.join(root, "profiles", inheritedProfile, "agent") : "";
+    const agentDir = rawAgent && rawAgent !== inheritedPath ? absolute(rawAgent, "") : path.join(root, "agent");
+    return path.join(agentDir, "mcp.json");
+}
+
+async function codebuddyTargets(home, env, io) {
+    const override = absolute(env.CODEBUDDY_CONFIG_DIR, "");
+    const configDir = override || path.join(home, ".codebuddy");
+    const baseDir = override || home;
+    const candidates = [
+        path.join(configDir, ".mcp.json"),
+        path.join(configDir, "mcp.json"),
+        path.join(baseDir, ".codebuddy.json")
+    ];
+    const absent = [];
+    for (const file of candidates) {
+        if (await exists(file, io)) return { targets: [file], absent };
+        absent.push(file);
+    }
+    return { targets: [candidates[0]] };
+}
+
+async function workbuddyTargets(home, env, io) {
+    const dirs = await editionDirs(
+        home,
+        env,
+        [
+            { envKey: "WORKBUDDY_CONFIG_DIR", dirName: ".workbuddy" },
+            { envKey: "WORKBUDDY_AI_CONFIG_DIR", dirName: ".workbuddy-ai" }
+        ],
+        io
+    );
+    const targets = [];
+    const absent = [];
+    for (const dir of dirs) {
+        const preferred = path.join(dir, ".mcp.json");
+        if (await exists(preferred, io)) targets.push(preferred);
+        else {
+            targets.push(path.join(dir, "mcp.json"));
+            absent.push(preferred);
+        }
+    }
+    return absent.length ? { targets, absent } : { targets };
+}
+
+function hermesTargets(home, env, platform) {
+    const override = absolute(env.HERMES_HOME, "");
+    if (override) return { targets: [path.join(override, "config.yaml")] };
+    if (platform === "win32") {
+        const base = absolute(env.LOCALAPPDATA, "") || path.join(home, "AppData", "Local");
+        return { targets: [path.join(base, "hermes", "config.yaml")] };
+    }
+    return { targets: [path.join(home, ".hermes", "config.yaml")] };
+}
+
+async function opencodeTargets(home, env, io) {
+    if (trimmedEnv(env, "OPENCODE_CONFIG")) return { targets: [absolute(env.OPENCODE_CONFIG, "")] };
+    const global = path.join(absolute(env.XDG_CONFIG_HOME, path.join(home, ".config")), "opencode");
+    const jsoncFile = path.join(global, "opencode.jsonc");
+    if (await exists(jsoncFile, io)) return { targets: [jsoncFile] };
+    const jsonFile = path.join(global, "opencode.json");
+    return (await exists(jsonFile, io)) ? { targets: [jsonFile], absent: [jsoncFile] } : { targets: [jsonFile] };
 }
 
 // Only user-level files: project configuration belongs to the project, and its owner may keep a binding there.
-/** @param {string} client @param {{ home?: string, env?: NodeJS.ProcessEnv, io?: any }} [options] */
-async function configTargets(client, { home = os.homedir(), env = process.env, io = fs } = {}) {
+/** @param {string} client @param {{ home?: string, env?: NodeJS.ProcessEnv, io?: any, platform?: string }} [options] */
+async function configTargets(
+    client,
+    { home = os.homedir(), env = process.env, io = fs, platform = process.platform } = {}
+) {
     if (client === "cursor") return { targets: [path.join(home, ".cursor", "mcp.json")] };
     if (!FILE_CLIENTS.includes(client)) throw new Error(`No configuration file adapter for MCP client: ${client}`);
     if (client === "dsh") {
@@ -46,21 +183,38 @@ async function configTargets(client, { home = os.homedir(), env = process.env, i
     if (client === "codex")
         return { targets: [path.join(absolute(env.CODEX_HOME, path.join(home, ".codex")), "config.toml")] };
     if (client === "gemini") return { targets: [path.join(home, ".gemini", "settings.json")] };
+    if (client === "grokbuild") return { targets: [path.join(home, ".grok", "config.toml")] };
     if (client === "antigravity") return { targets: [path.join(home, ".gemini", "config", "mcp_config.json")] };
-    if (client === "workbuddy") {
-        const dir = absolute(env.WORKBUDDY_CONFIG_DIR, path.join(home, ".workbuddy"));
-        const preferred = path.join(dir, ".mcp.json");
-        return (await exists(preferred, io))
-            ? { targets: [preferred] }
-            : { targets: [path.join(dir, "mcp.json")], absent: [preferred] };
+    if (client === "copilotCli")
+        return { targets: [path.join(absolute(env.COPILOT_HOME, path.join(home, ".copilot")), "mcp-config.json")] };
+    if (client === "kimi")
+        return { targets: [path.join(absolute(env.KIMI_CODE_HOME, path.join(home, ".kimi-code")), "mcp.json")] };
+    if (client === "mcode") {
+        const override = trimmedEnv(env, "MINIMAX_DATA_DIR") || trimmedEnv(env, "MAVIS_DATA_DIR");
+        return { targets: [path.join(absolute(override, path.join(home, ".minimax")), "mcp.json")] };
     }
-    if (env.OPENCODE_CONFIG) return { targets: [absolute(env.OPENCODE_CONFIG, "")] };
-    const global = path.join(absolute(env.XDG_CONFIG_HOME, path.join(home, ".config")), "opencode");
-    for (const name of ["opencode.jsonc", "opencode.json"]) {
-        const file = path.join(global, name);
-        if (await exists(file, io)) return { targets: [file] };
+    if (client === "workbuddy") return workbuddyTargets(home, env, io);
+    if (client === "codebuddy") return codebuddyTargets(home, env, io);
+    if (client === "hermes") return hermesTargets(home, env, platform);
+    if (client === "pi") {
+        const dir = absolute(env.PI_CODING_AGENT_DIR, path.join(home, ".pi", "agent"));
+        return { targets: [path.join(dir, "mcp.json")] };
     }
-    return { targets: [path.join(global, "opencode.json")] };
+    if (client === "omp") return { targets: [ompTarget(home, env)] };
+    if (client === "zcode") return { targets: [path.join(home, ".zcode", "cli", "config.json")] };
+    if (client === "qoder") {
+        const dirs = await editionDirs(
+            home,
+            env,
+            [
+                { envKey: "QODER_CONFIG_DIR", dirName: ".qoder" },
+                { envKey: "QODERCN_CONFIG_DIR", dirName: ".qoder-cn" }
+            ],
+            io
+        );
+        return { targets: dirs.map((dir) => path.join(dir, "settings.json")) };
+    }
+    return opencodeTargets(home, env, io);
 }
 
 async function snapshot(file, io) {
@@ -159,7 +313,7 @@ async function clientStatus(client, snippet, options = {}) {
         const entry = readEntry(client, body);
         if (entry === undefined) continue;
         found++;
-        if (isDeepStrictEqual(entry, readEntry(client, editConfig(client, body, snippet)))) current++;
+        if (isConfigUpToDate(client, body, snippet)) current++;
     }
     const state = !found ? "notInstalled" : current === targets.length ? "installed" : "outdated";
     return { state, files: targets };

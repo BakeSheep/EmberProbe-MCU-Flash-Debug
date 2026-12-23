@@ -54,14 +54,17 @@
             const row = document.createElement("div");
             row.className = `mcp-client mcp-client-${item.state}`;
             row.dataset.client = item.client;
+            const icon = globalThis.EmberProbeMcpClientIcons?.createIcon(document, item.client);
             const copy = document.createElement("span");
             copy.className = "row-copy";
             const status = localized("small", `mcp.state.${item.state}`);
             status.title = item.error || item.files.join("\n");
             const name = localized("span", `mcp.client.${item.client}`, "mcp-client-name");
+            name.id = `mcpClient-${item.client}`;
             name.setAttribute("data-i18n-title", `mcp.client.${item.client}`);
             name.title = name.textContent;
             copy.append(name, status);
+            if (icon) row.append(icon);
             row.append(copy);
             for (const action of item.actions) {
                 const button = localized("button", `mcp.action.${action}`, "mini agent-install");
@@ -76,13 +79,15 @@
                 };
                 row.append(button);
             }
-            copy.firstChild.id = `mcpClient-${item.client}`;
             return row;
         }
         function renderClients(message) {
             const { clients = [], busy = "", error: failure = "" } = message;
             state.mcpClients = { clients, busy };
-            document.getElementById("mcpClientList").replaceChildren(...clients.map((item) => clientRow(item, !!busy)));
+            const list = document.getElementById("mcpClientList");
+            const scrollTop = list.scrollTop;
+            list.replaceChildren(...clients.map((item) => clientRow(item, !!busy)));
+            list.scrollTop = scrollTop;
             const failed = document.getElementById("mcpClientError");
             failed.textContent = failure;
             failed.hidden = !failure;

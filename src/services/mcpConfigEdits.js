@@ -10,7 +10,58 @@ const { CLIENTS, SERVER_NAME } = require("./mcpClientConfig");
 // removes it, and the entry reads as outdated until then.
 const STALE_BINDING = "EMBERPROBE_WORKSPACE";
 const ELECTRON_NODE_ENV = "ELECTRON_RUN_AS_NODE";
-const LENIENT_JSON = new Set(["opencode", "cursor", "workbuddy"]);
+const PROTO_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const TOML_CLIENTS = new Set(["codex", "grokbuild"]);
+const DEFAULT_CLEAR_KEYS = Object.freeze(["url", "httpUrl", "headers", "http_headers"]);
+const JSON_CLIENTS = Object.freeze({
+    claude: { path: ["mcpServers"], envKey: "env", lenient: false, normalizeExistingType: true },
+    gemini: { path: ["mcpServers"], envKey: "env", lenient: false, normalizeExistingType: true },
+    cursor: { path: ["mcpServers"], envKey: "env", lenient: true, normalizeExistingType: true },
+    antigravity: {
+        path: ["mcpServers"],
+        envKey: "env",
+        lenient: false,
+        clearKeys: [...DEFAULT_CLEAR_KEYS, "serverUrl"],
+        enableExistingDisabled: true,
+        normalizeExistingType: true
+    },
+    opencode: { path: ["mcp"], envKey: "environment", lenient: true },
+    copilotCli: { path: ["mcpServers"], envKey: "env", lenient: true, preserveIfPresent: ["tools"] },
+    kimi: {
+        path: ["mcpServers"],
+        envKey: "env",
+        lenient: false,
+        clearKeys: [...DEFAULT_CLEAR_KEYS, "type", "transport"]
+    },
+    mcode: { path: ["mcpServers"], envKey: "env", lenient: false },
+    workbuddy: {
+        path: ["mcpServers"],
+        envKey: "env",
+        lenient: true,
+        clearDisabled: true,
+        protectConnector: true,
+        normalizeExistingType: true
+    },
+    codebuddy: {
+        path: ["mcpServers"],
+        envKey: "env",
+        lenient: true,
+        allowNullServers: true,
+        enableClearLists: ["disabledMcpServers"],
+        disabledLists: ["disabledMcpServers"]
+    },
+    pi: { path: ["mcpServers"], envKey: "env", lenient: false },
+    omp: {
+        path: ["mcpServers"],
+        envKey: "env",
+        lenient: false,
+        enableClearLists: ["disabledServers", "enabledServers"],
+        removeClearLists: ["disabledServers", "enabledServers"],
+        disabledLists: ["disabledServers"]
+    },
+    zcode: { path: ["mcp", "servers"], envKey: "env", lenient: false },
+    qoder: { path: ["mcpServers"], envKey: "env", lenient: true, clearKeys: [...DEFAULT_CLEAR_KEYS, "transport"] }
+});
 
 function invalid(format) {
     // Parser messages may contain user configuration (including credentials); never surface them in notifications.
@@ -21,11 +72,18 @@ function assertObject(value, format) {
     if (!value || typeof value !== "object" || Array.isArray(value)) throw invalid(format);
 }
 
+function jsonOptions(client) {
+    const options = JSON_CLIENTS[client];
+    if (!options) throw new Error(`No configuration file adapter for MCP client: ${client}`);
+    return options;
+}
+
 function jsonTree(text, client) {
+    const { lenient } = jsonOptions(client);
     const errors = [];
-    const tree = jsonc.parseTree(text || "{}", errors, {
-        allowTrailingComma: LENIENT_JSON.has(client),
-        disallowComments: !LENIENT_JSON.has(client)
+    const tree = jsonc.parseTree(text && text.trim() ? text : "{}", errors, {
+        allowTrailingComma: lenient,
+        disallowComments: !lenient
     });
     if (errors.length || tree?.type !== "object") throw invalid("JSON");
     const visit = (node) => {
@@ -39,31 +97,74 @@ function jsonTree(text, client) {
     return tree;
 }
 
+function jsonValueAt(object, keys) {
+    let current = object;
+    for (const key of keys) current = current?.[key];
+    return current;
+}
+
+function validateJsonContainers(tree, serverPath, allowNullServers) {
+    for (let depth = 1; depth <= serverPath.length; depth++) {
+        const node = jsonc.findNodeAtLocation(tree, serverPath.slice(0, depth));
+        if (!node) continue;
+        if (depth === serverPath.length && allowNullServers && node.type === "null") continue;
+        if (node.type !== "object") throw invalid("JSON");
+    }
+}
+
+function removeFromJsonList(text, client, listKey, formattingOptions) {
+    const node = jsonc.findNodeAtLocation(jsonTree(text, client), [listKey]);
+    if (!node) return text;
+    if (node.type !== "array") throw invalid("JSON");
+    const indices = [];
+    for (let index = 0; index < (node.children || []).length; index++) {
+        if (jsonc.getNodeValue(node.children[index]) === SERVER_NAME) indices.push(index);
+    }
+    let next = text;
+    for (let index = indices.length - 1; index >= 0; index--) {
+        next = jsonc.applyEdits(next, jsonc.modify(next, [listKey, indices[index]], undefined, { formattingOptions }));
+    }
+    return next;
+}
+
+function assertNotWorkBuddyConnector(entry) {
+    if (entry?.type === "object" && jsonc.getNodeValue(entry)?.managedBy === "connector") {
+        throw new Error("WorkBuddy connector manages EmberProbe; edit it in WorkBuddy Connectors");
+    }
+}
+
 function editJson(text, client, snippet) {
+    const options = jsonOptions(client);
+    const { path: serverPath, envKey } = options;
     let next = text.trim() ? text : "{}";
+    const formattingOptions = { insertSpaces: true, tabSize: 4, eol: text.includes("\r\n") ? "\r\n" : "\n" };
     const tree = jsonTree(next, client);
-    const group = client === "opencode" ? "mcp" : "mcpServers";
-    const servers = jsonc.findNodeAtLocation(tree, [group]);
-    if (servers && servers.type !== "object") throw invalid("JSON");
-    const location = [group, SERVER_NAME];
+    validateJsonContainers(tree, serverPath, options.allowNullServers);
+    const location = [...serverPath, SERVER_NAME];
     const entry = jsonc.findNodeAtLocation(tree, location);
     if (entry && entry.type !== "object") throw invalid("JSON");
-    const desired = JSON.parse(snippet)[group][SERVER_NAME];
-    const envKey = client === "opencode" ? "environment" : "env";
+    if (options.protectConnector) assertNotWorkBuddyConnector(entry);
+    const desired = jsonValueAt(JSON.parse(snippet), location);
     const environment = jsonc.findNodeAtLocation(tree, [...location, envKey]);
     if (environment && environment.type !== "object") throw invalid("JSON");
+    if (options.allowNullServers && jsonc.findNodeAtLocation(tree, serverPath)?.type === "null") {
+        next = jsonc.applyEdits(next, jsonc.modify(next, serverPath, {}, { formattingOptions }));
+    }
     const set = (keys, value) => {
         if (value === undefined && !jsonc.findNodeAtLocation(jsonTree(next, client), [...location, ...keys])) return;
-        next = jsonc.applyEdits(
-            next,
-            jsonc.modify(next, [...location, ...keys], value, {
-                formattingOptions: { insertSpaces: true, tabSize: 4, eol: text.includes("\r\n") ? "\r\n" : "\n" }
-            })
-        );
+        next = jsonc.applyEdits(next, jsonc.modify(next, [...location, ...keys], value, { formattingOptions }));
     };
-    for (const key of ["url", "httpUrl", "headers", "http_headers"]) set([key], undefined);
-    if (client !== "opencode" && jsonc.findNodeAtLocation(tree, [...location, "type"])) set(["type"], "stdio");
+    for (const key of options.clearKeys || DEFAULT_CLEAR_KEYS) set([key], undefined);
+    if (options.normalizeExistingType && jsonc.findNodeAtLocation(tree, [...location, "type"])) set(["type"], "stdio");
+    if (options.clearDisabled && jsonc.findNodeAtLocation(tree, [...location, "disabled"]))
+        set(["disabled"], undefined);
+    if (options.enableExistingDisabled) {
+        const disabled = jsonc.findNodeAtLocation(tree, [...location, "disabled"]);
+        if (disabled && jsonc.getNodeValue(disabled) === true) set(["disabled"], false);
+    }
+    const preserve = new Set(options.preserveIfPresent || []);
     for (const [key, value] of Object.entries(desired)) {
+        if (preserve.has(key) && jsonc.findNodeAtLocation(tree, [...location, key])) continue;
         if (key === envKey) {
             for (const [name, item] of Object.entries(value)) set([envKey, name], item);
         } else set([key], value);
@@ -82,19 +183,26 @@ function editJson(text, client, snippet) {
             if (!/\/\/|\/\*/.test(rawEnv)) set([envKey], undefined);
         }
     }
+    for (const listKey of options.enableClearLists || []) {
+        next = removeFromJsonList(next, client, listKey, formattingOptions);
+    }
     jsonTree(next, client);
     return next;
 }
 
 function removeJson(text, client) {
     if (!text.trim()) return text;
-    jsonTree(text, client);
-    const next = jsonc.applyEdits(
-        text,
-        jsonc.modify(text, [client === "opencode" ? "mcp" : "mcpServers", SERVER_NAME], undefined, {
-            formattingOptions: { insertSpaces: true, tabSize: 4, eol: text.includes("\r\n") ? "\r\n" : "\n" }
-        })
-    );
+    const options = jsonOptions(client);
+    const formattingOptions = { insertSpaces: true, tabSize: 4, eol: text.includes("\r\n") ? "\r\n" : "\n" };
+    const tree = jsonTree(text, client);
+    validateJsonContainers(tree, options.path, options.allowNullServers);
+    const location = [...options.path, SERVER_NAME];
+    const entry = jsonc.findNodeAtLocation(tree, location);
+    if (options.protectConnector) assertNotWorkBuddyConnector(entry);
+    let next = entry ? jsonc.applyEdits(text, jsonc.modify(text, location, undefined, { formattingOptions })) : text;
+    for (const listKey of options.removeClearLists || []) {
+        next = removeFromJsonList(next, client, listKey, formattingOptions);
+    }
     jsonTree(next, client);
     return next;
 }
@@ -237,6 +345,21 @@ function removeEmptyTomlEnv(text, root) {
     return text;
 }
 
+function removeTomlSubtree(text, prefix) {
+    let next = text;
+    for (;;) {
+        const { assignments, tables } = tomlAssignments(parseToml(next));
+        const table = tables.find((node) => startsWith(node.resolvedKey, prefix));
+        if (table) {
+            next = next.slice(0, table.range[0]) + next.slice(table.range[1]).replace(/^\r?\n/, "");
+            continue;
+        }
+        const entry = assignments.find((item) => startsWith(item.keys, prefix));
+        if (!entry) return next;
+        next = setToml(next, entry.keys, undefined);
+    }
+}
+
 function editToml(text, snippet) {
     const ast = parseToml(text);
     const config = toml.getStaticTOMLValue(ast);
@@ -258,7 +381,7 @@ function editToml(text, snippet) {
     }
     let next = text;
     const root = ["mcp_servers", SERVER_NAME];
-    for (const field of ["url", "type"]) next = setToml(next, [...root, field], undefined);
+    for (const field of ["url", "type", "headers", "http_headers"]) next = removeTomlSubtree(next, [...root, field]);
     for (const [key, value] of Object.entries(desired)) {
         if (key === "env") {
             for (const [name, item] of Object.entries(value)) next = setToml(next, [...root, key, name], item);
@@ -278,19 +401,7 @@ function editToml(text, snippet) {
 }
 
 function removeToml(text) {
-    const root = ["mcp_servers", SERVER_NAME];
-    let next = text;
-    for (;;) {
-        const { assignments, tables } = tomlAssignments(parseToml(next));
-        const table = tables.find((node) => startsWith(node.resolvedKey, root));
-        if (table) {
-            next = next.slice(0, table.range[0]) + next.slice(table.range[1]).replace(/^\r?\n/, "");
-            continue;
-        }
-        const entry = assignments.find((item) => startsWith(item.keys, root));
-        if (!entry) return next;
-        next = setToml(next, entry.keys, undefined);
-    }
+    return removeTomlSubtree(text, ["mcp_servers", SERVER_NAME]);
 }
 
 function yamlTargets(text) {
@@ -388,6 +499,133 @@ function removeDsh(text) {
     return next;
 }
 
+function assertPlainYamlNode(node, format) {
+    if (!node) return;
+    if (YAML.isAlias(node) || (YAML.isNode(node) && (node.tag || node.anchor))) throw invalid(format);
+}
+
+function assertPlainYamlSubtree(node, format) {
+    YAML.visit(node, (_, value) => {
+        if (YAML.isAlias(value) || (YAML.isNode(value) && (value.tag || value.anchor))) throw invalid(format);
+    });
+}
+
+function assertNoYamlProtoKeys(node, format) {
+    YAML.visit(node, (_, value) => {
+        if (YAML.isPair(value) && YAML.isScalar(value.key) && PROTO_KEYS.has(String(value.key.value))) {
+            throw invalid(format);
+        }
+    });
+}
+
+function hermesDocument(text) {
+    const document = YAML.parseDocument(text, { keepSourceTokens: true, logLevel: "silent", uniqueKeys: true });
+    if (document.errors.length || (document.contents && !YAML.isMap(document.contents))) throw invalid("Hermes YAML");
+    const root = /** @type {any} */ (YAML.isMap(document.contents) ? document.contents : null);
+    const servers = /** @type {any} */ (root ? root.get("mcp_servers", true) : undefined);
+    const nullServers = YAML.isScalar(servers) && servers.value === null;
+    if (servers !== undefined && !nullServers && !YAML.isMap(servers)) throw invalid("Hermes YAML");
+    if (YAML.isMap(servers)) assertNoYamlProtoKeys(servers, "Hermes YAML");
+    const entry = /** @type {any} */ (YAML.isMap(servers) ? servers.get(SERVER_NAME, true) : undefined);
+    if (entry !== undefined && !YAML.isMap(entry)) throw invalid("Hermes YAML");
+    return { document, root, servers, nullServers, entry };
+}
+
+function withEol(text, output) {
+    return text.includes("\r\n") ? output.replace(/\r?\n/g, "\r\n") : output;
+}
+
+function mergeHermesEntry(current, desired) {
+    assertObject(current, "Hermes YAML");
+    if (current.env !== undefined) assertObject(current.env, "Hermes YAML");
+    const merged = { ...current };
+    for (const key of ["url", "headers", "transport", "type"]) delete merged[key];
+    merged.command = desired.command;
+    if (desired.args) merged.args = desired.args;
+    else delete merged.args;
+    const env = current.env || desired.env ? { ...current.env, ...desired.env } : undefined;
+    const hadStaleEnv = !!(
+        env &&
+        (Object.hasOwn(env, STALE_BINDING) ||
+            (!desired.env?.[ELECTRON_NODE_ENV] && Object.hasOwn(env, ELECTRON_NODE_ENV)))
+    );
+    if (env) {
+        delete env[STALE_BINDING];
+        if (!desired.env?.[ELECTRON_NODE_ENV]) delete env[ELECTRON_NODE_ENV];
+        if (!Object.keys(env).length && hadStaleEnv && !desired.env) delete merged.env;
+        else merged.env = env;
+    }
+    merged.enabled = true;
+    return { merged, hadStaleEnv };
+}
+
+function editHermes(text, snippet) {
+    const { document, root, servers, nullServers, entry } = hermesDocument(text);
+    const desired = YAML.parse(snippet).mcp_servers[SERVER_NAME];
+    const eol = text.includes("\r\n") ? "\r\n" : "\n";
+    if (!root || (servers === undefined && !root.flow)) {
+        const body = eol === "\r\n" ? snippet.replace(/\n/g, "\r\n") : snippet;
+        const next = text + (text && !text.endsWith("\n") ? eol : "") + body;
+        hermesDocument(next);
+        return next;
+    }
+    if (servers === undefined) {
+        assertPlainYamlNode(root, "Hermes YAML");
+        root.set("mcp_servers", document.createNode({ [SERVER_NAME]: desired }));
+        const next = withEol(text, document.toString());
+        hermesDocument(next);
+        return next;
+    }
+    assertPlainYamlNode(servers, "Hermes YAML");
+    if (entry) {
+        assertPlainYamlSubtree(entry, "Hermes YAML");
+        const current = entry.toJSON();
+        const { merged, hadStaleEnv } = mergeHermesEntry(current, desired);
+        if (isDeepStrictEqual(current, merged)) return text;
+        for (const key of ["url", "headers", "transport", "type"]) entry.delete(key);
+        entry.set("command", desired.command);
+        if (desired.args) entry.set("args", document.createNode(desired.args));
+        else entry.delete("args");
+        let envNode = entry.get("env", true);
+        if (envNode !== undefined && !YAML.isMap(envNode)) throw invalid("Hermes YAML");
+        if (desired.env) {
+            if (!envNode) {
+                entry.set("env", document.createNode(desired.env));
+                envNode = entry.get("env", true);
+            } else {
+                for (const [name, value] of Object.entries(desired.env)) envNode.set(name, value);
+            }
+        }
+        if (YAML.isMap(envNode)) {
+            envNode.delete(STALE_BINDING);
+            if (!desired.env?.[ELECTRON_NODE_ENV]) envNode.delete(ELECTRON_NODE_ENV);
+            if (hadStaleEnv && !desired.env && !envNode.items.length && !envNode.comment && !envNode.commentBefore) {
+                entry.delete("env");
+            }
+        }
+        entry.set("enabled", true);
+    } else if (nullServers) {
+        root.set("mcp_servers", document.createNode({ [SERVER_NAME]: desired }));
+    } else {
+        servers.set(SERVER_NAME, document.createNode(desired));
+    }
+    const next = withEol(text, document.toString());
+    hermesDocument(next);
+    return next;
+}
+
+function removeHermes(text) {
+    if (!text.trim()) return text;
+    const { document, servers, entry } = hermesDocument(text);
+    if (!entry) return text;
+    assertPlainYamlNode(servers, "Hermes YAML");
+    assertPlainYamlSubtree(entry, "Hermes YAML");
+    servers.delete(SERVER_NAME);
+    const next = withEol(text, document.toString());
+    hermesDocument(next);
+    return next;
+}
+
 function assertAdapter(client) {
     if (!CLIENTS.includes(client) || client === "json")
         throw new Error(`No configuration file adapter for MCP client: ${client}`);
@@ -395,26 +633,55 @@ function assertAdapter(client) {
 
 function editConfig(client, text, snippet) {
     assertAdapter(client);
-    if (client === "codex") return editToml(text, snippet);
+    if (TOML_CLIENTS.has(client)) return editToml(text, snippet);
     if (client === "dsh") return editDsh(text, snippet);
+    if (client === "hermes") return editHermes(text, snippet);
     return editJson(text, client, snippet);
 }
 
 function removeConfig(client, text) {
     assertAdapter(client);
-    if (client === "codex") return removeToml(text);
+    if (TOML_CLIENTS.has(client)) return removeToml(text);
     if (client === "dsh") return removeDsh(text);
+    if (client === "hermes") return removeHermes(text);
     return removeJson(text, client);
 }
 
 /** The EmberProbe entry in a client's configuration text, or undefined when there is none. */
 function readEntry(client, text) {
     assertAdapter(client);
-    if (client === "codex") return toml.getStaticTOMLValue(parseToml(text)).mcp_servers?.[SERVER_NAME];
+    if (TOML_CLIENTS.has(client)) return toml.getStaticTOMLValue(parseToml(text)).mcp_servers?.[SERVER_NAME];
     if (client === "dsh") return yamlTargets(text).targets[0]?.toJSON();
-    const group = client === "opencode" ? "mcp" : "mcpServers";
-    const node = jsonc.findNodeAtLocation(jsonTree(text, client), [group, SERVER_NAME]);
+    if (client === "hermes") return hermesDocument(text).entry?.toJSON();
+    const { path: serverPath, allowNullServers } = jsonOptions(client);
+    const tree = jsonTree(text, client);
+    validateJsonContainers(tree, serverPath, allowNullServers);
+    const node = jsonc.findNodeAtLocation(tree, [...serverPath, SERVER_NAME]);
     return node && jsonc.getNodeValue(node);
 }
 
-module.exports = { editConfig, readEntry, removeConfig, yamlTargets };
+/**
+ * Whether an existing EmberProbe configuration matches what an installation would write, including top-level
+ * client denylists (such as CodeBuddy's disabledMcpServers and Oh My Pi's disabledServers).
+ */
+function isConfigUpToDate(client, text, snippet) {
+    const entry = readEntry(client, text);
+    if (entry === undefined) return false;
+    if (!isDeepStrictEqual(entry, readEntry(client, editConfig(client, text, snippet)))) return false;
+    const disabledLists = JSON_CLIENTS[client]?.disabledLists;
+    if (disabledLists?.length) {
+        const tree = jsonTree(text, client);
+        for (const listKey of disabledLists) {
+            const node = jsonc.findNodeAtLocation(tree, [listKey]);
+            if (
+                node?.type === "array" &&
+                (node.children || []).some((child) => jsonc.getNodeValue(child) === SERVER_NAME)
+            ) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+module.exports = { editConfig, isConfigUpToDate, readEntry, removeConfig, yamlTargets };
