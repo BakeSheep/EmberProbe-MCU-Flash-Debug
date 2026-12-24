@@ -437,8 +437,10 @@ function createWorkspaceServices(host, context, vscode, fullAccess) {
                 notice.error ? { level: "error", titleKey: "notice.svdFailed", error: notice.error } : notice
             ),
         onStatus: (status) => {
-            host._sampling.peripheralsChanged();
-            host._postPeripheralDebugStatus();
+            if (status.state !== "downloading" && status.state !== "validating" && status.state !== "cancelling") {
+                host._sampling.peripheralsChanged();
+                host._postPeripheralDebugStatus();
+            }
             host._webviewView?.webview.postMessage({ type: "svdStatus", ...status });
         }
     });

@@ -68,10 +68,24 @@ Normal tests are explicitly grouped in `scripts/test-groups.js`: `npm run test:f
 
 Run `node scripts/release.js <version> --date YYYY-MM-DD` when preparing a new version. The script synchronizes version metadata, the README, and the Changelog. Pushing the matching `vX.Y.Z` tag automatically creates a GitHub Release and uploads the VSIX. See [docs/development/releasing.md](docs/development/releasing.md) for publishing and retry instructions and [test/hil/README.md](test/hil/README.md) for hardware-runner setup. The current extension version is `0.9.6`.
 
+## CLion Plugin
+
+The CLion 2026.3+ plugin (build 263+) uses a Kotlin host and a Node.js sidecar to share the extension core, webviews, workers, debug adapter, and MCP server with VS Code.
+
+To build locally, use Node.js 24 LTS, JDK 25, CMake, and Ninja. After `npm ci` and `npm run bundle`, run the following commands from the repository root.
+
+```sh
+node clion/host/test/run.js
+./clion/plugin/gradlew -p clion/plugin test buildPlugin
+```
+
+In CLion, choose **Settings → Plugins → Install Plugin from Disk** and select the ZIP in `clion/plugin/build/distributions/`. See the [plugin overview](clion/README.md) and the [Chinese development guide](docs/development/clion.md) for setup, project trust, pre-flash build requirements, and manual checks.
+
 ## Project Structure
 
 ```text
 src/       Extension implementation
+clion/     CLion plugin and Node.js sidecar
 resources/ Bundled OpenOCD runtimes and licenses
 media/     Marketplace and Activity Bar icons
 src/mcp/   MCP server, tools and prompts

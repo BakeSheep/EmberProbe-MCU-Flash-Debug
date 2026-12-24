@@ -134,6 +134,54 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  clion:
+    name: CLion plugin
+    needs: native-probe-rs
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 25
+          cache: gradle
+      - run: npm ci
+      - run: npm run bundle
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: native-probe-rs-*
+          merge-multiple: true
+          path: resources/probe-rs
+      - run: node scripts/verify-probe-rs.js --release --linux-abi
+      - name: Ensure Ninja is available
+        run: command -v ninja || (sudo apt-get update && sudo apt-get install -y ninja-build)
+      - run: node clion/host/test/run.js
+      - run: clion/plugin/gradlew -p clion/plugin test buildPlugin verifyPluginStructure verifyPlugin --no-daemon
+      - name: Smoke test unpacked CLion runtime
+        run: |
+          unzip -q clion/plugin/build/distributions/*.zip -d "$RUNNER_TEMP/clion-test"
+          runtime="$RUNNER_TEMP/clion-test/emberprobe-clion/emberprobe-runtime"
+          for platform in linux-x64 darwin-arm64; do
+            helper="resources/probe-rs/$platform/emberprobe-probe-rs"
+            test -x "$runtime/$helper"
+            cmp "$helper" "$runtime/$helper"
+          done
+          node clion/host/test/fixtures/runtime-smoke.js "$runtime"
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: clion-test-reports
+          path: clion/plugin/build/reports/
+          if-no-files-found: warn
+          retention-days: 14
+
   cpp-gdb:
     name: GCC ${{ matrix.gcc }} C++ & GDB
     runs-on: ubuntu-latest

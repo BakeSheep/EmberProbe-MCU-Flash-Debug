@@ -1,0 +1,51 @@
+<idea-plugin>
+    <id>com.bakesheep.emberprobe</id>
+    <name>EmberProbe - MCU Flash &amp; Debug</name>
+    <vendor url="https://github.com/BakeSheep/EmberProbe-MCU-Flash-Debug">BakeSheep / EmberProbe</vendor>
+    <description><![CDATA[
+        Modern MCU flashing and debugging powered by the EmberProbe Node.js Sidecar host.
+        Supports OpenOCD, probe-rs, Near-DAP, XR-DAP, live variable sampling and waveforms,
+        SVD peripheral registers, RTT terminal (with defmt and xterm.js), RTOS task snapshots,
+        CubeMX generation, and MCP Agent integration inside CLion.
+    ]]></description>
+
+    <depends>com.intellij.modules.platform</depends>
+    <depends>com.intellij.modules.xdebugger</depends>
+    <depends>com.intellij.modules.jcef</depends>
+    <depends>com.intellij.clion</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <applicationConfigurable
+                parentId="tools"
+                instance="com.emberprobe.clion.settings.EmberProbeConfigurable"
+                id="com.emberprobe.clion.settings"
+                displayName="EmberProbe"/>
+        <notificationGroup id="EmberProbe" displayType="BALLOON"/>
+
+        <toolWindow id="EmberProbe"
+                    anchor="left"
+                    icon="/icons/emberprobe.svg"
+                    factoryClass="com.emberprobe.clion.ui.EmberProbeToolWindowFactory"/>
+        <toolWindow id="EmberProbe RTT"
+                    anchor="bottom"
+                    icon="/icons/emberprobe.svg"
+                    factoryClass="com.emberprobe.clion.ui.EmberProbeRttToolWindowFactory"/>
+
+        <fileEditorProvider implementation="com.emberprobe.clion.ui.LiveWatchFileEditorProvider"/>
+    </extensions>
+
+    <actions>
+        <group id="EmberProbe.Menu" text="EmberProbe" popup="true">
+            <add-to-group group-id="ToolsMenu" anchor="last"/>
+            <action id="EmberProbe.Download" class="com.emberprobe.clion.actions.DownloadFirmwareAction" text="Download Firmware"/>
+            <action id="EmberProbe.Debug" class="com.emberprobe.clion.actions.StartDebugAction" text="Start Debugging (Reset)"/>
+            <action id="EmberProbe.AttachDebug" class="com.emberprobe.clion.actions.AttachDebugAction" text="Attach Debugging (No Reset)"/>
+            <separator/>
+            <action id="EmberProbe.OpenLiveWatch" class="com.emberprobe.clion.actions.OpenLiveWatchAction" text="Open Live Watch Waveforms"/>
+            <action id="EmberProbe.StartRtt" class="com.emberprobe.clion.actions.StartRttAction" text="Start RTT Logging"/>
+            <action id="EmberProbe.StopRtt" class="com.emberprobe.clion.actions.StopRttAction" text="Stop RTT Logging"/>
+            <separator/>
+            <action id="EmberProbe.RestartSidecar" class="com.emberprobe.clion.actions.RestartSidecarAction" text="Restart EmberProbe Sidecar"/>
+        </group>
+    </actions>
+</idea-plugin>

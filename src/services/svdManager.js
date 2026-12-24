@@ -6,6 +6,7 @@ const os = require("os");
 const { DeviceIdentityService } = require("./deviceIdentityService");
 const { SvdLibraryService } = require("./svdLibraryService");
 const { OfficialSvdService, compareVersions } = require("./officialSvdService");
+const { SYSTEM_CLOCK } = require("../samplingClock");
 
 function findFiles(root, predicate, limit = 1000, maxEntries = Math.max(5000, limit * 10)) {
     const result = [];
@@ -93,6 +94,7 @@ class SvdManager {
         this.identity = new DeviceIdentityService();
         this.library = new SvdLibraryService({ context: options.context, workerPath: options.workerPath });
         this.official = options.official || new OfficialSvdService();
+        this.clock = options.clock || SYSTEM_CLOCK;
         this.activeDownload = null;
         this.discoveries = new Map();
         this.disposed = false;
@@ -461,6 +463,10 @@ class SvdManager {
                 async (progress, token) => {
                     token.onCancellationRequested(() => abort.abort());
                     let lastPercent = 0;
+                    let lastStatusPhase = "catalog";
+                    let lastStatusPercent = null;
+                    let lastStatusAt = 0;
+                    let lastCatalogKey = "";
                     const onProgress = (event) => {
                         const percent =
                             event.phase === "catalog" ? null : Number.isFinite(event.percent) ? event.percent : null;
@@ -476,20 +482,37 @@ class SvdManager {
                             event.phase === "catalog" && event.total
                                 ? { current: event.current, total: event.total }
                                 : null;
-                        this.onStatus({
-                            state: event.phase === "validating" ? "validating" : "downloading",
-                            key: phaseKey,
-                            params,
-                            percent,
-                            received: event.received,
-                            total: event.total
-                        });
+                        // Pack downloads report every TCP chunk; throttle progress frames so WebSocket and UI stay responsive.
+                        const now = this.clock.now();
+                        const catalogKey =
+                            event.phase === "catalog" && event.total ? `${event.current}/${event.total}` : "";
+                        const shouldEmitStatus =
+                            event.phase !== lastStatusPhase ||
+                            (event.phase === "catalog" && catalogKey !== lastCatalogKey) ||
+                            (event.phase === "downloading" &&
+                                (percent !== null ? percent !== lastStatusPercent : now - lastStatusAt >= 200));
+                        if (shouldEmitStatus) {
+                            lastStatusPhase = event.phase;
+                            lastStatusPercent = percent;
+                            lastStatusAt = now;
+                            lastCatalogKey = catalogKey;
+                            this.onStatus({
+                                state: event.phase === "validating" ? "validating" : "downloading",
+                                key: phaseKey,
+                                params,
+                                percent,
+                                received: event.received,
+                                total: event.total
+                            });
+                        }
                         if (event.phase === "catalog") {
-                            progress.report({ message: this.t(phaseKey, params) });
+                            if (shouldEmitStatus) progress.report({ message: this.t(phaseKey, params) });
                         } else if (percent !== null) {
-                            progress.report({ increment: Math.max(0, percent - lastPercent), message: `${percent}%` });
-                            lastPercent = percent;
-                        } else if (event.received)
+                            if (percent > lastPercent) {
+                                progress.report({ increment: percent - lastPercent, message: `${percent}%` });
+                                lastPercent = percent;
+                            }
+                        } else if (event.received && shouldEmitStatus)
                             progress.report({ message: `${Math.round(event.received / 1024)} KiB` });
                     };
                     const candidates = await this.official.discover(identity, { signal: abort.signal, onProgress });

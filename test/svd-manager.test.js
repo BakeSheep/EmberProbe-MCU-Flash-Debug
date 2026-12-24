@@ -265,6 +265,97 @@ const SVD = Buffer.from(
         }
     });
 
+    await scenario(
+        "Download progress chunks at the same percentage are throttled without dropping state transitions",
+        async () => {
+            const chunkStatuses = [];
+            const chunkReports = [];
+            let fakeNow = 1000;
+            const throttledVscode = {
+                ...vscode,
+                window: {
+                    ...vscode.window,
+                    async withProgress(options, task) {
+                        return task({ report: (value) => chunkReports.push(value) }, { onCancellationRequested() {} });
+                    }
+                }
+            };
+            const throttled = new SvdManager({
+                vscode: throttledVscode,
+                context,
+                cacheKeys: { elfPath: "elf", mcuCore: "mcu", svdPath: "svd" },
+                t: (key) => key,
+                clock: { now: () => fakeNow },
+                onStatus: (status) => chunkStatuses.push(status),
+                official: {
+                    async discover(_id, options) {
+                        options.onProgress({ phase: "catalog", percent: null });
+                        options.onProgress({ phase: "catalog", percent: null });
+                        return [candidate];
+                    },
+                    async download(selected, options) {
+                        for (let i = 0; i < 50; i += 1) {
+                            options.onProgress({ phase: "downloading", received: 20 + i, total: 100, percent: 25 });
+                        }
+                        options.onProgress({ phase: "downloading", received: 100, total: 100, percent: 100 });
+                        options.onProgress({ phase: "validating", percent: 100 });
+                        options.onProgress({ phase: "validating", percent: 100 });
+                        return { buffer: SVD, sourceUrl: "https://example.invalid/test.pack", candidate: selected };
+                    }
+                }
+            });
+            await throttled.downloadOfficial(folder);
+            assert.strictEqual(
+                chunkStatuses.filter((status) => status.key === "svd.downloading" && status.percent === 25).length,
+                1,
+                "duplicate chunks at the same percentage must emit only one svdStatus update"
+            );
+            assert.strictEqual(
+                chunkStatuses.filter((status) => status.state === "validating").length,
+                1,
+                "duplicate validating ticks must emit only one svdStatus update"
+            );
+            assert.strictEqual(
+                chunkStatuses[chunkStatuses.length - 1].state,
+                "configured",
+                "final status must be configured"
+            );
+            assert.deepStrictEqual(
+                chunkReports.filter((report) => report.increment !== undefined).map((report) => report.increment),
+                [25, 75]
+            );
+            fakeNow += 0;
+            const unknownStatuses = [];
+            const unknownTotal = new SvdManager({
+                vscode: throttledVscode,
+                context,
+                cacheKeys: { elfPath: "elf", mcuCore: "mcu", svdPath: "svd" },
+                t: (key) => key,
+                clock: { now: () => fakeNow },
+                onStatus: (status) => unknownStatuses.push(status),
+                official: {
+                    async discover() {
+                        return [candidate];
+                    },
+                    async download(selected, options) {
+                        options.onProgress({ phase: "downloading", received: 1024, total: 0, percent: null });
+                        fakeNow += 50;
+                        options.onProgress({ phase: "downloading", received: 2048, total: 0, percent: null });
+                        fakeNow += 200;
+                        options.onProgress({ phase: "downloading", received: 3072, total: 0, percent: null });
+                        return { buffer: SVD, sourceUrl: "https://example.invalid/test.pack", candidate: selected };
+                    }
+                }
+            });
+            await unknownTotal.downloadOfficial(folder);
+            assert.strictEqual(
+                unknownStatuses.filter((status) => status.key === "svd.downloading").length,
+                2,
+                "unknown-length downloads must throttle svdStatus updates within 200ms"
+            );
+        }
+    );
+
     const cancelling = new SvdManager({
         vscode,
         context,

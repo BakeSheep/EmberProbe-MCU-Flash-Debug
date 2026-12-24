@@ -1,0 +1,213 @@
+(function () {
+    "use strict";
+
+    var cfg = window.__EMBERPROBE_CLION__ || {};
+    var persisted = cfg.state && typeof cfg.state === "object" ? cfg.state : {};
+    var outgoingQueue = [];
+    var pendingDomMessages = [];
+    var ws = null;
+    var closed = false;
+    var reconnectTimer = null;
+
+    function dispatchOrQueueMessage(data) {
+        if (document.readyState === "loading") {
+            pendingDomMessages.push(data);
+        } else {
+            window.dispatchEvent(new MessageEvent("message", { data: data }));
+        }
+    }
+
+    if (document.readyState === "loading") {
+        document.addEventListener(
+            "DOMContentLoaded",
+            function () {
+                var queued = pendingDomMessages.splice(0);
+                for (var i = 0; i < queued.length; i++) {
+                    window.dispatchEvent(new MessageEvent("message", { data: queued[i] }));
+                }
+            },
+            { once: true }
+        );
+    }
+
+    function updateThemeCss(css) {
+        var el = document.getElementById("clion-theme-vars");
+        if (!el) {
+            el = document.createElement("style");
+            el.id = "clion-theme-vars";
+            if (cfg.nonce) el.setAttribute("nonce", cfg.nonce);
+            (document.head || document.documentElement).appendChild(el);
+        }
+        el.textContent = String(css || "");
+    }
+
+    function sendRaw(envelope) {
+        var payload = JSON.stringify(envelope);
+        if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(payload);
+        } else if (!closed) {
+            if (outgoingQueue.length > 512) outgoingQueue.shift();
+            outgoingQueue.push(payload);
+        }
+    }
+
+    function flushQueue() {
+        while (ws && ws.readyState === WebSocket.OPEN && outgoingQueue.length) {
+            ws.send(outgoingQueue.shift());
+        }
+    }
+
+    var BINARY_CTORS = {
+        DataView: DataView,
+        Int8Array: Int8Array,
+        Uint8Array: Uint8Array,
+        Uint8ClampedArray: Uint8ClampedArray,
+        Int16Array: Int16Array,
+        Uint16Array: Uint16Array,
+        Int32Array: Int32Array,
+        Uint32Array: Uint32Array,
+        Float32Array: Float32Array,
+        Float64Array: Float64Array,
+        BigInt64Array: typeof BigInt64Array === "function" ? BigInt64Array : null,
+        BigUint64Array: typeof BigUint64Array === "function" ? BigUint64Array : null
+    };
+
+    function assignBinaryPath(root, path, value) {
+        if (!root || typeof root !== "object" || !Array.isArray(path) || !path.length) return;
+        var target = root;
+        for (var i = 0; i < path.length - 1; i++) {
+            var seg = path[i];
+            if (seg === "__proto__" || seg === "constructor" || seg === "prototype") return;
+            if (!target || typeof target !== "object" || !Object.prototype.hasOwnProperty.call(target, seg)) return;
+            target = target[seg];
+        }
+        var last = path[path.length - 1];
+        if (last === "__proto__" || last === "constructor" || last === "prototype") return;
+        if (target && typeof target === "object" && Object.prototype.hasOwnProperty.call(target, last)) {
+            target[last] = value;
+        }
+    }
+
+    function decodeBinaryEnvelope(buffer) {
+        if (!(buffer instanceof ArrayBuffer) || buffer.byteLength < 4) return null;
+        var view = new DataView(buffer);
+        var headerLen = view.getUint32(0, false);
+        var dataStart = 4 + headerLen;
+        if (dataStart > buffer.byteLength) return null;
+        var headerText = new TextDecoder("utf-8").decode(new Uint8Array(buffer, 4, headerLen));
+        var envelope = JSON.parse(headerText);
+        if (!envelope || typeof envelope !== "object") return null;
+        var bins = envelope.__epBins;
+        delete envelope.__epBins;
+        if (Array.isArray(bins)) {
+            for (var i = 0; i < bins.length; i++) {
+                var entry = bins[i];
+                if (!entry || typeof entry !== "object") continue;
+                if (
+                    !Number.isInteger(entry.offset) ||
+                    !Number.isInteger(entry.byteLength) ||
+                    entry.offset < 0 ||
+                    entry.byteLength < 0
+                ) {
+                    continue;
+                }
+                var start = dataStart + entry.offset;
+                var end = start + entry.byteLength;
+                if (end > buffer.byteLength) continue;
+                var slice = buffer.slice(start, end);
+                if (entry.type === "ArrayBuffer") {
+                    assignBinaryPath(envelope, entry.path, slice);
+                } else if (Object.prototype.hasOwnProperty.call(BINARY_CTORS, entry.type)) {
+                    var Ctor = BINARY_CTORS[entry.type];
+                    if (!Ctor) continue;
+                    if (Ctor.BYTES_PER_ELEMENT && slice.byteLength % Ctor.BYTES_PER_ELEMENT !== 0) continue;
+                    assignBinaryPath(envelope, entry.path, new Ctor(slice));
+                }
+            }
+        }
+        return envelope;
+    }
+
+    function connect() {
+        if (closed || !cfg.wsUrl) return;
+        try {
+            ws = new WebSocket(cfg.wsUrl);
+            ws.binaryType = "arraybuffer";
+        } catch (error) {
+            scheduleReconnect();
+            return;
+        }
+        ws.addEventListener("open", function () {
+            flushQueue();
+        });
+        ws.addEventListener("message", function (event) {
+            var envelope;
+            try {
+                envelope =
+                    event.data instanceof ArrayBuffer ? decodeBinaryEnvelope(event.data) : JSON.parse(event.data);
+            } catch (error) {
+                return;
+            }
+            if (!envelope || typeof envelope !== "object") return;
+            if (envelope.kind === "theme") {
+                updateThemeCss(envelope.css);
+                return;
+            }
+            if (envelope.kind === "reload") {
+                window.location.reload();
+                return;
+            }
+            if (envelope.kind === "message") {
+                dispatchOrQueueMessage(envelope.data);
+            }
+        });
+        ws.addEventListener("close", function () {
+            if (!closed) scheduleReconnect();
+        });
+        ws.addEventListener("error", function () {
+            try {
+                ws.close();
+            } catch (error) {
+                /* ignore */
+            }
+        });
+    }
+
+    function scheduleReconnect() {
+        if (reconnectTimer || closed) return;
+        reconnectTimer = setTimeout(function () {
+            reconnectTimer = null;
+            connect();
+        }, 500);
+    }
+
+    window.addEventListener("beforeunload", function () {
+        closed = true;
+        if (reconnectTimer) clearTimeout(reconnectTimer);
+        if (ws) {
+            try {
+                ws.close();
+            } catch (error) {
+                /* ignore */
+            }
+        }
+    });
+
+    window.acquireVsCodeApi = function acquireVsCodeApi() {
+        return {
+            postMessage: function postMessage(message) {
+                sendRaw({ kind: "message", data: message });
+            },
+            getState: function getState() {
+                return persisted;
+            },
+            setState: function setState(next) {
+                persisted = next && typeof next === "object" ? next : {};
+                sendRaw({ kind: "state", data: persisted });
+                return persisted;
+            }
+        };
+    };
+
+    connect();
+})();

@@ -171,11 +171,13 @@ async function runPreFlashBuild({ host, vscode, elfPath, deps = {} }) {
             throw createBuildError("flash.saveFailed", "Could not save all files before building");
 
         const cmakeTools = vscode?.extensions?.getExtension?.(CMAKE_TOOLS_EXTENSION_ID);
-        if (cmakeTools && vscode?.commands?.executeCommand) {
-            if (!cmakeTools.isActive && typeof cmakeTools.activate === "function") {
+        if (vscode?.workspace?.buildBeforeFlash || (cmakeTools && vscode?.commands?.executeCommand)) {
+            if (cmakeTools && !cmakeTools.isActive && typeof cmakeTools.activate === "function") {
                 await cmakeTools.activate();
             }
-            const exitCode = await vscode.commands.executeCommand("cmake.build");
+            const exitCode = vscode.workspace.buildBeforeFlash
+                ? await vscode.workspace.buildBeforeFlash(elfPath)
+                : await vscode.commands.executeCommand("cmake.build");
             if (exitCode === 0) return { tool: "cmake-tools", code: 0 };
             if (exitCode == null) {
                 throw createBuildError("flash.buildCancelled", "CMake build did not finish or was cancelled");
