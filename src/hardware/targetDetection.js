@@ -80,8 +80,10 @@ const TARGET_RULES = Object.freeze([
     rule(`${B}stm32wba`, "stm32wba5x.cfg", "stm32wba", "arm"),
     // STM32WB0x is a Cortex-M0+ line unrelated to the WB55 flash layout.
     rule(`${B}stm32wb0`, "", "stm32wb0", "arm"),
+    rule(`${B}stm32w108`, "stm32w108xx.cfg", "stm32w108", "arm"),
     rule(`${B}stm32wb(?![a0])`, "stm32wbx.cfg", "stm32wb", "arm"),
     rule(`${B}stm32wl`, "stm32wlx.cfg", "stm32wl", "arm"),
+    rule(`${B}bluenrg[-_]?(?:[12]|lp[sf]?)(?![a-z0-9])`, "bluenrg-x.cfg", "bluenrg-x", "arm"),
     rule(`${B}apm32f003`, "", "apm32f003", "arm"),
     rule(`${B}apm32f0(?!03)`, "geehy/apm32f0x.cfg", "apm32f0", "arm"),
     rule(`${B}apm32f1`, "geehy/apm32f1x.cfg", "apm32f1", "arm"),
@@ -159,14 +161,103 @@ const TARGET_RULES = Object.freeze([
     rule(`${B}nrf54l`, "nordic/nrf54l.cfg", "nrf54l", "arm"),
     rule(`${B}nrf91`, "nordic/nrf91.cfg", "nrf91", "arm"),
     rule(`${B}mspm0[a-z0-9]*`, "ti/mspm0.cfg", "mspm0", "arm"),
+    rule(`${B}am13e230[a-z0-9]*`, "ti/am13e230x.cfg", "am13e230x", "arm"),
+    rule(`${B}cc13[15x]0(?![0-9])`, "ti/cc13x0.cfg", "cc13x0", "arm"),
+    rule(`${B}cc13[15x]2(?![0-9]|[a-z]?7(?![a-z0-9]))`, "ti/cc13x2.cfg", "cc13x2", "arm"),
+    rule(`${B}cc26[45x]0(?![0-9])`, "ti/cc26x0.cfg", "cc26x0", "arm"),
+    rule(`${B}cc26[45x]2[a-z]?7(?![a-z0-9])`, "ti/cc26x2x7.cfg", "cc26x2", "arm", true),
+    rule(`${B}cc26[45x]2(?![0-9])`, "ti/cc26x2.cfg", "cc26x2", "arm"),
+    // Generic ti/cc32xx.cfg declares no Flash bank; match only CC3220SF which has one.
+    rule(`${B}cc3220sf(?![a-z0-9])`, "ti/cc3220sf.cfg", "cc3220sf", "arm"),
+    rule(`${B}msp432`, "ti/msp432.cfg", "msp432", "arm"),
+    rule(`${B}lm3s`, "ti/stellaris.cfg", "lm3s", "arm"),
+    // NXP Kinetis (E / K / L) and S32K11x/S32K14x (kinetis.c supports only those subseries).
+    rule(`${B}(?:mke0[246]|m?kea(?:8|64|128))(?![0-9])`, "ke0x.cfg", "ke0x", "arm"),
+    rule(`${B}mke1[468]f`, "ke1xf.cfg", "ke1xf", "arm"),
+    rule(`${B}mke1[2456]z`, "ke1xz.cfg", "ke1xz", "arm"),
+    rule(`${B}mk40(?![0-9])`, "k40.cfg", "k40", "arm"),
+    rule(`${B}mk60(?![0-9])`, "k60.cfg", "k60", "arm"),
+    rule(`${B}mk(?:1[012]|2[01246]|30|5[0123]|6[13456]|70|8[012])(?![0-9])`, "kx.cfg", "kx", "arm"),
+    rule(`${B}mkl25(?![0-9])`, "kl25.cfg", "kl25", "arm"),
+    rule(`${B}mkl46(?![0-9])`, "kl46.cfg", "kl46", "arm"),
+    rule(`${B}mkl(?:0[2345]|1[34567]|2[4678]|3[346]|43|8[12])(?![0-9])`, "klx.cfg", "klx", "arm"),
+    rule(`${B}s32k1[14][0-9]`, "s32k.cfg", "s32k", "arm"),
+    // NXP LPC, NHS and QN families; LPC1850/4350/4370 bare scripts prompt for _spifi.cfg before flashing.
+    rule(`${B}lpc11`, "lpc11xx.cfg", "lpc11xx", "arm"),
+    rule(`${B}lpc12`, "lpc12xx.cfg", "lpc12xx", "arm"),
+    rule(`${B}lpc13`, "lpc13xx.cfg", "lpc13xx", "arm"),
+    rule(`${B}lpc17`, "lpc17xx.cfg", "lpc17xx", "arm"),
+    rule(`${B}lpc1850(?![0-9])`, "lpc1850.cfg", "lpc1850", "arm"),
+    rule(`${B}lpc40`, "lpc40xx.cfg", "lpc40xx", "arm"),
+    rule(`${B}lpc4350(?![0-9])`, "lpc4350.cfg", "lpc4350", "arm"),
+    rule(`${B}lpc4357(?![0-9])`, "lpc4357.cfg", "lpc4357", "arm"),
+    rule(`${B}lpc4370(?![0-9])`, "lpc4370.cfg", "lpc4370", "arm"),
+    rule(`${B}lpc84[0-9]`, "lpc84x.cfg", "lpc8xx", "arm", true),
+    rule(`${B}lpc8n[0-9]{2}`, "lpc8nxx.cfg", "lpc8xx", "arm", true),
+    rule(`${B}lpc8[0123][0-9]`, "lpc8xx.cfg", "lpc8xx", "arm"),
+    rule(`${B}nhs31`, "nhs31xx.cfg", "nhs31xx", "arm"),
+    rule(`${B}qn908[0-9]`, "qn908x.cfg", "qn908x", "arm"),
+    // Microchip SAM families verified in at91samd.c, atsame5.c, atsamv.c and SAM3/SAM4 bank scripts.
+    rule(
+        `${B}(?:at91|at)?(?:samd(?:09|1[01]|2[01]|a1)|samr(?:21|3[045])|saml2[12]|samc2[01])(?![0-9])`,
+        "at91samdXX.cfg",
+        "at91samd",
+        "arm"
+    ),
+    rule(`${B}(?:at)?(?:samd51|same5[134])(?![0-9])`, "atsame5x.cfg", "atsame5", "arm"),
+    rule(`${B}(?:at91|at)?samg5[1345](?![0-9])`, "at91samg5x.cfg", "at91samg5", "arm"),
+    rule(`${B}(?:at)?sam(?:v7[01]|e70|s70)(?![0-9])`, "atsamv.cfg", "atsamv", "arm"),
+    rule(`${B}(?:at91|at)?sam3[ax]4`, "at91sam3ax_4x.cfg", "at91sam3ax_4x", "arm"),
+    rule(`${B}(?:at91|at)?sam3[ax]8`, "at91sam3ax_8x.cfg", "at91sam3ax_8x", "arm"),
+    rule(`${B}(?:at91|at)?sam3n`, "at91sam3nXX.cfg", "at91sam3n", "arm"),
+    rule(`${B}(?:at91|at)?sam3s`, "at91sam3sXX.cfg", "at91sam3s", "arm"),
+    ...["1c", "1e", "2c", "2e", "4c", "4e"].map((variant) =>
+        rule(`${B}(?:at91|at)?sam3u${variant}(?![a-z0-9])`, `at91sam3u${variant}.cfg`, `at91sam3u${variant}`, "arm")
+    ),
+    rule(`${B}(?:at91|at)?sam4c32`, "at91sam4c32x.cfg", "at91sam4c", "arm", true),
+    rule(`${B}(?:at91|at)?sam4c(?!32)`, "at91sam4cXXX.cfg", "at91sam4c", "arm"),
+    rule(`${B}(?:at91|at)?sam4l`, "at91sam4lXX.cfg", "at91sam4l", "arm"),
+    rule(`${B}(?:at91|at)?sam4sd32`, "at91sam4sd32x.cfg", "at91sam4s", "arm", true),
+    rule(`${B}(?:at91|at)?sam4s(?!d32)`, "at91sam4sXX.cfg", "at91sam4s", "arm"),
+    rule(`${B}em357(?![0-9])`, "em357.cfg", "em357", "arm"),
+    rule(`${B}em358(?![0-9])`, "em358.cfg", "em358", "arm"),
+    rule(`${B}sim3[clu][0-9]{2}`, "sim3x.cfg", "sim3x", "arm"),
+    rule(`${B}efm32(?:[lwzh]g\\d|g\\d{3}|(?:gg|tg)(?!1[12])\\d{3})`, "silabs/series0.cfg", "silabs-s0", "arm"),
+    rule(
+        `${B}(?:efm32(?:(?:gg|tg)1[12]|(?:jg|pg)12?)|efr32[mbf]g1[234]?)(?![0-9])`,
+        "silabs/series1.cfg",
+        "silabs-s1",
+        "arm"
+    ),
     ...["21", "23", "24", "25", "26", "28", "29"].map((gen) =>
         rule(`${B}ef[mr]32[a-z]{2}${gen}(?![0-9])`, `silabs/xg${gen}.cfg`, `silabs-xg${gen}`, "arm")
     ),
     rule(`${B}ht32f4`, "holtek/ht32f4x.cfg", "ht32f4", "arm"),
     rule(`${B}(?:numicro[-_ ]?)?m031[a-z0-9]*`, "numicro.cfg", "numicro-m031", "arm"),
-    ...["32650", "32655", "32660", "32662", "32666"].map((part) =>
-        rule(`${B}max${part}(?![0-9])`, `max${part}.cfg`, `max${part}`, "arm")
+    rule(`${B}(?:numicro[-_ ]?)?(?:m45[123]|nuc4[47]2)[a-z0-9]*`, "numicroM4.cfg", "numicro-m4", "arm"),
+    rule(`${B}npcx`, "npcx.cfg", "npcx", "arm"),
+    rule(`${B}aducm36[01](?![0-9])`, "aducm360.cfg", "aducm360", "arm"),
+    ...["32620", "32625", "32650", "32655", "32660", "32662", "32666", "32670", "32672", "32675", "32680", "32690"].map(
+        (part) => rule(`${B}max${part}(?![0-9])`, `max${part}.cfg`, `max${part}`, "arm")
     ),
+    rule(`${B}max3263[012x](?![0-9])`, "max3263x.cfg", "max3263x", "arm"),
+    rule(`${B}bl602(?![0-9])`, "bl602.cfg", "bl602", "riscv"),
+    rule(`${B}bl616(?![0-9])`, "", "bl616", "riscv"),
+    rule(`${B}bl702l(?![a-z0-9])`, "bl702l.cfg", "bl702", "riscv", true),
+    rule(`${B}bl702(?![0-9l])`, "bl702.cfg", "bl702", "riscv"),
+    rule(`${B}(?:psoc[-_ ]?4|cy8c4[012])`, "psoc4.cfg", "psoc4", "arm"),
+    rule(`${B}(?:psoc[-_ ]?5lp|cy8c5[2468])`, "psoc5lp.cfg", "psoc5lp", "arm"),
+    rule(`${B}(?:psoc[-_ ]?6|cy8c6[123])`, "psoc6.cfg", "psoc6", "arm"),
+    rule(`${B}xmc1[1234]`, "xmc1xxx.cfg", "xmc1xxx", "arm"),
+    rule(`${B}xmc4[1234578]`, "xmc4xxx.cfg", "xmc4xxx", "arm"),
+    rule(`${B}1986(?:ве|ve)1[тt]`, "1986ве1т.cfg", "1986ve1t", "arm"),
+    rule(`${B}mdr32f9q2i`, "mdr32f9q2i.cfg", "mdr32f9q2i", "arm"),
+    rule(`${B}k1921vk01t`, "k1921vk01t.cfg", "k1921vk01t", "arm"),
+    rule(`${B}pac55[0-9]{2}`, "qorvo/pac55xx.cfg", "pac55xx", "arm"),
+    rule(`${B}rsl10(?![0-9])`, "rsl10.cfg", "rsl10", "arm"),
+    rule(`${B}hifive1[-_ ]?rev[-_ ]?b(?![a-z0-9])`, "sifive/hifive1-rev-b.cfg", "hifive1", "riscv", true),
+    rule(`${B}hifive1(?![-_ ]?rev[-_ ]?b)`, "sifive/hifive1.cfg", "hifive1", "riscv"),
+    rule(`${B}swm050(?![0-9])`, "swm050.cfg", "swm050", "arm"),
     rule(`${B}rp2040`, "rp2040.cfg", "rp2040", "arm"),
     // RP2350 boots either Cortex-M33 or Hazard3 RISC-V images.
     rule(`${B}rp2350`, "rp2350.cfg", "rp2350", ""),
@@ -458,7 +549,7 @@ function targetArch(cfg) {
     if (arch) return arch;
     const rule = TARGET_RULES.find((candidate) => candidate.cfg === value);
     if (rule) return rule.arch;
-    return /riscv|ch32v|esp32[chp]\d|(?:^|\/)hpm[56][0-9a-z]/i.test(value)
+    return /riscv|ch32v|esp32[chp]\d|bl(?:602|616|702)|(?:^|\/)hpm[56][0-9a-z]/i.test(value)
         ? "riscv"
         : /esp32|xtensa/i.test(value)
           ? "xtensa"
