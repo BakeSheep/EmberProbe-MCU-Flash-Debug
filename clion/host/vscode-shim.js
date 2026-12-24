@@ -235,9 +235,43 @@ function readPackageDefaults(extensionPath) {
     return defaults;
 }
 
-function globToRegExp(glob) {
+function expandGlobBraces(glob) {
     const raw = String(glob || "").replace(/\\/g, "/");
-    let pattern = "^";
+    const open = raw.indexOf("{");
+    if (open < 0) return [raw];
+    let depth = 0;
+    let close = -1;
+    const parts = [];
+    let partStart = open + 1;
+    for (let i = open; i < raw.length; i++) {
+        if (raw[i] === "{") depth++;
+        else if (raw[i] === "}") {
+            depth--;
+            if (depth === 0) {
+                parts.push(raw.slice(partStart, i));
+                close = i;
+                break;
+            }
+        } else if (raw[i] === "," && depth === 1) {
+            parts.push(raw.slice(partStart, i));
+            partStart = i + 1;
+        }
+    }
+    if (close < 0) return [raw];
+    const prefix = raw.slice(0, open);
+    const suffix = raw.slice(close + 1);
+    const expanded = [];
+    for (const part of parts) {
+        for (const item of expandGlobBraces(prefix + part + suffix)) {
+            expanded.push(item);
+        }
+    }
+    return expanded;
+}
+
+function singleGlobToSource(glob) {
+    const raw = String(glob || "").replace(/\\/g, "/");
+    let pattern = "";
     for (let i = 0; i < raw.length; i++) {
         const ch = raw[i];
         if (ch === "*") {
@@ -254,26 +288,18 @@ function globToRegExp(glob) {
             }
         } else if (ch === "?") {
             pattern += "[^/]";
-        } else if (ch === "{") {
-            const end = raw.indexOf("}", i + 1);
-            if (end > i) {
-                const group = raw
-                    .slice(i + 1, end)
-                    .split(",")
-                    .map((item) => item.replace(/[.+^$|()[\]\\]/g, "\\$&"))
-                    .join("|");
-                pattern += `(?:${group})`;
-                i = end;
-            } else {
-                pattern += "\\{";
-            }
-        } else if (/[.+^$|()[\]\\]/.test(ch)) {
+        } else if (/[.+^$|()[\]\\{}]/.test(ch)) {
             pattern += "\\" + ch;
         } else {
             pattern += ch;
         }
     }
-    return new RegExp(pattern + "$", process.platform === "win32" ? "i" : "");
+    return pattern;
+}
+
+function globToRegExp(glob) {
+    const variants = expandGlobBraces(glob).map((item) => singleGlobToSource(item));
+    return new RegExp(`^(?:${variants.join("|")})$`, process.platform === "win32" ? "i" : "");
 }
 
 function normalizePathForCompare(target) {

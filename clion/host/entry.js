@@ -1,0 +1,200 @@
+"use strict";
+
+const fs = require("fs");
+const path = require("path");
+const { RpcConnection } = require("./rpc");
+const { WebviewHostManager } = require("./http-bridge");
+const { createVscodeShim, createExtensionContext, installVscodeHook } = require("./vscode-shim");
+
+function parseArgs(argv) {
+    const args = {
+        workspace: process.cwd(),
+        storage: path.join(process.cwd(), ".emberprobe-clion"),
+        extensionRoot: path.resolve(__dirname, "..", ".."),
+        lang: "en",
+        trusted: true,
+        config: {},
+        preferClionCmakeBuild: true,
+        themeKind: "dark"
+    };
+    for (let i = 0; i < argv.length; i++) {
+        const key = argv[i];
+        const value = argv[i + 1];
+        if (key === "--workspace" && value) {
+            args.workspace = path.resolve(value);
+            i++;
+        } else if (key === "--storage" && value) {
+            args.storage = path.resolve(value);
+            i++;
+        } else if (key === "--extension-root" && value) {
+            args.extensionRoot = path.resolve(value);
+            i++;
+        } else if (key === "--lang" && value) {
+            args.lang = value;
+            i++;
+        } else if (key === "--trusted" && value) {
+            args.trusted = value !== "false" && value !== "0";
+            i++;
+        } else if (key === "--theme" && value) {
+            args.themeKind = value === "light" ? "light" : "dark";
+            i++;
+        } else if (key === "--prefer-clion-cmake" && value) {
+            args.preferClionCmakeBuild = value !== "false" && value !== "0";
+            i++;
+        } else if (key === "--config-json" && value) {
+            try {
+                args.config = JSON.parse(value);
+            } catch {
+                args.config = {};
+            }
+            i++;
+        }
+    }
+    return args;
+}
+
+function redirectConsoleToStderr() {
+    const write = (level, items) => {
+        const line = items
+            .map((item) => (item instanceof Error ? item.stack || item.message : typeof item === "string" ? item : JSON.stringify(item)))
+            .join(" ");
+        process.stderr.write(`[${level}] ${line}\n`);
+    };
+    console.log = (...items) => write("INFO", items);
+    console.info = (...items) => write("INFO", items);
+    console.warn = (...items) => write("WARN", items);
+    console.error = (...items) => write("ERROR", items);
+}
+
+function loadExtensionEntry(extensionRoot) {
+    const bundled = path.join(extensionRoot, "dist", "extension.js");
+    if (fs.existsSync(bundled)) return require(bundled);
+    return require(path.join(extensionRoot, "src", "extension.js"));
+}
+
+async function main() {
+    redirectConsoleToStderr();
+    const args = parseArgs(process.argv.slice(2));
+    const rpc = new RpcConnection(process.stdin, process.stdout);
+    const webviewHost = new WebviewHostManager({
+        extensionRoot: args.extensionRoot,
+        rpc,
+        themeKind: args.themeKind
+    });
+    await webviewHost.start();
+
+    let debugBridge = null;
+    const debugBridgePath = path.join(__dirname, "debug-bridge.js");
+    if (fs.existsSync(debugBridgePath)) {
+        const { DebugBridge } = require(debugBridgePath);
+        debugBridge = new DebugBridge({ rpc });
+    }
+
+    const vscode = createVscodeShim({
+        extensionPath: args.extensionRoot,
+        workspaceFolders: [args.workspace],
+        isTrusted: args.trusted,
+        language: args.lang,
+        appName: "CLion",
+        configValues: args.config,
+        preferClionCmakeBuild: args.preferClionCmakeBuild,
+        rpc,
+        webviewHost,
+        debugBridge
+    });
+    const uninstallHook = installVscodeHook(vscode);
+    const context = createExtensionContext({
+        extensionPath: args.extensionRoot,
+        storageDir: args.storage
+    });
+
+    const extension = loadExtensionEntry(args.extensionRoot);
+    await extension.activate(context);
+
+    // Pre-resolve sidebar and RTT panel so their URLs are immediately loadable by JCEF.
+    webviewHost.resolveView("mcu-vscode.mainView");
+    webviewHost.resolveView("emberprobe.rttTerminal");
+
+    let shuttingDown = false;
+    async function shutdown() {
+        if (shuttingDown) return;
+        shuttingDown = true;
+        try {
+            await extension.deactivate?.();
+        } catch (error) {
+            console.error("Extension deactivate failed:", error);
+        }
+        for (const sub of context.subscriptions) {
+            try {
+                sub?.dispose?.();
+            } catch {
+                /* ignore */
+            }
+        }
+        await webviewHost.stop();
+        vscode.__clion.dispose();
+        uninstallHook();
+        rpc.close();
+    }
+
+    rpc.onRequest("host.executeCommand", async (params) => {
+        const command = String(params?.command || "");
+        const commandArgs = Array.isArray(params?.args) ? params.args : [];
+        return vscode.commands.executeCommand(command, ...commandArgs);
+    });
+    rpc.onRequest("host.closePanel", async (params) => ({
+        closed: webviewHost.closePanel(String(params?.viewId || ""))
+    }));
+    rpc.onRequest("host.listViews", async () => webviewHost.listViews());
+    rpc.onRequest("host.updateTheme", async (params) => {
+        webviewHost.setTheme(params?.kind === "light" ? "light" : "dark", params?.overrides || {});
+        return { ok: true };
+    });
+    rpc.onRequest("host.updateConfig", async (params) => {
+        vscode.__clion.applyConfigChanges(params?.values || {}, params?.scope || "workspace");
+        return { ok: true };
+    });
+    rpc.onRequest("host.setTrusted", async (params) => {
+        vscode.__clion.setTrusted(params?.trusted === true);
+        return { ok: true };
+    });
+    rpc.onRequest("host.shutdown", async () => {
+        setImmediate(() => {
+            shutdown().finally(() => process.exit(0));
+        });
+        return { ok: true };
+    });
+
+    if (debugBridge) {
+        rpc.onRequest("debug.sendDap", async (params) => debugBridge.sendDapMessage(params?.sessionId, params?.message));
+        rpc.onRequest("debug.stopSession", async (params) => debugBridge.stopById(params?.sessionId));
+        rpc.onRequest("debug.setLineBreakpoints", async (params) =>
+            debugBridge.syncLineBreakpoints(params?.file, params?.breakpoints || [])
+        );
+    }
+
+    rpc.on("close", () => {
+        shutdown().finally(() => process.exit(0));
+    });
+    process.on("SIGINT", () => {
+        shutdown().finally(() => process.exit(0));
+    });
+    process.on("SIGTERM", () => {
+        shutdown().finally(() => process.exit(0));
+    });
+
+    rpc.notify("host.ready", {
+        port: webviewHost.port,
+        token: webviewHost.token,
+        origin: webviewHost.origin,
+        sidebarUrl: webviewHost.viewUrl("mcu-vscode.mainView"),
+        rttUrl: webviewHost.viewUrl("emberprobe.rttTerminal"),
+        version: context.extension?.packageJSON?.version || "0.0.0",
+        commands: vscode.__clion.getRegisteredCommands()
+    });
+}
+
+main().catch((error) => {
+    process.stderr.write(`[FATAL] ${error?.stack || error}\n`);
+    process.exit(1);
+});
