@@ -6,14 +6,74 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 ## [Unreleased]
 
+### 波形、采样与频谱分析 / Waveforms, sampling, and FFT spectrum analysis
+
+- 波形窗口新增实时 **FFT** 频谱分析，支持拖动分隔条调整高度、最大化/恢复分屏并按窗口记住布局与全部设置。顶栏可直接切换幅值单位（dB、峰值、RMS）、频率刻度（线性 Hz、对数 Hz）和峰值保持（关闭、持续保持、平滑衰减，Shift+点击或右键清除）；设置菜单提供采样范围（可见范围 / 最新采样）、FFT 点数（自动 16–16384 点，冻结/停止或查看历史最高 65536 点，亦可手动 256–65536 点）、窗函数（Hann、Hamming、Blackman、Flat top、矩形窗）、去除直流、4×/8×/16× 功率指数平均、主要峰值标注（P1–P3）、光标吸附峰值、谐波参考线（2f–5f）和时域分析区间高亮。每次最多分析 8 条标量曲线，支持图例切换焦点曲线、平移/滚轮缩放/Shift+拖动框选放大、M1/M2 测量光标及 `R`/`0`/`H`/`L` 快捷键；实时跟随仅分析连续片段（最多落后最新采样 500 ms，不足 16 个连续有效点时提示）。
+- Add live **FFT** spectrum analysis to Live Watch with resizable split panes, maximize/restore, and per-window persisted layout and settings. Switch amplitude unit (dB, Peak, RMS), frequency scale (Lin/Log Hz), and peak hold (Off, Hold, Decay; Shift+click or right-click to clear) from the header; configure sample range (Visible range / Latest samples), FFT size (Auto 16–16384 live, up to 65536 when frozen/stopped or viewing history, or manual 256–65536), window functions (Hann, Hamming, Blackman, Flat top, Rectangular), DC removal, 4×/8×/16× exponential power averaging, peak labels (P1–P3), cursor peak snapping, harmonic guides (2f–5f), and linked time-domain range highlights from settings. Analyze up to 8 scalar curves with focused-curve legend switching, pan/wheel zoom/Shift+drag box-zoom, M1/M2 measurement markers, and `R`/`0`/`H`/`L` shortcuts; live following analyzes only continuous segments (at most 500 ms behind the latest sample, warning when fewer than 16 continuous valid points exist).
+
+- 默认临时采样归档上限 `emberprobe.samplingArchiveMaxMiB` 从 `1024` MiB 提高到 `4096` MiB。波形窗口状态栏显示当前磁盘归档占用与上限；悬停实际采样率可查看最近约一秒的变量消息、刷新、时域更新与定时器延迟统计，启用实时 FFT 时一并显示 FFT 回复频率、最长往返时间与最大数据滞后。
+- Raise the default sampling disk archive limit `emberprobe.samplingArchiveMaxMiB` from `1024` MiB to `4096` MiB. Live Watch displays current archive disk usage against the limit; hovering over the actual sample rate shows recent (~1 s) value-message, refresh, waveform-update, and timer-delay stats, plus FFT reply rate, max round trip, and max data lag while live FFT is active.
+
+- 清空波形窗口历史时立即删除对应磁盘归档：无其他窗口或冻结快照需要保留时直接删文件，否则保留其余数据后删除旧归档，释放空间后可立即恢复因写满暂停的采样。
+- Delete the sampling disk archive immediately when clearing chart history—removing the archive file directly when no other window or frozen snapshot needs to be preserved, or keeping only their data before deleting the old file—so sampling paused by a full archive can resume right away.
+
+- 改善波形窗口交互与布局：悬停坐标轴时高亮并显示缩放光标；折叠左侧值窗格时隐藏中间分隔条，修复折叠态布局留白问题。
+- Refine Live Watch interactions and layout: highlight hovered axes with resize cursors, and hide the splitter when the value pane is collapsed to fix extra gap in the collapsed layout.
+
+- 独立采样检测到目标开启 D-Cache 时给出非侵入提示（实时读取绕过缓存，可能读到旧值），并将独立 OpenOCD 采样的 `poll_interval` 统一放宽至 500 ms（此前仅限 TCP 后端）。
+- Show a non-halting notice when standalone sampling detects an enabled target D-Cache (live reads bypass the cache and may return stale RAM values), and relax standalone OpenOCD `poll_interval` to 500 ms across all transports (previously TCP backends only).
+
+### RTT 终端与 defmt / RTT terminal and defmt
+
 - RTT 终端改用 xterm.js，支持光标移动、清屏、局部刷新和宽字符对齐。raw 输入模式支持功能键，重连后会丢弃旧连接的待发输入，回放历史输出时不会向固件自动应答。
 - The RTT terminal now uses xterm.js for cursor movement, screen clearing, partial redraws, and wide-character alignment. Raw input supports function keys and discards stale input after reconnection. Replaying terminal history sends no automatic replies to the firmware.
 
 - 在 RTT 终端按 `Ctrl+F`（macOS 为 `Cmd+F`）可搜索当前通道，支持区分大小写、全字匹配和正则表达式。按住 `Ctrl`（macOS 为 `Cmd`）单击可跳转到工作区源码位置或打开网页链接。启用 `editor.mouseWheelZoom` 后，按住同一修饰键滚动滚轮即可缩放终端文字。
 - Press `Ctrl+F` (`Cmd+F` on macOS) in the RTT terminal to search the current channel with case-sensitive, whole-word, and regular expression options. Hold `Ctrl` (`Cmd` on macOS) and click to open a workspace source location or web link. With `editor.mouseWheelZoom` enabled, hold the same key and scroll to zoom the terminal text.
 
-- RTT 通道新增 `format: "defmt"` 支持，通过随附的 `emberprobe-probe-rs --defmt-decode` 子命令基于工作区 ELF 的 `.defmt` 表实时解码 Rust `defmt` 日志（兼容 OpenOCD、probe-rs 与 XR-DAP 后端）；终端、文本日志与 MCP `rtt_read`（`utf8`）显示解码后的日志级别、固件时间戳与源码位置，`rtt.bin` 与 `rtt_read`（`base64`）继续保留原始字节流。
-- Add `format: "defmt"` support for RTT channels, decoding Rust `defmt` frames from the workspace ELF `.defmt` table via the bundled `emberprobe-probe-rs --defmt-decode` helper across OpenOCD, probe-rs, and XR-DAP backends; the RTT terminal, text logs, and MCP `rtt_read` (`utf8`) receive decoded log levels, firmware timestamps, and source locations while `rtt.bin` and `rtt_read` (`base64`) preserve raw wire bytes.
+- RTT 通道新增 `format: "defmt"` 支持，通过随附的 `emberprobe-probe-rs --defmt-decode` 子命令基于工作区 ELF 的 `.defmt` 表实时解码 Rust `defmt` 日志（兼容 OpenOCD、probe-rs 与 XR-DAP 后端）；终端、文本日志与 MCP `rtt_read`（`utf8`）显示解码后的日志级别、固件时间戳与源码位置，`rtt.bin` 与 `rtt_read`（`base64`）继续保留原始字节流。对已连接的 `defmt` 通道开始或恢复原始录制时，仅保存此后收到的字节。
+- Add `format: "defmt"` support for RTT channels, decoding Rust `defmt` frames from the workspace ELF `.defmt` table via the bundled `emberprobe-probe-rs --defmt-decode` helper across OpenOCD, probe-rs, and XR-DAP backends; the RTT terminal, text logs, and MCP `rtt_read` (`utf8`) receive decoded log levels, firmware timestamps, and source locations while `rtt.bin` and `rtt_read` (`base64`) preserve raw wire bytes. Starting or resuming raw recording on an attached `defmt` channel saves only bytes received from that point forward.
+
+### 烧录、OpenOCD、探针与目标芯片 / Flashing, OpenOCD, probes, and targets
+
+- 侧栏烧录区 **其他** 中新增 **烧录前编译** 开关（`emberprobe.flash.buildBeforeFlash`，默认关闭）。开启后先保存修改并执行 CMake 编译（优先调用 CMake Tools 的 `cmake.build`，否则查找 `CMakeCache.txt` 并运行 `cmake --build`），编译成功后才停止采样并烧录；工作区未受信任、保存或编译失败，或编译期间变更了 ELF、目标、探针或后端时自动取消下载，不影响正在运行的采样和 RTT。
+- Add a **Build before flash** toggle under **Other** in the sidebar Flash section (`emberprobe.flash.buildBeforeFlash`, default off). It saves modified files and runs a CMake build (preferring CMake Tools `cmake.build`, otherwise locating `CMakeCache.txt` and running `cmake --build`) before stopping sampling and flashing. If the workspace is untrusted, saving or building fails, or the ELF, target, probe, or backend changes during the build, the download is cancelled without disrupting active sampling or RTT.
+
+- Windows x64 与 Linux x64 内置 OpenOCD 升级至上游 `782e24ef5`（Jim Tcl 0.84、libjaylink 0.5.0），包含 STM32H5 支持、FreeRTOS/DPv2/GDB 稳定性回溯修复与无回显 Tcl RPC 补丁，并保留 `stm32wbax.cfg` 别名以兼容旧版 STM32WBA 配置；启动时自动兼容 v0.9.6 已保存且在上游迁入厂商子目录的内置目标脚本路径（如 `gd32e23x.cfg`、`gd32vf103.cfg`、`ti_*.cfg`、`rk*.cfg`、`zynq_7000.cfg` 等）。
+- Upgrade bundled Windows x64 and Linux x64 OpenOCD runtimes to upstream `782e24ef5` (Jim Tcl 0.84, libjaylink 0.5.0) with STM32H5 support, FreeRTOS/DPv2/GDB stability backports, and no-echo Tcl RPC fixes, keeping the `stm32wbax.cfg` alias for existing STM32WBA configs. Automatically resolve saved v0.9.6 bundled target paths relocated into vendor subdirectories (such as `gd32e23x.cfg`, `gd32vf103.cfg`, `ti_*.cfg`, `rk*.cfg`, and `zynq_7000.cfg`).
+
+- 内置 OpenOCD 新增 11 款先楫 HPM EVK（HPM5100EVK、HPM5300EVK、HPM5301EVKLite、HPM5E00EVK、HPM6200EVK、HPM6300EVK、HPM6750EVK、HPM6750EVK2、HPM6750EVKMini、HPM6800EVK、HPM6E00EVK）、LPC1850/4350/4370 SPIFI、FM4（MB9BF568R、S6E2CCAJ0A）以及 SiFive HiFive1 / HiFive1 Rev B（含 `ftdi/hifive1.cfg`）烧录目标配置。HPM 工程仅在 CMake 顶层直接指定唯一板名时自动识别。
+- Add bundled OpenOCD Flash target configs for 11 HPMicro EVK boards (HPM5100EVK, HPM5300EVK, HPM5301EVKLite, HPM5E00EVK, HPM6200EVK, HPM6300EVK, HPM6750EVK, HPM6750EVK2, HPM6750EVKMini, HPM6800EVK, HPM6E00EVK), LPC1850/4350/4370 SPIFI, FM4 (MB9BF568R, S6E2CCAJ0A), and SiFive HiFive1 / HiFive1 Rev B (plus `ftdi/hifive1.cfg`). HPM auto-detection requires an unambiguous top-level `set(BOARD ...)` assignment in CMake.
+
+- 新增 `emberprobe.openocdFlashPreset` 设置（受控的双 Bank / 外部 Flash 脚本变量预设，如 `quadspi`、`octospi1`、`octospi2`、`dual_bank` 及其组合和 `max32_qspi`，适用于匹配的 STM32 F4/F7/G4/H7/L4 与 MAX32690 脚本）和 `emberprobe.dapPowerDownOnExit` 设置（退出 OpenOCD 时下电 ARM DAP 调试域以利于低功耗目标进入 Stop/Standby 睡眠，旧版外部 OpenOCD 自动忽略）。
+- Add `emberprobe.openocdFlashPreset` (allow-listed dual-bank / external Flash script variable presets such as `quadspi`, `octospi1`, `octospi2`, `dual_bank` combinations, and `max32_qspi` for matching STM32 F4/F7/G4/H7/L4 and MAX32690 target scripts) and `emberprobe.dapPowerDownOnExit` (power down ARM DAP debug domains on OpenOCD exit so low-power targets can enter Stop/Standby sleep; ignored automatically on older external OpenOCD builds).
+
+- 新增 CH347 与 CK-Link USB 探针自动识别和默认接口映射；新增 STM32H5/H7RS/N6/U0/U3/WBA 芯片信息规则并将 HLA 预检保护扩展至 STM32H5/N6；大幅扩展 OpenOCD 目标自动识别与目录，覆盖 STM32W108、BlueNRG-X、TI（MSPM0、AM13E230x、CC13x0/CC13x2/CC26x0/CC26x2、CC3220SF、MSP432、LM3S）、NXP Kinetis/S32K11x/S32K14x/LPC/NHS31/QN908x、Microchip SAM（D/R/L/C/E5/G5/V7/E7/S7/3/4）、Silabs Series 0/1/2、Holtek HT32F4、Nuvoton NuMicro M031/M45x/NUC4x2/NPCX、ADI ADuCM360/MAX326xx、Bouffalo BL602/BL616/BL702/BL702L、Infineon PSoC 4/5LP/6 与 XMC1xxx/4xxx、PAC55xx、RSL10、SiFive 及 SWM050 等系列。
+- Add CH347 and CK-Link USB probe auto-discovery and default interface mapping; add STM32H5/H7RS/N6/U0/U3/WBA chip info rules and extend the HLA pre-flight guard to STM32H5/N6; and substantially expand OpenOCD target auto-detection and catalog coverage across STM32W108, BlueNRG-X, TI (MSPM0, AM13E230x, CC13x0/CC13x2/CC26x0/CC26x2, CC3220SF, MSP432, LM3S), NXP Kinetis/S32K11x/S32K14x/LPC/NHS31/QN908x, Microchip SAM (D/R/L/C/E5/G5/V7/E7/S7/3/4), Silabs Series 0/1/2, Holtek HT32F4, Nuvoton NuMicro M031/M45x/NUC4x2/NPCX, ADI ADuCM360/MAX326xx, Bouffalo BL602/BL616/BL702/BL702L, Infineon PSoC 4/5LP/6 and XMC1xxx/4xxx, PAC55xx, RSL10, SiFive, and SWM050.
+
+### 变量解析与调试 / Variable parsing and debugging
+
+- ELF 与 DWARF 解析改用随附的共享 Rust/WebAssembly 核心，为每个实例限制 512 MiB 线性内存、每表 4096 项及超时上限（元数据 10 秒、DWARF 解析 30 秒，超时后终止 Worker 并允许重试）。堆区动态成员写入需由全局链接符号 `_heap_start` 和 `_heap_end` 明确标出；仅凭栈顶推断的区域保持只读。
+- Parse ELF and DWARF using a bundled shared Rust/WebAssembly core with strict per-instance limits (512 MiB linear memory, 4096 entries per table) and timeouts (10 s for metadata, 30 s for DWARF parsing, terminating the worker for retry on timeout). Dynamic member writes in heap regions require explicit global linker symbols `_heap_start` and `_heap_end`; regions inferred solely from the stack top remain read-only.
+
+- 改善嵌套变量展开并修复分离式 DWARF 布局处理：在侧栏 **ELF 全部变量** 中点击嵌套分支名称、类型或空白处即可展开/收起；按住变量行期间延后行刷新以免搜索结果插入导致点击目标偏移；展开后自动滚动显示首个子项并保留父行。修复跨编译单元截断成员和数组元素的候选布局对比，并在确定 `.dwo` 哈希或缺失状态后重新下发带完整版本的快照。
+- Improve nested variable expansion and fix split-DWARF layout handling: click a nested branch's name, type, or row whitespace in **ELF Variables** to toggle expansion, defer row refreshes while a pointer is pressed so search insertions do not shift the click target, and scroll to reveal the first child while keeping the parent visible. Fix candidate layout comparison for truncated members and array elements across compilation units, and resend snapshots with the full version once `.dwo` hash or missing status is resolved.
+
+- 修复 GDB/MI 多位置断点（`<MULTIPLE>`）解析与通道故障上报：保留父断点下的全部子位置并按首个已解析位置向调试界面同步地址与源码位置（全部未解析时清除地址并标为未验证）；MI 通道意外关闭时传播原始故障原因并仅提示一次，用户主动取消保持静默。（Refs #72）
+- Fix GDB/MI multiple-location (`<MULTIPLE>`) breakpoint parsing and channel failure reporting: retain all child locations under the parent breakpoint and report the first resolved location's address and source position (clearing the address and marking unverified when none resolve); propagate the original error when the MI channel closes unexpectedly while prompting only once and keeping user cancellations silent. (Refs #72)
+
+### Agent、MCP 与 Near-DAP / Agent, MCP, and Near-DAP
+
+- 新增 10 个 MCP 客户端集成（Grok Build、GitHub Copilot CLI、Kimi Code、MiniMax Code、CodeBuddy CLI、Hermes Agent、Pi、Oh My Pi、ZCode、Qoder CLI），并补充 WorkBuddy 国际版（`~/.workbuddy-ai/mcp.json`）与 Qoder CLI 国内版（`~/.qoder-cn/settings.json`）配置路径。侧栏 MCP 客户端下拉列表支持纵向滚动并保持滚动位置，为所有受支持客户端添加随主题着色的单色图标。
+- Add 10 MCP client integrations (Grok Build, GitHub Copilot CLI, Kimi Code, MiniMax Code, CodeBuddy CLI, Hermes Agent, Pi, Oh My Pi, ZCode, Qoder CLI) along with international WorkBuddy (`~/.workbuddy-ai/mcp.json`) and Qoder CLI CN (`~/.qoder-cn/settings.json`) config paths. Make the sidebar MCP client dropdown vertically scrollable while preserving scroll position, and add theme-colored monochrome SVG icons for every supported client.
+
+- 改进 Near-DAP Wi-Fi 扫描：Windows 优先通过 `wlanapi.dll` 扫描 2.4 GHz 网络（失败时回退到 `netsh wlan`），Linux 运行 `nmcli` 时固定 `LC_ALL=C.UTF-8`；当 Windows 因缺少位置权限阻止扫描时，弹出警告提示开启桌面应用位置访问或手动输入 Wi-Fi 名称。
+- Improve Near-DAP Wi-Fi scanning: on Windows, scan 2.4 GHz networks via `wlanapi.dll` with `netsh wlan` fallback; on Linux, run `nmcli` with `LC_ALL=C.UTF-8`. When Windows blocks scanning due to Location permission, warn the user to enable desktop-app location access or enter the SSID manually.
+
+### 文档 / Documentation
+
+- 将中文文档设为仓库主 `README.md`，英文版本迁移至 `README_EN.md`。
+- Make the Chinese README the primary `README.md` and move the English version to `README_EN.md`.
 
 ## [0.9.6] - 2026-12-20
 

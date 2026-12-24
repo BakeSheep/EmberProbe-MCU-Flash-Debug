@@ -4113,6 +4113,91 @@ function spectrumPage(count = 256, initial = {}) {
             page.close();
         }
     });
+    await scenario(
+        "High-rate FFT keeps the viewport duration and anchor across asynchronous follow frames",
+        async () => {
+            const { page, w, el, host, clock, requests } = spectrumPage();
+            try {
+                page.send({ type: "liveStatus", running: true });
+                const add = (start, count) =>
+                    host.samples(
+                        Array.from({ length: count }, (_, i) => ({ name: "tone", t: start + i / 32, value: i }))
+                    );
+                add(1300 + 1 / 32, 32000);
+                const c = w.chartState;
+                c.follow = true;
+                c.bounds = { min: 1000, max: 2250 };
+                c.x = { min: 1700, max: 2100 };
+                el("fftToggle").click();
+                assert.deepStrictEqual(requests()[0].range, { min: 1900, max: 2300 });
+                add(2300 + 1 / 32, 1600);
+                host.pump();
+                const exact = c.analysisRange;
+                assert.equal(exact.fftSize, 8192, "display lag cannot promote a 400 ms viewport to 16384 points");
+                assert.equal(exact.max, 2300);
+                assert.equal(exact.liveAnchored, true, "an in-flight status update cannot detach the gate");
+                c.bounds.max = 2350;
+                for (const max of [2250, 2299, 2300, 2301, 2349]) {
+                    c.x = { min: max - 400, max };
+                    const band = w.viewportController.displayHighlightRange(true);
+                    assert.equal(band.max, max);
+                    assert.equal(band.min - c.x.min, 400 - 8191 / 32);
+                    assert.strictEqual(w.viewportController.displayHighlightRange(false), exact);
+                }
+                c.x = { min: 2401, max: 2801 };
+                assert.strictEqual(
+                    w.viewportController.displayHighlightRange(true),
+                    exact,
+                    "a stale gate stops following"
+                );
+                assert.equal(requests().length, 1, "painting cannot schedule FFT work");
+                c.x = { min: 1950, max: 2350 };
+                await clock.advance(40);
+                host.pump();
+                assert.equal(requests().length, 2);
+                assert.equal(c.analysisRange.max, 2350);
+                assert.equal(c.analysisRange.fftSize, 8192);
+            } finally {
+                page.close();
+            }
+        }
+    );
+    await scenario("FFT display filters only small full-window jitter and never changes measured timestamps", () => {
+        const { page, w } = spectrumPage();
+        try {
+            const c = w.chartState;
+            c.bounds = { min: 0, max: 2000 };
+            c.geometry = { pw: 800 };
+            const gate = (max, width, overrides = {}) => {
+                c.x = { min: max - 400, max };
+                w.viewportController.setHighlightRange({
+                    name: "tone",
+                    sourceMode: "viewport",
+                    sampleCount: 8192,
+                    fftSize: 8192,
+                    min: max - width,
+                    max,
+                    liveAnchored: true,
+                    anchorUntil: max + 500,
+                    ...overrides
+                });
+                const shown = w.viewportController.displayHighlightRange(true);
+                assert.equal(c.analysisRange.min, max - width);
+                assert.strictEqual(w.viewportController.displayHighlightRange(false), c.analysisRange);
+                return shown.max - shown.min;
+            };
+            assert.equal(gate(1000, 250), 250);
+            assert.equal(gate(1040, 250.25), 250);
+            assert.equal(gate(1080, 260), 252);
+            assert.equal(gate(1080, 260), 252, "replaying the same frame cannot advance the filter");
+            assert.equal(gate(1120, 255, { name: "other" }), 255);
+            assert.equal(gate(1160, 250, { name: "other", sampleCount: 8000 }), 250);
+            assert.equal(gate(1200, 125), 125);
+            assert.equal(gate(1240, 250), 250, "real rate changes apply immediately");
+        } finally {
+            page.close();
+        }
+    });
     await scenario("A held pre-gap FFT interval stays on the samples it analyzed", async () => {
         const { page, w, el, host, clock } = spectrumPage(256, { fft: { fftSize: 256 } });
         try {

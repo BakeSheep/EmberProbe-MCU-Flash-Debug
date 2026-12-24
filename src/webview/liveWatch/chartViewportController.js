@@ -318,15 +318,35 @@
         }
         function setHighlightRange(range) {
             const prev = c.analysisRange;
+            const sameWindow =
+                prev?.name === range?.name &&
+                prev?.fftSize === range?.fftSize &&
+                prev?.sampleCount === range?.sampleCount &&
+                prev?.sourceMode === range?.sourceMode;
             if (
+                sameWindow &&
                 prev?.min === range?.min &&
                 prev?.max === range?.max &&
-                prev?.sourceMode === range?.sourceMode &&
                 prev?.gapCount === range?.gapCount &&
                 prev?.truncated === range?.truncated &&
                 prev?.liveAnchored === range?.liveAnchored
             )
                 return;
+            // Filter small timing fluctuations once per new full window, independent of paint rate.
+            // Keep the exact interval for inspection, partial captures and discontinuities.
+            const span = range ? range.max - range.min : 0;
+            const delta = span - c.highlightSpan;
+            if (
+                sameWindow &&
+                range?.liveAnchored &&
+                prev?.liveAnchored &&
+                range.sampleCount === range.fftSize &&
+                range.max > prev.max &&
+                Math.abs(delta) <= span * 0.05
+            ) {
+                const pixel = c.x && c.geometry?.pw ? (c.x.max - c.x.min) / c.geometry.pw : 0;
+                if (Math.abs(delta) > pixel) c.highlightSpan += delta * 0.2;
+            } else c.highlightSpan = span;
             c.analysisRange = range ? { ...range } : null;
             // A running waveform will paint its next update on the normal cadence.
             // Never force a second fast draw solely to move the analysis band.
@@ -334,9 +354,10 @@
         }
         function displayHighlightRange(live) {
             const r = c.analysisRange;
-            if (!r || !r.liveAnchored || !live || !c.x || !c.bounds || c.x.max >= r.max) return r;
-            const span = r.max - r.min;
+            if (!r?.liveAnchored || !live || !c.x || !c.bounds || c.x.max > r.anchorUntil) return r;
+            const span = c.highlightSpan;
             if (!Number.isFinite(span) || span < 0) return r;
+            if (c.x.max === r.max && span === r.max - r.min) return r;
             return { ...r, min: Math.max(c.bounds.min, c.x.max - span), max: c.x.max };
         }
         function clear() {
@@ -361,7 +382,8 @@
                 prepared: null,
                 hits: [],
                 geometry: null,
-                analysisRange: null
+                analysisRange: null,
+                highlightSpan: 0
             });
         }
         return {

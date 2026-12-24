@@ -29,6 +29,9 @@
     const fftPlans = new Map();
     const windowCache = new Map();
     let stepsScratch = new Float64Array(0);
+    const cadenceScratch = new Float64Array(63);
+    const shortCadence = cadenceScratch.subarray(0, MIN_FFT_SAMPLES - 1);
+    let tickCounts;
     let rebaseScratch = new Float64Array(0);
     let resampleScratch = new Float64Array(0);
 
@@ -209,22 +212,17 @@
         return Math.max(MIN_FFT_SAMPLES, floorPow);
     }
 
+    function viewportSize(length, previous) {
+        // The 95% promotion and 75% retention thresholds also govern post-gap recovery.
+        if (previous && length >= previous * 0.75 && length < previous * 2 * 0.95) return previous;
+        return pickViewportPow2(length, AUTO_MAX_SIZE);
+    }
+
     function selectSize({ fftSize, sourceMode = "viewport", autoSizes = undefined }, name, length, sampleRateHz) {
         if (typeof fftSize === "number") return fftSize;
         if (!autoSizes) return pickViewportPow2(length, MAX_FFT_POINTS);
         const previous = autoSizes.find(([id]) => id === name)?.[1];
-        if (sourceMode === "viewport") {
-            // Fill the visible range up to AUTO_MAX_SIZE with a 20% deadband so viewport jitter
-            // never chatters between adjacent powers of two.
-            const clamped = Math.min(length, AUTO_MAX_SIZE);
-            if (previous) {
-                const nextUp = previous << 1;
-                if (nextUp <= AUTO_MAX_SIZE && clamped >= nextUp * 0.95)
-                    return pickViewportPow2(clamped, AUTO_MAX_SIZE);
-                if (clamped >= previous * 0.75) return previous;
-            }
-            return pickViewportPow2(clamped, AUTO_MAX_SIZE);
-        }
+        if (sourceMode === "viewport") return viewportSize(length, previous);
         // Latest mode keeps a responsive ~1 s sliding window. Pad short captures instead of
         // halving the FFT whenever one point drops out, with hysteresis around rounding edges.
         const target = sampleRateHz;
@@ -493,6 +491,34 @@
         return vlo + (vhi - vlo) * (index - lo);
     }
 
+    // At current Unix millisecond timestamps a Float64 tick is 1/4096 ms. Count
+    // exact ticks on dense captures; never round a different clock onto this grid.
+    function tickQuantiles(steps, length) {
+        const scale = 4096;
+        tickCounts ??= new Uint32Array(2 * scale);
+        tickCounts.fill(0);
+        let covered = 0;
+        for (let i = 0; i < length; i++) {
+            const tick = steps[i] * scale;
+            if (!Number.isInteger(tick)) return null;
+            if (tick < tickCounts.length) {
+                tickCounts[tick]++;
+                covered++;
+            }
+        }
+        if (covered <= Math.ceil((length - 1) * 0.95)) return null;
+        let bin = -1,
+            count = 0;
+        function quantile(p) {
+            const index = (length - 1) * p;
+            while (count <= index) count += tickCounts[++bin];
+            const lo = bin;
+            while (count <= Math.ceil(index)) count += tickCounts[++bin];
+            return (lo + (bin - lo) * (index - Math.floor(index))) / scale;
+        }
+        return { p05: quantile(0.05), p50: quantile(0.5), p95: quantile(0.95) };
+    }
+
     function normalizeGaps(gaps) {
         if (!gaps || !gaps.length) return null;
         let sorted = true;
@@ -512,85 +538,93 @@
     function cadenceStart(times, present, values, gaps) {
         const n = MIN_FFT_SAMPLES - 1;
         const sustained = 8;
-        const maxTransientBurst = 64;
+        const maxTransientBurst = 128;
         if (times.length < MIN_FFT_SAMPLES + sustained) return 0;
-        const tail = new Float64Array(n);
+        const tail = shortCadence;
         let start = times.length - 1,
             count = 0;
         let gCursor = gaps ? gaps.length - 1 : -1;
         const validAt = (idx) =>
             (!present || present[idx] !== 0) && Number.isFinite(times[idx]) && Number.isFinite(values[idx]);
+        // Scan gaps backwards with the intervals, including during burst confirmation.
+        function validStep(index) {
+            while (gCursor >= 0 && gaps[gCursor] > index) gCursor--;
+            if ((gCursor >= 0 && gaps[gCursor] === index) || !validAt(index) || !validAt(index - 1)) return 0;
+            return times[index] - times[index - 1];
+        }
         // A missing value or an incomplete run after a break must not send
         // the cadence estimate back to the old, more populous sampling rate.
         for (; start > sustained && count < n; start--) {
-            let isGap = false;
-            if (gCursor >= 0) {
-                while (gCursor >= 0 && gaps[gCursor] > start) gCursor--;
-                isGap = gCursor >= 0 && gaps[gCursor] === start;
-            }
-            const step = times[start] - times[start - 1];
-            if (step > 0 && validAt(start) && validAt(start - 1) && !isGap) tail[count++] = step;
+            const step = validStep(start);
+            if (step > 0) tail[count++] = step;
             else count = 0;
         }
         if (count < n) return 0;
         tail.sort();
         const dt = tail[7];
         if (tail[1] < dt / 1.4 || tail[n - 2] > dt * 1.4) return 0;
-        const low = dt / 1.65,
+        let low = dt / 1.65,
             high = dt * 1.65;
-        const pre = new Float64Array(n);
+        const tailGapCursor = gCursor;
+        let checkedTail = false;
         let slow = 0,
             fast = 0;
         for (let i = start; i > 0; i--) {
             const step = times[i] - times[i - 1];
             slow = step > high ? slow + 1 : 0;
             fast = step > 0 && step < low ? fast + 1 : 0;
-            if (slow === sustained || fast === sustained) {
-                const isSlow = slow === sustained;
-                let k = i - 1;
-                let skipped = 0;
-                while (k > 0 && skipped < maxTransientBurst) {
-                    const s = times[k] - times[k - 1];
-                    if (isSlow ? s > high : s > 0 && s < low) {
-                        k--;
-                        skipped++;
-                    } else break;
+            if (slow !== sustained && fast !== sustained) continue;
+
+            // For distant candidates confirm the reference against a longer tail. A brief
+            // speed fluctuation in the last 15 samples must not reclassify the whole history.
+            if (!checkedTail && i + sustained <= start + n - cadenceScratch.length) {
+                checkedTail = true;
+                // A closer burst may already have advanced the gap cursor past this tail.
+                gCursor = tailGapCursor;
+                while (count < cadenceScratch.length) {
+                    const s = validStep(start + n - count);
+                    if (!(s > 0)) break;
+                    cadenceScratch[count++] = s;
                 }
-                if (skipped < maxTransientBurst && k > 0) {
-                    let preCount = 0;
-                    let pg = gaps ? gaps.length - 1 : -1;
-                    for (let j = k; j > 0 && preCount < n; j--) {
-                        let isGap = false;
-                        if (pg >= 0) {
-                            while (pg >= 0 && gaps[pg] > j) pg--;
-                            isGap = pg >= 0 && gaps[pg] === j;
-                        }
-                        const s = times[j] - times[j - 1];
-                        if (s > 0 && validAt(j) && validAt(j - 1) && !isGap) pre[preCount++] = s;
-                    }
-                    if (preCount >= 6) {
-                        const view = pre.subarray(0, preCount);
-                        view.sort();
-                        const preDt = view[preCount >> 1];
-                        if (preDt >= low && preDt <= high) {
-                            slow = fast = 0;
-                            i = k + 1;
-                            continue;
-                        }
-                    }
+                if (count === cadenceScratch.length) {
+                    const median = cadenceScratch.sort()[count >> 1];
+                    low = Math.min(dt, median) / 1.65;
+                    high = Math.max(dt, median) * 1.65;
+                    // Recheck just the candidate with the confirmed bounds.
+                    slow = fast = 0;
+                    i += sustained;
+                    continue;
                 }
-                return i + sustained - 1;
             }
+
+            // Several short stalls can surround the first normal interval. Search the bounded
+            // pre-burst region for a matching cadence instead of trusting just that first block.
+            // Count in-band intervals in the last 15 steps without allocating or sorting again.
+            let mask = 0,
+                matches = 0,
+                valid = 0;
+            let j = i - 1;
+            for (; j > 0 && i - j <= maxTransientBurst + n; j--) {
+                const s = validStep(j);
+                if (!(s > 0)) break;
+                const match = Number(s >= low && s <= high);
+                matches += match - ((mask >>> (n - 1)) & 1);
+                mask = (mask << 1) | match;
+                valid++;
+                if (matches > n / 2) break;
+            }
+            if (valid < 6 || matches <= Math.min(valid, n) / 2) return i + sustained - 1;
+            slow = fast = 0;
+            i = j + 1;
         }
         return 0;
     }
 
-    function selectSegment(raw, opts) {
+    function selectSegment(raw, opts, first = 0) {
         const { times, present, values } = raw;
         const len = times.length;
         const gaps = normalizeGaps(raw.gaps);
         const gLen = gaps ? gaps.length : 0;
-        const first = cadenceStart(times, present, values, gaps);
         const maxSteps = Math.max(0, len - first - 1);
         stepsScratch = ensureScratch(stepsScratch, maxSteps);
         const stepsBuf = stepsScratch;
@@ -621,8 +655,15 @@
             }
             prevValid = curValid;
         }
+        // No interval can deviate from the tail median by 1.65x if the entire
+        // distribution fits that band. Only rebuild steps after a confirmed cut.
+        if (!first && maxStep > minStep * 1.65) {
+            const cut = cadenceStart(times, present, values, gaps);
+            if (cut > 0) return selectSegment(raw, opts, cut);
+        }
         let dt = 0,
             uniform = false,
+            quantiles = null,
             midIdx = -1;
         if (stepCount > 0) {
             if (minStep === maxStep) {
@@ -630,7 +671,9 @@
                 uniform = true;
             } else {
                 midIdx = Math.floor((stepCount - 1) * 0.5);
-                dt = percentileSelect(stepsBuf, stepCount, 0.5, 0, stepCount - 1);
+                if (stepCount >= 1024 && stepCount === maxSteps && times[first] >= 2 ** 40 && minStep < 2)
+                    quantiles = tickQuantiles(stepsBuf, stepCount);
+                dt = quantiles?.p50 ?? percentileSelect(stepsBuf, stepCount, 0.5, 0, stepCount - 1);
             }
         }
         const threshold = dt < 0.5 ? 8 * dt : Math.max(8 * dt, dt + 5);
@@ -641,24 +684,22 @@
                 length: len - first,
                 gapCount: first ? 1 : 0,
                 reused: true,
+                quantiles,
                 dt,
                 uniform,
                 midIdx
             };
         }
         const prevAuto = opts?.autoSizes?.find(([id]) => id === raw.name)?.[1];
-        const desiredSize =
-            typeof opts?.fftSize === "number"
-                ? opts.fftSize
-                : opts?.autoSizes
-                  ? (prevAuto ?? MIN_FFT_SAMPLES)
-                  : MAX_FFT_POINTS;
+        const desiredSize = typeof opts.fftSize === "number" ? opts.fftSize : MAX_FFT_POINTS;
         // A string of short gaps can otherwise hold a large pre-gap transform for seconds.
         // Use sample time, not wall time, and never join disjoint runs to fill a window.
         const liveCutoff = opts.autoSizes || opts.live ? times[len - 1] - LIVE_HOLD_MS : -Infinity;
         let start = first,
             best = first,
             length = 0,
+            longest = 0,
+            minReplace = MIN_FFT_SAMPLES,
             runs = first ? 1 : 0;
         gCursor = 0;
         if (gLen) while (gCursor < gLen && gaps[gCursor] < first) gCursor++;
@@ -678,13 +719,24 @@
             const count = i - start;
             if (count > 0) {
                 runs++;
-                const minReplace = Math.max(MIN_FFT_SAMPLES, Math.floor(Math.min(length, desiredSize) * 0.25));
                 if (
                     times[i - 1] >= liveCutoff &&
                     (count >= minReplace || (length < MIN_FFT_SAMPLES && count >= length))
                 ) {
                     best = start;
                     length = count;
+                    if (!opts.autoSizes) {
+                        minReplace = Math.max(MIN_FFT_SAMPLES, Math.floor(Math.min(count, desiredSize) * 0.25));
+                    } else if (count > longest && longest < AUTO_MAX_SIZE && count >= MIN_FFT_SAMPLES) {
+                        // Compare with the longest fresh run, never a succession of shorter replacements.
+                        // A near-tie may follow the tail only if it also retains the viewport FFT size.
+                        longest = Math.min(count, AUTO_MAX_SIZE);
+                        minReplace = Math.max(MIN_FFT_SAMPLES, longest * 0.9);
+                        if (opts.sourceMode === "viewport") {
+                            const size = viewportSize(longest, prevAuto);
+                            minReplace = Math.max(minReplace, size * (size === prevAuto ? 0.75 : 0.95));
+                        }
+                    }
                 }
             }
             start = missing ? i + 1 : i;
@@ -698,11 +750,13 @@
         const end = start + length - 1;
         const n = length - 1;
         let p50, p05, p95, uniform;
-        if (reused) {
+        if (reused || seg.uniform) {
             p50 = seg.dt;
             uniform = seg.uniform;
             if (uniform) {
                 p05 = p95 = p50;
+            } else if (seg.quantiles) {
+                ({ p05, p95 } = seg.quantiles);
             } else {
                 p05 = percentileSelect(stepsScratch, n, 0.05, 0, seg.midIdx);
                 p95 = percentileSelect(stepsScratch, n, 0.95, seg.midIdx + 1, n - 1);
@@ -1191,6 +1245,7 @@
             df,
             nyquistHz: timing.sampleRateHz / 2,
             analysisRange: { min: analysisMin, max: analysisMax },
+            atTail: end === times.length - 1,
             gapCount,
             peaks: detectPeaks(magnitudes, df)
         };

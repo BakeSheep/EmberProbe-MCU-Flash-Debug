@@ -112,6 +112,28 @@ scenario("FFT follows sustained rate changes in restored history including expli
     }
 });
 
+scenario("Clustered sub-ms probe stalls cannot masquerade as a new sampling rate", () => {
+    for (const factor of [3, 0.4]) {
+        const raw = wave(32768);
+        let t = 0;
+        const start = raw.times.length - 15 - 8 - 2 - 9;
+        raw.times = raw.times.map((i) => {
+            const k = i - start;
+            const transient = (k >= 0 && k < 9) || (k >= 11 && k < 19);
+            return (t += 0.65 * (transient ? factor : 1));
+        });
+        const result = computeSeriesFft(raw, { autoSizes: [["x", 16384]] });
+        assert.equal(result.sampleCount, 16384);
+        assert.equal(result.gapCount, 0);
+        assert.equal(result.analysisRange.max, raw.times.at(-1));
+        // A sustained rate change at the same location still starts a fresh window.
+        raw.times = raw.times.map((_, i) => (i < start + 19 ? i * factor : (start + 18) * factor + i - start - 18));
+        const changed = computeSeriesFft(raw, { autoSizes: [["x", 16384]] });
+        assert.equal(changed.sampleCount, 16);
+        assert(Math.abs(changed.sampleRateHz - 1000) < 1e-6);
+    }
+});
+
 scenario("A short broken tail cannot revive the pre-change sampling rate", () => {
     for (const cause of ["missing", "gap", "repeated timestamp"]) {
         const raw = wave(1060);
@@ -123,6 +145,16 @@ scenario("A short broken tail cannot revive the pre-change sampling rate", () =>
         assert.equal(result.sampleRateHz, 1000 / 33, cause);
         assert.equal(result.analysisRange.max, raw.times[1054], cause);
     }
+});
+
+scenario("A short tail fluctuation cannot turn a distant rate drift into a cut", () => {
+    const raw = wave(16384);
+    let t = 0;
+    raw.times = raw.times.map((i) => (t += i < 15000 ? 0.625 : i < 16369 ? 0.8125 : 1.125));
+    const result = computeSeriesFft(raw, { autoSizes: [["x", 16384]] });
+    assert.equal(result.gapCount, 0);
+    assert.equal(result.sampleCount, 16384);
+    assert.equal(result.analysisRange.max, t);
 });
 
 scenario("Live FFT expires pre-gap runs in sample time without bridging gaps or changing historical selection", () => {
@@ -143,6 +175,36 @@ scenario("Live FFT expires pre-gap runs in sample time without bridging gaps or 
     }
     assert.equal(computeSeriesFft(raw, { fftSize: 16384 }).analysisRange.max, 16383);
     assert.equal(computeSeriesFft(raw).analysisRange.max, 16383);
+});
+
+scenario("Live auto keeps the longest fresh window through high-rate gaps without cascading downshifts", () => {
+    const raw = wave(21840, 1 / 32);
+    raw.gaps = [16384, 20480, 21504, 21760, 21824];
+    for (const sourceMode of ["viewport", "latest"]) {
+        for (const autoSizes of [[], [["x", 16384]], [["x", 256]]]) {
+            const result = computeSeriesFft(raw, { sourceMode, autoSizes });
+            assert.equal(result.fftSize, 16384);
+            assert.equal(result.sampleCount, 16384);
+            assert.deepStrictEqual(result.analysisRange, { min: 0, max: raw.times[16383] });
+            assert.equal(result.atTail, false);
+        }
+    }
+    const recovering = wave(16384 + 15000, 1 / 32);
+    recovering.gaps = [16384];
+    const first = computeSeriesFft(recovering, { autoSizes: [] });
+    assert.equal(first.fftSize, 16384, "a close runner-up must not halve the first transform");
+    assert.equal(first.atTail, false);
+    const next = computeSeriesFft(recovering, { autoSizes: [["x", 16384]] });
+    assert.equal(next.fftSize, 16384);
+    assert.equal(next.sampleCount, 15000);
+    assert.equal(next.atTail, true);
+    assert.equal(next.analysisRange.min, 512);
+    const implicit = wave(16384 + 4096, 1 / 32);
+    implicit.times = implicit.times.map((t, i) => (i < 16384 ? t : t + 1));
+    const held = computeSeriesFft(implicit, { autoSizes: [["x", 16384]] });
+    assert.equal(held.sampleCount, 16384);
+    assert.equal(held.gapCount, 1);
+    assert.equal(held.atTail, false);
 });
 
 scenario("Exact unsigned integer text preserves AC below Number precision", () => {
@@ -631,6 +693,22 @@ scenario("Packed 64-bit samples preserve missing values and never silently wrap 
     for (const text of ["18446744073709551616", "-1", "1.25"]) {
         raw.texts = [[1, text]];
         assert.strictEqual(packChannelForTransfer(raw), raw);
+    }
+});
+
+scenario("Dense Unix timestamps preserve exact timing quantiles including histogram overflow and reuse", () => {
+    const origin = 2 ** 40;
+    for (const period of [0, 10, 25, 0]) {
+        const raw = wave(8194);
+        let ticks = 0;
+        raw.times = raw.times.map((i) => {
+            ticks += period && i % period === 0 ? 9000 : 2400 + ((i * 137) % 1100);
+            return ticks / 4096;
+        });
+        const reference = computeSeriesFft(raw, { autoSizes: [] });
+        const shifted = computeSeriesFft({ ...raw, times: raw.times.map((t) => origin + t) }, { autoSizes: [] });
+        for (const key of ["sampleRateHz", "jitterRatio", "sampleCount", "gapCount", "resampled", "highJitter"])
+            assert.equal(shifted[key], reference[key], key);
     }
 });
 

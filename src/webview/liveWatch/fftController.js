@@ -78,6 +78,7 @@
             last: -Infinity,
             interval: LIVE_INTERVAL_MS,
             lastInput: null,
+            resultEnd: null,
             autoSizes: new Map(),
             rateBoundary: null,
             restartPending: false,
@@ -371,15 +372,22 @@
                 analysis.setHighlightRange(null);
                 return;
             }
-            const liveEnd = analysis.getLiveEnd?.();
-            const liveAnchored = usesLiveData() && Number.isFinite(liveEnd) && focused.analysisRange.max >= liveEnd;
+            const liveAnchored =
+                liveRequest() &&
+                focused.atTail &&
+                Number.isFinite(state.resultEnd) &&
+                focused.analysisRange.max >= state.resultEnd;
             analysis.setHighlightRange({
+                name: focused.name,
+                fftSize: focused.fftSize,
+                sampleCount: focused.sampleCount,
                 min: focused.analysisRange.min,
                 max: focused.analysisRange.max,
                 sourceMode: state.sourceMode,
                 truncated: !!focused.truncated,
                 gapCount: focused.gapCount || 0,
-                liveAnchored
+                liveAnchored,
+                anchorUntil: focused.analysisRange.max + engine.LIVE_HOLD_MS
             });
         }
 
@@ -912,6 +920,7 @@
             clearDecayTimer();
             state.autoSizes.clear();
             state.lastInput = null;
+            state.resultEnd = null;
             state.interval = LIVE_INTERVAL_MS;
             state.rawSeries = [];
             state.series = [];
@@ -950,11 +959,10 @@
         function inputRange() {
             const latest = state.sourceMode === "latest";
             let range = latest ? null : (analysis.getTimeRange() ?? analysis.getBounds());
-            if (!latest && range && !analysis.isFrozen() && analysis.isFollowing()) {
-                const bounds = analysis.getBounds();
-                if (bounds && Number.isFinite(bounds.max) && bounds.max > range.max) {
-                    range = { min: range.min, max: bounds.max };
-                }
+            if (!latest && range && liveRequest()) {
+                // Translate both edges. Display-clock lag must not change the sample budget.
+                const max = Math.max(analysis.getBounds()?.max ?? -Infinity, analysis.getLiveEnd());
+                if (Number.isFinite(max) && max > range.max) range = { min: max - (range.max - range.min), max };
             }
             const end = state.rateBoundary;
             if (!usesLiveData() || end == null) return range;
@@ -1005,7 +1013,7 @@
             if (moving && state.fftSize === "auto") requestOptions.autoSizes = [...state.autoSizes];
             else if (moving) requestOptions.live = true;
             state.lastInput = { moving, revision, min: range?.min, max: range?.max };
-            const request = (state.inFlight = {
+            const request = {
                 type: "chartFft",
                 requestId: ++state.seq,
                 configKey: key(),
@@ -1014,7 +1022,9 @@
                 snapshotId: analysis.getSnapshotId(),
                 historyRevision: analysis.getHistoryRevision(),
                 options: requestOptions
-            });
+            };
+            // New status messages can overtake this reply. Judge it against the edge we requested.
+            state.inFlight = { ...request, liveEnd: moving ? (range?.max ?? analysis.getLiveEnd()) : null };
             state.last = clock.now();
             if (!state.series.length) describe();
             analysis.post(request);
@@ -1068,6 +1078,7 @@
                 req.snapshotId === analysis.getSnapshotId()
             ) {
                 state.error = !!m.error;
+                state.resultEnd = req.liveEnd;
                 state.rawSeries = m.error ? [] : transport.decodeFft(m.series);
                 // A broken tail is not a first frame. Keep each channel's last
                 // successful size so a short read cannot trigger a long lookback.
