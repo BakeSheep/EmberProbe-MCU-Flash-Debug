@@ -57,10 +57,82 @@
         }
     }
 
+    var BINARY_CTORS = {
+        DataView: DataView,
+        Int8Array: Int8Array,
+        Uint8Array: Uint8Array,
+        Uint8ClampedArray: Uint8ClampedArray,
+        Int16Array: Int16Array,
+        Uint16Array: Uint16Array,
+        Int32Array: Int32Array,
+        Uint32Array: Uint32Array,
+        Float32Array: Float32Array,
+        Float64Array: Float64Array,
+        BigInt64Array: typeof BigInt64Array === "function" ? BigInt64Array : null,
+        BigUint64Array: typeof BigUint64Array === "function" ? BigUint64Array : null
+    };
+
+    function assignBinaryPath(root, path, value) {
+        if (!root || typeof root !== "object" || !Array.isArray(path) || !path.length) return;
+        var target = root;
+        for (var i = 0; i < path.length - 1; i++) {
+            var seg = path[i];
+            if (seg === "__proto__" || seg === "constructor" || seg === "prototype") return;
+            if (!target || typeof target !== "object" || !Object.prototype.hasOwnProperty.call(target, seg)) return;
+            target = target[seg];
+        }
+        var last = path[path.length - 1];
+        if (last === "__proto__" || last === "constructor" || last === "prototype") return;
+        if (target && typeof target === "object" && Object.prototype.hasOwnProperty.call(target, last)) {
+            target[last] = value;
+        }
+    }
+
+    function decodeBinaryEnvelope(buffer) {
+        if (!(buffer instanceof ArrayBuffer) || buffer.byteLength < 4) return null;
+        var view = new DataView(buffer);
+        var headerLen = view.getUint32(0, false);
+        var dataStart = 4 + headerLen;
+        if (dataStart > buffer.byteLength) return null;
+        var headerText = new TextDecoder("utf-8").decode(new Uint8Array(buffer, 4, headerLen));
+        var envelope = JSON.parse(headerText);
+        if (!envelope || typeof envelope !== "object") return null;
+        var bins = envelope.__epBins;
+        delete envelope.__epBins;
+        if (Array.isArray(bins)) {
+            for (var i = 0; i < bins.length; i++) {
+                var entry = bins[i];
+                if (!entry || typeof entry !== "object") continue;
+                if (
+                    !Number.isInteger(entry.offset) ||
+                    !Number.isInteger(entry.byteLength) ||
+                    entry.offset < 0 ||
+                    entry.byteLength < 0
+                ) {
+                    continue;
+                }
+                var start = dataStart + entry.offset;
+                var end = start + entry.byteLength;
+                if (end > buffer.byteLength) continue;
+                var slice = buffer.slice(start, end);
+                if (entry.type === "ArrayBuffer") {
+                    assignBinaryPath(envelope, entry.path, slice);
+                } else if (Object.prototype.hasOwnProperty.call(BINARY_CTORS, entry.type)) {
+                    var Ctor = BINARY_CTORS[entry.type];
+                    if (!Ctor) continue;
+                    if (Ctor.BYTES_PER_ELEMENT && slice.byteLength % Ctor.BYTES_PER_ELEMENT !== 0) continue;
+                    assignBinaryPath(envelope, entry.path, new Ctor(slice));
+                }
+            }
+        }
+        return envelope;
+    }
+
     function connect() {
         if (closed || !cfg.wsUrl) return;
         try {
             ws = new WebSocket(cfg.wsUrl);
+            ws.binaryType = "arraybuffer";
         } catch (error) {
             scheduleReconnect();
             return;
@@ -71,7 +143,8 @@
         ws.addEventListener("message", function (event) {
             var envelope;
             try {
-                envelope = JSON.parse(event.data);
+                envelope =
+                    event.data instanceof ArrayBuffer ? decodeBinaryEnvelope(event.data) : JSON.parse(event.data);
             } catch (error) {
                 return;
             }

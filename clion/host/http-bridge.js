@@ -58,6 +58,102 @@ function encodeWsFrame(opcode, payloadBuffer) {
     return Buffer.concat([header, payload]);
 }
 
+const BINARY_TYPES = new Set([
+    "ArrayBuffer",
+    "DataView",
+    "Int8Array",
+    "Uint8Array",
+    "Uint8ClampedArray",
+    "Int16Array",
+    "Uint16Array",
+    "Int32Array",
+    "Uint32Array",
+    "Float32Array",
+    "Float64Array",
+    "BigInt64Array",
+    "BigUint64Array"
+]);
+
+function binaryTypeOf(value) {
+    if (!value || typeof value !== "object") return null;
+    const tag = Object.prototype.toString.call(value);
+    if (tag === "[object ArrayBuffer]") return "ArrayBuffer";
+    if (!ArrayBuffer.isView(value)) return null;
+    if (tag === "[object Uint8Array]") return "Uint8Array";
+    const name = tag.slice(8, -1);
+    return BINARY_TYPES.has(name) ? name : null;
+}
+
+function extractBinary(value, pathSegments, bins, chunks, offsetState, stack) {
+    const binType = binaryTypeOf(value);
+    if (binType) {
+        const raw =
+            binType === "ArrayBuffer"
+                ? Buffer.from(value)
+                : Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+        bins.push({
+            path: pathSegments.slice(),
+            type: binType,
+            offset: offsetState.offset,
+            byteLength: raw.byteLength
+        });
+        chunks.push(raw);
+        offsetState.offset += raw.byteLength;
+        return { changed: true, value: null };
+    }
+    if (!value || typeof value !== "object" || stack.has(value)) return { changed: false, value };
+
+    if (Array.isArray(value)) {
+        stack.add(value);
+        let copy = null;
+        for (let i = 0; i < value.length; i++) {
+            pathSegments.push(i);
+            const child = extractBinary(value[i], pathSegments, bins, chunks, offsetState, stack);
+            pathSegments.pop();
+            if (child.changed) {
+                if (!copy) copy = value.slice();
+                copy[i] = child.value;
+            }
+        }
+        stack.delete(value);
+        return copy ? { changed: true, value: copy } : { changed: false, value };
+    }
+
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) return { changed: false, value };
+
+    stack.add(value);
+    let copy = null;
+    const keys = Object.keys(value);
+    for (let i = 0; i < keys.length; i++) {
+        const key = keys[i];
+        pathSegments.push(key);
+        const child = extractBinary(value[key], pathSegments, bins, chunks, offsetState, stack);
+        pathSegments.pop();
+        if (child.changed) {
+            if (!copy) copy = Object.assign(Object.create(proto), value);
+            copy[key] = child.value;
+        }
+    }
+    stack.delete(value);
+    return copy ? { changed: true, value: copy } : { changed: false, value };
+}
+
+function encodeWsEnvelope(obj) {
+    const bins = [];
+    const chunks = [];
+    const offsetState = { offset: 0 };
+    const extracted = extractBinary(obj, [], bins, chunks, offsetState, new Set());
+    if (!bins.length) {
+        return { opcode: 0x1, payload: Buffer.from(JSON.stringify(obj), "utf8") };
+    }
+    const envelope = Object.assign({}, extracted.value, { __epBins: bins });
+    const header = Buffer.from(JSON.stringify(envelope), "utf8");
+    const headerLen = Buffer.allocUnsafe(4);
+    headerLen.writeUInt32BE(header.length, 0);
+    return { opcode: 0x2, payload: Buffer.concat([headerLen, header, ...chunks]) };
+}
+
 function createWsConnection(socket, onTextMessage, onClose, initialChunk = null) {
     let buffer = Buffer.alloc(0);
     let closed = false;
@@ -67,8 +163,8 @@ function createWsConnection(socket, onTextMessage, onClose, initialChunk = null)
     function send(obj) {
         if (closed || socket.destroyed) return false;
         try {
-            const payload = Buffer.from(JSON.stringify(obj), "utf8");
-            socket.write(encodeWsFrame(0x1, payload));
+            const { opcode, payload } = encodeWsEnvelope(obj);
+            socket.write(encodeWsFrame(opcode, payload));
             return true;
         } catch {
             return false;
@@ -671,6 +767,7 @@ class WebviewHostManager {
 module.exports = {
     WebviewHostManager,
     encodeWsFrame,
+    encodeWsEnvelope,
     injectClionPrelude,
     extractNonce,
     Disposable

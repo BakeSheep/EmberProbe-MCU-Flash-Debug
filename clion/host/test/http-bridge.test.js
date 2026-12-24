@@ -6,8 +6,10 @@ const fs = require("fs");
 const http = require("http");
 const os = require("os");
 const path = require("path");
-const { WebviewHostManager, encodeWsFrame } = require("../http-bridge");
+const { WebviewHostManager, encodeWsFrame, encodeWsEnvelope } = require("../http-bridge");
 const { createVscodeShim, createExtensionContext, installVscodeHook } = require("../vscode-shim");
+const { encodeViewport, decodeViewport } = require("../../../src/webview/liveWatch/chartTransport");
+const vm = require("vm");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..", "..");
 
@@ -246,6 +248,218 @@ async function run() {
         assert.strictEqual(flushed.kind, "message");
         assert.strictEqual(flushed.data.type, "svdStatus");
         assert.strictEqual(flushed.data.state, "configured");
+
+        // Verify binary WebSocket framing preserves packed chart viewport TypedArrays end-to-end through prelude.js.
+        await new Promise((resolve, reject) => {
+            const preludeSrc = fs.readFileSync(path.join(__dirname, "..", "prelude.js"), "utf8");
+            const listeners = { open: [], message: [], close: [], error: [] };
+            let fakeWs = null;
+            const dispatched = [];
+            const sandbox = {
+                console,
+                setTimeout,
+                clearTimeout,
+                TextDecoder,
+                ArrayBuffer,
+                DataView,
+                Int8Array,
+                Uint8Array,
+                Uint8ClampedArray,
+                Int16Array,
+                Uint16Array,
+                Int32Array,
+                Uint32Array,
+                Float32Array,
+                Float64Array,
+                BigInt64Array,
+                BigUint64Array,
+                MessageEvent: class MessageEvent {
+                    constructor(type, init) {
+                        this.type = type;
+                        this.data = init.data;
+                    }
+                },
+                document: {
+                    readyState: "complete",
+                    getElementById: () => null,
+                    createElement: () => ({ id: "", textContent: "", setAttribute() {} }),
+                    head: { appendChild() {} },
+                    documentElement: { appendChild() {} },
+                    addEventListener() {}
+                },
+                WebSocket: class FakeWebSocket {
+                    constructor(url) {
+                        this.url = url;
+                        this.readyState = 1;
+                        this.binaryType = "blob";
+                        fakeWs = this;
+                    }
+                    addEventListener(type, fn) {
+                        listeners[type]?.push(fn);
+                    }
+                    send() {}
+                    close() {}
+                },
+                location: { reload() {} }
+            };
+            sandbox.window = {
+                __EMBERPROBE_CLION__: {
+                    viewId: "mcu-vscode.mainView",
+                    wsUrl: `${webviewHost.wsOrigin}/ws/mcu-vscode.mainView?token=${webviewHost.token}`,
+                    nonce: "test",
+                    state: {}
+                },
+                addEventListener() {},
+                dispatchEvent(ev) {
+                    dispatched.push(ev.data);
+                }
+            };
+            vm.runInNewContext(preludeSrc, sandbox, { filename: "prelude.js" });
+            assert.strictEqual(fakeWs.binaryType, "arraybuffer", "prelude.js must set ws.binaryType = 'arraybuffer'");
+
+            const packed = encodeViewport({
+                revision: 7,
+                bounds: { min: 1000, max: 24000 },
+                series: [
+                    {
+                        name: "g_ep_test.wave_sin",
+                        item: { name: "g_ep_test.wave_sin", type: "f32" },
+                        arr: [
+                            { t: 1000, v: 0, valueText: null },
+                            { t: 1500, v: -0, valueText: "-0" },
+                            { t: 2000, v: NaN, valueText: null },
+                            { t: 2500, v: 56.20833, valueText: null },
+                            { t: 24000, v: Infinity, valueText: null }
+                        ],
+                        visibleCount: 5
+                    },
+                    {
+                        name: "g_ep_counter",
+                        item: { name: "g_ep_counter", type: "u32" },
+                        arr: [],
+                        visibleCount: undefined
+                    }
+                ]
+            });
+            const rawMessage = { type: "chartViewportResult", ...packed.message, requestId: 42, historyRevision: 1 };
+            const framed = encodeWsEnvelope({ kind: "message", data: rawMessage });
+            assert.strictEqual(framed.opcode, 0x2, "Messages containing TypedArrays must use binary WS opcode 0x2");
+            assert.ok(
+                rawMessage.series[0].t instanceof Float64Array,
+                "encodeWsEnvelope must not mutate the source message"
+            );
+
+            // Also verify plain JSON messages keep text opcode 0x1.
+            const textFramed = encodeWsEnvelope({ kind: "message", data: { type: "ping", n: 1 } });
+            assert.strictEqual(textFramed.opcode, 0x1, "Plain JSON messages must keep text WS opcode 0x1");
+
+            // Feed exact wire bytes (copied into a standalone ArrayBuffer) through prelude.js.
+            const wireBuffer = framed.payload.buffer.slice(
+                framed.payload.byteOffset,
+                framed.payload.byteOffset + framed.payload.byteLength
+            );
+            for (const fn of listeners.message) fn({ data: wireBuffer });
+
+            // Also test real WebSocket transport sends opcode 0x2 and intact bytes.
+            const req = http.request({
+                hostname: "127.0.0.1",
+                port: webviewHost.port,
+                path: `/ws/mcu-vscode.mainView?token=${webviewHost.token}`,
+                headers: {
+                    Connection: "Upgrade",
+                    Upgrade: "websocket",
+                    "Sec-WebSocket-Key": crypto.randomBytes(16).toString("base64"),
+                    "Sec-WebSocket-Version": "13"
+                }
+            });
+            const timer = setTimeout(() => reject(new Error("Binary WebSocket frame timeout")), 4000);
+            req.on("error", (err) => {
+                clearTimeout(timer);
+                reject(err);
+            });
+            req.on("upgrade", (_res, socket, head) => {
+                let buf = Buffer.isBuffer(head) ? Buffer.from(head) : Buffer.alloc(0);
+                let sent = false;
+                const onData = (chunk) => {
+                    buf = Buffer.concat([buf, chunk]);
+                    while (buf.length >= 2) {
+                        const opcode = buf[0] & 0x0f;
+                        let len = buf[1] & 0x7f;
+                        let offset = 2;
+                        if (len === 126) {
+                            if (buf.length < 4) return;
+                            len = buf.readUInt16BE(2);
+                            offset = 4;
+                        } else if (len === 127) {
+                            if (buf.length < 10) return;
+                            len = Number(buf.readBigUInt64BE(2));
+                            offset = 10;
+                        }
+                        if (buf.length < offset + len) return;
+                        const payload = buf.subarray(offset, offset + len);
+                        buf = buf.subarray(offset + len);
+                        if (opcode === 0x1 && !sent) {
+                            const env = JSON.parse(payload.toString("utf8"));
+                            if (env.kind === "theme") {
+                                sent = true;
+                                const view = webviewHost._views.get("mcu-vscode.mainView");
+                                view.handle.webview.postMessage(rawMessage).catch((err) => {
+                                    clearTimeout(timer);
+                                    socket.destroy();
+                                    reject(err);
+                                });
+                            }
+                        } else if (opcode === 0x2) {
+                            try {
+                                const liveAb = payload.buffer.slice(
+                                    payload.byteOffset,
+                                    payload.byteOffset + payload.byteLength
+                                );
+                                for (const fn of listeners.message) fn({ data: liveAb });
+                                assert.strictEqual(dispatched.length, 2);
+                                const liveDecoded = decodeViewport(dispatched[1].series);
+                                assert.strictEqual(liveDecoded.length, 2);
+                                assert.strictEqual(liveDecoded[0].arr.length, 5);
+                                assert.strictEqual(liveDecoded[0].arr[3].v, 56.20833);
+                                assert.ok(Object.is(liveDecoded[0].arr[1].v, -0));
+                                assert.ok(Number.isNaN(liveDecoded[0].arr[2].v));
+                                assert.strictEqual(liveDecoded[0].arr[4].v, Infinity);
+                                clearTimeout(timer);
+                                socket.destroy();
+                                resolve();
+                            } catch (err) {
+                                clearTimeout(timer);
+                                socket.destroy();
+                                reject(err);
+                            }
+                            return;
+                        }
+                    }
+                };
+                socket.on("data", onData);
+                onData(Buffer.alloc(0));
+            });
+            req.end();
+
+            // Verify both synthetic and live-socket decodes produce valid chart series.
+            assert.strictEqual(dispatched.length, 1);
+            const first = dispatched[0];
+            const decoded = decodeViewport(first.series);
+            assert.strictEqual(decoded.length, 2);
+            assert.strictEqual(decoded[0].name, "g_ep_test.wave_sin");
+            assert.strictEqual(decoded[0].visibleCount, 5);
+            assert.strictEqual(decoded[0].arr.length, 5);
+            assert.strictEqual(decoded[0].arr[0].t, 1000);
+            assert.strictEqual(decoded[0].arr[0].v, 0);
+            assert.ok(Object.is(decoded[0].arr[1].v, -0), "Should preserve -0 in Float64Array");
+            assert.strictEqual(decoded[0].arr[1].valueText, "-0");
+            assert.ok(Number.isNaN(decoded[0].arr[2].v), "Should preserve NaN in Float64Array");
+            assert.strictEqual(decoded[0].arr[3].v, 56.20833);
+            assert.strictEqual(decoded[0].arr[4].v, Infinity);
+            assert.strictEqual(decoded[1].name, "g_ep_counter");
+            assert.strictEqual(decoded[1].arr.length, 0);
+            assert.strictEqual("visibleCount" in decoded[1], false);
+        });
 
         // Verify native RFC 6455 WebSocket client handshake and messaging (when available in Node 22+).
         if (typeof globalThis.WebSocket === "function") {
