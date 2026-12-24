@@ -37,7 +37,7 @@ Agent 临时读写持有 `agentRead` 租约。写入计划绑定实际 AP、芯�
 | 侧栏变量     | 仍为固定 20 Hz，与波形变量同轮到期时合并读取                                                  |
 | 实际频率 | 由探针、传输和宿主消费速度共同决定，波形工具栏显示实际频率与吞吐，频率输入框显示 `-` |
 | 限制因素     | `limitedBy: "probe"` 或 `"host"`；最近 1 秒内因宿主未及时消费而暂停的时间 ≥ 20% 时为 `"host"` |
-| 配置与 Agent | `sampleFrequencyHz` 接受 0.1–200 Hz。`sampling.configure` 与波形窗口共用后端频率上限和不限速开关，`sampling.start` 的可选间隔为 5–10000 ms |
+| 配置与 Agent | `sampleFrequencyHz` 配置项接受 0.1–200 Hz；工作区私有偏好保存后端允许的频率（OpenOCD、XR-DAP、Near-DAP 为 0.1 Hz–100 kHz，`probe-rs` 为 0.1–200 Hz）。`sampling.configure` 与波形窗口共用后端频率上限和不限速开关，`sampling.start` 的可选间隔为 `0.01–10000 ms`（`probe-rs` 为整数 `5–10000 ms`） |
 
 不限速不会改变读取计划、读取预算、写入授权或探针所有权。状态对象新增 `unlimited`、`unlimitedActive`、`unlimitedSuppressedReason`、`limitedBy`、`hostHoldMs`，`effectiveIntervalMs` 为 0。
 

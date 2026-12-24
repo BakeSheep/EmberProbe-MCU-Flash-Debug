@@ -408,14 +408,37 @@ async function testAgentTemporaryXrDap() {
         const routes = createAgentRoutes(provider);
         await routes["sampling.start"]();
         try {
-            await assert.rejects(routes["sampling.configure"]({ frequencyHz: 1000 }), {
-                code: "INVALID_SAMPLE_FREQUENCY"
-            });
-            provider._sampling.session.options.backend = "xrdap";
-            const settings = await routes["sampling.configure"]({ frequencyHz: 1000 });
-            assert.strictEqual(settings.frequencyHz, 1000);
+            const openocdSettings = await routes["sampling.configure"]({ frequencyHz: 1000 });
+            assert.strictEqual(openocdSettings.frequencyHz, 1000);
             assert.strictEqual(provider._sampling.session.intervalMs, 1);
             assert.strictEqual(config.has("sampleFrequencyHz"), false);
+
+            provider._sampling.session.options.backend = "xrdap";
+            const xrdapSettings = await routes["sampling.configure"]({ frequencyHz: 2500 });
+            assert.strictEqual(xrdapSettings.frequencyHz, 2500);
+            assert.strictEqual(provider._sampling.session.intervalMs, 0.4);
+            assert.strictEqual(config.has("sampleFrequencyHz"), false);
+
+            const router = provider._sampling._router();
+            const originalLimits = router.samplingLimits;
+            router.samplingLimits = () => ({
+                minFrequencyHz: 0.1,
+                maxFrequencyHz: 200,
+                minIntervalMs: 5,
+                maxIntervalMs: 10000,
+                minClockKhz: 1000,
+                maxClockKhz: 20000,
+                clockStepKhz: 1000,
+                supportsAdaptiveClock: true,
+                supportsUnlimited: true
+            });
+            try {
+                await assert.rejects(routes["sampling.configure"]({ frequencyHz: 1000 }), {
+                    code: "INVALID_SAMPLE_FREQUENCY"
+                });
+            } finally {
+                router.samplingLimits = originalLimits;
+            }
         } finally {
             await routes["sampling.stop"]();
         }

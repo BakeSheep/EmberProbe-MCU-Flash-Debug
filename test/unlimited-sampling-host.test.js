@@ -112,12 +112,14 @@ function createProvider() {
     assert.strictEqual(provider._samplingArchiveBudget(20250).remainingSeconds, 0);
     delete provider._samplingArchive;
 
-    // Configuration and Agent Bridge limits stay at 200 Hz; unlimited is a separate, UI-only flag.
+    // Configuration stays at 200 Hz; unlimited is a separate UI-only flag. OpenOCD accepts down to 0.01 ms.
     const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "package.json"), "utf8"));
     const properties = Object.assign({}, ...pkg.contributes.configuration.map((group) => group.properties));
     assert.strictEqual(properties["emberprobe.sampleFrequencyHz"].maximum, 200);
     assert.strictEqual(properties["emberprobe.experimental.unlimitedSampling.enabled"], undefined);
-    await assert.rejects(provider._agentOps.controlSampling("start", { intervalMs: 1 }), { code: "INVALID_PARAMS" });
+    await assert.rejects(provider._agentOps.controlSampling("start", { intervalMs: 0.001 }), {
+        code: "INVALID_PARAMS"
+    });
 
     const graph = render(getLiveWatchContent({ panelId: 3 }, "en"));
     try {

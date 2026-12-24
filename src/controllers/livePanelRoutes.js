@@ -20,6 +20,8 @@ async function ready({ host, entry, post, watchKey }) {
     post(host._sampling.unlimitedState());
     post(host._sampling.pointerState());
     post(host._sampling.samplingSpeedState());
+    if (Number.isFinite(host._sampling.frequencyHz))
+        post({ type: "liveFrequency", frequencyHz: host._sampling.frequencyHz, intervalMs: host._sampling.intervalMs });
     const budget = host._samplingArchiveBudget?.();
     if (budget) post({ type: "archiveBudget", archive: budget });
     post({ type: "chartHistoryReady", historyRevision: entry.historyRevision || 0 });

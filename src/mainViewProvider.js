@@ -184,6 +184,7 @@ class MainViewProvider {
         const services = createServices(this, context, { vscode });
         this._backendRegistry = services.backendRegistry;
         this._backendRouter = services.backendRouter;
+        this.samplingFrequencyConfigurationChanged();
         this._probeCoordinator = services.probeCoordinator;
         this._externalDebug = services.externalDebug;
         this._runtimeSampleHold = services.runtimeSampleHold;
@@ -842,6 +843,7 @@ class MainViewProvider {
             liveWatchView.getLiveWatchContent(
                 {
                     frequencyHz: this._sampling.frequencyHz,
+                    maxFrequencyHz: this._sampling._samplingLimits?.().maxFrequencyHz,
                     panelId,
                     watchKey
                 },

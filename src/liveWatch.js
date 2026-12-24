@@ -6,7 +6,7 @@ const net = require("net");
 const { isDeepStrictEqual } = require("util");
 const { isSafeCfg, diagnoseOpenOcdFailure } = require("./openocdRunner");
 const { clampInteger } = require("./validation");
-const { clampSamplingIntervalMs } = require("./samplingFrequency");
+const { OPENOCD_SAMPLING_LIMITS, clampIntervalForLimits } = require("./samplingFrequency");
 const {
     SYSTEM_CLOCK,
     adaptiveReadCost,
@@ -70,6 +70,7 @@ class ManagedOpenOcdSession {
         if (options?.isolated)
             return /** @type {any} */ (new (require("./samplingSession").SamplingSession)(options, handlers));
         this.options = options || {};
+        this.limits = this.options.limits || OPENOCD_SAMPLING_LIMITS;
         this.clock = { ...SYSTEM_CLOCK, ...this.options.clock };
         this.handlers = handlers || {};
         this.server = new OpenOcdProcess(this.clock);
@@ -129,7 +130,7 @@ class ManagedOpenOcdSession {
         this.dcacheEnabled = false;
         this.dcacheSizeKb = null;
         this.ramSectionRanges = [];
-        this.targetIntervalMs = clampSamplingIntervalMs(this.options.intervalMs, 100);
+        this.targetIntervalMs = clampIntervalForLimits(this.options.intervalMs, 100, this.limits);
         this.effectiveIntervalMs = Math.max(100, this.targetIntervalMs);
         this._recentDurations = [];
         this._consecutiveSuccesses = 0;
@@ -370,7 +371,7 @@ class ManagedOpenOcdSession {
 
     setIntervalMs(ms) {
         if (this.ratePlan) {
-            const interval = clampSamplingIntervalMs(ms, 1000 / 30);
+            const interval = clampIntervalForLimits(ms, 1000 / 30, this.limits);
             const changed = interval !== this.ratePlan.graphIntervalMs;
             if (changed) {
                 this.ratePlan.graphIntervalMs = interval;
@@ -391,7 +392,7 @@ class ManagedOpenOcdSession {
         const ramSectionRanges = normalizeRamSectionRanges(plan.ramSectionRanges);
         const ratePlan = new MultiRatePlan({
             ...plan,
-            graphIntervalMs: clampSamplingIntervalMs(plan.graphIntervalMs, 1000 / 30),
+            graphIntervalMs: clampIntervalForLimits(plan.graphIntervalMs, 1000 / 30, this.limits),
             unlimited: plan.unlimited === true && this.mode !== "debug",
             prioritizeGraph: this.mode === "standalone"
         });
@@ -442,7 +443,7 @@ class ManagedOpenOcdSession {
     }
 
     _setClockInterval(ms, force = false) {
-        const interval = clampSamplingIntervalMs(ms, 100);
+        const interval = clampIntervalForLimits(ms, 100, this.limits);
         if (interval === this.targetIntervalMs && !force) return;
         this.sampleEpoch++;
         this.options.intervalMs = interval;
@@ -688,8 +689,7 @@ class ManagedOpenOcdSession {
             throw new Error(`Invalid OpenOCD configuration：${this.options.probe} / ${this.options.target}`);
         }
         const port = clampInteger(this.options.port, 6666, 1, 65535);
-        this.targetIntervalMs = clampSamplingIntervalMs(this.options.intervalMs, 100);
-        this.options.intervalMs = this.targetIntervalMs;
+        this.targetIntervalMs = clampIntervalForLimits(this.options.intervalMs, 100, this.limits);
         const gdbPort = this.mode === "debug" ? clampInteger(this.options.gdbPort, 0, 1, 65535) : 0;
         if (this.mode === "debug" && !gdbPort) throw new Error("Managed debug OpenOCD requires a GDB port");
         if (/(^|\/)gd32vf103\.cfg$/i.test(this.options.target)) {

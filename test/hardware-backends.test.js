@@ -2698,6 +2698,61 @@ function mockSession(options, overrides = {}) {
         }
     );
 
+    await scenario("OpenOCD exposes 100 kHz sampling limits while probe-rs stays capped at 200 Hz / 5 ms", async () => {
+        const vscode = {
+            workspace: {
+                getConfiguration: () => ({
+                    get: (_key, fallback) => fallback,
+                    inspect: () => ({})
+                })
+            }
+        };
+        const host = {
+            _context: {
+                workspaceState: {
+                    get: (key) => {
+                        if (key === "mcu.debugger") return "cmsis-dap.cfg";
+                        if (key === "mcu.mcuCore") return "stm32f4x.cfg";
+                        return undefined;
+                    }
+                }
+            },
+            _commandContext: () => ({ cwd: process.cwd() }),
+            _resolveOpenOcdPath: async () => "/bin/openocd",
+            _resolveTclPort: async () => 6666,
+            _t: (k) => k,
+            _probeConnectionService: {
+                prepare: async () => ({
+                    probe: "cmsis-dap.cfg",
+                    target: "stm32f4x.cfg",
+                    selectionIdentity: { kind: "usb", serial: "123" }
+                })
+            },
+            _nativeSamplingService: {
+                prepareStandalone: async () => ({ native: { chip: "STM32F407VG" } })
+            }
+        };
+        const openocd = createOpenOcdBackend(host, { vscode });
+        const probeRs = createProbeRsBackend(host, { vscode });
+        assert.strictEqual(openocd.facets.sampling.limits().maxFrequencyHz, 100000);
+        assert.strictEqual(openocd.facets.sampling.limits().minIntervalMs, 0.01);
+        assert.strictEqual(openocd.facets.sampling.limits().maxClockKhz, 20000);
+        const openocdPrepared = await openocd.facets.sampling.prepareOptions({
+            intervalMs: 1,
+            fallbackIntervalMs: 33
+        });
+        assert.strictEqual(openocdPrepared.intervalMs, 1);
+        assert.strictEqual(openocdPrepared.limits.maxFrequencyHz, 100000);
+
+        assert.strictEqual(probeRs.facets.sampling.limits().maxFrequencyHz, 200);
+        assert.strictEqual(probeRs.facets.sampling.limits().minIntervalMs, 5);
+        const probeRsPrepared = await probeRs.facets.sampling.prepareOptions({
+            intervalMs: 1,
+            fallbackIntervalMs: 33
+        });
+        assert.strictEqual(probeRsPrepared.intervalMs, 5);
+    });
+
     console.log("Hardware backend contract and decoupling tests passed");
 })().catch((error) => {
     console.error(error);

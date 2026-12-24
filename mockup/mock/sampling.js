@@ -54,7 +54,7 @@
     }
 
     function frequency(value, previous) {
-        return Number.isFinite(value) && value >= 0.1 && value <= 200 ? Math.round(value * 10) / 10 : previous;
+        return Number.isFinite(value) && value >= 0.1 && value <= 100000 ? Math.round(value * 10) / 10 : previous;
     }
 
     function compositeSample(simulator, item, time, paths) {

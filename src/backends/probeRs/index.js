@@ -421,7 +421,12 @@ function createProbeRsBackend(host, { vscode }) {
                     context.assertActive?.();
                     return {
                         ...prepared,
-                        intervalMs: clampSamplingIntervalMs(context.intervalMs, context.fallbackIntervalMs),
+                        intervalMs: clampSamplingIntervalMs(
+                            context.intervalMs,
+                            context.fallbackIntervalMs,
+                            DEFAULT_SAMPLING_LIMITS.minIntervalMs,
+                            DEFAULT_SAMPLING_LIMITS.maxIntervalMs
+                        ),
                         adaptiveAdapterSpeed: context.adaptiveAdapterSpeed ?? "sampling"
                     };
                 },

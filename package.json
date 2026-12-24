@@ -422,7 +422,7 @@
             "default": 30,
             "minimum": 0.1,
             "maximum": 200,
-            "description": "波形窗口目标采样频率（Hz），默认 30，范围 0.1–200。侧栏目标固定为 20 Hz；实际速率受探针吞吐能力限制。 / Target waveform sampling frequency (Hz), default 30, range 0.1–200. The sidebar targets a fixed 20 Hz; actual rates depend on probe throughput.",
+            "description": "工作区默认波形目标采样频率（Hz），默认 30，配置范围 0.1–200。OpenOCD、XR-DAP 和 Near-DAP 可在波形窗口或 sampling_configure 中设为最高 100 kHz；probe-rs 上限为 200 Hz。侧栏目标固定为 20 Hz；实际速率受探针吞吐能力限制。 / Default workspace waveform sampling frequency (Hz), default 30, setting range 0.1–200. OpenOCD, XR-DAP, and Near-DAP support up to 100 kHz in Live Watch or sampling_configure; probe-rs is capped at 200 Hz. The sidebar targets a fixed 20 Hz; actual rates depend on probe throughput.",
             "order": 1
           },
           "emberprobe.backend": {

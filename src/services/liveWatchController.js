@@ -4,7 +4,6 @@ const { isSupportedDebugSession } = require("./debugConfiguration");
 const { withWriteAccessStatus } = require("../writeAccess");
 const {
     DEFAULT_FREQUENCY_HZ,
-    MAX_FREQUENCY_HZ,
     frequencyHzFromInterval,
     intervalMsFromHz,
     clampSamplingIntervalMs,
@@ -811,7 +810,7 @@ class LiveWatchController {
         );
         checkPreference(this._vscode, "sampleFrequencyHz", value);
         this.setIntervalMs(intervalMsFromHz(value, limits.maxFrequencyHz, limits.minFrequencyHz), value);
-        if (value <= MAX_FREQUENCY_HZ) await savePreference(this._vscode, "sampleFrequencyHz", value);
+        await savePreference(this._vscode, "sampleFrequencyHz", value);
         return value;
     }
     _postWebviewBatch(entry, scalarSamples, compositeSamples, t) {

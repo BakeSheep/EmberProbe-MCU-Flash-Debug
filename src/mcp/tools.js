@@ -731,7 +731,7 @@ const TOOLS = [
                     type: "number",
                     minimum: MIN_FREQUENCY_HZ,
                     maximum: XRDAP_MAX_FREQUENCY_HZ,
-                    description: `Capped frequency in 0.1 Hz steps. OpenOCD and probe-rs support up to ${MAX_FREQUENCY_HZ} Hz. XR-DAP supports up to ${XRDAP_MAX_FREQUENCY_HZ} Hz.`
+                    description: `Capped frequency in 0.1 Hz steps. probe-rs supports up to ${MAX_FREQUENCY_HZ} Hz. OpenOCD, XR-DAP, and Near-DAP support up to ${XRDAP_MAX_FREQUENCY_HZ} Hz.`
                 },
                 unlimited: bool("Request unlimited standalone sampling. Set false to return to capped mode."),
                 pointerExpandedOnly: bool("Sample runtime pointer paths only when opened in their waveform panel."),
@@ -754,7 +754,7 @@ const TOOLS = [
         toolset: "core",
         title: "Start or stop live sampling",
         description:
-            "Start persistent sampling, or stop it and cancel temporary Agent reads. intervalMs sets the waveform period in capped mode (5..10000 ms for OpenOCD/probe-rs, down to 0.1 ms for XR-DAP). Sidebar-only variables target 20 Hz. In unlimited mode, sampling_status reports the measured rate.",
+            "Start persistent sampling, or stop it and cancel temporary Agent reads. intervalMs sets the waveform period in capped mode (5..10000 ms for probe-rs, down to 0.01 ms for OpenOCD/XR-DAP/Near-DAP). Sidebar-only variables target 20 Hz. In unlimited mode, sampling_status reports the measured rate.",
         methods: ["sampling.start", "sampling.stop"],
         hardware: true,
         inputSchema: object(

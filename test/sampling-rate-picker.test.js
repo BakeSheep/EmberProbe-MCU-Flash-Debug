@@ -1,5 +1,6 @@
 "use strict";
 const assert = require("assert");
+const { scenario } = require("./helpers/scenario");
 const { render } = require("./helpers/render-webview");
 const { getLiveWatchContent } = require("../src/liveWatchView");
 
@@ -172,3 +173,29 @@ for (const lang of ["en", "zh"]) {
     }
 }
 console.log("Sampling-rate presets, unlimited notch, editable fallback, popover focus and language tests passed");
+
+scenario("High-rate backends preserve and accept sampling rates above 200 Hz on initial render", () => {
+    const view = render(getLiveWatchContent({ frequencyHz: 500, maxFrequencyHz: 100000, panelId: 7 }, "zh"));
+    try {
+        const { document: doc, window } = view;
+        const input = doc.getElementById("frequency");
+        const slider = doc.getElementById("frequencyPreset");
+        assert.strictEqual(view.window.__CFG__.frequencyHz, 500);
+        assert.strictEqual(view.window.__CFG__.maxFrequencyHz, 100000);
+        assert.strictEqual(input.value, "500");
+        assert.strictEqual(input.max, "100000");
+        assert.strictEqual(slider.max, "5");
+        assert.strictEqual(doc.getElementById("frequencyTicks").children.length, 6);
+        input.value = "1200";
+        input.dispatchEvent(new window.Event("change"));
+        assert.strictEqual(input.value, "1200");
+        assert.deepStrictEqual(view.messages.at(-1), { type: "setFrequency", frequencyHz: 1200, panelId: 7 });
+        input.value = "150000";
+        input.dispatchEvent(new window.Event("change"));
+        assert.strictEqual(input.value, "100000");
+        assert.deepStrictEqual(view.messages.at(-1), { type: "setFrequency", frequencyHz: 100000, panelId: 7 });
+        view.assertHealthy();
+    } finally {
+        view.close();
+    }
+});

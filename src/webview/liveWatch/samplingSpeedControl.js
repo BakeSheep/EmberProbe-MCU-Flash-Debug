@@ -260,6 +260,11 @@
             }
         }
 
+        const initialMaxFrequencyHz = Number(frequencyInput?.getAttribute?.("max") ?? frequencyInput?.max);
+        if (Number.isFinite(initialMaxFrequencyHz) && initialMaxFrequencyHz >= MIN_FREQUENCY_HZ) {
+            applyLimits({ maxFrequencyHz: initialMaxFrequencyHz });
+        }
+
         function resolveAdaptiveDisplayKhz() {
             if (state.adapterSpeedKhz > 0) return state.adapterSpeedKhz;
             // XR-DAP reports the live clock in every status but has no tuned/fallback adaptive state.

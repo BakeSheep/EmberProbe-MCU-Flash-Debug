@@ -111,6 +111,7 @@ function activate(context) {
                 }
                 provider._postPeripheralDebugStatus();
                 provider._sampling.broadcastSamplingSpeedState();
+                provider.samplingFrequencyConfigurationChanged();
             } else if (connectionChanged || samplingSpeedChanged) {
                 provider._postProbeOperationStatus();
             }
