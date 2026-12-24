@@ -351,9 +351,21 @@ Windows 上，OpenOCD 使用 J-Link 需要 **WinUSB** 驱动。
 | RTOS 任务为空 | 停在 `main` 时调度器尚未启动，继续运行后再暂停；确认使用 Debug 构建且内核符号未被裁剪 |
 | 调试启动超时 | 检查 GDB 是否能在终端正常启动，或在设置中指定 `emberprobe.gdbPath` |
 
+## CLion 插件
+
+仓库在 `clion/` 下提供 **CLion 2026.3+（Build 263+）** 迁移插件，通过 Node.js Sidecar（`clion/host/`）与 Kotlin/JCEF/XDebugger 宿主（`clion/plugin/`）复用现有扩展核心、Webview、Worker、DAP 适配器与 MCP 服务器。
+
+- **环境要求**：Node.js 18+（推荐 Node.js 24 LTS）、JDK 25、CLion 2026.3+（通过 `-PlocalIdePath` 或 `CLION_HOME` 指定）。
+- **构建与测试**：先执行 `npm run bundle`，再运行 `node clion/host/test/run.js` 及 `clion/plugin/` 下的 `gradlew test buildPlugin -PlocalIdePath=<CLion 路径>`。
+- **安装产物**：`clion/plugin/build/distributions/emberprobe-clion-0.9.6.zip`，在 CLion 中通过 **Settings → Plugins → ⚙ → Install Plugin from Disk...** 安装。
+- **验证边界**：自动化测试覆盖 Sidecar API shim、HTTP/WebSocket 二进制帧、DAP 桥接及 Kotlin 单元测试；交互式 JCEF 渲染、实时主题切换、`CMake.Build` 退出码追踪和实板 HIL 调试仍需在运行中的 CLion 2026.3 实例与硬件上人工验证。
+
+详细架构、设置项与安装说明见 [clion/README.md](clion/README.md)。
+
 ## 更多文档
 
 - [更新记录](CHANGELOG.md)
+- [CLion 插件说明](clion/README.md)
 - 使用指南：[开始使用](docs/guide/getting-started.md)、[烧录与调试](docs/guide/flash-debug.md)、[变量与采样](docs/guide/variables.md)、[波形](docs/guide/waveform.md)、[外设寄存器](docs/guide/peripherals.md)、[Agent](docs/guide/agent.md)、[设置与界面](docs/guide/settings.md)
 
 ## 许可证与归属

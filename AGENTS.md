@@ -11,11 +11,12 @@ EmberProbe is an ES2022 CommonJS extension for VS Code 1.85+. Use Node.js 24 LTS
 - `src/mcp/` contains the MCP stdio server, tool schemas, prompts, confirmation handling, and result formatting.
 - `src/webview/` contains the sidebar, live-watch, and RTT terminal browser assets. The extension ships and serves these files directly.
 - `src/agent/` contains the Bridge client and instance discovery. `src/hardware/` contains shared hardware discovery, OpenOCD policy, and flash preflight.
+- `clion/` contains the CLion 2026.3+ (Build 263+) migration: `clion/host/` (Node.js Sidecar with `vscode-shim.js`, atomic `state-store.js`, `theme-defaults.js`, local HTTP/WebSocket bridge in `http-bridge.js` with binary frames and disconnect buffering, `debug-bridge.js` DAP/CMake proxy, and `entry.js`) and `clion/plugin/` (Kotlin plugin using JCEF, XDebugger/DAP, theme sync, IDE UI bridge, and CMake build bridge). See `clion/README.md`.
 - `test/`: normal tests; `test/gdb/`: external-toolchain tests; `test/e2e/`: Extension Host tests; `test/hil/`: opt-in hardware tests.
 - `scripts/` contains build, test, and release utilities. `native/` contains the Windows driver helper and vendored libwdi. `native/openocd/` holds the build lock, patches, and corresponding source archive for bundled OpenOCD. `media/` and `resources/` contain icons and bundled tools.
 - `website/` contains the public product site and guided tutorials. `mockup/` runs browser previews of the extension UI with simulated data. See [website development](docs/development/website.md).
 
-Generated outputs such as `dist/`, `coverage/`, `test-results/`, and `.vscode-test/` must not be manually edited or committed.
+Generated outputs such as `dist/`, `coverage/`, `test-results/`, `.vscode-test/`, `clion/plugin/.gradle/`, `clion/plugin/build/`, `clion/plugin/.idea/`, and `clion/plugin/.intellijPlatform/` must not be manually edited or committed.
 
 ## Module Boundaries
 
@@ -24,6 +25,8 @@ Generated outputs such as `dist/`, `coverage/`, `test-results/`, and `.vscode-te
 Add each Webview message to its route table in `src/controllers/`. Use `sidebarRoutes.js` for the sidebar, `livePanelRoutes.js` for Live Watch, `rttPanelRoutes.js` for the RTT terminal, and `webviewRoutes.js` for messages shared by the sidebar and Live Watch. Keep shared value formatting, pointer state, and value trees in `src/webview/valueTree.js`, with page-specific behavior supplied through its adapter. Each page keeps its mutable data in one `state` object.
 
 The OpenOCD session in `src/liveWatch.js` composes `tclTransport` (Tcl connection), `openocdProcess` (server process), `liveWatchReadPlan` (pure read planning) and `memoryWrite` (write transactions); extend the module that owns the concern. Code that measures or waits on time takes it from an injected clock (`SYSTEM_CLOCK` in `src/samplingClock.js` by default) so tests can drive it.
+
+Keep CLion host/plugin integration code inside `clion/`; do not leak CLion-specific branches into `src/`. Only make small, general-purpose changes in `src/` when needed for both hosts (for example progress throttling or optional MCP parameters). When changing Webview messaging (including `TypedArray`/binary payloads), `ExtensionContext` APIs (`asAbsolutePath`, `globalStorageUri`/`globalStoragePath`), `package.json` `contributes.debuggers`, or MCP workspace routing, update the corresponding `clion/host/` shims (`vscode-shim.js`, `http-bridge.js`, `prelude.js`, `debug-bridge.js`) in the same change.
 
 ## Build, Test, and Development Commands
 
@@ -34,6 +37,8 @@ The OpenOCD session in `src/liveWatch.js` composes `tclTransport` (Tcl connectio
 - `npm run quality`: run ESLint, Prettier checks, JavaScript type-checking, and coverage gates.
 - `npm run bundle` builds the extension, debug adapter, MCP server, and the sampling, ELF, SVD, and chart-history Workers. It also stages the sampling timer dependency.
 - `npm run test:e2e`: bundle and run the VS Code Extension Host smoke test.
+- `node clion/host/test/run.js`: run the CLion Node.js Sidecar host tests (no VS Code or CLion required).
+- `.\clion\plugin\gradlew.bat -p clion/plugin test buildPlugin -PlocalIdePath=<CLion> --no-daemon` (or `./clion/plugin/gradlew` on POSIX; requires JDK 25 and a prior `npm run bundle`): test and package the CLion 2026.3+ plugin ZIP with staged `emberprobe-runtime/`.
 - `npm run check:release`: run release consistency tests separately from normal tests.
 - `npm run package`: create a local validation VSIX in `dist/`; release artifacts are built by CI.
 - `npm run test:hil`: run destructive real-board tests; follow `test/hil/README.md` and use dedicated hardware.
@@ -61,6 +66,7 @@ During implementation, run affected tests and broaden checks for changes to shar
 - Documentation only: command/link consistency and diff checks.
 - Local change in one module or Webview page: affected tests plus `npm run check`.
 - Shared contracts, composition, Agent Bridge or MCP, probe or session paths, `package.json`, or bundled entry points: also `npm run quality`, `npm run bundle`, and relevant E2E tests.
+- CLion migration (`clion/`): run `node clion/host/test/run.js` for `clion/host/` changes, and `gradlew test buildPlugin -PlocalIdePath=<CLion>` (after `npm run bundle`) for `clion/plugin/` changes. When changing shared `src/` contracts used by the Sidecar (Webview transport, `ExtensionContext`, DAP definition, MCP routing), run the affected CLion host tests as well.
 - GDB/MI, STL, or image-transfer changes: also the relevant `test/gdb/` entry points with the toolchain/environment shown in `.github/workflows/ci.yml`.
 - Before opening a pull request or preparing a release: the full set, regardless of size. CI runs it on every push to `master`.
 

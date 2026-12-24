@@ -68,10 +68,22 @@ Normal tests are explicitly grouped in `scripts/test-groups.js`: `npm run test:f
 
 Run `node scripts/release.js <version> --date YYYY-MM-DD` when preparing a new version. The script synchronizes version metadata, the README, and the Changelog. Pushing the matching `vX.Y.Z` tag automatically creates a GitHub Release and uploads the VSIX. See [docs/development/releasing.md](docs/development/releasing.md) for publishing and retry instructions and [test/hil/README.md](test/hil/README.md) for hardware-runner setup. The current extension version is `0.9.6`.
 
+## CLion Plugin
+
+EmberProbe also includes a **CLion 2026.3+ (Build 263+)** plugin under `clion/` that reuses the existing extension core, Webviews, Workers, DAP adapter, and MCP server through a Node.js Sidecar (`clion/host/`) and a Kotlin/JCEF/XDebugger host (`clion/plugin/`).
+
+- **Prerequisites**: Node.js 18+ (24 LTS recommended), JDK 25, and CLion 2026.3+ (`-PlocalIdePath` or `CLION_HOME`).
+- **Build, test, and package**: run `npm run bundle`, `node clion/host/test/run.js`, and `gradlew test buildPlugin -PlocalIdePath=<CLion>` under `clion/plugin/`.
+- **Output**: `clion/plugin/build/distributions/emberprobe-clion-0.9.6.zip`, installable via **Settings → Plugins → Install Plugin from Disk...**.
+- **Validation boundaries**: automated tests cover the Sidecar shim/HTTP/WebSocket/DAP bridge and Kotlin plugin unit tests; interactive JCEF rendering, live theme switching, `CMake.Build` exit-code tracking, and physical MCU/probe HIL debugging require manual verification in a running CLion 2026.3 instance.
+
+See [clion/README.md](clion/README.md) for architecture details, settings, and installation steps.
+
 ## Project Structure
 
 ```text
 src/       Extension implementation
+clion/     CLion 2026.3+ plugin (Kotlin/JCEF/XDebugger) and Node.js Sidecar host
 resources/ Bundled OpenOCD runtimes and licenses
 media/     Marketplace and Activity Bar icons
 src/mcp/   MCP server, tools and prompts

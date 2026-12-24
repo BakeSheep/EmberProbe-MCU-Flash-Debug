@@ -17,13 +17,15 @@ npm run quality                          # eslint + prettier --check + tsc (jsco
 npm run lint | format | format:check | typecheck
 npm run bundle                           # esbuild.js -> dist/ (extension, debug adapter, workers)
 npm run test:e2e                         # bundle + VS Code Extension Host smoke test (test/e2e)
+node clion/host/test/run.js              # CLion Node.js Sidecar host tests (no IDE required)
+./clion/plugin/gradlew -p clion/plugin test buildPlugin -PlocalIdePath=<CLion> --no-daemon  # CLion plugin test & ZIP (JDK 25; run npm run bundle first; use gradlew.bat on Windows)
 npm run check:release                    # release consistency tests (separate from normal tests)
 npm run package                          # local validation VSIX in dist/
 npm run test:hil                         # DESTRUCTIVE real-board tests; only when explicitly asked, see test/hil/README.md
 ```
 
 - New `test/<feature>.test.js` files must be registered in `scripts/test-groups.js` (explicit membership enforced by `validateGroups`; `test-runner.test.js` also requires the `fast` list to stay alphabetical). `test/gdb/` (needs ARM GDB toolchain), `test/e2e/`, and `test/hil/` have their own entry points and are not in normal groups.
-- Normal tests must not need OpenOCD or a probe. Reports go to `test-results/`; never edit/commit `dist/`, `coverage/`, `test-results/`, `.vscode-test/`.
+- Normal tests must not need OpenOCD or a probe. Reports go to `test-results/`; never edit/commit `dist/`, `coverage/`, `test-results/`, `.vscode-test/`, `clion/plugin/.gradle/`, `clion/plugin/build/`, `clion/plugin/.idea/`, or `clion/plugin/.intellijPlatform/`.
 - Don't touch `README.md` unless asked (docs go in `docs/` or skill docs).
 
 ## Architecture
@@ -46,6 +48,8 @@ Plain CommonJS JavaScript (no TypeScript build; types are checked via JSDoc/`tsc
 **UI**: sidebar and live-watch webviews with browser assets in `src/webview/`, served from `src/webview` as shipped (not bundled) by `webviewAssets.js`/`webviewTemplate.js`, so tests, the installed extension and `mockup/` (a standalone UI mockup) run the same scripts. Shared rendering for both pages is the `src/webview/valueTree.js` prelude (`EmberProbeValueTree`), configured per page by an adapter; each page keeps its mutable data in one `state` object (tests read it with `window.eval("state")`). Webview files lint as classic scripts, so an unreferenced top-level function is an error; names only tests use go in `/* exported */`. User-visible strings are localized through `src/i18n/` (Chinese primary; English README in `README.md`, Chinese README in `README_ZH.md`).
 
 **Tests**: run production modules with replaced requires through `test/helpers/load-module.js` (`loadProvider` builds on it; `createProvider()` runs the real constructor). Time is driven with `test/helpers/fake-clock.js` through injected clocks (the session's `options.clock`, `render-webview`'s `clock`, which also replaces the page's `Date.now`); real waits use `waitFor` from `test/helpers/wait.js`. Upgrade compatibility layers are registered in `scripts/compat-layers.js`.
+
+**CLion (`clion/`)**: minimal-intrusion CLion 2026.3+ (Build 263+) plugin reusing the shared core (see `clion/README.md`). `clion/host/` runs as a Node.js Sidecar over NDJSON JSON-RPC (`vscode-shim.js` with `asAbsolutePath` and separate global storage, `state-store.js`, `theme-defaults.js`, `http-bridge.js`/`prelude.js` with RFC6455 binary frames preserving `TypedArray`s and disconnect buffering, `debug-bridge.js` resolving the default debug adapter from `package.json`, `entry.js`). `clion/plugin/` is the Kotlin/JCEF/XDebugger host (pause action enabled in `EmberProbeDebugProcess`, live theme sync, `IdeUiBridge` dialogs, `CmakeBuildBridge`). `stageEmberProbeRuntime` bundles `dist/`, `src/webview/`, and `clion/host/` into `emberprobe-runtime/`. Keep CLion-specific code in `clion/`, and keep shims aligned when changing shared `src/` contracts.
 
 **Other**: `native/` (Windows driver helper, vendored libwdi), `resources/` (bundled tools), `docs/records/` (Git-ignored local audits and board validation), `docs/development/releasing.md` (release flow: `npm run release:prepare`, bilingual CHANGELOG, tag-triggered CI publish).
 
