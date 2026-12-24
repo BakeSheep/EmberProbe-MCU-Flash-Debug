@@ -9,6 +9,7 @@ const { buildThemeCss } = require("./theme-defaults");
 
 const WS_MAGIC = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const MAX_PENDING_MESSAGES = 256;
+const MAX_MESSAGE_BYTES = 64 * 1024 * 1024;
 
 const MIME_TYPES = Object.freeze({
     ".js": "application/javascript; charset=utf-8",
@@ -28,6 +29,17 @@ const MIME_TYPES = Object.freeze({
     ".ttf": "font/ttf",
     ".wasm": "application/wasm"
 });
+
+function parseRequestTarget(url, origin) {
+    try {
+        const parsed = new URL(url || "/", origin);
+        const { pathname } = parsed;
+        const id = decodeURIComponent(pathname.slice(pathname.indexOf("/", 1) + 1));
+        return { pathname, id, token: parsed.searchParams.get("token") || "" };
+    } catch {
+        return null;
+    }
+}
 
 function timingSafeEqualString(a, b) {
     const ba = Buffer.from(String(a || ""), "utf8");
@@ -154,11 +166,12 @@ function encodeWsEnvelope(obj) {
     return { opcode: 0x2, payload: Buffer.concat([headerLen, header, ...chunks]) };
 }
 
-function createWsConnection(socket, onTextMessage, onClose, initialChunk = null) {
+function createWsConnection(socket, onTextMessage, onClose) {
     let buffer = Buffer.alloc(0);
     let closed = false;
     let fragmentOpcode = 0;
     let fragmentChunks = [];
+    let fragmentBytes = 0;
 
     function send(obj) {
         if (closed || socket.destroyed) return false;
@@ -205,7 +218,7 @@ function createWsConnection(socket, onTextMessage, onClose, initialChunk = null)
     function processChunk(chunk) {
         if (!chunk || !chunk.length || closed) return;
         buffer = buffer.length ? Buffer.concat([buffer, chunk]) : chunk;
-        while (buffer.length >= 2) {
+        while (!closed && buffer.length >= 2) {
             const first = buffer[0];
             const second = buffer[1];
             const fin = (first & 0x80) !== 0;
@@ -221,7 +234,7 @@ function createWsConnection(socket, onTextMessage, onClose, initialChunk = null)
             } else if (payloadLen === 127) {
                 if (buffer.length < offset + 8) return;
                 const bigLen = buffer.readBigUInt64BE(offset);
-                if (bigLen > BigInt(64 * 1024 * 1024)) {
+                if (bigLen > BigInt(MAX_MESSAGE_BYTES)) {
                     close(1009);
                     return;
                 }
@@ -229,9 +242,11 @@ function createWsConnection(socket, onTextMessage, onClose, initialChunk = null)
                 offset += 8;
             }
 
-            if (masked) {
-                if (buffer.length < offset + 4) return;
+            if (opcode < 0x8) {
+                if ((opcode === 0x0) !== (fragmentOpcode !== 0)) return close(1002);
+                if (fragmentBytes + payloadLen > MAX_MESSAGE_BYTES) return close(1009);
             }
+            if (masked && buffer.length < offset + 4) return;
             const totalLen = offset + (masked ? 4 : 0) + payloadLen;
             if (buffer.length < totalLen) return;
 
@@ -255,14 +270,17 @@ function createWsConnection(socket, onTextMessage, onClose, initialChunk = null)
                     handleFrame(opcode, payload);
                 } else {
                     fragmentOpcode = opcode;
-                    fragmentChunks = [payload];
+                    fragmentChunks = payload.length ? [payload] : [];
+                    fragmentBytes = payload.length;
                 }
             } else {
-                fragmentChunks.push(payload);
+                if (payload.length) fragmentChunks.push(payload);
+                fragmentBytes += payload.length;
                 if (fin) {
                     const combined = Buffer.concat(fragmentChunks);
                     const op = fragmentOpcode;
                     fragmentOpcode = 0;
+                    fragmentBytes = 0;
                     fragmentChunks = [];
                     handleFrame(op, combined);
                 }
@@ -270,9 +288,10 @@ function createWsConnection(socket, onTextMessage, onClose, initialChunk = null)
         }
     }
 
-    socket.on("data", processChunk);
-    if (initialChunk && initialChunk.length) {
-        setImmediate(() => processChunk(initialChunk));
+    function start(head) {
+        // The HTTP parser may have already received the first frame or part of it.
+        processChunk(head);
+        if (!closed) socket.on("data", processChunk);
     }
 
     socket.on("close", () => {
@@ -288,7 +307,7 @@ function createWsConnection(socket, onTextMessage, onClose, initialChunk = null)
         }
     });
 
-    return { send, close, isOpen: () => !closed && !socket.destroyed };
+    return { start, send, close, isOpen: () => !closed && !socket.destroyed };
 }
 
 function escapeAttribute(value) {
@@ -625,9 +644,13 @@ class WebviewHostManager {
     }
 
     _handleHttp(req, res) {
-        const parsed = new URL(req.url || "/", this.origin);
-        const token = parsed.searchParams.get("token") || "";
-        if (!timingSafeEqualString(token, this._token)) {
+        const parsed = parseRequestTarget(req.url, this.origin);
+        if (!parsed) {
+            res.writeHead(400);
+            res.end();
+            return;
+        }
+        if (!timingSafeEqualString(parsed.token, this._token)) {
             res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
             res.end("Forbidden");
             return;
@@ -643,7 +666,7 @@ class WebviewHostManager {
         }
 
         if (parsed.pathname.startsWith("/views/")) {
-            const viewId = decodeURIComponent(parsed.pathname.slice("/views/".length));
+            const viewId = parsed.id;
             if (!this._views.has(viewId) && this._providers.has(viewId)) {
                 this.resolveView(viewId);
             }
@@ -671,17 +694,26 @@ class WebviewHostManager {
         }
 
         if (parsed.pathname.startsWith("/assets/")) {
-            const key = decodeURIComponent(parsed.pathname.slice("/assets/".length));
+            const key = parsed.id;
             const filePath = this._assets.get(key);
-            if (!filePath || !fs.existsSync(filePath)) {
+            if (!filePath) {
                 res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
                 res.end("Asset not found");
                 return;
             }
             const ext = path.extname(filePath).toLowerCase();
             const contentType = MIME_TYPES[ext] || "application/octet-stream";
-            res.writeHead(200, { "Content-Type": contentType, "Cache-Control": "private, max-age=3600" });
-            fs.createReadStream(filePath).pipe(res);
+            const stream = fs.createReadStream(filePath);
+            stream.once("error", () => {
+                if (res.headersSent) return res.destroy();
+                res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+                res.end("Asset not found");
+            });
+            res.once("close", () => stream.destroy());
+            stream.once("open", () => {
+                res.writeHead(200, { "Content-Type": contentType, "Cache-Control": "private, max-age=3600" });
+                stream.pipe(res);
+            });
             return;
         }
 
@@ -690,9 +722,12 @@ class WebviewHostManager {
     }
 
     _handleUpgrade(req, socket, head) {
-        const parsed = new URL(req.url || "/", this.origin);
-        const token = parsed.searchParams.get("token") || "";
-        if (!timingSafeEqualString(token, this._token)) {
+        const parsed = parseRequestTarget(req.url, this.origin);
+        if (!parsed) {
+            socket.end("HTTP/1.1 400 Bad Request\r\n\r\n");
+            return;
+        }
+        if (!timingSafeEqualString(parsed.token, this._token)) {
             socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
             socket.destroy();
             return;
@@ -702,7 +737,7 @@ class WebviewHostManager {
             socket.destroy();
             return;
         }
-        const viewId = decodeURIComponent(parsed.pathname.slice("/ws/".length));
+        const viewId = parsed.id;
         const entry = this._views.get(viewId);
         if (!entry) {
             socket.write("HTTP/1.1 404 Not Found\r\n\r\n");
@@ -752,8 +787,7 @@ class WebviewHostManager {
             () => {
                 entry.sockets.delete(ws);
                 this._sockets.delete(ws);
-            },
-            head
+            }
         );
         entry.sockets.add(ws);
         this._sockets.add(ws);
@@ -762,6 +796,7 @@ class WebviewHostManager {
             const queued = entry.pendingMessages.splice(0);
             for (const msg of queued) ws.send({ kind: "message", data: msg });
         }
+        ws.start(head);
     }
 }
 
