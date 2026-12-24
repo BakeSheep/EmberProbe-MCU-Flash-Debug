@@ -160,6 +160,8 @@ const en = Object.freeze({
     "neardap.pairUnpairedDone": "Cleared stored NearLink pairing keys on {port}.",
     "neardap.wifiPickBoard": "Select the USB-connected Near-DAP board to configure Wi-Fi",
     "neardap.wifiScanning": "Scanning for 2.4 GHz Wi-Fi networks…",
+    "neardap.wifiLocationDenied":
+        "Location permission is required to scan Wi-Fi on Windows. Enable Location services and allow desktop apps to access your location, or enter the network name manually.",
     "neardap.wifiPickSsid": "Step 1/2 · Select a 2.4 GHz network",
     "neardap.wifiConnected": "Connected",
     "neardap.wifiRescan": "Scan Again",
@@ -340,6 +342,8 @@ const zh = Object.freeze({
     "neardap.pairUnpairedDone": "已清除 {port} 保存的星闪配对密钥。",
     "neardap.wifiPickBoard": "选择通过 USB 连接到电脑、需要配置 Wi-Fi 的 Near-DAP 板卡",
     "neardap.wifiScanning": "正在扫描附近的 2.4 GHz Wi-Fi…",
+    "neardap.wifiLocationDenied":
+        "Windows 扫描附近 Wi-Fi 需要开启位置服务，并允许桌面应用访问位置；也可直接手动输入 Wi-Fi 名称。",
     "neardap.wifiPickSsid": "步骤 1/2 · 选择要连接的 2.4 GHz Wi-Fi",
     "neardap.wifiConnected": "当前连接",
     "neardap.wifiRescan": "重新扫描",
