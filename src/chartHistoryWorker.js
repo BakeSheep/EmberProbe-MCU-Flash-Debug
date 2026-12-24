@@ -13,6 +13,8 @@ const {
     computeSeriesFft,
     packChannelForTransfer,
     fftReadLimit,
+    LIVE_HOLD_MS,
+    MIN_FFT_SAMPLES,
     MAX_FFT_SERIES
 } = require("./webview/liveWatch/fftEngine");
 
@@ -201,9 +203,17 @@ async function fft(store, processor, scope, names, range, options = {}, snapshot
         const limited = budget.limitedNames.has(name);
         // Suppress only intentional lookback limits, never an I/O or resampling limit.
         const shortRead = readPoints < opts.maxPoints && channel?.truncated && !limited;
+        // Decide before offload transfers the buffers. A longer read can only add
+        // an earlier run or complete a short run cut at the left edge.
+        const times = channel?.times;
+        const expired =
+            opts.live &&
+            times?.length >= MIN_FFT_SAMPLES &&
+            times[MIN_FFT_SAMPLES - 1] < times[times.length - 1] - LIVE_HOLD_MS;
         jobs.push({
             name,
             shortRead,
+            canRetry: !opts.autoSizes && !expired,
             channel: shortRead ? { ...channel, truncated: false } : (channel ?? { name, item, truncated: limited })
         });
     }
@@ -215,7 +225,7 @@ async function fft(store, processor, scope, names, range, options = {}, snapshot
     for (let i = 0; i < jobs.length; i++) {
         if (!jobs[i].shortRead || series[i].status !== "insufficientSamples") continue;
         series[i].truncated = true;
-        if (!opts.autoSizes) retry.push(i);
+        if (jobs[i].canRetry) retry.push(i);
     }
     if (retry.length) {
         const full = await read(

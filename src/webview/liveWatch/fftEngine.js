@@ -9,6 +9,7 @@
     const MAX_FFT_SERIES = 8,
         MAX_FFT_POINTS = 65536,
         MIN_FFT_SAMPLES = 16,
+        LIVE_HOLD_MS = 500,
         AUTO_MAX_SIZE = 16384,
         DB_FLOOR = -120,
         WINDOW_CACHE_MAX = 8,
@@ -173,6 +174,8 @@
         if (!SOURCE_MODES.includes(sourceMode)) invalid("sourceMode");
         if (!Number.isInteger(maxPoints) || maxPoints < 1 || maxPoints > MAX_FFT_POINTS) invalid("maxPoints");
         const options = { fftSize, window, removeDc, sourceMode, maxPoints };
+        if (raw.live !== undefined && typeof raw.live !== "boolean") invalid("live");
+        if (raw.live) options.live = true;
         // Only a moving automatic window carries the previous per-channel sizes.
         // They belong to this panel, never to the shared history or saved UI.
         const { autoSizes } = raw;
@@ -650,6 +653,9 @@
                 : opts?.autoSizes
                   ? (prevAuto ?? MIN_FFT_SAMPLES)
                   : MAX_FFT_POINTS;
+        // A string of short gaps can otherwise hold a large pre-gap transform for seconds.
+        // Use sample time, not wall time, and never join disjoint runs to fill a window.
+        const liveCutoff = opts.autoSizes || opts.live ? times[len - 1] - LIVE_HOLD_MS : -Infinity;
         let start = first,
             best = first,
             length = 0,
@@ -673,7 +679,10 @@
             if (count > 0) {
                 runs++;
                 const minReplace = Math.max(MIN_FFT_SAMPLES, Math.floor(Math.min(length, desiredSize) * 0.25));
-                if (count >= minReplace || (length < MIN_FFT_SAMPLES && count >= length)) {
+                if (
+                    times[i - 1] >= liveCutoff &&
+                    (count >= minReplace || (length < MIN_FFT_SAMPLES && count >= length))
+                ) {
                     best = start;
                     length = count;
                 }
@@ -1194,6 +1203,7 @@
         MAX_FFT_SERIES,
         MAX_FFT_POINTS,
         MIN_FFT_SAMPLES,
+        LIVE_HOLD_MS,
         DB_FLOOR,
         isScalarFftItem,
         normalizeFftOptions,

@@ -139,11 +139,12 @@ function render(html, initialState = {}, options = {}) {
                           }
                       )
                     : null;
-            // A FakeClock in options.clock drives the page's timeouts and Date.now instead of real time.
+            // A FakeClock in options.clock drives the page's timeouts and both clocks instead of real time.
             if (options.clock) {
                 window.setTimeout = (fn, ms = 0, ...args) => options.clock.schedule(() => fn(...args), ms);
                 window.clearTimeout = (id) => options.clock.cancel(id);
                 window.Date.now = () => options.clock.now();
+                window.performance.now = () => options.clock.now();
             } else {
                 const origSetTimeout = window.setTimeout.bind(window);
                 const origClearTimeout = window.clearTimeout.bind(window);

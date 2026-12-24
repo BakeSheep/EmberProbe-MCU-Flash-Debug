@@ -977,6 +977,20 @@ async function worker() {
                     assert.equal(recovered.status, "ok");
                     assert.deepStrictEqual(recovered.analysisRange, { min: 257, max: 512 });
                     assert.equal((await fft(256, 1024)).status, "insufficientSamples");
+                    const fixedLive = async () =>
+                        (
+                            await request("fft", [
+                                "tail",
+                                ["x"],
+                                null,
+                                {
+                                    sourceMode: "latest",
+                                    fftSize: 256,
+                                    live: true
+                                }
+                            ])
+                        ).series[0];
+                    assert.equal((await fixedLive()).status, "insufficientSamples", "old samples have expired");
                     await request("append", ["tail", samples.slice(512).map((s) => ({ ...s, t: s.t + 1024 })), 2560]);
                     const moving = (
                         await request("fft", ["tail", ["x"], null, { sourceMode: "latest", autoSizes: [["x", 1024]] }])
@@ -987,6 +1001,10 @@ async function worker() {
                         "a broken moving tail must not pull in stale samples"
                     );
                     assert.equal((await fft("auto")).status, "ok");
+                    await request("clear", ["tail"]);
+                    const fast = samples.map((s) => ({ ...s, t: 3000 + s.t / 4 }));
+                    await request("append", ["tail", fast, 3384]);
+                    assert.equal((await fixedLive()).analysisRange.max, 3128, "a recent run can still be recovered");
                     await request("clear", ["tail"]);
                 }
             );

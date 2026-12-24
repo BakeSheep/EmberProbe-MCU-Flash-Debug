@@ -149,10 +149,20 @@ async function controls() {
         assert.deepEqual(actions.at(-1), ["importSidebar"]);
         for (const id of ["showAll", "hideAll", "restoreCurves"]) doc.getElementById(id).click();
         state.frozen = true;
+        state.archiveBudget = { usedBytes: 12.3 * 1024 * 1024, maxBytes: 4 * 1024 * 1024 * 1024 };
         state.chart.hits = [{ name: "b", point: series[0].arr[1] }];
         controls.refresh(series);
         assert.equal(doc.getElementById("curveTooltip").textContent, "b: 2.7");
-        assert.ok(doc.getElementById("chartViewStatus").textContent.includes("Frozen"));
+        assert.equal(doc.getElementById("chartViewStatus").textContent, "lw.viewFrozen · 12.3 MiB / 4 GiB");
+        assert.equal(doc.getElementById("chartViewStatus").title, "lw.archiveUsageTitle");
+        state.frozen = false;
+        state.archiveBudget = { usedBytes: 0, maxBytes: 4 * 1024 * 1024 * 1024 };
+        controls.refresh(series);
+        assert.equal(doc.getElementById("chartViewStatus").textContent, "0 B / 4 GiB");
+        state.archiveBudget = { usedBytes: 1.5 * 1024 * 1024 * 1024, maxBytes: 4 * 1024 * 1024 * 1024 };
+        controls.refresh(series);
+        assert.equal(doc.getElementById("chartViewStatus").textContent, "1.50 GiB / 4 GiB");
+        state.frozen = true;
         state.hidden.a = true;
         const hiddenRow = doc.createElement("div"),
             hiddenSwatch = doc.createElement("button");
@@ -2230,9 +2240,9 @@ async function fitAndUndo() {
         for (const automatic of [false, true]) {
             fit("center", automatic);
             assert.ok(Math.abs(4 / w.VP.span(chart.y) - 0.4) < 1e-9, "centered data occupies 40% of height");
-            assert.ok(
-                doc.getElementById("chartViewStatus").textContent.includes(automatic ? "Y auto center" : "Y manual")
-            );
+            assert.equal(doc.getElementById("chartViewStatus").textContent.includes("Y auto center"), false);
+            assert.equal(doc.getElementById("chartViewStatus").textContent.includes("Y manual"), false);
+            assert.equal(doc.getElementById("chartViewStatus").textContent.includes("Following latest"), false);
             fit("fill", automatic);
             assert.ok(Math.abs(w.VP.span(chart.y) - 4.64) < 1e-9, "filled fitting keeps 8% data padding on each side");
         }
@@ -4125,6 +4135,39 @@ function spectrumPage(count = 256, initial = {}) {
             page.close();
         }
     });
+    await scenario(
+        "Fixed FFT applies the sample-age cap only while live, including latest outside follow",
+        async () => {
+            const { page, w, el, requests, host, clock, change } = spectrumPage(4096, { fft: { fftSize: 4096 } });
+            try {
+                page.send({ type: "liveStatus", running: true });
+                w.chartState.follow = false;
+                change("fftSource", "latest");
+                el("fftToggle").click();
+                host.pump();
+                assert.equal(requests().at(-1).options.live, true);
+                host.store.markGap("panel");
+                host.samples(Array.from({ length: 520 }, (_, i) => ({ name: "tone", t: 5096 + i, value: i })));
+                await clock.advance(50);
+                host.pump();
+                assert.equal(w.chartState.analysisRange.max, 5615);
+                w.freezeChart();
+                host.pump();
+                assert.equal(requests().at(-1).options.live, undefined);
+                assert.equal(w.chartState.analysisRange.max, 5095);
+                w.resumeChart();
+                host.pump();
+                assert.equal(w.chartState.analysisRange.max, 5615);
+                page.send({ type: "liveStatus", running: false });
+                await clock.advance(50);
+                host.pump();
+                assert.equal(requests().at(-1).options.live, undefined);
+                assert.equal(w.chartState.analysisRange.max, 5095);
+            } finally {
+                page.close();
+            }
+        }
+    );
     await scenario("A historical FFT zoom settles even while live history bounds keep advancing", async () => {
         const { page, w, el, requests, host, clock } = spectrumPage();
         try {
@@ -4178,6 +4221,69 @@ function spectrumPage(count = 256, initial = {}) {
                 host.pump();
                 assert.equal(requests().at(-1).options.autoSizes, undefined);
                 assert.match(el("fftSummary").textContent, /2048\/2048/);
+            } finally {
+                page.close();
+            }
+        }
+    );
+    await scenario(
+        "Late page timers yield to current values and live FFT without blocking waveform detail",
+        async () => {
+            const { page, w, el, host, clock, requests } = spectrumPage();
+            try {
+                page.send({ type: "liveStatus", running: true, effectiveIntervalMs: 0 });
+                page.send({ type: "liveUnlimited", enabled: true });
+                w.chartState.follow = true;
+                const schedule = w.setTimeout;
+                w.setTimeout = (fn, ms) => schedule(fn, Math.max(1000, ms));
+                const cell = page.document.querySelector(".var-value");
+                const detail = () => page.messages.filter((m) => m.type === "chartViewport").length;
+                const before = detail();
+                const add = (value) => {
+                    host.samples([{ name: "tone", t: clock.now() + 300, value }]);
+                    // A structure and its individually charted members arrive in separate messages.
+                    page.send({ type: "liveCompositeSample", samples: [{ name: "root", tree: { members: [] } }] });
+                };
+                await clock.advance(50);
+                add(1);
+                host.draw(clock.now());
+                el("fftToggle").click();
+                host.pump();
+                const first = requests().length;
+                assert.equal(cell.textContent, "1");
+                w.Date.now = () => 0;
+                await clock.advance(10);
+                add(2);
+                assert.equal(cell.textContent, "1");
+                assert.equal(requests().length, first);
+                await clock.advance(50);
+                add(3);
+                assert.equal(cell.textContent, "3");
+                assert.equal(requests().length, first + 1);
+                await clock.advance(50);
+                add(4);
+                assert.equal(requests().length, first + 1, "one FFT in flight");
+                assert.equal(cell.textContent, "4");
+                host.pump();
+                w.draw(clock.now());
+                host.pump();
+                assert(detail() > before + 1, "time history still advances");
+                await clock.advance(40);
+                add(5);
+                host.pump();
+                const count = requests().length;
+                await clock.advance(1100);
+                host.pump();
+                assert.equal(cell.textContent, "5", "a final timer still delivers the last value");
+                assert.equal(requests().length, count, "cancelled timers cannot send duplicate requests");
+                page.send({ type: "chartValues", samples: [], actualHz: 1444 });
+                const title = el("rate").title;
+                assert.match(title, /Value messages .*Max timer delay 950 ms.*Waveform updates [1-9]/);
+                assert.match(title, /FFT .*Max timer delay 27 ms.*Max round trip 50 ms/);
+                page.send({ type: "liveStatus", running: false });
+                assert.equal(el("rate").title, "");
+                page.send({ type: "liveStatus", running: true, effectiveIntervalMs: 0 });
+                assert.doesNotMatch(el("rate").title, /timer delay/);
             } finally {
                 page.close();
             }

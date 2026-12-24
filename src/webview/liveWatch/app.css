@@ -3448,6 +3448,7 @@ input[type="number"]::-webkit-outer-spin-button {
     white-space: nowrap;
     font-family: var(--vscode-editor-font-family);
     font-size: 10.5px;
+    line-height: 1.2;
     font-variant-numeric: tabular-nums;
     font-feature-settings: "tnum";
     font-variant-ligatures: none;
@@ -3459,6 +3460,7 @@ input[type="number"]::-webkit-outer-spin-button {
     white-space: nowrap;
     font-family: var(--vscode-editor-font-family);
     font-size: 10.5px;
+    line-height: 1.2;
     font-variant-numeric: tabular-nums;
     font-feature-settings: "tnum";
     font-variant-ligatures: none;
@@ -3470,7 +3472,12 @@ input[type="number"]::-webkit-outer-spin-button {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    font-family: var(--vscode-editor-font-family);
     font-size: 10.5px;
+    line-height: 1.2;
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum";
+    font-variant-ligatures: none;
 }
 .chart-head-actions {
     display: inline-flex;
@@ -3766,8 +3773,17 @@ input[type="number"]::-webkit-outer-spin-button {
 .fft-actions {
     display: inline-flex;
     align-items: center;
-    gap: 2px;
+    gap: 5px;
     flex: none;
+}
+.fft-action-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 1px;
+    height: 24px;
+    padding: 1px;
+    border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, rgba(128, 128, 128, 0.35)));
+    border-radius: 4px;
 }
 .fft-focus-btn {
     display: inline-flex;
@@ -3903,6 +3919,15 @@ input[type="number"]::-webkit-outer-spin-button {
         background-color 120ms,
         color 120ms,
         border-color 120ms;
+}
+.fft-settings-btn {
+    border-color: var(--vscode-widget-border, var(--vscode-panel-border, rgba(128, 128, 128, 0.35)));
+}
+.fft-action-group > .fft-icon-btn {
+    width: 22px;
+    height: 20px;
+    border: 0;
+    border-radius: 3px;
 }
 .fft-icon-btn:hover {
     color: var(--vscode-foreground);

@@ -1,6 +1,9 @@
 "use strict";
 
 const en = Object.freeze({
+    "lw.refreshStats":
+        "Value messages {messages}/s · Refreshes {values}/s · Max timer delay {delay} ms · Waveform updates {details}/s",
+    "lw.fftStats": "FFT {rate}/s · Max timer delay {delay} ms · Max round trip {roundTrip} ms · Max data lag {lag} ms",
     "lw.fftToggle": "Toggle FFT spectrum",
     "lw.fftSplit": "Resize the spectrum pane",
     "lw.fftSettings": "FFT settings",
@@ -54,6 +57,9 @@ const en = Object.freeze({
 });
 
 const zh = Object.freeze({
+    "lw.refreshStats":
+        "变量消息 {messages} 次/秒 · 刷新 {values} 次/秒 · 定时器最大延迟 {delay} ms · 时域更新 {details} 次/秒",
+    "lw.fftStats": "FFT {rate} 次/秒 · 定时器最大延迟 {delay} ms · 最长往返 {roundTrip} ms · 最大数据滞后 {lag} ms",
     "lw.fftToggle": "显示或隐藏 FFT 频谱",
     "lw.fftSplit": "调整频谱窗格高度",
     "lw.fftSettings": "FFT 设置",

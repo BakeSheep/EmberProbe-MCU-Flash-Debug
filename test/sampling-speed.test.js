@@ -1406,6 +1406,45 @@ function stlinkV3Table(requestedKhz) {
         assert.doesNotThrow(() => connService.assertCurrent(session));
     });
 
+    await scenario("Incremental rate messages replace telemetry without accumulating tooltip fields", () => {
+        const graph = render(getLiveWatchContent({ panelId: 1 }, "en"));
+        try {
+            const rate = graph.document.getElementById("rate");
+            graph.send({
+                type: "liveStatus",
+                running: true,
+                effectiveIntervalMs: 0,
+                hostLoopDelayMs: 3,
+                adapterSpeedKhz: 4000
+            });
+            const update = {
+                type: "chartValues",
+                samples: [],
+                actualHz: 1444,
+                adapterSpeedKhz: 12000,
+                limitedBy: "host",
+                activeBackend: { label: "OpenOCD" },
+                telemetryMetrics: [{ label: "Drops", value: 0 }]
+            };
+            graph.send(update);
+            const title = rate.title;
+            for (let i = 0; i < 100; i++) graph.send(update);
+            assert.equal(rate.title, title);
+            assert.match(
+                title,
+                /Target: unlimited.*Limited by: host.*Host stall: 3ms.*SWD: 12000 kHz.*Backend: OpenOCD.*Drops: 0/
+            );
+            assert.doesNotMatch(title, /4000 kHz/);
+            graph.send({ ...update, telemetryMetrics: [{ label: "Drops", value: 2 }], adapterSpeedKhz: null });
+            assert.match(rate.title, /Drops: 2/);
+            assert.doesNotMatch(rate.title, /Drops: 0|SWD:/);
+            graph.send({ type: "liveStatus", running: true, effectiveIntervalMs: 5 });
+            assert.doesNotMatch(rate.title, /unlimited|Drops:|OpenOCD|Host stall/);
+        } finally {
+            graph.close();
+        }
+    });
+
     await scenario("liveWatch webview tooltip displays SWD speed only when positive", () => {
         const graph = render(getLiveWatchContent({ panelId: 1 }, "en"));
         try {

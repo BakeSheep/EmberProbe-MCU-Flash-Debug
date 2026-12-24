@@ -71,10 +71,12 @@ ${liveWatchCss}
 <button type="button" class="fft-focus-btn" id="fftFocusBtn" aria-haspopup="listbox" aria-expanded="false" aria-controls="fftFocusPopup" data-i18n-title="lw.fftFocusChannel" data-i18n-aria="lw.fftFocusChannel" title="${tr('lw.fftFocusChannel')}" aria-label="${tr('lw.fftFocusChannel')}" hidden><span class="fft-focus-dot" aria-hidden="true"></span><span class="fft-focus-name"></span><svg class="fft-focus-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button>
 <div class="fft-telemetry"><span id="fftSummary" class="fft-summary"></span><div id="fftWarnings" class="fft-warnings" role="status" data-i18n-aria="lw.fftWarningsLabel" aria-label="${tr('lw.fftWarningsLabel')}" hidden></div></div>
 <div class="fft-actions">
-<button type="button" class="fft-icon-btn" id="fftSettingsToggle" aria-expanded="false" aria-controls="fftSettingsPopup" data-i18n-title="lw.fftSettings" data-i18n-aria="lw.fftSettings" title="${tr('lw.fftSettings')}" aria-label="${tr('lw.fftSettings')}">${chartSettingsIcon}</button>
+<button type="button" class="fft-icon-btn fft-settings-btn" id="fftSettingsToggle" aria-expanded="false" aria-controls="fftSettingsPopup" data-i18n-title="lw.fftSettings" data-i18n-aria="lw.fftSettings" title="${tr('lw.fftSettings')}" aria-label="${tr('lw.fftSettings')}">${chartSettingsIcon}</button>
+<div class="fft-action-group" role="group">
 <button type="button" class="fft-icon-btn" id="fftReset" data-i18n-title="lw.fftReset" data-i18n-aria="lw.fftReset" title="${tr('lw.fftReset')}" aria-label="${tr('lw.fftReset')}">${fftResetIcon}</button>
 <button type="button" class="fft-icon-btn" id="fftMaximize" aria-pressed="false" data-i18n-title="lw.fftMax" data-i18n-aria="lw.fftMax" title="${tr('lw.fftMax')}" aria-label="${tr('lw.fftMax')}">${fftMaxIcon}</button>
 <button type="button" class="fft-icon-btn" id="fftClose" data-i18n-title="lw.fftClose" data-i18n-aria="lw.fftClose" title="${tr('lw.fftClose')}" aria-label="${tr('lw.fftClose')}">${fftCloseIcon}</button>
+</div>
 </div>
 </div>
 <div id="fftMarkerHud" class="fft-marker-hud" hidden></div>

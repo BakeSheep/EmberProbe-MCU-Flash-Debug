@@ -24,6 +24,26 @@ scenario("The waveform workspace fills the space below the toolbar", () => {
             document.getElementById("chartViewStatus").nextElementSibling,
             document.querySelector(".chart-head-actions")
         );
+        assert.strictEqual(
+            window.getComputedStyle(document.getElementById("chartViewStatus")).fontFamily,
+            window.getComputedStyle(document.getElementById("points")).fontFamily
+        );
+        assert.strictEqual(
+            window.getComputedStyle(document.getElementById("chartViewStatus")).lineHeight,
+            window.getComputedStyle(document.getElementById("points")).lineHeight
+        );
+        const fftSettingsBtn = document.getElementById("fftSettingsToggle");
+        const fftActionGroup = document.querySelector(".fft-actions > .fft-action-group");
+        assert(fftSettingsBtn.classList.contains("fft-settings-btn"));
+        assert(fftActionGroup);
+        assert.deepStrictEqual(
+            Array.from(fftActionGroup.querySelectorAll("button"), (btn) => btn.id),
+            ["fftReset", "fftMaximize", "fftClose"]
+        );
+        assert.strictEqual(window.getComputedStyle(fftSettingsBtn).borderRadius, "4px");
+        assert.strictEqual(window.getComputedStyle(fftActionGroup).borderRadius, "4px");
+        assert.strictEqual(window.getComputedStyle(fftActionGroup).height, "24px");
+        assert.strictEqual(window.getComputedStyle(fftSettingsBtn).height, "24px");
         assert(document.querySelector("#chartTimePane > .chart-head + #chartStage + #chartOverview"));
         assert(document.querySelector("#chartTimePane + #fftSplitter[hidden] + #fftPane[hidden]"));
         assert(!document.getElementById("fftPeakHoldBtn"), "peak hold quick button is removed");

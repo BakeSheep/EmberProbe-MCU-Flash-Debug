@@ -1151,7 +1151,14 @@ class MainViewProvider {
     // Disk budget for the chart: bytes used, the write rate over the last ~10 s and the time left at that rate.
     _samplingArchiveBudget(now = Date.now()) {
         const archive = this._samplingArchive;
-        if (!archive) return null;
+        if (
+            !archive ||
+            !Number.isFinite(archive.writtenBytes) ||
+            !Number.isFinite(archive.queuedBytes) ||
+            !Number.isFinite(archive.maxBytes) ||
+            archive.maxBytes <= 0
+        )
+            return null;
         const used = archive.writtenBytes + archive.queuedBytes,
             samples = (this._archiveRateSamples ||= []);
         if (!samples.length || now - samples.at(-1).t >= 250) samples.push({ t: now, bytes: used });

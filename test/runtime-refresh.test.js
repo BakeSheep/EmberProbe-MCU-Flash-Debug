@@ -12,6 +12,7 @@ function clock(view) {
     let nextId = 0;
     const timers = new Map();
     view.window.Date.now = () => now;
+    view.window.performance.now = () => now;
     view.window.setTimeout = (callback, delay) => {
         const id = ++nextId;
         timers.set(id, { callback, deadline: now + delay });

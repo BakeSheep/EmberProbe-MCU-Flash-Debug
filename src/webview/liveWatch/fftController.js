@@ -33,7 +33,7 @@
     };
     const clamp = (n, min, max) => Math.max(min, Math.min(max, n));
 
-    function create(analysis, initial, t, save, view = globalThis, clock = Date) {
+    function create(analysis, initial, t, save, view = globalThis, clock = view.performance) {
         const doc = view.document;
         const $ = (id) => doc.getElementById(id);
         const canvas = $("fftCanvas");
@@ -883,6 +883,16 @@
             // off immediately under load and recover gradually after a slow frame.
             const bytes = state.rawSeries.reduce((n, s) => n + (s.magnitudes?.byteLength || 0), 0);
             const roundTrip = received - state.last;
+            if (liveRequest()) {
+                const stats = analysis.refresh;
+                stats.fft++;
+                stats.roundTrip = Math.max(stats.roundTrip, roundTrip);
+                const end = analysis.getLiveEnd();
+                for (const s of state.rawSeries) {
+                    if (s.status === "ok" && Number.isFinite(s.analysisRange?.max))
+                        stats.lag = Math.max(stats.lag, end - s.analysisRange.max);
+                }
+            }
             const render = clock.now() - received;
             // Round trip includes time already spent waiting for the host.
             // Keep headroom for the waveform without tripling that latency.
@@ -924,15 +934,15 @@
             return !analysis.isFrozen() && (state.sourceMode === "latest" || analysis.isFollowing());
         }
 
-        function movingAuto() {
-            return state.fftSize === "auto" && analysis.isRunning() && usesLiveData();
+        function liveRequest() {
+            return analysis.isRunning() && usesLiveData();
         }
 
         function key() {
             return JSON.stringify([
                 analysis.getHistoryConfig().configKey,
                 options(),
-                movingAuto(),
+                liveRequest(),
                 usesLiveData() ? state.rateBoundary : null
             ]);
         }
@@ -956,6 +966,10 @@
         }
 
         function dispatch(urgent = false) {
+            if (state.timer !== null && liveRequest()) {
+                const stats = analysis.refresh;
+                stats.fftDelay = Math.max(stats.fftDelay, clock.now() - state.timerDue);
+            }
             state.timer = null;
             state.timerDue = Infinity;
             if (!state.open) return;
@@ -974,7 +988,7 @@
             }
             const revision = analysis.getDataRevision();
             const prev = state.lastInput;
-            const moving = movingAuto();
+            const moving = liveRequest();
             if (
                 !urgent &&
                 prev &&
@@ -987,8 +1001,9 @@
             )
                 return;
             const requestOptions = options();
-            if (!moving || !prev?.moving) state.autoSizes.clear();
-            if (moving) requestOptions.autoSizes = [...state.autoSizes];
+            if (!moving || !prev?.moving || state.fftSize !== "auto") state.autoSizes.clear();
+            if (moving && state.fftSize === "auto") requestOptions.autoSizes = [...state.autoSizes];
+            else if (moving) requestOptions.live = true;
             state.lastInput = { moving, revision, min: range?.min, max: range?.max };
             const request = (state.inFlight = {
                 type: "chartFft",
@@ -1008,15 +1023,15 @@
         function schedule(delay, urgent = false, debounce = false) {
             if (urgent) state.urgentPending = true;
             if (state.pending && state.inFlight) return;
-            const due = clock.now() + Math.max(0, delay);
-            if (!urgent && !debounce && state.timer !== null && state.timerDue <= due) return;
+            const now = clock.now();
+            const due = now + Math.max(0, delay);
+            // Reuse only a future wakeup. A late timer must not block fresh history messages.
+            if (!urgent && !debounce && state.timer !== null && state.timerDue > now && state.timerDue <= due) return;
             view.clearTimeout(state.timer);
             if (delay > 0) {
                 state.timerDue = due;
                 state.timer = view.setTimeout(() => dispatch(urgent), delay);
             } else {
-                state.timer = null;
-                state.timerDue = Infinity;
                 dispatch(urgent);
             }
         }
@@ -1151,8 +1166,7 @@
                     bounds = analysis.getBounds();
                 if (state.series.length && range && bounds && range.max < bounds.max) return;
             }
-            if (reason === "run" || (analysis.isRunning() && analysis.isFollowing() && !analysis.isFrozen()))
-                scheduleLive();
+            if (reason === "run" || liveRequest()) scheduleLive();
             else if (reason === "viewport") schedule(120, false, true);
             else if (reason === "historyStatus" && state.timer === null) scheduleLive();
         });

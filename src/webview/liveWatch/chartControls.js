@@ -99,6 +99,34 @@
     function yModeKey(chart) {
         return !chart.autoY ? "lw.yManual" : chart.fitMode === "center" ? "lw.yAutoCenter" : "lw.yAutoFill";
     }
+    function formatStorageBytes(bytes, trimWhole) {
+        const safe = Number.isFinite(bytes) && bytes > 0 ? bytes : 0;
+        const kib = 1024;
+        const mib = kib * 1024;
+        const gib = mib * 1024;
+        if (safe >= gib) {
+            const value = safe / gib;
+            return (
+                (trimWhole && Math.abs(value - Math.round(value)) < 1e-6
+                    ? String(Math.round(value))
+                    : value.toFixed(2)) + " GiB"
+            );
+        }
+        if (safe >= mib) {
+            const value = safe / mib;
+            return (
+                (trimWhole && Math.abs(value - Math.round(value)) < 1e-6
+                    ? String(Math.round(value))
+                    : value.toFixed(1)) + " MiB"
+            );
+        }
+        if (safe >= kib) return Math.round(safe / kib) + " KiB";
+        return Math.round(safe) + " B";
+    }
+    function formatArchiveUsage(budget) {
+        if (!budget || !Number.isFinite(budget.maxBytes) || budget.maxBytes <= 0) return "";
+        return formatStorageBytes(budget.usedBytes, false) + " / " + formatStorageBytes(budget.maxBytes, true);
+    }
     function bindUpwardMenu(doc, win, group, trigger, menu, { alignRight = false, onOpen } = {}) {
         function openMenu(open, restoreFocus = false) {
             if (open && onOpen) onOpen();
@@ -594,6 +622,7 @@
         let tooltipKey = "",
             lastRestoreHidden = null,
             lastStatusText = null,
+            lastStatusTitle = null,
             lastFreezeText = null,
             lastSelected = undefined,
             lastTooltipHidden = null,
@@ -610,21 +639,19 @@
             }
             windowControl.refresh();
             fitControl.refresh();
-            const statusText =
-                t(
-                    s.frozen
-                        ? s.running
-                            ? "lw.viewFrozenRunning"
-                            : "lw.viewFrozen"
-                        : c.follow
-                          ? "lw.viewFollowing"
-                          : "lw.viewHistory"
-                ) +
-                " · " +
-                t(yModeKey(c));
+            const parts = [];
+            if (s.frozen) parts.push(t(s.running ? "lw.viewFrozenRunning" : "lw.viewFrozen"));
+            const usage = formatArchiveUsage(s.archiveBudget);
+            if (usage) parts.push(usage);
+            const statusText = parts.join(" · ");
             if (statusText !== lastStatusText) {
                 lastStatusText = statusText;
                 status.textContent = statusText;
+            }
+            const statusTitle = usage ? t("lw.archiveUsageTitle") : "";
+            if (statusTitle !== lastStatusTitle) {
+                lastStatusTitle = statusTitle;
+                status.title = statusTitle;
             }
             const freezeText = t(s.frozen ? "lw.resume" : "lw.freeze");
             if (freezeText !== lastFreezeText) {

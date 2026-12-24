@@ -101,13 +101,7 @@ function t(k, p) {
 }
 var statusMsg = { key: "lw.ready" };
 
-var samplingBytesPerSecond = 0;
-// Disk archive budget lives in samplingSpeedControl; liveErrorCode tracks the current live error banner.
 var liveErrorCode = null;
-function rateText(hz, bytesPerSecond) {
-    if (Number.isFinite(bytesPerSecond)) samplingBytesPerSecond = Math.max(0, bytesPerSecond);
-    return samplingSpeedControl.formatRateText(hz, samplingBytesPerSecond, running);
-}
 
 var TYPES = window.EmberProbeRuntime.SUPPORTED_TYPES,
     Styles = window.EmberProbeSeriesStyles,
@@ -133,6 +127,7 @@ var impWarnings = [],
     impTypeChunks = 0;
 // Watch list, ELF symbols, readings, curve and view settings; the value tree reads them too.
 const state = {
+    refresh: EmberProbeSamplingSpeedControl.createRefreshStats(t),
     analysisListeners: new Set(),
     analysisViewport: null,
     remoteHistory: {
@@ -275,7 +270,11 @@ const valueTree = EmberProbeValueTree.create({
         valueCells[name] = cell;
     }
 });
-const valueRefresh = EmberProbeValueTree.createThrottle(50, () => updateValues());
+const valueRefresh = EmberProbeValueTree.createThrottle(50, (late) => {
+    state.refresh.values++;
+    state.refresh.valueDelay = Math.max(state.refresh.valueDelay, late);
+    updateValues();
+});
 
 function $(id) {
     return document.getElementById(id);
@@ -939,7 +938,9 @@ function clearHistory(clearArchive = true, revision = historyRevision + 1) {
         delete state.latestPointer[n];
     });
     samplingOrigin = null;
-    $("rate").textContent = rateText(0, 0);
+    samplingSpeedControl.resetRate();
+    state.refresh.reset();
+    valueRefresh.reset();
     updateValues();
     resetChartView();
     state.dirty = true;
@@ -1041,6 +1042,7 @@ var chartState = {
 };
 // Analyses read snapshots and invalidate their own work without owning the time chart.
 var analysisContext = Object.freeze({
+    refresh: state.refresh,
     getTimeRange: () => chartState.x && { ...chartState.x },
     getBounds: () => chartState.bounds && { ...chartState.bounds },
     getHistoryConfig: chartHistoryConfig,
@@ -1237,9 +1239,7 @@ controls = window.EmberProbeChartControls.create({
         return point ? seriesGain.formatPoint(name, point, state.numberBases[name] || 10) : t("lw.noReading");
     },
     displayName: curveDisplayName,
-    tooltipName: function (name) {
-        return EmberProbeRuntime.shortVariableName(curveDisplayName(name));
-    },
+    tooltipName: (name) => EmberProbeRuntime.shortVariableName(curveDisplayName(name)),
     time: formatChartTime,
     inspection: Inspection,
     change: chartAction,
@@ -1254,9 +1254,8 @@ controls = window.EmberProbeChartControls.create({
             watch: state.watch,
             types: TYPES,
             gain: seriesGain,
-            radix: function (name) {
-                return state.numberBases[name] || 10;
-            },
+            radix: (name) => state.numberBases[name] || 10,
+            archiveBudget: samplingSpeedControl?.archiveBudget(),
             lang: LANG
         };
     }
@@ -1826,7 +1825,7 @@ window.EmberProbeMessages.connect(window, {
         variableEntry.onChoices(m);
     },
     liveCompositeSample: function (m) {
-        if (running && Number.isFinite(m.actualHz)) $("rate").textContent = rateText(m.actualHz, m.bytesPerSecond);
+        samplingSpeedControl.updateRate(m, frequencyControl.requestedHz, running, state.refresh);
         onCompositeSamples(m.samples || []);
     },
     debugSessionChanged: syncHistoryRevision,
@@ -1840,18 +1839,14 @@ window.EmberProbeMessages.connect(window, {
         if (typeof m.running === "boolean") {
             const changed = running !== m.running;
             running = m.running;
-            if (changed) notifyAnalysis("run");
-            if (!running) {
-                $("rate").textContent = rateText(0, 0);
-                $("rate").title = "";
+            if (changed) {
+                state.refresh.reset();
+                notifyAnalysis("run");
             }
         }
         samplingSpeedControl.receiveStatus(m, { running: running, starting: false });
         applyUnlimitedStatus(m);
-        if (typeof m.actualHz === "number" && running) {
-            $("rate").textContent = rateText(m.actualHz, m.bytesPerSecond);
-        }
-        $("rate").title = samplingSpeedControl.rateTitleFor(m, frequencyControl.requestedHz, running);
+        samplingSpeedControl.updateRate(m, frequencyControl.requestedHz, running, state.refresh);
         starting = false;
         updateRun();
         if (m.error && (m.key || m.message != null)) setStatusMsg(m, "error", "live");
@@ -1871,8 +1866,8 @@ window.EmberProbeMessages.connect(window, {
     },
     archiveBudget: function (m) {
         if (m.limitCleared && liveErrorCode === "SAMPLING_ARCHIVE_FULL") panelNotice("live", null);
-        samplingSpeedControl.applyArchiveBudget(m.archive, running, true);
-        if (running) $("rate").title = samplingSpeedControl.rateTitleFor({}, frequencyControl.requestedHz, running);
+        if (samplingSpeedControl.applyArchiveBudget(m.archive, running, true) && controls) controls.refresh();
+        if (running) samplingSpeedControl.updateRate(m, frequencyControl.requestedHz, running, state.refresh);
     },
     chartHistoryLimited: function () {
         setStatusKey("lw.memoryHistoryLimited", null, "warning", "history-limited");
@@ -1993,15 +1988,8 @@ window.EmberProbeMessages.connect(window, {
         valueRefresh.schedule();
         applyUnlimitedStatus(m);
         samplingSpeedControl.receiveStatus(m);
-        samplingSpeedControl.applyArchiveBudget(m.archive, running);
-        if (running && Number.isFinite(m.actualHz)) {
-            $("rate").textContent = rateText(m.actualHz, m.bytesPerSecond);
-            $("rate").title = samplingSpeedControl.formatRateTitle(
-                m,
-                frequencyControl.requestedHz,
-                samplingSpeedControl.archiveRemainingSeconds(running)
-            );
-        }
+        if (samplingSpeedControl.applyArchiveBudget(m.archive, running) && controls) controls.refresh();
+        samplingSpeedControl.updateRate(m, frequencyControl.requestedHz, running, state.refresh);
     },
     chartHistoryStatus: function (m) {
         if (historyClearPending || (m.historyRevision ?? 0) !== historyRevision) return;
@@ -2074,6 +2062,7 @@ window.EmberProbeMessages.connect(window, {
                         bytes: m.bytes,
                         maxBytes: m.maxBytes
                     };
+                    state.refresh.details++;
                     commitFollowClock(m.bounds);
                     syncTimeBounds();
                     notifyAnalysis("historyStatus");

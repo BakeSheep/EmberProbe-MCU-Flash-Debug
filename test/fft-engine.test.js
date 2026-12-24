@@ -125,6 +125,26 @@ scenario("A short broken tail cannot revive the pre-change sampling rate", () =>
     }
 });
 
+scenario("Live FFT expires pre-gap runs in sample time without bridging gaps or changing historical selection", () => {
+    const raw = wave(16384 + 800);
+    raw.gaps = Uint32Array.of(16384, 16600, 16800, 17000);
+    for (const options of [{ autoSizes: [["x", 16384]] }, { fftSize: 16384, live: true }]) {
+        const result = computeSeriesFft(raw, options);
+        assert.equal(result.status, "ok");
+        assert.equal(result.analysisRange.max, raw.times.at(-1));
+        assert(result.analysisRange.min >= 17000);
+        assert.equal(result.gapCount, 4);
+        const short = wave(16384 + 500);
+        short.gaps = [16384];
+        assert.equal(computeSeriesFft(short, options).analysisRange.max, 16383);
+        const broken = wave(16384 + 501);
+        broken.present.fill(0, 16384);
+        assert.equal(computeSeriesFft(broken, options).status, "insufficientSamples");
+    }
+    assert.equal(computeSeriesFft(raw, { fftSize: 16384 }).analysisRange.max, 16383);
+    assert.equal(computeSeriesFft(raw).analysisRange.max, 16383);
+});
+
 scenario("Exact unsigned integer text preserves AC below Number precision", () => {
     const raw = wave(1024, 1, (t) => Math.round(100 * Math.sin((2 * Math.PI * t) / 32)));
     raw.item.type = "u64";
@@ -167,6 +187,7 @@ scenario("Display scaling and bounded options", () => {
         null,
         [],
         { fftSize: 128 },
+        { live: "true" },
         { autoSizes: null },
         { autoSizes: [["x", 24]] },
         { autoSizes: [["x", 32768]] },

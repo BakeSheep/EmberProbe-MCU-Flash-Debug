@@ -230,6 +230,7 @@ function createProvider() {
             type: "archiveBudget",
             archive: { usedBytes: 1, maxBytes: 100, bytesPerSecond: 1, remainingSeconds: 45, limitReached: false }
         });
+        assert.strictEqual(doc.getElementById("chartViewStatus").textContent, "1 B / 100 B");
         assert.ok(archive().textContent.includes("reach its limit in 00:45"), "lowering the limit warns immediately");
         assert.ok(rate.title.includes("archive 00:45 left"));
         graph.send({

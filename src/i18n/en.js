@@ -253,11 +253,10 @@ module.exports = Object.freeze({
     "lw.yManual": "Y manual",
     "lw.yAutoCenter": "Y auto center",
     "lw.yAutoFill": "Y auto fit",
+    "lw.archiveUsageTitle": "Sampling archive disk usage / limit",
     "lw.chartNavigation":
         "Waveform: scroll to zoom, drag to pan; focus the chart and press Ctrl or Command plus Z to restore the previous view",
     "lw.viewFrozen": "Frozen",
-    "lw.viewFollowing": "Following latest",
-    "lw.viewHistory": "Viewing history",
     "lw.seriesOptions": "Curve options",
     "lw.onlyThis": "Show only this",
     "lw.curveColor": "Curve color",

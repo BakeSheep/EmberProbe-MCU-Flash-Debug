@@ -61,8 +61,35 @@
         return Math.round(clamped / stepKhz) * stepKhz;
     }
 
-    function rateTitle(m, requestedFrequencyHz, previousTitle) {
-        let title = previousTitle || "";
+    // Incremental chartValues omit the sampling plan. Keep only tooltip fields,
+    // never the previous formatted text, sample arrays or full status messages.
+    const RATE_FIELDS = [
+        "effectiveIntervalMs",
+        "frequencyHz",
+        "p95DurationMs",
+        "limitedBy",
+        "hostHoldMs",
+        "pauseReason",
+        "missedDeadlines",
+        "hostLoopDelayMs",
+        "backlogBatches",
+        "backlogAgeMs",
+        "droppedBatches",
+        "adapterSpeedKhz",
+        "activeBackend",
+        "telemetryMetrics",
+        "targetIntervalMs",
+        "xrdapDroppedFrames",
+        "xrdapSkippedTicks",
+        "xrdapFailedValues",
+        "xrdapBacklogBytes",
+        "xrdapRingBytes",
+        "xrdapMaxItems",
+        "xrdapOverflowCount"
+    ];
+
+    function rateTitle(m, requestedFrequencyHz) {
+        let title = "";
         if (m.effectiveIntervalMs === 0) {
             title = [
                 "Target: unlimited",
@@ -127,6 +154,43 @@
         return title;
     }
 
+    // Aggregate on message receipt only. No recurring work or extra history requests.
+    function createRefreshStats(t, clock = performance) {
+        let start, summary;
+        const stats = {
+            reset() {
+                start = clock.now();
+                summary = "";
+                stats.messages = stats.values = stats.details = stats.fft = 0;
+                stats.valueDelay = stats.fftDelay = stats.roundTrip = stats.lag = 0;
+            },
+            title() {
+                const elapsed = clock.now() - start;
+                if (elapsed < 1000) return summary;
+                const hz = (count) => Math.round((count * 1000) / elapsed);
+                const values = t("lw.refreshStats", {
+                    messages: hz(stats.messages),
+                    values: hz(stats.values),
+                    details: hz(stats.details),
+                    delay: Math.round(stats.valueDelay)
+                });
+                const fft = stats.fft
+                    ? t("lw.fftStats", {
+                          rate: hz(stats.fft),
+                          delay: Math.round(stats.fftDelay),
+                          roundTrip: Math.round(stats.roundTrip),
+                          lag: Math.round(stats.lag)
+                      })
+                    : "";
+                stats.reset();
+                summary = "\n" + values + (fft ? "\n" + fft : "");
+                return summary;
+            }
+        };
+        stats.reset();
+        return stats;
+    }
+
     function create({ document, post, t, noticeArea, formatElapsed }) {
         const option = document.getElementById("samplingClockOption");
         const autoSwitch = document.getElementById("samplingClockAuto");
@@ -150,7 +214,8 @@
             xrdapWatchCount: 0,
             xrdapNoticeMax: 0,
             activeBackend: null,
-            baseRateTitle: "",
+            rate: {},
+            bytesPerSecond: 0,
             archiveBudget: null,
             archiveWarned: 0,
             watchLimitNotice: null,
@@ -391,7 +456,7 @@
                 } else if (m.running === false) {
                     state.activeBackend = null;
                 }
-                if (m.running === false) state.baseRateTitle = "";
+                if (m.running === false) state.rate = {};
                 if (m.watchLimitNotice && typeof m.watchLimitNotice === "object") {
                     state.watchLimitNotice = m.watchLimitNotice;
                 } else if (m.running === false || m.watchLimitNotice === null) {
@@ -427,12 +492,18 @@
                 const prefix = running && backendLabel ? backendLabel + " | " : "";
                 return prefix + (safeBytes / 1000).toFixed(1) + "kb/s | " + freqText;
             },
+            archiveBudget() {
+                return state.archiveBudget;
+            },
             archiveRemainingSeconds(running) {
                 const seconds = state.archiveBudget && state.archiveBudget.remainingSeconds;
                 return running && typeof seconds === "number" && Number.isFinite(seconds) ? Math.max(0, seconds) : null;
             },
             applyArchiveBudget(budget, running, resetWarning) {
-                if (!budget || typeof budget !== "object") return;
+                if (!budget || typeof budget !== "object") return false;
+                const previous = state.archiveBudget;
+                const changed =
+                    !previous || previous.usedBytes !== budget.usedBytes || previous.maxBytes !== budget.maxBytes;
                 state.archiveBudget = budget;
                 const area = noticeArea?.("lwNotice");
                 const clearNotice = () => area?.clear("archive");
@@ -444,7 +515,7 @@
                         state.archiveWarned = 0;
                         clearNotice();
                     }
-                    return;
+                    return changed;
                 }
                 const level = remaining <= 60 ? 2 : remaining <= 600 ? 1 : 0;
                 const warn = () =>
@@ -455,7 +526,7 @@
                 if (resetWarning) {
                     state.archiveWarned = level;
                     level > 0 ? warn() : clearNotice();
-                    return;
+                    return changed;
                 }
                 if (level > state.archiveWarned) {
                     state.archiveWarned = level;
@@ -464,24 +535,48 @@
                     state.archiveWarned = 0;
                     clearNotice();
                 }
+                return changed;
             },
             formatRateTitle(m, requestedFrequencyHz, remainingSeconds) {
-                state.baseRateTitle = rateTitle(m, requestedFrequencyHz, state.baseRateTitle);
+                if (m.effectiveIntervalMs !== undefined) state.rate = {};
+                for (const field of RATE_FIELDS) {
+                    if (m[field] !== undefined) state.rate[field] = m[field];
+                }
+                const base = rateTitle(state.rate, requestedFrequencyHz);
                 if (
                     typeof remainingSeconds !== "number" ||
                     !Number.isFinite(remainingSeconds) ||
                     remainingSeconds >= 3600
                 )
-                    return state.baseRateTitle;
+                    return base;
                 const formatted =
                     typeof formatElapsed === "function"
                         ? formatElapsed(remainingSeconds * 1000)
                         : `${Math.round(remainingSeconds)}s`;
                 const archiveText = t("lw.archiveRemaining", { time: formatted });
-                return state.baseRateTitle ? state.baseRateTitle + " | " + archiveText : archiveText;
+                return base ? base + " | " + archiveText : archiveText;
             },
-            rateTitleFor(m, requestedFrequencyHz, running) {
-                return this.formatRateTitle(m, requestedFrequencyHz, this.archiveRemainingSeconds(running));
+            resetRate() {
+                state.bytesPerSecond = 0;
+                const rate = document.getElementById("rate");
+                rate.textContent = this.formatRateText(0, 0, false);
+                rate.title = "";
+            },
+            updateRate(m, requestedFrequencyHz, running, refresh) {
+                if (!running) {
+                    if (m.running === false) this.resetRate();
+                    return;
+                }
+                if (m.type === "chartValues" || m.type === "liveCompositeSample") refresh.messages++;
+                const rate = document.getElementById("rate");
+                if (Number.isFinite(m.actualHz)) {
+                    if (Number.isFinite(m.bytesPerSecond)) state.bytesPerSecond = m.bytesPerSecond;
+                    const text = this.formatRateText(m.actualHz, state.bytesPerSecond, running);
+                    if (rate.textContent !== text) rate.textContent = text;
+                }
+                const seconds = this.archiveRemainingSeconds(running);
+                const title = this.formatRateTitle(m, requestedFrequencyHz, seconds) + refresh.title();
+                if (rate.title !== title) rate.title = title;
             },
             setRunning(running, starting) {
                 state.locked = Boolean(running || starting);
@@ -517,5 +612,15 @@
         };
     }
 
-    return { MIN_KHZ, MAX_KHZ, STEP_KHZ, DEFAULT_MANUAL_KHZ, clampDisplayKhz, snapManualKhz, rateTitle, create };
+    return {
+        MIN_KHZ,
+        MAX_KHZ,
+        STEP_KHZ,
+        DEFAULT_MANUAL_KHZ,
+        clampDisplayKhz,
+        snapManualKhz,
+        rateTitle,
+        createRefreshStats,
+        create
+    };
 });
