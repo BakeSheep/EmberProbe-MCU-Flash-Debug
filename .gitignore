@@ -31,3 +31,6 @@ resources/driver-helper/
 .playwright-mcp/
 .playwright-cli/
 test/hil/smoke.local.json
+clion/plugin/.gradle/
+clion/plugin/build/
+clion/plugin/.idea/
