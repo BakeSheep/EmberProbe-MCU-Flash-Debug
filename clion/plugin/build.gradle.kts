@@ -32,6 +32,7 @@ dependencies {
         } else {
             clion(clionVersion)
         }
+        bundledPlugin("com.intellij.modules.jcef")
     }
 
     testImplementation("org.junit.jupiter:junit-jupiter:5.12.2")

@@ -10,6 +10,7 @@
     ]]></description>
 
     <depends>com.intellij.modules.platform</depends>
+    <depends>com.intellij.modules.jcef</depends>
     <depends optional="true" config-file="emberprobe-clion.xml">com.intellij.modules.clion</depends>
 
     <extensions defaultExtensionNs="com.intellij">
@@ -20,5 +21,31 @@
                 id="com.emberprobe.clion.settings"
                 displayName="EmberProbe"/>
         <notificationGroup id="EmberProbe" displayType="BALLOON"/>
+
+        <toolWindow id="EmberProbe"
+                    anchor="left"
+                    icon="/icons/emberprobe.svg"
+                    factoryClass="com.emberprobe.clion.ui.EmberProbeToolWindowFactory"/>
+        <toolWindow id="EmberProbe RTT"
+                    anchor="bottom"
+                    icon="/icons/emberprobe.svg"
+                    factoryClass="com.emberprobe.clion.ui.EmberProbeRttToolWindowFactory"/>
+
+        <fileEditorProvider implementation="com.emberprobe.clion.ui.LiveWatchFileEditorProvider"/>
     </extensions>
+
+    <actions>
+        <group id="EmberProbe.Menu" text="EmberProbe" popup="true">
+            <add-to-group group-id="ToolsMenu" anchor="last"/>
+            <action id="EmberProbe.Download" class="com.emberprobe.clion.actions.DownloadFirmwareAction" text="Download Firmware"/>
+            <action id="EmberProbe.Debug" class="com.emberprobe.clion.actions.StartDebugAction" text="Start Debugging (Reset)"/>
+            <action id="EmberProbe.AttachDebug" class="com.emberprobe.clion.actions.AttachDebugAction" text="Attach Debugging (No Reset)"/>
+            <separator/>
+            <action id="EmberProbe.OpenLiveWatch" class="com.emberprobe.clion.actions.OpenLiveWatchAction" text="Open Live Watch Waveforms"/>
+            <action id="EmberProbe.StartRtt" class="com.emberprobe.clion.actions.StartRttAction" text="Start RTT Logging"/>
+            <action id="EmberProbe.StopRtt" class="com.emberprobe.clion.actions.StopRttAction" text="Stop RTT Logging"/>
+            <separator/>
+            <action id="EmberProbe.RestartSidecar" class="com.emberprobe.clion.actions.RestartSidecarAction" text="Restart EmberProbe Sidecar"/>
+        </group>
+    </actions>
 </idea-plugin>
