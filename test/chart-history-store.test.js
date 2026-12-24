@@ -960,6 +960,149 @@ async function worker() {
         const cancelled = (error) => error.code === "CHART_HISTORY_RESTORE_CANCELLED";
         run(port2);
         try {
+            await scenario(
+                "FFT recovers a usable run before a broken tail within the original read budget",
+                async () => {
+                    await request("configure", ["tail", [{ name: "x", type: "f64" }]]);
+                    const samples = Array.from({ length: 1536 }, (_, i) => ({
+                        name: "x",
+                        t: i + 1,
+                        value: i < 512 || i % 8 !== 0 ? Math.sin(i) : null
+                    }));
+                    await request("append", ["tail", samples, 1536]);
+                    const fft = async (fftSize, maxPoints) =>
+                        (await request("fft", ["tail", ["x"], null, { sourceMode: "latest", fftSize, maxPoints }]))
+                            .series[0];
+                    const recovered = await fft(256);
+                    assert.equal(recovered.status, "ok");
+                    assert.deepStrictEqual(recovered.analysisRange, { min: 257, max: 512 });
+                    assert.equal((await fft(256, 1024)).status, "insufficientSamples");
+                    await request("append", ["tail", samples.slice(512).map((s) => ({ ...s, t: s.t + 1024 })), 2560]);
+                    const moving = (
+                        await request("fft", ["tail", ["x"], null, { sourceMode: "latest", autoSizes: [["x", 1024]] }])
+                    ).series[0];
+                    assert.equal(
+                        moving.status,
+                        "insufficientSamples",
+                        "a broken moving tail must not pull in stale samples"
+                    );
+                    assert.equal((await fft("auto")).status, "ok");
+                    await request("clear", ["tail"]);
+                }
+            );
+            await scenario(
+                "Long transforms transfer private copies and leave the waveform and snapshot intact",
+                async () => {
+                    await request("configure", ["long", [{ name: "x", type: "f64" }]]);
+                    const samples = Array.from({ length: 8192 }, (_, i) => ({
+                        name: "x",
+                        t: i + 1,
+                        value: Math.sin((2 * Math.PI * i) / 16)
+                    }));
+                    await request("append", ["long", samples, 8192]);
+                    const { snapshotId } = await request("freeze", ["long"]);
+                    const args = ["long", ["x"], { min: 1, max: 8192 }];
+                    const frozen = request("fft", [...args, { fftSize: 8192 }, snapshotId]);
+                    await request("append", ["long", [{ name: "x", t: 8193, value: 4 }], 8193]);
+                    const time = await request("viewport", [...args, 320]);
+                    assert(time.series[0].t.length > 0);
+                    const first = (await frozen).series[0];
+                    const second = (await request("fft", [...args, { fftSize: "auto" }])).series[0];
+                    assert(first.magnitudes instanceof Float64Array);
+                    assert.equal(first.peaks[0].bin, 512);
+                    assert.deepStrictEqual(first.magnitudes, second.magnitudes);
+                    const movingViewport = (await request("fft", [...args, { fftSize: "auto", autoSizes: [] }]))
+                        .series[0];
+                    assert.equal(movingViewport.fftSize, 8192);
+                    assert.equal(movingViewport.truncated, false);
+                    assert.deepStrictEqual(movingViewport.analysisRange, { min: 1, max: 8192 });
+                    const movingLatest = (
+                        await request("fft", [...args, { fftSize: "auto", sourceMode: "latest", autoSizes: [] }])
+                    ).series[0];
+                    assert.equal(movingLatest.fftSize, 1024);
+                    assert.equal(movingLatest.truncated, false);
+                    assert.deepStrictEqual(movingLatest.analysisRange, { min: 7169, max: 8192 });
+                    await request("release", [snapshotId]);
+                    await request("clear", ["long"]);
+                }
+            );
+            await scenario(
+                "Multi-channel offloaded FFT runs concurrently via pool and preserves u64 text precision",
+                async () => {
+                    const count = 16384;
+                    const base = 18446744073709550000n;
+                    await request("configure", [
+                        "pool",
+                        [
+                            { name: "a", type: "f32" },
+                            { name: "b", type: "f64" },
+                            { name: "u", type: "u64" }
+                        ]
+                    ]);
+                    for (let offset = 0; offset < count; offset += 2048) {
+                        const batch = [];
+                        for (let i = offset; i < offset + 2048; i++) {
+                            const t = i + 1;
+                            const uVal = base + BigInt(Math.round(50 * Math.sin((2 * Math.PI * i) / 32)));
+                            batch.push(
+                                { name: "a", t, value: Math.sin((2 * Math.PI * i) / 16) },
+                                { name: "b", t, value: 2 * Math.cos((2 * Math.PI * i) / 64) },
+                                { name: "u", t, value: Number(uVal), valueText: String(uVal) }
+                            );
+                        }
+                        await request("append", ["pool", batch, offset + 2048]);
+                    }
+                    const { snapshotId } = await request("freeze", ["pool"]);
+                    const range = { min: 1, max: count };
+                    const res = await request("fft", [
+                        "pool",
+                        ["a", "b", "u"],
+                        range,
+                        { fftSize: 16384, removeDc: false },
+                        snapshotId
+                    ]);
+                    assert.deepStrictEqual(
+                        res.series.map((s) => s.name),
+                        ["a", "b", "u"]
+                    );
+                    assert.equal(res.series[0].peaks[0].bin, 1024);
+                    assert.equal(res.series[1].peaks[0].bin, 256);
+                    assert(Math.abs(res.series[2].magnitudes[512] - 50) < 1);
+                    assert(Math.abs(res.series[2].magnitudes[0] / Number(base) - 1) < 1e-12);
+                    const resAc = await request("fft", [
+                        "pool",
+                        ["u"],
+                        range,
+                        { fftSize: 16384, removeDc: true },
+                        snapshotId
+                    ]);
+                    assert.equal(resAc.series[0].peaks[0].bin, 512);
+                    assert(Math.abs(resAc.series[0].peaks[0].amplitude - 50) < 1);
+                    // Ensure store memory remained intact after offloaded transfer.
+                    const vp = await request("viewport", ["pool", ["a", "b", "u"], range, 200, snapshotId]);
+                    assert.equal(vp.series.length, 3);
+                    await request("release", [snapshotId]);
+                    await request("clear", ["pool"]);
+                }
+            );
+            await scenario("Offloaded u64 FFT ignores an out-of-window baseline change", async () => {
+                await request("configure", ["offset", [{ name: "u", type: "u64" }]]);
+                const size = 16384;
+                const samples = Array.from({ length: size + 1 }, (_, i) => {
+                    const value = i ? 2n ** 60n + BigInt(Math.round(30 * Math.sin((2 * Math.PI * i) / 32))) : 0n;
+                    return { name: "u", t: i + 1, value: Number(value), valueText: String(value) };
+                });
+                await request("append", ["offset", samples, size + 1]);
+                const spectrum = async (min) =>
+                    (await request("fft", ["offset", ["u"], { min, max: size + 1 }, { fftSize: size }])).series[0];
+                const clean = await spectrum(2);
+                const extra = await spectrum(1);
+                assert(Math.abs(clean.magnitudes[512] - 30) < 0.1);
+                assert.deepStrictEqual(extra.analysisRange, clean.analysisRange);
+                assert.equal(extra.magnitudes[512], clean.magnitudes[512]);
+                assert.deepStrictEqual(extra.magnitudes, clean.magnitudes);
+                await request("clear", ["offset"]);
+            });
             await scenario("FFT yields between channels and cancels on snapshot release or scope clear", async () => {
                 const names = ["a", "b"];
                 await request("configure", ["fft", names.map((name) => ({ name, type: "f32" }))]);

@@ -9,9 +9,7 @@ function chartHistoryConfig() {
         historyRevision,
         state.remoteHistory.snapshotId,
         names,
-        state.watch.map(function (item) {
-            return [item.name, item.type, item.address, item.bitOffset, item.bitSize];
-        })
+        state.watch.map((item) => [item.name, item.type, item.address, item.bitOffset, item.bitSize])
     ]);
     return { names: names, configKey: configKey };
 }
@@ -1060,7 +1058,16 @@ var analysisContext = Object.freeze({
     getSnapshotId: () => state.remoteHistory.snapshotId,
     getHistoryRevision: () => historyRevision,
     isRunning: () => running,
-    isFollowing: () => chartState.follow,
+    isFollowing: () => followingChartHistory(),
+    getPlotPadL: () => chartState.geometry?.padL ?? 64,
+    getDataRevision: () => state.remoteHistory.liveStatus?.revision,
+    getLiveEnd: () =>
+        Math.max(
+            state.remoteHistory.liveStatus?.bounds?.max ?? -Infinity,
+            state.remoteHistory.status?.bounds?.max ?? -Infinity
+        ),
+    setHighlightRange: (range) => viewportController.setHighlightRange(range),
+    invalidateTimeChart: () => viewportController.dirty(),
     getThemeStyle: () => ({ ...viewportController.themeStyle() }),
     post: (message) => post({ ...message }),
     subscribe(listener) {
@@ -1069,7 +1076,6 @@ var analysisContext = Object.freeze({
         return () => state.analysisListeners.delete(listener);
     }
 });
-var fftController = EmberProbeFftController.create(analysisContext, saved?.fft, t, saveUi);
 function notifyAnalysis(reason) {
     for (const listener of state.analysisListeners) listener(reason);
 }
@@ -1082,8 +1088,7 @@ function publishViewport() {
         previous &&
         previous.min === x?.min &&
         previous.max === x?.max &&
-        previous.start === bounds?.min &&
-        previous.end === bounds?.max &&
+        ((x && !follow) || (previous.start === bounds?.min && previous.end === bounds?.max)) &&
         previous.follow === follow
     )
         return;
@@ -1093,25 +1098,7 @@ function publishViewport() {
 function resetChartView() {
     const hadView = !!(chartState.x || chartState.bounds);
     resetFollowClock();
-    viewportController?.reset();
-    chartState.heldFitX = null;
-    chartState.acquisitionStopped = false;
-    chartState.rangeStats = null;
-    chartState.bounds = null;
-    chartState.x = null;
-    chartState.y = null;
-    chartState.autoY = true;
-    chartState.fitMode = "fill";
-    chartState.follow = true;
-    chartState.startPinned = false;
-    chartState.endpointDrag = null;
-    chartState.timelineDrag = false;
-    chartState.pointer = null;
-    chartState.drag = null;
-    chartState.curveGeometry = null;
-    chartState.prepared = null;
-    chartState.hits = [];
-    chartState.geometry = null;
+    viewportController?.clear();
     $("chartOverview").classList.add("disabled");
     state.analysisViewport = null;
     if (hadView) notifyAnalysis("reset");
@@ -1208,14 +1195,8 @@ var viewportController = EmberProbeChartViewportController.create({
     resetFollowClock,
     applyWindowPreset,
     VP,
-    clock: {
-        now: function () {
-            return performance.now();
-        }
-    },
-    point: function (event) {
-        return EmberProbePageZoom.point(event, canvas);
-    },
+    clock: { now: () => performance.now() },
+    point: (event) => EmberProbePageZoom.point(event, canvas),
     region: chartRegion,
     settle: settleFollowView,
     custom: setWindowCustom,
@@ -1232,6 +1213,7 @@ var viewportController = EmberProbeChartViewportController.create({
         $("timeWindow").value = view.value;
     }
 });
+var fftController = EmberProbeFftController.create(analysisContext, saved?.fft, t, saveUi);
 const applyChartAction = EmberProbeChartControls.createActions({
     state,
     chartState,
@@ -1347,29 +1329,6 @@ function updateFollowFromView(snap) {
         else chartState.x = VP.followEnd(chartState.x, chartState.bounds, chartState.bounds, minimumXSpan());
     }
 }
-function snapDraggedRangeEdges() {
-    if (!chartState.x || !chartState.bounds) return;
-    var tolerance = endTolerance(true),
-        width = VP.span(chartState.x);
-    if (chartState.x.min - chartState.bounds.min <= tolerance) {
-        chartState.x = VP.clamp(
-            { min: chartState.bounds.min, max: chartState.bounds.min + width },
-            chartState.bounds,
-            minimumXSpan()
-        );
-        chartState.startPinned = true;
-        chartState.follow = VP.isAtEnd(chartState.x, chartState.bounds, tolerance);
-        return;
-    }
-    if (chartState.bounds.max - chartState.x.max <= tolerance) {
-        chartState.x = VP.followEnd(chartState.x, chartState.bounds, chartState.bounds, minimumXSpan());
-        chartState.startPinned = chartState.x.min === chartState.bounds.min;
-        chartState.follow = true;
-        return;
-    }
-    chartState.startPinned = false;
-    chartState.follow = false;
-}
 function syncTimeBounds() {
     var next = retainedTimeBounds();
     if (!next) {
@@ -1380,10 +1339,8 @@ function syncTimeBounds() {
     return true;
 }
 function formatChartTime(ms) {
-    var d = new Date(ms),
-        two = function (v) {
-            return String(v).padStart(2, "0");
-        };
+    const d = new Date(ms),
+        two = (v) => String(v).padStart(2, "0");
     return (
         two(d.getHours()) +
         ":" +
@@ -1497,8 +1454,13 @@ function draw(now) {
         canvasHeight = size.h;
     if (!canvasWidth || !canvasHeight) return;
     var hasBounds = syncTimeBounds(),
-        config = chartHistoryConfig(),
-        series = chartData(chartState.x, canvasWidth, config),
+        config = chartHistoryConfig();
+    if (fftController.isMaximized()) {
+        requestChartViewport(chartState.x, canvasWidth, config);
+        publishViewport();
+        return;
+    }
+    var series = chartData(chartState.x, canvasWidth, config),
         bodyStyle = viewportController.themeStyle();
     chartState.selectedName = chartState.hoverName;
     window.EmberProbeChart.paint({
@@ -1524,6 +1486,9 @@ function draw(now) {
         t,
         now,
         smoothY: smoothFollowEnabled(true),
+        analysisRange: viewportController.displayHighlightRange(
+            followingChartHistory() && running && !chartState.connectionLost
+        ),
         width: canvasWidth,
         height: canvasHeight
     });
@@ -1630,6 +1595,7 @@ $("chartRangeFill").addEventListener("pointerdown", function (e) {
         track = $("chartTimeline"),
         startX = EmberProbePageZoom.coordinate(e.clientX, document),
         startRange = { min: chartState.x.min, max: chartState.x.max },
+        startBoundsSpan = VP.span(chartState.bounds),
         previousView = viewportController.snapshot(),
         remembered = false,
         pointerId = e.pointerId;
@@ -1642,10 +1608,9 @@ $("chartRangeFill").addEventListener("pointerdown", function (e) {
         if (!remembered) viewportController.remember(previousView);
         remembered = true;
         var width = EmberProbePageZoom.rect(track).width || 1,
-            delta =
-                ((EmberProbePageZoom.coordinate(ev.clientX, document) - startX) / width) * VP.span(chartState.bounds);
+            delta = ((EmberProbePageZoom.coordinate(ev.clientX, document) - startX) / width) * startBoundsSpan;
         chartState.x = VP.panClamped(startRange, delta, chartState.bounds, minimumXSpan());
-        snapDraggedRangeEdges();
+        viewportController.snapDraggedEdges(endTolerance(true), false);
         setWindowCustom();
         chartState.fastDirty = true;
         state.dirty = true;
@@ -1653,15 +1618,15 @@ $("chartRangeFill").addEventListener("pointerdown", function (e) {
     var end = function (ev) {
         if (ev.pointerId !== pointerId) return;
         chartState.timelineDrag = false;
+        viewportController.snapDraggedEdges(endTolerance(true), true);
+        chartState.fastDirty = state.dirty = true;
         fill.classList.remove("dragging");
         if (fill.hasPointerCapture(pointerId)) fill.releasePointerCapture(pointerId);
         fill.removeEventListener("pointermove", move);
-        fill.removeEventListener("pointerup", end);
-        fill.removeEventListener("pointercancel", end);
+        for (var type of ["pointerup", "pointercancel", "lostpointercapture"]) fill.removeEventListener(type, end);
     };
     fill.addEventListener("pointermove", move);
-    fill.addEventListener("pointerup", end);
-    fill.addEventListener("pointercancel", end);
+    for (var type of ["pointerup", "pointercancel", "lostpointercapture"]) fill.addEventListener(type, end);
 });
 function loop(now) {
     draw(now);
@@ -1874,8 +1839,10 @@ window.EmberProbeMessages.connect(window, {
     liveStatus: function (m) {
         var fresh = window.EmberProbeRuntime.liveState({ running: running }, m).fresh;
         document.body.classList.toggle("debug-stale", !fresh);
-        if (viewportController.acquisitionStatus(running, m, state.frozen || state.remoteHistory.operation))
+        if (viewportController.acquisitionStatus(running, m, state.frozen || state.remoteHistory.operation)) {
             state.dirty = true;
+            if (running && m.running !== false && !chartState.connectionLost) notifyAnalysis("rate");
+        }
         if (typeof m.running === "boolean") {
             const changed = running !== m.running;
             running = m.running;
@@ -1978,7 +1945,8 @@ const frequencyControl = EmberProbeFrequencyControl.create({
     t,
     post,
     samplingSpeedControl,
-    initialHz: CFG.frequencyHz
+    initialHz: CFG.frequencyHz,
+    onRateChange: () => notifyAnalysis("rate")
 });
 const { renderUnlimited, drawFrequencyMotion, applyUnlimitedStatus } = frequencyControl;
 $("chartSettingsToggle").onclick = function () {

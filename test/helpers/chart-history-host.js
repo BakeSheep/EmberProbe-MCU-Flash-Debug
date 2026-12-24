@@ -42,7 +42,8 @@ function chartHistoryHost(page, scope = "panel") {
                 engine.validateFftRange(message.range, options.sourceMode);
                 const range = message.range ?? store.status(scope, snapshotId).bounds;
                 const names = [...new Set(message.names)].slice(0, engine.MAX_FFT_SERIES);
-                const raw = range ? store.rawRange(scope, names, range, options, snapshotId) : { series: [] };
+                const readOptions = options.autoSizes ? { maxPoints: engine.fftReadLimit(options) } : options;
+                const raw = range ? store.rawRange(scope, names, range, readOptions, snapshotId) : { series: [] };
                 const series = raw.series.map((item) => engine.computeSeriesFft(item, options));
                 page.send({
                     type: "chartFftResult",

@@ -79,6 +79,7 @@
         t,
         now = 0,
         smoothY = false,
+        analysisRange = null,
         width,
         height
     }) {
@@ -458,6 +459,61 @@
             ctx.beginPath();
             ctx.rect(padL, padT, pw, ph);
             ctx.clip();
+            if (
+                analysisRange &&
+                Number.isFinite(analysisRange.min) &&
+                Number.isFinite(analysisRange.max) &&
+                analysisRange.max >= analysisRange.min &&
+                analysisRange.max >= chartState.x.min &&
+                analysisRange.min <= chartState.x.max
+            ) {
+                const x0 = padL + Math.max(0, (analysisRange.min - chartState.x.min) * pxPerMs);
+                const x1 = padL + Math.min(pw, (analysisRange.max - chartState.x.min) * pxPerMs);
+                const bandW = Math.max(1, x1 - x0);
+                ctx.save();
+                if (bandW >= pw * 0.97) {
+                    ctx.fillStyle = focus;
+                    ctx.globalAlpha = 0.24;
+                    ctx.fillRect(padL, padT, pw, 2.5);
+                } else {
+                    ctx.fillStyle = focus;
+                    ctx.globalAlpha = 0.08;
+                    ctx.fillRect(x0, padT, bandW, ph);
+                    ctx.strokeStyle = focus;
+                    ctx.globalAlpha = 0.55;
+                    ctx.lineWidth = 1;
+                    ctx.setLineDash([4, 3]);
+                    ctx.beginPath();
+                    if (analysisRange.min >= chartState.x.min) {
+                        ctx.moveTo(x0, padT);
+                        ctx.lineTo(x0, padT + ph);
+                    }
+                    if (analysisRange.max <= chartState.x.max) {
+                        ctx.moveTo(x1, padT);
+                        ctx.lineTo(x1, padT + ph);
+                    }
+                    ctx.stroke();
+                }
+                ctx.setLineDash([]);
+                ctx.font = "600 9px " + fontFam;
+                const tag = "FFT";
+                const tw = ctx.measureText(tag).width + 8;
+                const tx = Math.max(padL + 3, Math.min(x0 + 3, padL + pw - tw - 3));
+                const ty = padT + 4;
+                ctx.fillStyle = background;
+                ctx.globalAlpha = 0.86;
+                ctx.fillRect(tx, ty, tw, 13);
+                ctx.strokeStyle = focus;
+                ctx.globalAlpha = 0.6;
+                ctx.lineWidth = 1;
+                ctx.strokeRect(tx, ty, tw, 13);
+                ctx.fillStyle = focus;
+                ctx.globalAlpha = 0.95;
+                ctx.textAlign = "left";
+                ctx.textBaseline = "middle";
+                ctx.fillText(tag, tx + 4, ty + 6.5);
+                ctx.restore();
+            }
             chartState.curveGeometry.value
                 .slice()
                 .sort((a, b) => Number(a.name === selected) - Number(b.name === selected))

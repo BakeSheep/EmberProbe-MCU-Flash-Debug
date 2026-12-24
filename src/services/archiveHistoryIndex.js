@@ -13,6 +13,198 @@ const FIELDS = 18;
 const keyFor = (scope, generation, key, identity) => JSON.stringify([scope, generation, key, identity || ""]);
 const point = (t, v, valueText = null) => ({ t, v, valueText });
 
+// Compute bytes in [start, end) not yet covered by sorted disjoint intervals.
+function uncoveredBytes(covered, start, end) {
+    if (end <= start) return 0;
+    let remaining = end - start;
+    for (let i = 0; i < covered.length; i++) {
+        const [a, b] = covered[i];
+        if (b <= start) continue;
+        if (a >= end) break;
+        const lo = a > start ? a : start;
+        const hi = b < end ? b : end;
+        if (hi > lo) remaining -= hi - lo;
+    }
+    return remaining;
+}
+
+function addCovered(covered, start, end) {
+    if (end <= start) return;
+    let i = 0;
+    while (i < covered.length && covered[i][1] < start) i++;
+    let mergedStart = start,
+        mergedEnd = end,
+        remove = 0;
+    while (i + remove < covered.length && covered[i + remove][0] <= mergedEnd) {
+        if (covered[i + remove][0] < mergedStart) mergedStart = covered[i + remove][0];
+        if (covered[i + remove][1] > mergedEnd) mergedEnd = covered[i + remove][1];
+        remove++;
+    }
+    covered.splice(i, remove, [mergedStart, mergedEnd]);
+}
+
+function emitRawField(buffer, selected, t, sink) {
+    const kind = buffer[selected + 2];
+    const cursor = selected + 3;
+    let value = null,
+        text = null;
+    if (kind === 1) value = buffer.readInt32LE(cursor);
+    else if (kind === 2) value = buffer.readFloatLE(cursor);
+    else if (kind === 3) value = buffer.readDoubleLE(cursor);
+    else if (kind === 4) {
+        text = buffer.toString("utf8", cursor + 4, cursor + 4 + buffer.readUInt32LE(cursor));
+        value = Number(text);
+    }
+    if (value === 0) value = 0;
+    const exact = kind === 4 && String(value) !== text ? text : null;
+    sink.add(t, value, exact);
+}
+
+// Zero-object columnar sink for archive raw reads (queryRaw). Keeps only the newest maxPoints
+// samples via a growable ring buffer when ordered, or sorts once at finish when disordered.
+class RawColumnSink {
+    constructor(min, max, memStart, maxPoints, disorder) {
+        this.min = min;
+        this.max = max;
+        this.memStart = memStart;
+        this.maxPoints = maxPoints;
+        this.disorder = disorder;
+        this.cap = Math.max(16, Math.min(maxPoints, 256));
+        this.times = new Float64Array(this.cap);
+        this.values = new Float64Array(this.cap);
+        this.present = new Uint8Array(this.cap);
+        this.texts = [];
+        this.hasMissing = false;
+        this.total = 0;
+        this.writePos = 0;
+        this.wrapped = false;
+    }
+    _grow(nextCap) {
+        const times = new Float64Array(nextCap);
+        const values = new Float64Array(nextCap);
+        const present = new Uint8Array(nextCap);
+        times.set(this.times);
+        values.set(this.values);
+        present.set(this.present);
+        this.times = times;
+        this.values = values;
+        this.present = present;
+        this.cap = nextCap;
+    }
+    add(t, value, exact) {
+        if (t < this.min || t > this.max || t >= this.memStart) return;
+        const valid = value !== null && Number.isFinite(value);
+        if (!valid) this.hasMissing = true;
+        if (!this.disorder) {
+            if (!this.wrapped && this.total === this.cap) {
+                if (this.cap < this.maxPoints) {
+                    this._grow(Math.min(this.maxPoints, this.cap * 2));
+                } else {
+                    this.wrapped = true;
+                    this.writePos = 0;
+                }
+            }
+            const idx = this.wrapped ? this.writePos : this.total;
+            this.times[idx] = t;
+            this.values[idx] = valid ? value : 0;
+            this.present[idx] = valid ? 1 : 0;
+            if (exact !== null) {
+                this.texts.push([this.total, exact]);
+                if (this.wrapped && this.texts.length > this.maxPoints * 2) {
+                    const keepFrom = this.total - this.maxPoints + 1;
+                    let drop = 0;
+                    while (drop < this.texts.length && this.texts[drop][0] < keepFrom) drop++;
+                    if (drop) this.texts.splice(0, drop);
+                }
+            }
+            this.total++;
+            if (this.wrapped) {
+                this.writePos++;
+                if (this.writePos === this.maxPoints) this.writePos = 0;
+            }
+            return;
+        }
+        if (this.total === this.cap) this._grow(this.cap * 2);
+        const idx = this.total++;
+        this.times[idx] = t;
+        this.values[idx] = valid ? value : 0;
+        this.present[idx] = valid ? 1 : 0;
+        if (exact !== null) this.texts.push([idx, exact]);
+    }
+    finish(truncated) {
+        if (!this.total) {
+            return {
+                times: new Float64Array(0),
+                values: new Float64Array(0),
+                present: new Uint8Array(0),
+                texts: [],
+                length: 0,
+                hasMissing: false,
+                truncated
+            };
+        }
+        if (!this.disorder) {
+            const length = this.wrapped ? this.maxPoints : this.total;
+            if (!this.wrapped) {
+                return {
+                    times: this.times.subarray(0, length),
+                    values: this.values.subarray(0, length),
+                    present: this.present.subarray(0, length),
+                    texts: this.texts,
+                    length,
+                    hasMissing: this.hasMissing,
+                    truncated
+                };
+            }
+            const times = new Float64Array(length);
+            const values = new Float64Array(length);
+            const present = new Uint8Array(length);
+            const head = this.writePos;
+            const tailLen = length - head;
+            times.set(this.times.subarray(head, length), 0);
+            values.set(this.values.subarray(head, length), 0);
+            present.set(this.present.subarray(head, length), 0);
+            if (head > 0) {
+                times.set(this.times.subarray(0, head), tailLen);
+                values.set(this.values.subarray(0, head), tailLen);
+                present.set(this.present.subarray(0, head), tailLen);
+            }
+            const baseSeq = this.total - length;
+            const texts = [];
+            for (let i = 0; i < this.texts.length; i++) {
+                const entry = this.texts[i];
+                if (entry[0] >= baseSeq) texts.push([entry[0] - baseSeq, entry[1]]);
+            }
+            return { times, values, present, texts, length, hasMissing: this.hasMissing, truncated: true };
+        }
+        const order = new Uint32Array(this.total);
+        for (let i = 0; i < this.total; i++) order[i] = i;
+        const srcTimes = this.times;
+        order.sort((a, b) => srcTimes[a] - srcTimes[b]);
+        const skip = Math.max(0, this.total - this.maxPoints);
+        const length = this.total - skip;
+        const times = new Float64Array(length);
+        const values = new Float64Array(length);
+        const present = new Uint8Array(length);
+        const textMap = this.texts.length ? new Map(this.texts) : null;
+        const texts = [];
+        let hasMissing = false;
+        for (let i = 0; i < length; i++) {
+            const src = order[skip + i];
+            times[i] = srcTimes[src];
+            values[i] = this.values[src];
+            const p = this.present[src];
+            present[i] = p;
+            if (!p) hasMissing = true;
+            if (textMap) {
+                const text = textMap.get(src);
+                if (text !== undefined) texts.push([i, text]);
+            }
+        }
+        return { times, values, present, texts, length, hasMissing, truncated: truncated || skip > 0 };
+    }
+}
+
 function compare(a, b) {
     if (a.v === b.v && Number.isInteger(a.v) && !Number.isSafeInteger(a.v)) {
         const x = a.valueText ?? String(BigInt(a.v)),
@@ -626,20 +818,23 @@ class ArchiveHistoryIndex {
         }
         return { min, max };
     }
-    async raw(start, end, dictionary, filter, columns) {
+    async _getRawChunk(start, end, dictionary) {
         const key = `${start}:${end}`;
         let cached = this.cache.get(key);
         if (cached) {
             this.cache.delete(key);
             this.cache.set(key, cached);
-        } else {
-            let task = this.rawReads.get(key);
-            if (!task) {
-                task = this._readRaw(start, end, key, dictionary).finally(() => this.rawReads.delete(key));
-                this.rawReads.set(key, task);
-            }
-            cached = await task;
+            return cached;
         }
+        let task = this.rawReads.get(key);
+        if (!task) {
+            task = this._readRaw(start, end, key, dictionary).finally(() => this.rawReads.delete(key));
+            this.rawReads.set(key, task);
+        }
+        return task;
+    }
+    async raw(start, end, dictionary, filter, columns) {
+        const cached = await this._getRawChunk(start, end, dictionary);
         if (!filter) return decodeRecords(cached.buffer, 1, dictionary).rows;
         const points = [],
             buffer = cached.buffer,
@@ -674,24 +869,125 @@ class ArchiveHistoryIndex {
                 cursor += kind === 0 ? 0 : kind === 4 ? 4 + buffer.readUInt32LE(cursor) : kind === 3 ? 8 : 4;
             }
             if (selected < 0) continue;
-            const kind = buffer[selected + 2],
-                t = buffer.readDoubleLE(at + 11);
-            cursor = selected + 3;
-            let value = null,
-                text = null;
-            if (kind === 1) value = buffer.readInt32LE(cursor);
-            else if (kind === 2) value = buffer.readFloatLE(cursor);
-            else if (kind === 3) value = buffer.readDoubleLE(cursor);
-            else if (kind === 4) {
-                text = buffer.toString("utf8", cursor + 4, cursor + 4 + buffer.readUInt32LE(cursor));
-                value = Number(text);
+            const t = buffer.readDoubleLE(at + 11);
+            if (columns) {
+                emitRawField(buffer, selected, t, columns);
+            } else {
+                const kind = buffer[selected + 2];
+                const field = selected + 3;
+                let value = null,
+                    text = null;
+                if (kind === 1) value = buffer.readInt32LE(field);
+                else if (kind === 2) value = buffer.readFloatLE(field);
+                else if (kind === 3) value = buffer.readDoubleLE(field);
+                else if (kind === 4) {
+                    text = buffer.toString("utf8", field + 4, field + 4 + buffer.readUInt32LE(field));
+                    value = Number(text);
+                }
+                if (value === 0) value = 0;
+                const exact = kind === 4 && String(value) !== text ? text : null;
+                points.push(point(t, value !== null && Number.isFinite(value) ? value : null, exact));
             }
-            if (value === 0) value = 0;
-            const exact = kind === 4 && String(value) !== text ? text : null;
-            if (columns) columns.add(t, value, exact);
-            else points.push(point(t, value !== null && Number.isFinite(value) ? value : null, exact));
         }
         return points;
+    }
+    // Single-pass decode of one cached wire chunk into multiple channel sinks.
+    async rawBatch(start, end, dictionary, targets) {
+        if (!targets.length) return;
+        const cached = await this._getRawChunk(start, end, dictionary);
+        const buffer = cached.buffer;
+        const scope0 = targets[0].filter.scope;
+        const gen0 = targets[0].filter.generation;
+        const sameScopeGen = targets.every(
+            (target) => target.filter.scope === scope0 && target.filter.generation === gen0
+        );
+        const scopeId0 = sameScopeGen ? dictionary.scopes.indexOf(scope0) : -1;
+        if (sameScopeGen && scopeId0 < 0) return;
+
+        if (cached.layout) {
+            const layoutIds = cached.layout.ids;
+            const layoutPos = cached.layout.positions;
+            const fastTargets = [];
+            for (let tIdx = 0; tIdx < targets.length; tIdx++) {
+                const target = targets[tIdx];
+                const { key, identity, scope, generation } = target.filter;
+                let relative = -1;
+                for (let i = 0; i < layoutIds.length; i++) {
+                    const channel = dictionary.channels[layoutIds[i]];
+                    if (channel.key === key) relative = channel.identity === identity ? layoutPos[i] : -1;
+                }
+                if (relative >= 0) {
+                    const scopeId = sameScopeGen ? scopeId0 : dictionary.scopes.indexOf(scope);
+                    if (scopeId >= 0) fastTargets.push({ relative, sink: target.sink, scopeId, generation });
+                }
+            }
+            const tCount = fastTargets.length;
+            if (!tCount) return;
+            for (let row = 0; row < cached.count; row++) {
+                const at = cached.offsets[row];
+                const rowScope = buffer.readUInt16LE(at + 5);
+                const rowGen = buffer.readUInt32LE(at + 7);
+                if (sameScopeGen && (rowScope !== scopeId0 || rowGen !== gen0)) continue;
+                const t = buffer.readDoubleLE(at + 11);
+                for (let k = 0; k < tCount; k++) {
+                    const target = fastTargets[k];
+                    if (!sameScopeGen && (rowScope !== target.scopeId || rowGen !== target.generation)) continue;
+                    emitRawField(buffer, at + target.relative, t, target.sink);
+                }
+            }
+            return;
+        }
+
+        const tCount = targets.length;
+        const scopeIds = new Int32Array(tCount);
+        const gens = new Uint32Array(tCount);
+        const idHandlers = new Map();
+        for (let k = 0; k < tCount; k++) {
+            const { key, identity, scope, generation } = targets[k].filter;
+            scopeIds[k] = sameScopeGen ? scopeId0 : dictionary.scopes.indexOf(scope);
+            gens[k] = generation;
+            for (let id = 0; id < dictionary.channels.length; id++) {
+                const channel = dictionary.channels[id];
+                if (channel.key !== key) continue;
+                let list = idHandlers.get(id);
+                if (!list) idHandlers.set(id, (list = []));
+                list.push({ targetIndex: k, match: channel.identity === identity });
+            }
+        }
+        if (!idHandlers.size) return;
+        const selected = new Int32Array(tCount);
+        for (let row = 0; row < cached.count; row++) {
+            const at = cached.offsets[row];
+            const rowScope = buffer.readUInt16LE(at + 5);
+            const rowGen = buffer.readUInt32LE(at + 7);
+            if (sameScopeGen && (rowScope !== scopeId0 || rowGen !== gen0)) continue;
+            const count = buffer.readUInt16LE(at + 19);
+            selected.fill(-1);
+            let cursor = at + 21;
+            let matched = false;
+            for (let i = 0; i < count; i++) {
+                const id = buffer[cursor] | (buffer[cursor + 1] << 8),
+                    kind = buffer[cursor + 2];
+                const list = idHandlers.get(id);
+                if (list) {
+                    for (let h = 0; h < list.length; h++) {
+                        const entry = list[h];
+                        selected[entry.targetIndex] = entry.match ? cursor : -1;
+                        if (entry.match) matched = true;
+                    }
+                }
+                cursor += 3;
+                cursor += kind === 0 ? 0 : kind === 4 ? 4 + buffer.readUInt32LE(cursor) : kind === 3 ? 8 : 4;
+            }
+            if (!matched) continue;
+            const t = buffer.readDoubleLE(at + 11);
+            for (let k = 0; k < tCount; k++) {
+                const pos = selected[k];
+                if (pos < 0) continue;
+                if (!sameScopeGen && (rowScope !== scopeIds[k] || rowGen !== gens[k])) continue;
+                emitRawField(buffer, pos, t, targets[k].sink);
+            }
+        }
     }
     async _readRaw(start, end, key, dictionary) {
         const input = await fsp.open(this.dataPath, "r");
@@ -732,11 +1028,13 @@ class ArchiveHistoryIndex {
         }
         return cached;
     }
-    async queryRaw(s, filter, range, budget, maxPoints = 65536) {
+    _planRaw(s, filter, range, budget, maxPoints = 65536, covered = []) {
         const plans = [];
         let truncated = false;
+        let guaranteed = 0;
         const min = Math.max(filter.from, range.min),
             max = Math.min(filter.cut, range.max);
+        const chunkLimit = Math.min(2 * 1024 * 1024, Math.max(256 * 1024, Math.floor(this.cacheMaxBytes / 2)));
         const visit = (level, i) => {
             const b = s.levels[level].get(i);
             if (!b || b[9] < min || b[8] > max || b[8] >= filter.memStart || b[10] >= filter.offset) return;
@@ -748,32 +1046,117 @@ class ArchiveHistoryIndex {
                     visit(level - 1, j);
                 return;
             }
+            const fullInRange =
+                !s.disorder && b[8] >= min && b[9] <= max && b[9] < filter.memStart && b[11] <= filter.offset;
+            if (!s.disorder && guaranteed >= maxPoints) {
+                if (
+                    guaranteed > maxPoints ||
+                    (b[9] >= min && b[9] <= max && b[9] < filter.memStart && b[11] <= filter.offset)
+                ) {
+                    truncated = true;
+                    return;
+                }
+            }
             const start = b[10],
                 end = Math.min(b[11], filter.offset);
-            const newer = plans.at(-1);
-            const bytes = Math.max(0, Math.min(end, newer?.start ?? Infinity) - start);
+            const bytes = uncoveredBytes(covered, start, end);
             if (budget.bytes + bytes > this.rawMaxBytes) {
+                budget.limitedNames?.add(filter.name);
                 truncated = true;
                 return;
             }
-            budget.bytes += bytes;
-            if (newer && end >= newer.start) newer.start = Math.min(newer.start, start);
-            else plans.push({ start, end });
+            if (bytes > 0) {
+                budget.bytes += bytes;
+                addCovered(covered, start, end);
+            }
+            const newer = plans.at(-1);
+            if (newer && end >= newer.start && Math.max(newer.end, end) - Math.min(newer.start, start) <= chunkLimit) {
+                newer.start = Math.min(newer.start, start);
+                if (end > newer.end) newer.end = end;
+            } else {
+                plans.push({ start, end });
+            }
+            if (fullInRange) {
+                guaranteed += b[12];
+                if (guaranteed > maxPoints) truncated = true;
+            }
         };
         const top = s.levels.length - 1;
         if (min <= max && min < filter.memStart)
             for (let i = s.levels[top].length - 1; i >= 0 && !truncated; i--) visit(top, i);
-        const points = [],
-            dictionary = this.dictionary;
-        for (const plan of plans.reverse()) {
+        plans.reverse();
+        return { plans, min, max, truncated, chunkLimit };
+    }
+    async queryRaw(s, filter, range, budget, maxPoints = 65536) {
+        const { plans, min, max, truncated } = this._planRaw(s, filter, range, budget, maxPoints);
+        const sink = new RawColumnSink(min, max, filter.memStart, maxPoints, s.disorder);
+        const dictionary = this.dictionary;
+        for (const plan of plans) {
             filter.check?.();
-            const raw = await this.raw(plan.start, Math.min(plan.end, filter.offset), dictionary, filter);
+            await this.raw(plan.start, Math.min(plan.end, filter.offset), dictionary, filter, sink);
             filter.check?.();
-            for (const p of raw) if (p && p.t >= min && p.t <= max && p.t < filter.memStart) points.push(p);
         }
-        if (s.disorder) points.sort((a, b) => a.t - b.t);
-        if (points.length > maxPoints) return { points: points.slice(-maxPoints), truncated: true };
-        return { points, truncated };
+        return sink.finish(truncated);
+    }
+    // Plan and decode multiple archived series in one shared chronological pass over disk chunks,
+    // avoiding duplicate reads, LRU thrashing and redundant per-row wire scanning.
+    async queryRawBatch(entries, range, budget) {
+        if (!entries.length) return [];
+        // Only this pass guarantees a single read of overlapping bytes. Retries
+        // and fallback passes share the byte total, but may miss the LRU cache.
+        const covered = [];
+        const prepared = [];
+        const edges = new Set();
+        let chunkLimit = 2 * 1024 * 1024;
+        for (let i = 0; i < entries.length; i++) {
+            const { s, filter, maxPoints = 65536 } = entries[i];
+            const plan = this._planRaw(s, filter, range, budget, maxPoints, covered);
+            chunkLimit = plan.chunkLimit;
+            const sink = new RawColumnSink(plan.min, plan.max, filter.memStart, maxPoints, s.disorder);
+            for (let p = 0; p < plan.plans.length; p++) {
+                edges.add(plan.plans[p].start);
+                edges.add(plan.plans[p].end);
+            }
+            prepared.push({ filter, sink, plans: plan.plans, truncated: plan.truncated, cursor: 0 });
+        }
+        const pts = [...edges].sort((a, b) => a - b);
+        const chunks = [];
+        for (let i = 0; i + 1 < pts.length; i++) {
+            const segStart = pts[i],
+                segEnd = pts[i + 1];
+            if (segEnd <= segStart) continue;
+            const active = [];
+            let maskKey = "";
+            for (let e = 0; e < prepared.length; e++) {
+                const entry = prepared[e];
+                while (entry.cursor < entry.plans.length && entry.plans[entry.cursor].end <= segStart) entry.cursor++;
+                if (entry.cursor < entry.plans.length && entry.plans[entry.cursor].start <= segStart) {
+                    active.push(entry);
+                    maskKey += (maskKey ? "," : "") + e;
+                }
+            }
+            if (!active.length) continue;
+            const prev = chunks.at(-1);
+            if (prev && prev.end === segStart && prev.maskKey === maskKey && segEnd - prev.start <= chunkLimit) {
+                prev.end = segEnd;
+            } else {
+                chunks.push({ start: segStart, end: segEnd, active, maskKey });
+            }
+        }
+        const dictionary = this.dictionary;
+        const check = entries[0].filter.check;
+        for (let i = 0; i < chunks.length; i++) {
+            const chunk = chunks[i];
+            check?.();
+            if (chunk.active.length === 1) {
+                const only = chunk.active[0];
+                await this.raw(chunk.start, chunk.end, dictionary, only.filter, only.sink);
+            } else {
+                await this.rawBatch(chunk.start, chunk.end, dictionary, chunk.active);
+            }
+            check?.();
+        }
+        return prepared.map((entry) => entry.sink.finish(entry.truncated));
     }
     async query(s, filter, range, width, budget) {
         const columns =

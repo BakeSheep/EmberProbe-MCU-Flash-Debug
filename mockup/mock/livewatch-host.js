@@ -16,13 +16,19 @@
         const names = Array.isArray(message.names) ? [...new Set(message.names)] : [];
         const selected = names.slice(0, engine.MAX_FFT_SERIES);
         const range = message.range ?? history.status(scope, message.snapshotId).bounds;
-        const raw = range ? history.rawRange(scope, selected, range, options, message.snapshotId) : { series: [] };
+        const maxPoints = options.autoSizes ? engine.fftReadLimit(options) : options.maxPoints;
+        const raw = range
+            ? history.rawRange(scope, selected, range, { maxPoints }, message.snapshotId)
+            : { series: [] };
         const state = history._source(scope, message.snapshotId);
         const byName = new Map(raw.series.map((channel) => [channel.name, channel]));
         const series = [];
         for (const name of selected) {
             const item = state.series.get(name)?.item;
-            if (item) series.push(engine.computeSeriesFft(byName.get(name) ?? { name, item }, options));
+            if (!item) continue;
+            const channel = byName.get(name) ?? { name, item };
+            if (maxPoints < options.maxPoints) channel.truncated = false;
+            series.push(engine.computeSeriesFft(channel, options));
         }
         const droppedSeriesCount = names.length - selected.length;
         return {

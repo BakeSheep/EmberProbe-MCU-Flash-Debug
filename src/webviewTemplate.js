@@ -60,6 +60,7 @@ const PAGE_PRELUDE = {
         "chartControls.js",
         "chartTransport.js",
         "fftEngine.js",
+        "fftAnalysis.js",
         "fftChart.js",
         "fftController.js",
         "backgroundIcon.js",

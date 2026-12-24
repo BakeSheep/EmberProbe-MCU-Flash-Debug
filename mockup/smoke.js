@@ -296,8 +296,13 @@ async function testLiveWatch() {
         "FFT pane renders the sample spectrum",
         !doc.getElementById("fftPane").hidden &&
             doc.getElementById("fftSummary").textContent.includes("Δf") &&
+            !doc.getElementById("fftLegend").hidden &&
             fft.width >= 640
     );
+    doc.getElementById("fftSettingsToggle").click();
+    check("FFT settings popover toggles open", !doc.getElementById("fftSettingsPopup").hidden);
+    doc.getElementById("fftSettingsToggle").click();
+    check("FFT settings popover toggles closed", doc.getElementById("fftSettingsPopup").hidden);
     check("no live-watch script errors", errors.length === 0);
     if (errors.length) console.error(errors.join("\n"));
     window.close();

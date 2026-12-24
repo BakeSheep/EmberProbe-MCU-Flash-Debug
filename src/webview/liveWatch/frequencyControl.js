@@ -4,7 +4,10 @@
         module.exports = factory(require("../pageZoom"), require("./samplingRateMotion"));
     else root.EmberProbeFrequencyControl = factory(root.EmberProbePageZoom, root.EmberProbeSamplingRateMotion);
 })(globalThis, function (EmberProbePageZoom, EmberProbeSamplingRateMotion) {
-    function create({ $, t, post, samplingSpeedControl, initialHz }) {
+    function create({ $, t, post, samplingSpeedControl, initialHz, onRateChange }) {
+        // The input and slider update optimistically, before the host acknowledges the change.
+        let confirmedHz = initialHz,
+            confirmedUnlimited = false;
         var requestedFrequencyHz = initialHz;
         var unlimitedState = { enabled: false, active: false, limitedBy: null, suppressed: null };
         var frequencyPresets = [20, 50, 100, 200];
@@ -234,11 +237,19 @@
             },
             liveUnlimited: function (m) {
                 unlimitedState.enabled = m.enabled === true;
+                if (confirmedUnlimited !== unlimitedState.enabled) {
+                    confirmedUnlimited = unlimitedState.enabled;
+                    onRateChange?.();
+                }
                 if (!unlimitedState.enabled) unlimitedState.active = false;
                 renderUnlimited(true);
             },
             liveFrequency: function (m) {
                 requestedFrequencyHz = m.frequencyHz;
+                if (confirmedHz !== m.frequencyHz) {
+                    confirmedHz = m.frequencyHz;
+                    onRateChange?.();
+                }
                 renderUnlimited(true);
             }
         };

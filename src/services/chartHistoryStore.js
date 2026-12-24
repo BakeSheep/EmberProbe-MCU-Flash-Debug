@@ -8,6 +8,17 @@ const SUMMARY_SIZES = [1024, SUMMARY_BASE_POINTS];
 const SUMMARY_MISSING = 1;
 const SUMMARY_EXACT = 2;
 const SUMMARY_UNORDERED = 4;
+const EMPTY_GAPS = new Uint32Array(0);
+
+const spanHasMissing = (block, first, to) => {
+    const summary = block.summaries[1];
+    const firstBucket = first >> 6;
+    const lastBucket = (to - 1) >> 6;
+    for (let b = firstBucket; b <= lastBucket; b++) {
+        if (summary.flags[b] & SUMMARY_MISSING) return true;
+    }
+    return false;
+};
 // Four Uint16 indices (first, last, min, max) and one flag byte per bucket.
 const INITIAL_BLOCK_POINTS = 64;
 const blockBytes = (capacity) =>
@@ -480,22 +491,71 @@ class ChartHistoryStore {
         }
         return { spans, count, truncated: false };
     }
-    _rawSeries(s, memory, maxPoints, prefix = [], gapBefore = false, truncated = false) {
-        const skip = Math.max(0, prefix.length + memory.count - maxPoints);
-        const length = prefix.length - skip + memory.count;
+    _extractBlockTexts(block, first, to, index, texts) {
+        if (!block.text.size) return;
+        if (block.text.size * 4 < to - first) {
+            for (const [i, text] of block.text) {
+                if (i >= first && i < to) texts.push([index + i - first, text]);
+            }
+        } else {
+            for (let i = first; i < to; i++) {
+                const text = block.text.get(i);
+                if (text !== undefined) texts.push([index + i - first, text]);
+            }
+        }
+    }
+    _rawSeries(s, memory, maxPoints, prefix = null, gapBefore = false, truncated = false, options = null) {
+        const prefixLen = prefix ? prefix.length : 0;
+        const skip = Math.max(0, prefixLen + memory.count - maxPoints);
+        const length = prefixLen - skip + memory.count;
         if (!length) return;
+        const omitFullPresent = !!options?.omitFullPresent;
+        const allowSharedView = !!options?.allowSharedView;
+        let anyMissing = !!(prefix && prefix.hasMissing);
+        if ((omitFullPresent || allowSharedView) && !anyMissing) {
+            for (let j = memory.spans.length - 1; j >= 0; j--) {
+                const { block, first, to } = memory.spans[j];
+                if (spanHasMissing(block, first, to)) {
+                    anyMissing = true;
+                    break;
+                }
+            }
+        }
+        if (allowSharedView && !prefixLen && memory.spans.length === 1) {
+            const { block, first, to } = memory.spans[0];
+            const texts = [];
+            this._extractBlockTexts(block, first, to, 0, texts);
+            return {
+                name: s.item.name,
+                item: s.item,
+                times: block.times.subarray(first, to),
+                values: block.values.subarray(first, to),
+                present: omitFullPresent && !anyMissing ? null : block.present.subarray(first, to),
+                gaps: EMPTY_GAPS,
+                texts,
+                truncated: truncated || memory.truncated,
+                source: "memory",
+                sharedView: true
+            };
+        }
         const times = new Float64Array(length),
             values = new Float64Array(length),
-            present = new Uint8Array(length);
+            present = omitFullPresent && !anyMissing ? null : new Uint8Array(length);
         const gaps = [],
             texts = [];
         let index = 0;
-        for (let i = skip; i < prefix.length; i++, index++) {
-            const p = prefix[i];
-            times[index] = p.t;
-            values[index] = p.v ?? 0;
-            present[index] = p.v === null ? 0 : 1;
-            if (p.valueText != null) texts.push([index, p.valueText]);
+        const keptPrefix = prefixLen - skip;
+        if (keptPrefix > 0) {
+            times.set(prefix.times.subarray(skip, prefixLen), 0);
+            values.set(prefix.values.subarray(skip, prefixLen), 0);
+            if (present) present.set(prefix.present.subarray(skip, prefixLen), 0);
+            if (prefix.texts.length) {
+                for (let i = 0; i < prefix.texts.length; i++) {
+                    const entry = prefix.texts[i];
+                    if (entry[0] >= skip) texts.push([entry[0] - skip, entry[1]]);
+                }
+            }
+            index = keptPrefix;
         }
         const source = index ? (memory.count ? "mixed" : "archive") : "memory";
         if (index && memory.count && gapBefore) gaps.push(index);
@@ -503,12 +563,8 @@ class ChartHistoryStore {
             const { block, first, to, gapAfter } = memory.spans[j];
             times.set(block.times.subarray(first, to), index);
             values.set(block.values.subarray(first, to), index);
-            present.set(block.present.subarray(first, to), index);
-            if (block.text.size)
-                for (let i = first; i < to; i++) {
-                    const text = block.text.get(i);
-                    if (text !== undefined) texts.push([index + i - first, text]);
-                }
+            if (present) present.set(block.present.subarray(first, to), index);
+            this._extractBlockTexts(block, first, to, index, texts);
             index += to - first;
             if (gapAfter && index < length) gaps.push(index);
         }
@@ -518,7 +574,7 @@ class ChartHistoryStore {
             times,
             values,
             present,
-            gaps: Uint32Array.from(gaps),
+            gaps: gaps.length ? Uint32Array.from(gaps) : new Uint32Array(0),
             texts,
             truncated: truncated || memory.truncated || skip > 0,
             source
@@ -534,7 +590,7 @@ class ChartHistoryStore {
             this._touchSeries(s, snapshotId);
             if (!snapshotId && s?.evicted) evictedNames.push(name);
             if (!s?.count) continue;
-            const raw = this._rawSeries(s, this._rawSpans(s, range, maxPoints), maxPoints);
+            const raw = this._rawSeries(s, this._rawSpans(s, range, maxPoints), maxPoints, null, false, false, options);
             if (raw) series.push(raw);
         }
         return { ...this.status(scope, snapshotId), series, ...(evictedNames.length ? { evictedNames } : {}) };

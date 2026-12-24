@@ -293,6 +293,72 @@
                 undo();
             }
         });
+        function snapDraggedEdges(maxTolerance, commitFollow = true) {
+            if (!c.x || !c.bounds) return;
+            const width = VP.span(c.x),
+                tolerance = Math.min(maxTolerance, width * 0.25);
+            if (c.x.min - c.bounds.min <= tolerance) {
+                c.x = VP.clamp({ min: c.bounds.min, max: c.bounds.min + width }, c.bounds, minimumXSpan());
+                c.startPinned = true;
+                c.follow = commitFollow && VP.isAtEnd(c.x, c.bounds, tolerance);
+                return;
+            }
+            if (c.bounds.max - c.x.max <= tolerance) {
+                c.x = VP.followEnd(c.x, c.bounds, c.bounds, minimumXSpan());
+                c.startPinned = c.x.min === c.bounds.min;
+                c.follow = commitFollow;
+                return;
+            }
+            c.startPinned = false;
+            c.follow = false;
+        }
+        function setHighlightRange(range) {
+            const prev = c.analysisRange;
+            if (
+                prev?.min === range?.min &&
+                prev?.max === range?.max &&
+                prev?.sourceMode === range?.sourceMode &&
+                prev?.gapCount === range?.gapCount &&
+                prev?.truncated === range?.truncated &&
+                prev?.liveAnchored === range?.liveAnchored
+            )
+                return;
+            c.analysisRange = range ? { ...range } : null;
+            // A running waveform will paint its next update on the normal cadence.
+            // Never force a second fast draw solely to move the analysis band.
+            state.dirty = true;
+        }
+        function displayHighlightRange(live) {
+            const r = c.analysisRange;
+            if (!r || !r.liveAnchored || !live || !c.x || !c.bounds || c.x.max >= r.max) return r;
+            const span = r.max - r.min;
+            if (!Number.isFinite(span) || span < 0) return r;
+            return { ...r, min: Math.max(c.bounds.min, c.x.max - span), max: c.x.max };
+        }
+        function clear() {
+            reset();
+            Object.assign(c, {
+                heldFitX: null,
+                acquisitionStopped: false,
+                rangeStats: null,
+                bounds: null,
+                x: null,
+                y: null,
+                autoY: true,
+                fitMode: "fill",
+                follow: true,
+                startPinned: false,
+                endpointDrag: null,
+                timelineDrag: false,
+                pointer: null,
+                drag: null,
+                curveGeometry: null,
+                prepared: null,
+                hits: [],
+                geometry: null,
+                analysisRange: null
+            });
+        }
         return {
             snapshot,
             remember,
@@ -304,6 +370,11 @@
             commitFollow,
             syncBounds,
             reset,
+            clear,
+            dirty,
+            snapDraggedEdges,
+            setHighlightRange,
+            displayHighlightRange,
             canvasSize,
             invalidateCanvas,
             themeStyle,
