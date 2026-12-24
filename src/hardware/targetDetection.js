@@ -4,6 +4,7 @@
 // Pure functions only: callers own file enumeration, size budgets and I/O.
 
 const path = require("path");
+const { boardArch, hpmBoardTarget } = require("./boardFlash");
 const { leavesDirectory } = require("../fileIdentity");
 
 // Matches never start inside a longer identifier (rp2040 in "xrp2040"), but underscores,
@@ -150,6 +151,8 @@ const TARGET_RULES = Object.freeze([
     ].map(([orderCode, kib]) =>
         rule(`${B}gd32f303${orderCode}(?:t6)?(?![a-z0-9])`, `gigadevice/gd32f30x-${kib}.cfg`, `gd32f30x-${kib}`, "arm")
     ),
+    rule(`${B}mb9bf568r(?![a-z0-9])`, "fm4_mb9bf568r.cfg", "mb9bf568r", "arm"),
+    rule(`${B}s6e2ccaj0a(?![a-z0-9])`, "fm4_s6e2ccaj0a.cfg", "s6e2ccaj0a", "arm"),
     rule(`${B}nrf51`, "nordic/nrf51.cfg", "nrf51", "arm"),
     rule(`${B}nrf52`, "nordic/nrf52.cfg", "nrf52", "arm"),
     rule(`${B}nrf53`, "nordic/nrf53.cfg", "nrf53", "arm"),
@@ -340,6 +343,8 @@ function matchesScriptPrefix(stem, prefix) {
 function matchAvailableTargets(resolved, availableTargets) {
     if (!resolved || resolved.family !== "hpm" || !Array.isArray(availableTargets) || !availableTargets.length)
         return { target: "", candidates: [] };
+    if (resolved.boardTarget && availableTargets.includes(resolved.boardTarget))
+        return { target: resolved.boardTarget, candidates: [resolved.boardTarget] };
     const chips = Array.isArray(resolved.chips) ? resolved.chips : [];
     if (!chips.length) return { target: "", candidates: [] };
     const stemOf = (cfg) => path.posix.basename(String(cfg || ""), ".cfg").toLowerCase();
@@ -368,7 +373,7 @@ function matchAvailableTargets(resolved, availableTargets) {
 /**
  * @param {Array<{ file: string, text: string }>} entries ordered by orderProjectFiles
  * @param {{ preferred?: string }} [options] a user-selected project file that decides alone
- * @returns {{ target: string, source: string, device: string, family: string, arch: string, chips: string[], candidates: string[], projectDir: string }}
+ * @returns {{ target: string, source: string, device: string, family: string, arch: string, chips: string[], boardTarget?: string, candidates: string[], projectDir: string }}
  */
 function resolveTarget(entries, options = {}) {
     const empty = {
@@ -400,7 +405,21 @@ function resolveTarget(entries, options = {}) {
         const rules = shallowest.flatMap((entry) => entry.rules);
         const { rule } = mergeRules(rules);
         if (!rule) return { ...empty, candidates: candidatesFor(rules) };
-        return decidedTarget(rule, shallowest);
+        const resolved = decidedTarget(rule, shallowest);
+        // Linker/startup names outrank CMake, but cannot identify an EVK revision. Only
+        // refine a single matching chip with a CMake project containing all deciding files.
+        if (tier === 2 && rule.family === "hpm" && resolved.chips.length === 1) {
+            const projects = analyzed.filter(
+                (entry) =>
+                    path.basename(entry.file) === "CMakeLists.txt" &&
+                    shallowest.every((source) => isInside(source.file, path.dirname(entry.file)))
+            );
+            if (projects.length === 1) {
+                const board = hpmBoardTarget(projects, resolved.chips);
+                if (board) return { ...resolved, boardTarget: board, projectDir: path.dirname(projects[0].file) };
+            }
+        }
+        return resolved;
     }
     return { ...empty, candidates: [...ambiguous] };
 }
@@ -415,6 +434,7 @@ function decidedTarget(rule, sources) {
         family: rule.family,
         arch: rule.arch,
         chips: extractFamilyChips(rule.family, sources),
+        ...(rule.family === "hpm" ? { boardTarget: hpmBoardTarget(sources) } : {}),
         candidates: rule.cfg ? [rule.cfg] : [],
         projectDir: projectDirs.length === 1 ? projectDirs[0] : ""
     };
@@ -434,6 +454,8 @@ function targetFromText(text) {
 function targetArch(cfg) {
     const value = String(cfg || "");
     if (!value) return "";
+    const arch = boardArch(value);
+    if (arch) return arch;
     const rule = TARGET_RULES.find((candidate) => candidate.cfg === value);
     if (rule) return rule.arch;
     return /riscv|ch32v|esp32[chp]\d|(?:^|\/)hpm[56][0-9a-z]/i.test(value)

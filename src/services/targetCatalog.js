@@ -1,4 +1,6 @@
 "use strict";
+const { HPM_TARGETS, LPC_TARGETS, FM4_TARGETS, SIFIVE_TARGETS } = require("../hardware/boardFlash");
+
 // Debug probe configurations
 const DEBUGGER_LIST = [
     "altera-usb-blaster.cfg",
@@ -20,6 +22,8 @@ const DEBUGGER_LIST = [
     "estick.cfg",
     "flashlink.cfg",
     "ft232r.cfg",
+    "ftdi/hifive1.cfg",
+    "hpmicro/hpmicro_evk.cfg",
     "imx-native.cfg",
     "jlink.cfg",
     "jtag_dpi.cfg",
@@ -128,7 +132,10 @@ const MCU_CORE_LIST = [
     "bcm47xx.cfg",
     "bcm5352e.cfg",
     "bcm6348.cfg",
+    "bl602.cfg",
     "bl616.cfg",
+    "bl702.cfg",
+    "bl702l.cfg",
     "bluefield.cfg",
     "bluenrg-x.cfg",
     "c100.cfg",
@@ -154,6 +161,7 @@ const MCU_CORE_LIST = [
     "exynos5250.cfg",
     "feroceon.cfg",
     "fm3.cfg",
+    ...FM4_TARGETS,
     "fm4.cfg",
     "fm4_mb9bf.cfg",
     "fm4_s6e2cc.cfg",
@@ -191,6 +199,7 @@ const MCU_CORE_LIST = [
     "hilscher/netx-50.cfg",
     "hilscher/netx-500.cfg",
     "holtek/ht32f4x.cfg",
+    ...HPM_TARGETS,
     "hpmicro/hpm5100.cfg",
     "hpmicro/hpm5300.cfg",
     "hpmicro/hpm5e00.cfg",
@@ -235,6 +244,7 @@ const MCU_CORE_LIST = [
     "lpc12xx.cfg",
     "lpc13xx.cfg",
     "lpc17xx.cfg",
+    ...LPC_TARGETS,
     "lpc1850.cfg",
     "lpc1xxx.cfg",
     "lpc2103.cfg",
@@ -325,6 +335,7 @@ const MCU_CORE_LIST = [
     "silabs/xg26.cfg",
     "silabs/xg28.cfg",
     "silabs/xg29.cfg",
+    ...SIFIVE_TARGETS,
     "sim3x.cfg",
     "smp8634.cfg",
     "snps_em_sk_fpga.cfg",

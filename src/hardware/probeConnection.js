@@ -1,5 +1,6 @@
 "use strict";
 const { USB_PROFILES, matchesUsbIds } = require("./probeProfile");
+const { boardArch } = require("./boardFlash");
 const { targetArch } = require("./targetDetection");
 
 function connectionError(code, message, details = {}) {
@@ -348,6 +349,7 @@ function windowsHidOnly(device) {
 
 // Only targets already recognized by autoDetect; do not infer architecture from a probe's name.
 function isKnownCortexM(target) {
+    if (boardArch(target) === "arm") return true;
     if (/^(?:artery|gigadevice|geehy|wch)\//.test(target)) return targetArch(target) === "arm";
     return /^(?:stm32(?:c[05]|f[012347]|g[04]|h(?:5|7(?:rs)?)|l[0145]|n6|u[035]|wba[256]?|wb|wl)x?|geehy\/apm32f[014]x|gd32e23x|nordic\/nrf5[12]|rp2040|ti\/mspm0|silabs\/xg2[1345689]|holtek\/ht32f4x|numicro|max326(?:50|55|60|62|66))\.cfg$/.test(
         target

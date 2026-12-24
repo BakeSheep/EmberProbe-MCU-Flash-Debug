@@ -134,6 +134,10 @@ const noProbe = async () => ({ probe: "", candidates: [], notes: [] });
         apm32f103cb: "geehy/apm32f1x.cfg",
         nrf52840: "nordic/nrf52.cfg",
         nrf5340: "nordic/nrf53.cfg",
+        MB9BF568R: "fm4_mb9bf568r.cfg",
+        S6E2CCAJ0A: "fm4_s6e2ccaj0a.cfg",
+        MB9BF566R: "",
+        S6E2CC: "",
         nrf54l15: "nordic/nrf54l.cfg",
         nrf9160: "nordic/nrf91.cfg",
         rp2040: "rp2040.cfg",
@@ -209,6 +213,16 @@ const noProbe = async () => ({ probe: "", candidates: [], notes: [] });
         { file: "/w/boot/boot.ioc", text: "Mcu.UserName=STM32F030F4Px" },
         { file: "/w/lib/CMakeLists.txt", text: "GCC_RP2040" }
     ];
+    scenario("A linker chip can refine to its own EVK but never to another project or chip", () => {
+        const resolveBoard = (file, text) =>
+            targets.resolveTarget([
+                { file: "/p/linker/hpm6280.ld", text: "" },
+                { file, text }
+            ]).boardTarget;
+        assert.strictEqual(resolveBoard("/p/CMakeLists.txt", "set(BOARD hpm6200evk)"), "hpmicro/hpm6200evk.cfg");
+        assert(!resolveBoard("/p/CMakeLists.txt", "set(BOARD hpm6750evk)"));
+        assert(!resolveBoard("/other/CMakeLists.txt", "set(BOARD hpm6200evk)"));
+    });
     const conflict = targets.resolveTarget(entries);
     assert.strictEqual(conflict.target, "");
     assert.deepStrictEqual(conflict.candidates.sort(), ["stm32f0x.cfg", "stm32f4x.cfg"]);
@@ -489,6 +503,14 @@ const noProbe = async () => ({ probe: "", candidates: [], notes: [] });
                 assert.deepStrictEqual(bundled.mcuCandidates, []);
                 assert.strictEqual(bundled.mcuSource, cmake);
                 assert.strictEqual(bundled.elf, riscvElf);
+
+                const board = await autoDetect.detectWorkspace(v, {
+                    detectProbe: noProbe,
+                    targets: require("../src/services/targetCatalog").MCU_CORE_LIST
+                });
+                assert.strictEqual(board.mcu, "hpmicro/hpm6750evk2.cfg");
+                assert.deepStrictEqual(board.mcuCandidates, [board.mcu]);
+                assert.strictEqual(board.elf, riscvElf);
 
                 // Custom OpenOCD with a matching single HPM script selects it automatically.
                 const single = await autoDetect.detectWorkspace(v, {

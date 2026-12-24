@@ -2,6 +2,7 @@
 
 const { matchesOpenOcdExecutable, isVerifiedBridgedTcp, buildOpenOcdOneShotArgs } = require("./openocdLaunch");
 const {
+    assertFlashTarget,
     quoteTclWord,
     buildFlashProgramCommand,
     requiresFlashBounds,
@@ -30,6 +31,7 @@ function buildOpenOcdProgramCommands(
     connection = {},
     { skipWorkAreaBackup = false, launch = null } = {}
 ) {
+    assertFlashTarget(launch?.executable, target);
     const word = quoteTclWord(snapshot.replace(/\\/g, "/"));
     const verifiedBridged = isVerifiedBridgedTcp(connection, launch);
     const omitWorkAreaBackup =

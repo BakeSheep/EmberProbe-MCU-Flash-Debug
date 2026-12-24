@@ -18,7 +18,13 @@ async function main() {
     for (const target of ["stm32f4x.cfg", "stm32l0.cfg", "geehy/apm32f1x.cfg", "nordic/nrf52.cfg", "rp2040.cfg"])
         assert.strictEqual(resolveProbeConnection({ ...config, target }, inventory).transport, "swd");
     await scenario("New Arm targets use SWD on J-Link and preserve explicit transport", () => {
-        for (const target of ["artery/at32f4x.cfg", "gigadevice/gd32f1x0.cfg", "gigadevice/gd32f3x0-128.cfg"]) {
+        for (const target of [
+            "lpc4350_spifi.cfg",
+            "fm4_mb9bf568r.cfg",
+            "artery/at32f4x.cfg",
+            "gigadevice/gd32f1x0.cfg",
+            "gigadevice/gd32f3x0-128.cfg"
+        ]) {
             assert.strictEqual(resolveProbeConnection({ ...config, target }, inventory).transport, "swd");
             assert.strictEqual(
                 resolveProbeConnection({ ...config, target, transport: "jtag" }, inventory).transport,
@@ -27,6 +33,8 @@ async function main() {
         }
     });
     for (const target of [
+        "hpmicro/hpm6750evk2.cfg",
+        "sifive/hifive1-rev-b.cfg",
         "gd32vf103.cfg",
         "gigadevice/gd32vf103.cfg",
         "esp32.cfg",

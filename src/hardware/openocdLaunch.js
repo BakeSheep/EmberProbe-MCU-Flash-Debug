@@ -1,6 +1,7 @@
 "use strict";
 
 const fs = require("fs");
+const { boardArch } = require("./boardFlash");
 const net = require("net");
 const path = require("path");
 const {
@@ -429,6 +430,15 @@ function resolveOpenOcdLaunch(executable, probe, target, transport = "auto") {
             code: "OPENOCD_SCRIPTS_NOT_FOUND"
         });
     }
+    if (
+        transport !== "auto" &&
+        transport !== "jtag" &&
+        boardArch(target) === "riscv" &&
+        isBundledOpenOcd(resolvedExecutable)
+    )
+        throw Object.assign(new Error(`${target} requires JTAG. Select auto or jtag as the transport.`), {
+            code: "OPENOCD_TRANSPORT_INVALID"
+        });
     const canonicalRoot = fs.realpathSync(scriptsRoot);
     return {
         executable: resolvedExecutable,
@@ -501,6 +511,7 @@ module.exports = {
     isSafeCfgPath,
     resolveExecutablePath,
     scriptsRootCandidates,
+    isBundledOpenOcd,
     openOcdEnvironment,
     matchesOpenOcdExecutable,
     findScriptsRoot,

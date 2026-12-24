@@ -196,6 +196,21 @@ EmberProbe 在 Windows x64 和 Linux x64 上内置 OpenOCD，`emberprobe.openocd
 
 要使用自己的 OpenOCD，在侧栏“配置 OpenOCD 路径”中选择，或设置 `emberprobe.openocdPath`，并使用该构建配套的 scripts。
 
+### HPM、LPC、FM4 和 HiFive1 烧录
+
+在侧栏的 **MCU 配置** 中按开发板或完整料号选择下表的目标，调试器仍按实际连接单独选择。原有工作区如果已经保存了通用芯片配置，需重新选择一次。下载前核对板号、Flash 接线和固件链接地址。
+
+| 开发板或芯片 | 选择的目标 | 烧录范围 |
+| --- | --- | --- |
+| 先楫 HPM EVK | 在 `hpmicro/` 下搜索完整板名，例如 `hpmicro/hpm6750evk2.cfg` | JTAG 单核，XPI 从 `0x80000000` 开始。HPM5E00 EVK 另有 `0xB0000000` 映射 |
+| LPC1850、LPC4350、LPC4370 | `lpc1850_spifi.cfg`、`lpc4350_spifi.cfg`、`lpc4370_spifi.cfg` | SPIFI 从 `0x14000000` 开始。LPC4370 按 LPC-Link2 接线，其他 NOR 接线不适用 |
+| FM4 MB9BF568R、S6E2CCAJ0A | `fm4_mb9bf568r.cfg`、`fm4_s6e2ccaj0a.cfg` | 片内 Flash 从 `0x00000000` 开始，后者还有 `0x00100000` 区域 |
+| HiFive1、HiFive1 Rev B | `sifive/hifive1.cfg`、`sifive/hifive1-rev-b.cfg` | JTAG，板载 SPI Flash 从 `0x20000000` 开始。板载调试器分别选 `ftdi/hifive1.cfg`、`jlink.cfg` |
+
+HPM 可选板型包括 HPM5100EVK、HPM5300EVK、HPM5301EVKLite、HPM5E00EVK、HPM6200EVK、HPM6300EVK、HPM6750EVK、HPM6750EVK2、HPM6750EVKMini、HPM6800EVK 和 HPM6E00EVK。工程自动识别支持明确的 CMake 板名，例如 `set(BOARD hpm6750evk2)`，也支持上表两个 FM4 完整料号。只有芯片名时无法判断 EVK 版本。自制板请核对实际硬件，不要直接套用相近板名。
+
+HPM 和 HiFive1 的传输协议选 `auto` 或 `jtag`。HPM 烧录配置不初始化外部 SDRAM 或 DDR。需要双核调试时，先用匹配的单核 EVK 配置下载，再切换到双核目标并[附加调试](flash-debug.md#launch-配置)。如提示目标缺少 Flash Bank，请核对是否仍选用了通用芯片配置。
+
 ### 额外提供的目标名
 
 内置脚本之外，这几个名称可以直接选用。它们只是现有实现的别名，不代表新增了芯片支持：
@@ -246,7 +261,7 @@ AT32F403A/F407、F413、F415、F421、F423、F425、F435/F437、WB415 中已收�
 ### 限制
 
 - 目标脚本能加载不代表每块板子都能用，也不代表所有功能都可用。实板支持需要单独验证。
-- CH32F20x、HPMicro、部分 APM32/AT32、STM32H5 以及部分 Espressif 和 TI 系列仍需外部 OpenOCD 支持。
+- CH32F20x、部分 APM32/AT32、STM32H5 以及部分 Espressif 和 TI 系列仍需外部 OpenOCD 支持。
 
 ## 相关文档
 

@@ -20,6 +20,17 @@
 
 备用目录排除缺失的 `nds32v2.cfg`、`nds32v3.cfg`、`nds32v3m.cfg` 和 `vd_xtensa_jtag.cfg`。可选目标以运行时发现的脚本为准。
 
+## 板级烧录入口
+
+[板型和料号列表](../guide/getting-started.md#hpmlpcfm4-和-hifive1-烧录)对应 18 个独立的 `target/` 入口。它们使用与普通目标相同的路径校验、探针预检、连接身份和烧录授权。板型保存在目标名中，切换版本会改变目标身份。[匹配规则](../../src/hardware/boardFlash.js)只从固定列表中选择配置，工程文本不进入 Tcl 命令。
+
+- HPM 入口保留对应 EVK 的单核目标、XPI 参数和复位初始化时钟。烧录算法使用片内工作区，省去板级 SDRAM 和 DDR 初始化。探针脚本由用户选择。仅有芯片名时保留原有单核与双核候选。
+- LPC 入口引用随包的 SPIFI 配置。LPC4350 在 JTAG 下还会创建 M0，入口将当前目标切回有 Flash Bank 的 M4。
+- FM4 入口按料号预设 `CHIPNAME`、`CHIPSERIES` 和 `WORKAREASIZE` 后加载对应目标。通用 FM4 系列名不决定容量。
+- HiFive1 分离板载 FTDI 接口。两个版本的目标只设置 JTAG、默认速率、TAP、工作区和 `fespi`。不执行原板级脚本的 `init`、`halt` 和 `flash protect`，也不覆盖探针。
+
+[运行时测试](../../test/openocd-installer.test.js)使用 `noinit` 验证每个入口的适配器、传输、当前目标、驱动和 Bank 基址，核对 HPM 与上游板级参数一致。清单中 `canonical` 指向原始板级文件时仅用作来源记录，禁止在离线检查中直接执行带初始化命令的原脚本。声明验证不覆盖真实芯片探测和擦写。
+
 ## 完整性与重新打包
 
 别名源码在 `resources/openocd-targets/target/`。`resources/openocd-targets-manifest.json` 记录来源 URL、补丁、构建和源码身份，以及可执行文件和部署压缩包的摘要。聚合摘要覆盖审查的非目录条目及其权限、链接目标。每个平台的发行目录带有 `distro-info/emberprobe-targets.json`。

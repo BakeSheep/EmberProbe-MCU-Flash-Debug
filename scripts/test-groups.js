@@ -19,6 +19,7 @@ const TEST_GROUPS = Object.freeze({
         "attach-debug-command.test.js",
         "auto-detect.test.js",
         "backend-isolation-guard.test.js",
+        "board-flash.test.js",
         "build-info.test.js",
         "card-reorder.test.js",
         "chip-control.test.js",

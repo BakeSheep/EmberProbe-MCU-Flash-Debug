@@ -143,6 +143,7 @@ function createServer(options = {}) {
         const plan = await flashCommon.preflight(
             {
                 workspace: target,
+                program,
                 elf: args.elf,
                 target: args.target,
                 probe: args.probe,
