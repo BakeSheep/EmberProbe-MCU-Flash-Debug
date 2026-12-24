@@ -403,6 +403,8 @@ function createQuickPickObject(windowApi) {
     const changed = new EventEmitter();
     const selectionChanged = new EventEmitter();
     const buttonTriggered = new EventEmitter();
+    let open = false;
+    let disposed = false;
     const qp = {
         items: [],
         selectedItems: [],
@@ -425,31 +427,45 @@ function createQuickPickObject(windowApi) {
         onDidChangeSelection: selectionChanged.event,
         onDidTriggerButton: buttonTriggered.event,
         show() {
-            windowApi
-                .showQuickPick(qp.items, {
-                    title: qp.title,
-                    placeHolder: qp.placeholder,
-                    canPickMany: qp.canSelectMany,
-                    matchOnDescription: qp.matchOnDescription,
-                    matchOnDetail: qp.matchOnDetail
-                })
-                .then((picked) => {
-                    if (picked === undefined) {
-                        hidden.fire();
-                        return;
+            if (open || disposed) return;
+            open = true;
+            (async () => {
+                try {
+                    while (open && !disposed) {
+                        const picked = await windowApi.showQuickPick(qp.items, {
+                            title: qp.title,
+                            placeHolder: qp.placeholder,
+                            canPickMany: qp.canSelectMany,
+                            matchOnDescription: qp.matchOnDescription,
+                            matchOnDetail: qp.matchOnDetail
+                        });
+                        if (!open || disposed) break;
+                        if (picked === undefined) {
+                            open = false;
+                            hidden.fire();
+                            break;
+                        }
+                        qp.selectedItems = Array.isArray(picked) ? picked : [picked];
+                        qp.activeItems = qp.selectedItems;
+                        selectionChanged.fire(qp.selectedItems);
+                        accepted.fire();
                     }
-                    qp.selectedItems = Array.isArray(picked) ? picked : [picked];
-                    qp.activeItems = qp.selectedItems;
-                    selectionChanged.fire(qp.selectedItems);
-                    accepted.fire();
-                    hidden.fire();
-                })
-                .catch(() => hidden.fire());
+                } catch {
+                    if (open && !disposed) {
+                        open = false;
+                        hidden.fire();
+                    }
+                }
+            })();
         },
         hide() {
+            if (!open) return;
+            open = false;
             hidden.fire();
         },
         dispose() {
+            open = false;
+            disposed = true;
             accepted.dispose();
             hidden.dispose();
             changed.dispose();
@@ -711,13 +727,17 @@ function createVscodeShim(options = {}) {
         const labels = items.map((item) => (typeof item === "string" ? item : item?.title || String(item)));
         if (!rpc) return undefined;
         try {
-            const picked = await rpc.request("ui.showMessage", {
-                level,
-                message: String(message || ""),
-                detail,
-                modal,
-                items: labels
-            });
+            const picked = await rpc.request(
+                "ui.showMessage",
+                {
+                    level,
+                    message: String(message || ""),
+                    detail,
+                    modal,
+                    items: labels
+                },
+                0
+            );
             if (picked === null || picked === undefined) return undefined;
             const index = labels.indexOf(picked);
             return index >= 0 ? items[index] : picked;
@@ -772,13 +792,17 @@ function createVscodeShim(options = {}) {
         async showInputBox(inputOptions = {}) {
             if (!rpc) return undefined;
             try {
-                const value = await rpc.request("ui.showInputBox", {
-                    title: inputOptions.title || "",
-                    prompt: inputOptions.prompt || "",
-                    placeHolder: inputOptions.placeHolder || "",
-                    value: inputOptions.value || "",
-                    password: inputOptions.password === true
-                });
+                const value = await rpc.request(
+                    "ui.showInputBox",
+                    {
+                        title: inputOptions.title || "",
+                        prompt: inputOptions.prompt || "",
+                        placeHolder: inputOptions.placeHolder || "",
+                        value: inputOptions.value || "",
+                        password: inputOptions.password === true
+                    },
+                    0
+                );
                 return typeof value === "string" ? value : undefined;
             } catch {
                 return undefined;
@@ -802,12 +826,16 @@ function createVscodeShim(options = {}) {
                       }
             );
             try {
-                const result = await rpc.request("ui.showQuickPick", {
-                    title: pickOptions.title || "",
-                    placeHolder: pickOptions.placeHolder || "",
-                    canPickMany: pickOptions.canPickMany === true,
-                    items: serialized
-                });
+                const result = await rpc.request(
+                    "ui.showQuickPick",
+                    {
+                        title: pickOptions.title || "",
+                        placeHolder: pickOptions.placeHolder || "",
+                        canPickMany: pickOptions.canPickMany === true,
+                        items: serialized
+                    },
+                    0
+                );
                 if (result === null || result === undefined) return undefined;
                 if (pickOptions.canPickMany) {
                     const indices = Array.isArray(result) ? result : [];
@@ -822,15 +850,19 @@ function createVscodeShim(options = {}) {
         async showOpenDialog(dialogOptions = {}) {
             if (!rpc) return undefined;
             try {
-                const paths = await rpc.request("ui.showOpenDialog", {
-                    title: dialogOptions.title || "",
-                    openLabel: dialogOptions.openLabel || "",
-                    canSelectFiles: dialogOptions.canSelectFiles !== false,
-                    canSelectFolders: dialogOptions.canSelectFolders === true,
-                    canSelectMany: dialogOptions.canSelectMany === true,
-                    defaultUri: dialogOptions.defaultUri?.fsPath || "",
-                    filters: dialogOptions.filters || {}
-                });
+                const paths = await rpc.request(
+                    "ui.showOpenDialog",
+                    {
+                        title: dialogOptions.title || "",
+                        openLabel: dialogOptions.openLabel || "",
+                        canSelectFiles: dialogOptions.canSelectFiles !== false,
+                        canSelectFolders: dialogOptions.canSelectFolders === true,
+                        canSelectMany: dialogOptions.canSelectMany === true,
+                        defaultUri: dialogOptions.defaultUri?.fsPath || "",
+                        filters: dialogOptions.filters || {}
+                    },
+                    0
+                );
                 if (!Array.isArray(paths) || !paths.length) return undefined;
                 return paths.map((p) => Uri.file(p));
             } catch {
@@ -840,12 +872,16 @@ function createVscodeShim(options = {}) {
         async showSaveDialog(dialogOptions = {}) {
             if (!rpc) return undefined;
             try {
-                const filePath = await rpc.request("ui.showSaveDialog", {
-                    title: dialogOptions.title || "",
-                    saveLabel: dialogOptions.saveLabel || "",
-                    defaultUri: dialogOptions.defaultUri?.fsPath || "",
-                    filters: dialogOptions.filters || {}
-                });
+                const filePath = await rpc.request(
+                    "ui.showSaveDialog",
+                    {
+                        title: dialogOptions.title || "",
+                        saveLabel: dialogOptions.saveLabel || "",
+                        defaultUri: dialogOptions.defaultUri?.fsPath || "",
+                        filters: dialogOptions.filters || {}
+                    },
+                    0
+                );
                 return typeof filePath === "string" && filePath ? Uri.file(filePath) : undefined;
             } catch {
                 return undefined;
@@ -937,9 +973,13 @@ function createVscodeShim(options = {}) {
             const local = registeredCommands.get(id);
             if (local) return local(...args);
             if (id === "cmake.build" && rpc) {
-                const res = await rpc.request("cmake.build", {
-                    workspaceFolders: workspaceFolders.map((folder) => folder.uri.fsPath)
-                });
+                const res = await rpc.request(
+                    "cmake.build",
+                    {
+                        workspaceFolders: workspaceFolders.map((folder) => folder.uri.fsPath)
+                    },
+                    600000
+                );
                 if (res && typeof res === "object" && Object.prototype.hasOwnProperty.call(res, "exitCode")) {
                     return typeof res.exitCode === "number" ? res.exitCode : null;
                 }

@@ -116,11 +116,74 @@ async function testExtensionActivationAndConfig() {
     }
 }
 
+async function testExpandableQuickPickAndTimeouts() {
+    const calls = [];
+    const pickResponses = [0];
+    const fakeRpc = {
+        notify() {},
+        async request(method, params, timeoutMs) {
+            calls.push({ method, params, timeoutMs });
+            if (method === "ui.showQuickPick") {
+                return pickResponses.length ? pickResponses.shift() : null;
+            }
+            if (method === "ui.showOpenDialog") {
+                return ["/tmp/test.elf"];
+            }
+            return undefined;
+        }
+    };
+
+    const vscode = createVscodeShim({
+        extensionPath: REPO_ROOT,
+        workspaceFolders: [os.tmpdir()],
+        rpc: fakeRpc
+    });
+
+    try {
+        await vscode.window.showQuickPick([{ label: "a" }]);
+        await vscode.window.showOpenDialog({ canSelectFiles: true });
+        assert.strictEqual(calls[0].method, "ui.showQuickPick");
+        assert.strictEqual(calls[0].timeoutMs, 0, "showQuickPick should disable RPC timeout");
+        assert.strictEqual(calls[1].method, "ui.showOpenDialog");
+        assert.strictEqual(calls[1].timeoutMs, 0, "showOpenDialog should disable RPC timeout");
+
+        // Test expandable createQuickPick: first accept toggles items and keeps picker open.
+        pickResponses.push(0, 1);
+        const qp = vscode.window.createQuickPick();
+        qp.items = [{ label: "More...", toggle: true }];
+        let hideCount = 0;
+        let acceptCount = 0;
+        const resolved = await new Promise((resolve) => {
+            qp.onDidAccept(() => {
+                acceptCount += 1;
+                const active = qp.selectedItems[0];
+                if (active.toggle) {
+                    qp.items = [{ label: "More...", toggle: true }, { label: "Target B", id: "b" }];
+                    return;
+                }
+                qp.hide();
+                resolve(active);
+            });
+            qp.onDidHide(() => {
+                hideCount += 1;
+            });
+            qp.show();
+        });
+        qp.dispose();
+        assert.strictEqual(acceptCount, 2, "Expected two accepts (toggle then select)");
+        assert.strictEqual(hideCount, 1, "Picker should fire onDidHide only once after explicit hide()");
+        assert.strictEqual(resolved.id, "b");
+    } finally {
+        vscode.__clion.dispose();
+    }
+}
+
 async function run() {
     await testFileMemento();
     await testRpcBidirectional();
     await testThemeDefaults();
     await testExtensionActivationAndConfig();
+    await testExpandableQuickPickAndTimeouts();
 }
 
 module.exports = { run };

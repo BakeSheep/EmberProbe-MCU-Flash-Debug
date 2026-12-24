@@ -7,7 +7,7 @@ const path = require("path");
 const { EventEmitter, Disposable, Uri } = require("./vscode-shim");
 const { buildThemeCss } = require("./theme-defaults");
 
-const WS_MAGIC = "258EAFA5-E914-47DA-95CA-C5AB0C85B11";
+const WS_MAGIC = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
 const MIME_TYPES = Object.freeze({
     ".js": "application/javascript; charset=utf-8",
@@ -57,7 +57,7 @@ function encodeWsFrame(opcode, payloadBuffer) {
     return Buffer.concat([header, payload]);
 }
 
-function createWsConnection(socket, onTextMessage, onClose) {
+function createWsConnection(socket, onTextMessage, onClose, initialChunk = null) {
     let buffer = Buffer.alloc(0);
     let closed = false;
     let fragmentOpcode = 0;
@@ -105,7 +105,8 @@ function createWsConnection(socket, onTextMessage, onClose) {
         }
     }
 
-    socket.on("data", (chunk) => {
+    function processChunk(chunk) {
+        if (!chunk || !chunk.length || closed) return;
         buffer = buffer.length ? Buffer.concat([buffer, chunk]) : chunk;
         while (buffer.length >= 2) {
             const first = buffer[0];
@@ -170,7 +171,12 @@ function createWsConnection(socket, onTextMessage, onClose) {
                 }
             }
         }
-    });
+    }
+
+    socket.on("data", processChunk);
+    if (initialChunk && initialChunk.length) {
+        setImmediate(() => processChunk(initialChunk));
+    }
 
     socket.on("close", () => {
         if (!closed) {
@@ -576,7 +582,7 @@ class WebviewHostManager {
         res.end("Not found");
     }
 
-    _handleUpgrade(req, socket, _head) {
+    _handleUpgrade(req, socket, head) {
         const parsed = new URL(req.url || "/", this.origin);
         const token = parsed.searchParams.get("token") || "";
         if (!timingSafeEqualString(token, this._token)) {
@@ -612,7 +618,8 @@ class WebviewHostManager {
                 "Upgrade: websocket",
                 "Connection: Upgrade",
                 `Sec-WebSocket-Accept: ${accept}`,
-                "\r\n"
+                "",
+                ""
             ].join("\r\n")
         );
 
@@ -638,7 +645,8 @@ class WebviewHostManager {
             () => {
                 entry.sockets.delete(ws);
                 this._sockets.delete(ws);
-            }
+            },
+            head
         );
         entry.sockets.add(ws);
         this._sockets.add(ws);

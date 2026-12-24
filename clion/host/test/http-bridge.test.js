@@ -56,7 +56,16 @@ function openWsClient(url) {
             }
         });
         req.on("error", reject);
-        req.on("upgrade", (_res, socket, head) => {
+        req.on("upgrade", (res, socket, head) => {
+            const expectedAccept = crypto
+                .createHash("sha1")
+                .update(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
+                .digest("base64");
+            assert.strictEqual(
+                res.headers["sec-websocket-accept"],
+                expectedAccept,
+                "Sec-WebSocket-Accept must match RFC 6455 GUID"
+            );
             let buffer = Buffer.isBuffer(head) ? Buffer.from(head) : Buffer.alloc(0);
             const messages = [];
             const waiters = [];
@@ -218,6 +227,38 @@ async function run() {
             if (env.kind === "message" && env.data?.type) receivedTypes.add(env.data.type);
         }
         assert.ok(receivedTypes.has("initSuccess"), `Expected initSuccess after initCheck, got: ${[...receivedTypes]}`);
+
+        // Verify native RFC 6455 WebSocket client handshake and messaging (when available in Node 22+).
+        if (typeof globalThis.WebSocket === "function") {
+            await new Promise((resolve, reject) => {
+                const nativeWs = new globalThis.WebSocket(
+                    `${webviewHost.wsOrigin}/ws/mcu-vscode.mainView?token=${webviewHost.token}`
+                );
+                let sawTheme = false;
+                let sawInitSuccess = false;
+                const timer = setTimeout(() => {
+                    nativeWs.close();
+                    reject(new Error(`Native WebSocket timeout (sawTheme=${sawTheme}, sawInitSuccess=${sawInitSuccess})`));
+                }, 4000);
+                nativeWs.addEventListener("error", (err) => {
+                    clearTimeout(timer);
+                    reject(new Error(`Native WebSocket error: ${err?.message || err}`));
+                });
+                nativeWs.addEventListener("message", (event) => {
+                    const env = JSON.parse(String(event.data));
+                    if (env.kind === "theme") {
+                        sawTheme = true;
+                        nativeWs.send(JSON.stringify({ kind: "message", data: { type: "initCheck" } }));
+                    } else if (env.kind === "message" && env.data?.type === "initSuccess") {
+                        sawInitSuccess = true;
+                        clearTimeout(timer);
+                        nativeWs.close();
+                        assert.ok(sawTheme, "Native WebSocket should receive theme before initSuccess");
+                        resolve();
+                    }
+                });
+            });
+        }
     } finally {
         ws?.close();
         if (ext) await ext.deactivate();
