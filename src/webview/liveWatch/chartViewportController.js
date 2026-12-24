@@ -1,8 +1,8 @@
 "use strict";
 (function (root, factory) {
-    if (typeof module === "object" && module.exports) module.exports = factory();
-    else root.EmberProbeChartViewportController = factory();
-})(globalThis, function () {
+    if (typeof module === "object" && module.exports) module.exports = factory(require("./chartPrimitives"));
+    else root.EmberProbeChartViewportController = factory(root.EmberProbeChartPrimitives);
+})(globalThis, function (primitives) {
     function create(env) {
         const {
             canvas,
@@ -40,28 +40,8 @@
             return cachedCanvas;
         }
         function themeStyle() {
-            const body = doc?.body;
-            const root = doc?.documentElement;
-            const key =
-                (body?.className || "") +
-                "\0" +
-                (body?.getAttribute?.("style") || "") +
-                "\0" +
-                (root?.getAttribute?.("style") || "");
-            if (!cachedTheme || cachedTheme.key !== key) {
-                const cs = view.getComputedStyle(body);
-                const vars = {
-                    "--vscode-descriptionForeground": cs.getPropertyValue("--vscode-descriptionForeground"),
-                    "--vscode-editor-background": cs.getPropertyValue("--vscode-editor-background"),
-                    "--vscode-focusBorder": cs.getPropertyValue("--vscode-focusBorder"),
-                    "--vscode-foreground": cs.getPropertyValue("--vscode-foreground")
-                };
-                cachedTheme = {
-                    key,
-                    fontFamily: cs.fontFamily,
-                    getPropertyValue: (name) => vars[name] || ""
-                };
-            }
+            const key = primitives.themeKey(doc);
+            if (cachedTheme?.key !== key) cachedTheme = primitives.readThemeStyle(doc, view, key);
             return cachedTheme;
         }
         if (view.ResizeObserver) {
@@ -196,6 +176,7 @@
             else c.x = VP.followEnd(c.x, previous, next, minimumXSpan());
         }
         function cursor(area) {
+            c.hoverAxis = area === "x" || area === "y" ? area : null;
             canvas.style.cursor =
                 area === "plot" ? "crosshair" : area === "x" ? "ew-resize" : area === "y" ? "ns-resize" : "default";
         }
@@ -264,7 +245,10 @@
             c.drag = null;
             stage.classList.remove("dragging");
             if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
-            cursor(c.pointer ? "plot" : "none");
+            const p = point(event);
+            const area = event.type === "pointerup" ? region(p.x, p.y) : "none";
+            cursor(area);
+            c.pointer = area === "plot" ? p : null;
             dirty();
         }
         for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) canvas.addEventListener(type, endDrag);
@@ -313,6 +297,95 @@
                 undo();
             }
         });
+        function snapDraggedEdges(maxTolerance, commitFollow = true) {
+            if (!c.x || !c.bounds) return;
+            const width = VP.span(c.x),
+                tolerance = Math.min(maxTolerance, width * 0.25);
+            if (c.x.min - c.bounds.min <= tolerance) {
+                c.x = VP.clamp({ min: c.bounds.min, max: c.bounds.min + width }, c.bounds, minimumXSpan());
+                c.startPinned = true;
+                c.follow = commitFollow && VP.isAtEnd(c.x, c.bounds, tolerance);
+                return;
+            }
+            if (c.bounds.max - c.x.max <= tolerance) {
+                c.x = VP.followEnd(c.x, c.bounds, c.bounds, minimumXSpan());
+                c.startPinned = c.x.min === c.bounds.min;
+                c.follow = commitFollow;
+                return;
+            }
+            c.startPinned = false;
+            c.follow = false;
+        }
+        function setHighlightRange(range) {
+            const prev = c.analysisRange;
+            const sameWindow =
+                prev?.name === range?.name &&
+                prev?.fftSize === range?.fftSize &&
+                prev?.sampleCount === range?.sampleCount &&
+                prev?.sourceMode === range?.sourceMode;
+            if (
+                sameWindow &&
+                prev?.min === range?.min &&
+                prev?.max === range?.max &&
+                prev?.gapCount === range?.gapCount &&
+                prev?.truncated === range?.truncated &&
+                prev?.liveAnchored === range?.liveAnchored
+            )
+                return;
+            // Filter small timing fluctuations once per new full window, independent of paint rate.
+            // Keep the exact interval for inspection, partial captures and discontinuities.
+            const span = range ? range.max - range.min : 0;
+            const delta = span - c.highlightSpan;
+            if (
+                sameWindow &&
+                range?.liveAnchored &&
+                prev?.liveAnchored &&
+                range.sampleCount === range.fftSize &&
+                range.max > prev.max &&
+                Math.abs(delta) <= span * 0.05
+            ) {
+                const pixel = c.x && c.geometry?.pw ? (c.x.max - c.x.min) / c.geometry.pw : 0;
+                if (Math.abs(delta) > pixel) c.highlightSpan += delta * 0.2;
+            } else c.highlightSpan = span;
+            c.analysisRange = range ? { ...range } : null;
+            // A running waveform will paint its next update on the normal cadence.
+            // Never force a second fast draw solely to move the analysis band.
+            state.dirty = true;
+        }
+        function displayHighlightRange(live) {
+            const r = c.analysisRange;
+            if (!r?.liveAnchored || !live || !c.x || !c.bounds || c.x.max > r.anchorUntil) return r;
+            const span = c.highlightSpan;
+            if (!Number.isFinite(span) || span < 0) return r;
+            if (c.x.max === r.max && span === r.max - r.min) return r;
+            return { ...r, min: Math.max(c.bounds.min, c.x.max - span), max: c.x.max };
+        }
+        function clear() {
+            reset();
+            Object.assign(c, {
+                heldFitX: null,
+                acquisitionStopped: false,
+                rangeStats: null,
+                bounds: null,
+                x: null,
+                y: null,
+                autoY: true,
+                fitMode: "fill",
+                follow: true,
+                startPinned: false,
+                endpointDrag: null,
+                timelineDrag: false,
+                pointer: null,
+                hoverAxis: null,
+                drag: null,
+                curveGeometry: null,
+                prepared: null,
+                hits: [],
+                geometry: null,
+                analysisRange: null,
+                highlightSpan: 0
+            });
+        }
         return {
             snapshot,
             remember,
@@ -324,6 +397,11 @@
             commitFollow,
             syncBounds,
             reset,
+            clear,
+            dirty,
+            snapDraggedEdges,
+            setHighlightRange,
+            displayHighlightRange,
             canvasSize,
             invalidateCanvas,
             themeStyle,

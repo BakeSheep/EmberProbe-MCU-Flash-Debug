@@ -1,5 +1,6 @@
 "use strict";
 
+const fft = require("./fft");
 const nearDap = require("./nearDap");
 const preFlashBuild = require("./preFlashBuild");
 
@@ -223,10 +224,9 @@ module.exports = Object.freeze({
     "lw.yManual": "Y 手动",
     "lw.yAutoCenter": "Y 自动居中",
     "lw.yAutoFill": "Y 自动适配",
+    "lw.archiveUsageTitle": "采样归档磁盘占用 / 上限",
     "lw.chartNavigation": "波形图：滚轮缩放，拖动平移；聚焦图表后按 Ctrl 或 Command 加 Z 恢复上一视图",
     "lw.viewFrozen": "已冻结",
-    "lw.viewFollowing": "跟随最新",
-    "lw.viewHistory": "查看历史",
     "lw.seriesOptions": "曲线设置",
     "lw.onlyThis": "仅看此项",
     "lw.curveColor": "曲线颜色",
@@ -818,6 +818,7 @@ module.exports = Object.freeze({
     "lw.exportFailed": "CSV 导出失败：{msg}",
     "lw.currentValues": "当前数值",
     "lw.varListEmpty": "导入或按名称添加变量",
+    ...fft.zh,
     "lw.history": "历史曲线",
     "lw.points": "显示 {n} 个点",
     "lw.chartEmpty": "开始采样后将在此显示曲线",

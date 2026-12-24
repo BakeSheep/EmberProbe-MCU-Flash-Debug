@@ -15,7 +15,7 @@ const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 (async () => {
     assert.strictEqual(manifest.schemaVersion, 2);
     await verifyBundle();
-    assert.strictEqual(manifest.targets.length, 34);
+    assert.strictEqual(manifest.targets.length, 52);
     assert.strictEqual(new Set(manifest.targets.map((target) => target.path)).size, manifest.targets.length);
     assert.deepStrictEqual(manifest.archives.map((archive) => archive.platform).sort(), ["linux-x64", "win32-x64"]);
     const c5Patch = fs.readFileSync(path.join(root, "native/openocd/0004-emberprobe-c5-local-loaders.patch"), "utf8");
@@ -69,6 +69,7 @@ const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
         for (const name of MCU_CORE_LIST) {
             assert.ok(entries.has(`${archive.scriptsRoot}/target/${name}`), `catalog entry absent: ${name}`);
         }
+        assert.ok(entries.has(`${archive.scriptsRoot}/interface/ftdi/hifive1.cfg`));
         const provenancePath = `${archive.prefix}distro-info/emberprobe-targets.json`;
         let provenance;
         await tar.t({

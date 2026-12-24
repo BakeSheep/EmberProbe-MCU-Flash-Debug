@@ -2611,6 +2611,148 @@ function mockSession(options, overrides = {}) {
         }
     );
 
+    await scenario(
+        "Allow-listed openocdFlashPreset validates target scope, precedes target script, and binds identity",
+        async () => {
+            const { createOpenOcdBackend } = require("../src/backends/openocd");
+            const { buildOpenOcdConfigArgs, normalizeOpenOcdFlashPreset } = require("../src/hardware/openocdLaunch");
+            const { connectionIdentity, resolveProbeConnection } = require("../src/hardware/probeConnection");
+            const { fingerprint } = require("../src/flashAuthorization");
+            const backend = createOpenOcdBackend(
+                {},
+                { vscode: { workspace: { getConfiguration: () => ({ get: (_k, fallback) => fallback }) } } }
+            );
+            assert(backend.settingKeys.includes("openocdFlashPreset"));
+            assert.strictEqual(backend.normalizeSetting("openocdFlashPreset", "quadspi"), "quadspi");
+            assert.strictEqual(backend.normalizeSetting("openocdFlashPreset", ""), "");
+            assert.throws(() => normalizeOpenOcdFlashPreset("arbitrary; shutdown"), {
+                code: "OPENOCD_FLASH_PRESET_INVALID"
+            });
+            assert.throws(() => normalizeOpenOcdFlashPreset(true), { code: "OPENOCD_FLASH_PRESET_INVALID" });
+
+            const makeLaunch = (target) => ({
+                scriptsRoot: "/scripts",
+                probePath: "/scripts/interface/cmsis-dap.cfg",
+                targetPath: `/scripts/target/${target}`
+            });
+            const plain = buildOpenOcdConfigArgs(makeLaunch("stm32f4x.cfg"), "swd", {});
+            assert.deepStrictEqual(
+                plain,
+                buildOpenOcdConfigArgs(makeLaunch("stm32f4x.cfg"), "swd", { openocdFlashPreset: "" })
+            );
+
+            const f4 = buildOpenOcdConfigArgs(makeLaunch("stm32f4x.cfg"), "swd", { openocdFlashPreset: "quadspi" });
+            assert.ok(
+                f4.indexOf("set QUADSPI 1") > 0 &&
+                    f4.indexOf("set QUADSPI 1") < f4.indexOf("/scripts/target/stm32f4x.cfg")
+            );
+
+            const h7 = buildOpenOcdConfigArgs(makeLaunch("stm32h7x.cfg"), "swd", {
+                openocdFlashPreset: "dual_bank+octospi1+octospi2"
+            });
+            const h7TargetIdx = h7.indexOf("/scripts/target/stm32h7x.cfg");
+            for (const cmd of ["set DUAL_BANK 1", "set OCTOSPI1 1", "set OCTOSPI2 1"]) {
+                assert.ok(h7.indexOf(cmd) > 0 && h7.indexOf(cmd) < h7TargetIdx, cmd);
+            }
+
+            const max = buildOpenOcdConfigArgs(makeLaunch("max32690.cfg"), "swd", { openocdFlashPreset: "max32_qspi" });
+            assert.ok(
+                max.indexOf("set MAX32_QSPI_ENABLE 1") > 0 &&
+                    max.indexOf("set MAX32_QSPI_ENABLE 1") < max.indexOf("/scripts/target/max32690.cfg")
+            );
+
+            assert.throws(
+                () => buildOpenOcdConfigArgs(makeLaunch("stm32f1x.cfg"), "swd", { openocdFlashPreset: "quadspi" }),
+                { code: "OPENOCD_FLASH_PRESET_INVALID" }
+            );
+            assert.throws(
+                () => buildOpenOcdConfigArgs(makeLaunch("stm32f4x.cfg"), "swd", { openocdFlashPreset: "octospi1" }),
+                { code: "OPENOCD_FLASH_PRESET_INVALID" }
+            );
+            assert.throws(
+                () =>
+                    resolveProbeConnection({
+                        probe: "cmsis-dap.cfg",
+                        target: "stm32f4x.cfg",
+                        openocdFlashPreset: "max32_qspi"
+                    }),
+                { code: "OPENOCD_FLASH_PRESET_INVALID" }
+            );
+
+            assert.notDeepStrictEqual(
+                connectionIdentity({ probe: "cmsis-dap.cfg", target: "stm32f4x.cfg" }),
+                connectionIdentity({ probe: "cmsis-dap.cfg", target: "stm32f4x.cfg", openocdFlashPreset: "quadspi" })
+            );
+            const basePlan = {
+                backendId: "openocd",
+                operation: "flash.execute",
+                elf: { path: "/w/app.elf", sha256: "abc" },
+                transport: "swd",
+                probeSerial: "1234",
+                adapterSpeedKhz: 0,
+                target: "stm32h7x.cfg",
+                probe: "cmsis-dap.cfg",
+                openocd: "/bin/openocd"
+            };
+            assert.notStrictEqual(fingerprint(basePlan), fingerprint({ ...basePlan, openocdFlashPreset: "octospi1" }));
+        }
+    );
+
+    await scenario("OpenOCD exposes 100 kHz sampling limits while probe-rs stays capped at 200 Hz / 5 ms", async () => {
+        const vscode = {
+            workspace: {
+                getConfiguration: () => ({
+                    get: (_key, fallback) => fallback,
+                    inspect: () => ({})
+                })
+            }
+        };
+        const host = {
+            _context: {
+                workspaceState: {
+                    get: (key) => {
+                        if (key === "mcu.debugger") return "cmsis-dap.cfg";
+                        if (key === "mcu.mcuCore") return "stm32f4x.cfg";
+                        return undefined;
+                    }
+                }
+            },
+            _commandContext: () => ({ cwd: process.cwd() }),
+            _resolveOpenOcdPath: async () => "/bin/openocd",
+            _resolveTclPort: async () => 6666,
+            _t: (k) => k,
+            _probeConnectionService: {
+                prepare: async () => ({
+                    probe: "cmsis-dap.cfg",
+                    target: "stm32f4x.cfg",
+                    selectionIdentity: { kind: "usb", serial: "123" }
+                })
+            },
+            _nativeSamplingService: {
+                prepareStandalone: async () => ({ native: { chip: "STM32F407VG" } })
+            }
+        };
+        const openocd = createOpenOcdBackend(host, { vscode });
+        const probeRs = createProbeRsBackend(host, { vscode });
+        assert.strictEqual(openocd.facets.sampling.limits().maxFrequencyHz, 100000);
+        assert.strictEqual(openocd.facets.sampling.limits().minIntervalMs, 0.01);
+        assert.strictEqual(openocd.facets.sampling.limits().maxClockKhz, 20000);
+        const openocdPrepared = await openocd.facets.sampling.prepareOptions({
+            intervalMs: 1,
+            fallbackIntervalMs: 33
+        });
+        assert.strictEqual(openocdPrepared.intervalMs, 1);
+        assert.strictEqual(openocdPrepared.limits.maxFrequencyHz, 100000);
+
+        assert.strictEqual(probeRs.facets.sampling.limits().maxFrequencyHz, 200);
+        assert.strictEqual(probeRs.facets.sampling.limits().minIntervalMs, 5);
+        const probeRsPrepared = await probeRs.facets.sampling.prepareOptions({
+            intervalMs: 1,
+            fallbackIntervalMs: 33
+        });
+        assert.strictEqual(probeRsPrepared.intervalMs, 5);
+    });
+
     console.log("Hardware backend contract and decoupling tests passed");
 })().catch((error) => {
     console.error(error);

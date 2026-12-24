@@ -241,7 +241,7 @@ function sendTcpDap(socket, req) {
             cfg["nearDap.port"] = "COM17";
             assert.strictEqual(router.activeBackend().id, "openocd");
             assert.strictEqual(router.resolveSamplingBackend({}, []).backend.id, "openocd");
-            assert.strictEqual(router.samplingLimits().maxFrequencyHz, 200);
+            assert.strictEqual(router.samplingLimits().maxFrequencyHz, 100000);
 
             // Switch to near-dap with empty port -> capabilities blocked in config area with quickConfig action,
             // while targetScan remains available so the user can scan boards.

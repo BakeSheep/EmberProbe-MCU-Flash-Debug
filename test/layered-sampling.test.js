@@ -527,6 +527,22 @@ async function sampleMixedLoad(
     p._sampling.handleRawSamples([{ ...raw[0], t: 101 }], 300, { graphNames: ["g"], sidebarNames: [] });
     await p._historyFeed.flushPending();
     assert.strictEqual(histories.length, 2, "new acquisitions resume in the cleared panel");
+    await scenario("OpenOCD sessions accept sub-5 ms sampling intervals above 200 Hz", async () => {
+        const highRate = new ManagedOpenOcdSession({ intervalMs: 2 }, {});
+        assert.strictEqual(highRate.targetIntervalMs, 2);
+        assert.strictEqual(highRate.limits.maxFrequencyHz, 100000);
+        assert.strictEqual(highRate.limits.minIntervalMs, 0.01);
+        highRate.setSamplingPlan({
+            graphItems: [item("graph")],
+            sidebarItems: [item("sidebar")],
+            graphIntervalMs: 1
+        });
+        assert.strictEqual(highRate.targetIntervalMs, 1);
+        assert.strictEqual(highRate.ratePlan.stats().graphTargetHz, 1000);
+        highRate.setIntervalMs(0.25);
+        assert.strictEqual(highRate.targetIntervalMs, 0.25);
+        assert.strictEqual(highRate.ratePlan.stats().graphTargetHz, 4000);
+    });
     console.log("Layered consumer scheduling, timestamp and archive isolation tests passed");
 })().catch((error) => {
     console.error(error);

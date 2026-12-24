@@ -192,7 +192,12 @@ const { writePlan } = require("../src/services/agentPlans");
                 const host = view.document.querySelector('[data-path="motor.@base0.parent"]').nextElementSibling;
                 assert.ok(host.classList.contains("pointer-pointee") && host.classList.contains("open"));
                 assert.strictEqual(toggle("motor.@base0.parent").getAttribute("aria-expanded"), "true");
-                assert.strictEqual(view.document.getElementById(sidebar ? "watchCount" : "count").textContent, "1");
+                assert.strictEqual(
+                    sidebar
+                        ? view.document.getElementById("watchCount").textContent
+                        : String(view.document.querySelectorAll(".var-card").length),
+                    "1"
+                );
                 toggle("motor.@base0.parent").click();
                 assert.ok(
                     !saved().some((entry) => entry.name === added.name),

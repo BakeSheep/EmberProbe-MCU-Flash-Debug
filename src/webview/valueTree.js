@@ -56,29 +56,27 @@
         for (const element of node.elements || []) walkLeaves(element, path + "[" + element.index + "]", visit, stale);
     }
     // Runs `run` at most once per `interval` ms; a call inside the interval runs once when it ends.
-    function createThrottle(interval, run) {
+    function createThrottle(interval, run, clock = performance) {
         let timer = null;
-        let last = 0;
-        function fire() {
-            last = Date.now();
-            run();
+        let due = -Infinity;
+        function fire(now) {
+            const late = timer !== null ? Math.max(0, now - due) : 0;
+            if (timer !== null) clearTimeout(timer);
+            timer = null;
+            due = now + interval;
+            run(late);
         }
         return {
             schedule() {
-                if (timer !== null) return;
-                const elapsed = Date.now() - last;
-                if (elapsed >= interval) {
-                    fire();
-                    return;
-                }
-                timer = setTimeout(() => {
-                    timer = null;
-                    fire();
-                }, interval - elapsed);
+                // A visible webview can receive messages while its timeout is overdue.
+                const now = clock.now();
+                if (now >= due) fire(now);
+                else if (timer === null) timer = setTimeout(() => fire(clock.now()), Math.ceil(due - now));
             },
-            // Lets the next call run at once.
             reset() {
-                last = 0;
+                if (timer !== null) clearTimeout(timer);
+                timer = null;
+                due = -Infinity;
             }
         };
     }

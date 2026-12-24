@@ -4,20 +4,12 @@ var api = window.acquireVsCodeApi ? window.acquireVsCodeApi() : null,
 const { fmtNum, isComposite } = EmberProbeValueTree;
 
 function chartHistoryConfig() {
-    var names = state.watch
-        .filter(function (item) {
-            return !state.hidden[item.name] && !isComposite(item);
-        })
-        .map(function (item) {
-            return item.name;
-        });
+    const names = state.watch.filter((item) => !state.hidden[item.name] && !isComposite(item)).map((item) => item.name);
     var configKey = JSON.stringify([
         historyRevision,
         state.remoteHistory.snapshotId,
         names,
-        state.watch.map(function (item) {
-            return [item.name, item.type, item.address, item.bitOffset, item.bitSize];
-        })
+        state.watch.map((item) => [item.name, item.type, item.address, item.bitOffset, item.bitSize])
     ]);
     return { names: names, configKey: configKey };
 }
@@ -108,158 +100,9 @@ function t(k, p) {
     return window.EmberProbeRuntime.translate(I18N, LANG, k, p);
 }
 var statusMsg = { key: "lw.ready" };
-var requestedFrequencyHz = CFG.frequencyHz;
-var unlimitedState = { enabled: false, active: false, limitedBy: null, suppressed: null };
-var frequencyPresets = [20, 50, 100, 200];
-var frequencySupportsUnlimited = true;
-const maxSliderNotch = () =>
-    frequencySupportsUnlimited ? frequencyPresets.length : Math.max(0, frequencyPresets.length - 1);
-const isUnlimitedNotch = (index) => frequencySupportsUnlimited && index === frequencyPresets.length;
-function syncFrequencyLimits() {
-    if (!samplingSpeedControl) return;
-    frequencyPresets = samplingSpeedControl.frequencyPresets();
-    frequencySupportsUnlimited = samplingSpeedControl.supportsUnlimited();
-    if (!frequencySupportsUnlimited && unlimitedState.enabled) unlimitedState.enabled = unlimitedState.active = false;
-}
-var frequencyDrag = null;
-var frequencyMotion = { selected: false, started: 0, lastFrame: -Infinity, image: null, still: false };
-var samplingBytesPerSecond = 0;
-// Disk archive budget lives in samplingSpeedControl; liveErrorCode tracks the current live error banner.
-var liveErrorCode = null;
-function rateText(hz, bytesPerSecond) {
-    if (Number.isFinite(bytesPerSecond)) samplingBytesPerSecond = Math.max(0, bytesPerSecond);
-    return samplingSpeedControl.formatRateText(hz, samplingBytesPerSecond, running);
-}
-function renderUnlimited(syncInput) {
-    // Native pointer tracking owns the range until release; telemetry must not touch its value or bounds.
-    if (frequencyDrag) return;
-    syncFrequencyLimits();
-    var input = $("frequency"),
-        slider = $("frequencyPreset"),
-        field = $("frequencyField"),
-        unlimited = frequencySupportsUnlimited && unlimitedState.enabled;
-    if (syncInput === true || document.activeElement !== input)
-        input.value = unlimited ? "-" : String(requestedFrequencyHz);
-    var nearest = frequencyPresets.reduce(function (best, value, index) {
-        return Math.abs(value - requestedFrequencyHz) < Math.abs(frequencyPresets[best] - requestedFrequencyHz)
-            ? index
-            : best;
-    }, 0);
-    var max = maxSliderNotch(),
-        index = unlimited ? max : nearest;
-    slider.max = String(max);
-    slider.value = String(index);
-    slider.setAttribute("aria-valuetext", unlimited ? t("lw.unlimited") : requestedFrequencyHz + " Hz");
-    var ticks = $("frequencyTicks");
-    if (ticks.children.length !== max + 1) {
-        ticks.replaceChildren();
-        for (var i = 0; i <= max; i++) {
-            var tick = document.createElement("i");
-            tick.style.setProperty("--stop", String(max > 0 ? i / max : 0));
-            ticks.appendChild(tick);
-        }
-    }
-    Array.from(ticks.children).forEach(function (tick, i) {
-        tick.title = isUnlimitedNotch(i) ? t("lw.unlimited") : frequencyPresets[i] + " Hz";
-    });
-    paintFrequencyPosition(index, false);
-    $("frequencyToggle").setAttribute("aria-label", t("lw.frequencyPresets"));
-    if (unlimited && unlimitedState.suppressed)
-        field.title = t(unlimitedState.suppressed === "runtime" ? "lw.runtimeSamplingLimit" : "lw.unlimitedSuppressed");
-    else if (unlimitedState.active && unlimitedState.limitedBy)
-        field.title = `${t("lw.unlimitedTitle")} — ${t(
-            unlimitedState.limitedBy === "host" ? "lw.unlimitedByHost" : "lw.unlimitedByProbe"
-        )}`;
-    else field.title = unlimited ? t("lw.unlimitedTitle") : "";
-}
-function paintFrequencyPosition(position, preview) {
-    var max = maxSliderNotch();
-    position = Math.round(Math.min(max, Math.max(0, position)));
-    var index = Math.round(position),
-        unlimited = isUnlimitedNotch(index),
-        track = $("frequencySlider");
-    // The visible thumb and fill share the same coordinate and animation clock.
-    track.style.setProperty("--frequency-position", String(max > 0 ? position / max : 0));
-    Array.from($("frequencyTicks").children).forEach(function (tick, i) {
-        tick.classList.toggle("selected", i <= position);
-    });
-    track.classList.toggle("is-unlimited", unlimited);
-    if (frequencyMotion.selected !== unlimited) {
-        frequencyMotion.selected = unlimited;
-        frequencyMotion.started = performance.now();
-        frequencyMotion.lastFrame = -Infinity;
-        frequencyMotion.image = null;
-    }
-    if (preview) {
-        $("frequency").value = unlimited ? "-" : String(frequencyPresets[index]);
-        $("frequencyPreset").setAttribute(
-            "aria-valuetext",
-            unlimited ? t("lw.unlimited") : frequencyPresets[index] + " Hz"
-        );
-    }
-}
-function drawFrequencyMotion(now) {
-    if ($("frequencyPopup").hidden || document.hidden) return;
-    window.EmberProbeSamplingRateMotion.drawCanvas(
-        $("frequencyMotion"),
-        frequencyMotion,
-        now,
-        window.devicePixelRatio,
-        window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true
-    );
-}
-function finishFrequencyDrag(commit) {
-    if (!frequencyDrag) return;
-    var position = frequencyDrag.position;
-    frequencyDrag = null;
-    $("frequencySlider").classList.remove("is-dragging");
-    if (commit) {
-        $("frequencyPreset").value = String(Math.round(position));
-        selectFrequencyPreset();
-    } else renderUnlimited(true);
-}
-const positionFrequencyPopup = () => EmberProbePageZoom.constrainPopup($("frequencyPopup"));
 
-function setFrequencyPopup(open, focusSlider) {
-    $("frequencyPopup").hidden = !open;
-    if (!open) finishFrequencyDrag(false);
-    $("frequencyToggle").setAttribute("aria-expanded", String(open));
-    if (open) positionFrequencyPopup();
-    if (open && focusSlider) $("frequencyPreset").focus();
-}
-function selectFrequencyPreset() {
-    var max = maxSliderNotch();
-    var index = Math.round(Number($("frequencyPreset").value));
-    if (!Number.isInteger(index) || index < 0 || index > max) return;
-    if (isUnlimitedNotch(index)) {
-        if (!unlimitedState.enabled) {
-            unlimitedState.enabled = true;
-            post({ type: "setUnlimitedSampling", enabled: true });
-        }
-        renderUnlimited(true);
-    } else commitFrequency(frequencyPresets[index]);
-}
-function commitFrequency(value) {
-    if (unlimitedState.enabled) {
-        unlimitedState.enabled = false;
-        unlimitedState.active = false;
-        post({ type: "setUnlimitedSampling", enabled: false });
-    }
-    requestedFrequencyHz = value;
-    renderUnlimited(true);
-    post({ type: "setFrequency", frequencyHz: requestedFrequencyHz });
-}
-function applyUnlimitedStatus(m) {
-    if (typeof m.unlimitedActive === "boolean") unlimitedState.active = m.unlimitedActive;
-    if (m.limitedBy !== undefined) unlimitedState.limitedBy = m.limitedBy;
-    if (m.unlimitedSuppressedReason !== undefined) unlimitedState.suppressed = m.unlimitedSuppressedReason;
-    renderUnlimited();
-}
-function selectedFrequencyHz() {
-    var value = Number($("frequency").value);
-    if (!Number.isFinite(value) || value <= 0) value = requestedFrequencyHz;
-    return samplingSpeedControl.clampFrequencyHz(value);
-}
+var liveErrorCode = null;
+
 var TYPES = window.EmberProbeRuntime.SUPPORTED_TYPES,
     Styles = window.EmberProbeSeriesStyles,
     Analysis = window.EmberProbeAnalysisState,
@@ -275,8 +118,7 @@ var valueCells = Object.create(null),
     samplingOrigin = null,
     lastDraw = 0;
 var MAX_ARR_SHOWN = 16;
-var wantImportOpen = false,
-    impWarnings = [],
+var impWarnings = [],
     impError = "",
     impTypesReady = true,
     impLayoutPending = new Set(),
@@ -285,6 +127,9 @@ var wantImportOpen = false,
     impTypeChunks = 0;
 // Watch list, ELF symbols, readings, curve and view settings; the value tree reads them too.
 const state = {
+    refresh: EmberProbeSamplingSpeedControl.createRefreshStats(t),
+    analysisListeners: new Set(),
+    analysisViewport: null,
     remoteHistory: {
         // While following, render bounds advance with detail; liveStatus always tracks the latest event.
         status: null,
@@ -346,8 +191,7 @@ var PANEL_COLUMNS_WIDTH = 480;
 var saved = api && api.getState ? api.getState() : null,
     // Two-column layout: each top-level card keeps the column it was placed in (0 or 1).
     cardColumns = Object.assign(Object.create(null), saved && saved.cardColumns),
-    windowPreset = saved && saved.timeWindow && saved.timeWindow !== "custom" ? String(saved.timeWindow) : "30",
-    impUserOnly = !!(saved && saved.impUserVarsOnly);
+    windowPreset = saved && saved.timeWindow && saved.timeWindow !== "custom" ? String(saved.timeWindow) : "30";
 if (saved && saved.hidden) state.hidden = saved.hidden;
 const panelLayout = EmberProbePanelLayout.create({
     $,
@@ -396,7 +240,7 @@ const valueTree = EmberProbeValueTree.create({
     save: () => saveUi(),
     rerender: () => renderVars(),
     rerenderPicker: () => {
-        if (!$("overlay").classList.contains("hidden")) renderImport();
+        if (importDialog.isOpen()) renderImport();
     },
     post: (message) => post(message),
     copy: (text) => api?.postMessage({ type: "copyText", text }),
@@ -426,19 +270,12 @@ const valueTree = EmberProbeValueTree.create({
         valueCells[name] = cell;
     }
 });
-const valueRefresh = EmberProbeValueTree.createThrottle(50, () => updateValues());
-var impHead = document.createElement("div");
-impHead.className = "imp-head";
-impHead.setAttribute("aria-hidden", "true");
-["", "common.variable", "common.type", "common.address", "common.size"].forEach(function (key) {
-    var cell = document.createElement("span");
-    if (key) {
-        cell.setAttribute("data-i18n", key);
-        cell.textContent = t(key);
-    }
-    impHead.appendChild(cell);
+const valueRefresh = EmberProbeValueTree.createThrottle(50, (late) => {
+    state.refresh.values++;
+    state.refresh.valueDelay = Math.max(state.refresh.valueDelay, late);
+    updateValues();
 });
-$("impList").parentNode.insertBefore(impHead, $("impList"));
+
 function $(id) {
     return document.getElementById(id);
 }
@@ -455,6 +292,7 @@ function toggleCurve(name) {
     chartState.fastDirty = true;
     saveUi();
     renderVars();
+    notifyAnalysis("visibility");
 }
 function fmtAddr(a) {
     return "0x" + (Number(a) >>> 0).toString(16).toUpperCase();
@@ -482,7 +320,7 @@ const layoutExpansionUi = EmberProbeRuntime.createLayoutExpansionUi({
             }
         }
         importPicker.invalidate(name);
-        if (!$("overlay").classList.contains("hidden")) renderImport();
+        if (importDialog.isOpen()) renderImport();
         if (valueTree.hasWatchedBase(name)) renderVars();
     }
 });
@@ -495,6 +333,7 @@ function post(m) {
 function saveWatch() {
     valueTree.syncRuntimeExpansions();
     post({ type: "saveWatch", items: state.watch });
+    notifyAnalysis("config");
 }
 // The host keeps each chart's curve visibility so a panel reopened after a restart restores it.
 // Nothing is sent before the host's copy arrives, so a fresh view cannot overwrite it.
@@ -512,6 +351,7 @@ function saveUi() {
     if (api && api.setState)
         api.setState({
             panelId: CFG.panelId,
+            fft: fftController.saved(),
             pageZoom: state.pageZoom?.factor ?? 1,
             watchKey: CFG.watchKey,
             hidden: curves,
@@ -526,7 +366,7 @@ function saveUi() {
             timeWindow: windowPreset,
             ...panelLayout.saved(),
             cardColumns: cardColumns,
-            impUserVarsOnly: impUserOnly,
+            impUserVarsOnly: importDialog.userOnly,
             norm: norm,
             jitterBands: jitterBands
         });
@@ -596,6 +436,7 @@ function applyI18n() {
     for (i = 0; i < els.length; i++) els[i].placeholder = t(els[i].getAttribute("data-i18n-ph"));
     els = document.querySelectorAll("[data-i18n-aria]");
     for (i = 0; i < els.length; i++) els[i].setAttribute("aria-label", t(els[i].getAttribute("data-i18n-aria")));
+    fftController.applyI18n();
     renderUnlimited();
 }
 function rerenderLive() {
@@ -606,7 +447,7 @@ function rerenderLive() {
     });
     renderElfDiagnostics();
     renderVars();
-    if (!$("overlay").classList.contains("hidden")) renderImport();
+    if (importDialog.isOpen()) renderImport();
     variableEntry.refresh();
     updateRun();
     panelLayout.apply();
@@ -781,7 +622,6 @@ function renderVars() {
     box.classList.remove("independent-columns");
     valueCells = Object.create(null);
     if (!state.watch.length) {
-        $("count").textContent = "0";
         var empty = document.createElement("div");
         empty.className = "empty";
         empty.textContent = t("lw.varListEmpty");
@@ -795,11 +635,6 @@ function renderVars() {
         dragKey: "lw.dragToReorder"
     });
     for (const [name, cell] of Object.entries(valueCells)) if (!cell.isConnected) delete valueCells[name];
-    $("count").textContent = String(
-        state.watch.filter(function (it) {
-            return !valueTree.isLeafChild(it.name) && !valueTree.placed.has(it.name);
-        }).length
-    );
     variableCards = Array.from(box.children);
     arrangeVariableCards(true);
     if (varReorder) varReorder.refresh();
@@ -1050,12 +885,10 @@ function toggleLeafInChart(path, address, watchType, node) {
 function onCompositeSamples(samples) {
     if (historyClearPending) return;
     var refreshImport = false;
-    var searching = !!$("impFilter").value.trim();
-    const visible = !$("overlay").classList.contains("hidden");
+    const needsSample = importDialog.sampleFilter();
     (samples || []).forEach(function (s) {
         if (!s || !s.name) return;
-        if (importPicker.sampleChanged(s.name, s.tree, visible && (state.importExpanded[s.name] || searching)))
-            refreshImport = true;
+        if (importPicker.sampleChanged(s.name, s.tree, needsSample(s.name))) refreshImport = true;
         state.latest[s.name] = s.tree;
         valueTree.treeSampled(s.name, s.tree);
     });
@@ -1066,94 +899,14 @@ function onCompositeSamples(samples) {
     valueRefresh.schedule();
     state.dirty = true;
 }
-function showArraySelectDialog(sym, cb) {
-    var lay = sym.compositeLayout || {},
-        total = Number(lay.totalElements) || 0;
-    var ov = document.createElement("div");
-    ov.className = "array-overlay";
-    var panel = document.createElement("div");
-    panel.className = "array-panel";
-    var h = document.createElement("h4");
-    h.textContent = t("lw.arraySelectTitle") + " \u00b7 " + displayNameFor(sym) + "[" + total + "]";
-    panel.appendChild(h);
-    function opt(mode, label, extra) {
-        var l = document.createElement("label");
-        l.className = "opt";
-        var r = document.createElement("input");
-        r.type = "radio";
-        r.name = "arrmode";
-        r.value = mode;
-        if (mode === "all") r.checked = true;
-        var sp = document.createElement("span");
-        sp.textContent = label;
-        l.append(r, sp);
-        if (extra) l.appendChild(extra);
-        panel.appendChild(l);
-        return r;
-    }
-    opt("all", t("lw.arrayAll"));
-    var rw = document.createElement("span");
-    var s0 = document.createElement("input");
-    s0.type = "number";
-    s0.min = "0";
-    s0.value = "0";
-    var s1 = document.createElement("input");
-    s1.type = "number";
-    s1.min = "0";
-    s1.value = String(Math.min(total, 16));
-    rw.append(document.createTextNode(t("lw.arrayStart")), s0, document.createTextNode(t("lw.arrayEnd")), s1);
-    opt("range", t("lw.arrayRange"), rw);
-    var iw = document.createElement("span");
-    var si = document.createElement("input");
-    si.type = "number";
-    si.min = "0";
-    si.value = "0";
-    iw.append(document.createTextNode(t("lw.arrayIndex")), si);
-    opt("single", t("lw.arraySingle"), iw);
-    var right = document.createElement("div");
-    right.className = "right";
-    var cancel = document.createElement("button");
-    cancel.className = "secondary";
-    cancel.textContent = t("lw.cancel");
-    var ok = document.createElement("button");
-    ok.textContent = t("lw.arrayApply");
-    right.append(cancel, ok);
-    panel.appendChild(right);
-    ov.appendChild(panel);
-    document.body.appendChild(ov);
-    var close = function () {
-        ov.remove();
-    };
-    cancel.onclick = close;
-    ov.onclick = function (e) {
-        if (e.target === ov) close();
-    };
-    ok.onclick = function () {
-        var sel = panel.querySelector("input[name=arrmode]:checked");
-        var mode = sel ? sel.value : "all";
-        var disp = null;
-        if (mode === "range") {
-            var a = Math.max(0, parseInt(s0.value, 10) || 0),
-                b = parseInt(s1.value, 10);
-            if (isNaN(b)) b = total;
-            disp = { start: a, end: Math.max(a, b) };
-        } else if (mode === "single") {
-            var ix = Math.max(0, parseInt(si.value, 10) || 0);
-            disp = { start: ix, end: ix + 1 };
-        }
-        close();
-        cb(disp);
-    };
-}
+
 function start() {
     if (running || starting) return;
     if (!state.watch.length) {
         setStatusKey("lw.needVar", null, "warning", "start");
         return;
     }
-    var frequencyHz = selectedFrequencyHz();
-    requestedFrequencyHz = frequencyHz;
-    renderUnlimited(true);
+    const frequencyHz = frequencyControl.startFrequency();
     starting = true;
     samplingSpeedControl.setRunning(running, starting);
     updateRun();
@@ -1175,6 +928,7 @@ function clearHistory(clearArchive = true, revision = historyRevision + 1) {
     resetChartHistoryViews();
     state.remoteHistory.operation = state.remoteHistory.snapshotId = null;
     exportDialog.clear();
+    panelNotice("history-limited", null);
     if (clearArchive) post({ type: "clearSamplingHistory", historyRevision: historyRevision });
     state.frozen = false;
     $("freeze").textContent = t("lw.freeze");
@@ -1185,10 +939,13 @@ function clearHistory(clearArchive = true, revision = historyRevision + 1) {
         delete state.latestPointer[n];
     });
     samplingOrigin = null;
-    $("rate").textContent = rateText(0, 0);
+    samplingSpeedControl.resetRate();
+    state.refresh.reset();
+    valueRefresh.reset();
     updateValues();
     resetChartView();
     state.dirty = true;
+    notifyAnalysis("clear");
 }
 function syncHistoryRevision({ type, historyRevision: revision }) {
     if (!Number.isSafeInteger(revision) || revision < 0) {
@@ -1202,156 +959,32 @@ function syncHistoryRevision({ type, historyRevision: revision }) {
     else clearHistory(false, revision);
     post({ type: "samplingArchiveInfo", historyRevision });
 }
-const importPicker = EmberProbeSymbolPicker.create({
-    t: (key, params) => t(key, params),
+const importDialog = EmberProbeImportDialog.create({
+    $,
+    t,
     state,
+    saved,
     valueTree,
-    layoutExpansion: () => layoutExpansionUi,
-    displayName: (item) => displayNameFor(item),
-    symbols: () => state.allSymbols,
-    userOnly: () => impUserOnly,
-    expanded: () => state.importExpanded,
+    displayNameFor,
+    fmtAddr,
+    defType,
+    addSymbol,
+    addLeafWatch,
+    hidePointerCurve,
+    renderVars,
+    saveWatch,
+    saveUi,
+    renderElfDiagnostics,
+    impLayoutPending,
+    post,
+    canRequestLayout: !!api,
     language: () => LANG,
-    pending: impLayoutPending,
-    typesReady: () => impTypesReady,
-    post: api && ((message) => post(message)),
-    active: () => !$("overlay").classList.contains("hidden"),
-    childrenClass: "imp-children",
-    arrowClass: "imp-arrow",
-    branchStyle: { rowClass: "imp-row", nameWrapClass: "imp-name-wrap", nameClass: "imp-name" }
+    layoutExpansion: () => layoutExpansionUi,
+    typesReady: () => impTypesReady
 });
-function applyImportUserOnly() {
-    const button = $("impUserOnly");
-    button.classList.toggle("secondary", !impUserOnly);
-    button.setAttribute("aria-pressed", String(impUserOnly));
-}
-function importCell(className, text) {
-    var cell = document.createElement("span");
-    cell.className = className;
-    cell.textContent = text;
-    return cell;
-}
-function importCheckbox(symbol, checked) {
-    var cb = document.createElement("input");
-    cb.type = "checkbox";
-    cb.dataset.symbolName = symbol.name;
-    cb.setAttribute("aria-label", displayNameFor(symbol));
-    cb.checked = checked;
-    return cb;
-}
-function importCompositeRow(s, arrow, checked) {
-    var row = document.createElement("div");
-    row.className = "imp-row";
-    var cb = importCheckbox(s, checked);
-    cb.title = t("lw.compositeExpandable");
-    var nmWrap = document.createElement("span");
-    nmWrap.className = "imp-name-wrap";
-    var nm = importCell("imp-name", "");
-    EmberProbeRuntime.renderSymbolName(nm, displayNameFor(s), s);
-    nmWrap.append(arrow, nm);
-    row.append(
-        cb,
-        nmWrap,
-        importCell("ty", s.typeName || t("lw.unknownType")),
-        importCell("address", fmtAddr(s.address)),
-        importCell("size", s.size + "B")
-    );
-    nm.onclick = () => arrow.click();
-    return row;
-}
-function importBranchControls(leaves, path, typeName, composite, checked) {
-    const checkbox = document.createElement("input");
-    checkbox.type = "checkbox";
-    checkbox.className = "imp-branch-checkbox";
-    checkbox.memberEntries = leaves;
-    checkbox.disabled = !leaves.length;
-    checkbox.title = t("lw.selectBranchMembers", { name: path, n: leaves.length });
-    checkbox.setAttribute("aria-label", checkbox.title);
-    EmberProbeSymbolPicker.updateBranchCheckbox(checkbox, checked);
-    const type = importCell("ty", typeName);
-    type.title = typeName;
-    return { selection: checkbox, columns: [type, importCell("address", composite ? fmtAddr(composite.address) : "")] };
-}
-function importLeafRow(lf, checked) {
-    var lr = document.createElement("label");
-    lr.className = "imp-row leaf";
-    var lcb = document.createElement("input");
-    lcb.type = "checkbox";
-    lcb.dataset.leafPath = lf.path;
-    lcb.checked = checked;
-    lcb.leafEntry = lf;
-    var ln = importCell("imp-leaf-name", lf.label);
-    ln.title = displayNameFor(lf.runtimeLayout ? lf : { name: lf.displayPath || lf.path });
-    lcb.setAttribute("aria-label", ln.title);
-    var wrap = importCell("imp-name-wrap", "");
-    wrap.append(lcb, ln);
-    lr.append(
-        wrap,
-        importCell(
-            "ty",
-            (lf.isPointer || lf.isReference ? lf.typeName : lf.type) || (lf.isComposite ? t("lw.compositeType") : "")
-        ),
-        importCell("address", fmtAddr(lf.address))
-    );
-    return lr;
-}
-function importScalarRow(s, checked) {
-    var noLayout = !!(s.isComposite && !s.compositeLayout && !s.runtimeLayout);
-    var row = document.createElement("label");
-    row.className = "imp-row";
-    if (noLayout) row.title = s.unsupportedReason || t("lw.compositeNoLayout");
-    var cb = importCheckbox(s, checked);
-    cb.disabled = noLayout;
-    var nm = importCell("imp-name", "");
-    EmberProbeRuntime.renderSymbolName(nm, displayNameFor(s), s);
-    row.append(
-        cb,
-        nm,
-        importCell("ty", s.typeName || s.watchType || defType(s.size)),
-        importCell("address", fmtAddr(s.address)),
-        importCell("size", s.size + "B")
-    );
-    return row;
-}
-function importChecked() {
-    let source, count, watched;
-    return (name) => {
-        if (state.importPicks.has(name)) return !!state.importPicks.get(name);
-        if (source !== state.watch || count !== state.watch.length) {
-            source = state.watch;
-            count = source.length;
-            watched = new Set(source.map((item) => item.name));
-        }
-        return watched.has(name);
-    };
-}
-function renderImport() {
-    if (importPicker.deferRender(renderImport)) return;
-    renderElfDiagnostics();
-    const checked = importChecked();
-    const result = importPicker.render($("impList"), $("impFilter").value.trim().toLowerCase(), {
-        composite: (s, arrow) => importCompositeRow(s, arrow, checked(s.name)),
-        branchControls: (leaves, path, type, item) => importBranchControls(leaves, path, type, item, checked),
-        leaf: (lf) => importLeafRow(lf, checked(lf.path)),
-        scalar: (s) => importScalarRow(s, checked(s.name))
-    });
-    $("impCount").textContent =
-        (impUserOnly
-            ? t("sb.filteredCount", { shown: result.pool.length, total: state.allSymbols.length })
-            : t("lw.totalVars", { n: state.allSymbols.length })) +
-        (result.matching.length > result.list.length ? t("lw.showingFirst", { n: result.list.length }) : "");
-}
-function openImport() {
-    state.importPicks.clear();
-    importPicker.clearRows();
-    $("impFilter").value = "";
-    renderImport();
-    $("overlay").classList.remove("hidden");
-}
-function hideImport() {
-    $("overlay").classList.add("hidden");
-    importPicker.cancelSearch();
-}
+window.openImport = importDialog.openImport;
+window.hideImport = importDialog.hideImport;
+var { importPicker, renderImport, showArraySelectDialog } = importDialog;
 const variableEntry = EmberProbeVariableEntry.create({
     $,
     state,
@@ -1361,24 +994,7 @@ const variableEntry = EmberProbeVariableEntry.create({
     defType: (size) => defType(size),
     noticeArea: (id) => noticeArea(id)
 });
-function importSelected() {
-    let changed = false;
-    for (const [name, entry] of state.importPicks) {
-        if (entry === true) addSymbol(state.symbols.get(name));
-        else if (entry?.runtimeLayout) addSymbol(entry, true);
-        else if (entry && addLeafWatch(name, entry.address, entry.type, entry)) {
-            hidePointerCurve({ ...entry, name });
-            changed = true;
-        }
-    }
-    if (changed) {
-        renderVars();
-        saveWatch();
-        saveUi();
-        state.dirty = true;
-    }
-    hideImport();
-}
+
 function formatElapsed(ms) {
     var total = Math.max(0, Math.round((Number(ms) || 0) / 1000)),
         seconds = Math.floor(total % 60),
@@ -1425,28 +1041,64 @@ var chartState = {
     visibleKey: "[]",
     fastDirty: false
 };
+// Analyses read snapshots and invalidate their own work without owning the time chart.
+var analysisContext = Object.freeze({
+    refresh: state.refresh,
+    getTimeRange: () => chartState.x && { ...chartState.x },
+    getBounds: () => chartState.bounds && { ...chartState.bounds },
+    getHistoryConfig: chartHistoryConfig,
+    getGain: seriesGain.get,
+    styleFor: (name) => ({ ...styleFor(name) }),
+    displayName: curveDisplayName,
+    getWatchItems: () => state.watch.map((item) => ({ ...item })),
+    isFrozen: () => state.frozen,
+    getSnapshotId: () => state.remoteHistory.snapshotId,
+    getHistoryRevision: () => historyRevision,
+    isRunning: () => running,
+    isFollowing: () => followingChartHistory(),
+    getPlotPadL: () => chartState.geometry?.padL ?? 64,
+    getDataRevision: () => state.remoteHistory.liveStatus?.revision,
+    getLiveEnd: () =>
+        Math.max(
+            state.remoteHistory.liveStatus?.bounds?.max ?? -Infinity,
+            state.remoteHistory.status?.bounds?.max ?? -Infinity
+        ),
+    setHighlightRange: (range) => viewportController.setHighlightRange(range),
+    invalidateTimeChart: () => viewportController.dirty(),
+    getThemeStyle: () => ({ ...viewportController.themeStyle() }),
+    post: (message) => post({ ...message }),
+    subscribe(listener) {
+        if (typeof listener !== "function") throw new TypeError("Expected an analysis listener");
+        state.analysisListeners.add(listener);
+        return () => state.analysisListeners.delete(listener);
+    }
+});
+function notifyAnalysis(reason, value) {
+    for (const listener of state.analysisListeners) listener(reason, value);
+}
+// Gestures, history replies and smooth following converge on the same viewport at paint time.
+function publishViewport() {
+    if (!state.analysisListeners.size) return;
+    const { x, bounds, follow } = chartState;
+    const previous = state.analysisViewport;
+    if (
+        previous &&
+        previous.min === x?.min &&
+        previous.max === x?.max &&
+        ((x && !follow) || (previous.start === bounds?.min && previous.end === bounds?.max)) &&
+        previous.follow === follow
+    )
+        return;
+    state.analysisViewport = { min: x?.min, max: x?.max, start: bounds?.min, end: bounds?.max, follow };
+    notifyAnalysis("viewport");
+}
 function resetChartView() {
+    const hadView = !!(chartState.x || chartState.bounds);
     resetFollowClock();
-    viewportController?.reset();
-    chartState.heldFitX = null;
-    chartState.acquisitionStopped = false;
-    chartState.rangeStats = null;
-    chartState.bounds = null;
-    chartState.x = null;
-    chartState.y = null;
-    chartState.autoY = true;
-    chartState.fitMode = "fill";
-    chartState.follow = true;
-    chartState.startPinned = false;
-    chartState.endpointDrag = null;
-    chartState.timelineDrag = false;
-    chartState.pointer = null;
-    chartState.drag = null;
-    chartState.curveGeometry = null;
-    chartState.prepared = null;
-    chartState.hits = [];
-    chartState.geometry = null;
+    viewportController?.clear();
     $("chartOverview").classList.add("disabled");
+    state.analysisViewport = null;
+    if (hadView) notifyAnalysis("reset");
 }
 function freezeChart() {
     if (state.remoteHistory.operation || state.frozen) return;
@@ -1472,6 +1124,7 @@ function resumeChart() {
     syncTimeBounds();
     applyWindowPreset(windowPreset);
     renderVars();
+    notifyAnalysis("freeze");
     state.dirty = true;
     chartState.fastDirty = true;
 }
@@ -1539,14 +1192,8 @@ var viewportController = EmberProbeChartViewportController.create({
     resetFollowClock,
     applyWindowPreset,
     VP,
-    clock: {
-        now: function () {
-            return performance.now();
-        }
-    },
-    point: function (event) {
-        return EmberProbePageZoom.point(event, canvas);
-    },
+    clock: { now: () => performance.now() },
+    point: (event) => EmberProbePageZoom.point(event, canvas),
     region: chartRegion,
     settle: settleFollowView,
     custom: setWindowCustom,
@@ -1563,7 +1210,8 @@ var viewportController = EmberProbeChartViewportController.create({
         $("timeWindow").value = view.value;
     }
 });
-var chartAction = EmberProbeChartControls.createActions({
+var fftController = EmberProbeFftController.create(analysisContext, saved?.fft, t, saveUi);
+const applyChartAction = EmberProbeChartControls.createActions({
     state,
     chartState,
     viewportController,
@@ -1577,6 +1225,13 @@ var chartAction = EmberProbeChartControls.createActions({
     removeVar,
     types: TYPES
 });
+function chartAction(action, value) {
+    const gain = action === "gain" && analysisContext.getGain(value.name);
+    applyChartAction(action, value);
+    if (action === "gain" && gain !== seriesGain.get(value.name)) notifyAnalysis("gain");
+    if (action === "style" || action === "hover") notifyAnalysis(action, value);
+    if (["showAll", "hideAll", "restore", "focus"].includes(action)) notifyAnalysis("visibility");
+}
 controls = window.EmberProbeChartControls.create({
     document: document,
     t: t,
@@ -1585,9 +1240,7 @@ controls = window.EmberProbeChartControls.create({
         return point ? seriesGain.formatPoint(name, point, state.numberBases[name] || 10) : t("lw.noReading");
     },
     displayName: curveDisplayName,
-    tooltipName: function (name) {
-        return EmberProbeRuntime.shortVariableName(curveDisplayName(name));
-    },
+    tooltipName: (name) => EmberProbeRuntime.shortVariableName(curveDisplayName(name)),
     time: formatChartTime,
     inspection: Inspection,
     change: chartAction,
@@ -1602,9 +1255,8 @@ controls = window.EmberProbeChartControls.create({
             watch: state.watch,
             types: TYPES,
             gain: seriesGain,
-            radix: function (name) {
-                return state.numberBases[name] || 10;
-            },
+            radix: (name) => state.numberBases[name] || 10,
+            archiveBudget: samplingSpeedControl?.archiveBudget(),
             lang: LANG
         };
     }
@@ -1671,29 +1323,6 @@ function updateFollowFromView(snap) {
         else chartState.x = VP.followEnd(chartState.x, chartState.bounds, chartState.bounds, minimumXSpan());
     }
 }
-function snapDraggedRangeEdges() {
-    if (!chartState.x || !chartState.bounds) return;
-    var tolerance = endTolerance(true),
-        width = VP.span(chartState.x);
-    if (chartState.x.min - chartState.bounds.min <= tolerance) {
-        chartState.x = VP.clamp(
-            { min: chartState.bounds.min, max: chartState.bounds.min + width },
-            chartState.bounds,
-            minimumXSpan()
-        );
-        chartState.startPinned = true;
-        chartState.follow = VP.isAtEnd(chartState.x, chartState.bounds, tolerance);
-        return;
-    }
-    if (chartState.bounds.max - chartState.x.max <= tolerance) {
-        chartState.x = VP.followEnd(chartState.x, chartState.bounds, chartState.bounds, minimumXSpan());
-        chartState.startPinned = chartState.x.min === chartState.bounds.min;
-        chartState.follow = true;
-        return;
-    }
-    chartState.startPinned = false;
-    chartState.follow = false;
-}
 function syncTimeBounds() {
     var next = retainedTimeBounds();
     if (!next) {
@@ -1704,10 +1333,8 @@ function syncTimeBounds() {
     return true;
 }
 function formatChartTime(ms) {
-    var d = new Date(ms),
-        two = function (v) {
-            return String(v).padStart(2, "0");
-        };
+    const d = new Date(ms),
+        two = (v) => String(v).padStart(2, "0");
     return (
         two(d.getHours()) +
         ":" +
@@ -1821,8 +1448,13 @@ function draw(now) {
         canvasHeight = size.h;
     if (!canvasWidth || !canvasHeight) return;
     var hasBounds = syncTimeBounds(),
-        config = chartHistoryConfig(),
-        series = chartData(chartState.x, canvasWidth, config),
+        config = chartHistoryConfig();
+    if (fftController.isMaximized()) {
+        requestChartViewport(chartState.x, canvasWidth, config);
+        publishViewport();
+        return;
+    }
+    var series = chartData(chartState.x, canvasWidth, config),
         bodyStyle = viewportController.themeStyle();
     chartState.selectedName = chartState.hoverName;
     window.EmberProbeChart.paint({
@@ -1848,10 +1480,14 @@ function draw(now) {
         t,
         now,
         smoothY: smoothFollowEnabled(true),
+        analysisRange: viewportController.displayHighlightRange(
+            followingChartHistory() && running && !chartState.connectionLost
+        ),
         width: canvasWidth,
         height: canvasHeight
     });
     refreshChartTimeline();
+    publishViewport();
     updateChartEmpty(series, hasBounds);
     var loadingText = t("lw.historyLoading");
     if (historyLoading.textContent !== loadingText) historyLoading.textContent = loadingText;
@@ -1953,6 +1589,7 @@ $("chartRangeFill").addEventListener("pointerdown", function (e) {
         track = $("chartTimeline"),
         startX = EmberProbePageZoom.coordinate(e.clientX, document),
         startRange = { min: chartState.x.min, max: chartState.x.max },
+        startBoundsSpan = VP.span(chartState.bounds),
         previousView = viewportController.snapshot(),
         remembered = false,
         pointerId = e.pointerId;
@@ -1965,10 +1602,9 @@ $("chartRangeFill").addEventListener("pointerdown", function (e) {
         if (!remembered) viewportController.remember(previousView);
         remembered = true;
         var width = EmberProbePageZoom.rect(track).width || 1,
-            delta =
-                ((EmberProbePageZoom.coordinate(ev.clientX, document) - startX) / width) * VP.span(chartState.bounds);
+            delta = ((EmberProbePageZoom.coordinate(ev.clientX, document) - startX) / width) * startBoundsSpan;
         chartState.x = VP.panClamped(startRange, delta, chartState.bounds, minimumXSpan());
-        snapDraggedRangeEdges();
+        viewportController.snapDraggedEdges(endTolerance(true), false);
         setWindowCustom();
         chartState.fastDirty = true;
         state.dirty = true;
@@ -1976,15 +1612,15 @@ $("chartRangeFill").addEventListener("pointerdown", function (e) {
     var end = function (ev) {
         if (ev.pointerId !== pointerId) return;
         chartState.timelineDrag = false;
+        viewportController.snapDraggedEdges(endTolerance(true), true);
+        chartState.fastDirty = state.dirty = true;
         fill.classList.remove("dragging");
         if (fill.hasPointerCapture(pointerId)) fill.releasePointerCapture(pointerId);
         fill.removeEventListener("pointermove", move);
-        fill.removeEventListener("pointerup", end);
-        fill.removeEventListener("pointercancel", end);
+        for (var type of ["pointerup", "pointercancel", "lostpointercapture"]) fill.removeEventListener(type, end);
     };
     fill.addEventListener("pointermove", move);
-    fill.addEventListener("pointerup", end);
-    fill.addEventListener("pointercancel", end);
+    for (var type of ["pointerup", "pointercancel", "lostpointercapture"]) fill.addEventListener(type, end);
 });
 function loop(now) {
     draw(now);
@@ -2010,6 +1646,7 @@ window.EmberProbeMessages.connect(window, {
     seriesStyles: function (m) {
         state.seriesStyles = Styles.clean(m.styles);
         renderVars();
+        notifyAnalysis("style");
         state.dirty = true;
     },
     watchList: function (m) {
@@ -2062,8 +1699,8 @@ window.EmberProbeMessages.connect(window, {
         }
         valueTree.runtimeExpansionsReady();
         renderVars();
-        if (!$("overlay").classList.contains("hidden"))
-            EmberProbeSymbolPicker.updateCheckboxSelections($("impList"), importChecked());
+        notifyAnalysis("config");
+        importDialog.updateSelections();
         state.dirty = true;
     },
     variablesList: function (m) {
@@ -2075,11 +1712,8 @@ window.EmberProbeMessages.connect(window, {
         impTypesReady = true;
         state.symbols = new Map(state.allSymbols.map((symbol) => [symbol.name, symbol]));
         renderVars();
-        if (wantImportOpen) {
-            wantImportOpen = false;
-            openImport();
-        } else {
-            if (!$("overlay").classList.contains("hidden")) renderImport();
+        if (!importDialog.openIfRequested()) {
+            if (importDialog.isOpen()) renderImport();
             variableEntry.render();
         }
     },
@@ -2091,6 +1725,7 @@ window.EmberProbeMessages.connect(window, {
                 state.hidden[name] = !!m.hidden[name];
             });
             renderVars();
+            notifyAnalysis("visibility");
             state.dirty = true;
         }
         curveVisibilityLoaded = true;
@@ -2118,7 +1753,7 @@ window.EmberProbeMessages.connect(window, {
         renderVars();
         impTypeChunks = 0;
         impLayoutPending.clear();
-        if (!$("overlay").classList.contains("hidden")) renderImport();
+        if (importDialog.isOpen()) renderImport();
     },
     variablesListChunk: function (m) {
         if (m.version !== state.version) return;
@@ -2128,7 +1763,7 @@ window.EmberProbeMessages.connect(window, {
             state.symbols.set(symbol.name, symbol);
         }
         if (
-            !$("overlay").classList.contains("hidden") &&
+            importDialog.isOpen() &&
             (state.allSymbols.length <= 1000 || state.allSymbols.length % 10000 < symbols.length)
         )
             renderImport();
@@ -2138,10 +1773,7 @@ window.EmberProbeMessages.connect(window, {
         if (Array.isArray(m.warnings)) impWarnings = m.warnings;
         impError = m.error || "";
         renderElfDiagnostics();
-        if (wantImportOpen) {
-            wantImportOpen = false;
-            openImport();
-        } else if (!$("overlay").classList.contains("hidden")) renderImport();
+        if (!importDialog.openIfRequested() && importDialog.isOpen()) renderImport();
     },
     variableTypes: function (m) {
         if (m.version !== state.version) return;
@@ -2149,7 +1781,7 @@ window.EmberProbeMessages.connect(window, {
             const symbol = state.symbols.get(update.name);
             if (symbol) Object.assign(symbol, update);
         }
-        if (++impTypeChunks % 10 === 0 && !$("overlay").classList.contains("hidden")) renderImport();
+        if (++impTypeChunks % 10 === 0 && importDialog.isOpen()) renderImport();
     },
     variableTypesDone: function (m) {
         if (m.version !== state.version) return;
@@ -2157,7 +1789,7 @@ window.EmberProbeMessages.connect(window, {
         renderElfDiagnostics();
         impTypesReady = true;
         renderVars();
-        if (!$("overlay").classList.contains("hidden")) renderImport();
+        if (importDialog.isOpen()) renderImport();
         variableEntry.refresh();
     },
     layoutExpansionResult: function (m) {
@@ -2194,28 +1826,28 @@ window.EmberProbeMessages.connect(window, {
         variableEntry.onChoices(m);
     },
     liveCompositeSample: function (m) {
-        if (running && Number.isFinite(m.actualHz)) $("rate").textContent = rateText(m.actualHz, m.bytesPerSecond);
+        samplingSpeedControl.updateRate(m, frequencyControl.requestedHz, running, state.refresh);
         onCompositeSamples(m.samples || []);
     },
     debugSessionChanged: syncHistoryRevision,
     liveStatus: function (m) {
         var fresh = window.EmberProbeRuntime.liveState({ running: running }, m).fresh;
         document.body.classList.toggle("debug-stale", !fresh);
-        if (viewportController.acquisitionStatus(running, m, state.frozen || state.remoteHistory.operation))
+        if (viewportController.acquisitionStatus(running, m, state.frozen || state.remoteHistory.operation)) {
             state.dirty = true;
+            if (running && m.running !== false && !chartState.connectionLost) notifyAnalysis("rate");
+        }
         if (typeof m.running === "boolean") {
+            const changed = running !== m.running;
             running = m.running;
-            if (!running) {
-                $("rate").textContent = rateText(0, 0);
-                $("rate").title = "";
+            if (changed) {
+                state.refresh.reset();
+                notifyAnalysis("run");
             }
         }
         samplingSpeedControl.receiveStatus(m, { running: running, starting: false });
         applyUnlimitedStatus(m);
-        if (typeof m.actualHz === "number" && running) {
-            $("rate").textContent = rateText(m.actualHz, m.bytesPerSecond);
-        }
-        $("rate").title = samplingSpeedControl.rateTitleFor(m, requestedFrequencyHz, running);
+        samplingSpeedControl.updateRate(m, frequencyControl.requestedHz, running, state.refresh);
         starting = false;
         updateRun();
         if (m.error && (m.key || m.message != null)) setStatusMsg(m, "error", "live");
@@ -2235,8 +1867,9 @@ window.EmberProbeMessages.connect(window, {
     },
     archiveBudget: function (m) {
         if (m.limitCleared && liveErrorCode === "SAMPLING_ARCHIVE_FULL") panelNotice("live", null);
-        samplingSpeedControl.applyArchiveBudget(m.archive, running, true);
-        if (running) $("rate").title = samplingSpeedControl.rateTitleFor({}, requestedFrequencyHz, running);
+        if (m.limitCleared) panelNotice("history-limited", null);
+        if (samplingSpeedControl.applyArchiveBudget(m.archive, running, true) && controls) controls.refresh();
+        if (running) samplingSpeedControl.updateRate(m, frequencyControl.requestedHz, running, state.refresh);
     },
     chartHistoryLimited: function () {
         setStatusKey("lw.memoryHistoryLimited", null, "warning", "history-limited");
@@ -2248,28 +1881,7 @@ window.EmberProbeMessages.connect(window, {
 $("run").onclick = function () {
     running || starting ? stop() : start();
 };
-$("import").onclick = function () {
-    wantImportOpen = true;
-    post({ type: "importVariables", version: state.version });
-};
-applyImportUserOnly();
-$("impFilter").oninput = renderImport;
-$("impList").addEventListener("change", function (e) {
-    EmberProbeSymbolPicker.rememberCheckboxSelection($("impList"), e.target, state.importPicks, importChecked());
-});
-$("impFilterClear").onclick = function () {
-    $("impFilter").value = "";
-    renderImport();
-    $("impFilter").focus();
-};
-$("impUserOnly").onclick = function () {
-    impUserOnly = !impUserOnly;
-    applyImportUserOnly();
-    saveUi();
-    renderImport();
-};
-$("impCancel").onclick = hideImport;
-$("impAdd").onclick = importSelected;
+
 $("clear").onclick = function () {
     clearHistory();
 };
@@ -2285,69 +1897,7 @@ $("timeWindow").onchange = function () {
         saveUi();
     }
 };
-$("frequencyToggle").onclick = function () {
-    setFrequencyPopup($("frequencyPopup").hidden, true);
-};
-$("frequencyPreset").oninput = function () {
-    if (!frequencyDrag) return selectFrequencyPreset();
-    frequencyDrag.position = Math.round(Number(this.value));
-    this.value = String(frequencyDrag.position);
-    paintFrequencyPosition(frequencyDrag.position, true);
-};
-$("frequencyPreset").addEventListener("pointerdown", function (e) {
-    if (e.button !== 0 || e.isPrimary === false || frequencyDrag) return;
-    frequencyDrag = { pointerId: e.pointerId, position: Number(this.value) };
-    $("frequencySlider").classList.add("is-dragging");
-});
-document.addEventListener("pointerup", function (e) {
-    if (frequencyDrag && e.pointerId === frequencyDrag.pointerId) finishFrequencyDrag(true);
-});
-document.addEventListener("pointercancel", function (e) {
-    if (frequencyDrag && e.pointerId === frequencyDrag.pointerId) finishFrequencyDrag(false);
-});
-$("frequencyPreset").addEventListener("lostpointercapture", function (e) {
-    if (frequencyDrag && e.pointerId === frequencyDrag.pointerId) finishFrequencyDrag(false);
-});
-$("frequencyPreset").addEventListener("keydown", function (e) {
-    var max = maxSliderNotch();
-    var index = Math.round(Number(this.value));
-    if (e.key === "Home") index = 0;
-    else if (e.key === "End") index = max;
-    else if (["ArrowLeft", "ArrowDown", "PageDown"].includes(e.key)) index--;
-    else if (["ArrowRight", "ArrowUp", "PageUp"].includes(e.key)) index++;
-    else return;
-    e.preventDefault();
-    finishFrequencyDrag(false);
-    this.value = String(Math.min(max, Math.max(0, index)));
-    selectFrequencyPreset();
-});
-$("frequency").onchange = function () {
-    if (this.value.trim() === "-" && unlimitedState.enabled) return;
-    commitFrequency(selectedFrequencyHz());
-};
-$("frequency").onkeydown = function (e) {
-    if (e.isComposing || e.keyCode === 229) return;
-    if (e.key === "Enter") {
-        e.preventDefault();
-        this.onchange();
-    } else if (e.key === "ArrowDown" && e.altKey) {
-        e.preventDefault();
-        setFrequencyPopup(true, true);
-    }
-};
-$("frequencyPicker").addEventListener("keydown", function (e) {
-    if (e.key !== "Escape" || $("frequencyPopup").hidden) return;
-    e.preventDefault();
-    e.stopPropagation();
-    setFrequencyPopup(false);
-    $("frequencyToggle").focus();
-});
-document.addEventListener("pointerdown", function (e) {
-    if (!$("frequencyPicker").contains(e.target)) setFrequencyPopup(false);
-});
-$("frequencyPicker").addEventListener("focusout", function (e) {
-    if (!$("frequencyPicker").contains(e.relatedTarget)) setFrequencyPopup(false);
-});
+
 $("norm").onclick = function () {
     axisModes[norm ? "norm" : "raw"] = {
         y: chartState.y,
@@ -2363,7 +1913,7 @@ $("norm").onclick = function () {
     chartState.autoY = mode.autoY;
     chartState.fitMode = mode.fitMode || "fill";
     chartState.fitRequested = mode.autoY;
-    $("norm").classList.toggle("ghost", !norm);
+    controls.syncNorm(norm);
     saveUi();
     chartState.fastDirty = true;
     state.dirty = true;
@@ -2381,6 +1931,15 @@ var chartBackground = window.EmberProbeBackgroundIconController.create({
     }
 });
 var samplingSpeedControl = EmberProbeSamplingSpeedControl.create({ document, post, t, noticeArea, formatElapsed });
+const frequencyControl = EmberProbeFrequencyControl.create({
+    $,
+    t,
+    post,
+    samplingSpeedControl,
+    initialHz: CFG.frequencyHz,
+    onRateChange: () => notifyAnalysis("rate")
+});
+const { renderUnlimited, drawFrequencyMotion, applyUnlimitedStatus } = frequencyControl;
 $("chartSettingsToggle").onclick = function () {
     setChartSettings($("chartSettingsPopup").hidden);
 };
@@ -2431,15 +1990,8 @@ window.EmberProbeMessages.connect(window, {
         valueRefresh.schedule();
         applyUnlimitedStatus(m);
         samplingSpeedControl.receiveStatus(m);
-        samplingSpeedControl.applyArchiveBudget(m.archive, running);
-        if (running && Number.isFinite(m.actualHz)) {
-            $("rate").textContent = rateText(m.actualHz, m.bytesPerSecond);
-            $("rate").title = samplingSpeedControl.formatRateTitle(
-                m,
-                requestedFrequencyHz,
-                samplingSpeedControl.archiveRemainingSeconds(running)
-            );
-        }
+        if (samplingSpeedControl.applyArchiveBudget(m.archive, running) && controls) controls.refresh();
+        samplingSpeedControl.updateRate(m, frequencyControl.requestedHz, running, state.refresh);
     },
     chartHistoryStatus: function (m) {
         if (historyClearPending || (m.historyRevision ?? 0) !== historyRevision) return;
@@ -2468,7 +2020,9 @@ window.EmberProbeMessages.connect(window, {
                 previousStatus?.limited !== m.limited;
         }
         if (samplingOrigin === null && m.bounds) samplingOrigin = m.bounds.min;
+        notifyAnalysis("historyStatus");
     },
+    chartFftResult: (m) => fftController.onResult(m),
     chartViewportResult: function (m) {
         var request = state.remoteHistory.inFlight;
         if (!request || request.requestId !== m.requestId) return;
@@ -2510,8 +2064,10 @@ window.EmberProbeMessages.connect(window, {
                         bytes: m.bytes,
                         maxBytes: m.maxBytes
                     };
+                    state.refresh.details++;
                     commitFollowClock(m.bounds);
                     syncTimeBounds();
+                    notifyAnalysis("historyStatus");
                 }
                 if (request.purpose !== "overview" || !historyViewport.covers(chartState.x, request.configKey)) {
                     state.dirty = true;
@@ -2535,6 +2091,7 @@ window.EmberProbeMessages.connect(window, {
         state.frozen = true;
         $("freeze").textContent = t("lw.resume");
         chartState.follow = false;
+        notifyAnalysis("freeze");
         state.dirty = true;
         chartState.fastDirty = true;
         renderVars();
@@ -2566,15 +2123,8 @@ window.EmberProbeMessages.connect(window, {
     pointerSampling: function (m) {
         $("pointerExpandedOnly").checked = m.expandedOnly === true;
     },
-    liveUnlimited: function (m) {
-        unlimitedState.enabled = m.enabled === true;
-        if (!unlimitedState.enabled) unlimitedState.active = false;
-        renderUnlimited(true);
-    },
-    liveFrequency: function (m) {
-        requestedFrequencyHz = m.frequencyHz;
-        renderUnlimited(true);
-    },
+    liveUnlimited: frequencyControl.liveUnlimited,
+    liveFrequency: frequencyControl.liveFrequency,
     samplingSpeedConfig: function (m) {
         samplingSpeedControl.receiveConfig(m);
         renderUnlimited();
@@ -2594,12 +2144,11 @@ EmberProbePageZoom.create({
 panelLayout.apply();
 window.addEventListener("resize", function () {
     viewportController.invalidateCanvas();
-    if (!$("frequencyPopup").hidden) positionFrequencyPopup();
 });
 renderUnlimited(true);
 samplingSpeedControl.render();
 updateRun();
-if (norm) $("norm").classList.remove("ghost");
+controls.syncNorm(norm);
 // Persist identity before the ready handshake, including for a chart closed during initialization.
 saveUi();
 post({ type: "samplingArchiveInfo", historyRevision: historyRevision });

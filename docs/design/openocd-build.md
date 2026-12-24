@@ -18,7 +18,20 @@
 
 别名配置由调用方选择适配器和传输协议。器件 ID、Flash bank、擦写与复位行为由原始脚本决定。NuMicro 别名沿用驱动已知的器件 ID，Renesas RZ 保留原始脚本的器件限制。可加载配置只验证声明有效，实际兼容范围取决于目标、探针和使用的功能。
 
+从 v0.9.6 升级时，内置 OpenOCD 优先使用工作区保存的原路径。找不到原脚本时，仅按[已知迁移表](../../src/hardware/targetDetection.js)解析 44 个移入厂商目录的目标，例如 `gd32vf103.cfg` 对应 `gigadevice/gd32vf103.cfg`。新路径仍须通过目标目录边界检查。外部 OpenOCD 按原路径加载，工作区选择保持不变。
+
 备用目录排除缺失的 `nds32v2.cfg`、`nds32v3.cfg`、`nds32v3m.cfg` 和 `vd_xtensa_jtag.cfg`。可选目标以运行时发现的脚本为准。
+
+## 板级烧录入口
+
+[板型和料号列表](../guide/getting-started.md#hpmlpcfm4-和-hifive1-烧录)对应 18 个独立的 `target/` 入口。它们使用与普通目标相同的路径校验、探针预检、连接身份和烧录授权。板型保存在目标名中，切换版本会改变目标身份。[匹配规则](../../src/hardware/boardFlash.js)只从固定列表中选择配置，工程文本不进入 Tcl 命令。
+
+- HPM 入口保留对应 EVK 的单核目标、XPI 参数和复位初始化时钟。烧录算法使用片内工作区，省去板级 SDRAM 和 DDR 初始化。探针脚本由用户选择。仅有芯片名时保留原有单核与双核候选。
+- LPC 入口引用随包的 SPIFI 配置。LPC4350 在 JTAG 下还会创建 M0，入口将当前目标切回有 Flash Bank 的 M4。
+- FM4 入口按料号预设 `CHIPNAME`、`CHIPSERIES` 和 `WORKAREASIZE` 后加载对应目标。通用 FM4 系列名不决定容量。
+- HiFive1 分离板载 FTDI 接口。两个版本的目标只设置 JTAG、默认速率、TAP、工作区和 `fespi`。不执行原板级脚本的 `init`、`halt` 和 `flash protect`，也不覆盖探针。
+
+[运行时测试](../../test/openocd-installer.test.js)使用 `noinit` 验证每个入口的适配器、传输、当前目标、驱动和 Bank 基址，核对 HPM 与上游板级参数一致。清单中 `canonical` 指向原始板级文件时仅用作来源记录，禁止在离线检查中直接执行带初始化命令的原脚本。声明验证不覆盖真实芯片探测和擦写。
 
 ## 完整性与重新打包
 

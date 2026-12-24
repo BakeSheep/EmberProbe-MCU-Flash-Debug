@@ -29,6 +29,7 @@ function peripheralConfigurationKey(config, workspace, selected) {
             nearDapMemoryAp: Number(config["nearDap.memoryAp"] ?? 0),
             cmsisDapQuirk: String(config.cmsisDapQuirk || "auto"),
             dapPowerDownOnExit: config.dapPowerDownOnExit === true,
+            openocdFlashPreset: String(config.openocdFlashPreset || ""),
             svd: config.svd || "",
             samplingAdapterSpeedKhz: normalizeAdapterSpeed(config.samplingAdapterSpeedKhz),
             tclPort: config.tclPort

@@ -112,12 +112,14 @@ function createProvider() {
     assert.strictEqual(provider._samplingArchiveBudget(20250).remainingSeconds, 0);
     delete provider._samplingArchive;
 
-    // Configuration and Agent Bridge limits stay at 200 Hz; unlimited is a separate, UI-only flag.
+    // Configuration stays at 200 Hz; unlimited is a separate UI-only flag. OpenOCD accepts down to 0.01 ms.
     const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "package.json"), "utf8"));
     const properties = Object.assign({}, ...pkg.contributes.configuration.map((group) => group.properties));
     assert.strictEqual(properties["emberprobe.sampleFrequencyHz"].maximum, 200);
     assert.strictEqual(properties["emberprobe.experimental.unlimitedSampling.enabled"], undefined);
-    await assert.rejects(provider._agentOps.controlSampling("start", { intervalMs: 1 }), { code: "INVALID_PARAMS" });
+    await assert.rejects(provider._agentOps.controlSampling("start", { intervalMs: 0.001 }), {
+        code: "INVALID_PARAMS"
+    });
 
     const graph = render(getLiveWatchContent({ panelId: 3 }, "en"));
     try {
@@ -230,6 +232,7 @@ function createProvider() {
             type: "archiveBudget",
             archive: { usedBytes: 1, maxBytes: 100, bytesPerSecond: 1, remainingSeconds: 45, limitReached: false }
         });
+        assert.strictEqual(doc.getElementById("chartViewStatus").textContent, "1 B / 100 B");
         assert.ok(archive().textContent.includes("reach its limit in 00:45"), "lowering the limit warns immediately");
         assert.ok(rate.title.includes("archive 00:45 left"));
         graph.send({
@@ -264,12 +267,15 @@ function createProvider() {
         graph.send({ type: "liveStatus", running: false, actualHz: 0, bytesPerSecond: 0 });
         assert.strictEqual(rate.textContent, "0.0kb/s | 0.0Hz", "stopped sampling shows no archive estimate");
         const liveNotice = () => doc.querySelector('#lwNotice [data-notice-id="live"]');
+        const historyLimitedNotice = () => doc.querySelector('#lwNotice [data-notice-id="history-limited"]');
         graph.send({
             type: "liveError",
             message: "Sampling history reached its configured size limit",
             diagnostic: { code: "SAMPLING_ARCHIVE_FULL" }
         });
+        graph.send({ type: "chartHistoryLimited" });
         assert.ok(liveNotice());
+        assert.ok(historyLimitedNotice());
         graph.send({
             type: "archiveBudget",
             limitCleared: true,
@@ -282,7 +288,12 @@ function createProvider() {
             }
         });
         assert.strictEqual(liveNotice(), null, "raising the limit clears the stale full-archive error");
+        assert.strictEqual(historyLimitedNotice(), null, "clearing archive limit also clears history-limited notice");
         assert.strictEqual(archive(), null, "raising the limit while stopped clears the stale low-space warning");
+        graph.send({ type: "chartHistoryLimited" });
+        assert.ok(historyLimitedNotice());
+        graph.window.clearHistory();
+        assert.strictEqual(historyLimitedNotice(), null, "clearing history dismisses stale history-limited notice");
         graph.send({
             type: "liveError",
             message: "Probe disconnected",

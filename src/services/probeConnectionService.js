@@ -9,6 +9,7 @@ const {
     normalizeAdapterSpeed,
     normalizeCmsisDapQuirk,
     normalizeDapPowerDownOnExit,
+    normalizeOpenOcdFlashPreset,
     connectionIdentity,
     connectionError,
     trustedSerial,
@@ -136,6 +137,7 @@ class ProbeConnectionService {
             adapterBackend: connection.adapterBackend,
             cmsisDapQuirk: connection.cmsisDapQuirk,
             dapPowerDownOnExit: connection.dapPowerDownOnExit,
+            openocdFlashPreset: connection.openocdFlashPreset,
             adapterSpeedKhz: connection.adapterSpeedKhz,
             inventory: connection.inventory,
             cwd: request.cwd,
@@ -349,7 +351,10 @@ class ProbeConnectionService {
                     normalizeCmsisDapQuirk(configured.cmsisDapQuirk)) ||
             (!!previous &&
                 normalizeDapPowerDownOnExit(session.options?.dapPowerDownOnExit) !==
-                    normalizeDapPowerDownOnExit(configured.dapPowerDownOnExit))
+                    normalizeDapPowerDownOnExit(configured.dapPowerDownOnExit)) ||
+            (!!previous &&
+                normalizeOpenOcdFlashPreset(session.options?.openocdFlashPreset) !==
+                    normalizeOpenOcdFlashPreset(configured.openocdFlashPreset))
         );
     }
 
@@ -370,6 +375,7 @@ class ProbeConnectionService {
         const samplingSpeed = options.sampling ? normalizeAdapterSpeed(configured.samplingAdapterSpeedKhz) : undefined;
         const cmsisDapQuirk = normalizeCmsisDapQuirk(configured.cmsisDapQuirk);
         const dapPowerDownOnExit = normalizeDapPowerDownOnExit(configured.dapPowerDownOnExit);
+        const openocdFlashPreset = normalizeOpenOcdFlashPreset(configured.openocdFlashPreset);
         const selection = this.getSuccessfulConnection();
         const expectedSettings = JSON.stringify(this._effectiveSettingsIdentity(configured, selection));
         let request = { ...configured, ...options, successfulConnection: selection };
@@ -390,7 +396,8 @@ class ProbeConnectionService {
                     (samplingSpeed !== undefined &&
                         samplingSpeed !== normalizeAdapterSpeed(this.getConfig().samplingAdapterSpeedKhz)) ||
                     cmsisDapQuirk !== normalizeCmsisDapQuirk(this.getConfig().cmsisDapQuirk) ||
-                    dapPowerDownOnExit !== normalizeDapPowerDownOnExit(this.getConfig().dapPowerDownOnExit)
+                    dapPowerDownOnExit !== normalizeDapPowerDownOnExit(this.getConfig().dapPowerDownOnExit) ||
+                    openocdFlashPreset !== normalizeOpenOcdFlashPreset(this.getConfig().openocdFlashPreset)
                 )
                     throw connectionError(
                         "PROBE_CONFIGURATION_CHANGED",

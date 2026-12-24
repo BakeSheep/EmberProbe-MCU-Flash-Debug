@@ -10,6 +10,63 @@ const cancelled = () =>
         code: "CHART_HISTORY_RESTORE_CANCELLED"
     });
 
+function mergeColumnPrefixes(prefixes, maxPoints) {
+    if (!prefixes.length) return null;
+    if (prefixes.length === 1) return prefixes[0];
+    let total = 0;
+    for (const p of prefixes) total += p.length;
+    const times = new Float64Array(total);
+    const values = new Float64Array(total);
+    const present = new Uint8Array(total);
+    const texts = [];
+    const cursors = new Uint32Array(prefixes.length);
+    const textCursors = new Uint32Array(prefixes.length);
+    let hasMissing = false;
+    for (let out = 0; out < total; out++) {
+        let best = -1;
+        let bestTime = Infinity;
+        for (let i = 0; i < prefixes.length; i++) {
+            const c = cursors[i];
+            if (c < prefixes[i].length && prefixes[i].times[c] < bestTime) {
+                bestTime = prefixes[i].times[c];
+                best = i;
+            }
+        }
+        const p = prefixes[best];
+        const idx = cursors[best]++;
+        times[out] = p.times[idx];
+        values[out] = p.values[idx];
+        const pres = p.present[idx];
+        present[out] = pres;
+        if (!pres) hasMissing = true;
+        if (p.texts.length) {
+            let tc = textCursors[best];
+            while (tc < p.texts.length && p.texts[tc][0] < idx) tc++;
+            if (tc < p.texts.length && p.texts[tc][0] === idx) {
+                texts.push([out, p.texts[tc][1]]);
+                tc++;
+            }
+            textCursors[best] = tc;
+        }
+    }
+    const skip = Math.max(0, total - maxPoints);
+    if (!skip) return { times, values, present, texts, length: total, hasMissing, truncated: false };
+    const kept = total - skip;
+    const trimmedTexts = [];
+    for (let i = 0; i < texts.length; i++) {
+        if (texts[i][0] >= skip) trimmedTexts.push([texts[i][0] - skip, texts[i][1]]);
+    }
+    return {
+        times: times.subarray(skip),
+        values: values.subarray(skip),
+        present: present.subarray(skip),
+        texts: trimmedTexts,
+        length: kept,
+        hasMissing,
+        truncated: true
+    };
+}
+
 // Re-reduce both fast paths on the same column grid, including only one outside neighbour.
 function reduce(points, name, item, range, width) {
     // An archive can contain late rounds. Keep each chronological run separate, so an
@@ -104,6 +161,16 @@ class ArchiveChartHistoryStore extends ChartHistoryStore {
         super(options.maxBytes);
         this.archive = new ArchiveHistoryIndex({ maxBytes: this.maxBytes / 4, ...options.archive });
         this.epochs = new Map();
+        this.retiredArchivePaths = new Set();
+    }
+    _retireArchivePath(dataPath) {
+        if (!dataPath) return;
+        this.retiredArchivePaths.delete(dataPath);
+        this.retiredArchivePaths.add(dataPath);
+        if (this.retiredArchivePaths.size > 256) {
+            const oldest = this.retiredArchivePaths.values().next().value;
+            this.retiredArchivePaths.delete(oldest);
+        }
     }
     configure(scope, items, generation) {
         this.epochs.set(scope, (this.epochs.get(scope) || 0) + 1);
@@ -152,7 +219,7 @@ class ArchiveChartHistoryStore extends ChartHistoryStore {
         return { limited: this.archive.dataPath ? !!this.archiveLimited : result.limited };
     }
     async archiveProgress(progress) {
-        if (this.previousArchivePath && progress.dataPath === this.previousArchivePath) return;
+        if (this.retiredArchivePaths.has(progress.dataPath)) return;
         this.archiveLimited = progress.limited === true;
         await this.archive.progress(progress);
         for (const [scope, state] of this.scopes) {
@@ -200,7 +267,7 @@ class ArchiveChartHistoryStore extends ChartHistoryStore {
             state.revision++;
             for (const series of state.series.values()) delete series.archiveBounds;
         }
-        this.previousArchivePath = request.dataPath;
+        if (request.dataPath && request.dataPath !== request.outputPath) this._retireArchivePath(request.dataPath);
         this.archive = archive;
         return result;
     }
@@ -269,10 +336,7 @@ class ArchiveChartHistoryStore extends ChartHistoryStore {
     }
     _memoryViewport(scope, state, name, range, width, snapshotId, seam) {
         const original = state.series.get(name);
-        if (!snapshotId) {
-            original.lastViewportUse = this.latestTick;
-            this._viewed(original, true);
-        }
+        this._touchSeries(original, snapshotId);
         const view = Object.create(this);
         const s = { ...original, parts: original.parts.slice(seam?.start || 0) };
         s.count = seam?.time === Infinity ? 0 : s.parts.reduce((n, p) => n + p.end - p.start, 0);
@@ -349,9 +413,7 @@ class ArchiveChartHistoryStore extends ChartHistoryStore {
     touchViewport(scope, names) {
         for (const name of names) {
             const s = this._scope(scope).series.get(name);
-            if (!s) continue;
-            s.lastViewportUse = this.latestTick;
-            this._viewed(s, true);
+            this._touchSeries(s, undefined);
         }
     }
     _boundary(s) {
@@ -380,18 +442,7 @@ class ArchiveChartHistoryStore extends ChartHistoryStore {
         if (!archived.length) return includePending && !!this.archive.dataPath && this.archive.indexedOffset === 0;
         return this._archivedMin(state, s, archived) < seam.time;
     }
-    async archiveViewport(scope, names, range, width, snapshotId) {
-        // Validate before any I/O, even when the requested series has no retained memory.
-        if (
-            !range ||
-            !Number.isFinite(range.min) ||
-            !Number.isFinite(range.max) ||
-            range.min > range.max ||
-            !Number.isFinite(width) ||
-            width < 1 ||
-            width > 8192
-        )
-            throw Object.assign(new Error("Invalid chart viewport"), { code: "CHART_VIEW_INVALID" });
+    _archiveRead(scope, names, range, snapshotId) {
         const state = this._source(scope, snapshotId),
             epoch = this.epochs.get(scope);
         const check = () => {
@@ -405,6 +456,177 @@ class ArchiveChartHistoryStore extends ChartHistoryStore {
             const s = state.series.get(name);
             return s && this._needsArchivePrefix(scope, state, s, range, true);
         });
+        return { state, check, needsArchive };
+    }
+    _archiveFilter(scope, state, s, a, seam, check) {
+        return {
+            scope,
+            name: s.item.name,
+            generation: state.generation || 0,
+            key: `${s.item.name} [${s.item.type}]`,
+            identity: a.identity,
+            from: s.item.historyFromMs ?? -Infinity,
+            cut: state.cutMax ?? Infinity,
+            offset: state.archiveOffset ?? Infinity,
+            memStart: seam.time,
+            check
+        };
+    }
+    _memoryRaw(state, s, range, maxPoints, seam) {
+        const name = s.item.name;
+        const tail = seam ? { ...s, parts: seam.time === Infinity ? [] : s.parts.slice(seam.start) } : s;
+        const source = this._memorySource({ ...state, series: new Map([[name, tail]]) });
+        return this._rawSpans(source.series.get(name), range, maxPoints);
+    }
+    async _readArchivedPrefixSingle(scope, state, s, archived, range, maxPoints, check, budget) {
+        let seam,
+            memory,
+            prefixes = [],
+            truncated = false;
+        // As in archiveViewport, a trim during I/O can move the seam. Keep charging the same budget.
+        do {
+            seam = this._boundary(s);
+            memory = this._memoryRaw(state, s, range, maxPoints, seam);
+            const limit = archived.length === 1 ? maxPoints - memory.count : maxPoints;
+            prefixes = [];
+            truncated = false;
+            if (limit > 0) {
+                for (const a of archived) {
+                    const filter = this._archiveFilter(scope, state, s, a, seam, check);
+                    const prefix = await this.archive.queryRaw(a, filter, range, budget, limit);
+                    check();
+                    truncated ||= prefix.truncated;
+                    if (prefix.length) prefixes.push(prefix);
+                }
+            } else {
+                const from = Math.max(range.min, s.item.historyFromMs ?? -Infinity);
+                truncated =
+                    from < seam.time &&
+                    archived.some(
+                        (a) => this.archive.bounds(a, from, state.cutMax, state.archiveOffset).min < seam.time
+                    );
+            }
+        } while (this._boundary(s).time > seam.time);
+        memory = this._memoryRaw(state, s, range, maxPoints, seam);
+        return { seam, memory, prefixes, truncated };
+    }
+    async archiveRawRange(scope, names, range, options = {}, snapshotId, budget = { bytes: 0 }) {
+        const maxPoints = this._rawLimit(range, options);
+        const { state, check, needsArchive } = this._archiveRead(scope, names, range, snapshotId);
+        if (needsArchive) await this.archive.pending;
+        check();
+        const requested = [...new Set(names)];
+        const jobs = [];
+        const batchCandidates = [];
+        for (const name of requested) {
+            const s = state.series.get(name);
+            this._touchSeries(s, snapshotId);
+            if (!s) continue;
+            const archived = this._archived(scope, state, s);
+            const needsPrefix = archived.length && this._needsArchivePrefix(scope, state, s, range, false);
+            const seam = needsPrefix ? this._boundary(s) : undefined;
+            const memory = this._memoryRaw(state, s, range, maxPoints, seam);
+            const job = { name, s, archived, seam, memory, prefixes: [], truncated: false };
+            if (seam && memory.count === maxPoints) {
+                const from = Math.max(range.min, s.item.historyFromMs ?? -Infinity);
+                job.truncated =
+                    from < seam.time &&
+                    archived.some(
+                        (a) => this.archive.bounds(a, from, state.cutMax, state.archiveOffset).min < seam.time
+                    );
+            } else if (seam) {
+                batchCandidates.push(job);
+            }
+            jobs.push(job);
+        }
+
+        if (batchCandidates.length >= 2 && this.archive.raw === ArchiveHistoryIndex.prototype.raw) {
+            const entries = [];
+            for (const job of batchCandidates) {
+                const limit = job.archived.length === 1 ? maxPoints - job.memory.count : maxPoints;
+                for (const a of job.archived) {
+                    const filter = this._archiveFilter(scope, state, job.s, a, job.seam, check);
+                    entries.push({ s: a, filter, maxPoints: limit, job });
+                }
+            }
+            const results = await this.archive.queryRawBatch(entries, range, budget);
+            check();
+            for (let i = 0; i < entries.length; i++) {
+                const job = entries[i].job;
+                const prefix = results[i];
+                job.truncated ||= prefix.truncated;
+                if (prefix.length) job.prefixes.push(prefix);
+            }
+            for (const job of batchCandidates) {
+                if (this._boundary(job.s).time > job.seam.time) {
+                    const retried = await this._readArchivedPrefixSingle(
+                        scope,
+                        state,
+                        job.s,
+                        job.archived,
+                        range,
+                        maxPoints,
+                        check,
+                        budget
+                    );
+                    job.seam = retried.seam;
+                    job.memory = retried.memory;
+                    job.prefixes = retried.prefixes;
+                    job.truncated = retried.truncated;
+                } else {
+                    job.memory = this._memoryRaw(state, job.s, range, maxPoints, job.seam);
+                }
+            }
+        } else {
+            for (const job of batchCandidates) {
+                const res = await this._readArchivedPrefixSingle(
+                    scope,
+                    state,
+                    job.s,
+                    job.archived,
+                    range,
+                    maxPoints,
+                    check,
+                    budget
+                );
+                job.seam = res.seam;
+                job.memory = res.memory;
+                job.prefixes = res.prefixes;
+                job.truncated = res.truncated;
+            }
+        }
+
+        const series = [];
+        for (const job of jobs) {
+            const merged = mergeColumnPrefixes(job.prefixes, maxPoints);
+            const raw = this._rawSeries(
+                job.s,
+                job.memory,
+                maxPoints,
+                merged,
+                job.seam && job.s.parts[job.seam.start]?.gapBefore,
+                job.truncated || !!merged?.truncated,
+                options
+            );
+            if (raw) series.push(raw);
+        }
+        check();
+        const evictedNames = snapshotId ? [] : requested.filter((name) => state.series.get(name)?.evicted);
+        return { ...this.status(scope, snapshotId), series, ...(evictedNames.length ? { evictedNames } : {}) };
+    }
+    async archiveViewport(scope, names, range, width, snapshotId) {
+        // Validate before any I/O, even when the requested series has no retained memory.
+        if (
+            !range ||
+            !Number.isFinite(range.min) ||
+            !Number.isFinite(range.max) ||
+            range.min > range.max ||
+            !Number.isFinite(width) ||
+            width < 1 ||
+            width > 8192
+        )
+            throw Object.assign(new Error("Invalid chart viewport"), { code: "CHART_VIEW_INVALID" });
+        const { state, check, needsArchive } = this._archiveRead(scope, names, range, snapshotId);
         if (needsArchive) await this.archive.pending;
         check();
         const output = [],
@@ -435,15 +657,7 @@ class ArchiveChartHistoryStore extends ChartHistoryStore {
                     const prefix = await this.archive.query(
                         a,
                         {
-                            scope,
-                            generation: state.generation || 0,
-                            key: `${s.item.name} [${s.item.type}]`,
-                            identity: a.identity,
-                            from: s.item.historyFromMs ?? -Infinity,
-                            cut: state.cutMax ?? Infinity,
-                            offset: state.archiveOffset ?? Infinity,
-                            memStart: seam.time,
-                            check,
+                            ...this._archiveFilter(scope, state, s, a, seam, check),
                             reduceColumns: true,
                             preservePoints: archived.length > 1,
                             keepWeights: archived.length > 1 || seam.time !== Infinity

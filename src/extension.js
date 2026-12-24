@@ -95,6 +95,7 @@ function activate(context) {
                       "adapterSpeedKhz",
                       "cmsisDapQuirk",
                       "dapPowerDownOnExit",
+                      "openocdFlashPreset",
                       "xrdap.spec"
                   ];
             const connectionChanged = backendKeys.some(key => event.affectsConfiguration("emberprobe." + key));
@@ -110,6 +111,7 @@ function activate(context) {
                 }
                 provider._postPeripheralDebugStatus();
                 provider._sampling.broadcastSamplingSpeedState();
+                provider.samplingFrequencyConfigurationChanged();
             } else if (connectionChanged || samplingSpeedChanged) {
                 provider._postProbeOperationStatus();
             }

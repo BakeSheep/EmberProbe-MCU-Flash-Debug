@@ -711,6 +711,16 @@ class RttTerminalService {
         if (file && file === entry.logFailed) return;
         const raw = settings.logRaw === true;
         if (entry.log && entry.log.file === file && entry.log.maxBytes === maxBytes && entry.log.raw === raw) return;
+        if (file && raw && !entry.log?.raw && entry.format === "defmt" && entry.generation !== undefined) {
+            // Decoded reads never advance the wire cursor. Skip history only on a live recording start.
+            const buffer = this._controller()
+                .status()
+                .buffers?.find((item) => item.channel === entry.channel);
+            if (buffer?.generation === entry.generation) {
+                entry.rawGeneration = buffer.generation;
+                entry.rawCursor = buffer.end;
+            }
+        }
         entry.log?.close();
         entry.log = null;
         entry.ansi.reset();

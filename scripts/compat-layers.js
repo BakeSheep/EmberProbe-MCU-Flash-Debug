@@ -84,6 +84,15 @@ const COMPAT_LAYERS = Object.freeze([
         sites: [{ file: "src/services/runtimeWatch.js", marker: "migrateLegacyRuntimePath" }]
     },
     {
+        id: "openocd-v096-target-paths",
+        purpose: "Resolves saved v0.9.6 target paths after bundled OpenOCD moved scripts into vendor directories",
+        removeIn: "1.1.0",
+        sites: [
+            { file: "src/hardware/targetDetection.js", marker: "RELOCATED_TARGETS" },
+            { file: "src/hardware/openocdLaunch.js", marker: "relocatedTarget" }
+        ]
+    },
+    {
         id: "write-trust-fail-closed",
         purpose: "Treats a write trust stored by older releases as a boolean or timestamp as untrusted",
         removeIn: null,

@@ -1,9 +1,18 @@
 "use strict";
 (function (root, factory) {
     if (typeof module === "object" && module.exports)
-        module.exports = factory(require("./chartInspection"), require("./backgroundIcon"));
-    else root.EmberProbeChart = factory(root.EmberProbeChartInspection, root.EmberProbeBackgroundIcon);
-})(globalThis, function (defaultInspection, BackgroundIcon) {
+        module.exports = factory(
+            require("./chartInspection"),
+            require("./backgroundIcon"),
+            require("./chartPrimitives")
+        );
+    else
+        root.EmberProbeChart = factory(
+            root.EmberProbeChartInspection,
+            root.EmberProbeBackgroundIcon,
+            root.EmberProbeChartPrimitives
+        );
+})(globalThis, function (defaultInspection, BackgroundIcon, primitives) {
     function exactInteger(point) {
         if (point.valueText != null && /^-?\d+$/.test(point.valueText)) return BigInt(point.valueText);
         return Number.isSafeInteger(point.v) ? BigInt(point.v) : null;
@@ -70,6 +79,7 @@
         t,
         now = 0,
         smoothY = false,
+        analysisRange = null,
         width,
         height
     }) {
@@ -122,28 +132,18 @@
             return (units < 0n ? "-" : "") + String(absolute / scale) + (fraction ? "." + fraction : "");
         }
         function drawAxisBadge(text, x, y, maxWidth, fill, stroke, align) {
-            ctx.save();
-            ctx.font = "10px " + (style.fontFamily || "sans-serif");
-            var width = Math.min(maxWidth, Math.max(34, ctx.measureText(text).width + 8)),
-                height = 17,
-                left = align === "center" ? x - width / 2 : x,
-                top = y - height / 2;
-            left = Math.max(1, Math.min((chartState.geometry?.w ?? canvas.clientWidth) - width - 1, left));
-            ctx.fillStyle = fill;
-            ctx.strokeStyle = stroke;
-            ctx.lineWidth = 1;
-            ctx.beginPath();
-            ctx.rect(left, top, width, height);
-            ctx.fill();
-            ctx.stroke();
-            ctx.beginPath();
-            ctx.rect(left + 3, top, width - 6, height);
-            ctx.clip();
-            ctx.fillStyle = stroke;
-            ctx.textAlign = align === "center" ? "center" : "left";
-            ctx.textBaseline = "middle";
-            ctx.fillText(text, align === "center" ? left + width / 2 : left + 4, y);
-            ctx.restore();
+            primitives.drawAxisBadge(
+                ctx,
+                text,
+                x,
+                y,
+                maxWidth,
+                fill,
+                stroke,
+                align,
+                chartState.geometry?.w ?? canvas.clientWidth,
+                style.fontFamily
+            );
         }
         function drawCrosshair(colors) {
             var p = chartState.pointer,
@@ -153,18 +153,7 @@
                 ratio = (p.y - g.padT) / g.ph,
                 yValue = chartState.y.max - ratio * VP.span(chartState.y),
                 yText = axisText(yValue);
-            ctx.save();
-            ctx.setLineDash([4, 3]);
-            ctx.globalAlpha = 0.72;
-            ctx.lineWidth = 1;
-            ctx.strokeStyle = colors.focus;
-            ctx.beginPath();
-            ctx.moveTo(p.x, g.padT);
-            ctx.lineTo(p.x, g.padT + g.ph);
-            ctx.moveTo(g.padL, p.y);
-            ctx.lineTo(g.padL + g.pw, p.y);
-            ctx.stroke();
-            ctx.restore();
+            primitives.drawCrosshairLines(ctx, p.x, p.y, g, colors.focus);
             drawAxisBadge(
                 formatChartTime(time),
                 p.x,
@@ -177,16 +166,9 @@
             if (!norm) drawAxisBadge(yText, 2, p.y, g.padL - 8, colors.background, colors.focus, "left");
         }
         function paint() {
-            var dpr = Math.max(1, pixelRatio || 1),
-                w = width ?? canvas.clientWidth,
-                h = height ?? canvas.clientHeight;
-            if (!w || !h) return;
-            if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
-                canvas.width = Math.round(w * dpr);
-                canvas.height = Math.round(h * dpr);
-            }
-            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-            ctx.clearRect(0, 0, w, h);
+            const size = primitives.prepareCanvas(canvas, ctx, width, height, pixelRatio);
+            if (!size) return;
+            const { dpr, w, h } = size;
             ctx.font = "10px " + (style.fontFamily || "sans-serif");
             const iconPadL =
                 prepared.origin === null
@@ -477,6 +459,61 @@
             ctx.beginPath();
             ctx.rect(padL, padT, pw, ph);
             ctx.clip();
+            if (
+                analysisRange &&
+                Number.isFinite(analysisRange.min) &&
+                Number.isFinite(analysisRange.max) &&
+                analysisRange.max >= analysisRange.min &&
+                analysisRange.max >= chartState.x.min &&
+                analysisRange.min <= chartState.x.max
+            ) {
+                const x0 = padL + Math.max(0, (analysisRange.min - chartState.x.min) * pxPerMs);
+                const x1 = padL + Math.min(pw, (analysisRange.max - chartState.x.min) * pxPerMs);
+                const bandW = Math.max(1, x1 - x0);
+                ctx.save();
+                if (bandW >= pw * 0.97) {
+                    ctx.fillStyle = focus;
+                    ctx.globalAlpha = 0.24;
+                    ctx.fillRect(padL, padT, pw, 2.5);
+                } else {
+                    ctx.fillStyle = focus;
+                    ctx.globalAlpha = 0.08;
+                    ctx.fillRect(x0, padT, bandW, ph);
+                    ctx.strokeStyle = focus;
+                    ctx.globalAlpha = 0.55;
+                    ctx.lineWidth = 1;
+                    ctx.setLineDash([4, 3]);
+                    ctx.beginPath();
+                    if (analysisRange.min >= chartState.x.min) {
+                        ctx.moveTo(x0, padT);
+                        ctx.lineTo(x0, padT + ph);
+                    }
+                    if (analysisRange.max <= chartState.x.max) {
+                        ctx.moveTo(x1, padT);
+                        ctx.lineTo(x1, padT + ph);
+                    }
+                    ctx.stroke();
+                }
+                ctx.setLineDash([]);
+                ctx.font = "600 9px " + fontFam;
+                const tag = "FFT";
+                const tw = ctx.measureText(tag).width + 8;
+                const tx = Math.max(padL + 3, Math.min(x0 + 3, padL + pw - tw - 3));
+                const ty = padT + 4;
+                ctx.fillStyle = background;
+                ctx.globalAlpha = 0.86;
+                ctx.fillRect(tx, ty, tw, 13);
+                ctx.strokeStyle = focus;
+                ctx.globalAlpha = 0.6;
+                ctx.lineWidth = 1;
+                ctx.strokeRect(tx, ty, tw, 13);
+                ctx.fillStyle = focus;
+                ctx.globalAlpha = 0.95;
+                ctx.textAlign = "left";
+                ctx.textBaseline = "middle";
+                ctx.fillText(tag, tx + 4, ty + 6.5);
+                ctx.restore();
+            }
             chartState.curveGeometry.value
                 .slice()
                 .sort((a, b) => Number(a.name === selected) - Number(b.name === selected))
@@ -534,6 +571,7 @@
                     }
                 });
             ctx.restore();
+            primitives.drawAxisHover(ctx, chartState.hoverAxis, chartState.geometry, focus, dpr);
             drawCrosshair({ background: background, focus: focus });
             const pointsEl = $("points"),
                 rangeEl = $("range"),

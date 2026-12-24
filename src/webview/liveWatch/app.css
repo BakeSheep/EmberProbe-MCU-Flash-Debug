@@ -141,14 +141,6 @@ input[type="number"] {
     text-transform: uppercase;
     white-space: nowrap;
 }
-.badge {
-    margin-left: 6px;
-    padding: 0 6px;
-    border-radius: 9px;
-    color: var(--vscode-badge-foreground);
-    background: var(--vscode-badge-background);
-    font-size: 10px;
-}
 .side-head #rate {
     min-width: 0;
     margin-left: auto;
@@ -157,7 +149,11 @@ input[type="number"] {
     text-overflow: ellipsis;
     white-space: nowrap;
     color: var(--vscode-descriptionForeground);
+    font-family: var(--vscode-editor-font-family);
     font-size: 10px;
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum";
+    font-variant-ligatures: none;
 }
 .empty {
     padding: 30px 15px;
@@ -483,7 +479,10 @@ body.debug-stale .member-value {
     background: var(--vscode-focusBorder);
 }
 .layout.side-collapsed {
-    grid-template-columns: 0 9px minmax(0, 1fr);
+    grid-template-columns: 0 minmax(0, 1fr);
+}
+.layout.side-collapsed > .side-splitter {
+    display: none;
 }
 .layout.side-collapsed .side {
     visibility: hidden;
@@ -1391,11 +1390,36 @@ input[type="number"]::-webkit-outer-spin-button {
     opacity: 0.42;
     pointer-events: none;
 }
-#timeWindow {
+.time-window-control {
+    display: inline-flex;
     flex: none;
+}
+#timeWindowTrigger {
+    display: inline-flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
     height: 26px;
-    padding-block: 0;
+    min-width: 66px;
+    padding: 0 8px;
     border-radius: 4px;
+    color: var(--vscode-foreground);
+    border-color: var(--vscode-widget-border, var(--vscode-panel-border, rgba(128, 128, 128, 0.35)));
+    white-space: nowrap;
+    user-select: none;
+}
+#timeWindowTrigger:hover,
+#timeWindowTrigger[aria-expanded="true"] {
+    background: var(--vscode-toolbar-hoverBackground, color-mix(in srgb, var(--vscode-foreground) 10%, transparent));
+}
+#timeWindowTrigger:focus-visible {
+    outline: 1px solid var(--vscode-focusBorder);
+    outline-offset: -1px;
+}
+.time-window-caret {
+    font-size: 10px;
+    opacity: 0.78;
+    line-height: 1;
 }
 #chartTimeline {
     flex: 1;
@@ -1411,7 +1435,7 @@ input[type="number"]::-webkit-outer-spin-button {
         grid-template-columns: minmax(0, 1fr) auto;
         gap: 4px 8px;
     }
-    #timeWindow {
+    .time-window-control {
         max-width: 100%;
         justify-self: start;
     }
@@ -3311,6 +3335,11 @@ input[type="number"]::-webkit-outer-spin-button {
     text-align: left;
     white-space: nowrap;
 }
+.chart-fit-menu > button[aria-selected="true"] {
+    border-color: var(--vscode-focusBorder);
+    color: var(--vscode-foreground);
+    background: color-mix(in srgb, var(--vscode-focusBorder) 14%, transparent);
+}
 #chart:focus-visible {
     outline: 1px solid var(--vscode-focusBorder);
     outline-offset: -1px;
@@ -3354,4 +3383,900 @@ input[type="number"]::-webkit-outer-spin-button {
 #sideToggle:after {
     top: 8px;
     bottom: 8px;
+}
+
+.fft-toggle {
+    padding: 0 10px;
+    border-color: var(--vscode-widget-border, var(--vscode-panel-border, rgba(128, 128, 128, 0.35)));
+    font-weight: 500;
+    line-height: 1;
+    transition:
+        background-color 140ms,
+        border-color 140ms,
+        color 140ms;
+}
+.fft-toggle:hover {
+    background: var(--vscode-toolbar-hoverBackground, color-mix(in srgb, var(--vscode-foreground) 10%, transparent));
+}
+.fft-toggle[aria-pressed="true"] {
+    color: var(--vscode-button-foreground);
+    background: var(--vscode-button-background);
+    border-color: var(--vscode-button-background);
+}
+.fft-toggle[aria-pressed="true"]:hover {
+    background: var(--vscode-button-hoverBackground);
+}
+.chart-wrap {
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+}
+.chart-time-pane {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+    border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
+    border-radius: 12px;
+    overflow: hidden;
+    background: var(--vscode-editor-background);
+}
+.chart-head {
+    flex: none;
+    height: 32px;
+    gap: 8px;
+    padding: 0 8px 0 12px;
+    border-bottom: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
+    background: color-mix(in srgb, var(--vscode-editor-background) 92%, var(--vscode-sideBar-background) 8%);
+    color: var(--vscode-descriptionForeground);
+    font-size: 11px;
+    overflow: hidden;
+}
+.chart-head strong {
+    flex: none;
+    font-size: 11px;
+    font-weight: 650;
+    letter-spacing: 0.04em;
+    color: var(--vscode-foreground);
+    white-space: nowrap;
+}
+.chart-head #range {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--vscode-editor-font-family);
+    font-size: 10.5px;
+    line-height: 1.2;
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum";
+    font-variant-ligatures: none;
+}
+.chart-head #points {
+    flex: none;
+    min-width: 13ch;
+    text-align: right;
+    white-space: nowrap;
+    font-family: var(--vscode-editor-font-family);
+    font-size: 10.5px;
+    line-height: 1.2;
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum";
+    font-variant-ligatures: none;
+}
+.chart-head #chartViewStatus {
+    margin-left: 0;
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--vscode-editor-font-family);
+    font-size: 10.5px;
+    line-height: 1.2;
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum";
+    font-variant-ligatures: none;
+}
+.chart-head-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex: none;
+    margin-left: 4px;
+}
+.chart-head-actions > button {
+    height: 22px;
+    padding: 0 8px;
+    border-radius: 4px;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1;
+    white-space: nowrap;
+    transition:
+        background-color 120ms,
+        border-color 120ms,
+        color 120ms;
+}
+.chart-head-actions > button.ghost {
+    border-color: var(--vscode-widget-border, var(--vscode-panel-border, rgba(128, 128, 128, 0.35)));
+}
+.chart-head-actions > button.ghost:hover {
+    background: var(--vscode-toolbar-hoverBackground, color-mix(in srgb, var(--vscode-foreground) 10%, transparent));
+}
+.chart-head-actions > #norm[aria-pressed="true"] {
+    color: var(--vscode-button-foreground);
+    background: var(--vscode-button-background);
+    border-color: var(--vscode-button-background);
+}
+.chart-head-actions > #norm[aria-pressed="true"]:hover {
+    background: var(--vscode-button-hoverBackground);
+}
+.chart-head-actions > button:focus-visible {
+    outline: 1px solid var(--vscode-focusBorder);
+    outline-offset: -1px;
+}
+#chartWrap.fft-open {
+    min-height: 0;
+    overflow: hidden;
+}
+#chartWrap.fft-open .chart-time-pane {
+    flex: 1 1 0;
+    min-height: 160px;
+}
+#chartWrap.fft-open #chartStage {
+    min-height: 80px;
+    flex: 1 1 0;
+}
+/* Keep the time canvas measurable for viewport updates while maximized. */
+#chartWrap.fft-maximized .chart-time-pane {
+    position: absolute;
+    inset: 0;
+    visibility: hidden;
+    pointer-events: none;
+}
+#fftSplitter {
+    position: relative;
+    flex: none;
+    height: 12px;
+    cursor: ns-resize;
+    touch-action: none;
+    background: transparent;
+}
+#fftSplitter::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 34px;
+    height: 3px;
+    border-radius: 2px;
+    transform: translate(-50%, -50%);
+    background: color-mix(in srgb, var(--vscode-foreground) 22%, transparent);
+    transition:
+        background-color 140ms,
+        width 140ms;
+}
+#fftSplitter:hover::after,
+#fftSplitter:focus-visible::after {
+    width: 48px;
+    background: var(--vscode-focusBorder);
+}
+#fftSplitter:focus-visible {
+    outline: none;
+    border-radius: 4px;
+    background-color: color-mix(in srgb, var(--vscode-focusBorder) 14%, transparent);
+}
+#fftPane:not([hidden]) {
+    display: flex;
+    flex-direction: column;
+    flex: 0 0 var(--fft-height, 46%);
+    min-height: 140px;
+    border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
+    border-radius: 12px;
+    overflow: hidden;
+    background: var(--vscode-editor-background);
+}
+.fft-maximized #fftPane:not([hidden]) {
+    flex: 1 1 auto;
+    min-height: 0;
+}
+.fft-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: none;
+    height: 32px;
+    padding: 0 8px 0 12px;
+    border-bottom: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
+    background: color-mix(in srgb, var(--vscode-editor-background) 92%, var(--vscode-sideBar-background) 8%);
+    font-size: 11px;
+    overflow: hidden;
+}
+.fft-title {
+    flex: none;
+    font-size: 11px;
+    font-weight: 650;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--vscode-foreground);
+}
+.fft-quick {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex: none;
+}
+.fft-seg {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px;
+    border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, rgba(128, 128, 128, 0.3)));
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--vscode-foreground) 4%, transparent);
+}
+.fft-seg > button {
+    height: 20px;
+    min-width: 0;
+    padding: 0 7px;
+    border: 0;
+    border-radius: 3px;
+    color: var(--vscode-descriptionForeground);
+    background: transparent;
+    font-size: 11px;
+    line-height: 1;
+    white-space: nowrap;
+    transition:
+        background-color 120ms,
+        color 120ms;
+}
+.fft-seg > button:hover {
+    color: var(--vscode-foreground);
+    background: color-mix(in srgb, var(--vscode-foreground) 8%, transparent);
+}
+.fft-seg > button[aria-pressed="true"] {
+    color: var(--vscode-button-foreground);
+    background: var(--vscode-button-background);
+}
+.fft-seg > button:focus-visible {
+    outline: 1px solid var(--vscode-focusBorder);
+    outline-offset: -1px;
+}
+.fft-telemetry {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 1 1 0;
+    min-width: 0;
+    overflow: hidden;
+}
+.fft-summary {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--vscode-descriptionForeground);
+    font-family: var(--vscode-editor-font-family);
+    font-size: 10.5px;
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum";
+    font-variant-ligatures: none;
+    white-space: nowrap;
+}
+.fft-summary .fft-stat {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    flex: none;
+    white-space: nowrap;
+}
+.fft-summary .fft-stat b {
+    display: inline-block;
+    text-align: right;
+    font-weight: 600;
+    color: var(--vscode-foreground);
+    white-space: nowrap;
+}
+.fft-summary .fft-stat-p1 b,
+.fft-summary .fft-stat-df b {
+    min-width: 10ch;
+}
+.fft-summary .fft-stat-fs b {
+    min-width: 9ch;
+}
+.fft-summary .fft-stat-mn b {
+    min-width: 11ch;
+}
+.fft-summary .fft-sep {
+    flex: none;
+    opacity: 0.4;
+}
+.fft-warnings:not([hidden]) {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    flex: none;
+}
+.fft-warning-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    height: 20px;
+    padding: 0 6px;
+    border: 1px solid color-mix(in srgb, var(--vscode-panel-border, #888) 70%, transparent);
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--vscode-foreground) 7%, transparent);
+    color: var(--vscode-descriptionForeground);
+    font-size: 10px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+    white-space: nowrap;
+}
+.fft-warning-badge:hover {
+    color: var(--vscode-foreground);
+    background: color-mix(in srgb, var(--vscode-foreground) 13%, transparent);
+}
+.fft-warning-badge.warning {
+    color: var(--vscode-editorWarning-foreground);
+    background: color-mix(in srgb, var(--vscode-editorWarning-foreground) 12%, var(--vscode-editor-background));
+    border-color: color-mix(in srgb, var(--vscode-editorWarning-foreground) 48%, transparent);
+}
+.fft-warning-badge svg {
+    width: 11px;
+    height: 11px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+.fft-warning-popover {
+    position: fixed;
+    z-index: 1001;
+    max-width: min(320px, calc(calc(100 * var(--emberprobe-vw, 1vw)) - 16px));
+    padding: 6px 8px;
+    border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
+    border-radius: 6px;
+    background: var(
+        --vscode-editorHoverWidget-background,
+        var(--vscode-editorWidget-background, var(--vscode-editor-background))
+    );
+    box-shadow: 0 6px 18px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.28));
+    font-size: 11px;
+    line-height: 1.45;
+    color: var(--vscode-foreground);
+}
+.fft-warning-popover[hidden] {
+    display: none;
+}
+.fft-warning-item {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    padding: 2px 0;
+}
+.fft-warning-item::before {
+    content: "•";
+    flex: none;
+    color: var(--vscode-descriptionForeground);
+}
+.fft-warning-item.warning {
+    color: var(--vscode-editorWarning-foreground);
+}
+.fft-warning-item.warning::before {
+    color: var(--vscode-editorWarning-foreground);
+}
+.fft-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex: none;
+}
+.fft-action-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 1px;
+    height: 24px;
+    padding: 1px;
+    border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, rgba(128, 128, 128, 0.35)));
+    border-radius: 4px;
+}
+.fft-focus-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex: 0 1 auto;
+    height: 22px;
+    max-width: 156px;
+    min-width: 0;
+    padding: 0 7px;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    color: var(--vscode-foreground);
+    background: transparent;
+    font-family: var(--vscode-editor-font-family);
+    font-size: 10.5px;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+        background-color 120ms,
+        border-color 120ms,
+        color 120ms;
+}
+.fft-focus-btn:hover:not(:disabled),
+.fft-focus-btn[aria-expanded="true"] {
+    background: var(--vscode-toolbar-hoverBackground, color-mix(in srgb, var(--vscode-foreground) 10%, transparent));
+    border-color: var(--vscode-widget-border, var(--vscode-panel-border, rgba(128, 128, 128, 0.35)));
+}
+.fft-focus-btn:disabled {
+    opacity: 1;
+    color: var(--vscode-descriptionForeground);
+    padding-inline: 4px;
+    cursor: default;
+}
+.fft-focus-btn:disabled .fft-focus-chevron {
+    display: none;
+}
+.fft-focus-btn:focus-visible {
+    outline: 1px solid var(--vscode-focusBorder);
+    outline-offset: -1px;
+}
+.fft-focus-dot {
+    flex: none;
+    width: 7px;
+    height: 13px;
+    border-radius: 2px;
+}
+.fft-focus-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.fft-focus-chevron {
+    flex: none;
+    width: 12px;
+    height: 12px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.4;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    opacity: 0.72;
+}
+.fft-focus-popup {
+    position: fixed;
+    z-index: 1000;
+    min-width: 180px;
+    max-width: min(320px, calc(calc(100 * var(--emberprobe-vw, 1vw)) - 16px));
+    max-height: min(260px, calc(calc(100 * var(--emberprobe-vh, 1vh)) - 16px));
+    overflow-y: auto;
+    padding: 4px;
+    border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
+    border-radius: 8px;
+    background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+    box-shadow: 0 8px 24px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.3));
+}
+.fft-focus-popup[hidden] {
+    display: none;
+}
+.fft-focus-option {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    width: 100%;
+    padding: 5px 8px;
+    border: 0;
+    border-radius: 5px;
+    color: var(--vscode-foreground);
+    background: transparent;
+    font-family: var(--vscode-editor-font-family);
+    font-size: 11px;
+    line-height: 1.3;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color 120ms;
+}
+.fft-focus-option:hover {
+    background: var(--vscode-list-hoverBackground, color-mix(in srgb, var(--vscode-foreground) 8%, transparent));
+}
+.fft-focus-option[aria-selected="true"] {
+    background: color-mix(in srgb, var(--vscode-focusBorder) 14%, transparent);
+    font-weight: 600;
+}
+.fft-focus-option:focus-visible {
+    outline: 1px solid var(--vscode-focusBorder);
+    outline-offset: -1px;
+}
+.fft-focus-option-name {
+    flex: 1 1 0;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.fft-focus-check {
+    flex: none;
+    width: 12px;
+    color: var(--vscode-focusBorder);
+    font-size: 11px;
+    text-align: center;
+}
+.fft-icon-btn {
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    color: var(--vscode-descriptionForeground);
+    background: transparent;
+    transition:
+        background-color 120ms,
+        color 120ms,
+        border-color 120ms;
+}
+.fft-settings-btn {
+    border-color: var(--vscode-widget-border, var(--vscode-panel-border, rgba(128, 128, 128, 0.35)));
+}
+.fft-action-group > .fft-icon-btn {
+    width: 22px;
+    height: 20px;
+    border: 0;
+    border-radius: 3px;
+}
+.fft-icon-btn:hover {
+    color: var(--vscode-foreground);
+    background: var(--vscode-toolbar-hoverBackground, color-mix(in srgb, var(--vscode-foreground) 10%, transparent));
+}
+.fft-icon-btn[aria-pressed="true"],
+.fft-icon-btn[aria-expanded="true"] {
+    color: var(--vscode-foreground);
+    background: color-mix(in srgb, var(--vscode-focusBorder) 18%, transparent);
+    border-color: color-mix(in srgb, var(--vscode-focusBorder) 55%, transparent);
+}
+.fft-icon-btn:focus-visible {
+    outline: 1px solid var(--vscode-focusBorder);
+    outline-offset: -1px;
+}
+.fft-icon-btn svg {
+    width: 15px;
+    height: 15px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.3;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+#fftMaximize .icon-restore {
+    display: none;
+}
+.fft-maximized #fftMaximize .icon-max {
+    display: none;
+}
+.fft-maximized #fftMaximize .icon-restore {
+    display: block;
+}
+.fft-stage {
+    position: relative;
+    flex: 1 1 0;
+    min-height: 108px;
+    overflow: hidden;
+}
+#fftCanvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    touch-action: none;
+    cursor: default;
+}
+#fftCanvas:focus-visible {
+    outline: 1px solid var(--vscode-focusBorder);
+    outline-offset: -1px;
+}
+.fft-marker-hud:not([hidden]) {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 24px;
+    padding: 2px 8px 2px 10px;
+    border-bottom: 1px solid color-mix(in srgb, var(--vscode-panel-border, #888) 55%, transparent);
+    background: color-mix(in srgb, var(--vscode-focusBorder) 7%, var(--vscode-editor-background));
+    font: 10.5px/1.35 var(--vscode-editor-font-family);
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum";
+    font-variant-ligatures: none;
+    color: var(--vscode-foreground);
+}
+.fft-marker-items {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 9px;
+    flex: 1 1 0;
+    min-width: 0;
+}
+.fft-marker-tag {
+    font-weight: 650;
+    color: var(--vscode-focusBorder);
+}
+.fft-marker-delta {
+    padding-left: 9px;
+    border-left: 1px solid color-mix(in srgb, var(--vscode-panel-border, #888) 65%, transparent);
+    color: var(--vscode-foreground);
+}
+.fft-marker-clear {
+    flex: none;
+    margin-left: auto;
+    display: grid;
+    place-items: center;
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    border: 0;
+    border-radius: 3px;
+    color: var(--vscode-descriptionForeground);
+    background: transparent;
+    font-size: 13px;
+    line-height: 1;
+}
+.fft-marker-clear:hover {
+    color: var(--vscode-foreground);
+    background: var(--vscode-toolbar-hoverBackground, color-mix(in srgb, var(--vscode-foreground) 12%, transparent));
+}
+#fftEmpty:not([hidden]) {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    padding: 12px;
+    color: var(--vscode-descriptionForeground);
+    font-size: 12px;
+    text-align: center;
+    pointer-events: none;
+}
+.fft-tooltip {
+    position: absolute;
+    z-index: 3;
+    pointer-events: none;
+    max-width: min(320px, 88%);
+    max-height: calc(100% - 8px);
+    overflow: hidden;
+    padding: 5px 8px;
+    border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
+    border-radius: 5px;
+    background: var(
+        --vscode-editorHoverWidget-background,
+        var(--vscode-editorWidget-background, var(--vscode-editor-background))
+    );
+    box-shadow: 0 4px 14px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.25));
+    font: 11px/1.45 var(--vscode-editor-font-family);
+    font-variant-numeric: tabular-nums;
+}
+.fft-tooltip-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 3px;
+    padding-bottom: 3px;
+    border-bottom: 1px solid color-mix(in srgb, var(--vscode-panel-border, #888) 45%, transparent);
+    color: var(--vscode-foreground);
+    font-weight: 600;
+    white-space: nowrap;
+}
+.fft-tooltip-snap {
+    padding: 0 4px;
+    border-radius: 3px;
+    font-size: 9.5px;
+    font-weight: 600;
+    color: var(--vscode-button-foreground);
+    background: var(--vscode-focusBorder);
+}
+.fft-tooltip-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    align-items: baseline;
+    gap: 8px;
+    padding: 1px 0 1px 6px;
+    border-left: 2.5px solid transparent;
+    white-space: nowrap;
+}
+.fft-tooltip-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--vscode-foreground);
+}
+.fft-tooltip-val {
+    font-weight: 600;
+    color: var(--vscode-foreground);
+}
+.fft-tooltip-sub {
+    color: var(--vscode-descriptionForeground);
+    font-size: 10px;
+}
+.fft-settings-popup {
+    position: fixed;
+    z-index: 1000;
+    width: min(296px, calc(calc(100 * var(--emberprobe-vw, 1vw)) - 16px));
+    max-height: calc(calc(100 * var(--emberprobe-vh, 1vh)) - 16px);
+    overflow-y: auto;
+    padding: 8px;
+    border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
+    border-radius: 8px;
+    background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+    box-shadow: 0 8px 24px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.3));
+    font-size: 12px;
+}
+.fft-settings-popup[hidden] {
+    display: none;
+}
+.fft-settings-section + .fft-settings-section {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid color-mix(in srgb, var(--vscode-panel-border, #888) 45%, transparent);
+}
+.fft-settings-heading {
+    margin: 0 0 6px 2px;
+    color: var(--vscode-descriptionForeground);
+    font-size: 10px;
+    font-weight: 650;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+}
+.fft-settings-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-height: 28px;
+    padding: 2px 4px;
+    border-radius: 5px;
+}
+.fft-settings-row label {
+    color: var(--vscode-foreground);
+    font-size: 12px;
+    white-space: nowrap;
+}
+.fft-settings-row select {
+    min-width: 112px;
+    height: 24px;
+    padding: 0 6px;
+    border-radius: 4px;
+    font-size: 11.5px;
+}
+.fft-settings-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+}
+.fft-settings-inline select {
+    min-width: 82px;
+}
+.fft-clear-hold {
+    height: 24px;
+    padding: 0 7px;
+    border-radius: 4px;
+    font-size: 11px;
+    line-height: 1;
+}
+.fft-settings-switch {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 28px;
+    padding: 4px 6px;
+    border-radius: 5px;
+    color: var(--vscode-foreground);
+    cursor: pointer;
+    transition: background-color 120ms;
+}
+.fft-settings-switch:hover {
+    background: color-mix(in srgb, var(--vscode-foreground) 6%, transparent);
+}
+.fft-settings-switch .switch {
+    position: relative;
+    flex: none;
+    width: 30px;
+    height: 17px;
+    margin: 0;
+    padding: 0;
+    border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, #8886));
+    border-radius: 9px;
+    background: color-mix(in srgb, var(--vscode-foreground) 18%, transparent);
+    appearance: none;
+    cursor: pointer;
+    transition:
+        background-color 140ms,
+        border-color 140ms;
+}
+.fft-settings-switch .switch::before {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    background: var(--vscode-foreground);
+    opacity: 0.85;
+    transition:
+        transform 140ms,
+        background-color 140ms;
+}
+.fft-settings-switch .switch:checked {
+    border-color: var(--vscode-button-background);
+    background: var(--vscode-button-background);
+}
+.fft-settings-switch .switch:checked::before {
+    background: var(--vscode-button-foreground);
+    opacity: 1;
+    transform: translateX(13px);
+}
+.fft-settings-switch .switch:focus-visible {
+    outline: 1px solid var(--vscode-focusBorder);
+    outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+    .fft-toggle,
+    .chart-head-actions > button,
+    #fftSplitter::after,
+    .fft-seg > button,
+    .fft-icon-btn,
+    .fft-focus-btn,
+    .fft-focus-option,
+    .fft-settings-switch,
+    .fft-settings-switch .switch,
+    .fft-settings-switch .switch::before {
+        transition: none;
+    }
+}
+@container waveform-pane (max-width: 820px) {
+    .fft-head {
+        gap: 6px;
+        padding: 0 6px 0 10px;
+    }
+    .fft-summary .fft-stat-secondary {
+        display: none;
+    }
+}
+@container waveform-pane (max-width: 680px) {
+    .fft-focus-name {
+        display: none;
+    }
+}
+@container waveform-pane (max-width: 600px) {
+    .fft-summary .fft-stat-df {
+        display: none;
+    }
+    .chart-head #chartViewStatus {
+        display: none;
+    }
+}
+@container waveform-pane (max-width: 520px) {
+    .fft-summary {
+        display: none;
+    }
+    .fft-seg > button {
+        padding: 0 5px;
+        font-size: 10.5px;
+    }
+}
+@container waveform-pane (max-width: 430px) {
+    .chart-head {
+        gap: 5px;
+        height: auto;
+        min-height: 32px;
+        padding-block: 4px;
+        flex-wrap: wrap;
+    }
+    .fft-title {
+        display: none;
+    }
 }

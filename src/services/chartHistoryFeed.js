@@ -75,6 +75,7 @@ class ChartHistoryFeed {
         const scope = this.host._debugSamplingScope(entry.watchKey);
         const revision = Math.max((entry.historyRevision || 0) + 1, requestedRevision);
         const cutoff = this._currentSampleCutoff(entry, scope);
+        const wasLimited = !!archive.limitReached;
         const needsRecovery = !!(history?.failed && !history.disposed && !this.host._shutdownPromise);
         this.resetWarnings();
         this.discardAppend(entry);
@@ -90,26 +91,47 @@ class ChartHistoryFeed {
         entry._batchTimer = null;
         entry._pendingScalars = [];
         entry._pendingComposites = [];
+        const clearTask =
+            history && !history.failed ? history.request("clear", [scope, archive.generations?.get(scope) || 0]) : null;
+        const reclaimTask = archive.reclaimCleared?.(clearTask);
+        clearTask?.catch(() => {});
+        reclaimTask?.catch(() => {});
+        let clearError = null;
         try {
-            if (history && !history.failed) {
-                await history.request("clear", [scope, archive.generations?.get(scope) || 0]);
-                if (entry.historyRevision === revision) {
-                    entry._historyRecoveryReady = true;
-                    entry._historyRestoreGapTick = null;
+            if (clearTask) {
+                try {
+                    await clearTask;
+                    if (entry.historyRevision === revision) {
+                        entry._historyRecoveryReady = true;
+                        entry._historyRestoreGapTick = null;
+                    }
+                } catch (error) {
+                    clearError = error;
                 }
             }
-            await archive.reclaimCleared?.();
+            await reclaimTask;
+            if (clearError) throw clearError;
         } finally {
-            if (!entry.disposed && entry.historyRevision === revision)
+            if (archive.dataPath !== undefined) {
+                history?.archiveProgress?.(
+                    {
+                        dataPath: archive.dataPath,
+                        bytes: archive.indexedBytes,
+                        limited: archive.limitReached || !!archive.failed
+                    },
+                    true
+                );
+            }
+            const limited = !!(archive.limitReached || archive.failed);
+            const budget = this.host._samplingArchiveBudget?.();
+            if (budget) {
+                const message = { type: "archiveBudget", archive: budget, limitCleared: wasLimited && !limited };
+                if (this.host._postLive) this.host._postLive(message);
+                else if (!entry.disposed && entry.historyRevision === revision) entry.post(message);
+            }
+            if (!entry.disposed && entry.historyRevision === revision) {
                 entry.post({ type: "samplingHistoryCleared", historyRevision: revision });
-            history?.archiveProgress?.(
-                {
-                    dataPath: archive.dataPath,
-                    bytes: archive.indexedBytes,
-                    limited: archive.limitReached || !!archive.failed
-                },
-                true
-            );
+            }
             if (needsRecovery && history?.failed) void this.recover();
         }
         return revision;

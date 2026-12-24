@@ -108,6 +108,94 @@ scenario("Ignore obsolete intervals and read the effective frequency", () => {
     assert.strictEqual(intervals.at(-1), 5, "apply the runtime rate before workspace persistence finishes");
     finishSave();
     await saving;
+
+    await scenario(
+        "Rates above 200 Hz persist in workspace preferences and clamp only on 200 Hz backends",
+        async () => {
+            const store = new Map();
+            const probeState = {
+                get: (key) => store.get(key),
+                update: async (key, value) => store.set(key, value)
+            };
+            const highLimit = {
+                minFrequencyHz: 0.1,
+                maxFrequencyHz: 100000,
+                minIntervalMs: 0.01,
+                maxIntervalMs: 10000
+            };
+            const lowLimit = {
+                minFrequencyHz: 0.1,
+                maxFrequencyHz: 200,
+                minIntervalMs: 5,
+                maxIntervalMs: 10000
+            };
+            let activeLimits = highLimit;
+            const localSettings = new Map();
+            const localVscode = {
+                ConfigurationTarget: { Workspace: 2 },
+                workspace: {
+                    getConfiguration: () => ({
+                        get: (key, fallback) => localSettings.get(key) ?? fallback,
+                        inspect: (key) => ({ workspaceValue: localSettings.get(key) }),
+                        update: async (key, value) => localSettings.set(key, value)
+                    })
+                }
+            };
+            bindFrontendSettings(localVscode, probeState);
+            const HighProvider = loadProvider(localVscode);
+            const high = Object.create(HighProvider.prototype);
+            const sentIntervals = [];
+            high._backendRouter = { samplingLimits: () => activeLimits };
+            high._sampling.session = { setIntervalMs: (interval) => sentIntervals.push(interval) };
+            high._livePanels = new Map();
+
+            assert.strictEqual(await high._sampling.saveFrequency(1250), 1250);
+            assert.strictEqual(high._sampling.frequencyHz, 1250);
+            assert.strictEqual(high._sampling.intervalMs, 0.8);
+            assert.strictEqual(sentIntervals.at(-1), 0.8);
+            assert.strictEqual(store.get("mcu.preference.sampleFrequencyHz"), 1250);
+            assert.strictEqual(localSettings.size, 0, "workspace settings.json stays untouched");
+
+            activeLimits = lowLimit;
+            high.samplingFrequencyConfigurationChanged();
+            assert.strictEqual(high._sampling.frequencyHz, 200);
+            assert.strictEqual(high._sampling.intervalMs, 5);
+            assert.strictEqual(store.get("mcu.preference.sampleFrequencyHz"), 1250);
+
+            activeLimits = highLimit;
+            high.samplingFrequencyConfigurationChanged();
+            assert.strictEqual(high._sampling.frequencyHz, 1250);
+            assert.strictEqual(high._sampling.intervalMs, 0.8);
+
+            const { createLivePanelHandler } = require("../src/controllers/livePanelRoutes");
+            const panelMessages = [];
+            const readyHost = {
+                _seriesStyleStore: { styles: {} },
+                _chartBackgroundState: () => ({ type: "chartBackground" }),
+                chartBackground: () => ({ ready: () => {} }),
+                _sampling: {
+                    unlimitedState: () => ({ type: "liveUnlimited", enabled: false }),
+                    pointerState: () => ({ type: "pointerSampling", expandedOnly: true }),
+                    samplingSpeedState: () => ({ type: "samplingSpeedConfig", limits: highLimit }),
+                    frequencyHz: 1250,
+                    intervalMs: 0.8,
+                    session: null
+                },
+                _curveVisibility: () => [],
+                _syncGraphTarget: () => {}
+            };
+            const handler = createLivePanelHandler(
+                readyHost,
+                { panelId: 1, watchKey: "k", post: (m) => panelMessages.push(m) },
+                localVscode
+            );
+            await handler({ type: "ready", panelId: 1 });
+            assert.deepStrictEqual(
+                panelMessages.find((m) => m.type === "liveFrequency"),
+                { type: "liveFrequency", frequencyHz: 1250, intervalMs: 0.8 }
+            );
+        }
+    );
     console.log("Sampling frequency conversion and workspace persistence tests passed");
 })().catch((error) => {
     console.error(error);

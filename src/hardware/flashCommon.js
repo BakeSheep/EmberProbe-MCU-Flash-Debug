@@ -4,6 +4,7 @@ const fs = require("fs");
 const { canonicalFileSync } = require("../fileIdentity");
 const { detectProbe, probeFromText } = require("./probeDetection");
 const {
+    discoverTargetConfigs,
     isSafeCfgPath,
     matchesOpenOcdExecutable,
     resolveExecutablePath,
@@ -17,7 +18,7 @@ const { MIN_OPENOCD_VERSION, parseVersion: parseOpenOcdVersion, checkCompatibili
 const { normalizeProbeSerial, normalizeAdapterSpeed } = require("./probeConnection");
 const { prepareProbeConnection } = require("./probePreflight");
 const { isTcpBackend } = require("./probeSpeedPolicy");
-const { flashBridgeTimeoutMs } = require("./openocdFlash");
+const { assertFlashTarget, flashBridgeTimeoutMs } = require("./openocdFlash");
 const { listProbes } = require("./probeInventory");
 const targets = require("./targetDetection");
 const { normalizeNativeFlashChip, nativeFlashOptionsMatch, nativeFlashSpeed } = require("./native-flash-options");
@@ -373,6 +374,8 @@ async function preflight(options, deps = {}) {
     const inferred = !target || !elf ? inferTargetDetails(root) : null;
     if (!target) {
         target = inferred.target;
+        if (!target && openocd && inferred.boardTarget && discoverTargetConfigs(openocd).includes(inferred.boardTarget))
+            target = inferred.boardTarget;
         sources.target = target ? "auto" : "none";
         if (!target && inferred.candidates.length > 1)
             notes.push(`Multiple MCU targets detected (${inferred.candidates.join(", ")}). Specify target explicitly.`);
@@ -418,7 +421,8 @@ async function preflight(options, deps = {}) {
     let backendKind;
     if (openocd && target && probe) {
         try {
-            resolveOpenOcdLaunch(openocd, probe, target, transport);
+            const launch = resolveOpenOcdLaunch(openocd, probe, target, transport);
+            if (options.program) assertFlashTarget(launch.executable, target);
             const connection = await prepareProbeConnection(
                 {
                     openocd,
@@ -429,6 +433,7 @@ async function preflight(options, deps = {}) {
                     adapterSpeedKhz,
                     cmsisDapQuirk: config?.cmsisDapQuirk,
                     dapPowerDownOnExit: config?.dapPowerDownOnExit,
+                    openocdFlashPreset: config?.openocdFlashPreset,
                     // Bridge snapshots carry the v3 workspace selection; older ones only the v1/v2 record.
                     successfulConnection: config?.selectedProbe || config?.successfulConnection
                 },

@@ -184,6 +184,7 @@ class MainViewProvider {
         const services = createServices(this, context, { vscode });
         this._backendRegistry = services.backendRegistry;
         this._backendRouter = services.backendRouter;
+        this.samplingFrequencyConfigurationChanged();
         this._probeCoordinator = services.probeCoordinator;
         this._externalDebug = services.externalDebug;
         this._runtimeSampleHold = services.runtimeSampleHold;
@@ -842,6 +843,7 @@ class MainViewProvider {
             liveWatchView.getLiveWatchContent(
                 {
                     frequencyHz: this._sampling.frequencyHz,
+                    maxFrequencyHz: this._sampling._samplingLimits?.().maxFrequencyHz,
                     panelId,
                     watchKey
                 },
@@ -1151,9 +1153,17 @@ class MainViewProvider {
     // Disk budget for the chart: bytes used, the write rate over the last ~10 s and the time left at that rate.
     _samplingArchiveBudget(now = Date.now()) {
         const archive = this._samplingArchive;
-        if (!archive) return null;
+        if (
+            !archive ||
+            !Number.isFinite(archive.writtenBytes) ||
+            !Number.isFinite(archive.queuedBytes) ||
+            !Number.isFinite(archive.maxBytes) ||
+            archive.maxBytes <= 0
+        )
+            return null;
         const used = archive.writtenBytes + archive.queuedBytes,
             samples = (this._archiveRateSamples ||= []);
+        if (samples.length && used < samples.at(-1).bytes) samples.length = 0;
         if (!samples.length || now - samples.at(-1).t >= 250) samples.push({ t: now, bytes: used });
         while (samples.length > 2 && now - samples[1].t >= 10000) samples.shift();
         const first = samples[0],

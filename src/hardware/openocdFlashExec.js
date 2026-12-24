@@ -2,6 +2,7 @@
 
 const { matchesOpenOcdExecutable, isVerifiedBridgedTcp, buildOpenOcdOneShotArgs } = require("./openocdLaunch");
 const {
+    assertFlashTarget,
     quoteTclWord,
     buildFlashProgramCommand,
     requiresFlashBounds,
@@ -30,6 +31,7 @@ function buildOpenOcdProgramCommands(
     connection = {},
     { skipWorkAreaBackup = false, launch = null } = {}
 ) {
+    assertFlashTarget(launch?.executable, target);
     const word = quoteTclWord(snapshot.replace(/\\/g, "/"));
     const verifiedBridged = isVerifiedBridgedTcp(connection, launch);
     const omitWorkAreaBackup =
@@ -146,6 +148,7 @@ async function executeOpenOcdFlashRun({
         ...(connection.adapterBackend !== undefined ? { adapterBackend: connection.adapterBackend } : {}),
         ...(connection.cmsisDapQuirk !== undefined ? { cmsisDapQuirk: connection.cmsisDapQuirk } : {}),
         ...(connection.dapPowerDownOnExit !== undefined ? { dapPowerDownOnExit: connection.dapPowerDownOnExit } : {}),
+        ...(connection.openocdFlashPreset !== undefined ? { openocdFlashPreset: connection.openocdFlashPreset } : {}),
         ...(connection.targetCheck !== undefined ? { targetCheck: connection.targetCheck } : {}),
         ...(connection.selectionIdentity !== undefined ? { selectionIdentity: connection.selectionIdentity } : {}),
         ...(connection.profile !== undefined ? { profile: connection.profile } : {}),
@@ -185,7 +188,8 @@ function createOpenOcdAgentFlashHandlers() {
                 target: params.target ?? configured.mcu,
                 transport: params.transport ?? configured.transport,
                 probeSerial: params.probeSerial ?? configured.probeSerial,
-                adapterSpeedKhz: params.adapterSpeedKhz ?? configured.adapterSpeedKhz
+                adapterSpeedKhz: params.adapterSpeedKhz ?? configured.adapterSpeedKhz,
+                openocdFlashPreset: params.openocdFlashPreset ?? configured.openocdFlashPreset ?? ""
             };
         },
         async prepareAgentIdentity(request, { forExecute, resolveLaunch, check, prepare, assertCurrent, onPrepared }) {
@@ -205,7 +209,8 @@ function createOpenOcdAgentFlashHandlers() {
                 openocd: connection.openocd,
                 probeSerial: connection.probeSerial,
                 selectionIdentity: connection.selectionIdentity,
-                adapterSpeedKhz: connection.adapterSpeedKhz
+                adapterSpeedKhz: connection.adapterSpeedKhz,
+                ...(connection.openocdFlashPreset ? { openocdFlashPreset: connection.openocdFlashPreset } : {})
             };
         },
         async executeAgentFlash({ request, prepared, snapshot, verify, resolveLaunch, check, run, assertCurrent }) {

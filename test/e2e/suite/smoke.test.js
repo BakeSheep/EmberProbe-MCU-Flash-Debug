@@ -101,8 +101,9 @@ async function run() {
     const settings = extension.packageJSON.contributes.configuration.flatMap((group) =>
         Object.entries(group.properties)
     );
-    assert.strictEqual(settings.length, 54);
+    assert.strictEqual(settings.length, 55);
     assert.strictEqual(config.get("dapPowerDownOnExit"), false);
+    assert.strictEqual(config.get("openocdFlashPreset"), "");
     assert.strictEqual(config.get("nearDap.flashKeepAliveMs"), 30000);
     assert.strictEqual(config.get("backend"), "openocd");
     assert.strictEqual(config.get("probeRsChip"), "");

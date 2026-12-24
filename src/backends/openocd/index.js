@@ -1,25 +1,20 @@
 "use strict";
 const { frontendConfiguration } = require("../../services/frontendSettings");
 
-const {
-    HARDWARE_FEATURES,
-    DEFAULT_SAMPLING_LIMITS,
-    backendError,
-    normalizeConnectionIdentity,
-    normalizeEndpoint
-} = require("../contract");
+const { HARDWARE_FEATURES, backendError, normalizeConnectionIdentity, normalizeEndpoint } = require("../contract");
 const { OpenOcdRttTransport } = require("./rttTransport");
 const { CACHE_KEYS } = require("../../cacheKeys");
 const { writeConnectionIdentity } = require("../../writeAuthorization");
 const { flashSpeedKhz, requiresFlashBounds } = require("../../hardware/openocdFlash");
 const { createOpenOcdAgentFlashHandlers } = require("../../hardware/openocdFlashExec");
 const { isTcpBackend } = require("../../hardware/probeSpeedPolicy");
-const { clampSamplingIntervalMs } = require("../../samplingFrequency");
+const { OPENOCD_SAMPLING_LIMITS, clampSamplingIntervalMs } = require("../../samplingFrequency");
 const openocdScripts = require("../../openocdScripts");
 const {
     normalizeAdapterSpeed,
     normalizeCmsisDapQuirk,
-    normalizeDapPowerDownOnExit
+    normalizeDapPowerDownOnExit,
+    normalizeOpenOcdFlashPreset
 } = require("../../hardware/probeConnection");
 const { detectWorkspace } = require("../../autoDetect");
 const { prepareXrDapConnection, xrDapSessionConfig } = require("../../xrdapControllerHelper");
@@ -31,6 +26,7 @@ const OPENOCD_SETTING_KEYS = Object.freeze([
     "adapterSpeedKhz",
     "cmsisDapQuirk",
     "dapPowerDownOnExit",
+    "openocdFlashPreset",
     "samplingAdapterSpeedKhz"
 ]);
 
@@ -145,7 +141,7 @@ function createOpenOcdSamplingFacet(host, currentConfig, sessionCtor) {
         workerFactoryId: "openocd",
         deferTemporaryTclPort: true,
         limits() {
-            return DEFAULT_SAMPLING_LIMITS;
+            return OPENOCD_SAMPLING_LIMITS;
         },
         /**
          * @param {any} connection
@@ -187,6 +183,7 @@ function createOpenOcdSamplingFacet(host, currentConfig, sessionCtor) {
             return {
                 ...reused,
                 backendId: "openocd",
+                limits: OPENOCD_SAMPLING_LIMITS,
                 port,
                 ...(overlayFallback.extraOptions || {})
             };
@@ -231,7 +228,13 @@ function createOpenOcdSamplingFacet(host, currentConfig, sessionCtor) {
                 adaptiveAdapterSpeed: ctx.adaptiveAdapterSpeed ?? "sampling",
                 cwd,
                 port,
-                intervalMs: clampSamplingIntervalMs(ctx.intervalMs, ctx.fallbackIntervalMs ?? 100)
+                limits: OPENOCD_SAMPLING_LIMITS,
+                intervalMs: clampSamplingIntervalMs(
+                    ctx.intervalMs,
+                    ctx.fallbackIntervalMs ?? 100,
+                    OPENOCD_SAMPLING_LIMITS.minIntervalMs,
+                    OPENOCD_SAMPLING_LIMITS.maxIntervalMs
+                )
             };
         },
         startupNotices(session) {
@@ -241,7 +244,10 @@ function createOpenOcdSamplingFacet(host, currentConfig, sessionCtor) {
         },
         createSession(options, handlers, SessionCtor) {
             const Ctor = sessionCtor(SessionCtor);
-            return new Ctor({ backendId: "openocd", workerFactoryId: "openocd", ...options }, handlers);
+            return new Ctor(
+                { backendId: "openocd", workerFactoryId: "openocd", limits: OPENOCD_SAMPLING_LIMITS, ...options },
+                handlers
+            );
         }
     };
 }
@@ -405,7 +411,10 @@ function createOpenOcdRttFacet(host, currentConfig, sessionCtor) {
         },
         createOwnSession(options, handlers, SessionCtor) {
             const Ctor = sessionCtor(SessionCtor);
-            return new Ctor({ backendId: "openocd", workerFactoryId: "openocd", ...options }, handlers);
+            return new Ctor(
+                { backendId: "openocd", workerFactoryId: "openocd", limits: OPENOCD_SAMPLING_LIMITS, ...options },
+                handlers
+            );
         }
     };
 }
@@ -445,6 +454,7 @@ function createOpenOcdBackend(host, modules) {
             if (key === "adapterSpeedKhz") return normalizeAdapterSpeed(value);
             if (key === "cmsisDapQuirk") return normalizeCmsisDapQuirk(value);
             if (key === "dapPowerDownOnExit") return normalizeDapPowerDownOnExit(value);
+            if (key === "openocdFlashPreset") return normalizeOpenOcdFlashPreset(value);
             return value;
         },
         exclusivity: {

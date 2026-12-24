@@ -198,6 +198,268 @@ async function main() {
         );
     });
 
+    await scenario(
+        "Windows wlanapi scanner handles UTF-8 SSIDs, band filtering, retries, cleanup and fallback",
+        async () => {
+            const makeInterfaceList = (items) => {
+                const buf = Buffer.alloc(8 + items.length * 532);
+                buf.writeUInt32LE(items.length, 0);
+                items.forEach((item, index) => {
+                    const base = 8 + index * 532;
+                    item.guid.copy(buf, base);
+                    buf.writeInt32LE(item.state, base + 528);
+                });
+                return buf;
+            };
+            const makeConnectionAttrs = (ssid, state = 1) => {
+                const buf = Buffer.alloc(556);
+                buf.writeUInt32LE(state, 0);
+                const raw = Buffer.from(ssid, "utf8");
+                buf.writeUInt32LE(raw.length, 520);
+                raw.copy(buf, 524);
+                return buf;
+            };
+            const makeBssList = (entries) => {
+                const totalSize = 8 + entries.length * 360;
+                const buf = Buffer.alloc(totalSize);
+                buf.writeUInt32LE(totalSize, 0);
+                buf.writeUInt32LE(entries.length, 4);
+                entries.forEach((entry, index) => {
+                    const base = 8 + index * 360;
+                    const raw = Buffer.isBuffer(entry.ssid) ? entry.ssid : Buffer.from(entry.ssid, "utf8");
+                    buf.writeUInt32LE(entry.length ?? raw.length, base);
+                    raw.subarray(0, 32).copy(buf, base + 4);
+                    buf.writeUInt32LE(entry.quality, base + 60);
+                    buf.writeUInt32LE(entry.freqKhz, base + 92);
+                });
+                return buf;
+            };
+
+            const createFakeWlanApi = ({
+                interfaces = [],
+                bssSequence = [],
+                connected = "",
+                openStatus = 0,
+                enumStatus = 0,
+                scanStatus = 0,
+                bssStatus = 0,
+                queryStatus = 0
+            } = {}) => {
+                const allocations = new Map();
+                const freed = [];
+                let nextPtr = 1;
+                let closed = 0;
+                let scanned = 0;
+                let bssReads = 0;
+                const alloc = (buf) => {
+                    const ptr = nextPtr++;
+                    allocations.set(ptr, buf);
+                    return ptr;
+                };
+                return {
+                    get freedCount() {
+                        return freed.length;
+                    },
+                    get outstanding() {
+                        return allocations.size;
+                    },
+                    get closed() {
+                        return closed;
+                    },
+                    get scanned() {
+                        return scanned;
+                    },
+                    openHandle(_ver, _res, negotiated, out) {
+                        if (openStatus !== 0) return openStatus;
+                        negotiated.writeUInt32LE(2, 0);
+                        out[0] = 99;
+                        return 0;
+                    },
+                    closeHandle(handle) {
+                        assert.strictEqual(handle, 99);
+                        closed++;
+                        return 0;
+                    },
+                    enumInterfaces(_handle, _res, out) {
+                        if (enumStatus !== 0) return enumStatus;
+                        out[0] = alloc(makeInterfaceList(interfaces));
+                        return 0;
+                    },
+                    scan() {
+                        scanned++;
+                        return scanStatus;
+                    },
+                    queryInterface(_handle, _guid, opcode, _res, sizeBuf, out) {
+                        assert.strictEqual(opcode, 7);
+                        if (queryStatus !== 0) return queryStatus;
+                        const buf = makeConnectionAttrs(connected, connected ? 1 : 4);
+                        sizeBuf.writeUInt32LE(buf.length, 0);
+                        out[0] = alloc(buf);
+                        return 0;
+                    },
+                    getNetworkBssList(_handle, _guid, _ssid, bssType, security, _res, out) {
+                        assert.strictEqual(bssType, 3);
+                        assert.strictEqual(security, 0);
+                        if (bssStatus !== 0) return bssStatus;
+                        const buf = bssSequence[Math.min(bssReads, bssSequence.length - 1)] || makeBssList([]);
+                        bssReads++;
+                        out[0] = alloc(buf);
+                        return 0;
+                    },
+                    freeMemory(ptr) {
+                        freed.push(ptr);
+                        allocations.delete(ptr);
+                    },
+                    readBytes(ptr, length) {
+                        return allocations.get(ptr).subarray(0, length);
+                    }
+                };
+            };
+
+            const guidA = Buffer.alloc(16, 0x11);
+            const guidB = Buffer.alloc(16, 0x22);
+            const clock = new FakeClock();
+            const api = createFakeWlanApi({
+                interfaces: [
+                    { guid: guidA, state: 4 },
+                    { guid: guidB, state: 1 }
+                ],
+                connected: "当前WiFi:2.4G",
+                bssSequence: [
+                    makeBssList([]),
+                    makeBssList([]),
+                    makeBssList([
+                        { ssid: "实验室", quality: 45, freqKhz: 2412000 },
+                        { ssid: "实验室", quality: 88, freqKhz: 2462000 },
+                        { ssid: "当前WiFi:2.4G", quality: 52, freqKhz: 2437000 },
+                        { ssid: "Only5G", quality: 99, freqKhz: 5180000 },
+                        { ssid: "Only6G", quality: 99, freqKhz: 5955000 },
+                        { ssid: "", quality: 70, freqKhz: 2412000 },
+                        { ssid: Buffer.from([0xff, 0xfe]), quality: 70, freqKhz: 2412000 },
+                        { ssid: "TooLong", length: 33, quality: 70, freqKhz: 2412000 }
+                    ])
+                ]
+            });
+            const pending = scanWifiNetworks({ platform: "win32", wlanApi: api, clock, scanWaitMs: 500 });
+            await clock.advance(500);
+            await clock.advance(500);
+            const networks = await pending;
+            assert.deepStrictEqual(networks, [
+                { ssid: "当前WiFi:2.4G", signal: 52, connected: true },
+                { ssid: "实验室", signal: 88, connected: false }
+            ]);
+            assert.strictEqual(api.scanned, 2);
+            assert.strictEqual(api.closed, 1);
+            assert.strictEqual(api.outstanding, 0);
+            assert.ok(api.freedCount >= 4);
+
+            const emptyApi = createFakeWlanApi({ interfaces: [] });
+            assert.deepStrictEqual(
+                await scanWifiNetworks({
+                    platform: "win32",
+                    wlanApi: emptyApi,
+                    run: async () => {
+                        throw new Error("should not run netsh when wlanapi reports no interfaces");
+                    }
+                }),
+                []
+            );
+            assert.strictEqual(emptyApi.scanned, 0);
+            assert.strictEqual(emptyApi.closed, 1);
+            assert.strictEqual(emptyApi.outstanding, 0);
+
+            const badSizeBuf = Buffer.alloc(8);
+            badSizeBuf.writeUInt32LE(10, 0);
+            badSizeBuf.writeUInt32LE(1, 4);
+            const malformedApi = createFakeWlanApi({
+                interfaces: [{ guid: guidA, state: 4 }],
+                bssSequence: [badSizeBuf]
+            });
+            assert.deepStrictEqual(
+                await scanWifiNetworks({ platform: "win32", wlanApi: malformedApi, scanWaitMs: 0 }),
+                []
+            );
+            assert.strictEqual(malformedApi.closed, 1);
+            assert.strictEqual(malformedApi.outstanding, 0);
+
+            const reasons = [];
+            const deniedApi = createFakeWlanApi({
+                interfaces: [{ guid: guidA, state: 4 }],
+                scanStatus: 5,
+                bssStatus: 5
+            });
+            assert.deepStrictEqual(
+                await scanWifiNetworks({
+                    platform: "win32",
+                    wlanApi: deniedApi,
+                    scanWaitMs: 0,
+                    run: async () => {
+                        const err = new Error("netsh failed");
+                        err.stderr = Buffer.from(
+                            "Function WlanGetAvailableNetworkList returns error 5: Access is denied."
+                        );
+                        throw err;
+                    },
+                    onFailure: (reason) => reasons.push(reason)
+                }),
+                []
+            );
+            assert.deepStrictEqual(reasons, ["location_denied"]);
+            assert.strictEqual(deniedApi.closed, 1);
+
+            const recoveredReasons = [];
+            const recovered = await scanWifiNetworks({
+                platform: "win32",
+                wlanApi: createFakeWlanApi({
+                    interfaces: [{ guid: guidA, state: 4 }],
+                    scanStatus: 5,
+                    bssStatus: 5
+                }),
+                scanWaitMs: 0,
+                run: async () =>
+                    "SSID 1 : Fallback\r\n    BSSID 1 : aa\r\n       Signal : 72%\r\n       Channel : 11\r\n",
+                onFailure: (reason) => recoveredReasons.push(reason)
+            });
+            assert.deepStrictEqual(recovered, [{ ssid: "Fallback", signal: 72, connected: false }]);
+            assert.deepStrictEqual(recoveredReasons, []);
+
+            // Simulate wlanapi failure and verify GBK netsh fallback output decodes cleanly.
+            const gbkBytes = Buffer.concat([
+                Buffer.from("SSID 1 : "),
+                Buffer.from([0xd1, 0xa1, 0xcf, 0xee]), // "选项" in GBK
+                Buffer.from("\n    BSSID 1 : aa\n       "),
+                Buffer.from([0xd0, 0xc5, 0xba, 0xc5]), // "信号" in GBK
+                Buffer.from(" : 84%\n       "),
+                Buffer.from([0xb2, 0xa8, 0xb6, 0xce]), // "波段" in GBK
+                Buffer.from(" : 2.4 GHz\n       "),
+                Buffer.from([0xc6, 0xb5, 0xb5, 0xc0]), // "频道" in GBK
+                Buffer.from(" : 6\n")
+            ]);
+            const fallbackGbk = await scanWifiNetworks({
+                platform: "win32",
+                locale: "zh-CN",
+                wlanApi: {
+                    openHandle() {
+                        throw new Error("wlanapi failed");
+                    }
+                },
+                run: async () => gbkBytes
+            });
+            assert.deepStrictEqual(fallbackGbk, [{ ssid: "选项", signal: 84, connected: false }]);
+
+            const localized = await scanWifiNetworks({
+                platform: "win32",
+                run: async () =>
+                    "SSID 1 : TW\n    BSSID 1 : aa\n       訊號 : 61%\n       頻道 : 1\n" +
+                    "SSID 2 : JP\n    BSSID 1 : bb\n       シグナル : 55%\n       チャネル : 13\n"
+            });
+            assert.deepStrictEqual(localized, [
+                { ssid: "TW", signal: 61, connected: false },
+                { ssid: "JP", signal: 55, connected: false }
+            ]);
+        }
+    );
+
     await scenario("Candidate filters match USB-UART bridges and skip Bluetooth/ACPI ports", async () => {
         assert.strictEqual(
             isNearDapSerialCandidate({ vid: "1a86", pid: "7523", name: "USB-SERIAL CH340 (COM17)" }),

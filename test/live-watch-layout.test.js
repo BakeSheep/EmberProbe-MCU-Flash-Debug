@@ -6,16 +6,96 @@ const { getLiveWatchContent } = require("../src/liveWatchView");
 const runtime = require("../src/webview/runtime");
 
 scenario("The waveform workspace fills the space below the toolbar", () => {
-    const view = render(getLiveWatchContent({}, "en"));
+    const view = render(getLiveWatchContent({}, "en"), {}, { keepStyles: true });
     try {
-        const { document } = view;
+        const { document, window } = view;
         const header = document.querySelector(".top");
+        assert(!document.getElementById("count"), "sidebar header count badge is removed");
+        const fftToggle = document.querySelector(".toolbar .sampling-tools #fftToggle");
+        assert(fftToggle, "FFT button lives in the top sampling toolbar");
+        assert.strictEqual(fftToggle.previousElementSibling, document.getElementById("run"));
+        assert.strictEqual(fftToggle.querySelector("svg"), null, "FFT toolbar button has no icon");
+        assert(!document.querySelector(".chart-head #fftToggle"));
+        assert(document.querySelector(".chart-head .chart-head-actions #norm"));
+        assert(document.querySelector(".chart-head .chart-head-actions #export"));
+        assert(!document.querySelector(".toolbar #norm"));
+        assert(!document.querySelector(".toolbar #export"));
+        assert.strictEqual(
+            document.getElementById("chartViewStatus").nextElementSibling,
+            document.querySelector(".chart-head-actions")
+        );
+        assert.strictEqual(
+            window.getComputedStyle(document.getElementById("chartViewStatus")).fontFamily,
+            window.getComputedStyle(document.getElementById("points")).fontFamily
+        );
+        assert.strictEqual(
+            window.getComputedStyle(document.getElementById("chartViewStatus")).lineHeight,
+            window.getComputedStyle(document.getElementById("points")).lineHeight
+        );
+        const fftSettingsBtn = document.getElementById("fftSettingsToggle");
+        const fftActionGroup = document.querySelector(".fft-actions > .fft-action-group");
+        assert(fftSettingsBtn.classList.contains("fft-settings-btn"));
+        assert(fftActionGroup);
+        assert.deepStrictEqual(
+            Array.from(fftActionGroup.querySelectorAll("button"), (btn) => btn.id),
+            ["fftReset", "fftMaximize", "fftClose"]
+        );
+        assert.strictEqual(window.getComputedStyle(fftSettingsBtn).borderRadius, "4px");
+        assert.strictEqual(window.getComputedStyle(fftActionGroup).borderRadius, "4px");
+        assert.strictEqual(window.getComputedStyle(fftActionGroup).height, "24px");
+        assert.strictEqual(window.getComputedStyle(fftSettingsBtn).height, "24px");
+        assert(document.querySelector("#chartTimePane > .chart-head + #chartStage + #chartOverview"));
+        assert(document.querySelector("#chartTimePane + #fftSplitter[hidden] + #fftPane[hidden]"));
+        assert(!document.getElementById("fftPeakHoldBtn"), "peak hold quick button is removed");
+        assert(!document.getElementById("fftLegend"), "floating FFT legend list is removed");
+        const focusBtn = document.getElementById("fftFocusBtn");
+        assert(focusBtn, "compact FFT focus selector exists in header");
+        assert.strictEqual(focusBtn.previousElementSibling, document.querySelector(".fft-quick"));
+        assert.strictEqual(focusBtn.nextElementSibling, document.querySelector(".fft-telemetry"));
+        assert(document.getElementById("fftFocusPopup")?.hidden);
+        assert(document.getElementById("fftSettingsPopup")?.hidden);
+        assert(fftToggle.classList.contains("ghost"));
+        document.getElementById("fftToggle").click();
+        assert(!fftToggle.classList.contains("ghost"));
+        assert.strictEqual(window.getComputedStyle(document.getElementById("chartWrap")).borderTopWidth, "0px");
+        assert.strictEqual(window.getComputedStyle(document.getElementById("chartTimePane")).borderRadius, "12px");
+        assert.strictEqual(window.getComputedStyle(document.getElementById("fftPane")).borderRadius, "12px");
+        assert.strictEqual(
+            window.getComputedStyle(document.getElementById("fftSplitter")).backgroundColor,
+            "rgba(0, 0, 0, 0)"
+        );
+        const sizes = document.getElementById("fftSize");
+        assert.equal(sizes.value, "auto");
+        assert.deepStrictEqual(
+            Array.from(sizes.options, (option) => option.value),
+            ["auto", "256", "512", "1024", "2048", "4096", "8192", "16384", "32768", "65536"]
+        );
         assert.strictEqual(header.parentElement, document.body);
         assert.strictEqual(header.nextElementSibling, document.getElementById("layout"));
     } finally {
         view.close();
     }
 });
+
+scenario(
+    "Collapsing the docked sidebar places chart-pane in the 1fr track instead of a hidden 0px splitter track",
+    () => {
+        const view = render(getLiveWatchContent({}, "en"), {}, { keepStyles: true });
+        try {
+            const { document, window } = view;
+            const layout = document.getElementById("layout");
+            const splitter = document.getElementById("sideSplitter");
+            document.getElementById("sideToggle").click();
+            assert(layout.classList.contains("side-collapsed"));
+            const layoutStyle = window.getComputedStyle(layout);
+            const splitterStyle = window.getComputedStyle(splitter);
+            assert.strictEqual(splitterStyle.display, "none");
+            assert.strictEqual(layoutStyle.gridTemplateColumns, "0 minmax(0, 1fr)");
+        } finally {
+            view.close();
+        }
+    }
+);
 
 const view = render(
     getLiveWatchContent({}, "en"),
@@ -396,7 +476,6 @@ try {
     columnsView.send({ type: "chartValues", samples: [{ name: "first", value: 7, t: 1000 }] });
     assert.strictEqual(first.querySelector(".var-value").textContent, "7", "moved value cells still update");
     fourth.querySelector(".remove").click();
-    assert.strictEqual(document.getElementById("count").textContent, "4");
     assert.deepStrictEqual(names(box.children[0]), ["first", "third", "fifth"], "removal keeps other cards in place");
     assert.deepStrictEqual(names(box.children[1]), ["tree"]);
     columnsView.send({ type: "watchList", items: [] });

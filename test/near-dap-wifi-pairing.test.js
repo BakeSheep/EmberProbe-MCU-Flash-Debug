@@ -1301,6 +1301,27 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
         fixture.vscode.window.showQuickPick = async (items) => items.find((i) => i.label === "neardap.wifiManualSsid");
         fixture.vscode.window.showInputBox = async () => "Hidden";
         assert.strictEqual(await actions._pickWifiSsid(), "Hidden");
+
+        const warnings = [];
+        const deniedActions = new NearDapActions(
+            { _t: (key) => key },
+            {
+                vscode: {
+                    window: {
+                        showWarningMessage: (msg) => warnings.push(msg),
+                        showInputBox: async () => "ManualAfterDenied"
+                    }
+                },
+                control: {
+                    scanWifiNetworks: async ({ onFailure } = {}) => {
+                        onFailure?.("location_denied");
+                        return [];
+                    }
+                }
+            }
+        );
+        assert.strictEqual(await deniedActions._pickWifiSsid(), "ManualAfterDenied");
+        assert.deepStrictEqual(warnings, ["neardap.wifiLocationDenied"]);
     });
 
     await scenario("NearDapActions executes mutual SLE pairing and one-click serial Wi-Fi provisioning", async () => {

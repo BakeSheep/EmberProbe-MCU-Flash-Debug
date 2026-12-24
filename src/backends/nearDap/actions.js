@@ -1050,10 +1050,20 @@ class NearDapActions {
 
     async _pickWifiSsid() {
         while (true) {
+            let locationDenied = false;
             const networks = await this._withProgress(this._t("neardap.wifiScanning"), () =>
-                this.control.scanWifiNetworks()
+                this.control.scanWifiNetworks({
+                    onFailure: (reason) => {
+                        if (reason === "location_denied") locationDenied = true;
+                    }
+                })
             );
-            if (!networks.length) break;
+            if (!networks.length) {
+                if (locationDenied) {
+                    this.vscode.window?.showWarningMessage?.(this._t("neardap.wifiLocationDenied"));
+                }
+                break;
+            }
             const picked = await this.vscode.window.showQuickPick(
                 [
                     ...networks.map(({ ssid, signal, connected }) => ({

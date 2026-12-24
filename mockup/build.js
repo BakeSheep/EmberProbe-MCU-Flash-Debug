@@ -108,6 +108,7 @@ function copyFile(from, to) {
 function main() {
     fs.rmSync(dist, { recursive: true, force: true });
     fs.mkdirSync(dist, { recursive: true });
+    copyFile(path.join(root, "../src/webview/liveWatch/fftEngine.js"), path.join(dist, "fft-engine.js"));
     const historySource = fs
         .readFileSync(path.join(root, "../src/services/chartHistoryStore.js"), "utf8")
         .replace("module.exports =", "root.EmberProbeMockHistory =");

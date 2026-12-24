@@ -10,7 +10,9 @@ const { scenario } = require("./helpers/scenario");
 const { waitFor } = require("./helpers/wait");
 const targetManifest = require("../resources/openocd-targets-manifest.json");
 const installer = require("../src/openocdInstaller");
-const { discoverTargetConfigs } = require("../src/openocdScripts");
+const { HPM_TARGETS, LPC_TARGETS, SIFIVE_TARGETS } = require("../src/hardware/boardFlash");
+const { buildOpenOcdFlashInvocation } = require("../src/hardware/openocdFlashExec");
+const { buildOpenOcdConfigArgs, discoverTargetConfigs } = require("../src/openocdScripts");
 const { probeDefaultOpenOcd, shouldUseBundledDefault } = require("../src/openocdChecker");
 const { AgentFlashService } = require("../src/services/agentFlashService");
 const { OpenOcdStatusService } = require("../src/services/openocdStatusService");
@@ -19,7 +21,7 @@ const { resolveExecutablePath, resolveOpenOcdLaunch } = require("../src/openocdS
 const { runOpenOcdOnce } = require("../src/services/openocdExec");
 const { preflight } = require("../src/hardware/flashCommon");
 const { buildFlashProgramCommand } = require("../src/hardware/openocdFlash");
-const { minimalElf } = require("./helpers/elf-fixture");
+const { buildElf32, minimalElf } = require("./helpers/elf-fixture");
 const {
     platformKey,
     getBundledArchive,
@@ -314,10 +316,104 @@ const {
         assert.ok(targets.includes("geehy/apm32f0x.cfg"), "the bundled archive includes the APM32F0 target");
         assert.ok(targets.includes("geehy/apm32f1x.cfg"), "the bundled archive includes the APM32F1 target");
         assert.ok(targets.includes("geehy/apm32f4x.cfg"), "the bundled archive includes the APM32F4 target");
+        await scenario("Load the packaged board targets without initializing or replacing the selected probe", () => {
+            const check = (name, driver, bases, transport, probe = "cmsis-dap.cfg") => {
+                assert(targets.includes(name), name);
+                const launch = resolveOpenOcdLaunch(runtime, probe, name);
+                const config = buildOpenOcdConfigArgs(launch, transport, { adapterSpeedKhz: 800 });
+                const inspect = [
+                    "echo EP_ADAPTER=[adapter name]",
+                    "echo EP_TRANSPORT=[transport select]",
+                    "echo EP_CURRENT=[target current]",
+                    'foreach b [flash list] {echo "EP_BANK=[dict get $b driver],[dict get $b base],[dict get $b target]"}',
+                    "shutdown"
+                ];
+                const loaded = spawnSync(
+                    runtime,
+                    [
+                        "-c",
+                        "noinit",
+                        "-c",
+                        'proc init {} {error "unexpected init"}',
+                        ...config,
+                        ...inspect.flatMap((cmd) => ["-c", cmd])
+                    ],
+                    { cwd: launch.cwd, encoding: "utf8", timeout: 10000, windowsHide: true }
+                );
+                const output = `${loaded.stdout}\n${loaded.stderr}`;
+                assert.ifError(loaded.error);
+                assert.strictEqual(loaded.status, 0, output);
+                const current = output.match(/^EP_CURRENT=(\S+)/m)?.[1];
+                assert(current, output);
+                assert(output.includes("EP_ADAPTER=" + (probe === "ftdi/hifive1.cfg" ? "ftdi" : "cmsis-dap")), output);
+                assert(output.includes("EP_TRANSPORT=" + (transport === "auto" ? "jtag" : transport)), output);
+                assert.deepStrictEqual(
+                    output.match(/^EP_BANK=.*$/gm),
+                    bases.map((base) => `EP_BANK=${driver},${base},${current}`),
+                    output
+                );
+                return launch;
+            };
+            for (const name of HPM_TARGETS) {
+                const bases = name.includes("5e00") ? ["0x80000000", "0xb0000000"] : ["0x80000000"];
+                const launch = check(name, "hpm_xpi", bases, "auto");
+                const declarations = (file) =>
+                    fs.readFileSync(file, "utf8").match(/^(?:source \[find target\/hpmicro\/|flash bank ).*$/gm);
+                assert.deepStrictEqual(
+                    declarations(launch.targetPath),
+                    declarations(path.join(launch.scriptsRoot, "board", name))
+                );
+            }
+            for (const name of LPC_TARGETS) {
+                for (const transport of ["swd", "jtag"]) check(name, "lpcspifi", ["0x14000000"], transport);
+            }
+            check("fm4_mb9bf568r.cfg", "fm4", ["0x00000000"], "swd");
+            check("fm4_s6e2ccaj0a.cfg", "fm4", ["0x00000000", "0x00100000"], "swd");
+            for (const name of SIFIVE_TARGETS) {
+                const launch = check(name, "fespi", ["0x20000000"], "auto");
+                assert.doesNotMatch(
+                    fs.readFileSync(launch.targetPath, "utf8"),
+                    /^\s*(?:init|halt|flash protect|adapter driver|jlink)\b/m
+                );
+            }
+            check("sifive/hifive1.cfg", "fespi", ["0x20000000"], "auto", "ftdi/hifive1.cfg");
+            for (const name of ["bl602.cfg", "bl702.cfg", "bl702l.cfg"]) check(name, "bl602", ["0x23000000"], "auto");
+            check("nordic/nrf54l.cfg", "nrf54", ["0x00000000"], "swd");
+            check("gigadevice/gd32vf103.cfg", "stm32f1x", ["0x08000000"], "auto");
+        });
+        await scenario("MCP resolves the exact EVK and rejects bare targets only for programming", async () => {
+            const workspace = fs.mkdtempSync(path.join(tmpBase, "evk-"));
+            fs.writeFileSync(path.join(workspace, "CMakeLists.txt"), "set(BOARD hpm6750evkmini)\n");
+            fs.writeFileSync(path.join(workspace, "app.elf"), buildElf32({ machine: 243 }));
+            const call = async (_root, method) =>
+                method === "config.get"
+                    ? { resolvedOpenOcdPath: runtime, debugger: "cmsis-dap.cfg" }
+                    : {
+                          available: true,
+                          devices: [{ family: "cmsis-dap", serial: "fixture", id: "fixture" }],
+                          notes: []
+                      };
+            const plan = await preflight({ workspace, program: true }, { call });
+            assert(plan.ready, JSON.stringify(plan));
+            assert.strictEqual(plan.target, "hpmicro/hpm6750evkmini.cfg");
+            assert.throws(() => resolveOpenOcdLaunch(runtime, "cmsis-dap.cfg", plan.target, "swd"), {
+                code: "OPENOCD_TRANSPORT_INVALID"
+            });
+            const target = "hpmicro/hpm6750-single-core.cfg";
+            const bare = await preflight({ workspace, target, program: true }, { call });
+            assert(!bare.ready);
+            assert(bare.notes.some((note) => note.includes(plan.target)));
+            const launch = resolveOpenOcdLaunch(runtime, "cmsis-dap.cfg", target);
+            const request = { launch, target, snapshot: plan.elf };
+            assert.throws(() => buildOpenOcdFlashInvocation(request), { code: "OPENOCD_FLASH_TARGET_REQUIRED" });
+            assert.doesNotThrow(() => buildOpenOcdFlashInvocation({ ...request, verify: true }));
+        });
         // Configuration-only execution: explicit shutdown prevents implicit init or probe access.
         for (const target of targetManifest.targets) {
             const name = target.path.slice("target/".length);
             assert.ok(targets.includes(name), `merged configuration must be discoverable: ${name}`);
+            // Board originals may initialize hardware. Only load the reviewed target entries above.
+            if (target.canonical.startsWith("board/")) continue;
             const rz = name === "renesas_rz_g2.cfg";
             const load = (config, options = {}) => {
                 const loaded = spawnSync(
@@ -533,6 +629,8 @@ const {
             const bank0 = "{name selected.flash0 target selected.cpu base 0x08000000 size 0x80000}";
             const bank1 = "{name selected.flash1 target selected.cpu base 0x08080000 size 0x80000}";
             const other = "{name other.flash target other.cpu base 0x08100000 size 0x10000}";
+            const xpi = "{name selected.flash0 target selected.cpu base 0x80000000 size 0x2000000}";
+            const hybrid = "{name selected.flash1 target selected.cpu base 0xb0000000 size 0x2000000}";
             for (const [banks, ranges, badAddress] of [
                 [
                     `${bank1} ${other} ${bank0}`,
@@ -550,7 +648,16 @@ const {
                     ],
                     "0x08100000"
                 ],
-                [`${bank0} ${other}`, [[boundary - 16, boundary + 16]], "0x08080000"]
+                [`${bank0} ${other}`, [[boundary - 16, boundary + 16]], "0x08080000"],
+                [
+                    `${xpi} ${hybrid}`,
+                    [
+                        [0x80000000, 0x80000100],
+                        [0xb0000000, 0xb0000010]
+                    ],
+                    ""
+                ],
+                [`${xpi} ${hybrid}`, [[0x81fffff0, 0x82000001]], "0x82000000"]
             ]) {
                 const loaded = spawnSync(
                     runtime,
@@ -574,7 +681,11 @@ const {
                 const log = `${loaded.stdout || ""}\n${loaded.stderr || ""}`;
                 assert.strictEqual(loaded.status === 0, !badAddress, log);
                 assert.strictEqual(log.includes("EP_ERASE=1"), !badAddress, log);
-                assert.strictEqual(log.includes("EP_PROBE=selected.flash1"), banks.includes(bank1), log);
+                assert.strictEqual(
+                    log.includes("EP_PROBE=selected.flash1"),
+                    banks.includes(bank1) || banks.includes(hybrid),
+                    log
+                );
                 assert.match(log, /EP_PROBE=selected\.flash0/);
                 if (badAddress) assert.match(log, new RegExp(`EP_FLASH_BOUNDS_ERROR.*${badAddress}`));
             }

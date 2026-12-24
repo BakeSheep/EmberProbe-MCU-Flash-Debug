@@ -4,15 +4,20 @@ const assert = require("assert");
 const fs = require("fs/promises");
 const os = require("os");
 const path = require("path");
+const { once } = require("events");
+const { MessageChannel } = require("worker_threads");
+const { loadModule } = require("./helpers/load-module");
 const { ArchiveEncoder, FILE_HEADER, decodeRecords } = require("../src/services/samplingArchiveFormat");
 const { SamplingArchive } = require("../src/services/samplingArchive");
 const { ArchiveHistoryIndex } = require("../src/services/archiveHistoryIndex");
 const { ArchiveChartHistoryStore } = require("../src/services/archiveChartHistoryStore");
 const { ChartHistoryStore, WINDOW_MS, MAX_POINTS } = require("../src/services/chartHistoryStore");
 const { ChartHistoryService } = require("../src/services/chartHistoryService");
-const { decodeViewport } = require("../src/webview/liveWatch/chartTransport");
+const { decodeViewport, decodeFft } = require("../src/webview/liveWatch/chartTransport");
 const { render } = require("./helpers/render-webview");
 const { getLiveWatchContent } = require("../src/liveWatchView");
+
+const { scenario } = require("./helpers/scenario");
 
 const item = { name: "x", type: "u64", address: 0x20000000 };
 const identity = JSON.stringify([item.type, item.address, null, null]);
@@ -403,6 +408,385 @@ async function fastPaths(dir) {
         );
 }
 
+async function archivedFft(dir) {
+    const names = ["a", "b", "c", "d"];
+    const items = names.map((name) => ({ name, type: "f32" }));
+    const encoder = new ArchiveEncoder();
+    const records = [FILE_HEADER];
+    const dataPath = path.join(dir, "fft-budget.bin");
+    for (let t = 1; t <= 4096; t++) {
+        const text = t > 3072 && t % 8 === 0 ? null : String(t);
+        records.push(
+            encoder.encodeRow({ scope: "fft", t, values: names.map((name) => ({ key: name + " [f32]", text })) })
+        );
+    }
+    const data = Buffer.concat(records);
+    await fs.writeFile(dataPath, data);
+    async function query(rawMaxBytes, max, fftSize, channels = names) {
+        let store;
+        const { run } = loadModule("src/chartHistoryWorker.js", {
+            "./services/archiveChartHistoryStore": {
+                ArchiveChartHistoryStore: class extends ArchiveChartHistoryStore {
+                    constructor() {
+                        super({ archive: { bucketSize: 64, cacheMaxBytes: 0, rawMaxBytes } });
+                        store = this;
+                    }
+                }
+            }
+        });
+        const { port1, port2 } = new MessageChannel();
+        try {
+            run(port2);
+            store.configure("fft", items, 0);
+            await store.archiveProgress({ dataPath, bytes: data.length });
+            const before = store.archive.stats.rawBytes;
+            port1.postMessage({ id: 1, method: "fft", args: ["fft", channels, { min: 1, max }, { fftSize }] });
+            const [{ result, error }] = await once(port1, "message");
+            assert.ifError(error);
+            const bytes = store.archive.stats.rawBytes - before;
+            assert(bytes <= rawMaxBytes, `FFT read ${bytes} bytes with a ${rawMaxBytes} byte budget`);
+            return result.series;
+        } finally {
+            port1.close();
+            port2.close();
+        }
+    }
+    await scenario("Fixed FFT batches fallback channels and charges repeated disk reads", async () => {
+        for (const budget of [data.length * 1.5, data.length]) {
+            const series = await query(budget, 4096, 256);
+            assert.deepStrictEqual(
+                series.map((s) => s.name),
+                names
+            );
+            for (const s of series) {
+                assert.equal(s.status, "ok");
+                assert.equal(s.sampleCount, 256);
+                assert.equal(s.truncated, budget === data.length);
+            }
+        }
+    });
+    await scenario("Short FFT reads preserve archive budget warnings but omit routine tail limits", async () => {
+        for (const channels of [names, names.slice(0, 1)]) {
+            const partial = await query(30000, 3072, 2048, channels);
+            for (const s of partial) {
+                assert.equal(s.status, "ok");
+                assert(s.sampleCount < 2048);
+                assert.equal(s.truncated, true);
+            }
+            const normal = await query(data.length, 3072, 256, channels);
+            assert(normal.every((s) => s.status === "ok" && !s.truncated));
+        }
+    });
+}
+
+async function rawWindows(dataPath, buffer, samples) {
+    const store = new ArchiveChartHistoryStore({ archive: { bucketSize: 4 } });
+    store.configure("p", [item], 0);
+    const range = { min: 0, max: 10000 };
+    const read = async (maxPoints, snapshotId) =>
+        (await store.archiveRawRange("p", ["x", "x"], range, { maxPoints }, snapshotId)).series[0];
+    await scenario("Worker FFT reads frozen archive, mixed and memory tails with a unique channel cap", async () => {
+        const service = new ChartHistoryService();
+        try {
+            const items = [item, ...Array.from({ length: 9 }, (_, i) => ({ name: "y" + i, type: "f32" }))];
+            const names = ["x", ...items.map((i) => i.name)];
+            const latest = { sourceMode: "latest" };
+            await service.request("configure", ["p", items, 0]);
+            assert.deepStrictEqual((await service.request("fft", ["p", names, null, latest])).series, []);
+            await assert.rejects(service.request("fft", ["p", names, range, { window: "bad" }]), {
+                code: "CHART_FFT_INVALID"
+            });
+            await service.request("archiveProgress", [{ dataPath, bytes: buffer.length }]);
+            const frozen = await service.request("freeze", ["p"]);
+            await service.request("append", ["p", samples.slice(-32), 9090]);
+            const request = async (options, snapshotId) =>
+                service.request("fft", ["p", names, null, { ...latest, ...options }, snapshotId]);
+            const result = await request({});
+            assert.strictEqual(result.seriesLimitReached, true);
+            assert.strictEqual(result.droppedSeriesCount, 2);
+            const decoded = decodeFft(result.series);
+            assert.strictEqual(decoded.length, 8);
+            assert.strictEqual(decoded[1].status, "noData");
+            assert.strictEqual(decoded[0].source, "mixed");
+            assert.ok(decoded[0].magnitudes instanceof Float64Array);
+            assert.strictEqual(decoded[0].peaks[0].bin, 30);
+            const archive = (await request({}, frozen.snapshotId)).series[0];
+            assert.strictEqual(archive.source, "archive");
+            assert.deepStrictEqual(archive.magnitudes, decoded[0].magnitudes);
+            const memory = (await request({ maxPoints: 16 })).series[0];
+            assert.strictEqual(memory.source, "memory");
+            assert.strictEqual(memory.sampleCount, 16);
+            assert.strictEqual(memory.truncated, true);
+        } finally {
+            await service.dispose();
+        }
+    });
+    await scenario("Raw archive windows isolate frozen byte cuts and never substitute summaries", async () => {
+        const rows = decodeRecords(buffer).rows.filter((r) => r.scope === "p" && r.generation === 0);
+        await store.archiveProgress({ dataPath, bytes: rows[39].end });
+        const frozen = store.freeze("p");
+        await store.archiveProgress({ dataPath, bytes: buffer.length });
+        const captured = await read(undefined, frozen.snapshotId);
+        assert.strictEqual(captured.source, "archive");
+        assert.deepStrictEqual(
+            [...captured.times],
+            samples.slice(0, 40).map((p) => p.t)
+        );
+        assert.strictEqual(captured.present[31], 0);
+        assert.deepStrictEqual(captured.texts[0], [1, samples[1].valueText]);
+        store.release(frozen.snapshotId);
+        const all = await read();
+        assert.deepStrictEqual(
+            [...all.times],
+            samples.map((p) => p.t)
+        );
+        assert.strictEqual(all.truncated, false);
+        const limited = await read(3);
+        assert.deepStrictEqual([...limited.times], [9070, 9080, 9090]);
+        assert.strictEqual(limited.truncated, true);
+        const limit = store.archive.rawMaxBytes;
+        store.archive.rawMaxBytes = rows[899].end - rows[892].offset;
+        const tail = await read();
+        assert.deepStrictEqual(
+            [...tail.times],
+            samples.slice(-8).map((p) => p.t)
+        );
+        assert.strictEqual(tail.truncated, true);
+        store.archive.rawMaxBytes = 0;
+        assert.strictEqual(await read(), undefined);
+        store.archive.rawMaxBytes = limit;
+        const level = store.archive.find("p", 0, "x [u64]", identity)[0].levels[0];
+        level.dropPage();
+        assert.deepStrictEqual((await read()).times, all.times);
+    });
+    await scenario("Raw archive stitches a gap at the seam and skips disk for a full memory tail", async () => {
+        store.configure("p", [{ ...item, historyFromMs: 9020 }], 0);
+        store.markGap("p");
+        for (const sample of samples.slice(-4)) store.append("p", [sample], sample.t);
+        const mixed = await read();
+        assert.strictEqual(mixed.source, "mixed");
+        assert.deepStrictEqual(
+            [...mixed.times],
+            samples.slice(-8).map((p) => p.t)
+        );
+        assert.deepStrictEqual([...mixed.gaps], [4]);
+        const tail = await read(6);
+        assert.deepStrictEqual(
+            [...tail.times],
+            samples.slice(-6).map((p) => p.t)
+        );
+        assert.deepStrictEqual([...tail.gaps], [2]);
+        assert.strictEqual(tail.truncated, true);
+        const raw = store.archive.raw;
+        store.archive.raw = () => assert.fail("unexpected disk read");
+        const memory = await read(4);
+        assert.strictEqual(memory.source, "memory");
+        assert.deepStrictEqual(
+            [...memory.times],
+            samples.slice(-4).map((p) => p.t)
+        );
+        assert.strictEqual(memory.truncated, true);
+        await assert.rejects(read(-1), { code: "CHART_VIEW_INVALID" });
+        await assert.rejects(store.archiveRawRange("p", ["x"], null), { code: "CHART_VIEW_INVALID" });
+        store.archive.raw = raw;
+    });
+    await scenario("Raw prefix retries when the memory seam moves during a read", async () => {
+        const raw = store.archive.raw;
+        let reads = 0;
+        store.archive.raw = async function (...args) {
+            if (++reads === 1) store.append("p", [], WINDOW_MS + 9080);
+            return raw.apply(this, args);
+        };
+        const mixed = await read();
+        store.archive.raw = raw;
+        assert.strictEqual(reads, 2);
+        assert.deepStrictEqual(
+            [...mixed.times],
+            samples.slice(-8).map((p) => p.t)
+        );
+        assert.deepStrictEqual([...mixed.gaps], [6]);
+        store.configure("p", [{ ...item, historyFromMs: 9090 }], 0);
+        assert.deepStrictEqual([...(await read()).times], [9090]);
+        store.configure("p", [item], 0);
+    });
+    for (const action of ["configure", "clear"])
+        await scenario("Raw read cancels on " + action, async () => {
+            const raw = store.archive.raw;
+            store.archive.raw = async function (...args) {
+                const pending = raw.apply(this, args);
+                if (action === "clear") store.clear("p", 1);
+                else store.configure("p", [item], 0);
+                return pending;
+            };
+            await assert.rejects(read(), { code: "CHART_HISTORY_RESTORE_CANCELLED" });
+            store.archive.raw = raw;
+        });
+    await scenario("queryRaw stops planning older buckets once maxPoints is covered and handles disorder", async () => {
+        store.configure("p", [item], 0);
+        const beforeBuckets = store.archive.stats.bucketsTouched;
+        const small = await read(8);
+        const touchedSmall = store.archive.stats.bucketsTouched - beforeBuckets;
+        assert.deepStrictEqual(
+            [...small.times],
+            samples.slice(-8).map((p) => p.t)
+        );
+        assert.strictEqual(small.truncated, true);
+        assert(touchedSmall < 30, `expected early-stop bucket count < 30, got ${touchedSmall}`);
+
+        const beforeFull = store.archive.stats.bucketsTouched;
+        const full = await read();
+        const touchedFull = store.archive.stats.bucketsTouched - beforeFull;
+        assert.strictEqual(full.times.length, samples.length);
+        assert.strictEqual(full.truncated, false);
+        assert(
+            touchedSmall * 5 < touchedFull,
+            `early stop (${touchedSmall}) should touch far fewer buckets than full (${touchedFull})`
+        );
+
+        // Disordered archive: RawColumnSink sorts chronologically and preserves exact texts and missing flags.
+        const disDir = await fs.mkdtemp(path.join(os.tmpdir(), "archive-disorder-"));
+        try {
+            const enc = new ArchiveEncoder();
+            const disPath = path.join(disDir, "samples.bin");
+            const disTimes = [30, 10, 50, 20, 40, 60];
+            const rowsBuf = [FILE_HEADER];
+            for (const t of disTimes) {
+                const text = t === 40 ? null : String(18446744073709550000n + BigInt(t));
+                rowsBuf.push(
+                    enc.encodeRow({ scope: "p", generation: 0, t, values: [{ key: "x [u64]", text, identity }] })
+                );
+            }
+            const buf = Buffer.concat(rowsBuf);
+            await fs.writeFile(disPath, buf);
+            const disStore = new ArchiveChartHistoryStore({ archive: { bucketSize: 2 } });
+            disStore.configure("p", [item], 0);
+            await disStore.archiveProgress({ dataPath: disPath, bytes: buf.length });
+            const allDis = (await disStore.archiveRawRange("p", ["x"], { min: 0, max: 100 }, { maxPoints: 10 }))
+                .series[0];
+            assert.deepStrictEqual([...allDis.times], [10, 20, 30, 40, 50, 60]);
+            assert.strictEqual(allDis.present[3], 0);
+            assert.strictEqual(allDis.truncated, false);
+            assert.deepStrictEqual(allDis.texts, [
+                [0, "18446744073709550010"],
+                [1, "18446744073709550020"],
+                [2, "18446744073709550030"],
+                [4, "18446744073709550050"],
+                [5, "18446744073709550060"]
+            ]);
+            const tailDis = (await disStore.archiveRawRange("p", ["x"], { min: 0, max: 100 }, { maxPoints: 3 }))
+                .series[0];
+            assert.deepStrictEqual([...tailDis.times], [40, 50, 60]);
+            assert.strictEqual(tailDis.present[0], 0);
+            assert.strictEqual(tailDis.truncated, true);
+            assert.deepStrictEqual(tailDis.texts, [
+                [1, "18446744073709550050"],
+                [2, "18446744073709550060"]
+            ]);
+        } finally {
+            await fs.rm(disDir, { recursive: true, force: true });
+        }
+    });
+    await scenario("Multi-channel archiveRawRange shares one streaming disk pass without LRU thrashing", async () => {
+        const batchDir = await fs.mkdtemp(path.join(os.tmpdir(), "archive-batch-"));
+        try {
+            const names = Array.from({ length: 8 }, (_, c) => "ch" + c);
+            const batchItems = names.map((name, c) => ({
+                name,
+                type: c === 7 ? "u64" : "f32",
+                address: 0x20000000 + c * 8
+            }));
+            const identities = batchItems.map((it) => JSON.stringify([it.type, it.address, it.bitOffset, it.bitSize]));
+            const baseU64 = 18446744073709550000n;
+            const rowsCount = 1200;
+
+            for (const heterogeneous of [false, true]) {
+                const enc = new ArchiveEncoder();
+                const filePath = path.join(batchDir, heterogeneous ? "mixed.bin" : "uniform.bin");
+                const parts = [FILE_HEADER];
+                for (let i = 0; i < rowsCount; i++) {
+                    const t = i + 1;
+                    const vals = [];
+                    for (let c = 0; c < names.length; c++) {
+                        if (heterogeneous && c === 3 && i % 5 === 0) continue;
+                        const text =
+                            i % 97 === c
+                                ? null
+                                : c === 7
+                                  ? String(baseU64 + BigInt(i % 29))
+                                  : String(Math.fround(Math.sin((i + c) / 11)));
+                        vals.push({ key: `${names[c]} [${batchItems[c].type}]`, text, identity: identities[c] });
+                    }
+                    if (heterogeneous && i % 13 === 0) {
+                        // Append a different-identity alias for ch1 to verify last-key-wins semantics.
+                        vals.push({ key: "ch1 [f32]", text: "999", identity: "other-id" });
+                    }
+                    parts.push(enc.encodeRow({ scope: "p", generation: 0, t, values: vals }));
+                }
+                const buf = Buffer.concat(parts);
+                await fs.writeFile(filePath, buf);
+
+                // Force cacheMaxBytes well below the file size so per-channel reads would thrash the LRU cache.
+                const batchStore = new ArchiveChartHistoryStore({
+                    archive: { bucketSize: 32, cacheMaxBytes: 8 * 1024 }
+                });
+                batchStore.configure("p", batchItems, 0);
+                await batchStore.archiveProgress({ dataPath: filePath, bytes: buf.length });
+
+                const beforeBytes = batchStore.archive.stats.rawBytes;
+                const multi = await batchStore.archiveRawRange(
+                    "p",
+                    names,
+                    { min: 1, max: rowsCount },
+                    { maxPoints: rowsCount }
+                );
+                const batchDiskBytes = batchStore.archive.stats.rawBytes - beforeBytes;
+                assert.strictEqual(multi.series.length, names.length);
+                assert(
+                    batchDiskBytes <= buf.length,
+                    `batched 8-ch scan should read <= file size (${buf.length}), got ${batchDiskBytes}`
+                );
+
+                // Verify bit-for-bit equivalence against independent single-channel archiveRawRange.
+                const refStore = new ArchiveChartHistoryStore({ archive: { bucketSize: 32 } });
+                refStore.configure("p", batchItems, 0);
+                await refStore.archiveProgress({ dataPath: filePath, bytes: buf.length });
+                for (let c = 0; c < names.length; c++) {
+                    const single = (
+                        await refStore.archiveRawRange(
+                            "p",
+                            [names[c]],
+                            { min: 1, max: rowsCount },
+                            { maxPoints: rowsCount }
+                        )
+                    ).series[0];
+                    assert.deepStrictEqual([...multi.series[c].times], [...single.times], `times ch${c}`);
+                    assert.deepStrictEqual([...multi.series[c].values], [...single.values], `values ch${c}`);
+                    assert.deepStrictEqual([...multi.series[c].present], [...single.present], `present ch${c}`);
+                    assert.deepStrictEqual(multi.series[c].texts, single.texts, `texts ch${c}`);
+                    assert.strictEqual(multi.series[c].truncated, single.truncated, `truncated ch${c}`);
+                }
+
+                if (!heterogeneous) {
+                    // Cancellation mid-batch rejects cleanly with CHART_HISTORY_RESTORE_CANCELLED.
+                    const origBatch = batchStore.archive.rawBatch.bind(batchStore.archive);
+                    let calls = 0;
+                    batchStore.archive.rawBatch = async (...args) => {
+                        if (++calls === 1) batchStore.clear("p", 1);
+                        return origBatch(...args);
+                    };
+                    await assert.rejects(
+                        batchStore.archiveRawRange("p", names, { min: 1, max: rowsCount }, { maxPoints: rowsCount }),
+                        { code: "CHART_HISTORY_RESTORE_CANCELLED" }
+                    );
+                    batchStore.archive.rawBatch = origBatch;
+                }
+            }
+        } finally {
+            await fs.rm(batchDir, { recursive: true, force: true });
+        }
+    });
+}
+
 async function main() {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "archive-lod-"));
     const archive = new SamplingArchive({
@@ -412,6 +796,7 @@ async function main() {
     const writes = [];
     try {
         await fastPaths(dir);
+        await archivedFft(dir);
         const encoder = new ArchiveEncoder();
         const records = [FILE_HEADER];
         const reference = new ChartHistoryStore();
@@ -452,6 +837,7 @@ async function main() {
         await fs.writeFile(dataPath, buffer);
         const store = new ArchiveChartHistoryStore({ archive: { bucketSize: 4 } });
         store.configure("p", [item], 0);
+        await rawWindows(dataPath, buffer, samples);
         // Re-read incomplete records at arbitrary durable byte cuts, including a split file header.
         for (let bytes = 1; bytes < buffer.length; bytes += 397) await store.archiveProgress({ dataPath, bytes });
         await store.archiveProgress({ dataPath, bytes: buffer.length });

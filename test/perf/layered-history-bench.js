@@ -6,7 +6,7 @@ const { ChartHistoryStore } = require("../../src/services/chartHistoryStore");
 const chartTransport = require("../../src/webview/liveWatch/chartTransport");
 const { render } = require("../helpers/render-webview");
 const { getLiveWatchContent } = require("../../src/liveWatchView");
-function run(w, Store, transport, channels, seconds) {
+function run(w, state, Store, transport, channels, seconds) {
     const store = new Store();
     const items = Array.from({ length: channels }, (_, i) => ({ name: "channel" + i, type: "f32" }));
     store.configure("bench", items);
@@ -20,12 +20,12 @@ function run(w, Store, transport, channels, seconds) {
             })),
             1000000 + i * 5
         );
-    w.watch = items;
-    w.hidden = {};
+    state.watch = items;
+    state.hidden = {};
     w.renderVars();
-    w.remoteHistory.status = store.status("bench");
-    w.remoteHistory.liveStatus = w.remoteHistory.status;
-    w.chartState.bounds = w.remoteHistory.status.bounds;
+    state.remoteHistory.status = store.status("bench");
+    state.remoteHistory.liveStatus = state.remoteHistory.status;
+    w.chartState.bounds = state.remoteHistory.status.bounds;
     w.chartState.follow = false;
     w.samplingOrigin = 1000000;
     const result = { channels, seconds, bufferMiB: store.bytes / 1048576, scenarios: [] };
@@ -35,7 +35,7 @@ function run(w, Store, transport, channels, seconds) {
     };
     for (const visible of [channels, 1])
         for (const span of [30, seconds]) {
-            w.hidden = Object.fromEntries(items.slice(visible).map((item) => [item.name, true]));
+            state.hidden = Object.fromEntries(items.slice(visible).map((item) => [item.name, true]));
             const range = { min: 1000000 + (seconds - span) * 1000, max: 1000000 + seconds * 1000 };
             w.chartState.x = range;
             const backend = [],
@@ -55,7 +55,7 @@ function run(w, Store, transport, channels, seconds) {
                     w.document.getElementById("chart").clientWidth
                 );
                 const computed = performance.now();
-                w.remoteHistory.view = {
+                state.remoteHistory.view = {
                     series: viewport.series,
                     range,
                     width: w.document.getElementById("chart").clientWidth,
@@ -63,8 +63,8 @@ function run(w, Store, transport, channels, seconds) {
                     revision: viewport.revision,
                     receivedAt: w.performance.now()
                 };
-                w.remoteHistory.inFlight = { requestId: -1 };
-                w.dirty = true;
+                state.remoteHistory.inFlight = { requestId: -1 };
+                state.dirty = true;
                 w.chartState.fastDirty = true;
                 w.draw(1000 + frame * 100);
                 const drawn = performance.now();
@@ -103,13 +103,13 @@ function run(w, Store, transport, channels, seconds) {
                     packedTransport.push(packedEnd - packedStart);
                 }
             }
-            // Hold data and y scale fixed; alternate nearby views inside the half-span margin.
+            // Hold data and y scale fixed; advance inside the forward-only follow cache.
             // Compare the same translation with and without the geometry cache (Canvas is stubbed in Node).
             w.chartState.autoY = false;
             w.running = w.chartState.follow = true;
             w.chartState.smoothCommit = (w.chartState.smoothCommit || 0) + 1;
             for (let frame = 0; frame < 16; frame++) {
-                const shift = -((frame % 2) + 1) * span * 10;
+                const shift = (frame - 16) * 20;
                 w.chartState.x = { min: range.min + shift, max: range.max + shift };
                 w.chartState.followClock = {
                     key: w.chartHistoryConfig().configKey,
@@ -120,7 +120,7 @@ function run(w, Store, transport, channels, seconds) {
                     committedAt: w.performance.now(),
                     frameAt: w.performance.now()
                 };
-                w.dirty = w.chartState.fastDirty = true;
+                state.dirty = w.chartState.fastDirty = true;
                 const geometry = w.chartState.curveGeometry;
                 let start = performance.now();
                 w.draw(3000 + frame * 200);
@@ -128,7 +128,7 @@ function run(w, Store, transport, channels, seconds) {
                 if (frame >= 4 && w.chartState.curveGeometry !== geometry)
                     throw new Error("Pan benchmark unexpectedly rebuilt cached geometry");
                 w.chartState.curveGeometry = null;
-                w.dirty = w.chartState.fastDirty = true;
+                state.dirty = w.chartState.fastDirty = true;
                 start = performance.now();
                 w.draw(3100 + frame * 200);
                 const rebuild = performance.now() - start;
@@ -166,7 +166,7 @@ if (process.argv.includes("--browser-html")) {
         report.style.cssText='position:fixed;inset:0;z-index:1000;background:white;color:black;overflow:auto;padding:20px';document.body.append(report);
         (async()=>{ const results=[];for(const s of ${JSON.stringify(scenarios)}){
             report.textContent='Running '+JSON.stringify(s);await new Promise(r=>setTimeout(r,20));
-            results.push(benchRun(window,window.BenchHistory.ChartHistoryStore,window.EmberProbeChartTransport,s.channels,s.seconds));
+            results.push(benchRun(window,state,window.BenchHistory.ChartHistoryStore,window.EmberProbeChartTransport,s.channels,s.seconds));
         } report.dataset.complete='true'; report.textContent=JSON.stringify({userAgent:navigator.userAgent,results},null,2);
         })().catch(e=>{report.dataset.complete='error';report.textContent=e.stack;});`;
     fs.writeFileSync(
@@ -181,7 +181,7 @@ if (process.argv.includes("--browser-html")) {
                 clientWidth: { value: 900 },
                 clientHeight: { value: 500 }
             });
-            return run(page.window, ChartHistoryStore, chartTransport, channels, seconds);
+            return run(page.window, page.window.eval("state"), ChartHistoryStore, chartTransport, channels, seconds);
         } finally {
             page.close();
         }

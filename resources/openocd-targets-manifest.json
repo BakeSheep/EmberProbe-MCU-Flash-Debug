@@ -335,6 +335,106 @@
                 "FLASH_SIZE": 65536
             },
             "sourceUrl": "https://www.wch.cn/uploads/file/20220324/1648104358515627.pdf"
+        },
+        {
+            "path": "target/hpmicro/hpm5100evk.cfg",
+            "canonical": "board/hpmicro/hpm5100evk.cfg",
+            "sha256": "3f986ab7453aaadfeb09e740dd0db387654c2da940146fab23d23246df507497"
+        },
+        {
+            "path": "target/hpmicro/hpm5300evk.cfg",
+            "canonical": "board/hpmicro/hpm5300evk.cfg",
+            "sha256": "fcea08f93c871d1d97a00ca32d8c94578a9ce768824ae57c7add6df2f573f518"
+        },
+        {
+            "path": "target/hpmicro/hpm5301evklite.cfg",
+            "canonical": "board/hpmicro/hpm5301evklite.cfg",
+            "sha256": "415a3341d89485beb9c541c6ac77684188c15114ca923bf15103ecf1dd12b124"
+        },
+        {
+            "path": "target/hpmicro/hpm5e00evk.cfg",
+            "canonical": "board/hpmicro/hpm5e00evk.cfg",
+            "sha256": "2f09b18533db925ccc3e6d128db2d2f1a31028204954dc9720cd3a1f2e7680dd"
+        },
+        {
+            "path": "target/hpmicro/hpm6200evk.cfg",
+            "canonical": "board/hpmicro/hpm6200evk.cfg",
+            "sha256": "c7ac7174b27a7eaef1d29e6a1b566138d7cb3168236dd686dc94dfc7eb803329"
+        },
+        {
+            "path": "target/hpmicro/hpm6300evk.cfg",
+            "canonical": "board/hpmicro/hpm6300evk.cfg",
+            "sha256": "b8b9fb14dfc6ec08e326e5b6aadb2179db893761823f18cc3d85091e68208e52"
+        },
+        {
+            "path": "target/hpmicro/hpm6750evk.cfg",
+            "canonical": "board/hpmicro/hpm6750evk.cfg",
+            "sha256": "7676756756cd26fefd735a9374643378415267f6bfee2b293b653c4d0f3061b0"
+        },
+        {
+            "path": "target/hpmicro/hpm6750evk2.cfg",
+            "canonical": "board/hpmicro/hpm6750evk2.cfg",
+            "sha256": "1df0c0343713932db2b09b61f97cbc084fc71bc66f27e2eba826abac02660b88"
+        },
+        {
+            "path": "target/hpmicro/hpm6750evkmini.cfg",
+            "canonical": "board/hpmicro/hpm6750evkmini.cfg",
+            "sha256": "c4dd802466c92c78d700a4359d40dc5172f1909b1ccd5c920553b651b58b6845"
+        },
+        {
+            "path": "target/hpmicro/hpm6800evk.cfg",
+            "canonical": "board/hpmicro/hpm6800evk.cfg",
+            "sha256": "86c409e22144f4b3106bb84e51d6e8a2866a8c1301063cd6d850569d783a87c7"
+        },
+        {
+            "path": "target/hpmicro/hpm6e00evk.cfg",
+            "canonical": "board/hpmicro/hpm6e00evk.cfg",
+            "sha256": "a30ed38c6e8df929b544c79551eb8b118c9a79e77e8c671d247366187e2e3464"
+        },
+        {
+            "path": "target/lpc1850_spifi.cfg",
+            "canonical": "board/lpc1850_spifi_generic.cfg",
+            "sha256": "23319e43796836f97ac4c19b76575c53318016d038043f4771214072d593a464"
+        },
+        {
+            "path": "target/lpc4350_spifi.cfg",
+            "canonical": "board/lpc4350_spifi_generic.cfg",
+            "sha256": "15408c9952c9457932d7d5c4e0c75b9f4fbb56d7704cab774edac8db4982212d"
+        },
+        {
+            "path": "target/lpc4370_spifi.cfg",
+            "canonical": "board/nxp_lpc-link2.cfg",
+            "sha256": "ef0844268deb87d873a8cba9f38ad05b66edf3d7cbfc0d6151457b15199b1f5b"
+        },
+        {
+            "path": "target/fm4_mb9bf568r.cfg",
+            "canonical": "target/fm4_mb9bf.cfg",
+            "sha256": "6a59f32b6fd6d3b28bf012023ed17bdbcda000fdb1a871b0301c06d1e2abfa60",
+            "options": {
+                "CHIPNAME": "mb9bf568",
+                "CHIPSERIES": "MB9BF568R",
+                "WORKAREASIZE": "0x10000"
+            }
+        },
+        {
+            "path": "target/fm4_s6e2ccaj0a.cfg",
+            "canonical": "target/fm4_s6e2cc.cfg",
+            "sha256": "2d9b5a177b1765aa825d8b803cc2828652b8b0c75d29327411476cf811e12a01",
+            "options": {
+                "CHIPNAME": "s6e2cc",
+                "CHIPSERIES": "S6E2CCAJ0A",
+                "WORKAREASIZE": "0x30000"
+            }
+        },
+        {
+            "path": "target/sifive/hifive1-rev-b.cfg",
+            "canonical": "board/sifive/hifive1-rev-b.cfg",
+            "sha256": "4d17f806049f41fd847cce4bdd1b3213da041a03ad87d9f37c42c25101188728"
+        },
+        {
+            "path": "target/sifive/hifive1.cfg",
+            "canonical": "board/sifive/hifive1.cfg",
+            "sha256": "3ef1d77608c30ec35c8e4788cd7a57b699d0df70f4afb573a30da5754a86aebf"
         }
     ],
     "flashLoaders": [
@@ -381,7 +481,7 @@
                 "bin/libusb-1.0.dll",
                 "bin/libftdi1.dll"
             ],
-            "sha256": "40290fd63e36479d28daa67ebee8638584b8159bfb7671c9b044cee901423a53"
+            "sha256": "0d5af58c962c26690241eecfcc8f7665069201494b0b217de6c64e9c3aeb6516"
         },
         {
             "platform": "linux-x64",
@@ -401,7 +501,7 @@
                 "distro-info/licenses/libudev-241/LICENSE.LGPL2.1",
                 "distro-info/licenses/libudev-241/SOURCE.txt"
             ],
-            "sha256": "ba20f9bed8f421065effef4cea61ead53ca52358f8340e8659dfad4d41a16b16"
+            "sha256": "c456b587d757142e92b3db226163210b07ab2aceca6142b7bb09657eaa212d7a"
         }
     ],
     "build": {
@@ -464,6 +564,14 @@
         {
             "path": "target/emberprobe/gd32f30x-dual-bank.tcl",
             "sha256": "9205b16b6e073170af8ec63babba70e9979d679f99d7fc7aa54a2dc2fd9a87a6"
+        },
+        {
+            "path": "target/emberprobe/hpm-xpi-clock.tcl",
+            "sha256": "c227a7a0be69cde3fdd03d75c6d4428a9b4456b95607c2a10dda8a6923f6385a"
+        },
+        {
+            "path": "interface/ftdi/hifive1.cfg",
+            "sha256": "7937de184a0228c82d5af79714b5bc87ccd13994673e1dbb3a1054365d4432bf"
         }
     ]
 }

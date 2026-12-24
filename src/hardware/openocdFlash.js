@@ -1,7 +1,8 @@
 "use strict";
+const { boardArch, flashAlternatives } = require("./boardFlash");
 const { normalizeAdapterSpeed, probeFamily } = require("./probeConnection");
 const { isTcpBackend, isCmsisDapHid, HIGH_RTT_CPUID_US, ADAPTER_SPEED_ERROR } = require("./probeSpeedPolicy");
-const { isVerifiedBridgedTcp } = require("./openocdLaunch");
+const { isBundledOpenOcd, isVerifiedBridgedTcp } = require("./openocdLaunch");
 
 // Double-quoted Tcl strings still expand $variables and [commands], so paths are escaped character by character.
 function quoteTclWord(value) {
@@ -137,7 +138,19 @@ const SLOW_PROC =
     'echo "Error: $_ep_err"; error $_ep_err }; ' +
     "set ::_ep_flash_base 0; set ::_ep_flash_khz 0; reset init }; ";
 
+function assertFlashTarget(executable, target) {
+    const alternatives = flashAlternatives(target);
+    if (!alternatives.length || !executable || !isBundledOpenOcd(executable)) return;
+    throw Object.assign(
+        new Error(
+            `${target} has no default Flash bank. Select a matching board or part in MCU settings (${alternatives.join(", ")}).`
+        ),
+        { code: "OPENOCD_FLASH_TARGET_REQUIRED", details: { target, alternatives } }
+    );
+}
+
 function requiresFlashBounds(target) {
+    if (boardArch(target)) return true;
     return /^(?:artery\/at32f4(?:x(?:-1024)?|3x-1024)|gigadevice\/gd32f[13](?:x0|0x)(?:-\d+)?|geehy\/apm32(?:e103(?:-512)?|e030)|wch\/ch32f103(?:-32)?)\.cfg$/i.test(
         target
     );
@@ -266,6 +279,7 @@ module.exports = {
     flashBridgeTimeoutMs,
     effectiveFlashDiagnosticLines,
     buildFlashProgramCommand,
+    assertFlashTarget,
     requiresFlashBounds,
     buildFlashBoundsCommand,
     buildDownloadBoostCommand,

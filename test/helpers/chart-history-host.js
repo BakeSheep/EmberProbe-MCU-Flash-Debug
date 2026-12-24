@@ -2,7 +2,8 @@
 // Plays the extension host for a rendered live-watch page: values arrive as chartValues, and curves come from a
 // real ChartHistoryStore that answers the page's chartViewport / chartFreeze / chartResume / clear requests.
 const { ChartHistoryStore } = require("../../src/services/chartHistoryStore");
-const { encodeViewport } = require("../../src/webview/liveWatch/chartTransport");
+const engine = require("../../src/webview/liveWatch/fftEngine");
+const { encodeViewport, encodeFft } = require("../../src/webview/liveWatch/chartTransport");
 
 function chartHistoryHost(page, scope = "panel") {
     const store = new ChartHistoryStore();
@@ -33,6 +34,23 @@ function chartHistoryHost(page, scope = "panel") {
                     ...encodeViewport(viewport).message,
                     ...reply,
                     snapshotId: message.snapshotId
+                });
+            } else if (message.type === "chartFft") {
+                configure();
+                const { snapshotId } = message;
+                const options = engine.normalizeFftOptions(message.options);
+                engine.validateFftRange(message.range, options.sourceMode);
+                const range = message.range ?? store.status(scope, snapshotId).bounds;
+                const names = [...new Set(message.names)].slice(0, engine.MAX_FFT_SERIES);
+                const readOptions = options.autoSizes ? { maxPoints: engine.fftReadLimit(options) } : options;
+                const raw = range ? store.rawRange(scope, names, range, readOptions, snapshotId) : { series: [] };
+                const series = raw.series.map((item) => engine.computeSeriesFft(item, options));
+                page.send({
+                    type: "chartFftResult",
+                    ...encodeFft({ series }).message,
+                    seriesLimitReached: message.names.length > names.length,
+                    ...reply,
+                    snapshotId
                 });
             } else if (message.type === "chartFreeze") {
                 const result = store.freeze(scope);

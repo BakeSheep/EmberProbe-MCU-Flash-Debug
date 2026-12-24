@@ -4,6 +4,7 @@
 // Raw RTT channel bytes from any backend (OpenOCD, probe-rs, XR-DAP) are fed over NDJSON stdin/stdout so the
 // original wire stream remains untouched in RttBuffer while decoded UTF-8 log lines populate a companion buffer.
 const { spawn } = require("child_process");
+const { StringDecoder } = require("string_decoder");
 const { SYSTEM_CLOCK } = require("./samplingClock");
 const { colorizeDefmtLine } = require("./rttLineFormatter");
 
@@ -86,6 +87,7 @@ class RttDefmtDecoder {
         this._exited = false;
         this._exitPromise = null;
         this._resolveExit = null;
+        this._stdoutDecoder = new StringDecoder("utf8");
         this._stdoutBuffer = "";
         this._stderr = "";
         this._startPending = null;
@@ -159,7 +161,8 @@ class RttDefmtDecoder {
         if (this._stopped || !this._ready || !this._child || this._exited) return;
         const bytes = Buffer.isBuffer(chunk) ? Buffer.from(chunk) : Buffer.from(String(chunk ?? ""));
         if (!bytes.length) return;
-        if (this._queue.length >= MAX_PENDING_CHUNKS || this._pendingBytes + bytes.length > MAX_PENDING_BYTES) {
+        // Reserve one slot for a reset after a gap, even when the helper stops draining.
+        if (this._queue.length >= MAX_PENDING_CHUNKS - 1 || this._pendingBytes + bytes.length > MAX_PENDING_BYTES) {
             this._stats.droppedInputBytes += bytes.length;
             this.reset();
             return;
@@ -171,6 +174,7 @@ class RttDefmtDecoder {
 
     reset() {
         if (this._stopped || !this._ready || !this._child || this._exited) return;
+        if (this._queue.at(-1)?.kind === "reset") return;
         this._queue.push({ kind: "reset", bytes: null });
         this._pump();
     }
@@ -232,7 +236,7 @@ class RttDefmtDecoder {
 
     _onStdout(chunk) {
         if (this._stopped) return;
-        this._stdoutBuffer += Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk ?? "");
+        this._stdoutBuffer += Buffer.isBuffer(chunk) ? this._stdoutDecoder.write(chunk) : String(chunk ?? "");
         if (this._stdoutBuffer.length > MAX_LINE_BYTES && !this._stdoutBuffer.includes("\n")) {
             this._handleFailure(defmtError("RTT_DEFMT_INIT_FAILED", "defmt decoder output exceeded its line budget"));
             void this.stop();

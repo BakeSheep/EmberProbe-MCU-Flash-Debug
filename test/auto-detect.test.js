@@ -134,6 +134,10 @@ const noProbe = async () => ({ probe: "", candidates: [], notes: [] });
         apm32f103cb: "geehy/apm32f1x.cfg",
         nrf52840: "nordic/nrf52.cfg",
         nrf5340: "nordic/nrf53.cfg",
+        MB9BF568R: "fm4_mb9bf568r.cfg",
+        S6E2CCAJ0A: "fm4_s6e2ccaj0a.cfg",
+        MB9BF566R: "",
+        S6E2CC: "",
         nrf54l15: "nordic/nrf54l.cfg",
         nrf9160: "nordic/nrf91.cfg",
         rp2040: "rp2040.cfg",
@@ -163,7 +167,130 @@ const noProbe = async () => ({ probe: "", candidates: [], notes: [] });
         "NuMicro M031": "numicro.cfg",
         MAX32650: "max32650.cfg",
         MAX32655: "max32655.cfg",
-        MAX32666: "max32666.cfg"
+        MAX32666: "max32666.cfg",
+        // ST wireless
+        STM32W108CB: "stm32w108xx.cfg",
+        "BlueNRG-1": "bluenrg-x.cfg",
+        BLUENRG_2: "bluenrg-x.cfg",
+        "BlueNRG-LP": "bluenrg-x.cfg",
+        "BlueNRG-LPS": "bluenrg-x.cfg",
+        "BlueNRG-LPF": "bluenrg-x.cfg",
+        // TI
+        AM13E2301: "ti/am13e230x.cfg",
+        CC1310F128: "ti/cc13x0.cfg",
+        CC1352R1: "ti/cc13x2.cfg",
+        CC1352P7: "",
+        CC2640R2F: "ti/cc26x0.cfg",
+        CC2652RB: "ti/cc26x2.cfg",
+        CC2652R7: "ti/cc26x2x7.cfg",
+        CC2652P7: "ti/cc26x2x7.cfg",
+        CC3220SF: "ti/cc3220sf.cfg",
+        CC3220S: "",
+        CC3200: "",
+        MSP432P401R: "ti/msp432.cfg",
+        MSP432P4011: "ti/msp432.cfg",
+        LM3S6965: "ti/stellaris.cfg",
+        // NXP Kinetis / LPC / NHS / QN / S32K
+        MKE02Z64: "ke0x.cfg",
+        KEA128: "ke0x.cfg",
+        MKE18F512: "ke1xf.cfg",
+        MKE16Z64: "ke1xz.cfg",
+        MK40DX256: "k40.cfg",
+        MK60DN512: "k60.cfg",
+        MK64FN1M0: "kx.cfg",
+        MK22FN512: "kx.cfg",
+        MKL25Z128: "kl25.cfg",
+        MKL46Z256: "kl46.cfg",
+        MKL03Z32: "klx.cfg",
+        S32K144: "s32k.cfg",
+        S32K116: "s32k.cfg",
+        S32K344: "",
+        LPC11U14: "lpc11xx.cfg",
+        LPC1227: "lpc12xx.cfg",
+        LPC1343: "lpc13xx.cfg",
+        LPC1768: "lpc17xx.cfg",
+        LPC1850: "lpc1850.cfg",
+        LPC4088: "lpc40xx.cfg",
+        LPC4350: "lpc4350.cfg",
+        LPC4357: "lpc4357.cfg",
+        LPC4370: "lpc4370.cfg",
+        LPC804: "lpc8xx.cfg",
+        LPC824: "lpc8xx.cfg",
+        LPC845: "lpc84x.cfg",
+        LPC8N04: "lpc8nxx.cfg",
+        NHS3100: "nhs31xx.cfg",
+        QN9080: "qn908x.cfg",
+        // Microchip SAM
+        ATSAMD21G18A: "at91samdXX.cfg",
+        SAMD21G18A: "at91samdXX.cfg",
+        SAMR21G18A: "at91samdXX.cfg",
+        SAML21J18B: "at91samdXX.cfg",
+        SAML10E16A: "",
+        SAMC21J18A: "at91samdXX.cfg",
+        SAMD51J20A: "atsame5x.cfg",
+        SAME54P20A: "atsame5x.cfg",
+        ATSAMG55J19: "at91samg5x.cfg",
+        ATSAMV71Q21: "atsamv.cfg",
+        ATSAME70Q21: "atsamv.cfg",
+        ATSAMS70Q21: "atsamv.cfg",
+        ATSAM3X8E: "at91sam3ax_8x.cfg",
+        SAM3A4C: "at91sam3ax_4x.cfg",
+        SAM3N4C: "at91sam3nXX.cfg",
+        SAM3S4C: "at91sam3sXX.cfg",
+        ATSAM3U4E: "at91sam3u4e.cfg",
+        SAM3U1C: "at91sam3u1c.cfg",
+        SAM4C32E: "at91sam4c32x.cfg",
+        SAM4C16C: "at91sam4cXXX.cfg",
+        SAM4LC4C: "at91sam4lXX.cfg",
+        SAM4SD32C: "at91sam4sd32x.cfg",
+        SAM4S16C: "at91sam4sXX.cfg",
+        // Silicon Labs
+        EM357: "em357.cfg",
+        EM358: "em358.cfg",
+        SIM3U167: "sim3x.cfg",
+        EFM32GG990F1024: "silabs/series0.cfg",
+        EFM32TG840F32: "silabs/series0.cfg",
+        EFM32G890F128: "silabs/series0.cfg",
+        EFM32GG11B820: "silabs/series1.cfg",
+        EFM32PG12B500: "silabs/series1.cfg",
+        EFR32MG12P432: "silabs/series1.cfg",
+        EFR32BG13P632: "silabs/series1.cfg",
+        // ADI / Bouffalo / Infineon / Milandr / NIIET / Nuvoton / Qorvo / onsemi / SiFive / Synwit
+        ADUCM360: "aducm360.cfg",
+        MAX32620: "max32620.cfg",
+        MAX32625: "max32625.cfg",
+        MAX32630: "max3263x.cfg",
+        MAX32670: "max32670.cfg",
+        MAX32672: "max32672.cfg",
+        MAX32675: "max32675.cfg",
+        MAX32680: "max32680.cfg",
+        MAX32690: "max32690.cfg",
+        BL602: "bl602.cfg",
+        BL616: "",
+        BL702: "bl702.cfg",
+        BL702L: "bl702l.cfg",
+        "PSoC 4": "psoc4.cfg",
+        CY8C4245AXI: "psoc4.cfg",
+        PSoC5LP: "psoc5lp.cfg",
+        CY8C5888LTI: "psoc5lp.cfg",
+        PSoC6: "psoc6.cfg",
+        CY8C6247BZI: "psoc6.cfg",
+        XMC1302: "xmc1xxx.cfg",
+        XMC4500: "xmc4xxx.cfg",
+        "1986ВЕ1Т": "1986ве1т.cfg",
+        "1986VE1T": "1986ве1т.cfg",
+        MDR32F9Q2I: "mdr32f9q2i.cfg",
+        K1921VK01T: "k1921vk01t.cfg",
+        NPCX796F: "npcx.cfg",
+        M451RG6AE: "numicroM4.cfg",
+        NUC472HI8AE: "numicroM4.cfg",
+        M487KIDAE: "",
+        PAC5523: "qorvo/pac55xx.cfg",
+        RSL10: "rsl10.cfg",
+        HiFive1: "sifive/hifive1.cfg",
+        "HiFive1 Rev B": "sifive/hifive1-rev-b.cfg",
+        FE310: "",
+        SWM050: "swm050.cfg"
     };
     for (const [text, expected] of Object.entries(samples))
         assert.strictEqual(targets.targetFromText(text), expected, text);
@@ -190,6 +317,18 @@ const noProbe = async () => ({ probe: "", candidates: [], notes: [] });
     );
     // Generic and specific variants of one family are not ambiguous.
     assert.strictEqual(targets.targetFromText("STM32H743xx Drivers/STM32H7xx_HAL_Driver"), "stm32h7x_dual_bank.cfg");
+    assert.strictEqual(targets.targetFromText("CC2652R7 cc2652"), "ti/cc26x2x7.cfg");
+    assert.strictEqual(targets.targetFromText("SAM4SD32C SAM4S"), "at91sam4sd32x.cfg");
+    assert.strictEqual(targets.targetFromText("BL702L BL702"), "bl702l.cfg");
+    assert.strictEqual(targets.targetFromText("HiFive1 Rev B (HiFive1)"), "sifive/hifive1-rev-b.cfg");
+    assert.strictEqual(targets.targetArch("gd32vf103.cfg"), "riscv");
+    assert.strictEqual(targets.targetArch("gd32e23x.cfg"), "arm");
+    assert.strictEqual(targets.targetArch("ti_cc26x2x7.cfg"), "arm");
+    assert.strictEqual(targets.targetArch("bl616.cfg"), "riscv");
+    assert.strictEqual(targets.targetArch("bl602.cfg"), "riscv");
+    assert.strictEqual(targets.targetArch("sifive/hifive1-rev-b.cfg"), "riscv");
+    assert.strictEqual(targets.targetArch("ti/cc26x2x7.cfg"), "arm");
+    assert.strictEqual(targets.targetArch("max32690.cfg"), "arm");
 
     // Higher-trust sources decide; conflicting .ioc files are ambiguous, a preferred one decides alone.
     const ordered = targets.orderProjectFiles([
@@ -209,6 +348,17 @@ const noProbe = async () => ({ probe: "", candidates: [], notes: [] });
         { file: "/w/boot/boot.ioc", text: "Mcu.UserName=STM32F030F4Px" },
         { file: "/w/lib/CMakeLists.txt", text: "GCC_RP2040" }
     ];
+    scenario("A linker chip can refine to its own EVK but never to another project or chip", () => {
+        const resolveBoard = (file, text) =>
+            targets.resolveTarget([
+                { file: "/p/linker/hpm6280.ld", text: "" },
+                { file, text }
+            ]).boardTarget;
+        assert.strictEqual(resolveBoard("/p/CMakeLists.txt", "set(BOARD hpm6200evk)"), "hpmicro/hpm6200evk.cfg");
+        assert(!resolveBoard("/p/CMakeLists.txt", "set(BOARD hpm6750evk)"));
+        assert(!resolveBoard("/p/CMakeLists.txt", "if(FALSE)\nset(BOARD hpm6200evk)\nendif()"));
+        assert(!resolveBoard("/other/CMakeLists.txt", "set(BOARD hpm6200evk)"));
+    });
     const conflict = targets.resolveTarget(entries);
     assert.strictEqual(conflict.target, "");
     assert.deepStrictEqual(conflict.candidates.sort(), ["stm32f0x.cfg", "stm32f4x.cfg"]);
@@ -489,6 +639,14 @@ const noProbe = async () => ({ probe: "", candidates: [], notes: [] });
                 assert.deepStrictEqual(bundled.mcuCandidates, []);
                 assert.strictEqual(bundled.mcuSource, cmake);
                 assert.strictEqual(bundled.elf, riscvElf);
+
+                const board = await autoDetect.detectWorkspace(v, {
+                    detectProbe: noProbe,
+                    targets: require("../src/services/targetCatalog").MCU_CORE_LIST
+                });
+                assert.strictEqual(board.mcu, "hpmicro/hpm6750evk2.cfg");
+                assert.deepStrictEqual(board.mcuCandidates, [board.mcu]);
+                assert.strictEqual(board.elf, riscvElf);
 
                 // Custom OpenOCD with a matching single HPM script selects it automatically.
                 const single = await autoDetect.detectWorkspace(v, {
