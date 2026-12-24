@@ -33,6 +33,8 @@ dependencies {
             clion(clionVersion)
         }
         bundledPlugin("com.intellij.modules.jcef")
+        bundledModule("intellij.platform.debugger")
+        bundledModule("intellij.platform.debugger.impl")
     }
 
     testImplementation("org.junit.jupiter:junit-jupiter:5.12.2")

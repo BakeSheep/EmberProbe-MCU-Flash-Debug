@@ -2,6 +2,7 @@ package com.emberprobe.clion.ui
 
 import com.emberprobe.clion.bridge.CmakeBuildBridge
 import com.emberprobe.clion.bridge.IdeUiBridge
+import com.emberprobe.clion.debug.EmberProbeDebugManager
 import com.emberprobe.clion.host.EmberProbeHostService
 import com.intellij.icons.AllIcons
 import com.intellij.openapi.actionSystem.ActionUpdateThread
@@ -24,6 +25,7 @@ class EmberProbeToolWindowFactory : ToolWindowFactory, DumbAware {
         }
         uiBridge.install()
         CmakeBuildBridge(project, host).install()
+        EmberProbeDebugManager.getInstance(project).install()
         ThemeBridge.install(project, host, toolWindow.disposable)
 
         host.onReady { info ->
