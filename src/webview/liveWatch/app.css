@@ -483,7 +483,10 @@ body.debug-stale .member-value {
     background: var(--vscode-focusBorder);
 }
 .layout.side-collapsed {
-    grid-template-columns: 0 9px minmax(0, 1fr);
+    grid-template-columns: 0 minmax(0, 1fr);
+}
+.layout.side-collapsed > .side-splitter {
+    display: none;
 }
 .layout.side-collapsed .side {
     visibility: hidden;

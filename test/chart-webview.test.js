@@ -4253,6 +4253,14 @@ function spectrumPage(count = 256, initial = {}) {
                 assert.equal(canvas.style.cursor, "default", "FFT Y-axis does not show ns-resize");
                 pointer(canvas, "pointermove", 154, 90);
                 assert.equal(canvas.style.cursor, "grab", "FFT marker uses grab cursor instead of ew-resize");
+                const timeCanvas = el("chart");
+                pointer(
+                    timeCanvas,
+                    "pointermove",
+                    200,
+                    (w.chartState.geometry?.padT ?? 18) + (w.chartState.geometry?.ph ?? 100) + 12
+                );
+                assert.notEqual(timeCanvas.style.cursor, "ew-resize", "time X-axis does not show ew-resize");
             } finally {
                 page.close();
             }

@@ -176,8 +176,7 @@
             else c.x = VP.followEnd(c.x, previous, next, minimumXSpan());
         }
         function cursor(area) {
-            canvas.style.cursor =
-                area === "plot" ? "crosshair" : area === "x" ? "ew-resize" : area === "y" ? "ns-resize" : "default";
+            canvas.style.cursor = area === "plot" ? "crosshair" : "default";
         }
         canvas.addEventListener("pointermove", (event) => {
             const p = point(event),

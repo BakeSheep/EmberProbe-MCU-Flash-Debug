@@ -28,6 +28,26 @@ scenario("The waveform workspace fills the space below the toolbar", () => {
     }
 });
 
+scenario(
+    "Collapsing the docked sidebar places chart-pane in the 1fr track instead of a hidden 0px splitter track",
+    () => {
+        const view = render(getLiveWatchContent({}, "en"), {}, { keepStyles: true });
+        try {
+            const { document, window } = view;
+            const layout = document.getElementById("layout");
+            const splitter = document.getElementById("sideSplitter");
+            document.getElementById("sideToggle").click();
+            assert(layout.classList.contains("side-collapsed"));
+            const layoutStyle = window.getComputedStyle(layout);
+            const splitterStyle = window.getComputedStyle(splitter);
+            assert.strictEqual(splitterStyle.display, "none");
+            assert.strictEqual(layoutStyle.gridTemplateColumns, "0 minmax(0, 1fr)");
+        } finally {
+            view.close();
+        }
+    }
+);
+
 const view = render(
     getLiveWatchContent({}, "en"),
     { sideHeight: 220 },
