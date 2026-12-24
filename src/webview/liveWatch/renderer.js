@@ -124,27 +124,11 @@ function syncFrequencyLimits() {
 var frequencyDrag = null;
 var frequencyMotion = { selected: false, started: 0, lastFrame: -Infinity, image: null, still: false };
 var samplingBytesPerSecond = 0;
-// Disk archive budget from the host; warnings re-arm when the limit is raised.
-var archiveBudget = null,
-    archiveWarned = 0;
-function archiveRemainingSeconds() {
-    var seconds = archiveBudget && archiveBudget.remainingSeconds;
-    return running && typeof seconds === "number" && Number.isFinite(seconds) ? Math.max(0, seconds) : null;
-}
+// Disk archive budget lives in samplingSpeedControl; liveErrorCode tracks the current live error banner.
+var liveErrorCode = null;
 function rateText(hz, bytesPerSecond) {
     if (Number.isFinite(bytesPerSecond)) samplingBytesPerSecond = Math.max(0, bytesPerSecond);
     return samplingSpeedControl.formatRateText(hz, samplingBytesPerSecond, running);
-}
-function applyArchiveBudget(budget) {
-    if (!budget || typeof budget !== "object") return;
-    archiveBudget = budget;
-    var remaining = archiveRemainingSeconds();
-    if (remaining === null) return;
-    var level = remaining <= 60 ? 2 : remaining <= 600 ? 1 : 0;
-    if (level > archiveWarned) {
-        archiveWarned = level;
-        setStatusKey("lw.archiveLow", { time: formatElapsed(remaining * 1000) }, "warning", "archive");
-    } else if (remaining > 900) archiveWarned = 0;
 }
 function renderUnlimited(syncInput) {
     // Native pointer tracking owns the range until release; telemetry must not touch its value or bounds.
@@ -568,6 +552,7 @@ function noticeArea(id) {
     return noticeAreas[id];
 }
 function panelNotice(id, notice) {
+    if (id === "live" && !notice) liveErrorCode = null;
     var area = noticeArea("lwNotice");
     if (area) notice ? area.set(id, notice) : area.clear(id);
 }
@@ -2230,7 +2215,7 @@ window.EmberProbeMessages.connect(window, {
         if (typeof m.actualHz === "number" && running) {
             $("rate").textContent = rateText(m.actualHz, m.bytesPerSecond);
         }
-        $("rate").title = samplingSpeedControl.formatRateTitle(m, requestedFrequencyHz, archiveRemainingSeconds());
+        $("rate").title = samplingSpeedControl.rateTitleFor(m, requestedFrequencyHz, running);
         starting = false;
         updateRun();
         if (m.error && (m.key || m.message != null)) setStatusMsg(m, "error", "live");
@@ -2242,10 +2227,16 @@ window.EmberProbeMessages.connect(window, {
     },
     liveError: function (m) {
         if (!variableEntry.onError(m)) return;
+        liveErrorCode = (m.diagnostic && m.diagnostic.code) || null;
         if (!m.key && !m.message) return setStatusMsg({ key: "lw.error" }, "error", "live");
         // A raw OpenOCD line cannot be translated, so a localized title says what it is.
         var raw = !m.key && !(m.diagnostic && m.diagnostic.code);
         panelNotice("live", window.EmberProbeNotice.hostNotice({ error: m, titleKey: raw ? "lw.samplingError" : "" }));
+    },
+    archiveBudget: function (m) {
+        if (m.limitCleared && liveErrorCode === "SAMPLING_ARCHIVE_FULL") panelNotice("live", null);
+        samplingSpeedControl.applyArchiveBudget(m.archive, running, true);
+        if (running) $("rate").title = samplingSpeedControl.rateTitleFor({}, requestedFrequencyHz, running);
     },
     chartHistoryLimited: function () {
         setStatusKey("lw.memoryHistoryLimited", null, "warning", "history-limited");
@@ -2440,10 +2431,14 @@ window.EmberProbeMessages.connect(window, {
         valueRefresh.schedule();
         applyUnlimitedStatus(m);
         samplingSpeedControl.receiveStatus(m);
-        applyArchiveBudget(m.archive);
+        samplingSpeedControl.applyArchiveBudget(m.archive, running);
         if (running && Number.isFinite(m.actualHz)) {
             $("rate").textContent = rateText(m.actualHz, m.bytesPerSecond);
-            $("rate").title = samplingSpeedControl.formatRateTitle(m, requestedFrequencyHz, archiveRemainingSeconds());
+            $("rate").title = samplingSpeedControl.formatRateTitle(
+                m,
+                requestedFrequencyHz,
+                samplingSpeedControl.archiveRemainingSeconds(running)
+            );
         }
     },
     chartHistoryStatus: function (m) {

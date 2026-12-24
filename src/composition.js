@@ -295,8 +295,8 @@ function createSamplingServices(host, context, vscode) {
         beforePausedRead: () => host._writes.quiesceRuntimeRead()
     });
     const archiveLimitMiB = validation.clampInteger(
-        frontendConfiguration(vscode).get("samplingArchiveMaxMiB", 1024),
-        1024,
+        frontendConfiguration(vscode).get("samplingArchiveMaxMiB", 4096),
+        4096,
         64,
         102400
     );

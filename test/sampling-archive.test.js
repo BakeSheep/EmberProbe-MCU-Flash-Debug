@@ -314,6 +314,13 @@ async function testSourceBoundary(parentDir) {
 }
 
 async function testHeaderBudget(parentDir) {
+    const defaultArchive = new SamplingArchive({ rootDir: path.join(parentDir, "default-budget") });
+    try {
+        assert.strictEqual(defaultArchive.maxBytes, 4096 * 1024 * 1024, "default archive limit is 4 GiB");
+        await defaultArchive.ready;
+    } finally {
+        await defaultArchive.dispose();
+    }
     const archive = new SamplingArchive({ rootDir: path.join(parentDir, "header-budget"), maxBytes: 1024 * 1024 });
     try {
         await archive.ready;

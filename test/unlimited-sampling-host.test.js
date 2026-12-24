@@ -225,6 +225,28 @@ function createProvider() {
         assert.strictEqual(rate.title.includes("archive"), false, "raising the limit clears archive tooltip suffix");
         values(400);
         assert.ok(archive().textContent.includes("reach its limit in 06:40"), "raising the limit re-arms the warnings");
+        // Explicit archiveBudget updates immediately refresh warnings, tooltip, and clear stale full-archive errors.
+        graph.send({
+            type: "archiveBudget",
+            archive: { usedBytes: 1, maxBytes: 100, bytesPerSecond: 1, remainingSeconds: 45, limitReached: false }
+        });
+        assert.ok(archive().textContent.includes("reach its limit in 00:45"), "lowering the limit warns immediately");
+        assert.ok(rate.title.includes("archive 00:45 left"));
+        graph.send({
+            type: "archiveBudget",
+            archive: { usedBytes: 1, maxBytes: 1000, bytesPerSecond: 1, remainingSeconds: 400, limitReached: false }
+        });
+        assert.ok(
+            archive().textContent.includes("reach its limit in 06:40"),
+            "raising the limit updates the warning immediately"
+        );
+        assert.ok(rate.title.includes("archive 06:40 left"));
+        graph.send({
+            type: "archiveBudget",
+            archive: { usedBytes: 1, maxBytes: 2000, bytesPerSecond: 1, remainingSeconds: 700, limitReached: false }
+        });
+        assert.strictEqual(archive(), null, "explicit raise above 10 min clears the warning immediately");
+        assert.ok(rate.title.includes("archive 11:40 left"));
         graph.send({
             type: "chartValues",
             samples: [],
@@ -241,9 +263,90 @@ function createProvider() {
         );
         graph.send({ type: "liveStatus", running: false, actualHz: 0, bytesPerSecond: 0 });
         assert.strictEqual(rate.textContent, "0.0kb/s | 0.0Hz", "stopped sampling shows no archive estimate");
+        const liveNotice = () => doc.querySelector('#lwNotice [data-notice-id="live"]');
+        graph.send({
+            type: "liveError",
+            message: "Sampling history reached its configured size limit",
+            diagnostic: { code: "SAMPLING_ARCHIVE_FULL" }
+        });
+        assert.ok(liveNotice());
+        graph.send({
+            type: "archiveBudget",
+            limitCleared: true,
+            archive: {
+                usedBytes: 100,
+                maxBytes: 200,
+                bytesPerSecond: null,
+                remainingSeconds: null,
+                limitReached: false
+            }
+        });
+        assert.strictEqual(liveNotice(), null, "raising the limit clears the stale full-archive error");
+        assert.strictEqual(archive(), null, "raising the limit while stopped clears the stale low-space warning");
+        graph.send({
+            type: "liveError",
+            message: "Probe disconnected",
+            diagnostic: { code: "PROBE_DISCONNECTED" }
+        });
+        graph.send({
+            type: "archiveBudget",
+            limitCleared: true,
+            archive: {
+                usedBytes: 100,
+                maxBytes: 400,
+                bytesPerSecond: null,
+                remainingSeconds: null,
+                limitReached: false
+            }
+        });
+        assert.ok(liveNotice(), "raising the limit keeps unrelated live errors visible");
         graph.assertHealthy();
     } finally {
         graph.close();
+    }
+    // Host samplingArchiveConfigurationChanged defaults to 4096 MiB and immediately syncs status to live panels and history.
+    {
+        let configuredMiB;
+        const cfg = { get: (key, fallback) => (key === "samplingArchiveMaxMiB" ? configuredMiB : fallback) };
+        const Provider = loadProvider({ workspace: { getConfiguration: () => cfg } });
+        const p = Object.create(Provider.prototype);
+        const sent = [];
+        const progress = [];
+        const archive = {
+            dataPath: "/tmp/samples.bin",
+            indexedBytes: 1024,
+            writtenBytes: 1024,
+            queuedBytes: 0,
+            maxBytes: 1024 * 1024,
+            limitReached: true,
+            failed: null,
+            setMaxBytes(bytes) {
+                this.maxBytes = bytes;
+                if (this.limitReached && this.writtenBytes + this.queuedBytes < this.maxBytes)
+                    this.limitReached = false;
+            }
+        };
+        p._samplingArchive = archive;
+        p._chartHistory = { archiveProgress: (payload, immediate) => progress.push({ payload, immediate }) };
+        p._livePanels = new Map([[1, { post: (m) => sent.push(m) }]]);
+        p.samplingArchiveConfigurationChanged();
+        assert.strictEqual(archive.maxBytes, 4096 * 1024 * 1024, "default archive limit is 4096 MiB");
+        assert.strictEqual(archive.limitReached, false);
+        assert.deepStrictEqual(progress, [
+            { payload: { dataPath: "/tmp/samples.bin", bytes: 1024, limited: false }, immediate: true }
+        ]);
+        const msg = sent.at(-1);
+        assert.strictEqual(msg.type, "archiveBudget");
+        assert.strictEqual(msg.limitCleared, true);
+        assert.strictEqual(msg.archive.maxBytes, 4096 * 1024 * 1024);
+        assert.strictEqual(msg.archive.limitReached, false);
+
+        configuredMiB = 8192;
+        p.samplingArchiveConfigurationChanged();
+        assert.strictEqual(archive.maxBytes, 8192 * 1024 * 1024);
+        assert.strictEqual(progress.length, 1, "unchanged limitReached does not re-send archiveProgress");
+        assert.strictEqual(sent.at(-1).limitCleared, false);
+        assert.strictEqual(sent.at(-1).archive.maxBytes, 8192 * 1024 * 1024);
     }
     console.log("Unlimited sampling host and webview tests passed");
 })().catch((error) => {

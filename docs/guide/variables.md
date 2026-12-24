@@ -126,7 +126,7 @@ MCP 可用 `chart_panels_list` 查找已打开的波形窗口，包括隐藏标�
 | 设置 | 默认值 | 作用 |
 | --- | --- | --- |
 | `emberprobe.chartHistoryMaxMiB` | 512 MiB（64–4096） | 最近历史占用的内存上限 |
-| `emberprobe.samplingArchiveMaxMiB` | 1024 MiB | 临时磁盘归档上限 |
+| `emberprobe.samplingArchiveMaxMiB` | 4096 MiB | 临时磁盘归档上限 |
 
 内存预算不足只会缩短内存中保留的范围，更早的数据仍从磁盘读取，采样不会停止。
 

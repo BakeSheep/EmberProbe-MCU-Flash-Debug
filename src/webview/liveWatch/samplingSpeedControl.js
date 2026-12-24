@@ -151,6 +151,8 @@
             xrdapNoticeMax: 0,
             activeBackend: null,
             baseRateTitle: "",
+            archiveBudget: null,
+            archiveWarned: 0,
             watchLimitNotice: null,
             watchLimitNoticeKey: "",
             limits: {
@@ -425,6 +427,44 @@
                 const prefix = running && backendLabel ? backendLabel + " | " : "";
                 return prefix + (safeBytes / 1000).toFixed(1) + "kb/s | " + freqText;
             },
+            archiveRemainingSeconds(running) {
+                const seconds = state.archiveBudget && state.archiveBudget.remainingSeconds;
+                return running && typeof seconds === "number" && Number.isFinite(seconds) ? Math.max(0, seconds) : null;
+            },
+            applyArchiveBudget(budget, running, resetWarning) {
+                if (!budget || typeof budget !== "object") return;
+                state.archiveBudget = budget;
+                const area = noticeArea?.("lwNotice");
+                const clearNotice = () => area?.clear("archive");
+                const seconds = budget.remainingSeconds;
+                const remaining =
+                    running && typeof seconds === "number" && Number.isFinite(seconds) ? Math.max(0, seconds) : null;
+                if (remaining === null) {
+                    if (resetWarning && budget.limitReached === false) {
+                        state.archiveWarned = 0;
+                        clearNotice();
+                    }
+                    return;
+                }
+                const level = remaining <= 60 ? 2 : remaining <= 600 ? 1 : 0;
+                const warn = () =>
+                    area?.set("archive", {
+                        level: "warning",
+                        text: { key: "lw.archiveLow", params: { time: formatElapsed(remaining * 1000) } }
+                    });
+                if (resetWarning) {
+                    state.archiveWarned = level;
+                    level > 0 ? warn() : clearNotice();
+                    return;
+                }
+                if (level > state.archiveWarned) {
+                    state.archiveWarned = level;
+                    warn();
+                } else if (remaining > 900) {
+                    state.archiveWarned = 0;
+                    clearNotice();
+                }
+            },
             formatRateTitle(m, requestedFrequencyHz, remainingSeconds) {
                 state.baseRateTitle = rateTitle(m, requestedFrequencyHz, state.baseRateTitle);
                 if (
@@ -439,6 +479,9 @@
                         : `${Math.round(remainingSeconds)}s`;
                 const archiveText = t("lw.archiveRemaining", { time: formatted });
                 return state.baseRateTitle ? state.baseRateTitle + " | " + archiveText : archiveText;
+            },
+            rateTitleFor(m, requestedFrequencyHz, running) {
+                return this.formatRateTitle(m, requestedFrequencyHz, this.archiveRemainingSeconds(running));
             },
             setRunning(running, starting) {
                 state.locked = Boolean(running || starting);

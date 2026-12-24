@@ -1099,12 +1099,24 @@ class MainViewProvider {
     // The archive lives only for this extension session, so the limit applies immediately instead of on reload.
     samplingArchiveConfigurationChanged() {
         const mib = validation.clampInteger(
-            frontendConfiguration(vscode).get("samplingArchiveMaxMiB", 1024),
-            1024,
+            frontendConfiguration(vscode).get("samplingArchiveMaxMiB", 4096),
+            4096,
             64,
             102400
         );
-        this._samplingArchive?.setMaxBytes(mib * 1024 * 1024);
+        const archive = this._samplingArchive;
+        if (!archive) return;
+        const wasLimited = archive.limitReached;
+        archive.setMaxBytes(mib * 1024 * 1024);
+        const limited = archive.limitReached || !!archive.failed;
+        if (this._chartHistory && wasLimited !== limited && archive.dataPath) {
+            this._chartHistory.archiveProgress(
+                { dataPath: archive.dataPath, bytes: archive.indexedBytes, limited },
+                true
+            );
+        }
+        const budget = this._samplingArchiveBudget();
+        if (budget) this._postLive({ type: "archiveBudget", archive: budget, limitCleared: wasLimited && !limited });
     }
     // Long archive exports report progress in a cancellable notification and in the waveform panel's status line.
     _exportArchiveCsvWithProgress(post, request) {
@@ -1152,7 +1164,8 @@ class MainViewProvider {
             usedBytes: used,
             maxBytes: archive.maxBytes,
             bytesPerSecond,
-            remainingSeconds: archive.limitReached ? 0 : bytesPerSecond > 0 ? free / bytesPerSecond : null
+            remainingSeconds: archive.limitReached ? 0 : bytesPerSecond > 0 ? free / bytesPerSecond : null,
+            limitReached: archive.limitReached
         };
     }
     _postProbeOperationStatus() {

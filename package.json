@@ -453,7 +453,7 @@
           },
           "emberprobe.samplingArchiveMaxMiB": {
             "type": "number",
-            "default": 1024,
+            "default": 4096,
             "minimum": 64,
             "maximum": 102400,
             "description": "当前扩展会话的采样历史磁盘占用上限（MiB）。修改立即生效；调高后可重新开始因写满停止的采样。退出时自动删除归档。 / Sampling history disk limit (MiB) for the current extension session. Changes apply immediately; raising the limit allows sampling stopped by a full archive to restart. Archives are deleted on exit.",
