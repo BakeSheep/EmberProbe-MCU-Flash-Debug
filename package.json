@@ -1494,7 +1494,7 @@
     "resources/xrdap/**/*",
     "media/**/*",
     "README.md",
-    "README_ZH.md",
+    "README_EN.md",
     "docs/guide/*.md",
     "docs/design/openocd-build.md",
     "docs/design/native-sampling.md",
