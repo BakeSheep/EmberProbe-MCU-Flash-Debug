@@ -99,6 +99,130 @@
     function yModeKey(chart) {
         return !chart.autoY ? "lw.yManual" : chart.fitMode === "center" ? "lw.yAutoCenter" : "lw.yAutoFill";
     }
+    function bindUpwardMenu(doc, win, group, trigger, menu, { alignRight = false, onOpen } = {}) {
+        function openMenu(open, restoreFocus = false) {
+            if (open && onOpen) onOpen();
+            menu.classList.toggle("hidden", !open);
+            trigger.setAttribute("aria-expanded", String(open));
+            if (open) {
+                const rect = pageZoom.rect(trigger),
+                    viewport = pageZoom.viewport(win);
+                const rawLeft = alignRight ? rect.right - menu.offsetWidth : rect.left;
+                menu.style.left = Math.max(4, Math.min(rawLeft, viewport.width - menu.offsetWidth - 4)) + "px";
+                const above = rect.top - menu.offsetHeight - 4;
+                menu.style.top =
+                    Math.max(
+                        4,
+                        above >= 4 ? above : Math.min(rect.bottom + 4, viewport.height - menu.offsetHeight - 4)
+                    ) + "px";
+                const target =
+                    menu.querySelector('button[aria-selected="true"]:not([hidden])') ||
+                    menu.querySelector("button:not([hidden])");
+                target?.focus();
+            } else if (restoreFocus) trigger.focus();
+        }
+        doc.addEventListener("pointerdown", (event) => {
+            if (!menu.contains(event.target) && !group.contains(event.target)) openMenu(false);
+        });
+        doc.addEventListener("keydown", (event) => {
+            if (menu.classList.contains("hidden")) return;
+            if (event.key === "Escape") {
+                event.preventDefault();
+                openMenu(false, true);
+            } else if (menu.contains(event.target) && ["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+                event.preventDefault();
+                const buttons = [...menu.querySelectorAll("button:not([hidden])")],
+                    index = buttons.indexOf(doc.activeElement);
+                const next =
+                    event.key === "Home"
+                        ? 0
+                        : event.key === "End"
+                          ? buttons.length - 1
+                          : (index + (event.key === "ArrowDown" ? 1 : buttons.length - 1)) % buttons.length;
+                buttons[next]?.focus();
+            }
+        });
+        doc.addEventListener("focusin", (event) => {
+            if (!menu.contains(event.target) && !group.contains(event.target)) openMenu(false);
+        });
+        return openMenu;
+    }
+    function createTimeWindowControl({ document: doc, win }) {
+        const select = doc.getElementById("timeWindow");
+        if (!select) return { refresh() {} };
+        const group = doc.createElement("div");
+        group.className = "time-window-control";
+        group.id = "timeWindowControl";
+        select.before(group);
+        group.append(select);
+        select.hidden = true;
+        const trigger = doc.createElement("button");
+        trigger.id = "timeWindowTrigger";
+        trigger.type = "button";
+        trigger.className = "ghost";
+        trigger.setAttribute("aria-haspopup", "listbox");
+        trigger.setAttribute("aria-expanded", "false");
+        trigger.setAttribute("aria-controls", "timeWindowMenu");
+        const labelEl = doc.createElement("span");
+        labelEl.className = "time-window-label";
+        const caret = doc.createElement("span");
+        caret.className = "time-window-caret";
+        caret.setAttribute("aria-hidden", "true");
+        caret.textContent = "▴";
+        trigger.append(labelEl, caret);
+        group.append(trigger);
+        const menu = doc.createElement("div");
+        menu.className = "chart-fit-menu hidden";
+        menu.id = "timeWindowMenu";
+        menu.setAttribute("role", "listbox");
+        doc.body.append(menu);
+        const optionButtons = new Map();
+        function sync() {
+            const ariaLabel = select.getAttribute("aria-label") || "";
+            if (ariaLabel) {
+                trigger.setAttribute("aria-label", ariaLabel);
+                menu.setAttribute("aria-label", ariaLabel);
+            }
+            const currentValue = select.value;
+            let activeText = "";
+            for (const opt of select.options) {
+                let btn = optionButtons.get(opt.value);
+                if (!btn) {
+                    btn = doc.createElement("button");
+                    btn.type = "button";
+                    btn.className = "ghost";
+                    btn.setAttribute("role", "option");
+                    btn.dataset.value = opt.value;
+                    btn.onclick = () => {
+                        if (select.value !== opt.value) {
+                            select.value = opt.value;
+                            select.dispatchEvent(new win.Event("change"));
+                        }
+                        sync();
+                        openMenu(false, true);
+                    };
+                    optionButtons.set(opt.value, btn);
+                    menu.append(btn);
+                }
+                const selected = opt.value === currentValue;
+                btn.hidden = !!opt.hidden;
+                btn.textContent = opt.textContent;
+                btn.setAttribute("aria-selected", String(selected));
+                if (selected) activeText = opt.textContent;
+            }
+            if (labelEl.textContent !== activeText) labelEl.textContent = activeText;
+        }
+        const openMenu = bindUpwardMenu(doc, win, group, trigger, menu, { onOpen: sync });
+        trigger.onclick = () => openMenu(menu.classList.contains("hidden"));
+        trigger.addEventListener("keydown", (event) => {
+            if (!["ArrowUp", "ArrowDown"].includes(event.key)) return;
+            event.preventDefault();
+            openMenu(true);
+        });
+        select.addEventListener("change", sync);
+        sync();
+        return { refresh: sync };
+    }
     function createFitControl(env) {
         const { document: doc, t, change, get, button } = env;
         const win = doc.defaultView;
@@ -148,23 +272,7 @@
         menu.setAttribute("role", "dialog");
         menu.setAttribute("aria-label", t("lw.fitYOptions"));
         doc.body.append(menu);
-        function openMenu(open, restoreFocus = false) {
-            menu.classList.toggle("hidden", !open);
-            toggle.setAttribute("aria-expanded", String(open));
-            if (open) {
-                const rect = pageZoom.rect(toggle),
-                    viewport = pageZoom.viewport(win);
-                menu.style.left =
-                    Math.max(4, Math.min(rect.right - menu.offsetWidth, viewport.width - menu.offsetWidth - 4)) + "px";
-                const above = rect.top - menu.offsetHeight - 4;
-                menu.style.top =
-                    Math.max(
-                        4,
-                        above >= 4 ? above : Math.min(rect.bottom + 4, viewport.height - menu.offsetHeight - 4)
-                    ) + "px";
-                menu.querySelector("button").focus();
-            } else if (restoreFocus) toggle.focus();
-        }
+        const openMenu = bindUpwardMenu(doc, win, group, toggle, menu, { alignRight: true });
         for (const [key, mode, automatic] of [
             ["lw.fitCenterOnce", "center", false],
             ["lw.fitFillOnce", "fill", false],
@@ -242,30 +350,6 @@
             cancel();
             openMenu(menu.classList.contains("hidden"));
         };
-        doc.addEventListener("pointerdown", (event) => {
-            if (!menu.contains(event.target) && !group.contains(event.target)) openMenu(false);
-        });
-        doc.addEventListener("keydown", (event) => {
-            if (menu.classList.contains("hidden")) return;
-            if (event.key === "Escape") {
-                event.preventDefault();
-                openMenu(false, true);
-            } else if (menu.contains(event.target) && ["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
-                event.preventDefault();
-                const buttons = [...menu.querySelectorAll("button")],
-                    index = buttons.indexOf(doc.activeElement);
-                const next =
-                    event.key === "Home"
-                        ? 0
-                        : event.key === "End"
-                          ? buttons.length - 1
-                          : (index + (event.key === "ArrowDown" ? 1 : buttons.length - 1)) % buttons.length;
-                buttons[next].focus();
-            }
-        });
-        doc.addEventListener("focusin", (event) => {
-            if (!menu.contains(event.target) && !group.contains(event.target)) openMenu(false);
-        });
         return {
             refresh() {
                 main.disabled = toggle.disabled = !Number.isFinite(chart.rangeStats?.vMin);
@@ -301,12 +385,16 @@
         button("restoreCurves", "lw.restoreCurves", () => change("restore"));
         button("hideAll", "lw.hideAll", () => change("hideAll"));
         button("importSidebar", "lw.importSidebar", () => change("importSidebar"));
+        const windowControl = createTimeWindowControl({ document: doc, win: doc.defaultView || globalThis });
         const fitControl = createFitControl({ ...env, button });
         fitControl.refresh();
         $("chart")?.setAttribute("aria-label", t("lw.chartNavigation"));
         const status = doc.createElement("span");
         status.id = "chartViewStatus";
-        doc.querySelector(".chart-head").append(status);
+        const chartHead = doc.querySelector(".chart-head");
+        const chartHeadActions = chartHead.querySelector(".chart-head-actions");
+        if (chartHeadActions) chartHead.insertBefore(status, chartHeadActions);
+        else chartHead.append(status);
         const tooltip = doc.createElement("div");
         tooltip.className = "curve-tooltip hidden";
         tooltip.id = "curveTooltip";
@@ -520,6 +608,7 @@
                 lastRestoreHidden = restoreHidden;
                 $("restoreCurves").hidden = restoreHidden;
             }
+            windowControl.refresh();
             fitControl.refresh();
             const statusText =
                 t(
@@ -587,7 +676,13 @@
                 );
             }
         }
-        return { decorate, refresh };
+        function syncNorm(active) {
+            const btn = $("norm");
+            if (!btn) return;
+            btn.classList.toggle("ghost", !active);
+            btn.setAttribute("aria-pressed", String(!!active));
+        }
+        return { decorate, refresh, syncNorm };
     }
     return { create, createActions };
 });

@@ -571,6 +571,7 @@
                     }
                 });
             ctx.restore();
+            primitives.drawAxisHover(ctx, chartState.hoverAxis, chartState.geometry, focus, dpr);
             drawCrosshair({ background: background, focus: focus });
             const pointsEl = $("points"),
                 rangeEl = $("range"),

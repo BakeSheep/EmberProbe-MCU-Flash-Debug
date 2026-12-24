@@ -489,9 +489,30 @@ async function experience() {
         assert.ok(doc.querySelector(".side-curve-tools #hideAll"));
         assert.equal(doc.getElementById("autoY"), null);
         const windowSelect = doc.getElementById("timeWindow");
-        assert.equal(windowSelect.nextElementSibling.id, "chartTimeline");
+        const windowControl = doc.getElementById("timeWindowControl");
+        const windowTrigger = doc.getElementById("timeWindowTrigger");
+        assert.equal(windowControl.nextElementSibling.id, "chartTimeline");
+        assert.equal(windowSelect.hidden, true);
         assert.equal(windowSelect.selectedOptions[0].textContent, "30 s");
-        assert.equal(windowSelect.getAttribute("aria-label"), "Window");
+        assert.equal(windowTrigger.querySelector(".time-window-label").textContent, "30 s");
+        assert.equal(windowTrigger.getAttribute("aria-label"), "Window");
+        windowTrigger.click();
+        const windowMenu = doc.getElementById("timeWindowMenu");
+        assert.ok(windowMenu.classList.contains("chart-fit-menu") && !windowMenu.classList.contains("hidden"));
+        assert.equal(
+            windowMenu.querySelector('[data-value="custom"]').hidden,
+            true,
+            "custom option stays hidden until a custom zoom is active"
+        );
+        windowMenu.querySelector('[data-value="10"]').click();
+        assert.equal(windowSelect.value, "10");
+        assert.equal(windowTrigger.querySelector(".time-window-label").textContent, "10 s");
+        assert.ok(windowMenu.classList.contains("hidden"));
+        windowTrigger.click();
+        doc.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Escape" }));
+        assert.ok(windowMenu.classList.contains("hidden"));
+        assert.equal(doc.activeElement, windowTrigger);
+        windowMenu.querySelector('[data-value="30"]').click();
         assert.equal(doc.getElementById("chartFit").parentNode.previousElementSibling.id, "chartTimeline");
         assert.equal(doc.querySelector(".remove").textContent, "×");
         const hitPoint = w.Inspection.pointAt(w.chartState.curveGeometry.value[0], 0);
@@ -3672,7 +3693,14 @@ function spectrumPage(count = 256, initial = {}) {
             assert.equal(requests().length, 1);
             host.pump();
             assert.match(el("fftSummary").textContent, /62.5 Hz.*Δf.*1 kHz.*256\/256/);
-            assert(!el("fftLegend").hidden);
+            assert(el("fftSummary").querySelector(".fft-stat-p1 b"));
+            assert(el("fftSummary").querySelector(".fft-stat-df b"));
+            assert(el("fftSummary").querySelector(".fft-stat-fs b"));
+            assert(el("fftSummary").querySelector(".fft-stat-mn b"));
+            assert(!el("fftLegend"));
+            assert(!el("fftFocusBtn").hidden);
+            assert.equal(el("fftFocusBtn").disabled, true);
+            assert(!el("fftPeakHoldBtn"));
             assert(w.chartState.analysisRange, "sets time-domain FFT highlight range");
             const split = el("fftSplitter"),
                 before = page.getState().fft.heightRatio;
@@ -3857,15 +3885,19 @@ function spectrumPage(count = 256, initial = {}) {
                 );
             const s1 = [makeTone("chA", 16, 2), makeTone("chB", 8, 1)];
             page.send({ ...requests().at(-1), type: "chartFftResult", series: s1 });
-            // Floating legend lets user switch focus channel
-            const legendButtons = [...el("fftLegend").querySelectorAll(".fft-legend-item")];
-            assert.equal(legendButtons.length, 2);
-            assert.equal(legendButtons[0].getAttribute("aria-pressed"), "true");
+            // Compact header focus selector lets user switch focus channel without an in-plot legend list
+            assert(!el("fftFocusBtn").disabled);
+            el("fftFocusBtn").click();
+            assert(!el("fftFocusPopup").hidden);
+            const focusOptions = [...el("fftFocusPopup").querySelectorAll(".fft-focus-option")];
+            assert.equal(focusOptions.length, 2);
+            assert.equal(focusOptions[0].getAttribute("aria-selected"), "true");
             assert.match(el("fftSummary").textContent, /62\.5 Hz/);
-            legendButtons[1].click();
+            focusOptions[1].click();
+            assert(el("fftFocusPopup").hidden);
             assert.match(el("fftSummary").textContent, /125 Hz/);
             assert.equal(
-                el("fftLegend").querySelector('[data-series-name="chB"]').getAttribute("aria-pressed"),
+                el("fftFocusPopup").querySelector('[data-series-name="chB"]').getAttribute("aria-selected"),
                 "true"
             );
 
@@ -3884,12 +3916,12 @@ function spectrumPage(count = 256, initial = {}) {
             pointer(canvas, "pointerup", 200, 22);
             assert(!el("fftMarkerHud").hidden);
 
-            // Enable harmonics and peak hold quick toggle + Shift-click clear
+            // Enable harmonics and peak hold via settings + hotkey
             el("fftHarmonics").click();
-            el("fftPeakHoldBtn").click();
-            assert.equal(el("fftPeakHoldBtn").getAttribute("aria-pressed"), "true");
+            assert(!el("fftPeakHoldBtn"));
+            el("fftPeakHold").value = "hold";
+            el("fftPeakHold").dispatchEvent(new w.Event("change"));
             assert.equal(el("fftClearHold").disabled, false);
-            el("fftPeakHoldBtn").dispatchEvent(new w.MouseEvent("click", { shiftKey: true }));
             el("fftClearHold").click();
 
             // Box zoom with Shift+drag
@@ -3915,7 +3947,7 @@ function spectrumPage(count = 256, initial = {}) {
                 "true"
             );
             canvas.dispatchEvent(new w.KeyboardEvent("keydown", { key: "h" }));
-            assert.equal(el("fftPeakHoldBtn").getAttribute("aria-pressed"), "false");
+            assert.equal(el("fftPeakHold").value, "off");
             canvas.dispatchEvent(new w.KeyboardEvent("keydown", { key: "r" }));
             assert(clock);
         } finally {
@@ -4206,7 +4238,7 @@ function spectrumPage(count = 256, initial = {}) {
         }
     });
     await scenario(
-        "FFT preserves legend/warning/marker DOM nodes across live updates and avoids axis resize cursors",
+        "FFT preserves focus/warning/marker DOM nodes across live updates and shows zoom cursors on axes",
         async () => {
             const { page, w, el, requests, host, pointer, canvas, clock } = spectrumPage();
             try {
@@ -4223,9 +4255,9 @@ function spectrumPage(count = 256, initial = {}) {
                 // Place a marker and inject a warning notice
                 pointer(canvas, "pointerdown", 154, 90);
                 pointer(canvas, "pointerup", 154, 90);
-                const firstLegendBtn = el("fftLegend").querySelector(".fft-legend-item");
+                const firstFocusOpt = el("fftFocusPopup").querySelector(".fft-focus-option");
                 const firstClearBtn = el("fftMarkerHud").querySelector(".fft-marker-clear");
-                assert(firstLegendBtn && firstClearBtn);
+                assert(firstFocusOpt && firstClearBtn);
 
                 // Trigger a live update with warnings and verify cooldown + DOM node identity stability
                 host.samples([{ name: "tone", t: 1256, value: 0 }]);
@@ -4242,25 +4274,38 @@ function spectrumPage(count = 256, initial = {}) {
                 const nextReq = requests().at(-1);
                 assert.notEqual(nextReq, req);
                 page.send({ ...nextReq, type: "chartFftResult", series: [{ ...sample, resampled: true }] });
-                assert.strictEqual(el("fftLegend").querySelector(".fft-legend-item"), firstLegendBtn);
+                assert.strictEqual(el("fftFocusPopup").querySelector(".fft-focus-option"), firstFocusOpt);
                 assert.strictEqual(el("fftWarnings").querySelector(".fft-warning-badge"), firstWarnBadge);
                 assert.strictEqual(el("fftMarkerHud").querySelector(".fft-marker-clear"), firstClearBtn);
 
-                // Cursor checks: axes stay default (no ew-resize/ns-resize), markers use grab
+                // Cursor checks: axes show ew-resize/ns-resize double arrows, corner stays default, markers use grab
                 pointer(canvas, "pointermove", 200, 236);
-                assert.equal(canvas.style.cursor, "default", "FFT X-axis does not show ew-resize");
+                assert.equal(canvas.style.cursor, "ew-resize", "FFT X-axis shows ew-resize cursor");
                 pointer(canvas, "pointermove", 20, 100);
-                assert.equal(canvas.style.cursor, "default", "FFT Y-axis does not show ns-resize");
+                assert.equal(canvas.style.cursor, "ns-resize", "FFT Y-axis shows ns-resize cursor");
+                pointer(canvas, "pointermove", 20, 236);
+                assert.equal(canvas.style.cursor, "default", "FFT bottom-left corner stays default");
+                const cornerWheel = new w.WheelEvent("wheel", {
+                    clientX: 20,
+                    clientY: 236,
+                    deltaY: -120,
+                    cancelable: true
+                });
+                canvas.dispatchEvent(cornerWheel);
+                assert.equal(cornerWheel.defaultPrevented, false, "wheel in FFT corner does not zoom");
                 pointer(canvas, "pointermove", 154, 90);
                 assert.equal(canvas.style.cursor, "grab", "FFT marker uses grab cursor instead of ew-resize");
                 const timeCanvas = el("chart");
-                pointer(
-                    timeCanvas,
-                    "pointermove",
-                    200,
-                    (w.chartState.geometry?.padT ?? 18) + (w.chartState.geometry?.ph ?? 100) + 12
-                );
-                assert.notEqual(timeCanvas.style.cursor, "ew-resize", "time X-axis does not show ew-resize");
+                const tg = w.chartState.geometry;
+                pointer(timeCanvas, "pointermove", 200, (tg?.padT ?? 18) + (tg?.ph ?? 100) + 12);
+                assert.equal(timeCanvas.style.cursor, "ew-resize", "time X-axis shows ew-resize cursor");
+                assert.equal(w.chartState.hoverAxis, "x");
+                pointer(timeCanvas, "pointermove", 20, (tg?.padT ?? 18) + 20);
+                assert.equal(timeCanvas.style.cursor, "ns-resize", "time Y-axis shows ns-resize cursor");
+                assert.equal(w.chartState.hoverAxis, "y");
+                pointer(timeCanvas, "pointerleave", 0, 0);
+                assert.equal(w.chartState.hoverAxis, null);
+                assert.equal(timeCanvas.style.cursor, "default");
             } finally {
                 page.close();
             }
@@ -4359,10 +4404,115 @@ function spectrumPage(count = 256, initial = {}) {
             assert(state.series[1].peakHoldMagnitudes[16] > 99);
             pointer(canvas, "pointerdown", 604, 80);
             pointer(canvas, "pointerup", 604, 80);
-            el("fftLegend").querySelector('[data-series-name="slow"]').click();
+            el("fftFocusBtn").click();
+            el("fftFocusPopup").querySelector('[data-series-name="slow"]').click();
             assert.match(el("fftMarkerHud").textContent, /375 Hz · —/);
             assert.equal(state.geometry.markerHits[0].x, 604);
             assert(state.geometry.y.max > 100);
+        } finally {
+            page.close();
+        }
+    });
+    await scenario("Hovering a sidebar variable highlights the matching curve in FFT and dims others", () => {
+        const { page, w, el, requests, flushFrame } = spectrumPage();
+        try {
+            page.send({
+                type: "watchList",
+                items: ["chA", "chB"].map((name, i) => ({ name, type: "f64", address: 0x20000000 + i * 8, size: 8 }))
+            });
+            page.send({
+                type: "seriesStyles",
+                styles: { chA: { color: "#112233", line: "solid" }, chB: { color: "#445566", line: "solid" } }
+            });
+            el("fftToggle").click();
+            const strokes = [];
+            const origGetContext = w.HTMLCanvasElement.prototype.getContext;
+            w.HTMLCanvasElement.prototype.getContext = function (kind) {
+                const ctx = origGetContext.call(this, kind);
+                if (kind !== "2d" || !ctx) return ctx;
+                const props = {};
+                return new Proxy(ctx, {
+                    set(_target, prop, value) {
+                        props[prop] = value;
+                        return true;
+                    },
+                    get(target, prop) {
+                        if (prop === "stroke") {
+                            return () => {
+                                strokes.push({
+                                    color: props.strokeStyle,
+                                    width: props.lineWidth,
+                                    alpha: props.globalAlpha
+                                });
+                            };
+                        }
+                        if (prop in props) return props[prop];
+                        return target[prop];
+                    }
+                });
+            };
+            const makeTone = (name, binPeriod) =>
+                w.EmberProbeFftEngine.computeSeriesFft(
+                    {
+                        name,
+                        item: { type: "f64" },
+                        times: Float64Array.from({ length: 256 }, (_, i) => 1000 + i),
+                        values: Float64Array.from({ length: 256 }, (_, i) => Math.sin((2 * Math.PI * i) / binPeriod))
+                    },
+                    { window: "rect", removeDc: true }
+                );
+            page.send({
+                ...requests().at(-1),
+                type: "chartFftResult",
+                series: [makeTone("chA", 16), makeTone("chB", 8)]
+            });
+            const curveStrokes = () =>
+                strokes.filter((s) => (s.color === "#112233" || s.color === "#445566") && s.width > 1);
+
+            // Hovering chB in sidebar highlights chB on top (width 3, alpha 1), dims chA (alpha 0.3),
+            // and updates header focus button + telemetry temporarily while keeping chA selected in popup
+            strokes.length = 0;
+            w.chartAction("hover", "chB");
+            flushFrame();
+            let list = curveStrokes();
+            assert.deepStrictEqual(list, [
+                { color: "#112233", width: 1.2, alpha: 0.3 },
+                { color: "#445566", width: 3, alpha: 1 }
+            ]);
+            assert.equal(el("fftFocusBtn").querySelector(".fft-focus-name").textContent, "chB");
+            assert.match(el("fftSummary").textContent, /125 Hz/);
+            assert.equal(
+                el("fftFocusPopup").querySelector('[data-series-name="chA"]').getAttribute("aria-selected"),
+                "true"
+            );
+
+            // Hovering an unplotted variable leaves all FFT curves un-dimmed and restores chA summary/header
+            strokes.length = 0;
+            w.chartAction("hover", "missing");
+            flushFrame();
+            list = curveStrokes();
+            assert.deepStrictEqual(list, [
+                { color: "#445566", width: 1.2, alpha: 0.48 },
+                { color: "#112233", width: 1.8, alpha: 1 }
+            ]);
+            assert.equal(el("fftFocusBtn").querySelector(".fft-focus-name").textContent, "chA");
+            assert.match(el("fftSummary").textContent, /62\.5 Hz/);
+
+            // Re-hovering chB and then leaving restores default focused styling, header and summary
+            w.chartAction("hover", "chB");
+            flushFrame();
+            assert.equal(el("fftFocusBtn").querySelector(".fft-focus-name").textContent, "chB");
+            assert.match(el("fftSummary").textContent, /125 Hz/);
+            strokes.length = 0;
+            w.chartAction("hover", null);
+            flushFrame();
+            list = curveStrokes();
+            assert.deepStrictEqual(list, [
+                { color: "#445566", width: 1.2, alpha: 0.48 },
+                { color: "#112233", width: 1.8, alpha: 1 }
+            ]);
+            assert.equal(el("fftFocusBtn").querySelector(".fft-focus-name").textContent, "chA");
+            assert.match(el("fftSummary").textContent, /62\.5 Hz/);
         } finally {
             page.close();
         }

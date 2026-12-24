@@ -54,6 +54,35 @@
         ctx.stroke();
         ctx.restore();
     }
+    function drawAxisHover(ctx, axis, g, color, dpr) {
+        if (!g || (axis !== "x" && axis !== "y")) return;
+        const crisp = (v) => (Math.floor(v * (dpr || 1)) + 0.5) / (dpr || 1);
+        ctx.save();
+        ctx.fillStyle = color;
+        ctx.strokeStyle = color;
+        if (axis === "x") {
+            const y0 = g.padT + g.ph;
+            const height = Math.max(0, (g.h ?? y0 + (g.padB || 26)) - y0);
+            ctx.globalAlpha = 0.08;
+            ctx.fillRect(g.padL, y0, g.pw, height);
+            ctx.globalAlpha = 0.65;
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.moveTo(g.padL, crisp(y0));
+            ctx.lineTo(g.padL + g.pw, crisp(y0));
+            ctx.stroke();
+        } else {
+            ctx.globalAlpha = 0.08;
+            ctx.fillRect(0, g.padT, g.padL, g.ph);
+            ctx.globalAlpha = 0.65;
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.moveTo(crisp(g.padL), g.padT);
+            ctx.lineTo(crisp(g.padL), g.padT + g.ph);
+            ctx.stroke();
+        }
+        ctx.restore();
+    }
     function themeKey(doc) {
         const body = doc?.body;
         const root = doc?.documentElement;
@@ -80,5 +109,5 @@
             getPropertyValue: (name) => vars[name] || ""
         };
     }
-    return { prepareCanvas, drawAxisBadge, drawCrosshairLines, readThemeStyle, themeKey };
+    return { prepareCanvas, drawAxisBadge, drawCrosshairLines, drawAxisHover, readThemeStyle, themeKey };
 });

@@ -176,7 +176,9 @@
             else c.x = VP.followEnd(c.x, previous, next, minimumXSpan());
         }
         function cursor(area) {
-            canvas.style.cursor = area === "plot" ? "crosshair" : "default";
+            c.hoverAxis = area === "x" || area === "y" ? area : null;
+            canvas.style.cursor =
+                area === "plot" ? "crosshair" : area === "x" ? "ew-resize" : area === "y" ? "ns-resize" : "default";
         }
         canvas.addEventListener("pointermove", (event) => {
             const p = point(event),
@@ -243,7 +245,10 @@
             c.drag = null;
             stage.classList.remove("dragging");
             if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
-            cursor(c.pointer ? "plot" : "none");
+            const p = point(event);
+            const area = event.type === "pointerup" ? region(p.x, p.y) : "none";
+            cursor(area);
+            c.pointer = area === "plot" ? p : null;
             dirty();
         }
         for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) canvas.addEventListener(type, endDrag);
@@ -350,6 +355,7 @@
                 endpointDrag: null,
                 timelineDrag: false,
                 pointer: null,
+                hoverAxis: null,
                 drag: null,
                 curveGeometry: null,
                 prepared: null,

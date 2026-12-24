@@ -278,7 +278,10 @@ const temporary = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "emberp
                 );
             const cell = (pathName) =>
                 row(pathName)?.querySelector(".sb-mval, .member-value, .value-number, .var-value");
-            const count = () => view.document.getElementById(sidebar ? "watchCount" : "count").textContent;
+            const count = () =>
+                sidebar
+                    ? view.document.getElementById("watchCount").textContent
+                    : String(view.document.querySelectorAll(".var-card").length);
             try {
                 if (!sidebar) view.document.getElementById("import").click();
                 view.send({ type: list + "Reset", version: "v1", generation: 1, warnings: [] });
@@ -453,7 +456,6 @@ const temporary = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "emberp
                 view.window.updateValues();
                 const cards = [...view.document.querySelectorAll(".var-card")];
                 assert.strictEqual(cards.length, 1, "only the pointer variable has a card");
-                assert.strictEqual(view.document.getElementById("count").textContent, "1");
                 for (const name of members) {
                     const row = view.document.querySelector('.member-row[data-path="' + name + '"]');
                     assert.ok(row?.closest(".pointer-pointee"), name + " stays in the pointee tree");

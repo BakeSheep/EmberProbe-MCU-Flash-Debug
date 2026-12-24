@@ -54,12 +54,17 @@
         ctx.closePath();
     }
 
+    function effectiveFocusName(series, state) {
+        if (state.hoverName && series.some((s) => s.name === state.hoverName)) return state.hoverName;
+        return state.focusedName || "";
+    }
+
     function buildCacheKey(series, analysis, state, padL, w, h) {
         const parts = [
             state.xScale,
             state.yMode,
             state.autoY ? 1 : 0,
-            state.focusedName || "",
+            effectiveFocusName(series, state),
             state.viewX ? state.viewX.min + ":" + state.viewX.max : "",
             !state.autoY && state.viewY ? state.viewY.min + ":" + state.viewY.max : "",
             padL,
@@ -111,7 +116,8 @@
         if (state.viewX && (state.viewX.min >= domain.max || state.viewX.max <= domain.min)) state.viewX = null;
         const x = state.viewX || domain;
         const xSpan = x.max - x.min || 1;
-        const focusedSeries = series.find((s) => s.name === state.focusedName) || series[0];
+        const focusName = effectiveFocusName(series, state);
+        const focusedSeries = series.find((s) => s.name === focusName) || series[0];
 
         let min = Infinity;
         let max = -Infinity;
@@ -415,24 +421,29 @@
             }
         }
 
-        // Draw cached curves (focused last so it stays crisp on top)
-        for (const c of ordered) {
+        // Draw cached curves (hovered or focused last so it stays crisp on top)
+        const hasHover = !!state.hoverName && curves.some((c) => c.s.name === state.hoverName);
+        const drawOrder = hasHover
+            ? curves.slice().sort((a, b) => Number(a.s.name === state.hoverName) - Number(b.s.name === state.hoverName))
+            : ordered;
+        for (const c of drawOrder) {
+            const isHovered = hasHover && c.s.name === state.hoverName;
             const dash = c.style.dash ?? (c.style.line === "dashed" ? [8, 4] : c.style.line === "dotted" ? [2, 4] : []);
             if (c.focused && c.holdCoords) {
                 ctx.save();
                 ctx.strokeStyle = c.style.color;
                 ctx.lineWidth = 1.1;
-                ctx.globalAlpha = 0.52;
+                ctx.globalAlpha = hasHover && !isHovered ? 0.2 : 0.52;
                 ctx.setLineDash([4, 3]);
                 strokeCoords(ctx, c.holdCoords);
                 ctx.restore();
             }
-            if (c.focused) fillSpectrumArea(ctx, c.coords, padT, padT + ph, c.style.color);
+            if (isHovered || (!hasHover && c.focused)) fillSpectrumArea(ctx, c.coords, padT, padT + ph, c.style.color);
             ctx.save();
             ctx.strokeStyle = c.style.color;
-            ctx.lineWidth = c.focused ? 1.8 : 1.2;
+            ctx.lineWidth = isHovered ? 3 : !hasHover && c.focused ? 1.8 : 1.2;
             ctx.lineJoin = "round";
-            ctx.globalAlpha = multi && !c.focused ? 0.48 : 1;
+            ctx.globalAlpha = hasHover ? (isHovered ? 1 : 0.3) : multi && !c.focused ? 0.48 : 1;
             ctx.setLineDash(dash);
             strokeCoords(ctx, c.coords);
             ctx.restore();
@@ -441,7 +452,7 @@
         // Peak badges (P1..P3 on focused channel)
         if (state.showPeaks !== false) {
             const boxes = [];
-            const topSafe = padT + (curves.length > 0 ? (markers.length ? 46 : 32) : 10);
+            const topSafe = padT + (markers.length ? 22 : 10);
             ctx.save();
             ctx.font = "10px " + font;
             ctx.textAlign = "left";
@@ -567,7 +578,7 @@
             const tw = ctx.measureText(tag).width + 8;
             const th = 14;
             const tx = Math.max(padL + 1, Math.min(u - tw / 2, padL + pw - tw - 1));
-            const ty = curves.length > 0 ? Math.max(padT + 2, 29) : padT + 2;
+            const ty = padT + 2;
             drawRoundedBox(ctx, tx, ty, tw, th, 3);
             ctx.fillStyle = focusColor;
             ctx.fill();
@@ -592,6 +603,7 @@
         const markers = state.markers || [];
         let markerKey = "";
         for (let i = 0; i < markers.length; i++) markerKey += (i ? "," : "") + markers[i].freqHz;
+        const hasHover = !!state.hoverName && cache.curves.some((c) => c.s.name === state.hoverName);
         const baseKey = [
             dpr,
             colors.themeKey,
@@ -602,6 +614,7 @@
             colors.font,
             state.showPeaks !== false ? 1 : 0,
             state.showHarmonics ? 1 : 0,
+            hasHover ? state.hoverName : "",
             markerKey
         ].join("|");
         let layer = cache.baseLayer;
@@ -689,6 +702,7 @@
 
         const focusedCurve = curves.find((c) => c.focused) || curves[0];
         const { bg, focusColor, font } = colors;
+        primitives.drawAxisHover(ctx, state.hoverAxis, g, focusColor, dpr);
 
         // Dynamic overlay (box zoom & hover dots inside clipped plot region)
         const hasHover =

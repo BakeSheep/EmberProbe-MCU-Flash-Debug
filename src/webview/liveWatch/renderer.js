@@ -623,7 +623,6 @@ function renderVars() {
     box.classList.remove("independent-columns");
     valueCells = Object.create(null);
     if (!state.watch.length) {
-        $("count").textContent = "0";
         var empty = document.createElement("div");
         empty.className = "empty";
         empty.textContent = t("lw.varListEmpty");
@@ -637,11 +636,6 @@ function renderVars() {
         dragKey: "lw.dragToReorder"
     });
     for (const [name, cell] of Object.entries(valueCells)) if (!cell.isConnected) delete valueCells[name];
-    $("count").textContent = String(
-        state.watch.filter(function (it) {
-            return !valueTree.isLeafChild(it.name) && !valueTree.placed.has(it.name);
-        }).length
-    );
     variableCards = Array.from(box.children);
     arrangeVariableCards(true);
     if (varReorder) varReorder.refresh();
@@ -1076,8 +1070,8 @@ var analysisContext = Object.freeze({
         return () => state.analysisListeners.delete(listener);
     }
 });
-function notifyAnalysis(reason) {
-    for (const listener of state.analysisListeners) listener(reason);
+function notifyAnalysis(reason, value) {
+    for (const listener of state.analysisListeners) listener(reason, value);
 }
 // Gestures, history replies and smooth following converge on the same viewport at paint time.
 function publishViewport() {
@@ -1232,7 +1226,7 @@ function chartAction(action, value) {
     const gain = action === "gain" && analysisContext.getGain(value.name);
     applyChartAction(action, value);
     if (action === "gain" && gain !== seriesGain.get(value.name)) notifyAnalysis("gain");
-    if (action === "style") notifyAnalysis("style");
+    if (action === "style" || action === "hover") notifyAnalysis(action, value);
     if (["showAll", "hideAll", "restore", "focus"].includes(action)) notifyAnalysis("visibility");
 }
 controls = window.EmberProbeChartControls.create({
@@ -1922,7 +1916,7 @@ $("norm").onclick = function () {
     chartState.autoY = mode.autoY;
     chartState.fitMode = mode.fitMode || "fill";
     chartState.fitRequested = mode.autoY;
-    $("norm").classList.toggle("ghost", !norm);
+    controls.syncNorm(norm);
     saveUi();
     chartState.fastDirty = true;
     state.dirty = true;
@@ -2163,7 +2157,7 @@ window.addEventListener("resize", function () {
 renderUnlimited(true);
 samplingSpeedControl.render();
 updateRun();
-if (norm) $("norm").classList.remove("ghost");
+controls.syncNorm(norm);
 // Persist identity before the ready handshake, including for a chart closed during initialization.
 saveUi();
 post({ type: "samplingArchiveInfo", historyRevision: historyRevision });

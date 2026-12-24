@@ -296,7 +296,9 @@ async function testLiveWatch() {
         "FFT pane renders the sample spectrum",
         !doc.getElementById("fftPane").hidden &&
             doc.getElementById("fftSummary").textContent.includes("Δf") &&
-            !doc.getElementById("fftLegend").hidden &&
+            !doc.getElementById("fftLegend") &&
+            !doc.getElementById("fftFocusBtn").hidden &&
+            !doc.getElementById("fftPeakHoldBtn") &&
             fft.width >= 640
     );
     doc.getElementById("fftSettingsToggle").click();

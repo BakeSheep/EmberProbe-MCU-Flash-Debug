@@ -41,11 +41,11 @@
         const pane = $("fftPane");
         const split = $("fftSplitter");
         const tooltip = $("fftTooltip");
-        const legend = $("fftLegend");
+        const focusBtn = $("fftFocusBtn");
+        const focusPopup = $("fftFocusPopup");
         const markerHud = $("fftMarkerHud");
         const settingsToggle = $("fftSettingsToggle");
         const settingsPopup = $("fftSettingsPopup");
-        const peakHoldBtn = $("fftPeakHoldBtn");
         const clearHoldBtn = $("fftClearHold");
         const accumulator = fftAnalysis.createTraceAccumulator(clock);
 
@@ -62,6 +62,8 @@
             viewX: null,
             viewY: null,
             pointer: null,
+            hoverAxis: null,
+            hoverName: null,
             geometry: null,
             rawSeries: [],
             series: [],
@@ -88,9 +90,10 @@
             preClickMarkers: null,
             lastHoldMode: initial?.peakHoldMode === "decay" ? "decay" : "hold",
             settingsOpen: false,
+            focusOpen: false,
             urgentPending: false,
-            legendOrderKey: "",
-            legendButtons: new Map(),
+            focusOrderKey: "",
+            focusOptionButtons: new Map(),
             lastWarningsKey: "",
             lastSummaryKey: "",
             summaryNodes: null,
@@ -206,30 +209,10 @@
         function syncHoldControls() {
             const active = state.peakHoldMode !== "off";
             if (selectControls.peakHoldMode) selectControls.peakHoldMode.value = state.peakHoldMode;
-            if (peakHoldBtn) peakHoldBtn.setAttribute("aria-pressed", String(active));
             if (clearHoldBtn) clearHoldBtn.disabled = !active;
         }
         syncHoldControls();
 
-        if (peakHoldBtn) {
-            peakHoldBtn.addEventListener("click", (e) => {
-                if (e.shiftKey) {
-                    accumulator.clearHold();
-                    recomputeLocal();
-                    return;
-                }
-                state.peakHoldMode = state.peakHoldMode === "off" ? state.lastHoldMode : "off";
-                if (state.peakHoldMode === "off") accumulator.clearHold();
-                recomputeLocal();
-                syncHoldControls();
-                save();
-            });
-            peakHoldBtn.addEventListener("contextmenu", (e) => {
-                e.preventDefault();
-                accumulator.clearHold();
-                recomputeLocal();
-            });
-        }
         if (clearHoldBtn) {
             clearHoldBtn.addEventListener("click", () => {
                 accumulator.clearHold();
@@ -237,17 +220,38 @@
             });
         }
 
-        function positionSettingsPopup() {
-            if (!settingsPopup || !settingsToggle) return;
-            const rect = zoom.rect(settingsToggle);
+        function positionPopup(popup, anchor, fallbackW, fallbackH, alignLeft = false) {
+            if (!popup || !anchor) return;
+            const rect = zoom.rect(anchor);
             const vp = zoom.viewport(view);
-            const popW = settingsPopup.offsetWidth || 296;
-            const popH = settingsPopup.offsetHeight || 320;
-            const left = clamp(rect.right - popW, 6, Math.max(6, vp.width - popW - 6));
+            const popW = popup.offsetWidth || fallbackW;
+            const popH = popup.offsetHeight || fallbackH;
+            const rawLeft = alignLeft ? rect.left : rect.right - popW;
+            const left = clamp(rawLeft, 6, Math.max(6, vp.width - popW - 6));
             const below = rect.bottom + 6;
             const top = below + popH <= vp.height - 6 ? below : Math.max(6, rect.top - popH - 6);
-            settingsPopup.style.left = left + "px";
-            settingsPopup.style.top = top + "px";
+            popup.style.left = left + "px";
+            popup.style.top = top + "px";
+        }
+
+        function positionSettingsPopup() {
+            positionPopup(settingsPopup, settingsToggle, 296, 320);
+        }
+
+        function positionFocusPopup() {
+            positionPopup(focusPopup, focusBtn, 220, 160, true);
+        }
+
+        function setFocusOpen(open, restoreFocus = false) {
+            if (!focusPopup || !focusBtn) return;
+            const next = !!open && !focusBtn.disabled && !focusBtn.hidden;
+            state.focusOpen = next;
+            focusPopup.hidden = !next;
+            focusBtn.setAttribute("aria-expanded", String(next));
+            if (next) {
+                setSettingsOpen(false);
+                positionFocusPopup();
+            } else if (restoreFocus) focusBtn.focus();
         }
 
         function setSettingsOpen(open, restoreFocus = false) {
@@ -255,35 +259,61 @@
             state.settingsOpen = !!open;
             settingsPopup.hidden = !open;
             settingsToggle.setAttribute("aria-expanded", String(!!open));
-            if (open) positionSettingsPopup();
-            else if (restoreFocus) settingsToggle.focus();
+            if (open) {
+                setFocusOpen(false);
+                positionSettingsPopup();
+            } else if (restoreFocus) settingsToggle.focus();
+        }
+
+        if (focusBtn && focusPopup) {
+            focusBtn.addEventListener("click", () => setFocusOpen(!state.focusOpen));
         }
 
         if (settingsToggle && settingsPopup) {
             settingsToggle.addEventListener("click", () => setSettingsOpen(!state.settingsOpen));
-            doc.addEventListener("pointerdown", (e) => {
-                if (state.settingsOpen && !settingsPopup.contains(e.target) && !settingsToggle.contains(e.target)) {
-                    setSettingsOpen(false);
-                }
-                const warningsEl = $("fftWarnings");
-                const warnPop = warningsEl?.querySelector(".fft-warning-popover");
-                const warnBadge = warningsEl?.querySelector(".fft-warning-badge");
-                if (warnPop && !warnPop.hidden && !warningsEl.contains(e.target)) {
-                    warnPop.hidden = true;
-                    if (warnBadge) {
-                        warnBadge.dataset.pinned = "false";
-                        warnBadge.setAttribute("aria-expanded", "false");
-                    }
-                }
-            });
-            doc.addEventListener("keydown", (e) => {
-                if (e.key === "Escape" && state.settingsOpen) {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    setSettingsOpen(false, true);
-                }
-            });
         }
+        doc.addEventListener("pointerdown", (e) => {
+            if (
+                state.settingsOpen &&
+                settingsPopup &&
+                settingsToggle &&
+                !settingsPopup.contains(e.target) &&
+                !settingsToggle.contains(e.target)
+            ) {
+                setSettingsOpen(false);
+            }
+            if (
+                state.focusOpen &&
+                focusPopup &&
+                focusBtn &&
+                !focusPopup.contains(e.target) &&
+                !focusBtn.contains(e.target)
+            ) {
+                setFocusOpen(false);
+            }
+            const warningsEl = $("fftWarnings");
+            const warnPop = warningsEl?.querySelector(".fft-warning-popover");
+            const warnBadge = warningsEl?.querySelector(".fft-warning-badge");
+            if (warnPop && !warnPop.hidden && !warningsEl.contains(e.target)) {
+                warnPop.hidden = true;
+                if (warnBadge) {
+                    warnBadge.dataset.pinned = "false";
+                    warnBadge.setAttribute("aria-expanded", "false");
+                }
+            }
+        });
+        doc.addEventListener("keydown", (e) => {
+            if (e.key !== "Escape") return;
+            if (state.focusOpen) {
+                e.preventDefault();
+                e.stopPropagation();
+                setFocusOpen(false, true);
+            } else if (state.settingsOpen) {
+                e.preventDefault();
+                e.stopPropagation();
+                setSettingsOpen(false, true);
+            }
+        });
 
         function options() {
             const { sourceMode, fftSize, window, removeDc } = state;
@@ -329,6 +359,11 @@
             return list.find((s) => s.name === state.focusedName) || list[0];
         }
 
+        function activeSeries(list = okSeries()) {
+            if (!list.length) return null;
+            return (state.hoverName && list.find((s) => s.name === state.hoverName)) || focusedSeries(list);
+        }
+
         function syncTimeGate() {
             if (!analysis.setHighlightRange) return;
             const focused = state.open && state.showTimeGate ? focusedSeries() : null;
@@ -362,7 +397,7 @@
 
         function renderMarkerHud() {
             if (!markerHud) return;
-            const focused = focusedSeries();
+            const focused = activeSeries();
             if (!state.open || !focused || !state.markers.length) {
                 markerHud.hidden = true;
                 state.lastMarkerHudKey = "";
@@ -429,57 +464,100 @@
             }
         }
 
-        function renderLegend(list) {
-            if (!legend) return;
+        function shortLabels(list) {
+            const displays = list.map((s) => analysis.displayName(s.name));
+            const uniqueShort = view.EmberProbeRuntime?.uniqueShortVariableNames;
+            if (typeof uniqueShort === "function") return uniqueShort(displays);
+            return displays.map((display) => {
+                const idx = Math.max(display.lastIndexOf("."), display.lastIndexOf("::"));
+                return idx >= 0 ? display.slice(idx) : display;
+            });
+        }
+
+        function renderFocusControl(list) {
+            if (!focusBtn || !focusPopup) return;
             if (!state.open || !list.length) {
-                legend.hidden = true;
-                if (state.legendOrderKey) {
-                    legend.replaceChildren();
-                    state.legendButtons.clear();
-                    state.legendOrderKey = "";
+                focusBtn.hidden = true;
+                setFocusOpen(false);
+                if (state.focusOrderKey) {
+                    focusPopup.replaceChildren();
+                    state.focusOptionButtons.clear();
+                    state.focusOrderKey = "";
                 }
                 return;
             }
             const focused = focusedSeries(list);
             state.focusedName = focused.name;
-            legend.hidden = false;
+            const displayed = activeSeries(list);
+            const multi = list.length > 1;
+            const labels = shortLabels(list);
+            const displayedIdx = list.findIndex((s) => s.name === displayed.name);
+            const displayedDisplay = analysis.displayName(displayed.name);
+            const displayedShort = labels[displayedIdx] || displayedDisplay;
+            const displayedColor = analysis.styleFor(displayed.name).color;
+            const hint = t("lw.fftFocusChannel");
+            const btnTitle = multi ? displayedDisplay + " — " + hint : displayedDisplay;
+
+            focusBtn.hidden = false;
+            focusBtn.disabled = !multi;
+            if (multi) focusBtn.setAttribute("aria-haspopup", "listbox");
+            else {
+                focusBtn.removeAttribute("aria-haspopup");
+                setFocusOpen(false);
+            }
+            if (focusBtn.title !== btnTitle) {
+                focusBtn.title = btnTitle;
+                focusBtn.setAttribute("aria-label", btnTitle);
+            }
+            const dotEl = focusBtn.querySelector(".fft-focus-dot");
+            const nameEl = focusBtn.querySelector(".fft-focus-name");
+            if (dotEl && dotEl.style.background !== displayedColor) dotEl.style.background = displayedColor;
+            if (nameEl && nameEl.textContent !== displayedShort) nameEl.textContent = displayedShort;
+
             const orderKey = list.map((s) => s.name).join("\0");
-            if (orderKey !== state.legendOrderKey) {
-                state.legendOrderKey = orderKey;
-                state.legendButtons.clear();
-                legend.replaceChildren();
+            if (orderKey !== state.focusOrderKey) {
+                state.focusOrderKey = orderKey;
+                state.focusOptionButtons.clear();
+                focusPopup.replaceChildren();
                 for (const s of list) {
                     const name = s.name;
-                    const btn = doc.createElement("button");
-                    btn.type = "button";
-                    btn.className = "fft-legend-item";
-                    btn.dataset.seriesName = name;
+                    const opt = doc.createElement("button");
+                    opt.type = "button";
+                    opt.className = "fft-focus-option";
+                    opt.setAttribute("role", "option");
+                    opt.dataset.seriesName = name;
                     const dot = doc.createElement("span");
-                    dot.className = "fft-legend-dot";
+                    dot.className = "fft-focus-dot";
                     const label = doc.createElement("span");
-                    label.className = "fft-legend-name";
-                    btn.append(dot, label);
-                    btn.addEventListener("click", () => {
+                    label.className = "fft-focus-option-name";
+                    const check = doc.createElement("span");
+                    check.className = "fft-focus-check";
+                    check.setAttribute("aria-hidden", "true");
+                    opt.append(dot, label, check);
+                    opt.addEventListener("click", () => {
+                        setFocusOpen(false, true);
                         if (state.focusedName === name) return;
                         state.focusedName = name;
                         describe();
                     });
-                    legend.append(btn);
-                    state.legendButtons.set(name, { btn, dot, label });
+                    focusPopup.append(opt);
+                    state.focusOptionButtons.set(name, { opt, dot, label, check });
                 }
             }
-            const hint = t("lw.fftFocusChannel");
             for (const s of list) {
-                const entry = state.legendButtons.get(s.name);
+                const entry = state.focusOptionButtons.get(s.name);
                 if (!entry) continue;
                 const displayName = analysis.displayName(s.name);
                 const color = analysis.styleFor(s.name).color;
-                const pressed = String(s.name === focused.name);
-                const title = displayName + " — " + hint;
-                if (entry.btn.getAttribute("aria-pressed") !== pressed) entry.btn.setAttribute("aria-pressed", pressed);
-                if (entry.btn.title !== title) entry.btn.title = title;
+                const selected = s.name === focused.name;
+                const selectedStr = String(selected);
+                if (entry.opt.getAttribute("aria-selected") !== selectedStr)
+                    entry.opt.setAttribute("aria-selected", selectedStr);
+                if (entry.opt.title !== displayName) entry.opt.title = displayName;
                 if (entry.dot.style.background !== color) entry.dot.style.background = color;
                 if (entry.label.textContent !== displayName) entry.label.textContent = displayName;
+                const checkText = selected ? "✓" : "";
+                if (entry.check.textContent !== checkText) entry.check.textContent = checkText;
             }
         }
 
@@ -563,12 +641,9 @@
             tooltip.style.top = Math.max(4, Math.min(y + 10, canvasH - tipH - 4)) + "px";
         }
 
-        function describe() {
-            const list = okSeries();
-            const primary = focusedSeries(list);
+        function updateSummary(list = okSeries()) {
+            const primary = activeSeries(list);
             const summary = $("fftSummary");
-            const warnings = $("fftWarnings");
-            const empty = $("fftEmpty");
             const hz = chart.frequency;
 
             if (primary) {
@@ -609,10 +684,10 @@
                             return b;
                         };
                         state.summaryNodes = {
-                            p1: makeStat("P1"),
+                            p1: makeStat("P1", "fft-stat-p1"),
                             df: makeStat("Δf", "fft-stat-df"),
-                            fs: makeStat("f_s", "fft-stat-secondary"),
-                            mn: makeStat("", "fft-stat-secondary")
+                            fs: makeStat("f_s", "fft-stat-fs fft-stat-secondary"),
+                            mn: makeStat("", "fft-stat-mn fft-stat-secondary")
                         };
                     }
                     state.summaryNodes.p1.textContent = peakText;
@@ -627,6 +702,14 @@
                 summary.replaceChildren();
                 summary.title = "";
             }
+            return primary;
+        }
+
+        function describe() {
+            const list = okSeries();
+            const primary = updateSummary(list);
+            const warnings = $("fftWarnings");
+            const empty = $("fftEmpty");
 
             const notices = [];
             function addNotice(key, strong = false) {
@@ -704,7 +787,7 @@
                 ? ""
                 : t(state.error ? "lw.fftError" : state.inFlight ? "lw.fftLoading" : status);
 
-            renderLegend(list);
+            renderFocusControl(list);
             renderMarkerHud();
             syncTimeGate();
             repaint();
@@ -749,15 +832,22 @@
             analysis.invalidateTimeChart();
             pane.hidden = !state.open;
             split.hidden = !state.open || full;
-            $("fftToggle").setAttribute("aria-pressed", String(state.open));
+            const fftToggle = $("fftToggle");
+            fftToggle.setAttribute("aria-pressed", String(state.open));
+            fftToggle.classList.toggle("ghost", !state.open);
             const button = $("fftMaximize");
             button.setAttribute("aria-pressed", String(full));
             button.title = t(full ? "lw.fftRestore" : "lw.fftMax");
             button.setAttribute("aria-label", button.title);
             wrap.style.setProperty("--fft-height", state.heightRatio * 100 + "%");
             split.setAttribute("aria-valuenow", String(Math.round(100 * (1 - state.heightRatio))));
-            if (!state.open) setSettingsOpen(false);
-            else if (state.settingsOpen) positionSettingsPopup();
+            if (!state.open) {
+                setSettingsOpen(false);
+                setFocusOpen(false);
+            } else {
+                if (state.settingsOpen) positionSettingsPopup();
+                if (state.focusOpen) positionFocusPopup();
+            }
         }
 
         function applyI18n() {
@@ -777,7 +867,7 @@
 
         function resetView() {
             state.autoY = true;
-            state.viewY = state.viewX = state.pointer = state.drag = state.boxZoom = null;
+            state.viewY = state.viewX = state.pointer = state.hoverAxis = state.drag = state.boxZoom = null;
             repaint();
         }
 
@@ -992,7 +1082,20 @@
             }
         }
 
-        analysis.subscribe((reason) => {
+        analysis.subscribe((reason, value) => {
+            if (reason === "hover") {
+                const next = value || null;
+                if (state.hoverName === next) return;
+                state.hoverName = next;
+                if (state.open) {
+                    const list = okSeries();
+                    updateSummary(list);
+                    renderFocusControl(list);
+                    renderMarkerHud();
+                    schedulePaint();
+                }
+                return;
+            }
             if (reason === "clear") {
                 state.rateBoundary = null;
                 state.restartPending = false;
@@ -1017,7 +1120,7 @@
             }
             if (!state.open) return;
             if (reason === "gain" || reason === "style") {
-                renderLegend(okSeries());
+                renderFocusControl(okSeries());
                 renderMarkerHud();
                 repaint();
                 return;
@@ -1075,7 +1178,7 @@
             const height = wrap.clientHeight;
             const available = height - split.offsetHeight;
             const minPane = 140;
-            const minTime = 140;
+            const minTime = 160;
             state.heightRatio =
                 height && available >= minPane + minTime
                     ? clamp(ratio, minPane / height, (available - minTime) / height)
@@ -1146,9 +1249,34 @@
         function plotArea(p, g) {
             if (!g) return "none";
             if (p.x >= g.padL && p.x <= g.padL + g.pw && p.y >= g.padT && p.y <= g.padT + g.ph) return "plot";
-            if (p.x < g.padL && p.y >= g.padT && p.y <= g.padT + g.ph) return "y";
-            if (p.x >= g.padL && p.x <= g.padL + g.pw && p.y > g.padT + g.ph) return "x";
+            if (p.x >= 0 && p.x < g.padL && p.y >= g.padT && p.y <= g.padT + g.ph) return "y";
+            if (p.x >= g.padL && p.x <= g.padL + g.pw && p.y > g.padT + g.ph && p.y <= g.h) return "x";
             return "none";
+        }
+
+        function updateCursor(p, g, shiftKey) {
+            if (!g || !p) {
+                state.hoverAxis = null;
+                canvas.style.cursor = "default";
+                return;
+            }
+            if (hitMarkerIndex(p, g) >= 0) {
+                state.hoverAxis = null;
+                canvas.style.cursor = "grab";
+                return;
+            }
+            const area = plotArea(p, g);
+            state.hoverAxis = area === "x" || area === "y" ? area : null;
+            canvas.style.cursor =
+                area === "plot"
+                    ? shiftKey
+                        ? "zoom-in"
+                        : "crosshair"
+                    : area === "x"
+                      ? "ew-resize"
+                      : area === "y"
+                        ? "ns-resize"
+                        : "default";
         }
 
         function placeMarkerAt(xPx, g) {
@@ -1175,11 +1303,13 @@
             (e) => {
                 const g = state.geometry;
                 if (!g || e.ctrlKey || e.metaKey || !Number.isFinite(e.deltaY) || !e.deltaY) return;
-                e.preventDefault();
                 const p = zoom.point(e, canvas);
+                const area = plotArea(p, g);
+                if (area === "none") return;
+                e.preventDefault();
                 const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 120 : 1;
                 const factor = Math.exp(clamp(e.deltaY * unit * 0.0015, -4, 4));
-                if (e.shiftKey || p.x < g.padL) {
+                if (area === "y" || (area === "plot" && e.shiftKey)) {
                     state.autoY = false;
                     state.viewY = range(g.y, (1 - (p.y - g.padT) / g.ph) * (1 - factor), factor);
                 } else {
@@ -1266,13 +1396,7 @@
                 schedulePaint();
                 return;
             }
-            if (g) {
-                if (hitMarkerIndex(p, g) >= 0) canvas.style.cursor = "grab";
-                else {
-                    const area = plotArea(p, g);
-                    canvas.style.cursor = area === "plot" ? (e.shiftKey ? "zoom-in" : "crosshair") : "default";
-                }
-            }
+            updateCursor(p, g, e.shiftKey);
             schedulePaint();
         });
 
@@ -1298,22 +1422,23 @@
                     };
                     state.autoY = false;
                 }
-                canvas.style.cursor = "crosshair";
+                updateCursor(committed ? zoom.point(e, canvas) : null, state.geometry, e.shiftKey);
                 repaint();
                 return;
             }
             if (state.markerDrag && state.markerDrag.id === e.pointerId) {
                 state.markerDrag = null;
-                canvas.style.cursor = "crosshair";
+                updateCursor(committed ? zoom.point(e, canvas) : null, state.geometry, e.shiftKey);
+                repaint();
                 return;
             }
             if (state.drag && state.drag.id === e.pointerId) {
                 const d = state.drag;
                 state.drag = null;
-                canvas.style.cursor = "crosshair";
+                updateCursor(committed ? zoom.point(e, canvas) : null, state.geometry, e.shiftKey);
                 if (committed && !d.moved && state.geometry) {
                     placeMarkerAt(d.x, state.geometry);
-                }
+                } else repaint();
             }
         }
 
@@ -1324,6 +1449,8 @@
         canvas.addEventListener("pointerleave", () => {
             if (state.drag || state.boxZoom || state.markerDrag) return;
             state.pointer = null;
+            state.hoverAxis = null;
+            canvas.style.cursor = "default";
             repaint();
         });
 
@@ -1361,6 +1488,7 @@
         if (view.ResizeObserver) {
             new view.ResizeObserver(() => {
                 if (state.settingsOpen) positionSettingsPopup();
+                if (state.focusOpen) positionFocusPopup();
                 repaint();
             }).observe(canvas);
         }
