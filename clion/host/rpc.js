@@ -37,6 +37,10 @@ class RpcConnection extends EventEmitter {
         if (typeof this._input.resume === "function") this._input.resume();
     }
 
+    get closed() {
+        return this._closed;
+    }
+
     onRequest(method, handler) {
         this._requestHandlers.set(method, handler);
         return () => {
