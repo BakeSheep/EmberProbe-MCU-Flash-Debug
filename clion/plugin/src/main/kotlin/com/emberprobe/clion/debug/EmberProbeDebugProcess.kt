@@ -56,6 +56,7 @@ class EmberProbeDebugProcess(
     }
 
     init {
+        session.setPauseActionSupported(true)
         dapClient.onEvent { event, body -> handleDapEvent(event, body) }
         installBreakpointSync()
         startHandshake()
