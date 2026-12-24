@@ -19,7 +19,8 @@ const openocdScripts = require("../../openocdScripts");
 const {
     normalizeAdapterSpeed,
     normalizeCmsisDapQuirk,
-    normalizeDapPowerDownOnExit
+    normalizeDapPowerDownOnExit,
+    normalizeOpenOcdFlashPreset
 } = require("../../hardware/probeConnection");
 const { detectWorkspace } = require("../../autoDetect");
 const { prepareXrDapConnection, xrDapSessionConfig } = require("../../xrdapControllerHelper");
@@ -31,6 +32,7 @@ const OPENOCD_SETTING_KEYS = Object.freeze([
     "adapterSpeedKhz",
     "cmsisDapQuirk",
     "dapPowerDownOnExit",
+    "openocdFlashPreset",
     "samplingAdapterSpeedKhz"
 ]);
 
@@ -445,6 +447,7 @@ function createOpenOcdBackend(host, modules) {
             if (key === "adapterSpeedKhz") return normalizeAdapterSpeed(value);
             if (key === "cmsisDapQuirk") return normalizeCmsisDapQuirk(value);
             if (key === "dapPowerDownOnExit") return normalizeDapPowerDownOnExit(value);
+            if (key === "openocdFlashPreset") return normalizeOpenOcdFlashPreset(value);
             return value;
         },
         exclusivity: {

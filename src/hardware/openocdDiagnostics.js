@@ -11,6 +11,7 @@ function connectionDetails(options) {
         adapterSpeedKhz: options.adapterSpeedKhz || 0,
         ...(options.adapterBackend ? { adapterBackend: options.adapterBackend } : {}),
         ...(options.cmsisDapQuirk && options.cmsisDapQuirk !== "auto" ? { cmsisDapQuirk: options.cmsisDapQuirk } : {}),
+        ...(options.openocdFlashPreset ? { openocdFlashPreset: options.openocdFlashPreset } : {}),
         ...(options.inventory ? { inventory: options.inventory } : {})
     };
 }

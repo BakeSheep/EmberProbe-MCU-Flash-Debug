@@ -239,6 +239,7 @@ async function readFaultInfo(options) {
         adapterBackend: options.adapterBackend,
         cmsisDapQuirk: options.cmsisDapQuirk,
         dapPowerDownOnExit: options.dapPowerDownOnExit,
+        openocdFlashPreset: options.openocdFlashPreset,
         targetCheck: options.targetCheck,
         adapterSpeedKhz: options.adapterSpeedKhz,
         inventory: options.inventory,

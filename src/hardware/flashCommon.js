@@ -433,6 +433,7 @@ async function preflight(options, deps = {}) {
                     adapterSpeedKhz,
                     cmsisDapQuirk: config?.cmsisDapQuirk,
                     dapPowerDownOnExit: config?.dapPowerDownOnExit,
+                    openocdFlashPreset: config?.openocdFlashPreset,
                     // Bridge snapshots carry the v3 workspace selection; older ones only the v1/v2 record.
                     successfulConnection: config?.selectedProbe || config?.successfulConnection
                 },

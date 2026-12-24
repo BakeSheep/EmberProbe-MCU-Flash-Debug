@@ -9,6 +9,9 @@ const {
     normalizeAdapterSpeed,
     normalizeCmsisDapQuirk,
     normalizeDapPowerDownOnExit,
+    OPENOCD_FLASH_PRESETS,
+    normalizeOpenOcdFlashPreset,
+    openOcdFlashPresetArgs,
     probeFamily
 } = require("./probeConnection");
 const { leavesDirectory } = require("../fileIdentity");
@@ -212,6 +215,12 @@ function buildOpenOcdConfigArgs(launch, transport = "auto", connection = {}) {
     const speed = normalizeAdapterSpeed(connection.adapterSpeedKhz);
     const cmsisDapQuirk = normalizeCmsisDapQuirk(connection.cmsisDapQuirk);
     const dapPowerDownOnExit = normalizeDapPowerDownOnExit(connection.dapPowerDownOnExit);
+    const openocdFlashPreset = normalizeOpenOcdFlashPreset(connection.openocdFlashPreset);
+    const targetRel =
+        launch?.scriptsRoot && launch?.targetPath
+            ? path.relative(path.join(launch.scriptsRoot, "target"), launch.targetPath).split(path.sep).join("/")
+            : String(connection.target || "");
+    const presetArgs = openOcdFlashPresetArgs(openocdFlashPreset, targetRel);
     const cmsisDapTcp = normalizeCmsisDapTcp(connection.cmsisDapTcp);
     const resetConfig = normalizeResetConfig(connection.resetConfig);
     const verifiedBridgedTcp = Boolean(cmsisDapTcp) && isVerifiedBridgedTcp(connection, launch);
@@ -234,6 +243,7 @@ function buildOpenOcdConfigArgs(launch, transport = "auto", connection = {}) {
         ...(family === "cmsis-dap" && cmsisDapQuirk !== "auto" ? ["-c", `cmsis-dap quirk ${cmsisDapQuirk}`] : []),
         ...(serial ? ["-c", `adapter serial ${serial.includes(" ") ? JSON.stringify(serial) : serial}`] : []),
         ...(transport === "auto" ? [] : ["-c", `transport select ${transport}`]),
+        ...presetArgs,
         "-f",
         launch.targetPath,
         ...(dapPowerDownOnExit
@@ -503,6 +513,9 @@ module.exports = {
     isVerifiedBridgedTcp,
     isTcpPeekDrainContext,
     OPENOCD_RTOS_NAMES,
+    OPENOCD_FLASH_PRESETS,
+    normalizeOpenOcdFlashPreset,
+    openOcdFlashPresetArgs,
     buildOpenOcdConfigArgs,
     buildOpenOcdOneShotArgs,
     buildOpenOcdRtosArgs,

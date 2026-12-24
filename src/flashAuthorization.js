@@ -8,6 +8,7 @@ const {
     connectionError,
     normalizeProbeSerial,
     normalizeAdapterSpeed,
+    normalizeOpenOcdFlashPreset,
     probeFamily,
     assertWriteIdentity,
     canRememberWrite
@@ -136,6 +137,9 @@ function flashIdentity(plan) {
         target: String(plan?.target || ""),
         probe: String(plan?.probe || ""),
         openocd: String(plan?.openocd || ""),
+        ...(plan?.openocdFlashPreset
+            ? { openocdFlashPreset: normalizeOpenOcdFlashPreset(plan.openocdFlashPreset) }
+            : {}),
         ...(!USB_CONFIRMATION_FORMATS.get(backend)?.omitPublicOwner ? { backend } : {}),
         ...(USB_CONFIRMATION_FORMATS.get(backend)?.requiresAttachment ? { native: plan.native } : {}),
         ...(transportKind ? { transportKind } : {}),

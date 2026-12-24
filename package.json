@@ -346,6 +346,26 @@
             "description": "OpenOCD 退出时自动下电 ARM DAP 调试域（-power-down-on-exit），便于低功耗目标在断开后进入 Stop/Standby 睡眠。旧版外部 OpenOCD 不支持该选项时会自动忽略。 / Power down ARM DAP debug domains when OpenOCD exits (-power-down-on-exit) so low-power targets can enter Stop/Standby sleep after disconnecting. Ignored automatically on older external OpenOCD builds.",
             "order": 5
           },
+          "emberprobe.openocdFlashPreset": {
+            "type": "string",
+            "enum": [
+              "",
+              "quadspi",
+              "octospi1",
+              "octospi2",
+              "octospi1+octospi2",
+              "dual_bank",
+              "dual_bank+quadspi",
+              "dual_bank+octospi1",
+              "dual_bank+octospi2",
+              "dual_bank+octospi1+octospi2",
+              "max32_qspi"
+            ],
+            "default": "",
+            "scope": "resource",
+            "description": "受控的 OpenOCD 双 Bank / 外部 Flash 脚本变量预设，在加载目标脚本前设置对应变量（例如 QUADSPI=1、OCTOSPI1=1、OCTOSPI2=1、DUAL_BANK=1 或 MAX32_QSPI_ENABLE=1）。仅适用于支持该变量的目标脚本（STM32 F4/F7/G4/H7/L4、MAX32690）；STM32 外部 Flash 仍需板级引脚/时钟初始化，MAX32690 默认 1.8 V 供电。 / Allow-listed OpenOCD dual-bank / external Flash script variable preset set before loading the target script (such as QUADSPI=1, OCTOSPI1=1, OCTOSPI2=1, DUAL_BANK=1, or MAX32_QSPI_ENABLE=1). Applies only to matching target scripts (STM32 F4/F7/G4/H7/L4, MAX32690); STM32 external Flash still requires board-specific pin/clock initialization, and MAX32690 defaults to 1.8 V.",
+            "order": 6
+          },
           "emberprobe.rtos": {
             "type": "string",
             "enum": [

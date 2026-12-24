@@ -65,6 +65,98 @@ function normalizeDapPowerDownOnExit(value = false) {
     throw connectionError("DAP_POWER_DOWN_INVALID", "dapPowerDownOnExit must be a boolean");
 }
 
+const STM32_QUADSPI_TARGETS = Object.freeze([
+    "stm32f4x.cfg",
+    "stm32f7x.cfg",
+    "stm32g4x.cfg",
+    "stm32h7x.cfg",
+    "stm32h7x_dual_bank.cfg",
+    "stm32l4x.cfg"
+]);
+const STM32_OCTOSPI_TARGETS = Object.freeze(["stm32h7x.cfg", "stm32h7x_dual_bank.cfg", "stm32l4x.cfg"]);
+const STM32_DUAL_BANK_TARGETS = Object.freeze(["stm32h7x.cfg", "stm32h7x_dual_bank.cfg"]);
+const MAX32_QSPI_TARGETS = Object.freeze(["max32690.cfg"]);
+
+const OPENOCD_FLASH_PRESETS = Object.freeze({
+    "": Object.freeze({ targets: Object.freeze([]), vars: Object.freeze([]) }),
+    quadspi: Object.freeze({
+        targets: STM32_QUADSPI_TARGETS,
+        vars: Object.freeze([Object.freeze(["QUADSPI", "1"])])
+    }),
+    octospi1: Object.freeze({
+        targets: STM32_OCTOSPI_TARGETS,
+        vars: Object.freeze([Object.freeze(["OCTOSPI1", "1"])])
+    }),
+    octospi2: Object.freeze({
+        targets: STM32_OCTOSPI_TARGETS,
+        vars: Object.freeze([Object.freeze(["OCTOSPI2", "1"])])
+    }),
+    "octospi1+octospi2": Object.freeze({
+        targets: STM32_OCTOSPI_TARGETS,
+        vars: Object.freeze([Object.freeze(["OCTOSPI1", "1"]), Object.freeze(["OCTOSPI2", "1"])])
+    }),
+    dual_bank: Object.freeze({
+        targets: STM32_DUAL_BANK_TARGETS,
+        vars: Object.freeze([Object.freeze(["DUAL_BANK", "1"])])
+    }),
+    "dual_bank+quadspi": Object.freeze({
+        targets: STM32_DUAL_BANK_TARGETS,
+        vars: Object.freeze([Object.freeze(["DUAL_BANK", "1"]), Object.freeze(["QUADSPI", "1"])])
+    }),
+    "dual_bank+octospi1": Object.freeze({
+        targets: STM32_DUAL_BANK_TARGETS,
+        vars: Object.freeze([Object.freeze(["DUAL_BANK", "1"]), Object.freeze(["OCTOSPI1", "1"])])
+    }),
+    "dual_bank+octospi2": Object.freeze({
+        targets: STM32_DUAL_BANK_TARGETS,
+        vars: Object.freeze([Object.freeze(["DUAL_BANK", "1"]), Object.freeze(["OCTOSPI2", "1"])])
+    }),
+    "dual_bank+octospi1+octospi2": Object.freeze({
+        targets: STM32_DUAL_BANK_TARGETS,
+        vars: Object.freeze([
+            Object.freeze(["DUAL_BANK", "1"]),
+            Object.freeze(["OCTOSPI1", "1"]),
+            Object.freeze(["OCTOSPI2", "1"])
+        ])
+    }),
+    max32_qspi: Object.freeze({
+        targets: MAX32_QSPI_TARGETS,
+        vars: Object.freeze([Object.freeze(["MAX32_QSPI_ENABLE", "1"])])
+    })
+});
+
+/** @param {unknown} [value] */
+function normalizeOpenOcdFlashPreset(value = "") {
+    if (value === undefined || value === null) return "";
+    if (typeof value !== "string")
+        throw connectionError("OPENOCD_FLASH_PRESET_INVALID", "openocdFlashPreset must be a string");
+    const preset = value.trim();
+    if (!Object.hasOwn(OPENOCD_FLASH_PRESETS, preset))
+        throw connectionError(
+            "OPENOCD_FLASH_PRESET_INVALID",
+            `Unsupported OpenOCD Flash preset: "${preset}". Expected one of: ${Object.keys(OPENOCD_FLASH_PRESETS).filter(Boolean).join(", ")}`
+        );
+    return preset;
+}
+
+/** @param {unknown} preset @param {string} target */
+function openOcdFlashPresetArgs(preset, target) {
+    const normalized = normalizeOpenOcdFlashPreset(preset);
+    if (!normalized) return [];
+    const entry = OPENOCD_FLASH_PRESETS[normalized];
+    const targetName = String(target || "")
+        .replace(/\\/g, "/")
+        .toLowerCase();
+    if (!entry.targets.includes(targetName)) {
+        throw connectionError(
+            "OPENOCD_FLASH_PRESET_INVALID",
+            `OpenOCD Flash preset "${normalized}" does not apply to target "${target || "(unset)"}". Supported targets: ${entry.targets.join(", ")}`,
+            { preset: normalized, target: String(target || ""), supportedTargets: [...entry.targets] }
+        );
+    }
+    return entry.vars.flatMap(([name, val]) => ["-c", `set ${name} ${val}`]);
+}
+
 function isJlink(config) {
     return config.adapterFamily === "jlink" || /(?:^|\/)jlink\.cfg$/i.test(config.probe || config.debugger || "");
 }
@@ -109,13 +201,15 @@ function canRememberWrite(connection = {}) {
 }
 
 function connectionIdentity(config = {}) {
+    const openocdFlashPreset = normalizeOpenOcdFlashPreset(config.openocdFlashPreset);
     return {
         probe: String(config.probe || config.debugger || ""),
         target: String(config.target || config.mcu || ""),
         transport: config.transport || "auto",
         probeSerial: normalizeProbeSerial(config.probeSerial, probeFamily(config)),
         adapterSpeedKhz: normalizeAdapterSpeed(config.adapterSpeedKhz),
-        openocd: String(config.openocd || config.executable || config.openocdPath || "")
+        openocd: String(config.openocd || config.executable || config.openocdPath || ""),
+        ...(openocdFlashPreset ? { openocdFlashPreset } : {})
     };
 }
 
@@ -139,7 +233,8 @@ function resolveProbeConnection(config, inventory = { devices: [], available: fa
     const profile = config.profile;
     const cmsisDapQuirk = normalizeCmsisDapQuirk(config.cmsisDapQuirk);
     const dapPowerDownOnExit = normalizeDapPowerDownOnExit(config.dapPowerDownOnExit);
-    /** @type {ReturnType<typeof connectionIdentity> & {deviceId: string, selection: any, adapterSerial?: string, adapterBackend?: string, cmsisDapQuirk?: string, dapPowerDownOnExit?: boolean, selectionIdentity?: any}} */
+    const openocdFlashPreset = normalizeOpenOcdFlashPreset(config.openocdFlashPreset);
+    /** @type {ReturnType<typeof connectionIdentity> & {deviceId: string, selection: any, adapterSerial?: string, adapterBackend?: string, cmsisDapQuirk?: string, dapPowerDownOnExit?: boolean, openocdFlashPreset?: string, selectionIdentity?: any}} */
     const result = {
         ...connectionIdentity(config),
         ...(dapPowerDownOnExit ? { dapPowerDownOnExit: true } : {}),
@@ -149,6 +244,7 @@ function resolveProbeConnection(config, inventory = { devices: [], available: fa
             transport: config.transport && config.transport !== "auto" ? "explicit" : "script-default"
         }
     };
+    if (openocdFlashPreset && result.target) openOcdFlashPresetArgs(openocdFlashPreset, result.target);
     // stm32c5x/h5x/n6x.cfg shut OpenOCD down under HLA; report it before the session starts.
     const hla = profile
         ? profile.driver === "hla"
@@ -362,6 +458,9 @@ module.exports = {
     normalizeAdapterSpeed,
     normalizeCmsisDapQuirk,
     normalizeDapPowerDownOnExit,
+    OPENOCD_FLASH_PRESETS,
+    normalizeOpenOcdFlashPreset,
+    openOcdFlashPresetArgs,
     isJlink,
     probeFamily,
     connectionIdentity,

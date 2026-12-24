@@ -95,6 +95,7 @@ function activate(context) {
                       "adapterSpeedKhz",
                       "cmsisDapQuirk",
                       "dapPowerDownOnExit",
+                      "openocdFlashPreset",
                       "xrdap.spec"
                   ];
             const connectionChanged = backendKeys.some(key => event.affectsConfiguration("emberprobe." + key));
