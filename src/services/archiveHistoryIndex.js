@@ -732,6 +732,49 @@ class ArchiveHistoryIndex {
         }
         return cached;
     }
+    async queryRaw(s, filter, range, budget, maxPoints = 65536) {
+        const plans = [];
+        let truncated = false;
+        const min = Math.max(filter.from, range.min),
+            max = Math.min(filter.cut, range.max);
+        const visit = (level, i) => {
+            const b = s.levels[level].get(i);
+            if (!b || b[9] < min || b[8] > max || b[8] >= filter.memStart || b[10] >= filter.offset) return;
+            this.stats.bucketsTouched++;
+            const child = s.levels[level - 1];
+            // Pages contain whole groups of 16 children. An evicted group still has raw offsets in its parent.
+            if (child?.get(i * 16)) {
+                for (let j = Math.min(child.length, (i + 1) * 16) - 1; j >= i * 16 && !truncated; j--)
+                    visit(level - 1, j);
+                return;
+            }
+            const start = b[10],
+                end = Math.min(b[11], filter.offset);
+            const newer = plans.at(-1);
+            const bytes = Math.max(0, Math.min(end, newer?.start ?? Infinity) - start);
+            if (budget.bytes + bytes > this.rawMaxBytes) {
+                truncated = true;
+                return;
+            }
+            budget.bytes += bytes;
+            if (newer && end >= newer.start) newer.start = Math.min(newer.start, start);
+            else plans.push({ start, end });
+        };
+        const top = s.levels.length - 1;
+        if (min <= max && min < filter.memStart)
+            for (let i = s.levels[top].length - 1; i >= 0 && !truncated; i--) visit(top, i);
+        const points = [],
+            dictionary = this.dictionary;
+        for (const plan of plans.reverse()) {
+            filter.check?.();
+            const raw = await this.raw(plan.start, Math.min(plan.end, filter.offset), dictionary, filter);
+            filter.check?.();
+            for (const p of raw) if (p && p.t >= min && p.t <= max && p.t < filter.memStart) points.push(p);
+        }
+        if (s.disorder) points.sort((a, b) => a.t - b.t);
+        if (points.length > maxPoints) return { points: points.slice(-maxPoints), truncated: true };
+        return { points, truncated };
+    }
     async query(s, filter, range, width, budget) {
         const columns =
             filter.reduceColumns && !filter.preservePoints && !s.disorder && !s.missing

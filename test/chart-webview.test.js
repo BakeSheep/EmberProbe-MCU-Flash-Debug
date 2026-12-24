@@ -3615,7 +3615,374 @@ async function remoteHistory() {
     console.log("Remote viewport, silent history, stale replies, freeze, clear races and raw export UI tests passed");
 }
 
+function spectrumPage(count = 256, initial = {}) {
+    const clock = new FakeClock();
+    const page = render(getLiveWatchContent({}, "en"), initial, { clock });
+    const w = page.window,
+        host = chartHistoryHost(page),
+        el = (id) => page.document.getElementById(id);
+    const canvas = el("fftCanvas");
+    Object.defineProperties(canvas, { clientWidth: { value: 802 }, clientHeight: { value: 248 } });
+    Object.defineProperty(el("chartWrap"), "clientHeight", { value: 640 });
+    page.send({ type: "watchList", items: [{ name: "tone", type: "f64", address: 0x20000000, size: 8 }] });
+    host.samples(
+        Array.from({ length: count }, (_, i) => ({
+            name: "tone",
+            value: Math.sin((2 * Math.PI * i) / 16),
+            t: 1000 + i
+        }))
+    );
+    host.draw(100);
+    const requests = () => page.messages.filter((m) => m.type === "chartFft");
+    function change(id, value) {
+        el(id).value = value;
+        el(id).dispatchEvent(new w.Event("change"));
+    }
+    const pointer = (element, type, x, y) => element.dispatchEvent(new w.MouseEvent(type, { clientX: x, clientY: y }));
+    return { page, w, clock, host, el, requests, change, pointer, canvas };
+}
+
 (async () => {
+    await scenario("FFT is opt-in, resizable, maximizable and restored from panel state", async () => {
+        const { page, w, clock, el, requests, pointer, host, change } = spectrumPage();
+        try {
+            await clock.advance(500);
+            assert.equal(requests().length, 0);
+            el("fftToggle").click();
+            assert(!el("fftPane").hidden && !el("fftSplitter").hidden);
+            assert.equal(requests().length, 1);
+            host.pump();
+            assert.match(el("fftSummary").textContent, /62.5 Hz.*1 kHz.*Δf.*256\/256/);
+            const split = el("fftSplitter"),
+                before = page.getState().fft.heightRatio;
+            pointer(split, "pointerdown", 40, 300);
+            pointer(split, "pointermove", 40, 236);
+            pointer(split, "pointerup", 40, 236);
+            assert(Math.abs(page.getState().fft.heightRatio - before - 0.1) < 1e-6);
+            split.dispatchEvent(new w.KeyboardEvent("keydown", { key: "ArrowDown" }));
+            assert(Math.abs(page.getState().fft.heightRatio - before - 0.05) < 1e-6);
+            el("fftMaximize").click();
+            assert(el("chartWrap").classList.contains("fft-maximized") && split.hidden);
+            change("fftSource", "latest");
+            host.pump();
+            assert.equal(requests().at(-1).range, null);
+            change("fftSize", "512");
+            host.pump();
+            for (const window of w.EmberProbeFftEngine.WINDOWS) {
+                change("fftWindow", window);
+                host.pump();
+                assert.equal(requests().at(-1).options.window, window);
+                assert.match(el("fftSummary").textContent, /256\/512/);
+            }
+            el("fftRemoveDc").click();
+            host.pump();
+            assert.equal(requests().at(-1).options.removeDc, false);
+            change("fftYMode", "rms");
+            change("fftXScale", "log");
+            const restored = spectrumPage(256, page.getState());
+            try {
+                assert.deepStrictEqual(restored.page.getState().fft, page.getState().fft);
+                assert(restored.el("chartWrap").classList.contains("fft-maximized"));
+                assert.equal(restored.el("fftWindow").value, "rect");
+                assert(!restored.el("fftRemoveDc").checked);
+            } finally {
+                restored.page.close();
+            }
+            el("fftMaximize").click();
+            assert(!split.hidden);
+            el("fftClose").click();
+            const n = requests().length;
+            host.status();
+            await clock.advance(600);
+            assert(!page.getState().fft.open && el("fftPane").hidden);
+            assert.equal(requests().length, n);
+        } finally {
+            page.close();
+        }
+    });
+    await scenario("FFT gain, axes, crosshair, zoom and pan are local and independent of normalization", () => {
+        const { page, w, el, requests, pointer, canvas, host, change } = spectrumPage();
+        try {
+            el("fftToggle").click();
+            host.pump();
+            const tooltip = el("fftTooltip");
+            pointer(canvas, "pointermove", 160, 90);
+            assert(!tooltip.hidden);
+            assert.match(tooltip.textContent, /f = 62.5 Hz.*T = 0.016 s.*tone +0 dB/);
+            change("fftYMode", "linear");
+            pointer(canvas, "pointermove", 160, 90);
+            assert.match(tooltip.textContent, /tone +1$/);
+            w.chartAction("gain", { name: "tone", gain: 2 });
+            assert.match(tooltip.textContent, /tone +2$/);
+            const before = tooltip.textContent;
+            el("norm").click();
+            host.draw(300);
+            pointer(canvas, "pointermove", 160, 90);
+            assert.equal(tooltip.textContent, before);
+            change("fftYMode", "rms");
+            pointer(canvas, "pointermove", 160, 90);
+            assert.match(tooltip.textContent, /tone +1.414/);
+            page.send({ type: "seriesStyles", styles: { tone: { color: "#123456", line: "dashed" } } });
+            change("fftXScale", "log");
+            pointer(canvas, "pointermove", 70, 90);
+            assert.match(tooltip.textContent, /3.906 Hz/);
+            change("fftXScale", "linear");
+            const wheel = (shiftKey) =>
+                canvas.dispatchEvent(new w.WheelEvent("wheel", { clientX: 430, clientY: 100, deltaY: -120, shiftKey }));
+            wheel(false);
+            wheel(true);
+            pointer(canvas, "pointermove", 70, 90);
+            assert.match(tooltip.textContent, /50 Hz/);
+            pointer(canvas, "pointerdown", 200, 100);
+            pointer(canvas, "pointermove", 272, 105);
+            pointer(canvas, "pointerup", 272, 105);
+            pointer(canvas, "pointermove", 70, 90);
+            assert.match(tooltip.textContent, /10 Hz/);
+            pointer(canvas, "dblclick", 70, 90);
+            pointer(canvas, "pointermove", 70, 90);
+            assert.match(tooltip.textContent, /f = 0 Hz.*T = —/);
+            pointer(canvas, "pointerleave", 0, 0);
+            assert(tooltip.hidden);
+            assert.equal(requests().length, 1);
+        } finally {
+            page.close();
+        }
+    });
+    await scenario("FFT ignores click jitter and keeps a panned view across freeze", () => {
+        const { page, w, el, requests, host, pointer, canvas } = spectrumPage();
+        try {
+            let state;
+            const paint = w.EmberProbeFftChart.paint;
+            w.EmberProbeFftChart.paint = (...args) => {
+                state = args[3];
+                return paint(...args);
+            };
+            el("fftToggle").click();
+            host.pump();
+            canvas.dispatchEvent(new w.WheelEvent("wheel", { clientX: 430, clientY: 100, deltaY: -120 }));
+            const zoomed = state.viewX;
+            pointer(canvas, "pointerdown", 200, 100);
+            pointer(canvas, "pointermove", 201, 100);
+            pointer(canvas, "pointerup", 201, 100);
+            assert.equal(state.autoY, true);
+            assert.equal(state.viewX, zoomed);
+            pointer(canvas, "pointerdown", 200, 100);
+            pointer(canvas, "pointermove", 203, 100);
+            assert.equal(state.autoY, false);
+            assert.notEqual(state.viewX.min, zoomed.min);
+            pointer(canvas, "pointermove", 201, 101);
+            pointer(canvas, "pointerup", 201, 101);
+            const { viewX, viewY } = state;
+            assert(Number.isFinite(viewY.min));
+            w.freezeChart();
+            assert(el("fftEmpty").hidden);
+            host.pump();
+            assert(requests().at(-1).snapshotId);
+            assert.equal(state.viewX, viewX);
+            assert.equal(state.viewY, viewY);
+            assert.equal(state.autoY, false);
+        } finally {
+            page.close();
+        }
+    });
+    await scenario("FFT ignores stale replies and cancels work across snapshots and history clears", async () => {
+        const { page, w, el, requests, host, change, clock } = spectrumPage();
+        try {
+            el("fftToggle").click();
+            const first = requests()[0];
+            const reply = { ...first, type: "chartFftResult", error: "failure" };
+            for (const stale of [
+                { requestId: 0 },
+                { historyRevision: 10 },
+                { snapshotId: "old" },
+                { configKey: "other" }
+            ]) {
+                page.send({ ...reply, ...stale });
+                assert.match(el("fftEmpty").textContent, /Calculating/);
+            }
+            change("fftWindow", "rect");
+            change("fftSize", "512");
+            assert.equal(requests().length, 1);
+            page.send(reply);
+            assert.equal(requests().length, 2);
+            assert.equal(requests()[1].options.fftSize, 512);
+            assert.match(el("fftEmpty").textContent, /Calculating/);
+            host.pump();
+            w.freezeChart();
+            host.pump();
+            assert(requests().at(-1).snapshotId);
+            const frozen = requests().at(-1);
+            w.resumeChart();
+            assert(!requests().at(-1).snapshotId);
+            page.send({ ...frozen, type: "chartFftResult", error: "old" });
+            host.pump();
+            assert(el("fftEmpty").hidden);
+            change("fftWindow", "hann");
+            const last = requests().at(-1);
+            w.clearHistory();
+            page.send({ ...last, type: "chartFftResult", error: "old" });
+            host.pump();
+            await clock.advance(1000);
+            assert.equal(requests().at(-1), last);
+            assert.match(el("fftEmpty").textContent, /No samples/);
+            assert.equal(el("fftSummary").textContent, "");
+        } finally {
+            page.close();
+        }
+    });
+    await scenario("FFT throttles live follow, coalesces busy requests and debounces viewport changes", async () => {
+        const { page, w, el, requests, host, clock } = spectrumPage();
+        try {
+            page.send({ type: "liveStatus", running: true, canRead: true });
+            w.chartState.follow = true;
+            el("fftToggle").click();
+            host.pump();
+            for (let i = 0; i < 3; i++) {
+                w.notifyAnalysis("viewport");
+                await clock.advance(99);
+            }
+            assert.equal(requests().length, 1);
+            await clock.advance(3);
+            assert.equal(requests().length, 2);
+            host.status();
+            await clock.advance(310);
+            host.status();
+            assert.equal(requests().length, 2);
+            host.pump();
+            assert.equal(requests().length, 3);
+            w.chartState.follow = false;
+            w.notifyAnalysis("viewport");
+            await clock.advance(100);
+            w.chartState.x = { min: 1020, max: 1200 };
+            w.notifyAnalysis("viewport");
+            await clock.advance(119);
+            assert.equal(requests().length, 3);
+            await clock.advance(1);
+            assert.equal(requests().length, 4);
+            assert.deepStrictEqual(requests().at(-1).range, { min: 1020, max: 1200 });
+            w.notifyAnalysis("viewport");
+            el("fftClose").click();
+            await clock.advance(1000);
+            assert.equal(requests().length, 4);
+        } finally {
+            page.close();
+        }
+    });
+    await scenario("FFT bins align in Hz across sample rates and RMS preserves edge bins", () => {
+        const { page, w, el, requests, pointer, canvas } = spectrumPage();
+        try {
+            page.send({
+                type: "watchList",
+                items: ["slow", "fast"].map((name, i) => ({ name, type: "f64", address: 0x20000000 + i * 8, size: 8 }))
+            });
+            el("fftToggle").click();
+            const series = ["slow", "fast"].map((name, k) =>
+                w.EmberProbeFftEngine.computeSeriesFft(
+                    {
+                        name,
+                        item: { type: "f64" },
+                        times: Float64Array.from({ length: 256 }, (_, i) => i * (2 - k)),
+                        values: Float64Array.from(
+                            { length: 256 },
+                            (_, i) => 2 + Math.cos(Math.PI * i) + Math.cos((2 * Math.PI * i * (2 - k)) / 16)
+                        )
+                    },
+                    { removeDc: false, window: "rect" }
+                )
+            );
+            const paint = w.EmberProbeFftChart.paint;
+            let hover;
+            w.EmberProbeFftChart.paint = (...args) => (hover = paint(...args));
+            page.send({ ...requests().at(-1), type: "chartFftResult", series });
+            el("fftYMode").value = "rms";
+            el("fftYMode").dispatchEvent(new w.Event("change"));
+            pointer(canvas, "pointermove", 160, 90);
+            assert.deepStrictEqual(
+                Array.from(hover.items, (i) => i.bin),
+                [32, 16]
+            );
+            assert(hover.items.every((i) => Math.abs(i.amplitude - Math.SQRT1_2) < 1e-8));
+            pointer(canvas, "pointermove", 70, 90);
+            assert(hover.items.every((i) => i.amplitude === 2));
+            pointer(canvas, "pointermove", 790, 90);
+            assert.equal(hover.items.length, 1);
+            assert.equal(hover.items[0].name, "fast");
+            assert.equal(hover.items[0].amplitude, 1);
+        } finally {
+            page.close();
+        }
+    });
+    await scenario("FFT reports sampling limits, gaps, jitter and empty states", () => {
+        const { page, w, el, requests, host, change } = spectrumPage(8);
+        try {
+            el("fftToggle").click();
+            host.pump();
+            assert.match(el("fftEmpty").textContent, /Too few/);
+            const send = (fields) => page.send({ ...requests().at(-1), type: "chartFftResult", ...fields });
+            const sample = w.EmberProbeFftEngine.computeSeriesFft({
+                name: "tone",
+                item: { type: "f64" },
+                times: Float64Array.from({ length: 32 }, (_, i) => i),
+                values: new Float64Array(32)
+            });
+            change("fftWindow", "rect");
+            send({ series: [{ ...sample, gapCount: 1, resampled: true, truncated: true }], seriesLimitReached: true });
+            assert.match(el("fftWarnings").textContent, /Resampled.*Gaps excluded.*Data limit.*first 8/);
+            change("fftSource", "latest");
+            send({ series: [{ ...sample, jitterRatio: 0.6, resampled: true, truncated: true }] });
+            assert.match(el("fftWarnings").textContent, /High sampling jitter/);
+            assert.doesNotMatch(el("fftWarnings").textContent, /Data limit/);
+            change("fftWindow", "hann");
+            send({ series: [{ name: "tone", status: "unsupportedType" }] });
+            assert.match(el("fftEmpty").textContent, /Unsupported/);
+            change("fftWindow", "blackman");
+            send({ error: "failed" });
+            assert.match(el("fftEmpty").textContent, /Could not calculate/);
+        } finally {
+            page.close();
+        }
+    });
+    await scenario("Analysis subscribers receive chart changes and isolated snapshots", () => {
+        const page = render(getLiveWatchContent({}, "en"));
+        try {
+            const { window: w } = page;
+            const host = chartHistoryHost(page);
+            const context = w.analysisContext;
+            assert(Object.isFrozen(context));
+            assert.strictEqual(context.getTimeRange(), null);
+            assert.strictEqual(context.getBounds(), null);
+            assert.throws(() => context.subscribe(null), /listener/);
+            const reasons = [];
+            const unsubscribe = context.subscribe((reason) => reasons.push(reason));
+            page.send({ type: "watchList", items: [{ name: "a", type: "u32", address: 0x20000000, size: 4 }] });
+            host.samples([
+                { name: "a", value: 1, t: 1000 },
+                { name: "a", value: 2, t: 2000 }
+            ]);
+            host.draw(120);
+            context.getTimeRange().min = -1;
+            context.getBounds().max = -1;
+            context.getWatchItems()[0].name = "other";
+            context.styleFor("a").color = "other";
+            assert.equal(context.getTimeRange().min, w.chartState.x.min);
+            assert.equal(context.getBounds().max, 2000);
+            assert.equal(context.getWatchItems()[0].name, "a");
+            assert.notEqual(context.styleFor("a").color, "other");
+            w.chartAction("gain", { name: "a", gain: 2 });
+            assert.equal(context.getGain("a"), 2);
+            w.toggleCurve("a");
+            assert.equal(context.getHistoryConfig().names.length, 0);
+            w.clearHistory();
+            for (const reason of ["config", "historyStatus", "viewport", "gain", "visibility", "reset", "clear"])
+                assert(reasons.includes(reason), reason);
+            unsubscribe();
+            reasons.length = 0;
+            w.toggleCurve("a");
+            assert.deepStrictEqual(reasons, []);
+        } finally {
+            page.close();
+        }
+    });
     await scenario("Displayed point count excludes history prefetched outside the viewport", () => {
         const page = render(getLiveWatchContent({}, "en"));
         try {

@@ -1,5 +1,6 @@
 "use strict";
 
+const fft = require("./fft");
 const nearDap = require("./nearDap");
 
 module.exports = Object.freeze({
@@ -817,6 +818,7 @@ module.exports = Object.freeze({
     "lw.exportFailed": "CSV 导出失败：{msg}",
     "lw.currentValues": "当前数值",
     "lw.varListEmpty": "导入或按名称添加变量",
+    ...fft.zh,
     "lw.history": "历史曲线",
     "lw.points": "显示 {n} 个点",
     "lw.chartEmpty": "开始采样后将在此显示曲线",

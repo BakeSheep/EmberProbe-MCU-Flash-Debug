@@ -4,7 +4,41 @@ const { WINDOW_MS } = require("./services/chartHistoryStore");
 const { ArchiveChartHistoryStore } = require("./services/archiveChartHistoryStore");
 const { readArchive } = require("./services/samplingArchiveFormat");
 const { serializeError } = require("./services/errorEnvelope");
-const { encodeViewport } = require("./webview/liveWatch/chartTransport");
+const { encodeViewport, encodeFft } = require("./webview/liveWatch/chartTransport");
+
+const {
+    normalizeFftOptions,
+    validateFftRange,
+    computeSeriesFft,
+    MAX_FFT_SERIES
+} = require("./webview/liveWatch/fftEngine");
+
+async function fft(store, scope, names, range, options = {}, snapshotId) {
+    const opts = normalizeFftOptions(options);
+    validateFftRange(range, opts.sourceMode);
+    const unique = [...new Set(names)];
+    const selected = unique.slice(0, MAX_FFT_SERIES);
+    const droppedSeriesCount = unique.length - selected.length;
+    const limits = { seriesLimitReached: droppedSeriesCount > 0, droppedSeriesCount };
+    if (range == null) {
+        const status = store.status(scope, snapshotId);
+        if (!status.bounds) return { ...status, series: [], ...limits };
+        range = status.bounds;
+    }
+    const epoch = store.epochs.get(scope);
+    const state = store._source(scope, snapshotId);
+    const raw = await store.archiveRawRange(scope, selected, range, { maxPoints: opts.maxPoints }, snapshotId);
+    const byName = new Map(raw.series.map((channel) => [channel.name, channel]));
+    const series = [];
+    for (const name of selected) {
+        if (series.length) await new Promise((resolve) => setImmediate(resolve));
+        if (store.epochs.get(scope) !== epoch || (snapshotId && store.snapshots.get(snapshotId) !== state))
+            throw Object.assign(new Error("History changed during FFT"), { code: "CHART_HISTORY_RESTORE_CANCELLED" });
+        const item = state.series.get(name)?.item;
+        if (item) series.push(computeSeriesFft(byName.get(name) ?? { name, item }, opts));
+    }
+    return { ...raw, series, ...limits };
+}
 
 async function restoreHistory(store, request) {
     if (!request.cutoff || !Number.isFinite(request.lastTimestampMs)) return store.status(request.scope);
@@ -99,7 +133,8 @@ function run(port, options = {}) {
     async function handle({ id, method, args = [] }) {
         try {
             let result;
-            if (method === "restore") {
+            if (method === "fft") result = await fft(store, ...args);
+            else if (method === "restore") {
                 if (store.previousArchivePath && args[0].dataPath === store.previousArchivePath)
                     throw Object.assign(new Error("Archive was compacted while restoring history"), {
                         code: "CHART_HISTORY_RESTORE_CANCELLED"
@@ -141,8 +176,8 @@ function run(port, options = {}) {
                 }
             } else throw new Error("Unknown history operation");
             if (id) {
-                if (method === "viewport") {
-                    const { message, transfer } = encodeViewport(result);
+                if (method === "viewport" || method === "fft") {
+                    const { message, transfer } = method === "fft" ? encodeFft(result) : encodeViewport(result);
                     port.postMessage({ id, result: message }, transfer);
                 } else port.postMessage({ id, result });
             }

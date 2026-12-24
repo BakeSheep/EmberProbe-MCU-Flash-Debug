@@ -269,10 +269,7 @@ class ArchiveChartHistoryStore extends ChartHistoryStore {
     }
     _memoryViewport(scope, state, name, range, width, snapshotId, seam) {
         const original = state.series.get(name);
-        if (!snapshotId) {
-            original.lastViewportUse = this.latestTick;
-            this._viewed(original, true);
-        }
+        this._touchSeries(original, snapshotId);
         const view = Object.create(this);
         const s = { ...original, parts: original.parts.slice(seam?.start || 0) };
         s.count = seam?.time === Infinity ? 0 : s.parts.reduce((n, p) => n + p.end - p.start, 0);
@@ -349,9 +346,7 @@ class ArchiveChartHistoryStore extends ChartHistoryStore {
     touchViewport(scope, names) {
         for (const name of names) {
             const s = this._scope(scope).series.get(name);
-            if (!s) continue;
-            s.lastViewportUse = this.latestTick;
-            this._viewed(s, true);
+            this._touchSeries(s, undefined);
         }
     }
     _boundary(s) {
@@ -380,18 +375,7 @@ class ArchiveChartHistoryStore extends ChartHistoryStore {
         if (!archived.length) return includePending && !!this.archive.dataPath && this.archive.indexedOffset === 0;
         return this._archivedMin(state, s, archived) < seam.time;
     }
-    async archiveViewport(scope, names, range, width, snapshotId) {
-        // Validate before any I/O, even when the requested series has no retained memory.
-        if (
-            !range ||
-            !Number.isFinite(range.min) ||
-            !Number.isFinite(range.max) ||
-            range.min > range.max ||
-            !Number.isFinite(width) ||
-            width < 1 ||
-            width > 8192
-        )
-            throw Object.assign(new Error("Invalid chart viewport"), { code: "CHART_VIEW_INVALID" });
+    _archiveRead(scope, names, range, snapshotId) {
         const state = this._source(scope, snapshotId),
             epoch = this.epochs.get(scope);
         const check = () => {
@@ -405,6 +389,96 @@ class ArchiveChartHistoryStore extends ChartHistoryStore {
             const s = state.series.get(name);
             return s && this._needsArchivePrefix(scope, state, s, range, true);
         });
+        return { state, check, needsArchive };
+    }
+    _archiveFilter(scope, state, s, a, seam, check) {
+        return {
+            scope,
+            generation: state.generation || 0,
+            key: `${s.item.name} [${s.item.type}]`,
+            identity: a.identity,
+            from: s.item.historyFromMs ?? -Infinity,
+            cut: state.cutMax ?? Infinity,
+            offset: state.archiveOffset ?? Infinity,
+            memStart: seam.time,
+            check
+        };
+    }
+    _memoryRaw(state, s, range, maxPoints, seam) {
+        const name = s.item.name;
+        const tail = seam ? { ...s, parts: seam.time === Infinity ? [] : s.parts.slice(seam.start) } : s;
+        const source = this._memorySource({ ...state, series: new Map([[name, tail]]) });
+        return this._rawSpans(source.series.get(name), range, maxPoints);
+    }
+    async archiveRawRange(scope, names, range, options = {}, snapshotId) {
+        const maxPoints = this._rawLimit(range, options);
+        const { state, check, needsArchive } = this._archiveRead(scope, names, range, snapshotId);
+        if (needsArchive) await this.archive.pending;
+        check();
+        const series = [],
+            budget = { bytes: 0 };
+        const requested = [...new Set(names)];
+        for (const name of requested) {
+            const s = state.series.get(name);
+            this._touchSeries(s, snapshotId);
+            if (!s) continue;
+            const archived = this._archived(scope, state, s);
+            const needsPrefix = archived.length && this._needsArchivePrefix(scope, state, s, range, false);
+            let seam = needsPrefix ? this._boundary(s) : undefined;
+            let memory = this._memoryRaw(state, s, range, maxPoints, seam);
+            let points = [],
+                truncated = false;
+            if (seam && memory.count === maxPoints) {
+                const from = Math.max(range.min, s.item.historyFromMs ?? -Infinity);
+                truncated =
+                    from < seam.time &&
+                    archived.some(
+                        (a) => this.archive.bounds(a, from, state.cutMax, state.archiveOffset).min < seam.time
+                    );
+            } else if (seam) {
+                // As in archiveViewport, a trim during I/O can move the seam. Keep charging the same budget.
+                do {
+                    seam = this._boundary(s);
+                    points = [];
+                    truncated = false;
+                    for (const a of archived) {
+                        const filter = this._archiveFilter(scope, state, s, a, seam, check);
+                        const prefix = await this.archive.queryRaw(a, filter, range, budget, maxPoints);
+                        check();
+                        truncated ||= prefix.truncated;
+                        for (const point of prefix.points) points.push(point);
+                    }
+                } while (this._boundary(s).time > seam.time);
+                if (archived.length > 1) points.sort((a, b) => a.t - b.t);
+                memory = this._memoryRaw(state, s, range, maxPoints, seam);
+            }
+            const raw = this._rawSeries(
+                s,
+                memory,
+                maxPoints,
+                points,
+                seam && s.parts[seam.start]?.gapBefore,
+                truncated
+            );
+            if (raw) series.push(raw);
+        }
+        check();
+        const evictedNames = snapshotId ? [] : requested.filter((name) => state.series.get(name)?.evicted);
+        return { ...this.status(scope, snapshotId), series, ...(evictedNames.length ? { evictedNames } : {}) };
+    }
+    async archiveViewport(scope, names, range, width, snapshotId) {
+        // Validate before any I/O, even when the requested series has no retained memory.
+        if (
+            !range ||
+            !Number.isFinite(range.min) ||
+            !Number.isFinite(range.max) ||
+            range.min > range.max ||
+            !Number.isFinite(width) ||
+            width < 1 ||
+            width > 8192
+        )
+            throw Object.assign(new Error("Invalid chart viewport"), { code: "CHART_VIEW_INVALID" });
+        const { state, check, needsArchive } = this._archiveRead(scope, names, range, snapshotId);
         if (needsArchive) await this.archive.pending;
         check();
         const output = [],
@@ -435,15 +509,7 @@ class ArchiveChartHistoryStore extends ChartHistoryStore {
                     const prefix = await this.archive.query(
                         a,
                         {
-                            scope,
-                            generation: state.generation || 0,
-                            key: `${s.item.name} [${s.item.type}]`,
-                            identity: a.identity,
-                            from: s.item.historyFromMs ?? -Infinity,
-                            cut: state.cutMax ?? Infinity,
-                            offset: state.archiveOffset ?? Infinity,
-                            memStart: seam.time,
-                            check,
+                            ...this._archiveFilter(scope, state, s, a, seam, check),
                             reduceColumns: true,
                             preservePoints: archived.length > 1,
                             keepWeights: archived.length > 1 || seam.time !== Infinity

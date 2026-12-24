@@ -99,5 +99,29 @@
         }
         return decoded;
     }
-    return { encodeViewport, decodeViewport };
+
+    function decodeFft(series) {
+        if (!Array.isArray(series)) return [];
+        const decoded = [];
+        for (const entry of series) {
+            if (!entry || typeof entry !== "object") continue;
+            const { magnitudes } = entry;
+            if (magnitudes === undefined && ["noData", "unsupportedType", "insufficientSamples"].includes(entry.status))
+                decoded.push(entry);
+            else if (isTypedArray(magnitudes, "Float64Array")) {
+                const partial = magnitudes.byteOffset !== 0 || magnitudes.byteLength !== magnitudes.buffer.byteLength;
+                decoded.push(partial ? { ...entry, magnitudes: new Float64Array(magnitudes) } : entry);
+            }
+        }
+        return decoded;
+    }
+
+    function encodeFft(result) {
+        const series = decodeFft(result.series);
+        const transfer = [
+            ...new Set(series.filter((entry) => entry.magnitudes).map((entry) => entry.magnitudes.buffer))
+        ];
+        return { message: { ...result, series }, transfer };
+    }
+    return { encodeViewport, decodeViewport, encodeFft, decodeFft };
 });

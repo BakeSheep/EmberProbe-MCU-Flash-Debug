@@ -10,6 +10,9 @@ scenario("The waveform workspace fills the space below the toolbar", () => {
     try {
         const { document } = view;
         const header = document.querySelector(".top");
+        assert(document.querySelector(".chart-head #fftToggle"));
+        assert(!document.querySelector(".toolbar #fftToggle"));
+        assert(document.querySelector("#chartStage + #fftSplitter[hidden] + #fftPane[hidden] + #chartOverview"));
         assert.strictEqual(header.parentElement, document.body);
         assert.strictEqual(header.nextElementSibling, document.getElementById("layout"));
     } finally {

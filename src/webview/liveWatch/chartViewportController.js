@@ -1,8 +1,8 @@
 "use strict";
 (function (root, factory) {
-    if (typeof module === "object" && module.exports) module.exports = factory();
-    else root.EmberProbeChartViewportController = factory();
-})(globalThis, function () {
+    if (typeof module === "object" && module.exports) module.exports = factory(require("./chartPrimitives"));
+    else root.EmberProbeChartViewportController = factory(root.EmberProbeChartPrimitives);
+})(globalThis, function (primitives) {
     function create(env) {
         const {
             canvas,
@@ -40,28 +40,8 @@
             return cachedCanvas;
         }
         function themeStyle() {
-            const body = doc?.body;
-            const root = doc?.documentElement;
-            const key =
-                (body?.className || "") +
-                "\0" +
-                (body?.getAttribute?.("style") || "") +
-                "\0" +
-                (root?.getAttribute?.("style") || "");
-            if (!cachedTheme || cachedTheme.key !== key) {
-                const cs = view.getComputedStyle(body);
-                const vars = {
-                    "--vscode-descriptionForeground": cs.getPropertyValue("--vscode-descriptionForeground"),
-                    "--vscode-editor-background": cs.getPropertyValue("--vscode-editor-background"),
-                    "--vscode-focusBorder": cs.getPropertyValue("--vscode-focusBorder"),
-                    "--vscode-foreground": cs.getPropertyValue("--vscode-foreground")
-                };
-                cachedTheme = {
-                    key,
-                    fontFamily: cs.fontFamily,
-                    getPropertyValue: (name) => vars[name] || ""
-                };
-            }
+            const key = primitives.themeKey(doc);
+            if (cachedTheme?.key !== key) cachedTheme = primitives.readThemeStyle(doc, view, key);
             return cachedTheme;
         }
         if (view.ResizeObserver) {

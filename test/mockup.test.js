@@ -33,6 +33,7 @@ function hostEnvironment() {
         EmberProbeSidebarData: sidebarData,
         EmberProbeLiveWatchData: liveData,
         EmberProbeMockCsv: mockCsv,
+        EmberProbeFftEngine: require("../src/webview/liveWatch/fftEngine"),
         EmberProbeMockHistory: require("../src/services/chartHistoryStore"),
         EmberProbeMockStrings: STRINGS,
         addEventListener: (_type, handler) => listeners.add(handler),
@@ -1317,6 +1318,7 @@ let cachedShellBundle = null;
 function shellBundle() {
     if (cachedShellBundle) return cachedShellBundle;
     const assets = {
+        "fft-engine.js": fs.readFileSync(path.join(mockup, "../src/webview/liveWatch/fftEngine.js"), "utf8"),
         "csv.js": mockCsv.browserSource(),
         "rtt-formatter.js": mockRtt.browserSource(),
         "mcp-catalog.js": mockMcp.browserSource()
@@ -1977,6 +1979,37 @@ async function testServer() {
 }
 
 (async () => {
+    await scenario("Mock FFT uses latest samples, limits curves and validates viewport requests", () => {
+        const env = hostEnvironment();
+        const frame = env.frame();
+        const host = env.root.EmberProbeLiveWatchHost.create(frame, {});
+        try {
+            env.deliver(frame, { type: "start", items: [sidebarData.watchItem("g_motor_rpm")], frequencyHz: 30 });
+            env.advance(1200);
+            const request = {
+                type: "chartFft",
+                historyRevision: 0,
+                requestId: 1,
+                names: ["g_motor_rpm", ...Array.from({ length: 8 }, (_, i) => "other" + i)],
+                options: { sourceMode: "latest" }
+            };
+            env.deliver(frame, request);
+            const result = latest(frame, "chartFftResult");
+            assert.equal(result.series[0].status, "ok");
+            assert.equal(result.droppedSeriesCount, 1);
+            assert(result.seriesLimitReached);
+            env.deliver(frame, { ...request, names: 42 });
+            assert.equal(latest(frame, "chartFftResult").series.length, 0);
+            env.deliver(frame, { ...request, options: { sourceMode: "viewport" }, range: { min: -10, max: -1 } });
+            assert.equal(latest(frame, "chartFftResult").series[0].status, "noData");
+            for (const options of [{ sourceMode: "viewport" }, { fftSize: 99 }]) {
+                env.deliver(frame, { ...request, requestId: 2, options });
+                assert(latest(frame, "chartFftResult").error);
+            }
+        } finally {
+            host.destroy();
+        }
+    });
     scenario("website language and theme parameters are optional and validated", () => {
         for (const [query, lang, theme] of [
             ["", "zh-CN", "light"],

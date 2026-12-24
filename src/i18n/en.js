@@ -1,5 +1,6 @@
 "use strict";
 
+const fft = require("./fft");
 const nearDap = require("./nearDap");
 
 module.exports = Object.freeze({
@@ -892,6 +893,7 @@ module.exports = Object.freeze({
     "lw.exportFailed": "CSV export failed: {msg}",
     "lw.currentValues": "Current Values",
     "lw.varListEmpty": "Import or add variables by name",
+    ...fft.en,
     "lw.history": "History",
     "lw.points": "{n} displayed points",
     "lw.chartEmpty": "Curves will appear here after sampling starts",

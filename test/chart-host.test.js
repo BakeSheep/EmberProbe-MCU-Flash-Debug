@@ -17,7 +17,7 @@ const elf = require("../src/elfSymbols");
 const { LiveWatchService, buildChartHistoryItems } = require("../src/services/liveWatchService");
 const { SamplingArchive } = require("../src/services/samplingArchive");
 const { decodeRecords } = require("../src/services/samplingArchiveFormat");
-const { encodeViewport, decodeViewport } = require("../src/webview/liveWatch/chartTransport");
+const { encodeViewport, decodeViewport, encodeFft, decodeFft } = require("../src/webview/liveWatch/chartTransport");
 const { loadProvider } = require("./helpers/load-provider");
 const { render } = require("./helpers/render-webview");
 const { scenario } = require("./helpers/scenario");
@@ -1815,6 +1815,82 @@ async function transport() {
     await scenario(
         "Huge composites under memory and queue pressure keep sampling, the full archive and one warning",
         recording
+    );
+    await scenario("FFT transport isolates subarrays and transfers cross-realm spectra", () => {
+        const whole = vm.runInNewContext("new Float64Array([1,2,3])");
+        const slice = new Float64Array([0, 4, 5, 6]).subarray(1, 3);
+        const { message, transfer } = encodeFft({
+            series: [{ magnitudes: whole }, { magnitudes: slice }, { status: "noData" }]
+        });
+        assert.strictEqual(transfer.length, 2);
+        const decoded = decodeFft(structuredClone(message, { transfer }).series);
+        assert.strictEqual(whole.byteLength, 0);
+        assert.strictEqual(slice.byteLength, 16);
+        assert.deepStrictEqual([...decoded[0].magnitudes], [1, 2, 3]);
+        assert.deepStrictEqual([...decoded[1].magnitudes], [4, 5]);
+        assert.strictEqual(decoded[1].magnitudes.buffer.byteLength, 16);
+        assert.strictEqual(decoded[2].status, "noData");
+        assert.deepStrictEqual(decodeFft([null, { magnitudes: new Float32Array(1) }, {}]), []);
+    });
+    await scenario(
+        "FFT filters watched channels, restores eviction and drops stale replies without changing viewport names",
+        async () => {
+            const posts = [],
+                requests = [],
+                restores = [];
+            const entry = {
+                post: (m) => posts.push(m),
+                historyRevision: 3,
+                historyItems: [{ name: "x" }],
+                historyViewportNames: ["y"]
+            };
+            let stale = false;
+            const handle = createLivePanelHandler(
+                {
+                    _debugSamplingScope: () => "p",
+                    _historyFeed: { flushAppend() {}, restore: async (e, names) => restores.push(names) },
+                    _chartHistory: {
+                        request: async (method, args) => {
+                            requests.push([method, ...args]);
+                            if (stale) entry.historyRevision++;
+                            return requests.length === 1 ? { evictedNames: ["x"] } : { series: [] };
+                        }
+                    }
+                },
+                entry,
+                {}
+            );
+            const message = {
+                type: "chartFft",
+                requestId: 7,
+                historyRevision: 3,
+                names: ["x", "other"],
+                options: { sourceMode: "latest" }
+            };
+            await handle(message);
+            assert.deepStrictEqual(requests[0].slice(0, 3), ["fft", "p", ["x"]]);
+            assert.strictEqual(requests[0][4].window, "hann");
+            assert.deepStrictEqual(restores, [["x"]]);
+            assert.deepStrictEqual(entry.historyViewportNames, ["y"]);
+            assert.strictEqual(posts[0].type, "chartFftResult");
+            for (const patch of [
+                { options: {} },
+                { range: { min: 4, max: 1 } },
+                { options: { fftSize: 7 } },
+                { range: { min: NaN, max: 1 } }
+            ]) {
+                await handle({ ...message, ...patch });
+                assert.ok(posts.at(-1).error);
+                assert.strictEqual(posts.at(-1).requestId, 7);
+                assert.strictEqual(posts.at(-1).historyRevision, 3);
+            }
+            assert.strictEqual(requests.length, 2);
+            stale = true;
+            await handle(message);
+            await handle(message);
+            assert.strictEqual(requests.length, 3);
+            assert.strictEqual(posts.length, 5);
+        }
     );
     await scenario("Viewport transport: round-trip, precision, gaps, validation, transfer and size", transport);
     console.log("Chart host, panel identity, restore, recording and transport tests passed");

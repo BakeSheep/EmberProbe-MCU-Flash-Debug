@@ -3355,3 +3355,173 @@ input[type="number"]::-webkit-outer-spin-button {
     top: 8px;
     bottom: 8px;
 }
+
+.fft-toggle {
+    padding: 1px 7px;
+    font-size: 11px;
+}
+.fft-toggle[aria-pressed="true"] {
+    color: var(--vscode-button-foreground);
+    background: var(--vscode-button-background);
+}
+#chartWrap.fft-open {
+    min-height: 0;
+    overflow-y: auto;
+}
+#chartWrap.fft-open #chartOverview {
+    position: sticky;
+    bottom: 0;
+    z-index: 1;
+}
+#fftSummary {
+    max-width: 100%;
+}
+#chartWrap.fft-open #chartStage {
+    min-height: 130px;
+    flex: 1 0 0;
+}
+/* Keep the time canvas measurable for viewport updates and the shared timeline. */
+#chartWrap.fft-maximized #chartStage {
+    position: absolute;
+    inset: 0;
+    visibility: hidden;
+    pointer-events: none;
+}
+#fftSplitter {
+    flex: none;
+    height: 7px;
+    cursor: ns-resize;
+    touch-action: none;
+    background: linear-gradient(var(--vscode-panel-border), var(--vscode-panel-border)) center / 100% 1px no-repeat;
+}
+#fftSplitter:hover,
+#fftSplitter:focus-visible {
+    background-color: var(--vscode-focusBorder);
+}
+#fftPane:not([hidden]) {
+    display: flex;
+    flex-direction: column;
+    flex: 0 1 var(--fft-height, 46%);
+    min-height: min-content;
+}
+.fft-maximized #fftPane:not([hidden]) {
+    flex: 1 0 auto;
+}
+.fft-head,
+.fft-controls,
+.fft-actions,
+.fft-meta,
+.fft-warnings,
+.fft-controls label {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+}
+.fft-head,
+.fft-meta {
+    padding: 3px 8px;
+    flex-wrap: wrap;
+}
+.fft-controls {
+    flex-wrap: wrap;
+    flex: 1;
+}
+.fft-controls label {
+    white-space: nowrap;
+}
+.fft-actions {
+    margin-left: auto;
+}
+.fft-head select,
+.fft-head button {
+    width: auto;
+    height: 23px;
+    min-width: 0;
+    padding: 1px 4px;
+    font-size: 11px;
+}
+.fft-head button {
+    width: 24px;
+    font-size: 15px;
+}
+.fft-meta {
+    color: var(--vscode-descriptionForeground);
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+}
+.fft-warnings {
+    flex-wrap: wrap;
+    font-size: 10px;
+}
+.fft-warnings span {
+    border-radius: 8px;
+    background: var(--vscode-badge-background);
+    color: var(--vscode-badge-foreground);
+    padding: 1px 6px;
+}
+.fft-warnings .warning {
+    color: var(--vscode-editorWarning-foreground);
+    background: var(--vscode-editor-background);
+    border: 1px solid currentColor;
+}
+.fft-stage {
+    position: relative;
+    flex: 1 0 120px;
+    min-height: 120px;
+    overflow: hidden;
+}
+#fftCanvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    touch-action: none;
+    cursor: crosshair;
+}
+#fftEmpty:not([hidden]) {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    color: var(--vscode-descriptionForeground);
+    pointer-events: none;
+}
+.fft-tooltip {
+    position: absolute;
+    pointer-events: none;
+    max-width: 90%;
+    max-height: 100%;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    padding: 5px 8px;
+    border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
+    border-radius: 4px;
+    background: var(--vscode-editorHoverWidget-background, var(--vscode-editor-background));
+    font: 11px/1.5 var(--vscode-editor-font-family);
+}
+@container waveform-pane (max-width: 760px) {
+    .fft-controls {
+        order: 1;
+        flex-basis: 100%;
+    }
+    .fft-head,
+    .fft-meta {
+        padding: 2px 5px;
+    }
+}
+@container waveform-pane (max-width: 430px) {
+    .chart-head {
+        gap: 5px;
+        flex-wrap: wrap;
+    }
+    .fft-controls,
+    .fft-meta {
+        font-size: 10px;
+        gap: 2px;
+    }
+    .fft-head select {
+        font-size: 10px;
+        padding-inline: 2px;
+    }
+}

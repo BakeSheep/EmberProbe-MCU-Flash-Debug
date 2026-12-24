@@ -960,6 +960,18 @@ async function worker() {
         const cancelled = (error) => error.code === "CHART_HISTORY_RESTORE_CANCELLED";
         run(port2);
         try {
+            await scenario("FFT yields between channels and cancels on snapshot release or scope clear", async () => {
+                const names = ["a", "b"];
+                await request("configure", ["fft", names.map((name) => ({ name, type: "f32" }))]);
+                const { snapshotId } = await request("freeze", ["fft"]);
+                const args = ["fft", names, { min: 0, max: 16 }, {}];
+                const frozen = assert.rejects(request("fft", [...args, snapshotId]), cancelled);
+                await request("release", [snapshotId]);
+                await frozen;
+                const live = assert.rejects(request("fft", args), cancelled);
+                await request("clear", ["fft"]);
+                await live;
+            });
             await request("configure", ["panel", configuredItems]);
             let reading = opened();
             const control = request("restore", [source]);
@@ -1144,6 +1156,62 @@ async function worker() {
         await fs.rm(dir, { recursive: true, force: true });
     }
 
+    await scenario("Raw windows preserve gaps, missing values and exact text through tail selection", () => {
+        const store = new ChartHistoryStore();
+        store.configure("p", [{ name: "x", type: "u64" }]);
+        const exact = 18446744073709551615n;
+        for (let t = 0; t < 7; t++) {
+            if (t === 2 || t === 4) store.markGap("p");
+            store.append(
+                "p",
+                [
+                    {
+                        name: "x",
+                        t,
+                        value: t === 3 ? null : t === 4 ? exact : t,
+                        valueText: t === 4 ? String(exact) : undefined
+                    }
+                ],
+                t
+            );
+        }
+        const range = { min: 1, max: 5 };
+        const read = (maxPoints) => store.rawRange("p", ["x", "x", "unknown"], range, { maxPoints }).series;
+        const full = read();
+        assert.strictEqual(full.length, 1);
+        assert.deepStrictEqual(full[0].times, Float64Array.of(1, 2, 3, 4, 5));
+        assert.deepStrictEqual(full[0].values, Float64Array.of(1, 2, 0, Number(exact), 5));
+        assert.deepStrictEqual(full[0].gaps, Uint32Array.of(1, 3));
+        assert.deepStrictEqual(full[0].present, Uint8Array.of(1, 1, 0, 1, 1));
+        assert.deepStrictEqual(full[0].texts, [[3, String(exact)]]);
+        assert.strictEqual(full[0].truncated, false);
+        const [tail] = read(4);
+        assert.deepStrictEqual([...tail.times], [2, 3, 4, 5]);
+        assert.deepStrictEqual([...tail.gaps], [2]);
+        assert.deepStrictEqual(tail.texts, [[2, String(exact)]]);
+        assert.strictEqual(tail.truncated, true);
+        assert.strictEqual(read(5)[0].truncated, false);
+        assert.deepStrictEqual(store.rawRange("p", ["x"], { min: 7, max: 8 }).series, []);
+        for (const limit of [0, 65537, 1.5, Infinity, NaN, "2"])
+            assert.throws(() => read(limit), { code: "CHART_VIEW_INVALID" });
+        for (const invalid of [null, { min: 2, max: 1 }, { min: NaN, max: 1 }, { min: 0, max: Infinity }])
+            assert.throws(() => store.rawRange("p", ["x"], invalid), { code: "CHART_VIEW_INVALID" });
+    });
+    await scenario("Raw reads refresh eviction priority beyond five seconds", () => {
+        const store = new ChartHistoryStore(blockBytes(INITIAL_BLOCK_POINTS) * 2);
+        store.configure(
+            "p",
+            ["x", "y", "z"].map((name) => ({ name, type: "u8" }))
+        );
+        store.append("p", [{ name: "x", value: 1 }], 0);
+        store.rawRange("p", ["x"], { min: 0, max: 1 });
+        store.append("p", [{ name: "y", value: 2 }], 4900);
+        store.rawRange("p", ["x"], { min: 0, max: 1 });
+        store.append("p", [{ name: "z", value: 3 }], 6000);
+        const result = store.rawRange("p", ["x", "y"], { min: 0, max: 6000 });
+        assert.deepStrictEqual(result.evictedNames, ["y"]);
+        assert.deepStrictEqual([...result.series[0].times], [0]);
+    });
     await scenario("Await failed history worker termination before restarting", async () => {
         const { ChartHistoryService } = require("../src/services/chartHistoryService");
         const history = new ChartHistoryService();

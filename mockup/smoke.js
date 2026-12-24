@@ -270,6 +270,34 @@ async function testLiveWatch() {
     }
     await sleep(200);
     check("value pane updated", doc.querySelectorAll("#vars .var-value").length === 3);
+    for (const asset of ["chart-history.js", "fft-engine.js", "livewatch-host.js"])
+        window.eval(fs.readFileSync(path.join(dist, asset), "utf8"));
+    const history = new window.EmberProbeMockHistory.ChartHistoryStore();
+    history.configure("panel", liveWatchData.watchList());
+    history.append(
+        "panel",
+        Array.from({ length: 128 }, (_, i) => ({ name: "g_sensor_temp", t: 1000 + i, value: Math.sin(i) })),
+        1127
+    );
+    const fft = doc.getElementById("fftCanvas");
+    Object.defineProperties(fft, { clientWidth: { value: 640 }, clientHeight: { value: 200 } });
+    window.chartState.x = history.status("panel").bounds;
+    const requests = [];
+    window.api.postMessage = (request) => requests.push(request);
+    doc.getElementById("fftToggle").click();
+    const request = requests.find((m) => m.type === "chartFft");
+    if (request)
+        send({
+            ...request,
+            type: "chartFftResult",
+            ...window.EmberProbeLiveWatchHost.spectrum(history, "panel", request)
+        });
+    check(
+        "FFT pane renders the sample spectrum",
+        !doc.getElementById("fftPane").hidden &&
+            doc.getElementById("fftSummary").textContent.includes("Δf") &&
+            fft.width >= 640
+    );
     check("no live-watch script errors", errors.length === 0);
     if (errors.length) console.error(errors.join("\n"));
     window.close();
@@ -310,6 +338,10 @@ function testShellAssets() {
     if (missing.length) console.error("missing:", missing.join(", "));
     check("shell references generated sidebar page", refs.includes("sidebar.zh.html"));
     check("shell references generated live-watch page", refs.includes("livewatch.zh.html"));
+    check(
+        "shell loads FFT before the live-watch host",
+        refs.includes("fft-engine.js") && refs.indexOf("fft-engine.js") < refs.indexOf("livewatch-host.js")
+    );
     check("shell references generated RTT panel page", refs.includes("rtt-panel.zh.html"));
 }
 

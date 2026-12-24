@@ -7,8 +7,10 @@ const { appendMissingWatchItems } = require("../services/watchListStore");
 const { displayWarnings } = require("../webview/elfDiagnostics");
 const { SHARED_ROUTES, isWebviewMessage, routeFor } = require("./webviewRoutes");
 
+const { normalizeFftOptions, validateFftRange } = require("../webview/liveWatch/fftEngine");
+
 // Requests the chart answers from its history worker, each with a "<type>Result" reply.
-const CHART_HISTORY_REQUESTS = new Set(["chartViewport", "chartFreeze", "chartResume"]);
+const CHART_HISTORY_REQUESTS = new Set(["chartViewport", "chartFft", "chartFreeze", "chartResume"]);
 
 async function ready({ host, entry, post, watchKey }) {
     entry.ready = true;
@@ -52,32 +54,25 @@ async function importSidebarWatch({ host, post, watchKey }, message) {
     post({ type: "sidebarImportResult", added: merged.length - current.length, sourceCount: sidebarItems.length });
 }
 
-async function chartHistoryRequest({ host, entry, post, watchKey }, message) {
-    if (!host._chartHistory) return;
-    if ((message.historyRevision || 0) !== (entry.historyRevision || 0)) return;
-    const scope = host._debugSamplingScope(watchKey);
-    const revision = entry.historyRevision || 0;
-    host._historyFeed.flushAppend(entry);
-    let result;
-    if (message.type === "chartViewport") {
-        const watched = new Set((entry.historyItems || host._scalarWatchList(watchKey)).map((item) => item.name));
-        const names = Array.isArray(message.names) ? message.names.filter((name) => watched.has(name)) : [];
-        const previousNames = new Set(entry.historyViewportNames || []);
-        if (!message.snapshotId) entry.historyViewportNames = names;
-        result = await host._chartHistory.request("viewport", [
-            scope,
-            names,
-            message.range,
-            message.width,
-            message.snapshotId
-        ]);
-        const restoreNames = (result.evictedNames || []).filter((name) => !previousNames.has(name));
-        if (!message.snapshotId && restoreNames.length && !host._historyFeed.recovery) {
-            await host._historyFeed.restore(entry, restoreNames);
-            result = await host._chartHistory.request("viewport", [scope, names, message.range, message.width]);
-        }
-    } else if (message.type === "chartFreeze") result = await host._chartHistory.request("freeze", [scope]);
-    else result = await host._chartHistory.request("resume", [scope]);
+function watchedHistoryNames({ host, entry, watchKey }, message) {
+    const watched = new Set((entry.historyItems || host._scalarWatchList(watchKey)).map((item) => item.name));
+    return Array.isArray(message.names) ? message.names.filter((name) => watched.has(name)) : [];
+}
+
+async function queryHistory(context, message, scope, method, args) {
+    const { host, entry } = context;
+    const names = watchedHistoryNames(context, message);
+    const previousNames = new Set(entry.historyViewportNames || []);
+    if (method === "viewport" && !message.snapshotId) entry.historyViewportNames = names;
+    const request = [scope, names, ...args];
+    const result = await host._chartHistory.request(method, [...request, message.snapshotId]);
+    const restoreNames = (result.evictedNames || []).filter((name) => !previousNames.has(name));
+    if (message.snapshotId || !restoreNames.length || host._historyFeed.recovery) return result;
+    await host._historyFeed.restore(entry, restoreNames);
+    return host._chartHistory.request(method, request);
+}
+
+function postHistoryResult({ host, entry, post, watchKey }, message, scope, revision, result) {
     if (scope === host._debugSamplingScope(watchKey) && revision === (entry.historyRevision || 0))
         post({
             type: message.type + "Result",
@@ -86,6 +81,32 @@ async function chartHistoryRequest({ host, entry, post, watchKey }, message) {
             historyRevision: revision,
             snapshotId: result?.snapshotId || message.snapshotId
         });
+}
+
+async function chartHistoryRequest(context, message) {
+    const { host, entry, watchKey } = context;
+    if (!host._chartHistory) return;
+    if ((message.historyRevision || 0) !== (entry.historyRevision || 0)) return;
+    const scope = host._debugSamplingScope(watchKey);
+    const revision = entry.historyRevision || 0;
+    host._historyFeed.flushAppend(entry);
+    if (message.type === "chartFft") {
+        let result;
+        try {
+            const options = normalizeFftOptions(message.options);
+            validateFftRange(message.range, options.sourceMode);
+            result = await queryHistory(context, message, scope, "fft", [message.range, options]);
+        } catch (error) {
+            result = { error: error.message };
+        }
+        postHistoryResult(context, message, scope, revision, result);
+        return;
+    }
+    const result =
+        message.type === "chartViewport"
+            ? await queryHistory(context, message, scope, "viewport", [message.range, message.width])
+            : await host._chartHistory.request(message.type === "chartFreeze" ? "freeze" : "resume", [scope]);
+    postHistoryResult(context, message, scope, revision, result);
 }
 
 // Treats webview input as a file name, never as a relative or absolute path; anything else gets a timestamped name.

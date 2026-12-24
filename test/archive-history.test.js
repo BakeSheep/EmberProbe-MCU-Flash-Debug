@@ -10,9 +10,11 @@ const { ArchiveHistoryIndex } = require("../src/services/archiveHistoryIndex");
 const { ArchiveChartHistoryStore } = require("../src/services/archiveChartHistoryStore");
 const { ChartHistoryStore, WINDOW_MS, MAX_POINTS } = require("../src/services/chartHistoryStore");
 const { ChartHistoryService } = require("../src/services/chartHistoryService");
-const { decodeViewport } = require("../src/webview/liveWatch/chartTransport");
+const { decodeViewport, decodeFft } = require("../src/webview/liveWatch/chartTransport");
 const { render } = require("./helpers/render-webview");
 const { getLiveWatchContent } = require("../src/liveWatchView");
+
+const { scenario } = require("./helpers/scenario");
 
 const item = { name: "x", type: "u64", address: 0x20000000 };
 const identity = JSON.stringify([item.type, item.address, null, null]);
@@ -403,6 +405,150 @@ async function fastPaths(dir) {
         );
 }
 
+async function rawWindows(dataPath, buffer, samples) {
+    const store = new ArchiveChartHistoryStore({ archive: { bucketSize: 4 } });
+    store.configure("p", [item], 0);
+    const range = { min: 0, max: 10000 };
+    const read = async (maxPoints, snapshotId) =>
+        (await store.archiveRawRange("p", ["x", "x"], range, { maxPoints }, snapshotId)).series[0];
+    await scenario("Worker FFT reads frozen archive, mixed and memory tails with a unique channel cap", async () => {
+        const service = new ChartHistoryService();
+        try {
+            const items = [item, ...Array.from({ length: 9 }, (_, i) => ({ name: "y" + i, type: "f32" }))];
+            const names = ["x", ...items.map((i) => i.name)];
+            const latest = { sourceMode: "latest" };
+            await service.request("configure", ["p", items, 0]);
+            assert.deepStrictEqual((await service.request("fft", ["p", names, null, latest])).series, []);
+            await assert.rejects(service.request("fft", ["p", names, range, { window: "bad" }]), {
+                code: "CHART_FFT_INVALID"
+            });
+            await service.request("archiveProgress", [{ dataPath, bytes: buffer.length }]);
+            const frozen = await service.request("freeze", ["p"]);
+            await service.request("append", ["p", samples.slice(-32), 9090]);
+            const request = async (options, snapshotId) =>
+                service.request("fft", ["p", names, null, { ...latest, ...options }, snapshotId]);
+            const result = await request({});
+            assert.strictEqual(result.seriesLimitReached, true);
+            assert.strictEqual(result.droppedSeriesCount, 2);
+            const decoded = decodeFft(result.series);
+            assert.strictEqual(decoded.length, 8);
+            assert.strictEqual(decoded[1].status, "noData");
+            assert.strictEqual(decoded[0].source, "mixed");
+            assert.ok(decoded[0].magnitudes instanceof Float64Array);
+            assert.strictEqual(decoded[0].peaks[0].bin, 30);
+            const archive = (await request({}, frozen.snapshotId)).series[0];
+            assert.strictEqual(archive.source, "archive");
+            assert.deepStrictEqual(archive.magnitudes, decoded[0].magnitudes);
+            const memory = (await request({ maxPoints: 16 })).series[0];
+            assert.strictEqual(memory.source, "memory");
+            assert.strictEqual(memory.sampleCount, 16);
+            assert.strictEqual(memory.truncated, true);
+        } finally {
+            await service.dispose();
+        }
+    });
+    await scenario("Raw archive windows isolate frozen byte cuts and never substitute summaries", async () => {
+        const rows = decodeRecords(buffer).rows.filter((r) => r.scope === "p" && r.generation === 0);
+        await store.archiveProgress({ dataPath, bytes: rows[39].end });
+        const frozen = store.freeze("p");
+        await store.archiveProgress({ dataPath, bytes: buffer.length });
+        const captured = await read(undefined, frozen.snapshotId);
+        assert.strictEqual(captured.source, "archive");
+        assert.deepStrictEqual(
+            [...captured.times],
+            samples.slice(0, 40).map((p) => p.t)
+        );
+        assert.strictEqual(captured.present[31], 0);
+        assert.deepStrictEqual(captured.texts[0], [1, samples[1].valueText]);
+        store.release(frozen.snapshotId);
+        const all = await read();
+        assert.deepStrictEqual(
+            [...all.times],
+            samples.map((p) => p.t)
+        );
+        assert.strictEqual(all.truncated, false);
+        const limited = await read(3);
+        assert.deepStrictEqual([...limited.times], [9070, 9080, 9090]);
+        assert.strictEqual(limited.truncated, true);
+        const limit = store.archive.rawMaxBytes;
+        store.archive.rawMaxBytes = rows[899].end - rows[892].offset;
+        const tail = await read();
+        assert.deepStrictEqual(
+            [...tail.times],
+            samples.slice(-8).map((p) => p.t)
+        );
+        assert.strictEqual(tail.truncated, true);
+        store.archive.rawMaxBytes = 0;
+        assert.strictEqual(await read(), undefined);
+        store.archive.rawMaxBytes = limit;
+        const level = store.archive.find("p", 0, "x [u64]", identity)[0].levels[0];
+        level.dropPage();
+        assert.deepStrictEqual((await read()).times, all.times);
+    });
+    await scenario("Raw archive stitches a gap at the seam and skips disk for a full memory tail", async () => {
+        store.configure("p", [{ ...item, historyFromMs: 9020 }], 0);
+        store.markGap("p");
+        for (const sample of samples.slice(-4)) store.append("p", [sample], sample.t);
+        const mixed = await read();
+        assert.strictEqual(mixed.source, "mixed");
+        assert.deepStrictEqual(
+            [...mixed.times],
+            samples.slice(-8).map((p) => p.t)
+        );
+        assert.deepStrictEqual([...mixed.gaps], [4]);
+        const tail = await read(6);
+        assert.deepStrictEqual(
+            [...tail.times],
+            samples.slice(-6).map((p) => p.t)
+        );
+        assert.deepStrictEqual([...tail.gaps], [2]);
+        assert.strictEqual(tail.truncated, true);
+        const raw = store.archive.raw;
+        store.archive.raw = () => assert.fail("unexpected disk read");
+        const memory = await read(4);
+        assert.strictEqual(memory.source, "memory");
+        assert.deepStrictEqual(
+            [...memory.times],
+            samples.slice(-4).map((p) => p.t)
+        );
+        assert.strictEqual(memory.truncated, true);
+        await assert.rejects(read(-1), { code: "CHART_VIEW_INVALID" });
+        await assert.rejects(store.archiveRawRange("p", ["x"], null), { code: "CHART_VIEW_INVALID" });
+        store.archive.raw = raw;
+    });
+    await scenario("Raw prefix retries when the memory seam moves during a read", async () => {
+        const raw = store.archive.raw;
+        let reads = 0;
+        store.archive.raw = async function (...args) {
+            if (++reads === 1) store.append("p", [], WINDOW_MS + 9080);
+            return raw.apply(this, args);
+        };
+        const mixed = await read();
+        store.archive.raw = raw;
+        assert.strictEqual(reads, 2);
+        assert.deepStrictEqual(
+            [...mixed.times],
+            samples.slice(-8).map((p) => p.t)
+        );
+        assert.deepStrictEqual([...mixed.gaps], [6]);
+        store.configure("p", [{ ...item, historyFromMs: 9090 }], 0);
+        assert.deepStrictEqual([...(await read()).times], [9090]);
+        store.configure("p", [item], 0);
+    });
+    for (const action of ["configure", "clear"])
+        await scenario("Raw read cancels on " + action, async () => {
+            const raw = store.archive.raw;
+            store.archive.raw = async function (...args) {
+                const pending = raw.apply(this, args);
+                if (action === "clear") store.clear("p", 1);
+                else store.configure("p", [item], 0);
+                return pending;
+            };
+            await assert.rejects(read(), { code: "CHART_HISTORY_RESTORE_CANCELLED" });
+            store.archive.raw = raw;
+        });
+}
+
 async function main() {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "archive-lod-"));
     const archive = new SamplingArchive({
@@ -452,6 +598,7 @@ async function main() {
         await fs.writeFile(dataPath, buffer);
         const store = new ArchiveChartHistoryStore({ archive: { bucketSize: 4 } });
         store.configure("p", [item], 0);
+        await rawWindows(dataPath, buffer, samples);
         // Re-read incomplete records at arbitrary durable byte cuts, including a split file header.
         for (let bytes = 1; bytes < buffer.length; bytes += 397) await store.archiveProgress({ dataPath, bytes });
         await store.archiveProgress({ dataPath, bytes: buffer.length });

@@ -101,6 +101,17 @@ Worker 从文件头自行重建字典，仅索引完整记录，重启后重新�
 
 每张图的增益独立保存在页面内存中，不写入工作区设置或 Webview 恢复状态。隐藏或切换标签页保留，移除变量（含父项）清除对应增益。
 
+## 频谱分析（FFT）管线
+
+波形页通过 `analysisContext` 提供曲线、视口和历史身份。`fftController` 发出 `chartFft`，经 `livePanelRoutes` 转为 `chartHistoryWorker` 的 `fft` 请求。`archiveRawRange` 拼接归档与内存原始样本，纯内存查询使用 `rawRange`。`fftEngine` 逐通道计算，`encodeFft` / `decodeFft` 封装和还原 `Float64Array`，底层缓冲区通过 Transferable 转移，最后由 `fftChart` 绘制。Mockup 直接加载不含 `require()` 的 `chartHistoryStore.js` 和共享的 UMD 模块 `fftEngine.js`，按请求顺序为已监视但无样本或类型不支持的通道返回状态。
+
+- **读取预算**：`queryRaw` 从尾部向前读取原始记录，整个请求共享 16 MiB 归档读取预算，每通道最多 65,536 点。LOD 桶仅用于定位，预算耗尽时标记截断，绝不以摘要替代采样点。`_touchSeries` 刷新使用时间，避免活跃频谱通道被当作闲置通道在 5 秒后淘汰。
+- **调度与取消**：请求去重后最多保留 8 条曲线。通道间通过 `setImmediate` 让出事件循环，计算前检查作用域 epoch 和快照身份，历史清空或快照释放后取消。冻结或在途请求的历史版本失配时，前端撤销定时器和请求占位，保留原图与缩放并立即重新请求。
+- **采样与间断**：大整数先用 `BigInt` 减去基准再转为浮点数。除显式间断外，还按采样间隔 `dt`（毫秒）识别隐式间断，阈值为 `dt < 0.5 ? 3*dt : max(3*dt, dt+5)`。只分析连续片段。`jitterRatio` 不超过 2% 时直接使用原样本，超过 2% 时线性插值到等间隔网格，超过 50% 时标记 `highJitter`。
+- **幅值**：按补零前的有效长度 M 加窗，以这 M 点的窗函数相干增益归一化幅值，补零不改变归一化基准。临时增益由前端缩放，无需重新请求 Worker。
+
 ## 验证边界
+
+`test/fft-engine.test.js` 验证频谱计算，`test/chart-history-store.test.js` 和 `test/archive-history.test.js` 覆盖原始样本读取、归档拼接、快照与取消。`test/chart-host.test.js` 检查频谱传输，`test/chart-webview.test.js` 检查交互、冻结和过期响应，`test/mockup.test.js` 检查模拟环境的采样范围、通道上限与状态。
 
 `test/layered-sampling.test.js`、`test/chart-history-store.test.js`、`test/chart-host.test.js`、`test/chart-webview.test.js` 和 `test/composite-history.test.js` 覆盖采样归属、Worker、容量与归档、视口及复合变量历史。性能测量不等同于探针采样吞吐或长时间硬件稳定性。软件基准见[采样与波形验证流程](../development/sampling-validation.md)，历史测量追加到本地 `docs/records/validation/waveform-software.md`。

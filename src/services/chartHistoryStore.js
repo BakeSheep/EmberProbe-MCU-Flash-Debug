@@ -60,6 +60,17 @@ const appendSummary = (block, i, value, text) => {
     }
 };
 
+function partBound(part, time, inclusive) {
+    let lo = part.start,
+        hi = part.end;
+    while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (part.block.times[mid] < time || (inclusive && part.block.times[mid] === time)) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+
 class ChartHistoryStore {
     constructor(maxBytes = 512 * 1024 * 1024) {
         this.maxBytes = maxBytes;
@@ -429,6 +440,105 @@ class ChartHistoryStore {
     *points(series) {
         for (const part of series.parts) for (let i = part.start; i < part.end; i++) yield this.point(part.block, i);
     }
+    _touchSeries(series, snapshotId) {
+        if (series && !snapshotId) {
+            series.lastViewportUse = this.latestTick;
+            this._viewed(series, true);
+        }
+    }
+    _rawLimit(range, options) {
+        const maxPoints = options.maxPoints ?? 65536;
+        if (
+            !range ||
+            !Number.isFinite(range.min) ||
+            !Number.isFinite(range.max) ||
+            range.min > range.max ||
+            !Number.isInteger(maxPoints) ||
+            maxPoints < 1 ||
+            maxPoints > 65536
+        )
+            throw coded("CHART_VIEW_INVALID", "Invalid chart raw range");
+        return maxPoints;
+    }
+    // Walk backwards to bound both the copied samples and the number of retained spans.
+    _rawSpans(s, range, maxPoints) {
+        const spans = [];
+        let count = 0,
+            gapAfter = false;
+        for (let i = s.parts.length - 1; i >= 0; i--) {
+            const part = s.parts[i];
+            const from = partBound(part, range.min, false),
+                to = partBound(part, range.max, true);
+            if (to > from) {
+                const first = Math.max(from, to - (maxPoints - count));
+                if (first < to) spans.push({ block: part.block, first, to, gapAfter });
+                count += to - first;
+                if (first > from) return { spans, count, truncated: true };
+                gapAfter = false;
+            }
+            gapAfter ||= part.gapBefore;
+        }
+        return { spans, count, truncated: false };
+    }
+    _rawSeries(s, memory, maxPoints, prefix = [], gapBefore = false, truncated = false) {
+        const skip = Math.max(0, prefix.length + memory.count - maxPoints);
+        const length = prefix.length - skip + memory.count;
+        if (!length) return;
+        const times = new Float64Array(length),
+            values = new Float64Array(length),
+            present = new Uint8Array(length);
+        const gaps = [],
+            texts = [];
+        let index = 0;
+        for (let i = skip; i < prefix.length; i++, index++) {
+            const p = prefix[i];
+            times[index] = p.t;
+            values[index] = p.v ?? 0;
+            present[index] = p.v === null ? 0 : 1;
+            if (p.valueText != null) texts.push([index, p.valueText]);
+        }
+        const source = index ? (memory.count ? "mixed" : "archive") : "memory";
+        if (index && memory.count && gapBefore) gaps.push(index);
+        for (let j = memory.spans.length - 1; j >= 0; j--) {
+            const { block, first, to, gapAfter } = memory.spans[j];
+            times.set(block.times.subarray(first, to), index);
+            values.set(block.values.subarray(first, to), index);
+            present.set(block.present.subarray(first, to), index);
+            if (block.text.size)
+                for (let i = first; i < to; i++) {
+                    const text = block.text.get(i);
+                    if (text !== undefined) texts.push([index + i - first, text]);
+                }
+            index += to - first;
+            if (gapAfter && index < length) gaps.push(index);
+        }
+        return {
+            name: s.item.name,
+            item: s.item,
+            times,
+            values,
+            present,
+            gaps: Uint32Array.from(gaps),
+            texts,
+            truncated: truncated || memory.truncated || skip > 0,
+            source
+        };
+    }
+    rawRange(scope, names, range, options = {}, snapshotId) {
+        const maxPoints = this._rawLimit(range, options);
+        const state = this._source(scope, snapshotId),
+            series = [],
+            evictedNames = [];
+        for (const name of new Set(names)) {
+            const s = state.series.get(name);
+            this._touchSeries(s, snapshotId);
+            if (!snapshotId && s?.evicted) evictedNames.push(name);
+            if (!s?.count) continue;
+            const raw = this._rawSeries(s, this._rawSpans(s, range, maxPoints), maxPoints);
+            if (raw) series.push(raw);
+        }
+        return { ...this.status(scope, snapshotId), series, ...(evictedNames.length ? { evictedNames } : {}) };
+    }
     viewport(scope, names, range, width, snapshotId) {
         if (
             !range ||
@@ -449,10 +559,7 @@ class ChartHistoryStore {
         let totalPoints = 0;
         for (const name of new Set(names)) {
             const s = state.series.get(name);
-            if (s && !snapshotId) {
-                s.lastViewportUse = this.latestTick;
-                this._viewed(s, true);
-            }
+            this._touchSeries(s, snapshotId);
             if (!s || !s.count) continue;
             let segment = [],
                 count = 0,
@@ -538,18 +645,8 @@ class ChartHistoryStore {
                     before = null;
                 }
                 const block = part.block;
-                const bound = (time, inclusive) => {
-                    let lo = part.start,
-                        hi = part.end;
-                    while (lo < hi) {
-                        const mid = (lo + hi) >>> 1;
-                        if (block.times[mid] < time || (inclusive && block.times[mid] === time)) lo = mid + 1;
-                        else hi = mid;
-                    }
-                    return lo;
-                };
-                const from = bound(range.min, false),
-                    to = bound(range.max, true);
+                const from = partBound(part, range.min, false),
+                    to = partBound(part, range.max, true);
                 if (from > part.start) before = { block, i: from - 1, order: order + from - part.start - 1 };
                 if (from < to) {
                     if (!started && before) consume(before.block, before.i, before.order);
