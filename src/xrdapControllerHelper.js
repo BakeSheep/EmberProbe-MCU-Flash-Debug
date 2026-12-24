@@ -286,8 +286,10 @@ function hasConnectedXrDapProbe(controller) {
     if (probe && probeFamily({ probe }) !== "cmsis-dap") return false;
     const pick = remembered?.source === "user" && remembered.probe === probe ? remembered : null;
     const serial = connCfg.probeSerial || pick?.probeSerial || "";
-    const devices =
-        (controller.host._connectedProbes || controller.host._probes)?.inventory?.()?.latest?.inventory?.devices || [];
+    const probes = controller.host._connectedProbes || controller.host._probes;
+    const latest =
+        probes && "inventoryService" in probes ? probes.inventoryService?.latest : probes?.inventory?.()?.latest;
+    const devices = latest?.inventory?.devices || [];
     const matches = devices.filter(
         (device) =>
             device.family === "cmsis-dap" &&
