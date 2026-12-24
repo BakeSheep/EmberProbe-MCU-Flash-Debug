@@ -11,7 +11,14 @@ let seq = 1;
 function handle(msg) {
     if (msg.type !== "request") return;
     if (msg.command === "initialize") {
-        send({ seq: seq++, type: "response", request_seq: msg.seq, success: true, command: "initialize", body: { supportsConfigurationDoneRequest: true } });
+        send({
+            seq: seq++,
+            type: "response",
+            request_seq: msg.seq,
+            success: true,
+            command: "initialize",
+            body: { supportsConfigurationDoneRequest: true }
+        });
         send({ seq: seq++, type: "event", event: "initialized" });
         return;
     }
@@ -31,7 +38,14 @@ function handle(msg) {
         setTimeout(() => process.exit(0), 20);
         return;
     }
-    send({ seq: seq++, type: "response", request_seq: msg.seq, success: true, command: msg.command, body: { echo: msg.arguments || null } });
+    send({
+        seq: seq++,
+        type: "response",
+        request_seq: msg.seq,
+        success: true,
+        command: msg.command,
+        body: { echo: msg.arguments || null }
+    });
 }
 
 process.stdin.on("data", (chunk) => {

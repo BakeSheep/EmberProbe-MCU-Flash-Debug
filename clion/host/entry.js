@@ -9,13 +9,12 @@ const { createVscodeShim, createExtensionContext, installVscodeHook } = require(
 function parseArgs(argv) {
     const args = {
         workspace: process.cwd(),
-        storage: path.join(process.cwd(), ".emberprobe-clion"),
+        storage: null,
         globalStorage: null,
         extensionRoot: path.resolve(__dirname, "..", ".."),
         lang: "en",
-        trusted: true,
+        trusted: false,
         config: {},
-        preferClionCmakeBuild: true,
         themeKind: "dark"
     };
     for (let i = 0; i < argv.length; i++) {
@@ -37,13 +36,10 @@ function parseArgs(argv) {
             args.lang = value;
             i++;
         } else if (key === "--trusted" && value) {
-            args.trusted = value !== "false" && value !== "0";
+            args.trusted = value === "true";
             i++;
         } else if (key === "--theme" && value) {
             args.themeKind = value === "light" ? "light" : "dark";
-            i++;
-        } else if (key === "--prefer-clion-cmake" && value) {
-            args.preferClionCmakeBuild = value !== "false" && value !== "0";
             i++;
         } else if (key === "--config-json" && value) {
             try {
@@ -60,7 +56,13 @@ function parseArgs(argv) {
 function redirectConsoleToStderr() {
     const write = (level, items) => {
         const line = items
-            .map((item) => (item instanceof Error ? item.stack || item.message : typeof item === "string" ? item : JSON.stringify(item)))
+            .map((item) =>
+                item instanceof Error
+                    ? item.stack || item.message
+                    : typeof item === "string"
+                      ? item
+                      : JSON.stringify(item)
+            )
             .join(" ");
         process.stderr.write(`[${level}] ${line}\n`);
     };
@@ -72,13 +74,21 @@ function redirectConsoleToStderr() {
 
 function loadExtensionEntry(extensionRoot) {
     const bundled = path.join(extensionRoot, "dist", "extension.js");
-    if (fs.existsSync(bundled)) return require(bundled);
-    return require(path.join(extensionRoot, "src", "extension.js"));
+    return require(bundled);
 }
 
 async function main() {
     redirectConsoleToStderr();
     const args = parseArgs(process.argv.slice(2));
+    if (!args.trusted || !args.storage || !args.globalStorage)
+        throw new Error("Trusted project and IDE storage required");
+    for (const dir of [args.storage, args.globalStorage]) {
+        fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+        const relative = path.relative(fs.realpathSync(args.workspace), fs.realpathSync(dir));
+        if (!path.isAbsolute(relative) && relative.split(path.sep)[0] !== "..") {
+            throw new Error("IDE storage must be outside the project");
+        }
+    }
     const rpc = new RpcConnection(process.stdin, process.stdout);
     const webviewHost = new WebviewHostManager({
         extensionRoot: args.extensionRoot,
@@ -101,7 +111,6 @@ async function main() {
         language: args.lang,
         appName: "CLion",
         configValues: args.config,
-        preferClionCmakeBuild: args.preferClionCmakeBuild,
         rpc,
         webviewHost,
         debugBridge
@@ -159,10 +168,6 @@ async function main() {
         vscode.__clion.applyConfigChanges(params?.values || {}, params?.scope || "workspace");
         return { ok: true };
     });
-    rpc.onRequest("host.setTrusted", async (params) => {
-        vscode.__clion.setTrusted(params?.trusted === true);
-        return { ok: true };
-    });
     rpc.onRequest("host.shutdown", async () => {
         setImmediate(() => {
             shutdown().finally(() => process.exit(0));
@@ -171,7 +176,9 @@ async function main() {
     });
 
     if (debugBridge) {
-        rpc.onRequest("debug.sendDap", async (params) => debugBridge.sendDapMessage(params?.sessionId, params?.message));
+        rpc.onRequest("debug.sendDap", async (params) =>
+            debugBridge.sendDapMessage(params?.sessionId, params?.message)
+        );
         rpc.onRequest("debug.stopSession", async (params) => debugBridge.stopById(params?.sessionId));
         rpc.onRequest("debug.setLineBreakpoints", async (params) =>
             debugBridge.syncLineBreakpoints(params?.file, params?.breakpoints || [])

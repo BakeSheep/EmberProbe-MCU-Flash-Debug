@@ -73,7 +73,14 @@ class Uri {
             const parsed = new URL(raw);
             let p = decodeURIComponent(parsed.pathname);
             if (/^\/[A-Za-z]:/.test(p) && process.platform === "win32") p = p.slice(1);
-            return new Uri("file", parsed.host || "", parsed.pathname, parsed.search.slice(1), parsed.hash.slice(1), path.normalize(p));
+            return new Uri(
+                "file",
+                parsed.host || "",
+                parsed.pathname,
+                parsed.search.slice(1),
+                parsed.hash.slice(1),
+                path.normalize(p)
+            );
         }
         try {
             const parsed = new URL(raw);
@@ -493,7 +500,6 @@ function createVscodeShim(options = {}) {
     const rpc = options.rpc || null;
     const webviewHost = options.webviewHost || null;
     const debugBridge = options.debugBridge || createMemoryDebugFallback();
-    const preferClionCmakeBuild = options.preferClionCmakeBuild !== false;
     let workspaceFolders = (options.workspaceFolders || []).map((folder, index) => {
         if (typeof folder === "string") {
             const uri = Uri.file(folder);
@@ -502,7 +508,7 @@ function createVscodeShim(options = {}) {
         const uri = folder.uri instanceof Uri ? folder.uri : Uri.file(folder.uri?.fsPath || "");
         return { uri, name: folder.name || path.basename(uri.fsPath), index: folder.index ?? index };
     });
-    let isTrusted = options.isTrusted !== false;
+    let isTrusted = options.isTrusted === true;
     let clipboardText = "";
 
     const onDidChangeConfig = new EventEmitter();
@@ -597,19 +603,23 @@ function createVscodeShim(options = {}) {
             const matcher = globToRegExp(pattern);
             for (const dir of dirs) {
                 try {
-                    const watcher = fs.watch(dir, { recursive: process.platform !== "linux" }, (eventType, fileName) => {
-                        if (!fileName) return;
-                        const rel = String(fileName).replace(/\\/g, "/");
-                        if (!matcher.test(rel) && !matcher.test(path.posix.basename(rel))) return;
-                        const fullPath = path.join(dir, fileName);
-                        const uri = Uri.file(fullPath);
-                        if (eventType === "rename") {
-                            if (fs.existsSync(fullPath)) onCreate.fire(uri);
-                            else onDelete.fire(uri);
-                        } else {
-                            onChange.fire(uri);
+                    const watcher = fs.watch(
+                        dir,
+                        { recursive: process.platform !== "linux" },
+                        (eventType, fileName) => {
+                            if (!fileName) return;
+                            const rel = String(fileName).replace(/\\/g, "/");
+                            if (!matcher.test(rel) && !matcher.test(path.posix.basename(rel))) return;
+                            const fullPath = path.join(dir, fileName);
+                            const uri = Uri.file(fullPath);
+                            if (eventType === "rename") {
+                                if (fs.existsSync(fullPath)) onCreate.fire(uri);
+                                else onDelete.fire(uri);
+                            } else {
+                                onChange.fire(uri);
+                            }
                         }
-                    });
+                    );
                     watcher.on("error", () => {});
                     watchers.push(watcher);
                 } catch {
@@ -658,15 +668,11 @@ function createVscodeShim(options = {}) {
             };
         },
         async saveAll(includeUntitled = false) {
-            if (rpc) {
-                try {
-                    const result = await rpc.request("ui.saveAll", { includeUntitled });
-                    if (typeof result === "boolean") return result;
-                } catch {
-                    return true;
-                }
-            }
-            return true;
+            return !!rpc && (await rpc.request("ui.saveAll", { includeUntitled })) === true;
+        },
+        async buildBeforeFlash(elfPath) {
+            if (!isTrusted || !rpc) throw new Error("A trusted CLion project is required");
+            return require("./cmake-build").buildBeforeFlash(rpc, workspaceFolders[0]?.uri.fsPath, elfPath);
         },
         fs: {
             async readFile(uri) {
@@ -972,19 +978,6 @@ function createVscodeShim(options = {}) {
         async executeCommand(id, ...args) {
             const local = registeredCommands.get(id);
             if (local) return local(...args);
-            if (id === "cmake.build" && rpc) {
-                const res = await rpc.request(
-                    "cmake.build",
-                    {
-                        workspaceFolders: workspaceFolders.map((folder) => folder.uri.fsPath)
-                    },
-                    600000
-                );
-                if (res && typeof res === "object" && Object.prototype.hasOwnProperty.call(res, "exitCode")) {
-                    return typeof res.exitCode === "number" ? res.exitCode : null;
-                }
-                return res;
-            }
             if (id.startsWith("workbench.view.extension.") && rpc) {
                 rpc.notify("ui.revealView", { viewId: id.slice("workbench.view.extension.".length) });
                 return undefined;
@@ -1008,14 +1001,7 @@ function createVscodeShim(options = {}) {
     };
 
     const extensions = {
-        getExtension(id) {
-            if (id === "ms-vscode.cmake-tools" && preferClionCmakeBuild && rpc) {
-                return {
-                    id,
-                    isActive: true,
-                    activate: async () => ({})
-                };
-            }
+        getExtension() {
             return undefined;
         }
     };

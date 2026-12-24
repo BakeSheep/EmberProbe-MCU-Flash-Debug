@@ -292,7 +292,9 @@ class DebugBridge {
     }
 
     async stopDebugging(session) {
-        const target = session ? this._sessions.get(session.id) : this._activeSession && this._sessions.get(this._activeSession.id);
+        const target = session
+            ? this._sessions.get(session.id)
+            : this._activeSession && this._sessions.get(this._activeSession.id);
         if (!target) return false;
         return this._stopState(target);
     }
@@ -326,7 +328,12 @@ class DebugBridge {
         try {
             if (state.child.exitCode === null && state.child.signalCode === null) {
                 const seq = state.internalSeqBase++;
-                this._writeToAdapter(state, { seq, type: "request", command: "disconnect", arguments: { terminateDebuggee: true } });
+                this._writeToAdapter(state, {
+                    seq,
+                    type: "request",
+                    command: "disconnect",
+                    arguments: { terminateDebuggee: true }
+                });
             }
         } catch {
             /* ignore write failures during shutdown */

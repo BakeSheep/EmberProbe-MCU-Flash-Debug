@@ -35,3 +35,4 @@ clion/plugin/.gradle/
 clion/plugin/build/
 clion/plugin/.idea/
 clion/plugin/.intellijPlatform/
+clion/plugin/.kotlin/

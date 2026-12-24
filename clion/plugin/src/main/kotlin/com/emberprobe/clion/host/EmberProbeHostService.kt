@@ -1,14 +1,21 @@
 package com.emberprobe.clion.host
 
 import com.emberprobe.clion.settings.EmberProbeSettings
+import com.emberprobe.clion.bridge.IdeUiBridge
+import com.emberprobe.clion.bridge.CmakeBuildBridge
+import com.emberprobe.clion.debug.EmberProbeDebugManager
+import com.emberprobe.clion.ui.ThemeBridge
+import com.intellij.ide.trustedProjects.TrustedProjects
+import com.intellij.ide.trustedProjects.TrustedProjectsListener
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.notification.NotificationGroupManager
+import com.intellij.notification.NotificationType
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
-import com.intellij.ide.plugins.PluginManagerCore
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.PathManager
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.diagnostic.Logger
-import com.intellij.openapi.extensions.PluginId
 import com.intellij.openapi.project.Project
 import java.io.BufferedWriter
 import java.io.File
@@ -34,6 +41,9 @@ class EmberProbeHostService(private val project: Project) : Disposable {
     private val requestHandlers = ConcurrentHashMap<String, RpcRequestHandler>()
     private val notificationHandlers = ConcurrentHashMap<String, CopyOnWriteArrayList<RpcNotificationHandler>>()
     private val readyListeners = CopyOnWriteArrayList<(SidecarProtocol.ReadyInfo) -> Unit>()
+    private val uiBridge = IdeUiBridge(project, this)
+    private var installed = false
+    @Volatile private var startup = CompletableFuture<SidecarProtocol.ReadyInfo>()
     private val lifecycleLock = Any()
     private val writeLock = Any()
     private val disposed = AtomicBoolean(false)
@@ -52,6 +62,21 @@ class EmberProbeHostService(private val project: Project) : Disposable {
     var lastError: String? = null
         private set
 
+    init {
+        ApplicationManager.getApplication().messageBus.connect(this).subscribe(
+            TrustedProjectsListener.TOPIC,
+            object : TrustedProjectsListener {
+                override fun onProjectUntrusted(project: Project) {
+                    if (project !== this@EmberProbeHostService.project) return
+                    synchronized(lifecycleLock) {
+                        lastError = "Project trust was revoked. EmberProbe has stopped."
+                        stopInternal()
+                    }
+                }
+            }
+        )
+    }
+
     fun onReady(listener: (SidecarProtocol.ReadyInfo) -> Unit): Disposable {
         readyListeners.add(listener)
         val current = readyInfo
@@ -69,14 +94,31 @@ class EmberProbeHostService(private val project: Project) : Disposable {
         return Disposable { list.remove(handler) }
     }
 
+    fun isRunning(): Boolean = !disposed.get() && process?.isAlive == true && readyInfo != null
+
     fun ensureStarted(): SidecarProtocol.ReadyInfo? {
         synchronized(lifecycleLock) {
-            if (disposed.get()) return null
+            if (disposed.get() || project.isDisposed) return null
+            if (!TrustedProjects.isProjectTrusted(project) || project.basePath == null) {
+                stopInternal()
+                lastError = "Trust this project in CLion, then restart EmberProbe."
+                return null
+            }
+            if (!installed) {
+                uiBridge.install()
+                CmakeBuildBridge(project, this).install()
+                EmberProbeDebugManager.getInstance(project).install()
+                ThemeBridge.install(project, this, this)
+                installed = true
+            }
             val existing = process
             if (existing != null && existing.isAlive) {
                 return readyInfo
             }
+            if (existing != null) stopInternal()
+            startup = CompletableFuture()
             startInternal()
+            lastError?.let { startup.completeExceptionally(IllegalStateException(it)) }
             return readyInfo
         }
     }
@@ -84,7 +126,7 @@ class EmberProbeHostService(private val project: Project) : Disposable {
     fun restart() {
         synchronized(lifecycleLock) {
             stopInternal()
-            if (!disposed.get()) startInternal()
+            ensureStarted()
         }
     }
 
@@ -108,7 +150,24 @@ class EmberProbeHostService(private val project: Project) : Disposable {
     }
 
     fun executeCommand(command: String, args: List<Any?> = emptyList()): CompletableFuture<JsonElement?> {
-        return sendRequest("host.executeCommand", mapOf("command" to command, "args" to args))
+        val (ready, error) = synchronized(lifecycleLock) {
+            ensureStarted()
+            startup to lastError
+        }
+        val result = if (error != null) CompletableFuture.failedFuture<JsonElement?>(IllegalStateException(error))
+        else ready.copy().orTimeout(30, TimeUnit.SECONDS).thenComposeAsync {
+            synchronized(lifecycleLock) {
+                check(ready === startup && isRunning() && TrustedProjects.isProjectTrusted(project)) { "Sidecar session changed" }
+                sendRequest("host.executeCommand", mapOf("command" to command, "args" to args), 900)
+            }
+        }
+        return result.whenComplete { _, failure ->
+            if (failure != null && !project.isDisposed) {
+                NotificationGroupManager.getInstance().getNotificationGroup("EmberProbe")
+                    .createNotification("EmberProbe", failure.message ?: "Command failed", NotificationType.ERROR)
+                    .notify(project)
+            }
+        }
     }
 
     fun updateTheme(kind: String, overrides: Map<String, String>) {
@@ -124,6 +183,7 @@ class EmberProbeHostService(private val project: Project) : Disposable {
         synchronized(lifecycleLock) {
             stopInternal()
         }
+        uiBridge.dispose()
         readyListeners.clear()
         requestHandlers.clear()
         notificationHandlers.clear()
@@ -141,33 +201,36 @@ class EmberProbeHostService(private val project: Project) : Disposable {
             return
         }
 
-        val pluginPath = PluginManagerCore.getPlugin(PluginId.getId("com.emberprobe.clion"))?.pluginPath?.toFile()
-        val workspaceDir = project.basePath?.let { File(it) }
-        val runtimeRoot = NodeRuntimeLocator.findRuntimeRoot(settings.customRuntimeDir, pluginPath, workspaceDir)
+        // The installed plugin contains lib/<plugin>.jar and emberprobe-runtime side by side.
+        val pluginPath = PathManager.getJarForClass(EmberProbeHostService::class.java)
+            ?.parent?.takeIf { it.fileName.toString() == "lib" }?.parent?.toFile()
+        val workspaceDir = File(requireNotNull(project.basePath))
+        val runtimeRoot = NodeRuntimeLocator.findRuntimeRoot(settings.customRuntimeDir, pluginPath)
         if (runtimeRoot == null) {
-            lastError = "EmberProbe runtime not found (expected clion/host/entry.js and package.json)."
+            lastError = "EmberProbe runtime incomplete. Check the host, package.json and dist/extension.js."
             log.warn(lastError)
             return
         }
 
         val entry = File(runtimeRoot, "clion/host/entry.js")
-        val storageDir = File(workspaceDir ?: runtimeRoot, ".emberprobe-clion")
         val globalStorageDir = File(PathManager.getSystemPath(), "emberprobe")
+        val storageDir = NodeRuntimeLocator.projectStorage(globalStorageDir, workspaceDir)
         val lang = resolveLanguage(settings.language)
         val cmd = listOf(
             node.executable,
             entry.absolutePath,
-            "--workspace", (workspaceDir ?: runtimeRoot).absolutePath,
+            "--workspace", workspaceDir.absolutePath,
             "--storage", storageDir.absolutePath,
             "--global-storage", globalStorageDir.absolutePath,
             "--extension-root", runtimeRoot.absolutePath,
             "--lang", lang,
-            "--prefer-clion-cmake", settings.preferClionCmakeBuild.toString()
+            "--trusted", "true"
         )
 
         try {
+            check(TrustedProjects.isProjectTrusted(project) && !project.isDisposed) { "Project is no longer trusted" }
             val proc = ProcessBuilder(cmd)
-                .directory(workspaceDir ?: runtimeRoot)
+                .directory(workspaceDir)
                 .start()
             process = proc
             writer = BufferedWriter(OutputStreamWriter(proc.outputStream, StandardCharsets.UTF_8))
@@ -187,6 +250,7 @@ class EmberProbeHostService(private val project: Project) : Disposable {
     }
 
     private fun stopInternal() {
+        startup.completeExceptionally(IllegalStateException("Sidecar stopped"))
         val proc = process ?: return
         try {
             if (proc.isAlive) {
@@ -214,15 +278,18 @@ class EmberProbeHostService(private val project: Project) : Disposable {
         try {
             proc.inputStream.bufferedReader(StandardCharsets.UTF_8).useLines { lines ->
                 for (line in lines) {
-                    handleIncoming(line)
+                    if (process === proc) handleIncoming(line, proc)
                 }
             }
         } catch (ex: Exception) {
             if (!disposed.get()) log.debug("Sidecar stdout closed", ex)
         } finally {
-            if (process === proc) {
-                readyInfo = null
-                failAllPending("EmberProbe Sidecar exited")
+            synchronized(lifecycleLock) {
+                if (process === proc) {
+                    readyInfo = null
+                    startup.completeExceptionally(IllegalStateException("Sidecar exited"))
+                    failAllPending("EmberProbe Sidecar exited")
+                }
             }
         }
     }
@@ -238,7 +305,7 @@ class EmberProbeHostService(private val project: Project) : Disposable {
         }
     }
 
-    private fun handleIncoming(line: String) {
+    private fun handleIncoming(line: String, proc: Process) {
         when (val msg = SidecarProtocol.parseLine(line)) {
             is SidecarProtocol.IncomingMessage.Response -> {
                 val future = pending.remove(msg.id) ?: return
@@ -253,6 +320,7 @@ class EmberProbeHostService(private val project: Project) : Disposable {
                     val info = SidecarProtocol.parseReadyInfo(msg.params)
                     if (info != null) {
                         readyInfo = info
+                        startup.complete(info)
                         for (listener in readyListeners) {
                             try {
                                 listener(info)
@@ -279,6 +347,7 @@ class EmberProbeHostService(private val project: Project) : Disposable {
                 }
                 try {
                     handler(msg.params).whenComplete { result, error ->
+                        if (process !== proc) return@whenComplete
                         if (error != null) {
                             val cause = error.cause ?: error
                             writeLine(SidecarProtocol.encodeError(msg.id, -32000, cause.message ?: "Handler error"))

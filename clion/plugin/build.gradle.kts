@@ -1,3 +1,5 @@
+import groovy.json.JsonSlurper
+
 plugins {
     id("java")
     id("org.jetbrains.kotlin.jvm") version "2.4.20"
@@ -5,10 +7,19 @@ plugins {
 }
 
 group = providers.gradleProperty("pluginGroup").get()
-version = providers.gradleProperty("pluginVersion").get()
+val repoRoot = rootProject.projectDir.parentFile.parentFile
+val manifest = JsonSlurper().parse(File(repoRoot, "package.json")) as Map<*, *>
+val productVersion = manifest["version"] as String
+version = productVersion
 
 repositories {
-    mavenCentral()
+    mavenCentral {
+        content {
+            excludeGroup("bundledModule")
+            excludeGroup("bundledPlugin")
+            excludeGroup("localIde")
+        }
+    }
     intellijPlatform {
         defaultRepositories()
     }
@@ -16,22 +27,21 @@ repositories {
 
 kotlin {
     jvmToolchain(25)
+    compilerOptions.jvmDefault.set(org.jetbrains.kotlin.gradle.dsl.JvmDefaultMode.NO_COMPATIBILITY)
 }
 
 dependencies {
     val clionVersion = providers.gradleProperty("clionVersion").get()
-    val useIdea = providers.gradleProperty("useIdeaCommunity").orNull?.toBoolean() == true
     val localIdePath = providers.gradleProperty("localIdePath").orNull
         ?: providers.environmentVariable("CLION_HOME").orNull
 
     intellijPlatform {
         if (!localIdePath.isNullOrBlank()) {
             local(localIdePath)
-        } else if (useIdea) {
-            intellijIdeaCommunity(clionVersion)
         } else {
             clion(clionVersion)
         }
+        bundledPlugin("com.intellij.clion")
         bundledPlugin("com.intellij.modules.jcef")
         bundledModule("intellij.platform.debugger")
         bundledModule("intellij.platform.debugger.impl")
@@ -43,10 +53,13 @@ dependencies {
 
 intellijPlatform {
     buildSearchableOptions = false
+    pluginVerification {
+        ides { current() }
+    }
     pluginConfiguration {
-        id = "com.emberprobe.clion"
+        id = "com.bakesheep.emberprobe"
         name = "EmberProbe - MCU Flash & Debug"
-        version = providers.gradleProperty("pluginVersion").get()
+        version = productVersion
         ideaVersion {
             sinceBuild = providers.gradleProperty("pluginSinceBuild").get()
             untilBuild = provider { null }
@@ -54,41 +67,43 @@ intellijPlatform {
     }
 }
 
-val repoRoot = rootProject.projectDir.parentFile.parentFile
 val stagedRuntimeDir = layout.buildDirectory.dir("emberprobe-runtime")
 
 val stageEmberProbeRuntime by tasks.registering(Sync::class) {
     description = "Stage EmberProbe Node.js Sidecar host and built assets into emberprobe-runtime"
     into(stagedRuntimeDir)
 
-    from(File(repoRoot, "package.json"))
-    from(File(repoRoot, "dist")) {
-        into("dist")
-    }
-    from(File(repoRoot, "src/webview")) {
-        into("src/webview")
-    }
-    from(File(repoRoot, "clion/host")) {
-        into("clion/host")
-        exclude("test/**")
-    }
-    val resourcesDir = File(repoRoot, "resources")
-    if (resourcesDir.isDirectory) {
-        from(resourcesDir) {
-            into("resources")
+    val bundles = listOf(
+        "extension.js", "debugAdapter.js", "mcp-server.js", "samplingWorker.js", "chartHistoryWorker.js",
+        "svdWorker.js", "elfWorker.js", "rttPanelXterm.js", "rttPanelXterm.css", "buildInfo.json"
+    )
+    inputs.property("productVersion", productVersion)
+    doFirst {
+        for (name in bundles) {
+            check(File(repoRoot, "dist/$name").isFile) { "Missing dist/$name. Run npm run bundle first." }
         }
+        val info = JsonSlurper().parse(File(repoRoot, "dist/buildInfo.json")) as Map<*, *>
+        check(info["version"] == productVersion) { "Bundle and plugin versions differ" }
     }
-    val vendorThemeDir = File(repoRoot, "mockup/vendor")
-    if (vendorThemeDir.isDirectory) {
-        from(vendorThemeDir) {
-            into("mockup/vendor")
-        }
+    from(repoRoot) {
+        include("package.json", "LICENSE", "THIRD_PARTY_NOTICES.md", "media/**", "src/webview/**")
+        include("clion/host/*.js", "dist/sampling-timer/**")
+        include(bundles.map { "dist/$it" })
+        include("resources/elf-wasm/**", "resources/openocd-*.tar.gz", "resources/openocd-targets-manifest.json")
+        include("resources/openocd-targets/**", "resources/xrdap/**", "resources/probe-rs-targets/**")
+        include("resources/probe-rs/**", "resources/driver-helper/win32-x64/**")
+        include("native/vendor/libwdi/COPYING*", "native/openocd/emberprobe-openocd-source.tar.gz")
     }
 }
 
 tasks {
     test {
         useJUnitPlatform()
+    }
+    buildPlugin {
+        filesMatching("**/emberprobe-probe-rs") {
+            permissions { unix("755") }
+        }
     }
     prepareSandbox {
         dependsOn(stageEmberProbeRuntime)

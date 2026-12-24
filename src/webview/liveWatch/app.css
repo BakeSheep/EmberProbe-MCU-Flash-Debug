@@ -1394,29 +1394,8 @@ input[type="number"]::-webkit-outer-spin-button {
 #timeWindow {
     flex: none;
     height: 26px;
-    padding: 0 8px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 6px;
-    min-inline-size: 72px;
-    border: 1px solid var(--vscode-dropdown-border, var(--vscode-input-border, var(--vscode-widget-border)));
+    padding-block: 0;
     border-radius: 4px;
-    color: var(--vscode-dropdown-foreground, var(--vscode-input-foreground, var(--vscode-foreground)));
-    background: var(--vscode-dropdown-background, var(--vscode-input-background, transparent));
-    white-space: nowrap;
-}
-#timeWindow:hover {
-    background: var(--vscode-list-hoverBackground, color-mix(in srgb, var(--vscode-foreground) 8%, transparent));
-}
-#timeWindow:focus-visible {
-    outline: 1px solid var(--vscode-focusBorder);
-    outline-offset: -1px;
-}
-#timeWindow .time-window-chevron {
-    color: var(--vscode-descriptionForeground);
-    font-size: 10px;
-    line-height: 1;
 }
 #chartTimeline {
     flex: 1;
@@ -3309,8 +3288,7 @@ input[type="number"]::-webkit-outer-spin-button {
 }
 
 /* Every toolbar control shares one height and corner radius so the row reads as one strip. */
-.chart-fit-menu,
-.time-window-menu {
+.chart-fit-menu {
     position: fixed;
     z-index: 1000;
     display: flex;
@@ -3321,47 +3299,17 @@ input[type="number"]::-webkit-outer-spin-button {
     padding: 6px;
     max-height: calc(100 * var(--emberprobe-vh, 1vh) - 16px);
     overflow-y: auto;
-    border: 1px solid var(--vscode-dropdown-border, var(--vscode-widget-border, var(--vscode-focusBorder)));
+    border: 1px solid var(--vscode-widget-border, var(--vscode-focusBorder));
     border-radius: 5px;
-    background: var(
-        --vscode-dropdown-background,
-        var(--vscode-editorWidget-background, var(--vscode-editor-background))
-    );
+    background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
     box-shadow: 0 4px 16px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.25));
 }
-.chart-fit-menu.hidden,
-.time-window-menu.hidden {
+.chart-fit-menu.hidden {
     display: none;
 }
-.chart-fit-menu > button,
-.time-window-menu > button {
+.chart-fit-menu > button {
     text-align: left;
     white-space: nowrap;
-}
-.time-window-menu {
-    gap: 2px;
-    padding: 4px;
-}
-.time-window-menu > button.time-window-option {
-    border: 1px solid transparent;
-    border-radius: 3px;
-    padding: 4px 10px;
-    color: var(--vscode-dropdown-foreground, var(--vscode-foreground));
-    background: transparent;
-}
-.time-window-menu > button.time-window-option:hover {
-    background: var(--vscode-list-hoverBackground, color-mix(in srgb, var(--vscode-foreground) 10%, transparent));
-}
-.time-window-menu > button.time-window-option:focus-visible {
-    outline: 1px solid var(--vscode-focusBorder);
-    outline-offset: -1px;
-}
-.time-window-menu > button.time-window-option[aria-selected="true"] {
-    color: var(--vscode-list-activeSelectionForeground, var(--vscode-foreground));
-    background: var(
-        --vscode-list-activeSelectionBackground,
-        color-mix(in srgb, var(--vscode-focusBorder) 30%, transparent)
-    );
 }
 #chart:focus-visible {
     outline: 1px solid var(--vscode-focusBorder);

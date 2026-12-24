@@ -45,8 +45,7 @@ import javax.swing.event.DocumentEvent
 
 class IdeUiBridge(
     private val project: Project,
-    private val host: EmberProbeHostService,
-    private val onReloadView: (String) -> Unit
+    private val host: EmberProbeHostService
 ) {
 
     private val log = Logger.getInstance(IdeUiBridge::class.java)
@@ -94,7 +93,6 @@ class IdeUiBridge(
         }
         disposables += host.onNotification("ui.reloadView") { params ->
             val viewId = params?.get("viewId")?.asString ?: return@onNotification
-            onReloadView(viewId)
             LiveWatchEditorManager.getInstance(project).reloadPanel(viewId)
         }
         disposables += host.onNotification("ui.outputAppend") { params ->
@@ -422,8 +420,9 @@ class IdeUiBridge(
         val future = CompletableFuture<Any?>()
         ApplicationManager.getApplication().invokeLater {
             try {
-                FileDocumentManager.getInstance().saveAllDocuments()
-                future.complete(true)
+                val manager = FileDocumentManager.getInstance()
+                manager.saveAllDocuments()
+                future.complete(manager.unsavedDocuments.isEmpty())
             } catch (ex: Exception) {
                 future.completeExceptionally(ex)
             }

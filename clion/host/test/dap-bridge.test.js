@@ -2,6 +2,9 @@
 
 const assert = require("assert");
 const path = require("path");
+const fs = require("fs");
+const { scenario } = require("../../../test/helpers/scenario");
+const { waitFor } = require("../../../test/helpers/wait");
 const { DebugBridge } = require("../debug-bridge");
 const { createVscodeShim, DebugAdapterExecutable, Uri } = require("../vscode-shim");
 
@@ -62,18 +65,23 @@ async function testDapBridgeLifecycleAndIsolation() {
     assert.deepStrictEqual(internalThreads, { threads: [{ id: 1, name: "main" }] });
 
     // External DAP request with seq=1 must receive response with request_seq=1 via RPC notification.
-    const sent = bridge.sendDapMessage(startedSession.id, { seq: 1, type: "request", command: "initialize", arguments: {} });
+    const sent = bridge.sendDapMessage(startedSession.id, {
+        seq: 1,
+        type: "request",
+        command: "initialize",
+        arguments: {}
+    });
     assert.strictEqual(sent.ok, true);
 
-    const deadline = Date.now() + 3000;
-    while (
-        Date.now() < deadline &&
-        !rpcNotifications.some((n) => n.method === "debug.dapMessage" && n.params.message.command === "initialize")
-    ) {
-        await new Promise((resolve) => setTimeout(resolve, 25));
-    }
+    await waitFor(
+        () => rpcNotifications.some((n) => n.method === "debug.dapMessage" && n.params.message.event === "initialized"),
+        "Expected initialized event"
+    );
     const initResp = rpcNotifications.find(
-        (n) => n.method === "debug.dapMessage" && n.params.message.type === "response" && n.params.message.command === "initialize"
+        (n) =>
+            n.method === "debug.dapMessage" &&
+            n.params.message.type === "response" &&
+            n.params.message.command === "initialize"
     );
     assert.ok(initResp, "Expected initialize response forwarded to RPC");
     assert.strictEqual(initResp.params.message.request_seq, 1, "External seq must be preserved");
@@ -102,32 +110,63 @@ async function testDapBridgeLifecycleAndIsolation() {
 async function testCmakeBuildProxy() {
     const preFlashBuild = require(path.join(REPO_ROOT, "src", "services", "preFlashBuild.js"));
 
-    for (const [exitCode, expectError] of [
-        [0, null],
-        [2, /flash\.buildFailed|exit code 2/i],
-        [null, /flash\.buildCancelled|cancelled/i]
-    ]) {
-        const fakeRpc = {
+    const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "ep-build-"));
+    const dir = path.join(root, "cmake-build-release");
+    const elfPath = path.join(dir, "bin", "app.elf");
+    try {
+        for (const profile of ["debug", "release"]) {
+            const build = path.join(root, "cmake-build-" + profile);
+            fs.mkdirSync(path.join(build, "bin"), { recursive: true });
+            fs.writeFileSync(path.join(build, "CMakeCache.txt"), "CMAKE_GENERATOR:INTERNAL=Ninja\n");
+        }
+        fs.writeFileSync(elfPath, "image");
+        const { promise, resolve } = Promise.withResolvers();
+        const calls = [];
+        let response = promise;
+        let saved = true;
+        const rpc = {
             notify() {},
-            request: async (method) => {
+            async request(method, params) {
+                if (method === "ui.saveAll") return saved;
                 assert.strictEqual(method, "cmake.build");
-                return { exitCode };
+                calls.push(params);
+                return response;
             }
         };
-        const vscode = createVscodeShim({
-            extensionPath: REPO_ROOT,
-            workspaceFolders: [REPO_ROOT],
-            isTrusted: true,
-            rpc: fakeRpc,
-            preferClionCmakeBuild: true
-        });
-        if (!expectError) {
-            const res = await preFlashBuild.runPreFlashBuild({ host: {}, vscode, elfPath: "" });
-            assert.strictEqual(res.code, 0);
-        } else {
-            await assert.rejects(() => preFlashBuild.runPreFlashBuild({ host: {}, vscode, elfPath: "" }), expectError);
+        const options = { workspaceFolders: [root], rpc };
+        const host = {};
+        const vscode = createVscodeShim({ ...options, isTrusted: true });
+        const run = (target = elfPath) => preFlashBuild.runPreFlashBuild({ host, vscode, elfPath: target });
+        const untrusted = createVscodeShim(options);
+        await assert.rejects(preFlashBuild.runPreFlashBuild({ host, vscode: untrusted, elfPath }), /not trusted/);
+        untrusted.__clion.dispose();
+        saved = false;
+        await assert.rejects(run(), /save all files/);
+        saved = true;
+        await assert.rejects(run(""), /Select an ELF/);
+        await assert.rejects(run(__filename), /inside the project/);
+        assert.strictEqual(calls.length, 0);
+        const pending = run();
+        await waitFor(() => calls.length === 1);
+        assert.deepStrictEqual(calls[0], { buildDir: fs.realpathSync(dir), target: "bin/app.elf" });
+        assert.ok(preFlashBuild.isBuildRunning(host));
+        await assert.rejects(run(), /already running/);
+        resolve({ exitCode: 0 });
+        assert.strictEqual((await pending).code, 0);
+        for (const [result, error] of [
+            [{ exitCode: 2 }, /exit code 2/],
+            [{ exitCode: null }, /cancelled/],
+            [{}, /Missing CMake/]
+        ]) {
+            response = result;
+            await assert.rejects(run(), error);
         }
+        response = { exitCode: 0 };
+        fs.writeFileSync(path.join(dir, "CMakeCache.txt"), "CMAKE_GENERATOR:INTERNAL=Unix Makefiles");
+        await assert.rejects(run(), /Ninja/);
         vscode.__clion.dispose();
+    } finally {
+        fs.rmSync(root, { recursive: true, force: true });
     }
 }
 
@@ -196,7 +235,7 @@ async function testDefaultExecutableFromPackageJson() {
 async function run() {
     await testDapBridgeLifecycleAndIsolation();
     await testDefaultExecutableFromPackageJson();
-    await testCmakeBuildProxy();
+    await scenario("Bind pre-flash builds to the selected output and wait for success", testCmakeBuildProxy);
 }
 
 module.exports = { run };

@@ -324,6 +324,73 @@ function createVscodeStub({
         assert.strictEqual(isBuildRunning(host), false);
     });
 
+    await scenario("A failed save cancels the build before CMake, RTT or probe access", async () => {
+        const state = createWorkspaceState({ "mcu.elfPath": "/ws/build/app.elf" });
+        const { vscode, events } = createVscodeStub({ buildBeforeFlash: true, cmakeTools: { isActive: true } });
+        vscode.workspace.saveAll = async () => false;
+        const { host } = createDownloadHost({ state, vscode, events });
+        await assert.rejects(runDownload(host, vscode), { i18nKey: "flash.saveFailed" });
+        assert(!isBuildRunning(host));
+        assert(events.every(([event]) => event === "notice"));
+    });
+
+    await scenario("Build completion cannot redirect the original download", async () => {
+        for (const key of [
+            "mcu.elfPath",
+            "mcu.mcuCore",
+            "mcu.debugger",
+            "mcu.nearDapSelection",
+            "backend",
+            "fallback",
+            "generation",
+            "probe",
+            "mcu.preference.probeRsChip"
+        ]) {
+            const state = createWorkspaceState({
+                "mcu.elfPath": "/ws/build/app.elf",
+                "mcu.debugger": "stlink.cfg",
+                "mcu.mcuCore": "stm32f4x.cfg"
+            });
+            let backend = "openocd";
+            let generation = 1;
+            let probeSerial = "1";
+            const { vscode, events } = createVscodeStub({
+                buildBeforeFlash: true,
+                cmakeTools: { isActive: true },
+                executeCommand: async () => {
+                    if (key === "backend" || key === "fallback") backend = "probe-rs";
+                    else if (key === "generation") generation++;
+                    else if (key === "probe") probeSerial = "2";
+                    else await state.update(key, "/ws/other.elf");
+                    return 0;
+                }
+            });
+            bindFrontendSettings(vscode, state);
+            const { host } = createDownloadHost({ state, vscode, events });
+            host._probeConnectionService.getSuccessfulConnection = () => ({ source: "user", probeSerial });
+            host._backendRouter = {
+                requireOperation: () => ({
+                    backend: { id: backend },
+                    generation,
+                    facet: { download: host._flashService.download }
+                }),
+                assertOperationCurrent(operation) {
+                    if (operation.backend.id !== backend || operation.generation !== generation)
+                        throw Object.assign(new Error("stale operation"), { code: "PROBE_CONFIGURATION_CHANGED" });
+                }
+            };
+            if (key === "fallback") {
+                delete host._backendRouter;
+                host._samplingConfiguration = { assertAvailable() {}, status: () => ({ backend }) };
+            }
+            await assert.rejects(runDownload(host, vscode), { code: "PROBE_CONFIGURATION_CHANGED" }, key);
+            assert(
+                !events.some(([event]) => ["rtt-yield", "sampling-stop", "probe-acquire", "flash"].includes(event)),
+                key
+            );
+        }
+    });
+
     await scenario("runDownload aborts without interrupting sampling when build fails", async () => {
         const events = [];
         const state = createWorkspaceState({

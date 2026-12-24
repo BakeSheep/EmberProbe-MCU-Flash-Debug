@@ -1,6 +1,7 @@
 "use strict";
 
 const nearDap = require("./nearDap");
+const preFlashBuild = require("./preFlashBuild");
 
 module.exports = Object.freeze({
     "sb.dataWrite": "值变化时中断",
@@ -958,15 +959,7 @@ module.exports = Object.freeze({
     "msg.downloadSuccess": "固件下载并校验成功",
     "msg.downloadRefreshFailed": "烧录成功，但 ELF 变量与内存信息刷新失败：{error}",
     "msg.downloadSamplingFailed": "烧录成功，但自动恢复采样失败：{error}",
-    "flash.buildBeforeFlash": "烧录前编译",
-    "flash.buildBeforeFlashTitle": "烧录前先使用 CMake 编译工程",
-    "flash.building": "正在使用 CMake 编译…",
-    "flash.buildBusy": "编译正在进行中，请等待当前任务完成",
-    "flash.buildUntrusted": "受限模式下无法运行编译，请先信任当前工作区",
-    "flash.buildDirNotFound": "未找到 CMakeCache.txt。请先配置 CMake 工程，或确认所选 ELF 位于构建目录内",
-    "flash.buildFailed": "CMake 编译失败（退出码 {code}）",
-    "flash.buildCancelled": "CMake 编译未完成或已取消，已取消烧录",
-    "flash.buildCommandMissing": "未找到 cmake 命令，请安装 CMake 或 CMake Tools 扩展",
+    ...preFlashBuild.zh,
     "msg.commandNotRegistered": "命令 {cmd} 未注册",
     "msg.autoDoneWith": "自动检测完成 — {found}",
     "msg.autoNone": "未能自动识别配置，请手动选择",

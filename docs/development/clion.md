@@ -1,0 +1,25 @@
+# CLion 开发与验证
+
+CLion 2026.3（263）插件由 Kotlin 宿主管理独立的 Node.js 进程。JCEF 展示侧栏、RTT 终端和 Live Watch，XDebugger 使用内置 DAP 适配器。插件 ID 为 `com.bakesheep.emberprobe`，插件和运行时共用根目录 package.json 中的版本号。
+
+## 本地构建
+
+使用 Node.js 24、JDK 25、CMake 和 Ninja。在仓库根目录运行以下命令。可设置 `CLION_HOME` 指向 CLion 安装根目录（包含 product-info.json），未设置时 Gradle 使用 gradle.properties 固定的版本。Windows 使用 `clion\plugin\gradlew.bat`。
+
+```bash
+npm ci
+npm run bundle
+node clion/host/test/run.js
+clion/plugin/gradlew -p clion/plugin test buildPlugin verifyPluginStructure verifyPlugin
+```
+
+在 CLion 的 Settings → Plugins → Install Plugin from Disk 中选择 `clion/plugin/build/distributions/emberprobe-clion-<版本>.zip`。插件使用 PATH 中的 Node.js 18 或更新版本，也可在 Settings → Tools → EmberProbe 指定 Node.js 和开发用运行时的绝对路径。修改后通过 Tools → EmberProbe → Restart EmberProbe Sidecar 重启。
+
+CI 解压 ZIP 并用 `node clion/host/test/fixtures/runtime-smoke.js <解压目录>/emberprobe-clion/emberprobe-runtime` 校验启动、视图注册、隔离存储和退出。仅在构建目录具有对应原生组件时才包含 probe-rs 与 Windows 驱动辅助程序。使用 [发布指南](releasing.md) 的原生构建和校验步骤准备这些组件。开发 ZIP 不用于直接发布。CI 不签名或上传商店。
+
+## 信任和构建边界
+
+- 宿主仅在 CLion 信任项目后启动。安全模式下不启动 Node，信任后重新打开工具窗口或重启 Sidecar。优先使用用户指定的运行时，否则使用随包运行时，找不到完整 bundle 时停止启动。
+- 工作区状态保存在 IDE 系统目录下的 `emberprobe/projects/<项目规范路径摘要>`。不读取项目内的旧授权文件。全局存储仍由本机 IDE 管理。MCP 沿用主线的工作区和实例选择规则。
+- 启用烧录前构建时，先保存文档，再向上查找所选 ELF 所属的 CMake 缓存，搜索不越过项目根目录。当前支持项目内的单配置 Ninja 构建树，需要先在 CLion 中构建一次并选中 ELF。使用 PATH 中的 cmake 按相对输出路径执行精确目标构建。其他生成器、目标不明、保存失败、超时、取消和失去会话均中止烧录。构建成功后重新核对目标和烧录选择。
+- 交互验收需分别验证安全模式、首次从菜单和 RTT 启动、切换项目、JCEF 主题、断点与暂停、关闭和重启。实板烧录、调试和驱动操作单独授权与记录。

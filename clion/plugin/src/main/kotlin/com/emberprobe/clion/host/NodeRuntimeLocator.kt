@@ -25,7 +25,7 @@ object NodeRuntimeLocator {
         val exeNames = if (isWindows()) listOf("node.exe", "node") else listOf("node")
         if (!pathEnv.isNullOrBlank()) {
             for (dir in pathEnv.split(File.pathSeparator)) {
-                if (dir.isBlank()) continue
+                if (!File(dir).isAbsolute) continue
                 for (name in exeNames) {
                     val file = File(dir, name)
                     if (file.isFile) candidates.add(file.absolutePath)
@@ -46,25 +46,24 @@ object NodeRuntimeLocator {
 
     fun findRuntimeRoot(
         configuredDir: String = "",
-        pluginPath: File? = null,
-        workspaceDir: File? = null
+        pluginPath: File? = null
     ): File? {
-        val candidates = buildList {
-            if (configuredDir.isNotBlank()) add(File(configuredDir.trim()))
-            if (pluginPath != null) add(File(pluginPath, "emberprobe-runtime"))
-            if (workspaceDir != null) {
-                add(workspaceDir)
-                add(File(workspaceDir, "emberprobe-runtime"))
-            }
+        val root = when {
+            configuredDir.isNotBlank() -> File(configuredDir.trim())
+            pluginPath != null -> File(pluginPath, "emberprobe-runtime")
+            else -> return null
         }
-        return candidates.firstOrNull { isValidRuntimeRoot(it) }
+        return root.takeIf { it.isAbsolute && isValidRuntimeRoot(it) }
     }
 
-    fun isValidRuntimeRoot(dir: File): Boolean {
-        if (!dir.isDirectory) return false
-        val hostEntry = File(dir, "clion/host/entry.js")
-        val pkgJson = File(dir, "package.json")
-        return hostEntry.isFile && pkgJson.isFile
+    fun isValidRuntimeRoot(dir: File): Boolean = listOf(
+        "package.json", "clion/host/entry.js", "dist/extension.js"
+    ).all { File(dir, it).isFile }
+
+    fun projectStorage(systemPath: File, workspace: File): File {
+        val identity = workspace.canonicalPath.toByteArray(Charsets.UTF_8)
+        val key = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(identity))
+        return File(systemPath, "projects/$key")
     }
 
     private fun probeNodeVersion(executable: String): String? {

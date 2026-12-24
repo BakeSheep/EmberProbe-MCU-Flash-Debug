@@ -10,6 +10,13 @@ import org.junit.jupiter.api.Test
 class SidecarProtocolTest {
 
     @Test
+    fun preservesExplicitCancellationInResponses() {
+        val encoded = SidecarProtocol.encodeResponse(com.google.gson.JsonPrimitive(3), mapOf("exitCode" to null))
+        val response = SidecarProtocol.parseLine(encoded) as SidecarProtocol.IncomingMessage.Response
+        assertTrue(response.result!!.asJsonObject.get("exitCode").isJsonNull)
+    }
+
+    @Test
     fun parsesResponseNotificationAndRequest() {
         val resp = SidecarProtocol.parseLine("""{"jsonrpc":"2.0","id":7,"result":{"ok":true}}""")
         assertTrue(resp is SidecarProtocol.IncomingMessage.Response)

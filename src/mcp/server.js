@@ -34,8 +34,7 @@ const INSTRUCTIONS = [
     "- The probe has a single owner. Stop sampling or debugging before flashing; PROBE_BUSY means wait or ask.",
     "- Check config_get for the active backend (OpenOCD, probe-rs, XR-DAP) and its capability matrix.",
     "- Do not bypass these tools by running OpenOCD, probe-rs, GDB or CubeMX yourself.",
-    "- If BRIDGE_UNAVAILABLE shows a non-project searchedFrom, pass the open project path via workspace.",
-    "- On failure read error.code, retryable and details; follow suggested actions."
+    "- On failure read error.code, retryable and details; the suggested actions are more specific than guesses."
 ].join("\n");
 
 function readVersion() {
@@ -68,9 +67,7 @@ function createServer(options = {}) {
     const enabledPrompts = prompts.PROMPTS;
     const byName = new Map(enabled.map((tool) => [tool.name, tool]));
     const validator = new AjvJsonSchemaValidator();
-    const validators = new Map(
-        enabled.map((tool) => [tool.name, validator.getValidator(tools.withWorkspace(tool.inputSchema))])
-    );
+    const validators = new Map(enabled.map((tool) => [tool.name, validator.getValidator(tool.inputSchema)]));
     const server = new Server(
         { name: "emberprobe", title: "EmberProbe", version: readVersion() },
         { capabilities: { tools: {}, prompts: {} }, instructions: INSTRUCTIONS }
@@ -87,9 +84,8 @@ function createServer(options = {}) {
         };
     }
 
-    // Workspace lookup: explicit tool workspace > EMBERPROBE_WORKSPACE > MCP roots (first file: root) > cwd.
-    async function workspace(explicitWorkspace) {
-        if (explicitWorkspace) return explicitWorkspace;
+    // Workspace lookup: EMBERPROBE_WORKSPACE > MCP roots (first file: root) > cwd.
+    async function workspace() {
         if (env.EMBERPROBE_WORKSPACE) return env.EMBERPROBE_WORKSPACE;
         if (server.getClientCapabilities()?.roots) {
             roots ||= server
@@ -190,8 +186,8 @@ function createServer(options = {}) {
         return execute(program ? approval : { confirmationId: approval.confirmationId });
     }
 
-    async function run(tool, args, extra, explicitWorkspace) {
-        const target = await workspace(explicitWorkspace);
+    async function run(tool, args, extra) {
+        const target = await workspace();
         const via = channel();
         const call = (method, params, timeoutMs) =>
             bridgeCall(
@@ -267,8 +263,7 @@ function createServer(options = {}) {
                 }),
                 tool.methods.at(-1)
             );
-        const { workspace: explicitWorkspace, ...toolArgs } = args;
-        return withProgress(extra, () => run(tool, toolArgs, extra, explicitWorkspace));
+        return withProgress(extra, () => run(tool, args, extra));
     });
     return server;
 }

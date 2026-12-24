@@ -1,5 +1,5 @@
 <idea-plugin>
-    <id>com.emberprobe.clion</id>
+    <id>com.bakesheep.emberprobe</id>
     <name>EmberProbe - MCU Flash &amp; Debug</name>
     <vendor url="https://github.com/BakeSheep/EmberProbe-MCU-Flash-Debug">BakeSheep / EmberProbe</vendor>
     <description><![CDATA[
@@ -12,10 +12,9 @@
     <depends>com.intellij.modules.platform</depends>
     <depends>com.intellij.modules.xdebugger</depends>
     <depends>com.intellij.modules.jcef</depends>
-    <depends optional="true" config-file="emberprobe-clion.xml">com.intellij.modules.clion</depends>
+    <depends>com.intellij.clion</depends>
 
     <extensions defaultExtensionNs="com.intellij">
-        <applicationService serviceImplementation="com.emberprobe.clion.settings.EmberProbeSettings"/>
         <applicationConfigurable
                 parentId="tools"
                 instance="com.emberprobe.clion.settings.EmberProbeConfigurable"

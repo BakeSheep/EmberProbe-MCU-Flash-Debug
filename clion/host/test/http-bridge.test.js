@@ -1,5 +1,6 @@
 "use strict";
 
+const { waitFor } = require("../../../test/helpers/wait");
 const assert = require("assert");
 const crypto = require("crypto");
 const fs = require("fs");
@@ -18,7 +19,9 @@ function httpGet(url) {
         http.get(url, (res) => {
             const chunks = [];
             res.on("data", (chunk) => chunks.push(chunk));
-            res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString("utf8") }));
+            res.on("end", () =>
+                resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString("utf8") })
+            );
         }).on("error", reject);
     });
 }
@@ -138,16 +141,6 @@ function extractAssetUrls(html) {
     return urls;
 }
 
-async function waitForViewHtml(url, timeoutMs = 5000) {
-    const start = Date.now();
-    while (Date.now() - start < timeoutMs) {
-        const res = await httpGet(url);
-        if (res.status === 200 && res.body.includes("prelude.js") && res.body.includes("/assets/")) return res;
-        await new Promise((resolve) => setTimeout(resolve, 40));
-    }
-    throw new Error(`Timed out waiting for externalized HTML at ${url}`);
-}
-
 async function run() {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-clion-http-"));
     const storageDir = path.join(tmpDir, "storage");
@@ -176,6 +169,16 @@ async function run() {
     });
     const uninstall = installVscodeHook(vscode);
     const context = createExtensionContext({ extensionPath: REPO_ROOT, storageDir });
+
+    async function waitForViewHtml(url) {
+        const viewId = decodeURIComponent(new URL(url).pathname.slice("/views/".length));
+        webviewHost.resolveView(viewId);
+        await waitFor(() => !!webviewHost._views.get(viewId)?.getHtml(), "Expected HTML for " + viewId, 5000);
+        const res = await httpGet(url);
+        assert.strictEqual(res.status, 200);
+        assert.ok(res.body.includes("prelude.js") && res.body.includes("/assets/"));
+        return res;
+    }
 
     let ext;
     let ws;
@@ -232,8 +235,9 @@ async function run() {
 
         // Verify messages posted while disconnected are buffered and flushed on reconnect.
         ws.close();
-        await new Promise((resolve) => setTimeout(resolve, 60));
         const sidebarView = webviewHost._views.get("mcu-vscode.mainView");
+        await waitFor(() => sidebarView.sockets.size === 0, "Sidebar socket did not close");
+        await sidebarView.handle.webview.postMessage({ type: "connectedProbes", probes: [] });
         const delivered = await sidebarView.handle.webview.postMessage({
             type: "svdStatus",
             state: "configured",
@@ -244,7 +248,12 @@ async function run() {
         ws = await openWsClient(`${webviewHost.wsOrigin}/ws/mcu-vscode.mainView?token=${webviewHost.token}`);
         const reconnectedTheme = await ws.nextMessage();
         assert.strictEqual(reconnectedTheme.kind, "theme");
-        const flushed = await ws.nextMessage();
+        const until = Date.now() + 4000;
+        let flushed;
+        do {
+            flushed = await ws.nextMessage(Math.max(1, until - Date.now()));
+        } while (flushed.data?.path !== "/mock/device.svd" && Date.now() < until);
+        assert.strictEqual(flushed.data?.path, "/mock/device.svd");
         assert.strictEqual(flushed.kind, "message");
         assert.strictEqual(flushed.data.type, "svdStatus");
         assert.strictEqual(flushed.data.state, "configured");
@@ -471,7 +480,9 @@ async function run() {
                 let sawInitSuccess = false;
                 const timer = setTimeout(() => {
                     nativeWs.close();
-                    reject(new Error(`Native WebSocket timeout (sawTheme=${sawTheme}, sawInitSuccess=${sawInitSuccess})`));
+                    reject(
+                        new Error(`Native WebSocket timeout (sawTheme=${sawTheme}, sawInitSuccess=${sawInitSuccess})`)
+                    );
                 }, 4000);
                 nativeWs.addEventListener("error", (err) => {
                     clearTimeout(timer);

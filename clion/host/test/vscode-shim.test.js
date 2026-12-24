@@ -158,7 +158,10 @@ async function testExpandableQuickPickAndTimeouts() {
                 acceptCount += 1;
                 const active = qp.selectedItems[0];
                 if (active.toggle) {
-                    qp.items = [{ label: "More...", toggle: true }, { label: "Target B", id: "b" }];
+                    qp.items = [
+                        { label: "More...", toggle: true },
+                        { label: "Target B", id: "b" }
+                    ];
                     return;
                 }
                 qp.hide();

@@ -1031,32 +1031,6 @@ const inspection = new AgentDebugInspection(debugBridge);
                 flashCommon.preflight = realPreflight;
             }
         });
-
-        await scenario("Route calls using optional workspace argument without forwarding it to Bridge", async () => {
-            const otherDir = path.join(base, "other");
-            const { client } = await connect({ env: { EMBERPROBE_WORKSPACE: workspace }, roots: [workspace] });
-            try {
-                const { tools } = await client.listTools();
-                for (const tool of tools) {
-                    assert.strictEqual(tool.inputSchema.properties.workspace?.type, "string", tool.name);
-                    assert.strictEqual(tool.inputSchema.additionalProperties, false, tool.name);
-                }
-                const before = other.calls.length;
-                const routed = await client.callTool({ name: "config_get", arguments: { workspace: otherDir } });
-                assert.ok(!routed.isError, JSON.stringify(routed.structuredContent));
-                assert.deepStrictEqual(routed.structuredContent, { workspace: "other" });
-                assert.deepStrictEqual(other.calls.slice(before), [{ method: "config.get", params: {} }]);
-
-                for (const bad of ["", "   ", 123]) {
-                    const rejected = await client.callTool({ name: "config_get", arguments: { workspace: bad } });
-                    assert.strictEqual(rejected.isError, true);
-                    assert.strictEqual(rejected.structuredContent.error.code, "INVALID_PARAMS");
-                }
-                assert.strictEqual(other.calls.length, before + 1);
-            } finally {
-                await client.close();
-            }
-        });
     } finally {
         await bridge.service.dispose();
         await other.service.dispose();

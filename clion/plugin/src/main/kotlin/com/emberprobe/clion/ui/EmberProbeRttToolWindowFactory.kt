@@ -17,17 +17,21 @@ class EmberProbeRttToolWindowFactory : ToolWindowFactory, DumbAware {
         val host = EmberProbeHostService.getInstance(project)
         val browserView = EmberProbeBrowserView("Waiting for EmberProbe Sidecar...")
 
-        host.onReady { info ->
+        val ready = host.onReady { info ->
             browserView.loadUrl(info.rttUrl)
         }
-        host.onNotification("ui.reloadView") { params ->
+        val reload = host.onNotification("ui.reloadView") { params ->
             if (params?.get("viewId")?.asString == "emberprobe.rttTerminal") {
                 browserView.reload()
             }
         }
 
         val content = ContentFactory.getInstance().createContent(browserView.component, "", false)
-        content.setDisposer { browserView.dispose() }
+        content.setDisposer {
+            ready.dispose()
+            reload.dispose()
+            browserView.dispose()
+        }
         toolWindow.contentManager.addContent(content)
         toolWindow.setTitleActions(
             listOf(
@@ -47,5 +51,6 @@ class EmberProbeRttToolWindowFactory : ToolWindowFactory, DumbAware {
         )
 
         host.ensureStarted()
+        host.lastError?.let { browserView.showStatus(it) }
     }
 }

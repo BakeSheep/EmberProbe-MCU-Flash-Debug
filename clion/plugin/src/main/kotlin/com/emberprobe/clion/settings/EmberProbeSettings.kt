@@ -16,7 +16,6 @@ class EmberProbeSettings : PersistentStateComponent<EmberProbeSettings.State> {
     data class State(
         var nodePath: String = "",
         var customRuntimeDir: String = "",
-        var preferClionCmakeBuild: Boolean = true,
         var language: String = "auto"
     )
 
@@ -38,12 +37,6 @@ class EmberProbeSettings : PersistentStateComponent<EmberProbeSettings.State> {
         get() = state.customRuntimeDir
         set(value) {
             state.customRuntimeDir = value.trim()
-        }
-
-    var preferClionCmakeBuild: Boolean
-        get() = state.preferClionCmakeBuild
-        set(value) {
-            state.preferClionCmakeBuild = value
         }
 
     var language: String

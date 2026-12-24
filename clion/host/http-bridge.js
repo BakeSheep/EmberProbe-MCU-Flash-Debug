@@ -318,14 +318,15 @@ function injectClionPrelude(html, { origin, wsOrigin, port, token, viewId, theme
     const raw = String(html || "");
     const nonce = extractNonce(raw) || crypto.randomBytes(16).toString("base64url");
     const nonceAttr = ` nonce="${escapeAttribute(nonce)}"`;
-    const csp = [
-        "default-src 'none'",
-        `img-src ${origin} data: blob:`,
-        `font-src ${origin} data:`,
-        `connect-src ${origin} ${wsOrigin}`,
-        `script-src ${origin} 'nonce-${nonce}'`,
-        `style-src ${origin} 'nonce-${nonce}' 'unsafe-inline'`
-    ].join(";") + ";";
+    const csp =
+        [
+            "default-src 'none'",
+            `img-src ${origin} data: blob:`,
+            `font-src ${origin} data:`,
+            `connect-src ${origin} ${wsOrigin}`,
+            `script-src ${origin} 'nonce-${nonce}'`,
+            `style-src ${origin} 'nonce-${nonce}' 'unsafe-inline'`
+        ].join(";") + ";";
     const cspMeta = `<meta http-equiv="Content-Security-Policy" content="${escapeAttribute(csp)}">`;
 
     let patched = raw;

@@ -16,7 +16,6 @@ abstract class EmberProbeCommandAction(private val commandId: String) : AnAction
     override fun actionPerformed(e: AnActionEvent) {
         val project = e.project ?: return
         val host = EmberProbeHostService.getInstance(project)
-        host.ensureStarted()
         host.executeCommand(commandId)
     }
 }

@@ -1,13 +1,13 @@
 package com.emberprobe.clion.host
 
-import com.google.gson.Gson
+import com.google.gson.GsonBuilder
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 
 object SidecarProtocol {
 
-    private val gson = Gson()
+    private val gson = GsonBuilder().serializeNulls().create()
 
     sealed class IncomingMessage {
         data class Response(
