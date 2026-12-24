@@ -171,6 +171,18 @@ const validator = new AjvJsonSchemaValidator();
         assert.ok(INSTRUCTIONS.includes("rtt_status"));
     });
 
+    await scenario("Allow high-rate persistent sampling through the MCP schema and request mapper", () => {
+        const control = tools.TOOLS.find((item) => item.name === "sampling_control");
+        const check = validator.getValidator(control.inputSchema);
+        for (const intervalMs of [0.01, 0.05, 0.1, 5, 10000]) {
+            const args = { action: "start", intervalMs };
+            assert.ok(check(args).valid, String(intervalMs));
+            assert.deepStrictEqual(control.request(args), { method: "sampling.start", params: { intervalMs } });
+        }
+        for (const intervalMs of [0, 0.009, 10001])
+            assert.strictEqual(check({ action: "start", intervalMs }).valid, false);
+    });
+
     await scenario("Expose shared sampling, chart and RTT controls with bounded arguments", () => {
         const tool = (name) => tools.TOOLS.find((item) => item.name === name);
         const check = (name, params) => validator.getValidator(tool(name).inputSchema)(params).valid;

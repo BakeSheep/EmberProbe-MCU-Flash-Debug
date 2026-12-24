@@ -1,5 +1,6 @@
 "use strict";
 
+const { StringDecoder } = require("string_decoder");
 const { EventEmitter } = require("events");
 
 /**
@@ -15,6 +16,7 @@ class RpcConnection extends EventEmitter {
         this._input = input;
         this._output = output;
         this._nextId = 1;
+        this._decoder = new StringDecoder("utf8");
         this._buffer = "";
         this._closed = false;
         this._pending = new Map();
@@ -109,7 +111,7 @@ class RpcConnection extends EventEmitter {
     }
 
     _handleData(chunk) {
-        this._buffer += Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk);
+        this._buffer += Buffer.isBuffer(chunk) ? this._decoder.write(chunk) : String(chunk);
         let newlineIndex;
         while ((newlineIndex = this._buffer.indexOf("\n")) >= 0) {
             const line = this._buffer.slice(0, newlineIndex).trim();
