@@ -1,0 +1,3 @@
+<idea-plugin>
+    <!-- CLion-specific optional hooks (activated only when running in CLion). -->
+</idea-plugin>

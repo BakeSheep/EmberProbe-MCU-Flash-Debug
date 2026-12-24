@@ -1,0 +1,24 @@
+<idea-plugin>
+    <id>com.emberprobe.clion</id>
+    <name>EmberProbe - MCU Flash &amp; Debug</name>
+    <vendor url="https://github.com/BakeSheep/EmberProbe-MCU-Flash-Debug">BakeSheep / EmberProbe</vendor>
+    <description><![CDATA[
+        Modern MCU flashing and debugging powered by the EmberProbe Node.js Sidecar host.
+        Supports OpenOCD, probe-rs, Near-DAP, XR-DAP, live variable sampling and waveforms,
+        SVD peripheral registers, RTT terminal (with defmt and xterm.js), RTOS task snapshots,
+        CubeMX generation, and MCP Agent integration inside CLion.
+    ]]></description>
+
+    <depends>com.intellij.modules.platform</depends>
+    <depends optional="true" config-file="emberprobe-clion.xml">com.intellij.modules.clion</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <applicationService serviceImplementation="com.emberprobe.clion.settings.EmberProbeSettings"/>
+        <applicationConfigurable
+                parentId="tools"
+                instance="com.emberprobe.clion.settings.EmberProbeConfigurable"
+                id="com.emberprobe.clion.settings"
+                displayName="EmberProbe"/>
+        <notificationGroup id="EmberProbe" displayType="BALLOON"/>
+    </extensions>
+</idea-plugin>
