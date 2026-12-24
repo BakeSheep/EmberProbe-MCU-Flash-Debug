@@ -1172,7 +1172,6 @@ function createMockBridgedBackend(host, vscode, tracker, policy = {}) {
             fs.writeFileSync(path.join(tempDir, "share", "openocd", "scripts", "target", "stm32f4x.cfg"), "");
             const elfSha256 = (await inspectElf(elfFile)).sha256;
             const workerFixturePath = path.join(ROOT, "test/helpers/worker-routing-fixture.js");
-            const { provider, context, vscode, dispose } = createProvider();
             const settings = new Map([
                 ["backend", "openocd"],
                 ["openocdPath", "openocd"],
@@ -1208,6 +1207,11 @@ function createMockBridgedBackend(host, vscode, tracker, policy = {}) {
                 trustedSerial: true,
                 defaultConfig: "cmsis-dap.cfg"
             };
+            // Sampling limits can initialize the probe inventory during provider construction.
+            const listProbes = async () => ({ available: true, devices: [{ ...fakeUsbDevice }] });
+            const { provider, context, vscode, dispose } = createProvider({
+                overrides: { "./hardware/probeInventory": { listProbes } }
+            });
             registerWorkerSessionFactory("mock-wireless", () => {
                 throw new Error("main-thread factory stub; worker runs via worker-routing-fixture");
             });
@@ -1234,10 +1238,6 @@ function createMockBridgedBackend(host, vscode, tracker, policy = {}) {
                 provider._availableOpenOcdScripts = async () => ({
                     targets: ["stm32f4x.cfg"],
                     interfaces: ["cmsis-dap.cfg", "stlink.cfg"]
-                });
-                provider._connectedProbes._listProbes = async () => ({
-                    available: true,
-                    devices: [{ ...fakeUsbDevice }]
                 });
                 provider._probeConnectionService.prepare = async (req) => ({
                     executable: req.executable || "openocd",
@@ -1588,10 +1588,7 @@ function createMockBridgedBackend(host, vscode, tracker, policy = {}) {
                     }
                 };
                 provider._backendRegistry.register(mockWirelessBackend);
-                const routes = createAgentRoutes(provider, async () => ({
-                    available: true,
-                    devices: [{ ...fakeUsbDevice }]
-                }));
+                const routes = createAgentRoutes(provider, listProbes);
 
                 // === PHASE 1: Default OpenOCD active -> ZERO active I/O from inactive mock-wireless ===
                 await provider._connectedProbes.refresh();
