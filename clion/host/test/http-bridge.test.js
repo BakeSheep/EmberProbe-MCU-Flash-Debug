@@ -228,6 +228,25 @@ async function run() {
         }
         assert.ok(receivedTypes.has("initSuccess"), `Expected initSuccess after initCheck, got: ${[...receivedTypes]}`);
 
+        // Verify messages posted while disconnected are buffered and flushed on reconnect.
+        ws.close();
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        const sidebarView = webviewHost._views.get("mcu-vscode.mainView");
+        const delivered = await sidebarView.handle.webview.postMessage({
+            type: "svdStatus",
+            state: "configured",
+            key: "svd.configured",
+            path: "/mock/device.svd"
+        });
+        assert.strictEqual(delivered, false, "postMessage should report undelivered when no socket is open");
+        ws = await openWsClient(`${webviewHost.wsOrigin}/ws/mcu-vscode.mainView?token=${webviewHost.token}`);
+        const reconnectedTheme = await ws.nextMessage();
+        assert.strictEqual(reconnectedTheme.kind, "theme");
+        const flushed = await ws.nextMessage();
+        assert.strictEqual(flushed.kind, "message");
+        assert.strictEqual(flushed.data.type, "svdStatus");
+        assert.strictEqual(flushed.data.state, "configured");
+
         // Verify native RFC 6455 WebSocket client handshake and messaging (when available in Node 22+).
         if (typeof globalThis.WebSocket === "function") {
             await new Promise((resolve, reject) => {

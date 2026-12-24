@@ -4,9 +4,31 @@
     var cfg = window.__EMBERPROBE_CLION__ || {};
     var persisted = cfg.state && typeof cfg.state === "object" ? cfg.state : {};
     var outgoingQueue = [];
+    var pendingDomMessages = [];
     var ws = null;
     var closed = false;
     var reconnectTimer = null;
+
+    function dispatchOrQueueMessage(data) {
+        if (document.readyState === "loading") {
+            pendingDomMessages.push(data);
+        } else {
+            window.dispatchEvent(new MessageEvent("message", { data: data }));
+        }
+    }
+
+    if (document.readyState === "loading") {
+        document.addEventListener(
+            "DOMContentLoaded",
+            function () {
+                var queued = pendingDomMessages.splice(0);
+                for (var i = 0; i < queued.length; i++) {
+                    window.dispatchEvent(new MessageEvent("message", { data: queued[i] }));
+                }
+            },
+            { once: true }
+        );
+    }
 
     function updateThemeCss(css) {
         var el = document.getElementById("clion-theme-vars");
@@ -63,7 +85,7 @@
                 return;
             }
             if (envelope.kind === "message") {
-                window.dispatchEvent(new MessageEvent("message", { data: envelope.data }));
+                dispatchOrQueueMessage(envelope.data);
             }
         });
         ws.addEventListener("close", function () {

@@ -8,6 +8,7 @@ const { EventEmitter, Disposable, Uri } = require("./vscode-shim");
 const { buildThemeCss } = require("./theme-defaults");
 
 const WS_MAGIC = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+const MAX_PENDING_MESSAGES = 256;
 
 const MIME_TYPES = Object.freeze({
     ".js": "application/javascript; charset=utf-8",
@@ -410,6 +411,7 @@ class WebviewHostManager {
         const onDidChangeViewState = new EventEmitter();
         const onDidChangeVisibility = new EventEmitter();
         const sockets = new Set();
+        const pendingMessages = [];
         let html = "";
         let title = String(initialTitle || "");
         let state = {};
@@ -425,6 +427,7 @@ class WebviewHostManager {
             },
             set html(value) {
                 html = String(value || "");
+                pendingMessages.length = 0;
                 if (sockets.size) {
                     for (const ws of sockets) ws.send({ kind: "reload" });
                 } else if (self._rpc) {
@@ -437,6 +440,10 @@ class WebviewHostManager {
                 let delivered = false;
                 for (const ws of sockets) {
                     if (ws.send({ kind: "message", data: message })) delivered = true;
+                }
+                if (!delivered) {
+                    if (pendingMessages.length >= MAX_PENDING_MESSAGES) pendingMessages.shift();
+                    pendingMessages.push(message);
                 }
                 return delivered;
             },
@@ -475,6 +482,7 @@ class WebviewHostManager {
                 if (disposed) return;
                 disposed = true;
                 self._views.delete(viewId);
+                pendingMessages.length = 0;
                 for (const ws of [...sockets]) ws.close(1000);
                 sockets.clear();
                 onDidDispose.fire();
@@ -494,6 +502,7 @@ class WebviewHostManager {
             kind,
             handle,
             sockets,
+            pendingMessages,
             get title() {
                 return title;
             },
@@ -507,6 +516,7 @@ class WebviewHostManager {
             },
             disposeInternal: () => {
                 disposed = true;
+                pendingMessages.length = 0;
                 for (const ws of [...sockets]) ws.close(1001);
                 sockets.clear();
                 onDidReceiveMessage.dispose();
@@ -651,6 +661,10 @@ class WebviewHostManager {
         entry.sockets.add(ws);
         this._sockets.add(ws);
         ws.send({ kind: "theme", css: this._themeCss });
+        if (entry.pendingMessages.length) {
+            const queued = entry.pendingMessages.splice(0);
+            for (const msg of queued) ws.send({ kind: "message", data: msg });
+        }
     }
 }
 
