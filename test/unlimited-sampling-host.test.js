@@ -265,12 +265,15 @@ function createProvider() {
         graph.send({ type: "liveStatus", running: false, actualHz: 0, bytesPerSecond: 0 });
         assert.strictEqual(rate.textContent, "0.0kb/s | 0.0Hz", "stopped sampling shows no archive estimate");
         const liveNotice = () => doc.querySelector('#lwNotice [data-notice-id="live"]');
+        const historyLimitedNotice = () => doc.querySelector('#lwNotice [data-notice-id="history-limited"]');
         graph.send({
             type: "liveError",
             message: "Sampling history reached its configured size limit",
             diagnostic: { code: "SAMPLING_ARCHIVE_FULL" }
         });
+        graph.send({ type: "chartHistoryLimited" });
         assert.ok(liveNotice());
+        assert.ok(historyLimitedNotice());
         graph.send({
             type: "archiveBudget",
             limitCleared: true,
@@ -283,7 +286,12 @@ function createProvider() {
             }
         });
         assert.strictEqual(liveNotice(), null, "raising the limit clears the stale full-archive error");
+        assert.strictEqual(historyLimitedNotice(), null, "clearing archive limit also clears history-limited notice");
         assert.strictEqual(archive(), null, "raising the limit while stopped clears the stale low-space warning");
+        graph.send({ type: "chartHistoryLimited" });
+        assert.ok(historyLimitedNotice());
+        graph.window.clearHistory();
+        assert.strictEqual(historyLimitedNotice(), null, "clearing history dismisses stale history-limited notice");
         graph.send({
             type: "liveError",
             message: "Probe disconnected",

@@ -15,6 +15,7 @@ const { getLiveWatchContent } = require("../src/liveWatchView");
 const { render } = require("./helpers/render-webview");
 const { chartHistoryHost } = require("./helpers/chart-history-host");
 const { scenario } = require("./helpers/scenario");
+const { loadModule } = require("./helpers/load-module");
 const {
     SamplingArchive,
     csvField,
@@ -967,6 +968,328 @@ async function main() {
                 assert.strictEqual(arch.status("panel-3").rows, 1, "in-flight sample for surviving scope is retained");
             } finally {
                 await arch.dispose();
+                fs.rmSync(root, { recursive: true, force: true });
+            }
+        }
+    );
+
+    await scenario(
+        "Clearing history immediately deletes non-full disk archive, drops dead queued bytes, and resets state",
+        async () => {
+            const root = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-clear-direct-delete-"));
+            const history = new ChartHistoryService({
+                workerPath: path.resolve(__dirname, "../src/chartHistoryWorker.js"),
+                maxBytes: 64 * 1024 * 1024
+            });
+            const archive = new SamplingArchive({
+                rootDir: path.join(root, "history"),
+                maxBytes: 64 * 1024 * 1024,
+                compactArchive: (request) => history.compactArchive(request)
+            });
+            const messages = [];
+            const entry = { panelId: 1, watchKey: "a", latestSamples: new Map(), post: (m) => messages.push(m) };
+            const host = {
+                _samplingArchive: archive,
+                _chartHistory: history,
+                _debugSamplingScope: (key) => key
+            };
+            host._historyFeed = new ChartHistoryFeed(host);
+            const receive = createLivePanelHandler(host, entry, {});
+            try {
+                await history.request("configure", ["a", [{ name: "tick", type: "i32", address: 0x20000000 }], 0]);
+                assert.strictEqual(archive.append([{ name: "tick [i32]", value: 11 }], 1000, "a"), true);
+                await archive.flush();
+                await history.request("archiveProgress", [{ dataPath: archive.dataPath, bytes: archive.indexedBytes }]);
+                await history.request("freeze", ["a"]);
+                // Leave another sample sitting in the write queue without flushing.
+                assert.strictEqual(archive.append([{ name: "tick [i32]", value: 12 }], 2000, "a"), true);
+                assert.ok(archive.queuedBytes > 0);
+                const original = archive.dataPath;
+                assert.strictEqual(fs.existsSync(original), true);
+                assert.strictEqual(archive.status().limitReached, false);
+
+                await receive({ type: "clearSamplingHistory", historyRevision: 1 });
+                assert.strictEqual(fs.existsSync(original), false, "old archive file must be deleted on clear");
+                assert.strictEqual(
+                    fs.existsSync(archive.dataPath),
+                    false,
+                    "empty clear must not leave a 0-byte replacement file"
+                );
+                assert.deepStrictEqual(fs.readdirSync(archive.rootDir), [], "archive directory is empty after clear");
+                assert.strictEqual(archive.status().bytes, 0);
+                assert.strictEqual(archive.status().limitReached, false);
+                assert.strictEqual(archive.rows, 0);
+                assert.strictEqual(archive.queuedBytes, 0);
+                assert.strictEqual(archive.firstTimestampMs, null);
+                assert.strictEqual(archive.lastTimestampMs, null);
+                assert.strictEqual(archive.variables.size, 0);
+                const status = await history.request("status", ["a"]);
+                assert.strictEqual(status.bounds, null);
+                assert.strictEqual(status.indexedOffset, 0);
+                assert.strictEqual(status.limited, false);
+
+                // Subsequent sampling creates a fresh archive file with a valid header and only new data.
+                assert.strictEqual(archive.append([{ name: "tick [i32]", value: 42 }], 5000, "a"), true);
+                await archive.flush();
+                await history.request("archiveProgress", [{ dataPath: archive.dataPath, bytes: archive.indexedBytes }]);
+                assert.strictEqual(fs.existsSync(archive.dataPath), true);
+                assert.strictEqual((await archive.readCsv({ scope: "a" })).valueRows, 1);
+                const points = decodeViewport(
+                    (await history.request("viewport", ["a", ["tick"], { min: 0, max: 6000 }, 100])).series
+                ).flatMap(({ arr }) => arr.map(({ v }) => v));
+                assert.deepStrictEqual(points, [42]);
+            } finally {
+                await archive.dispose();
+                await history.dispose();
+                fs.rmSync(root, { recursive: true, force: true });
+            }
+        }
+    );
+
+    await scenario(
+        "Non-full multi-panel clear immediately reclaims the cleared panel and deletes the file once all panels clear",
+        async () => {
+            const root = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-clear-multipanel-"));
+            const history = new ChartHistoryService({
+                workerPath: path.resolve(__dirname, "../src/chartHistoryWorker.js"),
+                maxBytes: 64 * 1024 * 1024
+            });
+            const archive = new SamplingArchive({
+                rootDir: path.join(root, "history"),
+                maxBytes: 64 * 1024 * 1024,
+                compactArchive: (request) => history.compactArchive(request)
+            });
+            const entryA = { panelId: 1, watchKey: "a", latestSamples: new Map(), post() {} };
+            const entryB = { panelId: 2, watchKey: "b", latestSamples: new Map(), post() {} };
+            const host = {
+                _samplingArchive: archive,
+                _chartHistory: history,
+                _debugSamplingScope: (key) => key
+            };
+            host._historyFeed = new ChartHistoryFeed(host);
+            const receiveA = createLivePanelHandler(host, entryA, {});
+            const receiveB = createLivePanelHandler(host, entryB, {});
+            try {
+                await history.request("configure", ["b", [{ name: "tick", type: "i32", address: 0x20000000 }], 0]);
+                assert.strictEqual(
+                    archive.append([{ name: "big", valueText: "x".repeat(400 * 1024) }], 1000, "a"),
+                    true
+                );
+                assert.strictEqual(archive.append([{ name: "tick [i32]", value: 10 }], 1000, "b"), true);
+                await archive.flush();
+                await history.request("archiveProgress", [{ dataPath: archive.dataPath, bytes: archive.indexedBytes }]);
+                const { snapshotId } = await history.request("freeze", ["b"]);
+                assert.strictEqual(archive.append([{ name: "tick [i32]", value: 20 }], 2000, "b"), true);
+                await archive.flush();
+                await history.request("archiveProgress", [{ dataPath: archive.dataPath, bytes: archive.indexedBytes }]);
+                const firstFile = archive.dataPath;
+                const beforeBytes = archive.status().bytes;
+
+                await receiveA({ type: "clearSamplingHistory", historyRevision: 1 });
+                assert.strictEqual(fs.existsSync(firstFile), false, "original archive deleted immediately");
+                assert.ok(archive.status().bytes > 0 && archive.status().bytes < beforeBytes / 4);
+                assert.strictEqual(archive.status().limitReached, false);
+                assert.strictEqual((await archive.readCsv({ scope: "b" })).valueRows, 2);
+                const frozenVals = decodeViewport(
+                    (await history.request("viewport", ["b", ["tick"], { min: 0, max: 3000 }, 100, snapshotId])).series
+                ).flatMap(({ arr }) => arr.map(({ v }) => v));
+                assert.deepStrictEqual(frozenVals, [10]);
+                const secondFile = archive.dataPath;
+
+                await receiveB({ type: "clearSamplingHistory", historyRevision: 1 });
+                assert.strictEqual(
+                    fs.existsSync(secondFile),
+                    false,
+                    "compacted archive deleted when last panel clears"
+                );
+                assert.deepStrictEqual(fs.readdirSync(archive.rootDir), [], "no archive files remain after all clears");
+                assert.strictEqual(archive.status().bytes, 0);
+            } finally {
+                await archive.dispose();
+                await history.dispose();
+                fs.rmSync(root, { recursive: true, force: true });
+            }
+        }
+    );
+
+    await scenario(
+        "Samples arriving during clear stay buffered without forcing compaction and survive compaction failures",
+        async () => {
+            const root = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-clear-inflight-"));
+            const { compactSamplingArchive } = require("../src/services/samplingArchiveCompaction");
+            const seenRequests = [];
+            let failNext = false;
+            const archive = new SamplingArchive({
+                rootDir: path.join(root, "history"),
+                maxBytes: 64 * 1024 * 1024,
+                compactArchive: async (request) => {
+                    seenRequests.push(request);
+                    if (failNext) {
+                        failNext = false;
+                        throw new Error("Transient compaction error");
+                    }
+                    return compactSamplingArchive(request);
+                }
+            });
+            let releaseClear;
+            const history = {
+                failed: null,
+                request: (method) => {
+                    if (method === "clear") {
+                        return new Promise((resolve) => {
+                            releaseClear = () => resolve({});
+                        });
+                    }
+                    return Promise.resolve({});
+                },
+                archiveProgress() {}
+            };
+            const entry = { panelId: 1, watchKey: "a", latestSamples: new Map(), post() {} };
+            const host = {
+                _samplingArchive: archive,
+                _chartHistory: history,
+                _debugSamplingScope: (key) => key
+            };
+            const feed = new ChartHistoryFeed(host);
+            try {
+                archive.append([{ name: "v", value: 1 }], 1000, "a");
+                await archive.flush();
+                const firstFile = archive.dataPath;
+                const clearing = feed.clear(entry, 1);
+                // Sample arrives while worker clear is still pending; reclaimCleared already holds it in reclaimBuffer.
+                assert.strictEqual(archive.append([{ name: "v", value: 2 }], 2000, "a"), true);
+                releaseClear();
+                await clearing;
+                assert.strictEqual(seenRequests.length, 1);
+                assert.strictEqual(seenRequests[0].empty, true, "post-clear buffered sample must not force compaction");
+                assert.strictEqual(fs.existsSync(firstFile), false);
+                await archive.flush();
+                assert.strictEqual((await archive.readCsv({ scope: "a" })).valueRows, 1);
+                assert.match((await archive.readCsv({ scope: "a" })).csv, /,2\r\n/);
+
+                // On compaction failure, surviving samples buffered during the attempt are still flushed back.
+                archive.append([{ name: "other", value: 10 }], 2500, "b");
+                await archive.flush();
+                failNext = true;
+                const failingClear = feed.clear(entry, 2);
+                assert.strictEqual(archive.append([{ name: "other", value: 20 }], 3000, "b"), true);
+                releaseClear();
+                await assert.rejects(failingClear, /Transient compaction error/);
+                await archive.flush();
+                const bCsv = await archive.readCsv({ scope: "b" });
+                assert.strictEqual(bCsv.valueRows, 2, "reclaimBuffer drains even after compaction failure");
+            } finally {
+                await archive.dispose();
+                fs.rmSync(root, { recursive: true, force: true });
+            }
+        }
+    );
+
+    await scenario(
+        "Repeated clears retire all previous archive paths and broadcast budget recovery without DAP gap synthesis",
+        async () => {
+            const root = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-clear-multi-retire-"));
+            const { LiveWatchController } = require("../src/services/liveWatchController");
+            const { MainViewProvider } = loadModule("src/mainViewProvider.js", { vscode: {} });
+            const history = new ChartHistoryService({
+                workerPath: path.resolve(__dirname, "../src/chartHistoryWorker.js"),
+                maxBytes: 64 * 1024 * 1024
+            });
+            const archive = new SamplingArchive({
+                rootDir: path.join(root, "history"),
+                maxBytes: 1024 * 1024,
+                compactArchive: (request) => history.compactArchive(request)
+            });
+            const panel1Messages = [];
+            const panel2Messages = [];
+            const entry1 = { panelId: 1, watchKey: "a", latestSamples: new Map(), post: (m) => panel1Messages.push(m) };
+            const entry2 = { panelId: 2, watchKey: "b", latestSamples: new Map(), post: (m) => panel2Messages.push(m) };
+            const host = {
+                _samplingArchive: archive,
+                _chartHistory: history,
+                _debugSamplingScope: (key) => key,
+                _postLive: (message) => {
+                    entry1.post(message);
+                    entry2.post(message);
+                },
+                _samplingArchiveBudget: MainViewProvider.prototype._samplingArchiveBudget
+            };
+            const feed = new ChartHistoryFeed(host);
+            try {
+                await history.request("configure", ["a", [{ name: "tick", type: "i32", address: 0x20000000 }], 0]);
+                const path1 = archive.dataPath;
+                archive.append([{ name: "tick [i32]", valueText: "x".repeat(900 * 1024) }], 1000, "a");
+                await archive.flush();
+                await history.request("archiveProgress", [{ dataPath: archive.dataPath, bytes: archive.indexedBytes }]);
+                assert.strictEqual(
+                    archive.append([{ name: "tick [i32]", valueText: "y".repeat(200 * 1024) }], 1500, "a"),
+                    false
+                );
+                assert.strictEqual(archive.limitReached, true);
+                const baseNow = Date.now();
+                host._samplingArchiveBudget(baseNow - 2000);
+                await feed.clear(entry1, 1);
+
+                const budget1 = panel1Messages.find((m) => m.type === "archiveBudget");
+                const budget2 = panel2Messages.find((m) => m.type === "archiveBudget");
+                assert.strictEqual(budget1.limitCleared, true);
+                assert.strictEqual(budget1.archive.usedBytes, 0);
+                assert.strictEqual(budget1.archive.limitReached, false);
+                assert.strictEqual(budget2.limitCleared, true, "other open panels also receive cleared archive budget");
+                assert.strictEqual(panel1Messages.at(-1).type, "samplingHistoryCleared");
+
+                // Write-rate baseline resets after disk deletion instead of staying negative for 10 seconds.
+                archive.append([{ name: "tick [i32]", value: 1 }], 2000, "a");
+                await archive.flush();
+                const path2 = archive.dataPath;
+                const nextBudget = host._samplingArchiveBudget(Date.now() + 1500);
+                assert.ok(nextBudget.bytesPerSecond > 0, "write rate recovers immediately after clear");
+
+                await feed.clear(entry1, 2);
+                assert.strictEqual(fs.existsSync(path1), false);
+                assert.strictEqual(fs.existsSync(path2), false);
+
+                // Delayed messages referencing the FIRST deleted path after TWO clears must not crash the worker.
+                await history.request("archiveProgress", [{ dataPath: path1, bytes: 100 }]);
+                await assert.rejects(
+                    history.request("restore", [
+                        { scope: "a", dataPath: path1, cutoff: 100, lastTimestampMs: 1000, generation: 0 }
+                    ]),
+                    { code: "CHART_HISTORY_RESTORE_CANCELLED" }
+                );
+                assert.strictEqual(history.failed, null);
+                assert.strictEqual((await history.request("status", ["a"])).bounds, null);
+
+                // Paused host-driven DAP backpressure release on an empty deleted archive must not synthesize a null row.
+                let dapRows = 0;
+                const controller = Object.create(LiveWatchController.prototype);
+                Object.assign(controller, {
+                    intent: true,
+                    session: null,
+                    activeReadPlan: () => [{ name: "tick", type: "i32" }],
+                    handleRawSamples: () => {
+                        dapRows++;
+                    },
+                    status: () => ({ running: true }),
+                    host: {
+                        _samplingCoordinator: {
+                            setBackpressure() {},
+                            setDeliveryHold() {},
+                            setDebugIntent() {}
+                        },
+                        debugLaunch: { managedServer: null },
+                        _debugBridge: { hasSession: true },
+                        _liveWatchService: {},
+                        _samplingArchive: archive,
+                        _postConsumerStatuses() {}
+                    }
+                });
+                controller.setArchiveBackpressure(true);
+                controller.setArchiveBackpressure(false);
+                assert.strictEqual(dapRows, 0, "empty archive after clear must not receive a synthetic DAP gap row");
+            } finally {
+                await archive.dispose();
+                await history.dispose();
                 fs.rmSync(root, { recursive: true, force: true });
             }
         }

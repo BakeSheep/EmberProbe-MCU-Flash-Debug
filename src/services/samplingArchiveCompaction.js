@@ -14,12 +14,20 @@ function indexSampleTime(index, offset, t) {
 }
 
 // Copy surviving rows to a new file. Mapped cutoffs stay exact even when several rows have the same timestamp.
-async function compactSamplingArchive({ dataPath, outputPath, cutoff, generations }, cuts = [], pinned = new Map()) {
+async function compactSamplingArchive(
+    { dataPath, outputPath, cutoff, generations, empty = false },
+    cuts = [],
+    pinned = new Map()
+) {
     const encoder = new ArchiveEncoder();
     const selected = new Map(generations);
     const timeIndex = [];
     const checkpoints = [...new Set(cuts)].sort((a, b) => a - b);
     const offsets = new Map();
+    if ((empty && !pinned.size) || !cutoff) {
+        for (const cut of checkpoints) offsets.set(cut, 0);
+        return { bytes: 0, rows: 0, timeIndex, dictionary: encoder.dictionary(), offsets };
+    }
     let checkpoint = 0;
     let bytes = 0;
     let rows = 0;
@@ -38,6 +46,7 @@ async function compactSamplingArchive({ dataPath, outputPath, cutoff, generation
         batch = [];
         batchBytes = 0;
     };
+    let closed = false;
     try {
         let next;
         while (!(next = await records.next()).done) {
@@ -64,11 +73,17 @@ async function compactSamplingArchive({ dataPath, outputPath, cutoff, generation
         if (next.value.end !== cutoff) throw new Error("Archive compaction stopped before the last written record");
         while (checkpoint < checkpoints.length) offsets.set(checkpoints[checkpoint++], bytes);
         if (batchBytes) await flush();
+        if (rows === 0) {
+            await file.close();
+            closed = true;
+            await fs.rm(outputPath, { force: true }).catch(() => {});
+            return { bytes: 0, rows: 0, timeIndex, dictionary: encoder.dictionary(), offsets };
+        }
         await file.datasync();
         return { bytes, rows, timeIndex, dictionary: encoder.dictionary(), offsets };
     } finally {
         await records.return(undefined);
-        await file.close();
+        if (!closed) await file.close();
     }
 }
 

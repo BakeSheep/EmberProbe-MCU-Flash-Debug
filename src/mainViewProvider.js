@@ -1161,6 +1161,7 @@ class MainViewProvider {
             return null;
         const used = archive.writtenBytes + archive.queuedBytes,
             samples = (this._archiveRateSamples ||= []);
+        if (samples.length && used < samples.at(-1).bytes) samples.length = 0;
         if (!samples.length || now - samples.at(-1).t >= 250) samples.push({ t: now, bytes: used });
         while (samples.length > 2 && now - samples[1].t >= 10000) samples.shift();
         const first = samples[0],

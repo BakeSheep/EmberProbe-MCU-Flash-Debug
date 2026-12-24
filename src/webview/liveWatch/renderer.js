@@ -928,6 +928,7 @@ function clearHistory(clearArchive = true, revision = historyRevision + 1) {
     resetChartHistoryViews();
     state.remoteHistory.operation = state.remoteHistory.snapshotId = null;
     exportDialog.clear();
+    panelNotice("history-limited", null);
     if (clearArchive) post({ type: "clearSamplingHistory", historyRevision: historyRevision });
     state.frozen = false;
     $("freeze").textContent = t("lw.freeze");
@@ -1866,6 +1867,7 @@ window.EmberProbeMessages.connect(window, {
     },
     archiveBudget: function (m) {
         if (m.limitCleared && liveErrorCode === "SAMPLING_ARCHIVE_FULL") panelNotice("live", null);
+        if (m.limitCleared) panelNotice("history-limited", null);
         if (samplingSpeedControl.applyArchiveBudget(m.archive, running, true) && controls) controls.refresh();
         if (running) samplingSpeedControl.updateRate(m, frequencyControl.requestedHz, running, state.refresh);
     },

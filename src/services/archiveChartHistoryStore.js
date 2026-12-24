@@ -161,6 +161,16 @@ class ArchiveChartHistoryStore extends ChartHistoryStore {
         super(options.maxBytes);
         this.archive = new ArchiveHistoryIndex({ maxBytes: this.maxBytes / 4, ...options.archive });
         this.epochs = new Map();
+        this.retiredArchivePaths = new Set();
+    }
+    _retireArchivePath(dataPath) {
+        if (!dataPath) return;
+        this.retiredArchivePaths.delete(dataPath);
+        this.retiredArchivePaths.add(dataPath);
+        if (this.retiredArchivePaths.size > 256) {
+            const oldest = this.retiredArchivePaths.values().next().value;
+            this.retiredArchivePaths.delete(oldest);
+        }
     }
     configure(scope, items, generation) {
         this.epochs.set(scope, (this.epochs.get(scope) || 0) + 1);
@@ -209,7 +219,7 @@ class ArchiveChartHistoryStore extends ChartHistoryStore {
         return { limited: this.archive.dataPath ? !!this.archiveLimited : result.limited };
     }
     async archiveProgress(progress) {
-        if (this.previousArchivePath && progress.dataPath === this.previousArchivePath) return;
+        if (this.retiredArchivePaths.has(progress.dataPath)) return;
         this.archiveLimited = progress.limited === true;
         await this.archive.progress(progress);
         for (const [scope, state] of this.scopes) {
@@ -257,7 +267,7 @@ class ArchiveChartHistoryStore extends ChartHistoryStore {
             state.revision++;
             for (const series of state.series.values()) delete series.archiveBounds;
         }
-        this.previousArchivePath = request.dataPath;
+        if (request.dataPath && request.dataPath !== request.outputPath) this._retireArchivePath(request.dataPath);
         this.archive = archive;
         return result;
     }

@@ -380,7 +380,7 @@ function run(port, options = {}) {
             let result;
             if (method === "fft") result = await fft(store, processor, ...args);
             else if (method === "restore") {
-                if (store.previousArchivePath && args[0].dataPath === store.previousArchivePath)
+                if (store.retiredArchivePaths?.has(args[0].dataPath))
                     throw Object.assign(new Error("Archive was compacted while restoring history"), {
                         code: "CHART_HISTORY_RESTORE_CANCELLED"
                     });

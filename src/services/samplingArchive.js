@@ -195,28 +195,80 @@ class SamplingArchive {
         if (this.scopes.delete(scope)) this.clearVersion++;
     }
 
-    reclaimCleared() {
-        if (this.reclaiming) return this.reclaiming;
-        const full = this.limitReached || this.writtenBytes + this.queuedBytes >= this.maxBytes;
-        if (!full || this.clearVersion === this.compactedThrough || this.closed || this.failed) return null;
+    reclaimCleared(waitFor) {
+        if (this.reclaiming) {
+            if (waitFor) (this.reclaimWaiters ||= []).push(waitFor);
+            return this.reclaiming;
+        }
+        if (this.clearVersion === this.compactedThrough || this.closed || this.failed) return null;
+        if (waitFor) (this.reclaimWaiters ||= []).push(waitFor);
         const readers = [this.exportPromise, ...this.activeReads];
         this.reclaiming = this._reclaim(readers).finally(() => {
             this.reclaiming = null;
+            this.reclaimWaiters = [];
+            this._drainReclaimBuffer();
             this._setBackpressure(this.queuedBytes >= RESUME_BYTES);
         });
         this._setBackpressure(true);
         return this.reclaiming;
     }
 
+    _syncAggregateStats() {
+        let firstTimestampMs = null;
+        let lastTimestampMs = null;
+        const variables = new Set();
+        for (const history of this.scopes.values()) {
+            if (history.firstTimestampMs != null)
+                firstTimestampMs =
+                    firstTimestampMs == null
+                        ? history.firstTimestampMs
+                        : Math.min(firstTimestampMs, history.firstTimestampMs);
+            if (history.lastTimestampMs != null)
+                lastTimestampMs =
+                    lastTimestampMs == null
+                        ? history.lastTimestampMs
+                        : Math.max(lastTimestampMs, history.lastTimestampMs);
+            for (const name of history.variables) variables.add(name);
+        }
+        this.firstTimestampMs = firstTimestampMs;
+        this.lastTimestampMs = lastTimestampMs;
+        this.variables = variables;
+    }
+
+    _drainReclaimBuffer() {
+        if (!this.reclaimBuffer?.length) return;
+        const buffered = this.reclaimBuffer;
+        this.reclaimBuffer = [];
+        for (const entry of buffered) {
+            if (this.closed || this.failed || this.limitReached) break;
+            if ((this.generations.get(entry.scope) || 0) !== entry.generation) continue;
+            this._appendRowNow(entry.samples, entry.timestampMs, entry.scope);
+        }
+    }
+
     async _reclaim(readers) {
+        await this.ready;
         await Promise.allSettled(readers);
         while (this.clearVersion !== this.compactedThrough && !this.closed && !this.failed) {
-            await this.flush();
+            while (this.reclaimWaiters?.length) await Promise.allSettled(this.reclaimWaiters.splice(0));
             if (this.closed || this.failed) return;
+            if (this.scopes.size === 0) {
+                if (this.drainTimer) clearTimeout(this.drainTimer);
+                this.drainTimer = null;
+                for (const item of this.queue) this.queuedBytes -= item.buffer.length;
+                this.queue.length = 0;
+                while (this.drainPromise) await this.drainPromise;
+            } else {
+                await this.flush();
+            }
+            while (this.reclaimWaiters?.length) await Promise.allSettled(this.reclaimWaiters.splice(0));
+            if (this.closed || this.failed) return;
+            const empty = this.scopes.size === 0;
             const dataPath = this.dataPath;
             const outputPath = path.join(this.rootDir, `samples-${crypto.randomBytes(8).toString("hex")}.bin`);
             const cutoff = this.indexedBytes;
             const oldLimit = this.maxBytes;
+            const wasLimitReached = this.limitReached;
             const through = this.clearVersion;
             if (this.handle) await this.handle.close();
             this.handle = null;
@@ -226,7 +278,8 @@ class SamplingArchive {
                     dataPath,
                     outputPath,
                     cutoff,
-                    generations: [...this.generations]
+                    generations: [...this.generations],
+                    empty
                 });
             } catch (error) {
                 await fsp.rm(outputPath, { force: true }).catch(() => {});
@@ -237,20 +290,13 @@ class SamplingArchive {
             this.timeIndex = compacted.timeIndex;
             this.rows = compacted.rows;
             this.writtenBytes = this.indexedBytes = compacted.bytes;
+            this._syncAggregateStats();
             this.compactedThrough = through;
             this.limitReached =
-                compacted.bytes >= this.maxBytes || (compacted.bytes === cutoff && oldLimit >= this.maxBytes);
+                compacted.bytes >= this.maxBytes ||
+                (wasLimitReached && compacted.bytes >= cutoff && oldLimit >= this.maxBytes);
             this.onWritten(compacted.bytes);
             await fsp.rm(dataPath, { force: true, maxRetries: 3, retryDelay: 50 }).catch(() => {});
-        }
-        if (this.reclaimBuffer?.length) {
-            const buffered = this.reclaimBuffer;
-            this.reclaimBuffer = [];
-            for (const entry of buffered) {
-                if (this.closed || this.failed || this.limitReached) break;
-                if ((this.generations.get(entry.scope) || 0) !== entry.generation) continue;
-                this._appendRowNow(entry.samples, entry.timestampMs, entry.scope);
-            }
         }
     }
 

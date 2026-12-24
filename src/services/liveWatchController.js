@@ -995,7 +995,8 @@ class LiveWatchController {
             this.intent &&
             this.host._debugBridge?.hasSession &&
             this.host._liveWatchService &&
-            this.host._samplingArchive
+            this.host._samplingArchive &&
+            this.host._samplingArchive.rows !== 0
         ) {
             const active = this.activeReadPlan ? this.activeReadPlan() : [];
             if (active.length) {
