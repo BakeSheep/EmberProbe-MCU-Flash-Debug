@@ -92,7 +92,7 @@ SDK 和自定义 profile 保持原状。条目使用 `@deepseek-ai/dsh-mcp-clien
 每个 EmberProbe 窗口在 `<globalStorage>/agent-bridges/<instanceId>.json` 登记一条记录，权限为 `0o600`。Bridge 运行时记录含端口和 token，未运行时只保留未启用标记。MCP 通过 `src/agent/bridgeLocator.js` 定位。
 
 1. 如果设置了 `EMBERPROBE_BRIDGE_INSTANCE`，直接使用该实例。
-2. 否则按 `EMBERPROBE_WORKSPACE`、客户端的第一个 `file:` root、当前目录的顺序选择目标路径。收到 `roots/list_changed` 后重新读取 roots。
+2. 否则按工具参数中的可选 `workspace`（调用时会被剥离，不透传给 Bridge 业务参数）、`EMBERPROBE_WORKSPACE`、客户端的第一个 `file:` root、当前目录的顺序选择目标路径。收到 `roots/list_changed` 后重新读取 roots。
 3. 从启动器所用的全局存储以及已知宿主的全局存储中查找包含目标路径的实例，取最长匹配。匹配到非主根目录时，结果包含 `bridge.workspace` 与 `BRIDGE_SECONDARY_ROOT`，提示配置与 ELF 仍按主根解析。
 
 两个窗口（例如 VS Code 与 Cursor）打开同一文件夹时返回 `BRIDGE_AMBIGUOUS`，`details.instances` 列出 `hostApp`、`pid`、`startedAt`；用 `EMBERPROBE_BRIDGE_INSTANCE=<instanceId>` 指定实例，EmberProbe 不会自动挑选。找不到时返回 `BRIDGE_UNAVAILABLE`，`details` 中包含 `searchedFrom`、注册表条目数，以及命中了但未启用 Agent 访问的工作区 `bridgeDisabledFor`。协议范围（`protocol` / `minClientProtocol`）与端口、token 同源写入登记，不兼容时返回 `BRIDGE_PROTOCOL_MISMATCH`。

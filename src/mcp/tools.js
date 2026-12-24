@@ -1265,12 +1265,24 @@ function annotations(tool) {
     };
 }
 
+const WORKSPACE_SCHEMA = str(
+    "Optional absolute workspace folder path to route this call to an open EmberProbe window when the client does not supply MCP roots or a matching working directory.",
+    { minLength: 1, pattern: "\\S" }
+);
+
+function withWorkspace(inputSchema) {
+    return {
+        ...inputSchema,
+        properties: { ...(inputSchema.properties || {}), workspace: WORKSPACE_SCHEMA }
+    };
+}
+
 function listing(tool) {
     return {
         name: tool.name,
         title: tool.title,
         description: tool.description,
-        inputSchema: tool.inputSchema,
+        inputSchema: withWorkspace(tool.inputSchema),
         annotations: annotations(tool)
     };
 }
@@ -1290,5 +1302,6 @@ module.exports = {
     EXCLUDED_METHODS,
     annotations,
     toolForMethod,
+    withWorkspace,
     listing
 };
