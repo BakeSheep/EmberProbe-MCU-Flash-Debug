@@ -10,6 +10,7 @@ function parseArgs(argv) {
     const args = {
         workspace: process.cwd(),
         storage: path.join(process.cwd(), ".emberprobe-clion"),
+        globalStorage: null,
         extensionRoot: path.resolve(__dirname, "..", ".."),
         lang: "en",
         trusted: true,
@@ -25,6 +26,9 @@ function parseArgs(argv) {
             i++;
         } else if (key === "--storage" && value) {
             args.storage = path.resolve(value);
+            i++;
+        } else if (key === "--global-storage" && value) {
+            args.globalStorage = path.resolve(value);
             i++;
         } else if (key === "--extension-root" && value) {
             args.extensionRoot = path.resolve(value);
@@ -105,7 +109,8 @@ async function main() {
     const uninstallHook = installVscodeHook(vscode);
     const context = createExtensionContext({
         extensionPath: args.extensionRoot,
-        storageDir: args.storage
+        storageDir: args.storage,
+        globalStorageDir: args.globalStorage || args.storage
     });
 
     const extension = loadExtensionEntry(args.extensionRoot);

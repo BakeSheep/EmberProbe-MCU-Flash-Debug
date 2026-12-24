@@ -178,12 +178,107 @@ async function testExpandableQuickPickAndTimeouts() {
     }
 }
 
+async function testExtensionContextMembers() {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-ctx-"));
+    const storageDir = path.join(tmpDir, "workspace-data");
+    const globalStorageDir = path.join(tmpDir, "global-data");
+    try {
+        const ctxIsolated = createExtensionContext({
+            extensionPath: REPO_ROOT,
+            storageDir,
+            globalStorageDir
+        });
+        assert.strictEqual(
+            ctxIsolated.asAbsolutePath("resources/openocd-win32-x64.tar.gz"),
+            path.join(path.resolve(REPO_ROOT), "resources", "openocd-win32-x64.tar.gz")
+        );
+        assert.strictEqual(ctxIsolated.globalStorageUri.fsPath, path.resolve(globalStorageDir));
+        assert.strictEqual(ctxIsolated.globalStoragePath, path.resolve(globalStorageDir));
+        assert.strictEqual(ctxIsolated.storageUri.fsPath, path.join(path.resolve(storageDir), "workspace-storage"));
+        assert.strictEqual(ctxIsolated.storagePath, path.join(path.resolve(storageDir), "workspace-storage"));
+        assert.strictEqual(ctxIsolated.logUri.fsPath, path.join(path.resolve(storageDir), "logs"));
+        assert.strictEqual(ctxIsolated.extensionMode, 1);
+        assert.ok(ctxIsolated.extension.id, "extension.id should be populated");
+        assert.strictEqual(ctxIsolated.extension.extensionPath, path.resolve(REPO_ROOT));
+        assert.strictEqual(ctxIsolated.extension.extensionUri.fsPath, path.resolve(REPO_ROOT));
+
+        await ctxIsolated.workspaceState.update("wsKey", "wsVal");
+        await ctxIsolated.globalState.update("gsKey", "gsVal");
+        assert.ok(fs.existsSync(path.join(storageDir, "workspaceState.json")));
+        assert.ok(fs.existsSync(path.join(globalStorageDir, "globalState.json")));
+        assert.ok(!fs.existsSync(path.join(storageDir, "globalState.json")));
+
+        const ctxDefault = createExtensionContext({ extensionPath: REPO_ROOT, storageDir });
+        assert.strictEqual(ctxDefault.globalStorageUri.fsPath, path.resolve(storageDir));
+        assert.strictEqual(ctxDefault.globalStoragePath, path.resolve(storageDir));
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+}
+
+async function testBundledOpenOcdIgnoresOpenOcdScripts() {
+    const installer = require(path.join(REPO_ROOT, "src", "openocdInstaller.js"));
+    const checker = require(path.join(REPO_ROOT, "src", "openocdChecker.js"));
+    const { resolveOpenOcdLaunch } = require(path.join(REPO_ROOT, "src", "hardware", "openocdLaunch.js"));
+    const { checkAdapterCapability } = require(path.join(REPO_ROOT, "src", "hardware", "probePreflight.js"));
+
+    const plat = installer.platformKey();
+    const archivePath = plat ? path.join(REPO_ROOT, "resources", `openocd-${plat}.tar.gz`) : "";
+    if (!plat || !fs.existsSync(archivePath)) return;
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-openocd-"));
+    const fakeScripts = path.join(tmpDir, "bad-scripts");
+    fs.mkdirSync(path.join(fakeScripts, "interface"), { recursive: true });
+    fs.mkdirSync(path.join(fakeScripts, "target"), { recursive: true });
+    fs.writeFileSync(path.join(fakeScripts, "interface", "stlink.cfg"), "invalid_command_from_esp_idf 1 2 3\n");
+    fs.writeFileSync(path.join(fakeScripts, "target", "stm32f4x.cfg"), "# dummy target\n");
+
+    const hadOpenOcdScripts = Object.prototype.hasOwnProperty.call(process.env, "OPENOCD_SCRIPTS");
+    const prevOpenOcdScripts = process.env.OPENOCD_SCRIPTS;
+    process.env.OPENOCD_SCRIPTS = fakeScripts;
+
+    const context = createExtensionContext({
+        extensionPath: REPO_ROOT,
+        storageDir: path.join(tmpDir, "ws"),
+        globalStorageDir: path.join(tmpDir, "global")
+    });
+
+    try {
+        assert.strictEqual(checker.shouldUseBundledDefault("openocd", context), true);
+        const probed = await checker.probeDefaultOpenOcd("openocd", context);
+        assert.ok(probed, "probeDefaultOpenOcd should return a result when bundled archive exists");
+        assert.strictEqual(probed.found, true, `Expected bundled OpenOCD found: ${probed.error || ""}`);
+        assert.strictEqual(probed.bundled, true, "Expected probed.bundled === true");
+        assert.strictEqual(probed.compatible, true, `Expected bundled OpenOCD compatible: ${probed.version}`);
+
+        const launch = resolveOpenOcdLaunch(probed.path, "stlink.cfg", "stm32f4x.cfg");
+        assert.notStrictEqual(
+            path.resolve(launch.scriptsRoot).toLowerCase(),
+            path.resolve(fakeScripts).toLowerCase(),
+            "Bundled OpenOCD must ignore process.env.OPENOCD_SCRIPTS"
+        );
+        assert.ok(
+            path.resolve(launch.scriptsRoot).toLowerCase().startsWith(path.resolve(tmpDir, "global").toLowerCase()),
+            `Expected bundled scriptsRoot under globalStorageDir, got ${launch.scriptsRoot}`
+        );
+
+        const cap = await checkAdapterCapability(launch);
+        assert.ok(cap.adapterFamily, `Expected valid adapterFamily, got ${JSON.stringify(cap)}`);
+    } finally {
+        if (hadOpenOcdScripts) process.env.OPENOCD_SCRIPTS = prevOpenOcdScripts;
+        else delete process.env.OPENOCD_SCRIPTS;
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+}
+
 async function run() {
     await testFileMemento();
     await testRpcBidirectional();
     await testThemeDefaults();
+    await testExtensionContextMembers();
     await testExtensionActivationAndConfig();
     await testExpandableQuickPickAndTimeouts();
+    await testBundledOpenOcdIgnoresOpenOcdScripts();
 }
 
 module.exports = { run };

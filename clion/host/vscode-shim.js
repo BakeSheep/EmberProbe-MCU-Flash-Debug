@@ -1125,23 +1125,38 @@ function createVscodeShim(options = {}) {
     return vscode;
 }
 
-function createExtensionContext({ extensionPath, storageDir, workspaceStateFile, globalStateFile }) {
+function createExtensionContext({ extensionPath, storageDir, globalStorageDir, workspaceStateFile, globalStateFile }) {
+    const resolvedExtensionPath = path.resolve(extensionPath);
     const resolvedStorage = path.resolve(storageDir);
+    const resolvedGlobalStorage = path.resolve(globalStorageDir || resolvedStorage);
     fs.mkdirSync(resolvedStorage, { recursive: true });
+    fs.mkdirSync(resolvedGlobalStorage, { recursive: true });
     let pkg = { version: "0.0.0" };
     try {
-        pkg = JSON.parse(fs.readFileSync(path.join(extensionPath, "package.json"), "utf8"));
+        pkg = JSON.parse(fs.readFileSync(path.join(resolvedExtensionPath, "package.json"), "utf8"));
     } catch {
         // Use fallback package info.
     }
+    const extensionId = pkg.publisher && pkg.name ? `${pkg.publisher}.${pkg.name}` : pkg.name || "emberprobe";
+    const storagePath = path.join(resolvedStorage, "workspace-storage");
     return {
-        extensionPath: path.resolve(extensionPath),
-        extensionUri: Uri.file(path.resolve(extensionPath)),
-        globalStorageUri: Uri.file(resolvedStorage),
-        storageUri: Uri.file(path.join(resolvedStorage, "workspace-storage")),
+        asAbsolutePath: (relativePath) => path.join(resolvedExtensionPath, String(relativePath || "")),
+        extensionPath: resolvedExtensionPath,
+        extensionUri: Uri.file(resolvedExtensionPath),
+        globalStorageUri: Uri.file(resolvedGlobalStorage),
+        globalStoragePath: resolvedGlobalStorage,
+        storageUri: Uri.file(storagePath),
+        storagePath,
+        logUri: Uri.file(path.join(resolvedStorage, "logs")),
+        extensionMode: 1,
         workspaceState: new FileMemento(workspaceStateFile || path.join(resolvedStorage, "workspaceState.json")),
-        globalState: new FileMemento(globalStateFile || path.join(resolvedStorage, "globalState.json")),
-        extension: { packageJSON: pkg },
+        globalState: new FileMemento(globalStateFile || path.join(resolvedGlobalStorage, "globalState.json")),
+        extension: {
+            id: extensionId,
+            extensionPath: resolvedExtensionPath,
+            extensionUri: Uri.file(resolvedExtensionPath),
+            packageJSON: pkg
+        },
         subscriptions: []
     };
 }

@@ -5,6 +5,7 @@ import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.intellij.ide.plugins.PluginManagerCore
 import com.intellij.openapi.Disposable
+import com.intellij.openapi.application.PathManager
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.extensions.PluginId
@@ -151,12 +152,14 @@ class EmberProbeHostService(private val project: Project) : Disposable {
 
         val entry = File(runtimeRoot, "clion/host/entry.js")
         val storageDir = File(workspaceDir ?: runtimeRoot, ".emberprobe-clion")
+        val globalStorageDir = File(PathManager.getSystemPath(), "emberprobe")
         val lang = resolveLanguage(settings.language)
         val cmd = listOf(
             node.executable,
             entry.absolutePath,
             "--workspace", (workspaceDir ?: runtimeRoot).absolutePath,
             "--storage", storageDir.absolutePath,
+            "--global-storage", globalStorageDir.absolutePath,
             "--extension-root", runtimeRoot.absolutePath,
             "--lang", lang,
             "--prefer-clion-cmake", settings.preferClionCmakeBuild.toString()
