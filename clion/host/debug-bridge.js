@@ -1,6 +1,8 @@
 "use strict";
 
 const crypto = require("crypto");
+const fs = require("fs");
+const path = require("path");
 const { spawn } = require("child_process");
 const { EventEmitter: NodeEventEmitter } = require("events");
 const { EventEmitter, Disposable, DebugAdapterExecutable } = require("./vscode-shim");
@@ -47,13 +49,31 @@ function matchesType(registeredType, targetType) {
     return registeredType === "*" || registeredType === targetType;
 }
 
+function readDebuggerDefinitions(extensionRoot) {
+    const definitions = new Map();
+    if (!extensionRoot) return definitions;
+    try {
+        const pkg = JSON.parse(fs.readFileSync(path.join(extensionRoot, "package.json"), "utf8"));
+        const debuggers = Array.isArray(pkg?.contributes?.debuggers) ? pkg.contributes.debuggers : [];
+        for (const entry of debuggers) {
+            if (!entry || typeof entry.type !== "string" || !entry.program) continue;
+            definitions.set(entry.type, entry);
+        }
+    } catch {
+        // Keep empty definitions if package.json cannot be read.
+    }
+    return definitions;
+}
+
 class DebugBridge {
     /**
-     * @param {{ rpc?: any, disconnectTimeoutMs?: number }} [options]
+     * @param {{ rpc?: any, disconnectTimeoutMs?: number, extensionRoot?: string }} [options]
      */
     constructor(options = {}) {
         this._rpc = options.rpc || null;
         this._disconnectTimeoutMs = options.disconnectTimeoutMs || 3000;
+        this._extensionRoot = options.extensionRoot || path.resolve(__dirname, "..", "..");
+        this._debuggerDefinitions = readDebuggerDefinitions(this._extensionRoot);
         this._configProviders = [];
         this._descriptorFactories = [];
         this._trackerFactories = [];
@@ -148,6 +168,16 @@ class DebugBridge {
         return { count: next.length };
     }
 
+    _defaultAdapterExecutable(debugType) {
+        const entry = this._debuggerDefinitions.get(debugType);
+        if (!entry) return undefined;
+        const programPath = path.resolve(this._extensionRoot, entry.program);
+        const command = !entry.runtime || entry.runtime === "node" ? process.execPath : entry.runtime;
+        const runtimeArgs = Array.isArray(entry.runtimeArgs) ? entry.runtimeArgs : [];
+        const args = Array.isArray(entry.args) ? entry.args : [];
+        return new DebugAdapterExecutable(command, [...runtimeArgs, programPath, ...args]);
+    }
+
     async startDebugging(folder, nameOrConfiguration, _parentSessionOrOptions) {
         const rawConfig =
             typeof nameOrConfiguration === "string"
@@ -180,11 +210,15 @@ class DebugBridge {
             customRequest: (command, args) => this._sendInternalRequest(sessionId, command, args)
         };
 
+        const defaultExecutable = this._defaultAdapterExecutable(resolvedConfig.type);
         let descriptor = null;
         for (const { debugType, factory } of this._descriptorFactories) {
             if (!matchesType(debugType, resolvedConfig.type)) continue;
-            descriptor = await factory.createDebugAdapterDescriptor(sessionObj, undefined);
+            descriptor = await factory.createDebugAdapterDescriptor(sessionObj, defaultExecutable);
             if (descriptor) break;
+        }
+        if (!descriptor) {
+            descriptor = defaultExecutable;
         }
         if (!descriptor) {
             throw new Error(`No debug adapter descriptor factory registered for type "${resolvedConfig.type}"`);

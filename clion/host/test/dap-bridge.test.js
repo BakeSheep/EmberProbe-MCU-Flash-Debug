@@ -131,8 +131,71 @@ async function testCmakeBuildProxy() {
     }
 }
 
+async function testDefaultExecutableFromPackageJson() {
+    const fs = require("fs");
+    const os = require("os");
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ep-dap-pkg-"));
+    try {
+        fs.writeFileSync(
+            path.join(tmpDir, "package.json"),
+            JSON.stringify({
+                contributes: {
+                    debuggers: [
+                        {
+                            type: "emberprobe",
+                            program: "./mock-dap.js",
+                            runtime: "node"
+                        }
+                    ]
+                }
+            })
+        );
+        fs.copyFileSync(MOCK_DAP, path.join(tmpDir, "mock-dap.js"));
+
+        const bridge = new DebugBridge({ extensionRoot: tmpDir, disconnectTimeoutMs: 1500 });
+        let receivedExecutable = null;
+        bridge.registerDebugAdapterDescriptorFactory("emberprobe", {
+            createDebugAdapterDescriptor: (_session, executable) => {
+                receivedExecutable = executable;
+                return new DebugAdapterExecutable(
+                    executable.command,
+                    [...(executable.args || []), "--emberprobe-mode=openocd"],
+                    executable.options
+                );
+            }
+        });
+
+        const folder = { uri: Uri.file(tmpDir), name: "tmp", index: 0 };
+        const started = await bridge.startDebugging(folder, { type: "emberprobe", request: "launch", name: "PkgTest" });
+        assert.strictEqual(started, true);
+        assert.ok(receivedExecutable instanceof DebugAdapterExecutable);
+        assert.strictEqual(receivedExecutable.command, process.execPath);
+        assert.deepStrictEqual(receivedExecutable.args, [path.join(tmpDir, "mock-dap.js")]);
+        assert.ok(bridge.activeDebugSession);
+
+        const threads = await bridge.activeDebugSession.customRequest("threads", {});
+        assert.deepStrictEqual(threads, { threads: [{ id: 1, name: "main" }] });
+        await bridge.dispose();
+
+        // When no factory is registered, DebugBridge falls back to the manifest executable.
+        const fallbackBridge = new DebugBridge({ extensionRoot: tmpDir, disconnectTimeoutMs: 1500 });
+        const fallbackStarted = await fallbackBridge.startDebugging(folder, {
+            type: "emberprobe",
+            request: "attach",
+            name: "FallbackTest"
+        });
+        assert.strictEqual(fallbackStarted, true);
+        const fallbackThreads = await fallbackBridge.activeDebugSession.customRequest("threads", {});
+        assert.deepStrictEqual(fallbackThreads, { threads: [{ id: 1, name: "main" }] });
+        await fallbackBridge.dispose();
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+}
+
 async function run() {
     await testDapBridgeLifecycleAndIsolation();
+    await testDefaultExecutableFromPackageJson();
     await testCmakeBuildProxy();
 }
 

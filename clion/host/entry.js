@@ -91,7 +91,7 @@ async function main() {
     const debugBridgePath = path.join(__dirname, "debug-bridge.js");
     if (fs.existsSync(debugBridgePath)) {
         const { DebugBridge } = require(debugBridgePath);
-        debugBridge = new DebugBridge({ rpc });
+        debugBridge = new DebugBridge({ rpc, extensionRoot: args.extensionRoot });
     }
 
     const vscode = createVscodeShim({
