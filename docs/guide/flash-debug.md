@@ -8,7 +8,7 @@
 
 ### 怎么用
 
-- **下载**：在侧栏点击下载，或在资源管理器中右键 ELF。展开烧录按钮下方的 **其他** 可开启 **烧录前编译**（默认关闭，对应设置 `emberprobe.flash.buildBeforeFlash`）：开启后先保存已打开的修改文件并执行 CMake 编译（优先调用 CMake Tools 的 `cmake.build`，否则查找 `CMakeCache.txt` 并执行 `cmake --build`），编译成功后才停止采样并烧录；编译失败或工作区未受信任时取消烧录，不影响正在运行的采样和 RTT。
+- **下载**：在侧栏点击下载，或在资源管理器中右键 ELF。展开烧录按钮下方的 **其他** 可开启 **烧录前编译**（默认关闭，对应设置 `emberprobe.flash.buildBeforeFlash`）：开启后先保存已打开的修改文件并执行 CMake 编译（优先调用 CMake Tools 的 `cmake.build`，否则查找 `CMakeCache.txt` 并执行 `cmake --build`），编译成功后才停止采样并烧录。工作区未受信任、保存或编译失败，或编译期间切换了 ELF、目标、探针或后端时，本次下载会取消，正在运行的采样和 RTT 不受影响。请核对当前选择后重新下载。
 - **调试**：启动 `launch` 配置时自动下载固件，再停在入口处。
 - **Agent**：通过 MCP 的 `flash_program` 工具烧录，需要在对话中确认，见 [Agent 权限](agent.md#agent-权限)。
 
@@ -414,7 +414,7 @@ ELF 中有多个 `_SEGGER_RTT` 时报 `RTT_CONTROL_BLOCK_AMBIGUOUS`，这时也�
 
 想每次启动都自动保存，可以设置 `emberprobe.rtt.logFile.enabled` 和 `directory`：目录留空时使用工作区根目录，相对路径从根目录解析，没有工作区时要写绝对路径。单通道写入 `rtt.log`，多通道写入 `rtt-chN.log`，已有文件继续追加。按钮选择的文件优先于这两项设置。多通道时，按钮选择的文件同样在扩展名前加 `-chN`。
 
-打开 `emberprobe.rtt.logFile.raw` 后保存收到的原始字节，单通道写入 `rtt.bin`，多通道写入 `rtt-chN.bin`，适合事后解码。原始日志不含时间戳、边界和缺口标记。
+打开 `emberprobe.rtt.logFile.raw` 后保存收到的原始字节，单通道写入 `rtt.bin`，多通道写入 `rtt-chN.bin`，适合事后解码。原始日志不含时间戳、边界和缺口标记。对已连接的 `defmt` 通道，开始或恢复录制时只保存此后收到的字节。
 
 单个文件默认 8 MiB（`emberprobe.rtt.logFile.maxBytes`），写满后轮转为 `.1`，只保留一个备份。默认去除 ANSI 颜色序列，关闭 `emberprobe.rtt.logFile.stripAnsi` 可以保留。
 

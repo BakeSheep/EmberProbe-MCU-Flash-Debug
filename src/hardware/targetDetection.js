@@ -542,8 +542,60 @@ function targetFromText(text) {
     return resolveTarget([{ file: "", text: String(text || "") }]).target;
 }
 
+// Exact script moves from the v0.9.6 bundles. Never guess a replacement by basename.
+const RELOCATED_TARGETS = new Map([
+    ["am335x.cfg", "ti/am335x.cfg"],
+    ["am437x.cfg", "ti/am437x.cfg"],
+    ["amdm37x.cfg", "ti/amdm37x.cfg"],
+    ["cc2538.cfg", "ti/cc2538.cfg"],
+    ["davinci.cfg", "ti/davinci.cfg"],
+    ["gd32e23x.cfg", "gigadevice/gd32e23x.cfg"],
+    ["gd32vf103.cfg", "gigadevice/gd32vf103.cfg"],
+    ["hilscher_netx10.cfg", "hilscher/netx-10.cfg"],
+    ["hilscher_netx50.cfg", "hilscher/netx-50.cfg"],
+    ["hilscher_netx500.cfg", "hilscher/netx-500.cfg"],
+    ["icepick.cfg", "ti/icepick.cfg"],
+    ["omap2420.cfg", "ti/omap2420.cfg"],
+    ["omap3530.cfg", "ti/omap3530.cfg"],
+    ["omap4430.cfg", "ti/omap4430.cfg"],
+    ["omap4460.cfg", "ti/omap4460.cfg"],
+    ["omap5912.cfg", "ti/omap5912.cfg"],
+    ["omapl138.cfg", "ti/omapl138.cfg"],
+    ["rk3308.cfg", "rockchip/rk3308.cfg"],
+    ["rk3399.cfg", "rockchip/rk3399.cfg"],
+    ["rk3588.cfg", "rockchip/rk3588.cfg"],
+    ["stellaris.cfg", "ti/stellaris.cfg"],
+    ["ti-ar7.cfg", "ti/ar7.cfg"],
+    ["ti-cjtag.cfg", "ti/cjtag.cfg"],
+    ["ti_calypso.cfg", "ti/calypso.cfg"],
+    ["ti_cc13x0.cfg", "ti/cc13x0.cfg"],
+    ["ti_cc13x2.cfg", "ti/cc13x2.cfg"],
+    ["ti_cc26x0.cfg", "ti/cc26x0.cfg"],
+    ["ti_cc26x2.cfg", "ti/cc26x2.cfg"],
+    ["ti_cc26x2x7.cfg", "ti/cc26x2x7.cfg"],
+    ["ti_cc3220sf.cfg", "ti/cc3220sf.cfg"],
+    ["ti_cc32xx.cfg", "ti/cc32xx.cfg"],
+    ["ti_dm355.cfg", "ti/dm355.cfg"],
+    ["ti_dm365.cfg", "ti/dm365.cfg"],
+    ["ti_dm6446.cfg", "ti/dm6446.cfg"],
+    ["ti_k3.cfg", "ti/k3.cfg"],
+    ["ti_msp432.cfg", "ti/msp432.cfg"],
+    ["ti_mspm0.cfg", "ti/mspm0.cfg"],
+    ["ti_rm4x.cfg", "ti/rm4x.cfg"],
+    ["ti_tms570.cfg", "ti/tms570.cfg"],
+    ["ti_tms570lc43xx.cfg", "ti/tms570lc43xx.cfg"],
+    ["ti_tms570ls1x.cfg", "ti/tms570ls1x.cfg"],
+    ["ti_tms570ls20xxx.cfg", "ti/tms570ls20xxx.cfg"],
+    ["ti_tms570ls3137.cfg", "ti/tms570ls3137.cfg"],
+    ["zynq_7000.cfg", "xlnx/zynq-7000.cfg"]
+]);
+
+function relocatedTarget(cfg) {
+    return RELOCATED_TARGETS.get(cfg);
+}
+
 function targetArch(cfg) {
-    const value = String(cfg || "");
+    const value = relocatedTarget(cfg) || String(cfg || "");
     if (!value) return "";
     const arch = boardArch(value);
     if (arch) return arch;
@@ -621,6 +673,7 @@ module.exports = {
     resolveTarget,
     matchAvailableTargets,
     targetFromText,
+    relocatedTarget,
     targetArch,
     elfHeaderInfo,
     chooseElf

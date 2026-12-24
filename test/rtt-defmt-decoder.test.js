@@ -4,7 +4,13 @@ const assert = require("assert");
 const { EventEmitter } = require("events");
 const { scenario } = require("./helpers/scenario");
 const { FakeClock } = require("./helpers/fake-clock");
-const { MAX_PENDING_CHUNKS, RttDefmtDecoder, colorizeDefmtLine, formatDefmtFrame } = require("../src/rttDefmtDecoder");
+const {
+    MAX_PENDING_BYTES,
+    MAX_PENDING_CHUNKS,
+    RttDefmtDecoder,
+    colorizeDefmtLine,
+    formatDefmtFrame
+} = require("../src/rttDefmtDecoder");
 
 function fakeChild() {
     const child = new EventEmitter();
@@ -188,6 +194,28 @@ function fakeChild() {
         }
     );
 
+    await scenario("defmt stdout preserves UTF-8 split inside messages and file names", async () => {
+        const child = fakeChild();
+        const emitted = [];
+        const decoder = new RttDefmtDecoder({
+            executable: "/fake/helper",
+            elfPath: "/fw/app.elf",
+            clock: new FakeClock(),
+            spawn: () => child,
+            onText: (text) => emitted.push(text)
+        });
+        const starting = decoder.start();
+        child.stdout.emit("data", Buffer.from('{"event":"ready"}\n'));
+        await starting;
+        decoder.feed(Buffer.of(1));
+        const line = Buffer.from('{"ok":true,"frames":[{"message":"温度 🌡️","file":"驱动.rs","line":3}]}\n');
+        for (const byte of line) child.stdout.emit("data", Buffer.of(byte));
+        assert.deepStrictEqual(emitted, ["温度 🌡️ (驱动.rs:3)\n"]);
+        const stopping = decoder.stop();
+        child.emit("close", 0);
+        await stopping;
+    });
+
     await scenario("RttDefmtDecoder bounds queued input and reports unexpected helper exits", async () => {
         const clock = new FakeClock();
         const child = fakeChild();
@@ -206,8 +234,28 @@ function fakeChild() {
         );
         await starting;
 
-        for (let i = 0; i < MAX_PENDING_CHUNKS + 3; i++) decoder.feed(Buffer.of(1, 2));
-        assert.ok(decoder.stats().droppedInputBytes > 0, "excess chunks are dropped instead of growing without bound");
+        const ack = () => child.stdout.emit("data", Buffer.from('{"ok":true}\n'));
+        for (let i = 0; i < MAX_PENDING_CHUNKS * 6; i++) decoder.feed(Buffer.of(1, 2));
+        assert.strictEqual(decoder.stats().droppedInputBytes, MAX_PENDING_CHUNKS * 5 * 2);
+        assert.strictEqual(decoder._queue.length, MAX_PENDING_CHUNKS);
+        for (let i = 0; i < MAX_PENDING_CHUNKS; i++) ack();
+        assert.deepStrictEqual(
+            child.written.map((line) => JSON.parse(line).op),
+            [...Array(MAX_PENDING_CHUNKS).fill("feed"), "reset"]
+        );
+        decoder.feed(Buffer.of(3));
+        const oversized = Buffer.alloc(MAX_PENDING_BYTES + 1);
+        decoder.feed(oversized);
+        decoder.feed(oversized);
+        assert.strictEqual(decoder.stats().droppedInputBytes, MAX_PENDING_CHUNKS * 10 + oversized.length * 2);
+        decoder.feed(Buffer.of(4));
+        ack();
+        ack();
+        ack();
+        assert.deepStrictEqual(
+            child.written.slice(-3).map((line) => JSON.parse(line)),
+            [{ op: "feed", hex: "03" }, { op: "reset" }, { op: "feed", hex: "04" }]
+        );
 
         child.stderr.emit("data", Buffer.from("unexpected panic"));
         child.emit("close", 1);

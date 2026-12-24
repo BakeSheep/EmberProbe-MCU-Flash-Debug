@@ -2,6 +2,7 @@
 
 const fft = require("./fft");
 const nearDap = require("./nearDap");
+const preFlashBuild = require("./preFlashBuild");
 
 module.exports = Object.freeze({
     "sb.dataWrite": "Break on Value Change",
@@ -1040,16 +1041,7 @@ module.exports = Object.freeze({
     "msg.downloadRefreshFailed":
         "Firmware flashed, but ELF variables and memory information could not refresh: {error}",
     "msg.downloadSamplingFailed": "Firmware flashed, but sampling could not restart automatically: {error}",
-    "flash.buildBeforeFlash": "Build before flash",
-    "flash.buildBeforeFlashTitle": "Run a CMake build before flashing",
-    "flash.building": "Building with CMake…",
-    "flash.buildBusy": "A build is already running; please wait for it to finish",
-    "flash.buildUntrusted": "Trust this workspace before running a build",
-    "flash.buildDirNotFound":
-        "No CMakeCache.txt found. Configure the CMake project first or select an ELF inside the build directory",
-    "flash.buildFailed": "CMake build failed (exit code {code})",
-    "flash.buildCancelled": "CMake build did not finish or was cancelled; flashing was skipped",
-    "flash.buildCommandMissing": "cmake was not found; install CMake or the CMake Tools extension",
+    ...preFlashBuild.en,
     "msg.commandNotRegistered": "Command {cmd} is not registered",
     "msg.autoDoneWith": "Auto-detection complete — {found}",
     "msg.autoNone": "Could not auto-detect the configuration; please choose manually",

@@ -1631,6 +1631,32 @@ const panelChannels = (panel) =>
         host._rttTerminals.dispose();
     });
 
+    await scenario("defmt raw recordings exclude bytes received before start and between recordings", async () => {
+        const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-rtt-defmt-record-"));
+        const { service, controller } = makeService({
+            channels: { up: [{ ...oneChannel.up[0], format: "defmt", encoding: "utf-8" }], down: [] },
+            vscode: { ...fakeVscode(), workspace: { workspaceFolders: [{ uri: { fsPath: tmp } }] } }
+        });
+        const decoded = new RttBuffer({ generation: 1 });
+        controller.readDecoded = (_, request) => decoded.read(request);
+        try {
+            await controller.start();
+            controller.emit(0, Buffer.of(1, 2));
+            service.startAgentRecording("first", true);
+            controller.emit(0, Buffer.of(3, 4));
+            await service.stopRecording({ agentOnly: true });
+            controller.emit(0, Buffer.of(5, 6));
+            service.startAgentRecording("second", true);
+            controller.emit(0, Buffer.of(7, 8));
+            await service.stopRecording({ agentOnly: true });
+            assert.deepStrictEqual(fs.readFileSync(path.join(tmp, "first", "rtt.bin")), Buffer.of(3, 4));
+            assert.deepStrictEqual(fs.readFileSync(path.join(tmp, "second", "rtt.bin")), Buffer.of(7, 8));
+        } finally {
+            service.dispose();
+            fs.rmSync(tmp, { recursive: true, force: true });
+        }
+    });
+
     await scenario("defmt channel renders decoded colored output while raw log saves exact wire bytes", async () => {
         const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-rtt-defmt-term-"));
         try {

@@ -18,6 +18,8 @@
 
 别名配置由调用方选择适配器和传输协议。器件 ID、Flash bank、擦写与复位行为由原始脚本决定。NuMicro 别名沿用驱动已知的器件 ID，Renesas RZ 保留原始脚本的器件限制。可加载配置只验证声明有效，实际兼容范围取决于目标、探针和使用的功能。
 
+从 v0.9.6 升级时，内置 OpenOCD 优先使用工作区保存的原路径。找不到原脚本时，仅按[已知迁移表](../../src/hardware/targetDetection.js)解析 44 个移入厂商目录的目标，例如 `gd32vf103.cfg` 对应 `gigadevice/gd32vf103.cfg`。新路径仍须通过目标目录边界检查。外部 OpenOCD 按原路径加载，工作区选择保持不变。
+
 备用目录排除缺失的 `nds32v2.cfg`、`nds32v3.cfg`、`nds32v3m.cfg` 和 `vd_xtensa_jtag.cfg`。可选目标以运行时发现的脚本为准。
 
 ## 板级烧录入口

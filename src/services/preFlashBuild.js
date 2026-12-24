@@ -167,7 +167,8 @@ async function runPreFlashBuild({ host, vscode, elfPath, deps = {} }) {
     }
     if (host) activeBuilds.set(host, true);
     try {
-        await vscode?.workspace?.saveAll?.(false);
+        if ((await vscode?.workspace?.saveAll?.(false)) === false)
+            throw createBuildError("flash.saveFailed", "Could not save all files before building");
 
         const cmakeTools = vscode?.extensions?.getExtension?.(CMAKE_TOOLS_EXTENSION_ID);
         if (cmakeTools && vscode?.commands?.executeCommand) {

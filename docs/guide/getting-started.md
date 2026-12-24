@@ -207,7 +207,7 @@ EmberProbe 在 Windows x64 和 Linux x64 上内置 OpenOCD，`emberprobe.openocd
 | FM4 MB9BF568R、S6E2CCAJ0A | `fm4_mb9bf568r.cfg`、`fm4_s6e2ccaj0a.cfg` | 片内 Flash 从 `0x00000000` 开始，后者还有 `0x00100000` 区域 |
 | HiFive1、HiFive1 Rev B | `sifive/hifive1.cfg`、`sifive/hifive1-rev-b.cfg` | JTAG，板载 SPI Flash 从 `0x20000000` 开始。板载调试器分别选 `ftdi/hifive1.cfg`、`jlink.cfg` |
 
-HPM 可选板型包括 HPM5100EVK、HPM5300EVK、HPM5301EVKLite、HPM5E00EVK、HPM6200EVK、HPM6300EVK、HPM6750EVK、HPM6750EVK2、HPM6750EVKMini、HPM6800EVK 和 HPM6E00EVK。工程自动识别支持明确的 CMake 板名，例如 `set(BOARD hpm6750evk2)`，也支持上表两个 FM4 完整料号。只有芯片名时无法判断 EVK 版本。自制板请核对实际硬件，不要直接套用相近板名。
+HPM 可选板型包括 HPM5100EVK、HPM5300EVK、HPM5301EVKLite、HPM5E00EVK、HPM6200EVK、HPM6300EVK、HPM6750EVK、HPM6750EVK2、HPM6750EVKMini、HPM6800EVK 和 HPM6E00EVK。工程可自动识别上表两个 FM4 完整料号。HPM 自动识别要求在 CMake 顶层直接指定唯一板名，例如 `set(BOARD hpm6750evk2)`。如果板名由条件分支、函数或变量决定，或工程里只有芯片名，请手动选择实际 EVK 版本。自制板请核对实际硬件，不要直接套用相近板名。
 
 HPM 和 HiFive1 的传输协议选 `auto` 或 `jtag`。HPM 烧录配置不初始化外部 SDRAM 或 DDR。需要双核调试时，先用匹配的单核 EVK 配置下载，再切换到双核目标并[附加调试](flash-debug.md#launch-配置)。如提示目标缺少 Flash Bank，请核对是否仍选用了通用芯片配置。
 

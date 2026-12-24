@@ -25,6 +25,62 @@ function boardArch(target) {
     return "";
 }
 
+// Only inspect complete CMake commands. Keep quoted and bracket arguments opaque so
+// text inside messages, comments or function bodies cannot become board evidence.
+function* cmakeCommands(text) {
+    const open = /(\w+)\s*\(/y;
+    let depth = 0;
+    let command = "";
+    let args = "";
+    for (let i = 0; i < text.length; i++) {
+        const ch = text[i];
+        if (!depth && ch !== "#") {
+            if (/\s/.test(ch)) continue;
+            open.lastIndex = i;
+            const match = open.exec(text);
+            if (!match) return yield null;
+            command = match[1].toLowerCase();
+            i = open.lastIndex - 1;
+            depth = 1;
+            args = "";
+            continue;
+        }
+        if (ch === "#" || ch === "[") {
+            const at = ch === "#" ? i + 1 : i;
+            const bracket = /^\[(=*)\[/.exec(text.slice(at));
+            if (bracket) {
+                const close = "]" + bracket[1] + "]";
+                const end = text.indexOf(close, at + bracket[0].length);
+                if (end < 0) return yield null;
+                if (depth) args += ch === "#" ? " " : "?";
+                i = end + close.length - 1;
+                continue;
+            }
+            if (ch === "#") {
+                const end = text.indexOf("\n", i);
+                i = end < 0 ? text.length : end;
+                if (depth) args += " ";
+                continue;
+            }
+        }
+        if (ch === '"') {
+            const from = i;
+            while (++i < text.length && text[i] !== '"') if (text[i] === "\\") i++;
+            if (i >= text.length) return yield null;
+            args += text.slice(from, i + 1);
+        } else if (ch === "\\") {
+            i++;
+            args += "?";
+        } else {
+            if (ch === "(") depth++;
+            if (ch === ")") depth--;
+            if (depth) args += ch;
+            else yield { command, args: args.trim() };
+        }
+    }
+    if (depth) yield null;
+}
+
 // Only a literal, unambiguous BOARD assignment identifies a board. A chip, a prefix or a
 // conditional choice between revisions cannot tell us the XPI wiring.
 function hpmBoardTarget(sources, chips = []) {
@@ -32,13 +88,27 @@ function hpmBoardTarget(sources, chips = []) {
     const names = new Set();
     for (const { file, text } of sources) {
         if (!/(?:^|[\\/])CMakeLists\.txt$|\.cmake$/i.test(file)) continue;
-        for (const match of String(text).matchAll(/^[ \t]*set\s*\(\s*HPM_SOC\s+"?(hpm[56][a-z0-9]{3})\b/gim))
-            devices.add(match[1].toLowerCase());
-        for (const match of String(text).matchAll(/^[ \t]*set\s*\(\s*BOARD\s+([^\r\n]*)/gim)) {
-            const value = /^(?:"([a-z0-9]+)"|([a-z0-9]+))\s*\)/i.exec(match[1]);
+        const blocks = [];
+        for (const call of cmakeCommands(String(text))) {
+            if (!call) return "";
+            const { command, args } = call;
+            if (/^(?:if|foreach|while|function|macro|block)$/.test(command)) blocks.push(command);
+            if (/^end(?:if|foreach|while|function|macro|block)$/.test(command) && blocks.pop() !== command.slice(3))
+                return "";
+            if (!["set", "unset", "option"].includes(command)) continue;
+            const assignment = /^(BOARD|HPM_SOC)(?:\s+([\s\S]*))?$/.exec(args);
+            if (!assignment) {
+                if (/^"(?:BOARD|HPM_SOC)"/.test(args)) return "";
+                continue;
+            }
+            if (blocks.length || command !== "set") return "";
+            const value = /^(?:"([a-z0-9]+)"|([a-z0-9]+))$/i.exec(assignment[2] || "");
             if (!value) return "";
-            names.add((value[1] || value[2]).toLowerCase());
+            const name = (value[1] || value[2]).toLowerCase();
+            if (assignment[1] === "BOARD") names.add(name);
+            else devices.add(name);
         }
+        if (blocks.length) return "";
     }
     if (names.size !== 1) return "";
     const [name] = names;

@@ -36,6 +36,25 @@ function checkDownloadBusy(host, notify, warn) {
     return false;
 }
 
+// A build may replace the bytes at the selected path. It must not redirect the download.
+function buildSelection(host, vscode) {
+    const state = host._context.workspaceState;
+    const config = frontendConfiguration(vscode);
+    const fallback = host._backendRouter ? null : host._samplingConfiguration;
+    return JSON.stringify([
+        state.get(CACHE_KEYS.elfPath),
+        state.get(CACHE_KEYS.mcuCore),
+        state.get(CACHE_KEYS.debugger),
+        state.get(CACHE_KEYS.nearDapSelection),
+        host._probeConnectionService?.getSuccessfulConnection?.(),
+        config.get("probeSerial", ""),
+        config.get("probeRsChip", ""),
+        config.get("probeRsTargetDescription", ""),
+        fallback?.currentGeneration?.(),
+        fallback?.status?.()?.backend
+    ]);
+}
+
 // The sidebar's program command: stops sampling, programs the selected ELF through FlashService while holding the
 // download lease, then refreshes the ELF bindings and resumes sampling that was running. host is the
 // MainViewProvider.
@@ -64,7 +83,18 @@ async function runDownload(host, vscode, resource) {
         return false;
     }
     if (checkDownloadBusy(host, notify, warn)) return false;
-    if (isBuildBeforeFlashEnabled(vscode)) {
+    const build = isBuildBeforeFlashEnabled(vscode);
+    const selection = build ? buildSelection(host, vscode) : null;
+    const assertSelection = () => {
+        if (flashResolved) router.assertOperationCurrent(flashResolved, "flash");
+        else host._samplingConfiguration?.assertAvailable("flash");
+        if (build && selection !== buildSelection(host, vscode))
+            throw Object.assign(new Error(host._t("flash.selectionChanged")), {
+                code: "PROBE_CONFIGURATION_CHANGED",
+                i18nKey: "flash.selectionChanged"
+            });
+    };
+    if (build) {
         const elfPath = host._context.workspaceState.get(CACHE_KEYS.elfPath);
         const cleanElfPath = elfPath ? cleanWindowsPath(elfPath) : "";
         notify({ level: "info", busy: true, key: "flash.building" });
@@ -75,8 +105,7 @@ async function runDownload(host, vscode, resource) {
             return fail(error, "", "notice.buildFailed");
         }
         try {
-            if (router) flashResolved = router.requireOperation("flash");
-            else host._samplingConfiguration?.assertAvailable("flash");
+            assertSelection();
         } catch (error) {
             return fail(error);
         }
@@ -121,13 +150,12 @@ async function runDownload(host, vscode, resource) {
             notify({ level: "info", busy: true, key: event.key, params: event.params, message: text });
     };
     try {
-        if (flashResolved) router.assertOperationCurrent(flashResolved, "flash");
+        assertSelection();
         const elfPath = host._context.workspaceState.get(CACHE_KEYS.elfPath);
         const cleanElfPath = elfPath ? cleanWindowsPath(elfPath) : "";
         const { cwd } = host._commandContext(resource);
         const assertActive = () => {
-            if (flashResolved) router.assertOperationCurrent(flashResolved, "flash");
-            else host._samplingConfiguration?.assertAvailable("flash");
+            assertSelection();
             if (downloadLease.released || host._debugBridge.hasAnySession)
                 throw Object.assign(new Error("The debug probe is busy"), { code: "PROBE_BUSY" });
             if (host._context.workspaceState.get(CACHE_KEYS.elfPath) !== elfPath)

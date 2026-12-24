@@ -2,6 +2,7 @@
 
 const fs = require("fs");
 const { boardArch } = require("./boardFlash");
+const { relocatedTarget } = require("./targetDetection");
 const net = require("net");
 const path = require("path");
 const {
@@ -420,6 +421,16 @@ function resolveConfigFile(scriptsRoot, kind, config) {
     return resolved;
 }
 
+function resolveTargetFile(executable, root, target) {
+    try {
+        return resolveConfigFile(root, "target", target);
+    } catch (error) {
+        const moved = relocatedTarget(target);
+        if (error.code !== "OPENOCD_CONFIG_NOT_FOUND" || !moved || !isBundledOpenOcd(executable)) throw error;
+        return resolveConfigFile(root, "target", moved);
+    }
+}
+
 // OpenOCD looks up relative scripts in cwd first. Every launch path should use this result and run OpenOCD with
 // scriptsRoot as cwd, so target/, interface/ or mem_helper.tcl in the workspace cannot shadow the official scripts.
 function resolveOpenOcdLaunch(executable, probe, target, transport = "auto") {
@@ -455,7 +466,7 @@ function resolveOpenOcdLaunch(executable, probe, target, transport = "auto") {
         scriptsRoot: canonicalRoot,
         cwd: canonicalRoot,
         probePath: resolveConfigFile(canonicalRoot, "interface", probe),
-        targetPath: resolveConfigFile(canonicalRoot, "target", target)
+        targetPath: resolveTargetFile(resolvedExecutable, canonicalRoot, target)
     };
 }
 
