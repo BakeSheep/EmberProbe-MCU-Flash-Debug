@@ -34,3 +34,4 @@ test/hil/smoke.local.json
 clion/plugin/.gradle/
 clion/plugin/build/
 clion/plugin/.idea/
+clion/plugin/.intellijPlatform/

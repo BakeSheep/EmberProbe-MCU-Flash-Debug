@@ -42,6 +42,7 @@ dependencies {
 }
 
 intellijPlatform {
+    buildSearchableOptions = false
     pluginConfiguration {
         id = "com.emberprobe.clion"
         name = "EmberProbe - MCU Flash & Debug"
@@ -53,11 +54,46 @@ intellijPlatform {
     }
 }
 
+val repoRoot = rootProject.projectDir.parentFile.parentFile
+val stagedRuntimeDir = layout.buildDirectory.dir("emberprobe-runtime")
+
+val stageEmberProbeRuntime by tasks.registering(Sync::class) {
+    description = "Stage EmberProbe Node.js Sidecar host and built assets into emberprobe-runtime"
+    into(stagedRuntimeDir)
+
+    from(File(repoRoot, "package.json"))
+    from(File(repoRoot, "dist")) {
+        into("dist")
+    }
+    from(File(repoRoot, "src/webview")) {
+        into("src/webview")
+    }
+    from(File(repoRoot, "clion/host")) {
+        into("clion/host")
+        exclude("test/**")
+    }
+    val resourcesDir = File(repoRoot, "resources")
+    if (resourcesDir.isDirectory) {
+        from(resourcesDir) {
+            into("resources")
+        }
+    }
+    val vendorThemeDir = File(repoRoot, "mockup/vendor")
+    if (vendorThemeDir.isDirectory) {
+        from(vendorThemeDir) {
+            into("mockup/vendor")
+        }
+    }
+}
+
 tasks {
     test {
         useJUnitPlatform()
     }
-    buildSearchableOptions {
-        enabled = false
+    prepareSandbox {
+        dependsOn(stageEmberProbeRuntime)
+        from(stagedRuntimeDir) {
+            into("${intellijPlatform.projectName.get()}/emberprobe-runtime")
+        }
     }
 }
