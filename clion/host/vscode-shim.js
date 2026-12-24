@@ -940,7 +940,10 @@ function createVscodeShim(options = {}) {
                 const res = await rpc.request("cmake.build", {
                     workspaceFolders: workspaceFolders.map((folder) => folder.uri.fsPath)
                 });
-                return typeof res?.exitCode === "number" ? res.exitCode : res;
+                if (res && typeof res === "object" && Object.prototype.hasOwnProperty.call(res, "exitCode")) {
+                    return typeof res.exitCode === "number" ? res.exitCode : null;
+                }
+                return res;
             }
             if (id.startsWith("workbench.view.extension.") && rpc) {
                 rpc.notify("ui.revealView", { viewId: id.slice("workbench.view.extension.".length) });
