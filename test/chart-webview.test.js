@@ -490,8 +490,11 @@ async function experience() {
         assert.equal(doc.getElementById("autoY"), null);
         const windowSelect = doc.getElementById("timeWindow");
         assert.equal(windowSelect.nextElementSibling.id, "chartTimeline");
-        assert.equal(windowSelect.selectedOptions[0].textContent, "30 s");
-        assert.equal(windowSelect.getAttribute("aria-label"), "Window");
+        assert.equal(doc.getElementById("timeWindowLabel").textContent, "30 s");
+        assert.equal(windowSelect.dataset.value, "30");
+        assert.equal(windowSelect.getAttribute("aria-haspopup"), "listbox");
+        assert.ok(windowSelect.getAttribute("aria-label").startsWith("Window"));
+        assert.equal(doc.getElementById("timeWindowMenu").getAttribute("role"), "listbox");
         assert.equal(doc.getElementById("chartFit").parentNode.previousElementSibling.id, "chartTimeline");
         assert.equal(doc.querySelector(".remove").textContent, "×");
         const hitPoint = w.Inspection.pointAt(w.chartState.curveGeometry.value[0], 0);
@@ -2250,13 +2253,43 @@ async function fitAndUndo() {
         );
         assert.deepEqual({ ...chart.x }, before);
         assert.equal(chart.viewHistory.length, 0);
-        const oldWindow = doc.getElementById("timeWindow").value;
+        const oldWindow = doc.getElementById("timeWindow").dataset.value;
         const windowSelect = doc.getElementById("timeWindow");
-        windowSelect.value = "10";
-        windowSelect.dispatchEvent(new w.Event("change"));
+        const windowMenu = doc.getElementById("timeWindowMenu");
+        windowSelect.getBoundingClientRect = () => ({
+            left: 12,
+            right: 84,
+            top: 460,
+            bottom: 486,
+            width: 72,
+            height: 26
+        });
+        Object.defineProperty(windowMenu, "offsetWidth", { configurable: true, get: () => 88 });
+        Object.defineProperty(windowMenu, "offsetHeight", { configurable: true, get: () => 120 });
+        windowSelect.click();
+        assert.equal(windowSelect.getAttribute("aria-expanded"), "true");
+        assert.equal(windowMenu.classList.contains("hidden"), false);
+        assert.equal(windowMenu.style.top, "336px", "window menu opens upward above the bottom toolbar");
+        assert.equal(doc.activeElement.dataset.value, oldWindow, "opening focuses the current option");
+        doc.activeElement.dispatchEvent(new w.KeyboardEvent("keydown", { key: "End", bubbles: true }));
+        assert.equal(doc.activeElement.dataset.value, "0", "End skips hidden custom option");
+        doc.activeElement.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        assert.equal(windowMenu.classList.contains("hidden"), true);
+        assert.equal(doc.activeElement.id, "timeWindow", "Escape restores focus to trigger");
+        windowSelect.click();
+        windowMenu.querySelector('[data-value="10"]').click();
+        assert.equal(windowSelect.dataset.value, "10");
+        assert.equal(doc.getElementById("timeWindowLabel").textContent, "10 s");
+        assert.equal(windowMenu.classList.contains("hidden"), true);
         w.viewportController.undo();
-        assert.equal(windowSelect.value, oldWindow, "undo restores the previous window preset");
+        assert.equal(windowSelect.dataset.value, oldWindow, "undo restores the previous window preset");
         assert.equal(page.getState().timeWindow, oldWindow, "restored presets are also saved for reload");
+        assert.equal(windowMenu.querySelector('[data-value="custom"]').hidden, true);
+        w.setWindowCustom();
+        assert.equal(windowSelect.dataset.value, "custom");
+        assert.equal(windowMenu.querySelector('[data-value="custom"]').hidden, false);
+        w.applyWindowPreset(oldWindow);
+        assert.equal(windowMenu.querySelector('[data-value="custom"]').hidden, true);
         const oldRange = { ...chart.x };
         const from = doc.getElementById("chartFromRange");
         from.value = "300";

@@ -57,7 +57,9 @@ function commitFollowClock(bounds) {
     }
     var now = performance.now(),
         span =
-            $("timeWindow").value === "custom" ? VP.span(chartState.x) : Math.max(1, parseInt(windowPreset, 10) * 1000),
+            chartState.windowValue === "custom"
+                ? VP.span(chartState.x)
+                : Math.max(1, parseInt(windowPreset, 10) * 1000),
         key = chartHistoryConfig().configKey;
     // A preset has a fixed duration even when retained history is still shorter at sampling startup.
     chartState.x = { min: chartState.x.max - span, max: chartState.x.max };
@@ -600,6 +602,7 @@ function applyI18n() {
 }
 function rerenderLive() {
     applyI18n();
+    if (controls) controls.setWindow(chartState.windowValue);
     samplingSpeedControl.render();
     Object.keys(noticeAreas).forEach(function (id) {
         noticeAreas[id].relocalize();
@@ -1559,8 +1562,7 @@ var viewportController = EmberProbeChartViewportController.create({
     setWindow: function (view) {
         windowPreset = view.preset;
         chartState.windowValue = view.value;
-        $("timeWindow").querySelector("option[value=custom]").hidden = view.value !== "custom";
-        $("timeWindow").value = view.value;
+        if (controls) controls.setWindow(view.value);
     }
 });
 var chartAction = EmberProbeChartControls.createActions({
@@ -1591,6 +1593,11 @@ controls = window.EmberProbeChartControls.create({
     time: formatChartTime,
     inspection: Inspection,
     change: chartAction,
+    onWindowChange: function (selected) {
+        viewportController.remember();
+        applyWindowPreset(selected);
+        saveUi();
+    },
     get: function () {
         return {
             chart: chartState,
@@ -1638,17 +1645,13 @@ function endTolerance(timeline) {
 }
 function setWindowCustom() {
     chartState.windowValue = "custom";
-    var option = $("timeWindow").querySelector("option[value=custom]");
-    option.hidden = false;
-    $("timeWindow").value = "custom";
+    if (controls) controls.setWindow("custom");
 }
 function applyWindowPreset(value) {
     resetFollowClock();
     if (value !== "custom") windowPreset = String(value);
     chartState.windowValue = windowPreset;
-    var custom = $("timeWindow").querySelector("option[value=custom]");
-    custom.hidden = true;
-    $("timeWindow").value = windowPreset;
+    if (controls) controls.setWindow(windowPreset);
     if (!chartState.bounds) return;
     var end = chartState.bounds.max,
         seconds = parseInt(windowPreset, 10);
@@ -2277,14 +2280,6 @@ $("freeze").onclick = function () {
     if (state.frozen) resumeChart();
     else freezeChart();
 };
-$("timeWindow").onchange = function () {
-    if (this.value !== "custom") {
-        var selected = this.value;
-        viewportController.remember();
-        applyWindowPreset(selected);
-        saveUi();
-    }
-};
 $("frequencyToggle").onclick = function () {
     setFrequencyPopup($("frequencyPopup").hidden, true);
 };
@@ -2408,7 +2403,7 @@ $("jitterBands").onchange = function () {
 $("pointerExpandedOnly").onchange = function () {
     post({ type: "setPointerExpandedOnly", enabled: this.checked });
 };
-$("timeWindow").value = windowPreset;
+controls.setWindow(windowPreset);
 window.EmberProbeMessages.connect(window, {
     chartHistoryReady: syncHistoryRevision,
     samplingArchiveInfo: function (m) {

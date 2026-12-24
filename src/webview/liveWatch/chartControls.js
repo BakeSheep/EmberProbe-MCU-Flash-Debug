@@ -279,6 +279,122 @@
             }
         };
     }
+    const TIME_WINDOW_OPTIONS = [
+        ["10", "lw.sec10"],
+        ["30", "lw.sec30"],
+        ["60", "lw.sec60"],
+        ["0", "lw.all"],
+        ["custom", "lw.windowCustom"]
+    ];
+    function createTimeWindowControl(env) {
+        const { document: doc, t, get, onWindowChange } = env;
+        const trigger = doc.getElementById("timeWindow");
+        if (!trigger) return null;
+        const win = doc.defaultView;
+        const label = doc.getElementById("timeWindowLabel") || trigger;
+        const menu = doc.createElement("div");
+        menu.className = "time-window-menu hidden";
+        menu.id = "timeWindowMenu";
+        menu.setAttribute("role", "listbox");
+        menu.setAttribute("aria-label", t("lw.window"));
+        doc.body.append(menu);
+        const options = new Map();
+        const visibleButtons = () => [...menu.querySelectorAll("button")].filter((btn) => !btn.hidden);
+        function openMenu(open, restoreFocus = false) {
+            menu.classList.toggle("hidden", !open);
+            trigger.setAttribute("aria-expanded", String(open));
+            if (open) {
+                const rect = pageZoom.rect(trigger),
+                    viewport = pageZoom.viewport(win);
+                menu.style.minWidth = (rect.width > 0 ? rect.width : 84) + "px";
+                menu.style.left = Math.max(4, Math.min(rect.left, viewport.width - menu.offsetWidth - 4)) + "px";
+                const above = rect.top - menu.offsetHeight - 4;
+                menu.style.top =
+                    Math.max(
+                        4,
+                        above >= 4 ? above : Math.min(rect.bottom + 4, viewport.height - menu.offsetHeight - 4)
+                    ) + "px";
+                const selected = options.get(trigger.dataset.value);
+                (selected && !selected.hidden ? selected : visibleButtons()[0])?.focus();
+            } else if (restoreFocus) {
+                trigger.focus();
+            }
+        }
+        function sync(value) {
+            const raw = value != null ? String(value) : trigger.dataset.value || "30";
+            const entry = TIME_WINDOW_OPTIONS.find(([val]) => val === raw) || TIME_WINDOW_OPTIONS[1];
+            const [current, key] = entry;
+            const text = t(key);
+            trigger.dataset.value = current;
+            if (label.dataset.i18n !== key) label.dataset.i18n = key;
+            if (label.textContent !== text) label.textContent = text;
+            const windowLabel = t("lw.window");
+            const ariaLabel = windowLabel + " · " + text;
+            if (trigger.getAttribute("aria-label") !== ariaLabel) trigger.setAttribute("aria-label", ariaLabel);
+            if (menu.getAttribute("aria-label") !== windowLabel) menu.setAttribute("aria-label", windowLabel);
+            for (const [val, btn] of options.entries()) {
+                btn.setAttribute("aria-selected", String(val === current));
+                if (val === "custom") btn.hidden = current !== "custom";
+                const optKey = btn.dataset.i18n;
+                const optText = t(optKey);
+                if (btn.textContent !== optText) btn.textContent = optText;
+            }
+        }
+        for (const [val, key] of TIME_WINDOW_OPTIONS) {
+            const option = doc.createElement("button");
+            option.type = "button";
+            option.className = "time-window-option";
+            option.dataset.value = val;
+            option.dataset.i18n = key;
+            option.setAttribute("role", "option");
+            option.setAttribute("aria-selected", "false");
+            option.textContent = t(key);
+            if (val === "custom") option.hidden = true;
+            option.onclick = () => {
+                openMenu(false, true);
+                if (val !== "custom") {
+                    sync(val);
+                    if (onWindowChange) onWindowChange(val);
+                }
+            };
+            menu.append(option);
+            options.set(val, option);
+        }
+        trigger.onclick = () => openMenu(menu.classList.contains("hidden"));
+        trigger.addEventListener("keydown", (event) => {
+            if (!["ArrowUp", "ArrowDown"].includes(event.key)) return;
+            event.preventDefault();
+            openMenu(true);
+        });
+        doc.addEventListener("pointerdown", (event) => {
+            if (!menu.contains(event.target) && !trigger.contains(event.target)) openMenu(false);
+        });
+        doc.addEventListener("keydown", (event) => {
+            if (menu.classList.contains("hidden")) return;
+            if (event.key === "Escape") {
+                event.preventDefault();
+                openMenu(false, true);
+            } else if (menu.contains(event.target) && ["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+                event.preventDefault();
+                const buttons = visibleButtons();
+                if (!buttons.length) return;
+                const index = buttons.indexOf(doc.activeElement);
+                const next =
+                    event.key === "Home"
+                        ? 0
+                        : event.key === "End"
+                          ? buttons.length - 1
+                          : (index + (event.key === "ArrowDown" ? 1 : buttons.length - 1)) % buttons.length;
+                buttons[next].focus();
+            }
+        });
+        doc.addEventListener("focusin", (event) => {
+            if (!menu.contains(event.target) && !trigger.contains(event.target)) openMenu(false);
+        });
+        win?.addEventListener("resize", () => openMenu(false));
+        sync(get().chart?.windowValue ?? trigger.dataset.value ?? "30");
+        return { sync };
+    }
     function create(env) {
         const { document: doc, t, change, get } = env;
         const $ = (id) => doc.getElementById(id);
@@ -303,6 +419,7 @@
         button("importSidebar", "lw.importSidebar", () => change("importSidebar"));
         const fitControl = createFitControl({ ...env, button });
         fitControl.refresh();
+        const timeWindowControl = createTimeWindowControl(env);
         $("chart")?.setAttribute("aria-label", t("lw.chartNavigation"));
         const status = doc.createElement("span");
         status.id = "chartViewStatus";
@@ -587,7 +704,11 @@
                 );
             }
         }
-        return { decorate, refresh };
+        return {
+            decorate,
+            refresh,
+            setWindow: (value) => timeWindowControl?.sync(value)
+        };
     }
     return { create, createActions };
 });
