@@ -335,4 +335,64 @@ scenario("Report fresh unknown H7 target state and polling diagnostics", () => {
     assert.strictEqual(info.stateError, "target polling failed");
 });
 
+scenario("Identify STM32H5, H7RS, N6, U0, U3, U5, and WBA families, cores, and addresses", () => {
+    const newFamilies = {
+        0x474: "STM32H5x",
+        0x478: "STM32H5x",
+        0x484: "STM32H5x",
+        0x485: "STM32H7RSx",
+        0x486: "STM32N6x",
+        0x459: "STM32U0x",
+        0x489: "STM32U0x",
+        0x454: "STM32U3x",
+        0x42a: "STM32U3x",
+        0x476: "STM32U5x",
+        0x492: "STM32WBAx",
+        0x4b0: "STM32WBAx",
+        0x4b2: "STM32WBAx"
+    };
+    for (const [dev, family] of Object.entries(newFamilies)) {
+        assert.strictEqual(DEV_ID_FAMILY[dev], family, "DEV_ID 0x" + Number(dev).toString(16));
+        assert.ok(STM32_SERIES_CORES[family], "missing core list for " + family);
+    }
+    assert.strictEqual(coreMatchesSeries("Cortex-M33", "STM32H5x"), true);
+    assert.strictEqual(coreMatchesSeries("Cortex-M7", "STM32H7RSx"), true);
+    assert.strictEqual(coreMatchesSeries("Cortex-M55", "STM32N6x"), true);
+    assert.strictEqual(coreMatchesSeries("Cortex-M0+", "STM32U0x"), true);
+    assert.strictEqual(coreMatchesSeries("Cortex-M33", "STM32U3x"), true);
+    assert.strictEqual(coreMatchesSeries("Cortex-M33", "STM32WBAx"), true);
+    assert.strictEqual(coreMatchesSeries("Cortex-M4", "STM32N6x"), false);
+
+    const h5 = parseChip("stm32h5x.cfg", [
+        "0xe000ed00: 410fd213",
+        "0x44024000: 10006484",
+        "0x08fff80c: 00000800",
+        "0x08fff800: 11223344 55667788 99aabbcc"
+    ]);
+    assert.strictEqual(h5.series, "STM32H5x");
+    assert.strictEqual(h5.core, "Cortex-M33");
+    assert.strictEqual(h5.coreMismatch, "");
+    assert.strictEqual(h5.flashSize, "2048 KiB");
+    assert.strictEqual(h5.uid, "0x112233445566778899AABBCC");
+    assert.match(
+        buildChipInfoCommands("stm32h5x.cfg").join("\n"),
+        /mdw 0x44024000\].*mdw 0x8fff80c\].*mdw 0x8fff800 3\]/
+    );
+
+    const h7rs = parseChip("stm32h7rsx.cfg", ["0xe000ed00: 411fc272", "0x5c001000: 10006485", "0x08fff80c: 00000040"]);
+    assert.strictEqual(h7rs.series, "STM32H7RSx");
+    assert.strictEqual(h7rs.coreMismatch, "");
+    assert.strictEqual(h7rs.flashSize, "64 KiB");
+
+    const n6 = parseChip("stm32n6x.cfg", ["0xe000ed00: 410fd220", "0x44001000: 10006486"]);
+    assert.strictEqual(n6.series, "STM32N6x");
+    assert.strictEqual(n6.core, "Cortex-M55");
+    assert.strictEqual(n6.coreMismatch, "");
+
+    const wba = parseChip("stm32wbax.cfg", ["0xe000ed00: 410fd214", "0xe0044000: 10006492", "0x0bf907a0: 00000400"]);
+    assert.strictEqual(wba.series, "STM32WBAx");
+    assert.strictEqual(wba.coreMismatch, "");
+    assert.strictEqual(wba.flashSize, "1024 KiB");
+});
+
 console.log("Chip info tests passed");

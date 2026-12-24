@@ -69,6 +69,7 @@ async function main() {
             "openocd/src/flash/nor/stm32f1x.c",
             "openocd/src/flash/nor/stldr.c",
             "openocd/tcl/target/stm32c5x.cfg",
+            "openocd/tcl/target/stm32h5x.cfg",
             "openocd/jimtcl/jim.c",
             "openocd/src/jtag/drivers/libjaylink/libjaylink/core.c",
             "openocd/COPYING"

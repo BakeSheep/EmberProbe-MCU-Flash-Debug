@@ -9,7 +9,9 @@ function probeCandidates(inventory) {
         [/\bj[- ]?link/i, "jlink.cfg"],
         [/\bcmsis(?:[- _]?dap)|\bdaplink|\bpico\s?probe|\bmcu[- ]?link/i, "cmsis-dap.cfg"],
         [/\bxds[- ]?110/i, "xds110.cfg"],
-        [/\bnu[- ]?link/i, "nulink.cfg"]
+        [/\bnu[- ]?link/i, "nulink.cfg"],
+        [/\bch347/i, "ch347.cfg"],
+        [/\bck[- ]?link/i, "cklink.cfg"]
     ]
         .filter(([pattern]) => /** @type {RegExp} */ (pattern).test(text))
         .map(([, name]) => String(name));
@@ -112,7 +114,9 @@ async function detectProbe(dependencies = {}) {
                 "cmsis-dap": "cmsis-dap.cfg",
                 stlink: "stlink.cfg",
                 xds110: "xds110.cfg",
-                nulink: "nulink.cfg"
+                nulink: "nulink.cfg",
+                ch347: "ch347.cfg",
+                cklink: "cklink.cfg"
             }[device.family];
             if (probe && !candidates.includes(probe)) candidates.push(probe);
         }

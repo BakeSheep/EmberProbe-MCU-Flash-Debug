@@ -4,7 +4,7 @@
 
 ## 运行时与目标别名
 
-`resources/openocd-win32-x64.tar.gz` 和 `resources/openocd-linux-x64.tar.gz` 包含基于 xPack OpenOCD 0.12.0-7 源码构建的 EmberProbe 版本，带 scatter 读取补丁与已审查的目标配置。重新打包保留可执行文件、脚本、库、许可证、权限及链接目标。以下别名复用原有目标实现。
+`resources/openocd-win32-x64.tar.gz` 和 `resources/openocd-linux-x64.tar.gz` 包含基于上游 OpenOCD `782e24ef5`（Jim Tcl 0.84、libjaylink 0.5.0，沿用 xPack 0.12.0-7 动态依赖库）构建的 EmberProbe 版本，带 scatter 读取、STM32C5/H5、GD32F30x/AT32 双 Bank、CMSIS-DAP TCP/DAPP v1 及上游稳定性回溯补丁与已审查的目标配置。重新打包保留可执行文件、脚本、库、许可证、权限及链接目标。以下别名复用原有目标实现。
 
 | 增加的配置 | 使用的实现 | 用途 |
 | --- | --- | --- |
@@ -12,6 +12,7 @@
 | `numicroM4.cfg` | `numicro_m4.cfg` | 兼容 NuMicro M4 旧名称 |
 | `stm32mp13x.cfg` | `st/stm32mp13x.cfg` | 上游目录变化后保留目录项 |
 | `stm32mp15x.cfg` | `st/stm32mp15x.cfg` | 上游目录变化后保留目录项 |
+| `stm32wbax.cfg` | `stm32wba5x.cfg` | 上游改名后兼容既有 STM32WBA 工作区配置 |
 | `renesas_rz_g2.cfg` | `renesas_rz.cfg` | 复用现有 Renesas RZ 目标实现 |
 | `rp2040-core0.cfg` | `rp2040.cfg`，`USE_CORE=0` | 使用现有多点 SWD 实现，只配置核 0 |
 
@@ -33,13 +34,14 @@
 
 ## CMSIS-DAP TCP 与 DAPP v1
 
-`0007-cmsis-dap-tcp.patch` 只修改 `src/jtag/drivers/cmsis_dap_tcp.c`，保留内置版前六个补丁、适配器注册表、USB HID 和 USB bulk 驱动。所有 CMSIS-DAP TCP 连接使用改进后的分帧、短读写与超时处理。驱动仅在包长查询收到带 `DAPP` 和版本字节 1 的特定应答时，才在下一次包数查询回传标记。未提供能力的端点仍使用标准查询。桥接端按当前无线状态决定是否启用多包传输。显式指定的外部 OpenOCD 路径保持原样。
+`0007-cmsis-dap-tcp.patch` 只修改 `src/jtag/drivers/cmsis_dap_tcp.c`，保留其余补丁、适配器注册表、USB HID 和 USB bulk 驱动。所有 CMSIS-DAP TCP 连接使用改进后的分帧、短读写与超时处理。驱动仅在包长查询收到带 `DAPP` 和版本字节 1 的特定应答时，才在下一次包数查询回传标记。未提供能力的端点仍使用标准查询。桥接端按当前无线状态决定是否启用多包传输。显式指定的外部 OpenOCD 路径保持原样。
 
-完整 xPack 构建继续使用 `native/openocd/build.sh`。此次两平台构建使用 `native/openocd/rebuild.sh`，从六补丁版的对应源码重新编译完整 OpenOCD、Jim Tcl、libjaylink 和 Windows HIDAPI，沿用原包的动态库、脚本和授权文件。此路径只适用于脚本中固定的输入。构建身份以 `rebuildScriptSha256` 记录离线配方，完整构建则记录 XBB 镜像摘要。两种构建均核验补丁、源码、两平台二进制和分发清单。
+完整 xPack 构建继续使用 `native/openocd/build.sh`。当前两平台基线升级（`782e24ef5` + 9 个补丁，含 `0010-emberprobe-tcl-noecho.patch` 保留非空 `JIM_EXIT` 无回显 Tcl RPC 响应并兼容 `0c6fe7435` 的 `exit`/`shutdown` 断开语义）使用 `native/openocd/rebuild.sh`，从锁定的上游 OpenOCD `782e24ef5`、Jim Tcl `0.84`（`d5243a25c`）与 `libjaylink` `0.5.0`（`5b9ab7b06`）重新编译完整 OpenOCD 并替换 `openocd/scripts`，沿用原包的动态库和授权文件。此路径只适用于脚本中固定的输入。构建身份以 `rebuildScriptSha256` 记录离线配方，完整构建则记录 XBB 镜像摘要。两种构建均核验补丁、源码、两平台二进制和分发清单。
 
 复现本次离线构建时，将以下文件置于同一输入目录。脚本会在解包前逐项校验 SHA-256。
 
-- 从仓库 `7557f8d` 提取 `native/openocd/emberprobe-openocd-source.tar.gz` 和 `resources/openocd-{linux,win32}-x64.tar.gz`。
+- `openocd-782e24ef5.tar.gz`（上游 `782e24ef5b13175b0017570dd11424410bc8e4f5` + `jimtcl` `d5243a25c` + `libjaylink` `5b9ab7b06` 确定性归档）。
+- 上一版的 `native/openocd/emberprobe-openocd-source.tar.gz` 和 `resources/openocd-{linux,win32}-x64.tar.gz`（用于 `downloads/` 依赖源码与动态库/许可证复用）。
 - 将 xPack 的 `xpack-gcc-14.2.0-2-linux-x64.tar.gz` 和 `xpack-mingw-w64-gcc-14.2.0-1-linux-x64.tar.gz` 分别保存为 `gcc.tar.gz`、`mingw.tar.gz`。
 - 使用 Debian 10 amd64 的 `libc6` 和 `libc6-dev` 2.28-10+deb10u1、`linux-libc-dev` 4.19.249-2、`patchelf` 0.9+52.20180509-1。文件名用包名加 `.deb`。
 
@@ -59,13 +61,14 @@ python3 native/openocd/local-tcp/check-loopback.py /tmp/openocd-build/linux/bin/
 
 STM32C0 使用基础构建的 `stm32c0x.cfg` 和 `stm32l4x` Flash 驱动，覆盖 C011/C031/C051/C071/C091/C092。C0 无 JTAG 引脚，J-Link 在 `auto` 下按已知 Cortex-M 目标使用 SWD。
 
-STM32C5（Cortex-M33）使用实验性支持。锁定构建的基础版本通过以下补丁增加 C5 配置。
+STM32C5（Cortex-M33）使用实验性支持。基础版本 `782e24ef5` 已包含上游合入的 `stldr` 驱动（`e83d622b1`），并通过以下补丁增加 C5 配置；同时通过 `0008-upstream-stm32h5-support.patch` 回溯合入 STM32H52/H53xx 与 H56/H57xx（`stm32h5x.cfg` + `stm32l4x`），通过 `0009-upstream-stability-backports.patch` 回溯合入 FreeRTOS 线程检查、DPv2+ DORMANT 断开与 GDB `memory-map` 修复。
 
 | 补丁 | 来源 | 职责 |
 | --- | --- | --- |
-| `0002-stldr-flash-driver.patch` | 上游评审 9697，补丁集 8 | `stldr` 驱动在目标上执行 STM32CubeProgrammer Flash 加载器 |
 | `0003-stm32c5x-target.patch` | 上游评审 9699，补丁集 6 | 提供 `target/stm32c5x.cfg` |
 | `0004-emberprobe-c5-local-loaders.patch` | EmberProbe | 按 DEV_ID 使用内置加载器 |
+| `0008-upstream-stm32h5-support.patch` | 上游 `f113e062d`、`a879a793c`、`297a22c63`（含 `crc32_be`） | `stm32l4x` 支持 STM32H52/H53/H56/H57xx 与 `target/stm32h5x.cfg` |
+| `0009-upstream-stability-backports.patch` | 上游 `d5d7a8c98`、`26304d26f`、`46a16bf97`、`06d5ee1e0`、`d44415841` | FreeRTOS 异常任务数/缺符号防护、DPv2+ DORMANT 断开与 GDB `memory-map` 修复 |
 
 上游评审中的在线加载器方案没有进入该构建。运行时从 `scripts/flash_loaders/stm32c5/` 取用 ST `stm32c5xx-dfp` 2.1.0 的三个加载器，哈希由清单固定。
 
@@ -124,6 +127,6 @@ APM32F003 的主 Flash 基址、FMC 接口和选项字节与 `stm32f1x` 不同�
 
 ## 兼容性与验证边界
 
-GD32 E23x 和 VF103 沿用上游配置。CH32F20x、HPMicro、部分 APM32/AT32、STM32H5、Espressif 和 TI 系列仍需额外驱动。Nuvoton 厂商脚本使用过时的 DAP API，现有 `numicro` 驱动也无法据此确认 M23 支持。
+GD32 E23x 和 VF103 沿用上游 `gigadevice/` 下配置；STM32H5（H52/H53/H56/H57）、STM32H7RS、STM32N6、STM32U3/WBA 及 HPMicro XPI 均已随基础构建或上游回溯补丁进入内置运行时。CH32F20x、部分 APM32/AT32、STM32H503、Espressif Flash 算法和部分 TI 系列仍需额外驱动。Nuvoton 厂商脚本使用过时的 DAP API，现有 `numicro` 驱动也无法据此确认 M23 支持。
 
 `npm run check:openocd-bundle`、`test/openocd-target-bundle.test.js` 和 `test/openocd-installer.test.js` 检查包清单、源码摘要、原始内容、目标目录、安装发现和配置加载。Windows x64 与 WSL Ubuntu 26.04 下的 Linux x64 均已完成配置加载检查，配置加载检查覆盖目标、Flash Bank 和选定传输协议。检查以 `shutdown` 退出，不执行 `init`。真机支持须按 [HIL 流程](../../test/hil/README.md)单独验证。

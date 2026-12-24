@@ -1093,6 +1093,7 @@ module.exports = Object.freeze({
     "live.xrdapReadRecovering": "XR-DAP reads keep failing. Reconnecting to the probe and restarting sampling…",
     "live.xrdapReadFailed": "XR-DAP reads failed and automatic recovery was unsuccessful. Sampling stopped.",
     "live.xrdapProbeStopped": "The XR-DAP probe stopped sampling.",
+    "live.dcacheEnabled": "Target D-Cache is enabled: live reads bypass the cache and may show stale RAM values",
     "live.expandToSample": "Sampling starts when a watched variable is expanded",
     "live.notReady":
         'OpenOCD not ready: run "EmberProbe: Check OpenOCD Environment" from the command palette to check the environment or select a usable path',

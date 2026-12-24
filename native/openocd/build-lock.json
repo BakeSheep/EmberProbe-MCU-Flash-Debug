@@ -2,11 +2,11 @@
   "schemaVersion": 1,
   "image": "ilegeul/debian@sha256:bce3e1f8db63c5fe3ad382bfcaeb8b595214b90b45facf9170de96e2c76334e9",
   "imageTag": "amd64-10-xbb-v6.0.0",
-  "openocdRevision": "e5888bda38f4952e2ae92f7dc5b25fc9a2d1c2b3",
+  "openocdRevision": "782e24ef5b13175b0017570dd11424410bc8e4f5",
   "xpackRevision": "10eb7ea34d422bc3405d1b322952ef4a68c84cc4",
   "xpmVersion": "0.20.5",
   "submodules": {
-    "jimtcl": "5bac7c99ad65864c87da513e22e2f01703fa4e03",
+    "jimtcl": "d5243a25c488dfe751ef218828f13516e04ea2ba",
     "src/jtag/drivers/libjaylink": "5b9ab7b06249af69d349c3ce8b29e8769845071e"
   },
   "toolchains": {
@@ -64,15 +64,36 @@
   },
   "helperIntegrity": "sha512-WdpbzEqM3qiy+qv2OfYdlGZfK510GmeQ/gK6O3PonimZOOVTYk0pjxTHohlzK014j8fbDxGAmORRjCZxD+jyLQ==",
   "upstreamReviews": {
-    "0002-stldr-flash-driver.patch": {
-      "review": "https://review.openocd.org/c/openocd/+/9697/8",
-      "commit": "578e55ded6592c77cd04262ea3ce24e5853a6170",
-      "sha256": "9db535231a7a229f5057eaa217f931fb46899942d95b0c1e4eeb9d1d6930ffcc"
-    },
     "0003-stm32c5x-target.patch": {
       "review": "https://review.openocd.org/c/openocd/+/9699/6",
       "commit": "1f744cece76571a8dc5ac59f3024996227bb022a",
       "sha256": "9631a4d6c6269b3289aa48bcea015cfbcffc3fc20acc82c2f1ca8fcab4578dd9"
+    }
+  },
+  "upstreamBackports": {
+    "0008-upstream-stm32h5-support.patch": {
+      "commits": [
+        "456a5981af3e7e1984bc9cc5e94246be0adaa156",
+        "2cafd9ed0d0c246de7faa4ff71cd5de5605c8373",
+        "1029806741af86330588e2e485173dd749ba61ef",
+        "8a3ae2cb1f0b403dabc2c60ebb06bf238f3f285e",
+        "fdb0cc94e226275bd8f01b759a9e2eb83f0e362e",
+        "224334b1fadfdfaa44fd4bd8e84a0f24d14a186f",
+        "f113e062dd6bb390dbe81bdc60929bda8f8e5dfa",
+        "a879a793c025353ebcbc17b69125482a7e0a70bc",
+        "297a22c6392113dce29793c4234f46053e57e611"
+      ],
+      "sha256": "140e47e9f16a6e64b67da8de83bab2919fe0cacf6e9328d3ee0ba5a8bb5a0532"
+    },
+    "0009-upstream-stability-backports.patch": {
+      "commits": [
+        "d5d7a8c983ff80d13f0d21efe954de95e5eb7999",
+        "26304d26f4925abcef5748c80bc6bf77a2cc89fa",
+        "46a16bf97c18a51227fa5ef01822d290b62448b3",
+        "06d5ee1e0e7529998e8537b776c2335d641d4110",
+        "d44415841895cfecd2fc7015b1e8e47021cd9d1b"
+      ],
+      "sha256": "c9c688149d0544692982a692a40c70db31e07d9b21d55e03248d8ab766b832f3"
     }
   }
 }

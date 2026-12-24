@@ -57,6 +57,13 @@ function normalizeCmsisDapQuirk(value = "auto") {
     throw connectionError("CMSIS_DAP_QUIRK_INVALID", 'CMSIS-DAP quirk mode must be "auto", "enable", or "disable"');
 }
 
+/** @param {unknown} [value] */
+function normalizeDapPowerDownOnExit(value = false) {
+    if (value === undefined || value === null || value === "") return false;
+    if (typeof value === "boolean") return value;
+    throw connectionError("DAP_POWER_DOWN_INVALID", "dapPowerDownOnExit must be a boolean");
+}
+
 function isJlink(config) {
     return config.adapterFamily === "jlink" || /(?:^|\/)jlink\.cfg$/i.test(config.probe || config.debugger || "");
 }
@@ -73,7 +80,8 @@ function probeFamily(config) {
     if (/(?:^|\/)cmsis-dap\.cfg$/i.test(probe)) return "cmsis-dap";
     if (/(?:^|\/)stlink(?:-v[123])?\.cfg$/i.test(probe)) return "stlink";
     const driver = probe.replace(/^.*\//, "").replace(/\.cfg$/i, "");
-    if (["xds110", "nulink", "ft232r", "kitprog", "vsllink", "ti-icdi"].includes(driver)) return driver;
+    if (["xds110", "nulink", "ft232r", "kitprog", "vsllink", "ti-icdi", "ch347", "cklink"].includes(driver))
+        return driver;
     return "";
 }
 
@@ -129,23 +137,25 @@ function serialMatches(device, serial) {
 function resolveProbeConnection(config, inventory = { devices: [], available: false }) {
     const profile = config.profile;
     const cmsisDapQuirk = normalizeCmsisDapQuirk(config.cmsisDapQuirk);
-    /** @type {ReturnType<typeof connectionIdentity> & {deviceId: string, selection: any, adapterSerial?: string, adapterBackend?: string, cmsisDapQuirk?: string, selectionIdentity?: any}} */
+    const dapPowerDownOnExit = normalizeDapPowerDownOnExit(config.dapPowerDownOnExit);
+    /** @type {ReturnType<typeof connectionIdentity> & {deviceId: string, selection: any, adapterSerial?: string, adapterBackend?: string, cmsisDapQuirk?: string, dapPowerDownOnExit?: boolean, selectionIdentity?: any}} */
     const result = {
         ...connectionIdentity(config),
+        ...(dapPowerDownOnExit ? { dapPowerDownOnExit: true } : {}),
         deviceId: "",
         selection: {
             probe: "explicit",
             transport: config.transport && config.transport !== "auto" ? "explicit" : "script-default"
         }
     };
-    // stm32c5x.cfg shuts OpenOCD down under HLA; report it before the session starts.
+    // stm32c5x/h5x/n6x.cfg shut OpenOCD down under HLA; report it before the session starts.
     const hla = profile
         ? profile.driver === "hla"
         : config.adapterFamily === "hla" || /(?:^|\/)stlink-hla\.cfg$/i.test(result.probe);
-    if (hla && /(?:^|\/)stm32c5x\.cfg$/i.test(result.target))
+    if (hla && /(?:^|\/)stm32(?:c5|h5|n6)x\.cfg$/i.test(result.target))
         throw connectionError(
             "PROBE_HLA_UNSUPPORTED",
-            "STM32C5 cannot be debugged through an HLA adapter; use interface/stlink.cfg for ST-Link",
+            `${result.target} cannot be debugged through an HLA adapter; use interface/stlink.cfg for ST-Link`,
             { target: result.target, probe: result.probe }
         );
     // Network, local and unverified adapters keep OpenOCD's own selection; an explicit serial is still passed.
@@ -339,7 +349,7 @@ function windowsHidOnly(device) {
 // Only targets already recognized by autoDetect; do not infer architecture from a probe's name.
 function isKnownCortexM(target) {
     if (/^(?:artery|gigadevice|geehy|wch)\//.test(target)) return targetArch(target) === "arm";
-    return /^(?:stm32(?:c[05]|f[012347]|g[04]|h7|l[0145]|u[05]|wba?|wl)x?|geehy\/apm32f[014]x|gd32e23x|nordic\/nrf5[12]|rp2040)\.cfg$/.test(
+    return /^(?:stm32(?:c[05]|f[012347]|g[04]|h(?:5|7(?:rs)?)|l[0145]|n6|u[035]|wba[256]?|wb|wl)x?|geehy\/apm32f[014]x|gd32e23x|nordic\/nrf5[12]|rp2040|ti\/mspm0|silabs\/xg2[1345689]|holtek\/ht32f4x|numicro|max326(?:50|55|60|62|66))\.cfg$/.test(
         target
     );
 }
@@ -349,6 +359,7 @@ module.exports = {
     normalizeProbeSerial,
     normalizeAdapterSpeed,
     normalizeCmsisDapQuirk,
+    normalizeDapPowerDownOnExit,
     isJlink,
     probeFamily,
     connectionIdentity,

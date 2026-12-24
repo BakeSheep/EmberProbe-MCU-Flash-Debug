@@ -1,29 +1,18 @@
-diff --git a/src/flash/nor/driver.h b/src/flash/nor/driver.h
-index 598394c..c286b9e 100644
---- a/src/flash/nor/driver.h
-+++ b/src/flash/nor/driver.h
-@@ -242,6 +242,7 @@ extern const struct flash_driver aduc702x_flash;
- extern const struct flash_driver aducm360_flash;
- extern const struct flash_driver ambiqmicro_flash;
- extern const struct flash_driver artery_flash;
-+extern const struct flash_driver artery_dual_flash;
- extern const struct flash_driver at91sam3_flash;
- extern const struct flash_driver at91sam4_flash;
- extern const struct flash_driver at91sam4l_flash;
-diff --git a/src/flash/nor/drivers.c b/src/flash/nor/drivers.c
-index 6e68a00..b8b9672 100644
---- a/src/flash/nor/drivers.c
-+++ b/src/flash/nor/drivers.c
-@@ -21,6 +21,7 @@ static const struct flash_driver * const flash_drivers[] = {
- 	&aducm360_flash,
- 	&ambiqmicro_flash,
- 	&artery_flash,
-+	&artery_dual_flash,
- 	&at91sam3_flash,
- 	&at91sam4_flash,
- 	&at91sam4l_flash,
+From b6dba68479a956eb8e082592f3c26a30698c4353 Mon Sep 17 00:00:00 2001
+From: EmberProbe contributors <emberprobe@example.invalid>
+Date: Thu, 24 Dec 2026 12:32:19 +0800
+Subject: [PATCH] flash/nor: add artery_dual flash driver for
+ AT32F403A/407/435/437
+
+---
+ src/flash/nor/artery.c  | 219 ++++++++++++++++++++++++++++++++++++++--
+ src/flash/nor/artery.h  |   2 +
+ src/flash/nor/driver.h  |   1 +
+ src/flash/nor/drivers.c |   1 +
+ 4 files changed, 213 insertions(+), 10 deletions(-)
+
 diff --git a/src/flash/nor/artery.c b/src/flash/nor/artery.c
-index 797d60d..e0620f9 100644
+index 797d60de5..e0620f99d 100644
 --- a/src/flash/nor/artery.c
 +++ b/src/flash/nor/artery.c
 @@ -1163,13 +1163,37 @@ FLASH_BANK_COMMAND_HANDLER(artery_flash_bank_command)
@@ -293,7 +282,7 @@ index 797d60d..e0620f9 100644
 +	.free_driver_priv = default_flash_free_driver_priv,
 +};
 diff --git a/src/flash/nor/artery.h b/src/flash/nor/artery.h
-index dcfa70a..2e7a675 100644
+index dcfa70a6e..2e7a67587 100644
 --- a/src/flash/nor/artery.h
 +++ b/src/flash/nor/artery.h
 @@ -63,10 +63,12 @@ struct artery_part_info {
@@ -309,3 +298,27 @@ index dcfa70a..2e7a675 100644
  	uint32_t idcode;
  	const struct artery_part_info *part_info;
  };
+diff --git a/src/flash/nor/driver.h b/src/flash/nor/driver.h
+index 0951ecde6..06eb96f9e 100644
+--- a/src/flash/nor/driver.h
++++ b/src/flash/nor/driver.h
+@@ -259,6 +259,7 @@ extern const struct flash_driver aducm360_flash;
+ extern const struct flash_driver am13_flash;
+ extern const struct flash_driver ambiqmicro_flash;
+ extern const struct flash_driver artery_flash;
++extern const struct flash_driver artery_dual_flash;
+ extern const struct flash_driver at91sam3_flash;
+ extern const struct flash_driver at91sam4_flash;
+ extern const struct flash_driver at91sam4l_flash;
+diff --git a/src/flash/nor/drivers.c b/src/flash/nor/drivers.c
+index 728a81419..21adc6409 100644
+--- a/src/flash/nor/drivers.c
++++ b/src/flash/nor/drivers.c
+@@ -22,6 +22,7 @@ static const struct flash_driver * const flash_drivers[] = {
+ 	&am13_flash,
+ 	&ambiqmicro_flash,
+ 	&artery_flash,
++	&artery_dual_flash,
+ 	&at91sam3_flash,
+ 	&at91sam4_flash,
+ 	&at91sam4l_flash,

@@ -34,7 +34,26 @@ const USB_PROFILES = Object.freeze({
     ft232r: { family: "ft232r", label: "FT232R", serial: true, ids: [[0x0403, 0x6001]] },
     // KitProg opens the bulk interface without a serial filter, even when adapter serial is configured.
     kitprog: { family: "kitprog", label: "KitProg", serial: false, ids: [[0x04b4, 0xf139]] },
-    vsllink: { family: "vsllink", label: "VSLLINK", serial: true, ids: [[0x0483, 0xa038]] }
+    vsllink: { family: "vsllink", label: "VSLLINK", serial: true, ids: [[0x0483, 0xa038]] },
+    ch347: {
+        family: "ch347",
+        label: "CH347",
+        serial: true,
+        ids: [
+            [0x1a86, 0x55dd],
+            [0x1a86, 0x55de],
+            [0x1a86, 0x55e7]
+        ]
+    },
+    cklink: {
+        family: "cklink",
+        label: "CK-Link",
+        serial: true,
+        ids: [
+            [0x42bf, 0xb210],
+            [0x32bf, 0xb210]
+        ]
+    }
 });
 const LOCAL_DRIVERS = new Set([
     "dummy",
@@ -176,7 +195,19 @@ function createProbeProfile(driver, events = [], probe = "") {
 }
 
 const GROUPS = [
-    ...new Set(["adapter", "hla", "cmsis-dap", "ftdi", "ft232r", "st-link", "vsllink", "kitprog", ...LOCAL_DRIVERS])
+    ...new Set([
+        "adapter",
+        "hla",
+        "cmsis-dap",
+        "ftdi",
+        "ft232r",
+        "st-link",
+        "vsllink",
+        "kitprog",
+        "ch347",
+        "cklink",
+        ...LOCAL_DRIVERS
+    ])
 ];
 const ALIASES = {
     hla_layout: "hla layout",

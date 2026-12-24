@@ -16,7 +16,11 @@ const { createOpenOcdAgentFlashHandlers } = require("../../hardware/openocdFlash
 const { isTcpBackend } = require("../../hardware/probeSpeedPolicy");
 const { clampSamplingIntervalMs } = require("../../samplingFrequency");
 const openocdScripts = require("../../openocdScripts");
-const { normalizeAdapterSpeed, normalizeCmsisDapQuirk } = require("../../hardware/probeConnection");
+const {
+    normalizeAdapterSpeed,
+    normalizeCmsisDapQuirk,
+    normalizeDapPowerDownOnExit
+} = require("../../hardware/probeConnection");
 const { detectWorkspace } = require("../../autoDetect");
 const { prepareXrDapConnection, xrDapSessionConfig } = require("../../xrdapControllerHelper");
 const { withXrDapTarget } = require("../../services/xrdapTargetSession");
@@ -26,6 +30,7 @@ const OPENOCD_SETTING_KEYS = Object.freeze([
     "transport",
     "adapterSpeedKhz",
     "cmsisDapQuirk",
+    "dapPowerDownOnExit",
     "samplingAdapterSpeedKhz"
 ]);
 
@@ -228,6 +233,11 @@ function createOpenOcdSamplingFacet(host, currentConfig, sessionCtor) {
                 port,
                 intervalMs: clampSamplingIntervalMs(ctx.intervalMs, ctx.fallbackIntervalMs ?? 100)
             };
+        },
+        startupNotices(session) {
+            const stats = session?.stats?.();
+            if (!stats?.dcacheEnabled) return [];
+            return [{ key: "live.dcacheEnabled" }];
         },
         createSession(options, handlers, SessionCtor) {
             const Ctor = sessionCtor(SessionCtor);
@@ -434,6 +444,7 @@ function createOpenOcdBackend(host, modules) {
             if (key === "rtos") return openocdScripts.normalizeRtos(value);
             if (key === "adapterSpeedKhz") return normalizeAdapterSpeed(value);
             if (key === "cmsisDapQuirk") return normalizeCmsisDapQuirk(value);
+            if (key === "dapPowerDownOnExit") return normalizeDapPowerDownOnExit(value);
             return value;
         },
         exclusivity: {

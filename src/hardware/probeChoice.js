@@ -7,7 +7,9 @@ const DEFAULT_CONFIGS = Object.freeze({
     "cmsis-dap": "cmsis-dap.cfg",
     stlink: "stlink.cfg",
     xds110: "xds110.cfg",
-    nulink: "nulink.cfg"
+    nulink: "nulink.cfg",
+    ch347: "ch347.cfg",
+    cklink: "cklink.cfg"
 });
 
 function errorSummary(error) {

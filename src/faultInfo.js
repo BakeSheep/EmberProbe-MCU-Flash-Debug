@@ -238,6 +238,7 @@ async function readFaultInfo(options) {
         adapterSerial: options.adapterSerial,
         adapterBackend: options.adapterBackend,
         cmsisDapQuirk: options.cmsisDapQuirk,
+        dapPowerDownOnExit: options.dapPowerDownOnExit,
         targetCheck: options.targetCheck,
         adapterSpeedKhz: options.adapterSpeedKhz,
         inventory: options.inventory,

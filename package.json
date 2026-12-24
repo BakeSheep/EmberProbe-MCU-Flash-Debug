@@ -339,6 +339,13 @@
             "description": "仅用于 CMSIS-DAP 探针的 OpenOCD 兼容模式（cmsis-dap quirk）。auto 保持脚本默认行为，enable 启用兼容模式并关闭多包流水线，disable 关闭兼容模式。 / OpenOCD compatibility mode (cmsis-dap quirk) for CMSIS-DAP probes. auto keeps the script default, enable turns on compatibility mode and disables multi-packet pipelining, and disable turns off compatibility mode.",
             "order": 4
           },
+          "emberprobe.dapPowerDownOnExit": {
+            "type": "boolean",
+            "default": false,
+            "scope": "resource",
+            "description": "OpenOCD 退出时自动下电 ARM DAP 调试域（-power-down-on-exit），便于低功耗目标在断开后进入 Stop/Standby 睡眠。旧版外部 OpenOCD 不支持该选项时会自动忽略。 / Power down ARM DAP debug domains when OpenOCD exits (-power-down-on-exit) so low-power targets can enter Stop/Standby sleep after disconnecting. Ignored automatically on older external OpenOCD builds.",
+            "order": 5
+          },
           "emberprobe.rtos": {
             "type": "string",
             "enum": [
@@ -1480,12 +1487,14 @@
     "dist/svdWorker.js",
     "resources/openocd-targets-manifest.json",
     "native/openocd/0001-emberprobe-read-scatter.patch",
-    "native/openocd/0002-stldr-flash-driver.patch",
     "native/openocd/0003-stm32c5x-target.patch",
     "native/openocd/0004-emberprobe-c5-local-loaders.patch",
     "native/openocd/0005-gd32f30x-dual-bank.patch",
     "native/openocd/0006-artery-dual-bank.patch",
     "native/openocd/0007-cmsis-dap-tcp.patch",
+    "native/openocd/0008-upstream-stm32h5-support.patch",
+    "native/openocd/0009-upstream-stability-backports.patch",
+    "native/openocd/0010-emberprobe-tcl-noecho.patch",
     "native/openocd/build-lock.json",
     "native/openocd/build.sh",
     "native/openocd/prepare-build.js",

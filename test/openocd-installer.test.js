@@ -361,22 +361,22 @@ const {
             if (/^artery\/at32f43?x-1024\.cfg$/.test(name)) {
                 assert.match(
                     output,
-                    /name\s+at32f4x\.flash0\s+driver\s+artery_dual\s+base\s+0x0*8000000\s+size\s+0x80000\b/i
+                    /name\s+\{?at32f4x\.flash0\}?\s+driver\s+artery_dual\s+base\s+0x0*8000000\s+size\s+0x80000\b/i
                 );
                 assert.match(
                     output,
-                    /name\s+at32f4x\.flash1\s+driver\s+artery_dual\s+base\s+0x0*8080000\s+size\s+0x80000\b/i
+                    /name\s+\{?at32f4x\.flash1\}?\s+driver\s+artery_dual\s+base\s+0x0*8080000\s+size\s+0x80000\b/i
                 );
             }
             if (target.options?.FLASH_KIB) {
                 assert.match(
                     output,
-                    /name\s+gd32f30x\.flash0\s+driver\s+gd32f30x\s+base\s+0x0*8000000\s+size\s+0x80000\b/i
+                    /name\s+\{?gd32f30x\.flash0\}?\s+driver\s+gd32f30x\s+base\s+0x0*8000000\s+size\s+0x80000\b/i
                 );
                 assert.match(
                     output,
                     new RegExp(
-                        `name\\s+gd32f30x\\.flash1\\s+driver\\s+gd32f30x\\s+base\\s+0x0*8080000\\s+size\\s+0x${(
+                        `name\\s+\\{?gd32f30x\\.flash1\\}?\\s+driver\\s+gd32f30x\\s+base\\s+0x0*8080000\\s+size\\s+0x${(
                             (target.options.FLASH_KIB - 512) *
                             1024
                         ).toString(16)}\\b`,

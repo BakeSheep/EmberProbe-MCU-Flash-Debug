@@ -190,12 +190,13 @@ const { ChipInfoService } = require("../src/services/chipInfoService");
                     "sampling reuses the reset-event speed cap wrapper"
                 );
                 const polling = args.find((arg) => arg.includes("poll_interval"));
-                assert.strictEqual(!!polling, mode === "standalone" && backendKind === "tcp");
+                assert.strictEqual(!!polling, mode === "standalone");
                 if (polling) {
                     assert(polling.includes("info commands poll_interval"));
                     assert(polling.includes("poll_interval 500"));
                     assert(args.indexOf(polling) > args.indexOf("init"));
                 }
+                assert(!args.some((arg) => arg.includes("-power-down-on-exit")));
                 assert.strictEqual(
                     session.options.adapterSpeedKhz,
                     100,
@@ -209,6 +210,16 @@ const { ChipInfoService } = require("../src/services/chipInfoService");
         { code: "PROBE_NOT_FOUND" }
     );
     assert(captured.at(-1).includes("adapter speed 100"), "flash retains the general clock");
+    const powerDownSession = new live.ManagedOpenOcdSession(
+        { ...options, mode: "standalone", dapPowerDownOnExit: true },
+        {}
+    );
+    await assert.rejects(powerDownSession.start(), { code: "PROBE_NOT_FOUND" });
+    const powerDownArgs = captured.at(-1);
+    const powerDownCmd = powerDownArgs.find((arg) => arg.includes("-power-down-on-exit"));
+    assert(powerDownCmd && powerDownCmd.includes("info commands dap") && powerDownCmd.includes("dap names"));
+    assert(powerDownArgs.indexOf(powerDownCmd) > powerDownArgs.indexOf("/scripts/target/stm32f4x.cfg"));
+    assert(powerDownArgs.indexOf(powerDownCmd) < powerDownArgs.indexOf("init"));
     for (const operation of ["chip-read", "pause", "continue", "reset", "fault-read"]) {
         const coordinator = new ProbeCoordinator();
         const lease = coordinator.acquire("chipInfo");

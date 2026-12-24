@@ -526,6 +526,46 @@ async function close({ fake, session }) {
             await close(f);
         }
     }
+    const { DCACHE_PROBE_CMD, parseDcacheProbe } = require("../src/openocdProcess");
+    assert.deepStrictEqual(
+        parseDcacheProbe(
+            "EP_DCACHE:0x00070200:L1 I-Cache: line length 32, associativity 4, num sets 128, cache size 16 KBytes\n" +
+                "L1 D-Cache: line length 32, associativity 4, num sets 128, cache size 16 KBytes\n"
+        ),
+        { enabled: true, sizeKb: 16 }
+    );
+    assert.deepStrictEqual(
+        parseDcacheProbe(
+            "EP_DCACHE:0x00060200:L1 D-Cache: line length 32, associativity 4, num sets 128, cache size 16 KBytes\n"
+        ),
+        { enabled: false, sizeKb: null }
+    );
+    assert.deepStrictEqual(parseDcacheProbe("EP_DCACHE:NONE"), { enabled: false, sizeKb: null });
+    assert.deepStrictEqual(parseDcacheProbe(""), { enabled: false, sizeKb: null });
+
+    const dcache = await fixture();
+    try {
+        const execute = dcache.fake._execute.bind(dcache.fake);
+        let reply =
+            "EP_DCACHE:0x00070200:L1 D-Cache: line length 32, associativity 4, num sets 128, cache size 32 KBytes";
+        dcache.fake._execute = (cmd) => (cmd === DCACHE_PROBE_CMD ? { ok: true, response: reply } : execute(cmd));
+        await dcache.session._detectDcache();
+        assert.strictEqual(dcache.session.stats().dcacheEnabled, true);
+        assert.strictEqual(dcache.session.stats().dcacheSizeKb, 32);
+
+        reply = "EP_DCACHE:0x00020200:L1 D-Cache: line length 32, associativity 4, num sets 128, cache size 32 KBytes";
+        await dcache.session._detectDcache();
+        assert.strictEqual(dcache.session.stats().dcacheEnabled, false);
+        assert.strictEqual(dcache.session.stats().dcacheSizeKb, null);
+
+        dcache.session.tcl.rpcTimeoutMs = 30;
+        dcache.fake.timeoutNext = true;
+        await dcache.session._detectDcache();
+        assert.strictEqual(dcache.session.stats().dcacheEnabled, false);
+        assert.strictEqual(dcache.session.connectionFailed, false, "lost D-Cache probe is non-fatal");
+    } finally {
+        await close(dcache);
+    }
     console.log("Sampling scatter detection, limits, fallback and guard tests passed");
 })().catch((error) => {
     console.error(error);

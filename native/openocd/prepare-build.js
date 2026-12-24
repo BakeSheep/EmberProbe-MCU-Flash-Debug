@@ -58,21 +58,22 @@ function prepare(assets, cache) {
             anchor +
                 `
       # EmberProbe locked scatter hook
+      git -C "\${XBB_SOURCES_FOLDER_PATH}/\${openocd_src_folder_name}" fetch --depth 1 origin ${lock.openocdRevision} || true
+      git -C "\${XBB_SOURCES_FOLDER_PATH}/\${openocd_src_folder_name}" checkout --detach ${lock.openocdRevision}
       test "$(git -C "\${XBB_SOURCES_FOLDER_PATH}/\${openocd_src_folder_name}" rev-parse HEAD)" = ${lock.openocdRevision}
       if ! grep -q 'int mem_ap_read_scatter(' "\${XBB_SOURCES_FOLDER_PATH}/\${openocd_src_folder_name}/src/target/arm_adi_v5.c"; then
         (cd "\${XBB_SOURCES_FOLDER_PATH}/\${openocd_src_folder_name}";
           git apply --check "\${XBB_BUILD_ROOT_PATH}/patches/emberprobe-scatter.git.patch"
           git apply "\${XBB_BUILD_ROOT_PATH}/patches/emberprobe-scatter.git.patch")
       fi
-      # EmberProbe locked STM32C5 hook: stldr driver, stm32c5x.cfg, bundled loaders
-      if [ ! -e "\${XBB_SOURCES_FOLDER_PATH}/\${openocd_src_folder_name}/src/flash/nor/stldr.c" ]; then
+      # EmberProbe locked STM32C5 hook: stm32c5x.cfg and bundled loaders (stldr is upstream in 782e24ef5)
+      if [ ! -e "\${XBB_SOURCES_FOLDER_PATH}/\${openocd_src_folder_name}/tcl/target/stm32c5x.cfg" ]; then
         (cd "\${XBB_SOURCES_FOLDER_PATH}/\${openocd_src_folder_name}";
-          for patch in stldr stm32c5x c5-loaders; do
+          for patch in stm32c5x c5-loaders; do
             git apply --check "\${XBB_BUILD_ROOT_PATH}/patches/emberprobe-\${patch}.git.patch"
             git apply "\${XBB_BUILD_ROOT_PATH}/patches/emberprobe-\${patch}.git.patch"
           done
-          # New files must be tracked so the corresponding-source export (git ls-files) includes them.
-          git add --intent-to-add src/flash/nor/stldr.c tcl/target/stm32c5x.cfg)
+          git add --intent-to-add tcl/target/stm32c5x.cfg)
       fi
       # EmberProbe GD32F30x dual-bank driver
       if ! grep -q 'const struct flash_driver gd32f30x_flash =' "\${XBB_SOURCES_FOLDER_PATH}/\${openocd_src_folder_name}/src/flash/nor/stm32f1x.c"; then
@@ -91,6 +92,15 @@ function prepare(assets, cache) {
         (cd "\${XBB_SOURCES_FOLDER_PATH}/\${openocd_src_folder_name}";
           git apply --check "\${XBB_BUILD_ROOT_PATH}/patches/emberprobe-cmsis-dap-tcp.git.patch"
           git apply "\${XBB_BUILD_ROOT_PATH}/patches/emberprobe-cmsis-dap-tcp.git.patch")
+      fi
+      # Upstream STM32H5 and stability backports
+      if [ ! -e "\${XBB_SOURCES_FOLDER_PATH}/\${openocd_src_folder_name}/tcl/target/stm32h5x.cfg" ]; then
+        (cd "\${XBB_SOURCES_FOLDER_PATH}/\${openocd_src_folder_name}";
+          for patch in stm32h5 stability-backports tcl-noecho; do
+            git apply --check "\${XBB_BUILD_ROOT_PATH}/patches/emberprobe-\${patch}.git.patch"
+            git apply "\${XBB_BUILD_ROOT_PATH}/patches/emberprobe-\${patch}.git.patch"
+          done
+          git add --intent-to-add tcl/target/stm32h5x.cfg tcl/board/st/nucleo_h5.cfg)
       fi
 `
         );
@@ -198,16 +208,17 @@ function packageApplication(application, output, platform, identity) {
 }
 
 // The offline recipe uses the original pinned dependency binaries and rebuilds OpenOCD,
-// Jim Tcl and libjaylink. Distinguish it from a full XBB image build in both archives.
+// Jim Tcl and libjaylink from the locked upstream snapshot. Distinguish it from a full XBB image build.
 function rebuild(base, staging, output) {
     const { buildIdentity, PATCHES } = require("../../scripts/openocd-bundle");
     const identity = buildIdentity(repo, true);
-    const previous = JSON.parse(fs.readFileSync(path.join(staging, "source-manifest.json"), "utf8"));
-    assert.deepStrictEqual(
-        previous.identity.patches,
-        Object.fromEntries(PATCHES.slice(0, 6).map((name) => [name, identity.patches[name]]))
-    );
-    assert.deepStrictEqual(PATCHES.slice(6), ["0007-cmsis-dap-tcp.patch"]);
+    assert.strictEqual(identity.openocdRevision, lock.openocdRevision);
+    assert.ok(PATCHES.length > 0, "Expected reviewed OpenOCD patches");
+    for (const file of fs.readdirSync(path.join(staging, "recipes"))) {
+        if (/^\d{4}-.*\.patch$/.test(file) && !PATCHES.includes(file))
+            fs.rmSync(path.join(staging, "recipes", file), { force: true });
+    }
+    fs.rmSync(path.join(staging, "runtime-script-overrides"), { recursive: true, force: true });
     fs.copyFileSync(path.join(__dirname, "rebuild.sh"), path.join(staging, "recipes/rebuild.sh"));
     packageApplication(path.join(base, "linux"), output, "linux-x64", identity);
     packageApplication(path.join(base, "win"), output, "win32-x64", identity);

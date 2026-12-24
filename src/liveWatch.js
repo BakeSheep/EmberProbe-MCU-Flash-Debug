@@ -31,6 +31,8 @@ const { targetCheckMonitor } = require("./chip/targetIdentity");
 const {
     OpenOcdProcess,
     managedServerLaunch,
+    findFreePort,
+    detectDcache,
     isFatalProbeLog,
     isTransportProbeFailure,
     isTentativeBoostRecoverableLog
@@ -60,21 +62,6 @@ const MAX_SCATTER_SEGMENTS = 64;
 const MAX_SCATTER_BYTES = 4096;
 const MAX_SCATTER_READ_GAP_BYTES = 4;
 const MAX_READ_BATCH_CACHE_ENTRIES = 8;
-
-// Lets the OS pick a free ephemeral port. OpenOCD's Tcl port has no authentication, so a fixed port would let any local
-// process connect during sampling and issue halt/write_memory; pick a random one unless a port is configured.
-function findFreePort() {
-    return new Promise((resolve) => {
-        const server = net.createServer();
-        server.unref();
-        server.once("error", () => resolve(0));
-        server.listen(0, "127.0.0.1", () => {
-            const address = server.address();
-            const port = address && typeof address === "object" ? address.port : 0;
-            server.close(() => resolve(port));
-        });
-    });
-}
 
 class ManagedOpenOcdSession {
     // options: { executable, probe, target, cwd, port, gdbPort, intervalMs, mode }
@@ -139,6 +126,8 @@ class ManagedOpenOcdSession {
         this._startCompleted = false;
         this.scatterReads = false;
         this._scatterFailures = 0;
+        this.dcacheEnabled = false;
+        this.dcacheSizeKb = null;
         this.ramSectionRanges = [];
         this.targetIntervalMs = clampSamplingIntervalMs(this.options.intervalMs, 100);
         this.effectiveIntervalMs = Math.max(100, this.targetIntervalMs);
@@ -562,6 +551,8 @@ class ManagedOpenOcdSession {
             consumers,
             noEchoResponses: this.tcl.noEchoResponses,
             scatterReads: this.scatterReads,
+            dcacheEnabled: this.dcacheEnabled,
+            dcacheSizeKb: this.dcacheSizeKb,
             p95DurationMs: Number(p95.toFixed(2)),
             missedDeadlines: this._missedDeadlines,
             pauseReason: this._pauseReason,
@@ -752,6 +743,7 @@ class ManagedOpenOcdSession {
                         this.tcl.release();
                         this.samplingRecovery.confirm(targetCheck.observed);
                         await this._detectScatter();
+                        if (!this.samplingRecovery.pending) await this._detectDcache();
                         await this._ensureTclConnected();
                         const frameDurationMs = this._speedTuner.shouldTuneAtStart(this.watch)
                             ? await this._speedTuner.tune(this)
@@ -1057,6 +1049,12 @@ class ManagedOpenOcdSession {
             // command also refuses before the target is examined, so ask once more after a good cycle.
             this._scatterRecheck = String(error?.message || "").startsWith("EMBERPROBE_SCATTER_UNSUPPORTED");
         }
+    }
+
+    async _detectDcache() {
+        const { enabled, sizeKb } = await detectDcache(this.tcl, this.options);
+        this.dcacheEnabled = enabled;
+        this.dcacheSizeKb = sizeKb;
     }
 
     _sendReadCommand(cmd, guard) {

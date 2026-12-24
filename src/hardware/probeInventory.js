@@ -34,9 +34,9 @@ const USB_INVENTORY = WINDOWS_INVENTORY.replace(
     // Querying properties for keyboards, mice and cameras can exhaust the bounded query budget, so only
     // unmatched USB roots get one batched iProduct query (CMSIS-DAP clones often have generic Windows names).
     `$prefixes = @{};
-$pattern = 'j[- ]?link|cmsis[- _]?dap|daplink|mcu[- ]?link|picoprobe|st[- ]?link|xds[- ]?110|nu[- ]?link|kitprog|versaloon|vsllink|icdi';
+$pattern = 'j[- ]?link|cmsis[- _]?dap|daplink|mcu[- ]?link|picoprobe|st[- ]?link|xds[- ]?110|nu[- ]?link|kitprog|versaloon|vsllink|icdi|ch347|ck[- ]?link';
 foreach ($d in $devices) {
- if ($d.InstanceId -match '^(USB|HID)\\\\VID_(1366&PID_[0-9A-F]{4}|0D28&PID_0204|C251&PID_(F001|F002|2722|2750)|0483&PID_(374[48BDEF]|375[23457]|A038)|0451&PID_(BEF3|BEF4)|1CBE&PID_(02A5|00FD)|0416&PID_(511[B-D]|520[01])|04B4&PID_F139)' -or $d.FriendlyName -match $pattern) {
+ if ($d.InstanceId -match '^(USB|HID)\\\\VID_(1366&PID_[0-9A-F]{4}|0D28&PID_0204|C251&PID_(F001|F002|2722|2750)|0483&PID_(374[48BDEF]|375[23457]|A038)|0451&PID_(BEF3|BEF4)|1CBE&PID_(02A5|00FD)|0416&PID_(511[B-D]|520[01])|04B4&PID_F139|1A86&PID_(55DD|55DE|55E7)|(32|42)BF&PID_B210)' -or $d.FriendlyName -match $pattern) {
   if ($d.InstanceId -match '^(USB|HID)\\\\(VID_[0-9A-F]{4}&PID_[0-9A-F]{4})') { $prefixes[$Matches[2]] = $true }
  }
 };
@@ -90,6 +90,8 @@ function usbFamily(vid, pid, name) {
             return profile.family;
     if (/\bxds[- ]?110/i.test(name)) return "xds110";
     if (/\bnu[- ]?link/i.test(name)) return "nulink";
+    if (/\bch347/i.test(name)) return "ch347";
+    if (/\bck[- ]?link/i.test(name)) return "cklink";
     return "";
 }
 
@@ -285,7 +287,12 @@ function parseWindowsInventory(text, family = "jlink", vidPid = []) {
                 : usbFamily(group.vid, group.pid, [row.name, row.reportedName].filter(Boolean).join("\n"));
         if (classified) group.family = classified;
         for (const name of [row.name, row.reportedName])
-            if (name && /j[- ]?link|cmsis|daplink|st[- ]?link|xds|nu[- ]?link|kitprog|versaloon|vsllink/i.test(name)) {
+            if (
+                name &&
+                /j[- ]?link|cmsis|daplink|st[- ]?link|xds|nu[- ]?link|kitprog|versaloon|vsllink|ch347|ck[- ]?link/i.test(
+                    name
+                )
+            ) {
                 group.name = name;
                 break;
             }

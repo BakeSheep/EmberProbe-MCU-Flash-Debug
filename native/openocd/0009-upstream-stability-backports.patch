@@ -1,0 +1,271 @@
+From 681513c1ebdbed6703786c902c2225b842a22b75 Mon Sep 17 00:00:00 2001
+From: EmberProbe contributors <emberprobe@example.invalid>
+Date: Thu, 24 Dec 2026 12:32:45 +0800
+Subject: [PATCH] backport: FreeRTOS guards, DPv2+ dormant disconnect and GDB
+ memory-map
+
+Backports upstream OpenOCD commits:
+- d5d7a8c983ff80d13f0d21efe954de95e5eb7999
+- 26304d26f4925abcef5748c80bc6bf77a2cc89fa
+- 46a16bf97c18a51227fa5ef01822d290b62448b3
+- 06d5ee1e0e7529998e8537b776c2335d641d4110
+- d44415841895cfecd2fc7015b1e8e47021cd9d1b
+---
+ src/flash/nor/core.c    |  7 ++++--
+ src/flash/nor/core.h    |  9 ++++++--
+ src/rtos/freertos.c     | 24 +++++++++++++++++----
+ src/server/gdb_server.c | 10 ++++-----
+ src/target/adi_v5_swd.c | 48 ++++++++++++++++++++++++++++++-----------
+ src/target/arm_adi_v5.h |  3 +++
+ 6 files changed, 76 insertions(+), 25 deletions(-)
+
+diff --git a/src/flash/nor/core.c b/src/flash/nor/core.c
+index d8c7d5c15..6f0faac4b 100644
+--- a/src/flash/nor/core.c
++++ b/src/flash/nor/core.c
+@@ -202,12 +202,15 @@ struct flash_bank *get_flash_bank_by_num_noprobe(unsigned int num)
+ 	return NULL;
+ }
+ 
+-unsigned int flash_get_bank_count(void)
++unsigned int flash_get_bank_count(const struct target *target)
+ {
+ 	struct flash_bank *p;
+ 	unsigned int i = 0;
+-	for (p = flash_banks; p; p = p->next)
++	for (p = flash_banks; p; p = p->next) {
++		if (target && p->target != target)
++			continue;
+ 		i++;
++	}
+ 	return i;
+ }
+ 
+diff --git a/src/flash/nor/core.h b/src/flash/nor/core.h
+index d58dcb80f..33aadc91b 100644
+--- a/src/flash/nor/core.h
++++ b/src/flash/nor/core.h
+@@ -194,8 +194,13 @@ int flash_write(struct target *target,
+  */
+ void flash_set_dirty(void);
+ 
+-/** @returns The number of flash banks currently defined. */
+-unsigned int flash_get_bank_count(void);
++/**
++ * Provides the number of flash banks currently defined to @a target,
++ * or the total number if @a target is NULL.
++ * @param target The target to look for or NULL
++ * @returns The number of flash banks.
++ */
++unsigned int flash_get_bank_count(const struct target *target);
+ 
+ /** Deallocates bank->driver_priv */
+ void default_flash_free_driver_priv(struct flash_bank *bank);
+diff --git a/src/rtos/freertos.c b/src/rtos/freertos.c
+index 5a9224ec0..d14a08158 100644
+--- a/src/rtos/freertos.c
++++ b/src/rtos/freertos.c
+@@ -20,6 +20,11 @@
+ #include "target/cortex_m.h"
+ 
+ #define FREERTOS_MAX_PRIORITIES	63
++/* Sanity limit for uxCurrentNumberOfTasks, which is read from target RAM and
++ * may be garbage before the kernel has initialised it. Not a FreeRTOS limit,
++ * but far above the task count of the targets supported here; it keeps the
++ * thread list allocation small. */
++#define FREERTOS_MAX_TASKS		1024
+ 
+ /* FIXME: none of the _width parameters are actually observed properly!
+  * you WILL need to edit more if you actually attempt to target a 8/16/64
+@@ -151,6 +156,14 @@ static int freertos_update_threads(struct rtos *rtos)
+ 		return -2;
+ 	}
+ 
++	/* Checked before anything is read: failing later, after current_thread
++	 * has been set, would make the stop-reply name a thread that is not in
++	 * the thread list. */
++	if (rtos->symbols[FREERTOS_VAL_UX_TOP_USED_PRIORITY].address == 0) {
++		LOG_ERROR("FreeRTOS: uxTopUsedPriority is not defined, consult the OpenOCD manual for a work-around");
++		return ERROR_FAIL;
++	}
++
+ 	uint32_t thread_list_size = 0;
+ 	retval = target_read_u32(rtos->target,
+ 			rtos->symbols[FREERTOS_VAL_UX_CURRENT_NUMBER_OF_TASKS].address,
+@@ -164,6 +177,13 @@ static int freertos_update_threads(struct rtos *rtos)
+ 		return retval;
+ 	}
+ 
++	/* Guard against uninitialized SRAM (left by boot code or a previous run) */
++	if (thread_list_size > FREERTOS_MAX_TASKS) {
++		LOG_ERROR("FreeRTOS thread count is unreasonably large, not proceeding: %" PRIu32,
++			thread_list_size);
++		return ERROR_FAIL;
++	}
++
+ 	/* wipe out previous thread details if any */
+ 	rtos_free_threadlist(rtos);
+ 
+@@ -229,10 +249,6 @@ static int freertos_update_threads(struct rtos *rtos)
+ 	}
+ 
+ 	/* Find out how many lists are needed to be read from pxReadyTasksLists, */
+-	if (rtos->symbols[FREERTOS_VAL_UX_TOP_USED_PRIORITY].address == 0) {
+-		LOG_ERROR("FreeRTOS: uxTopUsedPriority is not defined, consult the OpenOCD manual for a work-around");
+-		return ERROR_FAIL;
+-	}
+ 	uint32_t top_used_priority = 0;
+ 	retval = target_read_u32(rtos->target,
+ 			rtos->symbols[FREERTOS_VAL_UX_TOP_USED_PRIORITY].address,
+diff --git a/src/server/gdb_server.c b/src/server/gdb_server.c
+index 47acec1aa..38b9d93e4 100644
+--- a/src/server/gdb_server.c
++++ b/src/server/gdb_server.c
+@@ -1091,7 +1091,7 @@ static int gdb_new_connection(struct connection *connection)
+ 		 * This will cause an auto_probe to be invoked, which is either
+ 		 * a no-op or it will fail when the target isn't ready(e.g. not halted).
+ 		 */
+-		for (unsigned int i = 0; i < flash_get_bank_count(); i++) {
++		for (unsigned int i = 0; i < flash_get_bank_count(NULL); i++) {
+ 			struct flash_bank *p;
+ 			p = get_flash_bank_by_num_noprobe(i);
+ 			if (p->target != target)
+@@ -2153,14 +2153,14 @@ static int gdb_memory_map(struct connection *connection,
+ 	 * memory as ram (or rather read/write) by default for GDB, since
+ 	 * it has no concept of non-cacheable read/write memory (i/o etc).
+ 	 */
+-	banks = malloc(sizeof(struct flash_bank *)*flash_get_bank_count());
++	banks = malloc(sizeof(struct flash_bank *) * flash_get_bank_count(target));
+ 	if (!banks) {
+ 		LOG_ERROR("Out of memory");
+ 		retval = ERROR_FAIL;
+ 		goto error;
+ 	}
+ 
+-	for (unsigned int i = 0; i < flash_get_bank_count(); i++) {
++	for (unsigned int i = 0; i < flash_get_bank_count(NULL); i++) {
+ 		p = get_flash_bank_by_num_noprobe(i);
+ 		if (p->target != target)
+ 			continue;
+@@ -3372,7 +3372,7 @@ static int gdb_query_packet(struct connection *connection,
+ 			"vContSupported+",
+ 			GDB_BUFFER_SIZE,
+ 			gdb_target_desc_supported ? '+' : '-',
+-			(gdb_use_memory_map && (flash_get_bank_count() > 0)) ? '+' : '-');
++			(gdb_use_memory_map && (flash_get_bank_count(target) > 0)) ? '+' : '-');
+ 
+ 		if (retval != ERROR_OK) {
+ 			gdb_send_error(connection, 01);
+@@ -3384,7 +3384,7 @@ static int gdb_query_packet(struct connection *connection,
+ 
+ 		return ERROR_OK;
+ 	} else if ((strncmp(packet, "qXfer:memory-map:read::", 23) == 0)
+-		   && (flash_get_bank_count() > 0))
++		   && (flash_get_bank_count(target) > 0))
+ 		return gdb_memory_map(connection, packet, packet_size);
+ 	else if (strncmp(packet, "qXfer:features:read:", 20) == 0) {
+ 		char *xml = NULL;
+diff --git a/src/target/adi_v5_swd.c b/src/target/adi_v5_swd.c
+index c9fde3e6d..fe3002cc0 100644
+--- a/src/target/adi_v5_swd.c
++++ b/src/target/adi_v5_swd.c
+@@ -51,6 +51,9 @@ static struct adiv5_dap *swd_multidrop_selected_dap;
+ 
+ static bool swd_multidrop_in_swd_state;
+ 
++/* Set when the adapter returns ERROR_NOT_IMPLEMENTED for a dormant sequence */
++static bool swd_adapter_no_dormant;
++
+ enum swd_recovery_mode {
+ 	SWD_RECOVERY_QUEUE,
+ 	SWD_RECOVERY_RUN
+@@ -234,6 +237,8 @@ static int swd_check_dpidr_final(struct adiv5_dap *dap, uint32_t dpidr)
+ 			return ERROR_FAIL;
+ 		}
+ 	}
++
++	dap->dp_dpidr = dpidr;
+ 	return ERROR_OK;
+ }
+ 
+@@ -437,17 +442,26 @@ static int swd_connect_single(struct adiv5_dap *dap)
+ 
+ 	for (unsigned int retry_after_timeout = 0; ; ) {
+ 		if (dpidr_read_retval != ERROR_OK) {
+-			if (dap->switch_through_dormant) {
+-				if (switch_to_dormant) {
+-					swd_send_sequence(dap, SWD_TO_DORMANT);
+-					switch_to_dormant = false;
+-				} else {
+-					swd_send_sequence(dap, JTAG_TO_DORMANT);
++			retval = ERROR_NOT_IMPLEMENTED;
++			if (dap->switch_through_dormant && !swd_adapter_no_dormant) {
++				if (switch_to_dormant)
++					retval = swd_send_sequence(dap, SWD_TO_DORMANT);
++				else
++					retval = swd_send_sequence(dap, JTAG_TO_DORMANT);
++
++				if (retval != ERROR_NOT_IMPLEMENTED)
++					retval = swd_send_sequence(dap, DORMANT_TO_SWD);
++
++				if (retval == ERROR_NOT_IMPLEMENTED) {
++					LOG_DEBUG("Adapter cannot switch through dormant, use JTAG-to-SWD");
++					swd_adapter_no_dormant = true;
+ 				}
+-				swd_send_sequence(dap, DORMANT_TO_SWD);
+-			} else {
+-				swd_send_sequence(dap, JTAG_TO_SWD);
+ 			}
++			switch_to_dormant = false;
++
++			/* Without dormant, use the direct sequence */
++			if (retval == ERROR_NOT_IMPLEMENTED)
++				swd_send_sequence(dap, JTAG_TO_SWD);
+ 
+ 			/* Clear link state, including the SELECT cache. */
+ 			dap->do_reconnect = false;
+@@ -848,17 +862,27 @@ static void swd_quit(struct adiv5_dap *dap)
+ 		 * swd->switch_seq(DORMANT_TO_JTAG);
+ 		 */
+ 	} else {
++		unsigned int dp_ver = (dap->dp_dpidr & DP_DPIDR_VERSION_MASK)
++								>> DP_DPIDR_VERSION_SHIFT;
+ 		int retval = ERROR_NOT_IMPLEMENTED;
+ 
+-		if (dap->switch_through_dormant)
++		if (dap->switch_through_dormant || dp_ver >= 2)
+ 			retval = swd->switch_seq(SWD_TO_DORMANT);
+ 
+ 		/* Fall back to the direct sequence only if the adapter cannot
+ 		 * send dormant sequences, not after a communication error */
+ 		if (retval == ERROR_OK)
+-			swd->switch_seq(DORMANT_TO_JTAG);
+-		else if (retval == ERROR_NOT_IMPLEMENTED)
++			retval = swd->switch_seq(DORMANT_TO_JTAG);
++
++		if (retval == ERROR_NOT_IMPLEMENTED) {
++			if (dp_ver >= 2) {
++				LOG_INFO("Adapter does not support switching through DORMANT state. SWD-to-JTAG");
++				LOG_INFO("sequence will be used instead although ARM deprecates it");
++				LOG_INFO("for the currently connected DPv%u", dp_ver);
++				LOG_INFO("The device may not leave SWD mode");
++			}
+ 			swd->switch_seq(SWD_TO_JTAG);
++		}
+ 	}
+ 
+ 	/* flush the queue to shift out the sequence before exit */
+diff --git a/src/target/arm_adi_v5.h b/src/target/arm_adi_v5.h
+index e4079a2da..9b708b2b7 100644
+--- a/src/target/arm_adi_v5.h
++++ b/src/target/arm_adi_v5.h
+@@ -362,6 +362,9 @@ struct adiv5_dap {
+ 	size_t cmd_pool_size;
+ 
+ 	struct jtag_tap *tap;
++
++	uint32_t dp_dpidr;	/** cached DP_DPIDR value or zero if not valid */
++
+ 	/* Control config */
+ 	uint32_t dp_ctrl_stat;
+ 

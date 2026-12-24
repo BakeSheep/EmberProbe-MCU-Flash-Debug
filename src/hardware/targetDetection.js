@@ -62,15 +62,21 @@ const TARGET_RULES = Object.freeze([
     rule(`${B}stm32g0`, "stm32g0x.cfg", "stm32g0", "arm"),
     rule(`${B}stm32g4`, "stm32g4x.cfg", "stm32g4", "arm"),
     // Dual-bank H7 parts; stm32h7x.cfg alone declares only bank 1.
+    rule(`${B}stm32h5`, "stm32h5x.cfg", "stm32h5", "arm"),
+    rule(`${B}stm32h7[rs]`, "stm32h7rsx.cfg", "stm32h7", "arm", true),
     rule(`${B}stm32h7(?:4[2357]|5[357]|a3|b3)`, "stm32h7x_dual_bank.cfg", "stm32h7", "arm", true),
     rule(`${B}stm32h7`, "stm32h7x.cfg", "stm32h7", "arm"),
     rule(`${B}stm32l0`, "stm32l0.cfg", "stm32l0", "arm"),
     rule(`${B}stm32l1`, "stm32l1.cfg", "stm32l1", "arm"),
     rule(`${B}stm32l4`, "stm32l4x.cfg", "stm32l4", "arm"),
     rule(`${B}stm32l5`, "stm32l5x.cfg", "stm32l5", "arm"),
+    rule(`${B}stm32n6`, "stm32n6x.cfg", "stm32n6", "arm"),
     rule(`${B}stm32u0`, "stm32u0x.cfg", "stm32u0", "arm"),
+    rule(`${B}stm32u3`, "stm32u3x.cfg", "stm32u3", "arm"),
     rule(`${B}stm32u5`, "stm32u5x.cfg", "stm32u5", "arm"),
-    rule(`${B}stm32wba`, "stm32wbax.cfg", "stm32wba", "arm"),
+    rule(`${B}stm32wba2`, "stm32wba2x.cfg", "stm32wba", "arm", true),
+    rule(`${B}stm32wba6`, "stm32wba6x.cfg", "stm32wba", "arm", true),
+    rule(`${B}stm32wba`, "stm32wba5x.cfg", "stm32wba", "arm"),
     // STM32WB0x is a Cortex-M0+ line unrelated to the WB55 flash layout.
     rule(`${B}stm32wb0`, "", "stm32wb0", "arm"),
     rule(`${B}stm32wb(?![a0])`, "stm32wbx.cfg", "stm32wb", "arm"),
@@ -86,8 +92,8 @@ const TARGET_RULES = Object.freeze([
     rule(`${B}ch32f103(?:c8(?:[tu]6)?|r8(?:t6)?)(?![a-z0-9])`, "wch/ch32f103.cfg", "ch32f103", "arm"),
     // WCH CH32V 32-bit RISC-V MCUs (CH32V003 / V103 / V20x / V30x); OpenOCD scripts are external.
     rule(`${B}ch32v[0-9a-z]+`, "", "ch32v", "riscv"),
-    rule(`${B}gd32vf103`, "gd32vf103.cfg", "gd32vf103", "riscv"),
-    rule(`${B}gd32e23`, "gd32e23x.cfg", "gd32e23", "arm"),
+    rule(`${B}gd32vf103`, "gigadevice/gd32vf103.cfg", "gd32vf103", "riscv"),
+    rule(`${B}gd32e23`, "gigadevice/gd32e23x.cfg", "gd32e23", "arm"),
     rule(
         `${B}at32(?:f403a(?:[rv]gt7|cg[tu]7)|f407(?:[rv]gt7|avgt7))(?![a-z0-9-])`,
         "artery/at32f4x-1024.cfg",
@@ -149,6 +155,15 @@ const TARGET_RULES = Object.freeze([
     rule(`${B}nrf53`, "nordic/nrf53.cfg", "nrf53", "arm"),
     rule(`${B}nrf54l`, "nordic/nrf54l.cfg", "nrf54l", "arm"),
     rule(`${B}nrf91`, "nordic/nrf91.cfg", "nrf91", "arm"),
+    rule(`${B}mspm0[a-z0-9]*`, "ti/mspm0.cfg", "mspm0", "arm"),
+    ...["21", "23", "24", "25", "26", "28", "29"].map((gen) =>
+        rule(`${B}ef[mr]32[a-z]{2}${gen}(?![0-9])`, `silabs/xg${gen}.cfg`, `silabs-xg${gen}`, "arm")
+    ),
+    rule(`${B}ht32f4`, "holtek/ht32f4x.cfg", "ht32f4", "arm"),
+    rule(`${B}(?:numicro[-_ ]?)?m031[a-z0-9]*`, "numicro.cfg", "numicro-m031", "arm"),
+    ...["32650", "32655", "32660", "32662", "32666"].map((part) =>
+        rule(`${B}max${part}(?![0-9])`, `max${part}.cfg`, `max${part}`, "arm")
+    ),
     rule(`${B}rp2040`, "rp2040.cfg", "rp2040", "arm"),
     // RP2350 boots either Cortex-M33 or Hazard3 RISC-V images.
     rule(`${B}rp2350`, "rp2350.cfg", "rp2350", ""),
@@ -158,7 +173,7 @@ const TARGET_RULES = Object.freeze([
     rule(`${B}hpm(?:[-_]sdk|icro)(?![a-z0-9])`, "", "hpm", "riscv"),
     rule(`${B}esp32[-_]?s3`, "esp32s3.cfg", "esp32s3", "xtensa"),
     rule(`${B}esp32[-_]?s2`, "esp32s2.cfg", "esp32s2", "xtensa"),
-    // RISC-V ESP32 variants; their scripts ship with Espressif's OpenOCD only.
+    // RISC-V ESP32 variants; c2/c3/c6/h2 ship in bundled OpenOCD, while c5/c61/p4 require Espressif's build.
     rule(`${B}esp32[-_]?c2`, "esp32c2.cfg", "esp32c2", "riscv"),
     rule(`${B}esp32[-_]?c3`, "esp32c3.cfg", "esp32c3", "riscv"),
     rule(`${B}esp32[-_]?c5`, "esp32c5.cfg", "esp32c5", "riscv"),

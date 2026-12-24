@@ -9,7 +9,9 @@ const {
     resolveProbeConnection,
     normalizeProbeSerial,
     normalizeAdapterSpeed,
-    normalizeCmsisDapQuirk
+    normalizeCmsisDapQuirk,
+    normalizeDapPowerDownOnExit,
+    probeFamily
 } = require("../src/hardware/probeConnection");
 const {
     parseWindowsInventory,
@@ -461,17 +463,19 @@ async function main() {
         assert.throws(() => resolveProbeConnection({ probe: "stlink.cfg", probeSerial: "other" }, inventory), {
             code: "PROBE_SELECTED_NOT_FOUND"
         });
-        // stm32c5x.cfg refuses HLA; the st-link driver behind interface/stlink.cfg is accepted.
-        for (const config of [
-            { probe: "stlink-hla.cfg" },
-            { probe: "stlink.cfg", adapterFamily: "hla" },
-            { probe: "custom.cfg", profile: { driver: "hla", kind: "usb", family: "stlink" } }
-        ])
-            assert.throws(() => resolveProbeConnection({ ...config, target: "stm32c5x.cfg" }, inventory), {
-                code: "PROBE_HLA_UNSUPPORTED",
-                i18nKey: "probe.hlaUnsupported"
-            });
-        assert.doesNotThrow(() => resolveProbeConnection({ probe: "stlink.cfg", target: "stm32c5x.cfg" }, inventory));
+        // stm32c5x.cfg, stm32h5x.cfg, and stm32n6x.cfg refuse HLA; the st-link driver behind interface/stlink.cfg is accepted.
+        for (const target of ["stm32c5x.cfg", "stm32h5x.cfg", "stm32n6x.cfg"]) {
+            for (const config of [
+                { probe: "stlink-hla.cfg" },
+                { probe: "stlink.cfg", adapterFamily: "hla" },
+                { probe: "custom.cfg", profile: { driver: "hla", kind: "usb", family: "stlink" } }
+            ])
+                assert.throws(() => resolveProbeConnection({ ...config, target }, inventory), {
+                    code: "PROBE_HLA_UNSUPPORTED",
+                    i18nKey: "probe.hlaUnsupported"
+                });
+            assert.doesNotThrow(() => resolveProbeConnection({ probe: "stlink.cfg", target }, inventory));
+        }
         assert.doesNotThrow(() =>
             resolveProbeConnection({ probe: "stlink-hla.cfg", target: "stm32c0x.cfg" }, inventory)
         );
@@ -880,6 +884,126 @@ async function main() {
         };
         configured = { ...configured, cmsisDapQuirk: "enable" };
         assert.strictEqual(service.settingsChanged(jlinkSession), false);
+    });
+
+    await scenario("CH347 and CK-Link discovery, dapPowerDownOnExit, and new Cortex-M SWD defaults", async () => {
+        const { ProbeConnectionService } = require("../src/services/probeConnectionService");
+        const { DEFAULT_CONFIGS } = require("../src/hardware/probeChoice");
+        const { detectProbe } = require("../src/hardware/probeDetection");
+
+        assert.strictEqual(probeFamily({ probe: "ch347.cfg" }), "ch347");
+        assert.strictEqual(probeFamily({ probe: "cklink.cfg" }), "cklink");
+        assert.strictEqual(DEFAULT_CONFIGS.ch347, "ch347.cfg");
+        assert.strictEqual(DEFAULT_CONFIGS.cklink, "cklink.cfg");
+
+        const winDevices = parseWindowsInventory(
+            JSON.stringify([
+                { instanceId: "USB\\VID_1A86&PID_55DD\\CH347T01", name: "WCH CH347T", service: "WinUSB" },
+                { instanceId: "USB\\VID_1A86&PID_55DE\\CH347F02", name: "WCH CH347F", service: "WinUSB" },
+                { instanceId: "USB\\VID_1A86&PID_55E7\\CH34703", name: "CH347 JTAG", service: "WinUSB" },
+                { instanceId: "USB\\VID_42BF&PID_B210\\CKL01", name: "T-Head CK-Link", service: "WinUSB" },
+                { instanceId: "USB\\VID_32BF&PID_B210\\CKL02", name: "CKLink", service: "WinUSB" }
+            ]),
+            "all"
+        );
+        assert.deepStrictEqual(
+            winDevices.map((d) => [d.family, d.pid, d.serial]),
+            [
+                ["ch347", "55dd", "CH347T01"],
+                ["ch347", "55de", "CH347F02"],
+                ["ch347", "55e7", "CH34703"],
+                ["cklink", "b210", "CKL01"],
+                ["cklink", "b210", "CKL02"]
+            ]
+        );
+        assert.strictEqual(
+            (
+                await detectProbe({
+                    listProbes: async () => ({
+                        available: true,
+                        devices: [{ family: "ch347" }],
+                        notes: [],
+                        discoveryText: "WCH CH347T"
+                    })
+                })
+            ).probe,
+            "ch347.cfg"
+        );
+        assert.strictEqual(
+            (
+                await detectProbe({
+                    listProbes: async () => ({
+                        available: true,
+                        devices: [{ family: "cklink" }],
+                        notes: [],
+                        discoveryText: "T-Head CK-Link"
+                    })
+                })
+            ).probe,
+            "cklink.cfg"
+        );
+
+        assert.strictEqual(normalizeDapPowerDownOnExit(undefined), false);
+        assert.strictEqual(normalizeDapPowerDownOnExit(false), false);
+        assert.strictEqual(normalizeDapPowerDownOnExit(true), true);
+        for (const bad of ["true", 1, {}])
+            assert.throws(() => normalizeDapPowerDownOnExit(bad), { code: "DAP_POWER_DOWN_INVALID" });
+
+        assert.strictEqual(
+            resolveProbeConnection({ probe: "stlink.cfg", target: "stm32h5x.cfg", dapPowerDownOnExit: true })
+                .dapPowerDownOnExit,
+            true
+        );
+        assert.strictEqual(
+            resolveProbeConnection({ probe: "stlink.cfg", target: "stm32h5x.cfg", dapPowerDownOnExit: false })
+                .dapPowerDownOnExit,
+            undefined
+        );
+        const launch = {
+            probePath: "/s/interface/stlink.cfg",
+            targetPath: "/s/target/stm32h5x.cfg",
+            scriptsRoot: "/s"
+        };
+        const pdArgs = buildOpenOcdConfigArgs(launch, "auto", { dapPowerDownOnExit: true });
+        assert(pdArgs.some((arg) => arg.includes("configure -power-down-on-exit")));
+        assert(
+            !buildOpenOcdConfigArgs(launch, "auto", { dapPowerDownOnExit: false })
+                .join(" ")
+                .includes("-power-down-on-exit")
+        );
+
+        let configured = {
+            probe: "stlink.cfg",
+            target: "stm32h5x.cfg",
+            transport: "auto",
+            probeSerial: "",
+            adapterSpeedKhz: 0,
+            openocdPath: "openocd",
+            dapPowerDownOnExit: false
+        };
+        const service = new ProbeConnectionService({ getConfig: () => configured });
+        const identity = service._effectiveSettingsIdentity(configured);
+        const session = { options: { probe: "stlink.cfg", settingsIdentity: identity, dapPowerDownOnExit: false } };
+        assert.strictEqual(service.settingsChanged(session), false);
+        configured = { ...configured, dapPowerDownOnExit: true };
+        assert.strictEqual(service.settingsChanged(session), true);
+
+        for (const target of [
+            "ti/mspm0.cfg",
+            "silabs/xg21.cfg",
+            "silabs/xg24.cfg",
+            "silabs/xg29.cfg",
+            "holtek/ht32f4x.cfg",
+            "numicro.cfg",
+            "max32650.cfg",
+            "max32666.cfg"
+        ]) {
+            assert.strictEqual(
+                resolveProbeConnection({ probe: "jlink.cfg", target }).transport,
+                "swd",
+                `J-Link + ${target} should auto-select SWD`
+            );
+        }
     });
 
     console.log("Probe inventory, identity and preflight tests passed");

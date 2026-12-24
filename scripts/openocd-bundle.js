@@ -10,17 +10,21 @@ const { archiveInventory, originalPayloadDigest, scriptAdditions } = require("./
 const ROOT = path.resolve(__dirname, "..");
 const PLATFORMS = ["win32-x64", "linux-x64"];
 const SOURCE_FILE = "native/openocd/emberprobe-openocd-source.tar.gz";
-// Applied in this order; 0002/0003 are pending upstream reviews 9697/9699 pinned by build-lock.json.
+// Applied in this order; 0003 is pending upstream review 9699, and 0008/0009 are
+// pinned upstream backports recorded in build-lock.json.
 const PATCHES = [
     "0001-emberprobe-read-scatter.patch",
-    "0002-stldr-flash-driver.patch",
     "0003-stm32c5x-target.patch",
     "0004-emberprobe-c5-local-loaders.patch",
     "0005-gd32f30x-dual-bank.patch",
     "0006-artery-dual-bank.patch",
-    "0007-cmsis-dap-tcp.patch"
+    "0007-cmsis-dap-tcp.patch",
+    "0008-upstream-stm32h5-support.patch",
+    "0009-upstream-stability-backports.patch",
+    "0010-emberprobe-tcl-noecho.patch"
 ];
-const DISTRIBUTION = "EmberProbe OpenOCD 0.12.0-7 + scatter v1 + stldr/STM32C5 + GD32F30x + AT32 dual-bank + DAPP v1";
+const DISTRIBUTION =
+    "EmberProbe OpenOCD 0.12.0-dev (782e24ef5) + scatter v1 + STM32C5/H5 + GD32F30x + AT32 dual-bank + DAPP v1";
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const readJson = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
 
@@ -113,6 +117,7 @@ async function verifySources(file, identity, scriptOverrides) {
         "openocd/src/flash/nor/stm32f1x.c",
         "openocd/src/flash/nor/stldr.c",
         "openocd/tcl/target/stm32c5x.cfg",
+        "openocd/tcl/target/stm32h5x.cfg",
         "openocd/jimtcl/jim.c",
         "openocd/src/jtag/drivers/libjaylink/libjaylink/core.c",
         "openocd/COPYING",

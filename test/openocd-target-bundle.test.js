@@ -15,7 +15,7 @@ const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 (async () => {
     assert.strictEqual(manifest.schemaVersion, 2);
     await verifyBundle();
-    assert.strictEqual(manifest.targets.length, 33);
+    assert.strictEqual(manifest.targets.length, 34);
     assert.strictEqual(new Set(manifest.targets.map((target) => target.path)).size, manifest.targets.length);
     assert.deepStrictEqual(manifest.archives.map((archive) => archive.platform).sort(), ["linux-x64", "win32-x64"]);
     const c5Patch = fs.readFileSync(path.join(root, "native/openocd/0004-emberprobe-c5-local-loaders.patch"), "utf8");
@@ -51,6 +51,11 @@ const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
         }
         // STM32C5 needs the stldr build and one bundled loader per DEV_ID named by the patched script.
         assert.ok(entries.has(`${archive.scriptsRoot}/target/stm32c5x.cfg`));
+        assert.ok(entries.has(`${archive.scriptsRoot}/target/stm32h5x.cfg`));
+        assert.ok(entries.has(`${archive.scriptsRoot}/target/stm32h7rsx.cfg`));
+        assert.ok(entries.has(`${archive.scriptsRoot}/target/stm32n6x.cfg`));
+        assert.ok(entries.has(`${archive.scriptsRoot}/target/stm32wba5x.cfg`));
+        assert.ok(entries.has(`${archive.scriptsRoot}/target/stm32wbax.cfg`));
         for (const loader of manifest.flashLoaders) {
             const bytes = fs.readFileSync(path.join(root, "resources", "openocd-targets", loader.path));
             assert.strictEqual(sha256(bytes), loader.sha256, loader.path);

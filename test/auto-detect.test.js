@@ -112,16 +112,25 @@ const noProbe = async () => ({ probe: "", candidates: [], notes: [] });
         stm32c562re: "stm32c5x.cfg",
         "-DSTM32C5A3xx": "stm32c5x.cfg",
         stm32g071rb: "stm32g0x.cfg",
+        stm32h563zitx: "stm32h5x.cfg",
+        stm32h7r3l8: "stm32h7rsx.cfg",
+        stm32h7s7l8: "stm32h7rsx.cfg",
         stm32h743zitx: "stm32h7x_dual_bank.cfg",
         stm32h745zitx: "stm32h7x_dual_bank.cfg",
         stm32h723zgtx: "stm32h7x.cfg",
         stm32h750vbtx: "stm32h7x.cfg",
+        stm32n657x0: "stm32n6x.cfg",
         stm32u083rc: "stm32u0x.cfg",
+        stm32u385rg: "stm32u3x.cfg",
         stm32u575zi: "stm32u5x.cfg",
         stm32wb55rg: "stm32wbx.cfg",
-        stm32wba52cg: "stm32wbax.cfg",
+        stm32wba25ce: "stm32wba2x.cfg",
+        stm32wba52cg: "stm32wba5x.cfg",
+        stm32wba65ri: "stm32wba6x.cfg",
         stm32wb05kz: "",
         stm32wle5jc: "stm32wlx.cfg",
+        gd32e230c8t6: "gigadevice/gd32e23x.cfg",
+        gd32vf103cbt6: "gigadevice/gd32vf103.cfg",
         apm32f103cb: "geehy/apm32f1x.cfg",
         nrf52840: "nordic/nrf52.cfg",
         nrf5340: "nordic/nrf53.cfg",
@@ -142,7 +151,19 @@ const noProbe = async () => ({ probe: "", candidates: [], notes: [] });
         esp32h2: "esp32h2.cfg",
         "Host Link": "",
         xrp2040: "",
-        GD32F303RC: "gigadevice/gd32f30x.cfg"
+        GD32F303RC: "gigadevice/gd32f30x.cfg",
+        MSPM0G3507: "ti/mspm0.cfg",
+        MSPM0L1306: "ti/mspm0.cfg",
+        EFR32MG24: "silabs/xg24.cfg",
+        EFM32PG23: "silabs/xg23.cfg",
+        EFR32BG29: "silabs/xg29.cfg",
+        EFR32BG22: "",
+        HT32F49163: "holtek/ht32f4x.cfg",
+        M031SD2AE: "numicro.cfg",
+        "NuMicro M031": "numicro.cfg",
+        MAX32650: "max32650.cfg",
+        MAX32655: "max32655.cfg",
+        MAX32666: "max32666.cfg"
     };
     for (const [text, expected] of Object.entries(samples))
         assert.strictEqual(targets.targetFromText(text), expected, text);
@@ -242,6 +263,7 @@ const noProbe = async () => ({ probe: "", candidates: [], notes: [] });
     // Probe names must start at a word boundary.
     assert.deepStrictEqual(probeCandidates("Microsoft Host Link Adapter\nMenu Link"), []);
     assert.deepStrictEqual(probeCandidates("STLINK-V3\nNuvoton Nu-Link"), ["stlink.cfg", "nulink.cfg"]);
+    assert.deepStrictEqual(probeCandidates("WCH CH347T\nT-Head CK-Link"), ["ch347.cfg", "cklink.cfg"]);
 
     // SVD identity: one CubeMX project yields one exact part.
     const ioc = [

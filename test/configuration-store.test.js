@@ -24,11 +24,18 @@ scenario("Expose grouped bilingual settings without removed configuration keys",
     );
     assert.deepStrictEqual(
         groups.map((group) => Object.keys(group.properties).length),
-        [7, 7, 20, 15, 3, 1]
+        [7, 8, 20, 15, 3, 1]
     );
     for (const key of ["openocdPath", "gdbPath", "objdumpPath", "cubemxPath", "cubemx2Path"])
         assert.ok(groups[0].properties[`emberprobe.${key}`], `${key} belongs with tools and paths`);
-    for (const key of ["transport", "cmsisDapQuirk", "rtos", "prettyPrintingMode", "prettyPrinterFiles"])
+    for (const key of [
+        "transport",
+        "cmsisDapQuirk",
+        "dapPowerDownOnExit",
+        "rtos",
+        "prettyPrintingMode",
+        "prettyPrinterFiles"
+    ])
         assert.ok(groups[1].properties[`emberprobe.${key}`], `${key} belongs with connection and debugging`);
     assert.match(groups[0].properties["emberprobe.openocdPath"].description, /留空或填写 'openocd' 时使用内置版本/);
     assert.doesNotMatch(
@@ -37,7 +44,7 @@ scenario("Expose grouped bilingual settings without removed configuration keys",
     );
     const entries = groups.flatMap((group) => Object.entries(group.properties));
     const keys = entries.map(([key]) => key);
-    assert.strictEqual(keys.length, 53);
+    assert.strictEqual(keys.length, 54);
     const keepAlive = groups[2].properties["emberprobe.nearDap.flashKeepAliveMs"];
     assert.deepStrictEqual([keepAlive.minimum, keepAlive.default, keepAlive.maximum], [0, 30000, 120000]);
     assert.strictEqual(new Set(keys).size, keys.length);

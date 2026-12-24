@@ -88,7 +88,15 @@ function activate(context) {
             if (event.affectsConfiguration("emberprobe.experimental.externalGdb")) provider.debugLaunch.externalSettingsChanged().catch(console.error);
             const backendKeys = provider._backendRegistry
                 ? provider._backendRegistry.allSettingKeys().filter(key => key !== "samplingAdapterSpeedKhz")
-                : ["backend", "openocdPath", "transport", "adapterSpeedKhz", "cmsisDapQuirk", "xrdap.spec"];
+                : [
+                      "backend",
+                      "openocdPath",
+                      "transport",
+                      "adapterSpeedKhz",
+                      "cmsisDapQuirk",
+                      "dapPowerDownOnExit",
+                      "xrdap.spec"
+                  ];
             const connectionChanged = backendKeys.some(key => event.affectsConfiguration("emberprobe." + key));
             const samplingSpeedChanged = event.affectsConfiguration("emberprobe.samplingAdapterSpeedKhz");
             if (connectionChanged || samplingSpeedChanged) provider.connectionConfigurationChanged(samplingSpeedChanged, !connectionChanged);

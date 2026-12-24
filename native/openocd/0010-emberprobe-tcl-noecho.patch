@@ -1,0 +1,42 @@
+From 216cba48a9b1d678ac8e99d4efa6072cd0c35951 Mon Sep 17 00:00:00 2001
+From: EmberProbe contributors <emberprobe@example.invalid>
+Date: Thu, 24 Dec 2026 12:43:05 +0800
+Subject: [PATCH] server/tcl_server: preserve non-empty JIM_EXIT no-echo
+ replies
+
+SPDX-License-Identifier: GPL-2.0-or-later
+
+Upstream commit 0c6fe7435 made tcl_input() close the Tcl connection on
+ERROR_COMMAND_CLOSE_CONNECTION so that "exit" and "shutdown" disconnect
+consistently. Both commands leave an empty Jim interpreter result.
+
+EmberProbe uses `return -code exit <payload>` on the Tcl RPC port to
+return non-empty machine responses without echoing them via LOG_USER to
+stderr or GDB consoles. Close the connection only when the result is
+empty, preserving both "exit"/"shutdown" and no-echo Tcl RPC replies.
+---
+ src/server/tcl_server.c | 5 ++---
+ 1 file changed, 2 insertions(+), 3 deletions(-)
+
+diff --git a/src/server/tcl_server.c b/src/server/tcl_server.c
+index 929fbee0c..1b36b18ad 100644
+--- a/src/server/tcl_server.c
++++ b/src/server/tcl_server.c
+@@ -232,15 +232,14 @@ static int tcl_input(struct connection *connection)
+ 			tclc->tc_line[tclc->tc_lineoffset-1] = '\0';
+ 			retval = command_run_line(connection->cmd_ctx, tclc->tc_line);
+ 
+-			if (retval == ERROR_COMMAND_CLOSE_CONNECTION) {
++			result = Jim_GetString(Jim_GetResult(interp), &reslen);
++			if (retval == ERROR_COMMAND_CLOSE_CONNECTION && reslen == 0) {
+ 				/* "shutdown" or "exit" executed.
+ 				 * Send an empty response - just the response termination character.
+ 				 */
+ 				tcl_output(connection, "\x1a", 1);
+ 				return ERROR_SERVER_REMOTE_CLOSED;
+ 			}
+-
+-			result = Jim_GetString(Jim_GetResult(interp), &reslen);
+ 			retval = tcl_output(connection, result, reslen);
+ 			if (retval != ERROR_OK)
+ 				return retval;

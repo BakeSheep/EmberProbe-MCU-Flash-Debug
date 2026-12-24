@@ -145,6 +145,7 @@ async function executeOpenOcdFlashRun({
         ...(connection.adapterSerial !== undefined ? { adapterSerial: connection.adapterSerial } : {}),
         ...(connection.adapterBackend !== undefined ? { adapterBackend: connection.adapterBackend } : {}),
         ...(connection.cmsisDapQuirk !== undefined ? { cmsisDapQuirk: connection.cmsisDapQuirk } : {}),
+        ...(connection.dapPowerDownOnExit !== undefined ? { dapPowerDownOnExit: connection.dapPowerDownOnExit } : {}),
         ...(connection.targetCheck !== undefined ? { targetCheck: connection.targetCheck } : {}),
         ...(connection.selectionIdentity !== undefined ? { selectionIdentity: connection.selectionIdentity } : {}),
         ...(connection.profile !== undefined ? { profile: connection.profile } : {}),

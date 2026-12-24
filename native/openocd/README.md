@@ -1,16 +1,21 @@
 # Bundled OpenOCD scatter build
 
 The Windows x64 and Linux x64 VSIX resources contain an EmberProbe build based on
-upstream OpenOCD revision `e5888bda38f4952e2ae92f7dc5b25fc9a2d1c2b3`, the source
-used by xPack 0.12.0-7, plus six patches applied in order: the scatter patch
-(`0001`), STMicroelectronics' `stldr` flash driver and `stm32c5x.cfg` from pending
-upstream reviews 9697/9699 (`0002`, `0003`, pinned by commit and hash in
-`build-lock.json`), and the EmberProbe change that loads bundled STM32C5 flash loaders
-from the local runtime (`0004`), the GD32F30x dual-bank Flash driver (`0005`),
-and the AT32F403A/F407 and F435/F437 dual-bank Flash driver (`0006`).
-See [the OpenOCD build design](../../docs/design/openocd-build.md). When
-the reviews merge upstream, replace `0002`/`0003` with the merged revision or drop them on
-a base update. These are modified builds, not official xPack binaries. Default `openocd` configuration uses the bundled runtime
+upstream OpenOCD revision `782e24ef5b13175b0017570dd11424410bc8e4f5` (with Jim Tcl
+`0.84`, `libjaylink` `0.5.0`, and xPack `0.12.0-7` dependency libraries), plus nine
+patches applied in order: the scatter patch (`0001`), STMicroelectronics'
+`stm32c5x.cfg` from pending upstream review 9699 (`0003`, pinned by commit and hash
+in `build-lock.json`; the `stldr` flash driver merged upstream in `e83d622b1`), the
+EmberProbe change that loads bundled STM32C5 flash loaders from the local runtime
+(`0004`), the GD32F30x dual-bank Flash driver (`0005`), the AT32F403A/F407 and
+F435/F437 dual-bank Flash driver (`0006`), the CMSIS-DAP TCP non-blocking framing
+and DAPP v1 patch (`0007`), pinned upstream backports for STM32H52/H53/H56/H57xx
+(`0008`) and FreeRTOS/DPv2+ DORMANT/GDB memory-map fixes (`0009`), and a Tcl server
+patch (`0010`) preserving non-empty `JIM_EXIT` no-echo RPC replies while keeping
+`exit`/`shutdown` disconnect behavior from upstream `0c6fe7435`.
+See [the OpenOCD build design](../../docs/design/openocd-build.md). When review 9699
+merges upstream or the base advances past the backports, drop `0003`/`0008`/`0009`
+on the next base update. These are modified builds, not official xPack binaries. Default `openocd` configuration uses the bundled runtime
 on both platforms. Explicit paths, including older manually installed paths,
 remain selected until the user resets the setting or reinstalls the bundle.
 

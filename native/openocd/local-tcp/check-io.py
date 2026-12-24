@@ -15,6 +15,7 @@ setup = r"""
 #include <sys/socket.h>
 #define ERROR_OK 0
 #define STRINGIFY(x) #x
+#define stringify(x) STRINGIFY(x)
 #define ERROR_FAIL -1
 #define ERROR_TIMEOUT_REACHED -2
 #define MAX(a,b) ((a)>(b)?(a):(b))

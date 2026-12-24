@@ -26,7 +26,13 @@ async function main() {
             );
         }
     });
-    for (const target of ["gd32vf103.cfg", "esp32.cfg", "custom.cfg", "gigadevice/custom.cfg"])
+    for (const target of [
+        "gd32vf103.cfg",
+        "gigadevice/gd32vf103.cfg",
+        "esp32.cfg",
+        "custom.cfg",
+        "gigadevice/custom.cfg"
+    ])
         assert.strictEqual(resolveProbeConnection({ ...config, target }, inventory).transport, "auto");
 
     // Legacy record with extra fields (deviceId, fingerprint, transport: "jtag")
@@ -58,8 +64,21 @@ async function main() {
     assert.strictEqual(explicitUser.transport, "jtag");
     assert.strictEqual(explicitUser.selection.transport, "explicit");
 
-    // SWD-only C0 and the C5/U0/WBA scripts must not inherit J-Link's JTAG default
-    for (const target of ["stm32c0x.cfg", "stm32c5x.cfg", "stm32u0x.cfg", "stm32wbax.cfg"]) {
+    // SWD-only C0 and the C5/H5/H7RS/N6/U0/U3/WBA/GD32E23 scripts must not inherit J-Link's JTAG default
+    for (const target of [
+        "stm32c0x.cfg",
+        "stm32c5x.cfg",
+        "stm32h5x.cfg",
+        "stm32h7rsx.cfg",
+        "stm32n6x.cfg",
+        "stm32u0x.cfg",
+        "stm32u3x.cfg",
+        "stm32wba2x.cfg",
+        "stm32wba5x.cfg",
+        "stm32wba6x.cfg",
+        "stm32wbax.cfg",
+        "gigadevice/gd32e23x.cfg"
+    ]) {
         const resolved = resolveProbeConnection(
             { ...config, target, successfulConnection: legacyConnection },
             inventory

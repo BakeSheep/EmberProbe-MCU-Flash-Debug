@@ -1,8 +1,19 @@
+From 8d0ca1d428fbb5ee39e6a39f3a80677c2e5b5d5b Mon Sep 17 00:00:00 2001
+From: EmberProbe contributors <emberprobe@example.invalid>
+Date: Thu, 24 Dec 2026 12:32:19 +0800
+Subject: [PATCH] flash/nor: add gd32f30x dual-bank flash driver
+
+---
+ src/flash/nor/driver.h   |   1 +
+ src/flash/nor/drivers.c  |   1 +
+ src/flash/nor/stm32f1x.c | 158 +++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 160 insertions(+)
+
 diff --git a/src/flash/nor/driver.h b/src/flash/nor/driver.h
-index 598394c..2b01ebc 100644
+index 6954792fa..0951ecde6 100644
 --- a/src/flash/nor/driver.h
 +++ b/src/flash/nor/driver.h
-@@ -262,6 +262,7 @@ extern const struct flash_driver em357_flash;
+@@ -280,6 +280,7 @@ extern const struct flash_driver em357_flash;
  extern const struct flash_driver eneispif_flash;
  extern const struct flash_driver esirisc_flash;
  extern const struct flash_driver faux_flash;
@@ -11,10 +22,10 @@ index 598394c..2b01ebc 100644
  extern const struct flash_driver fm3_flash;
  extern const struct flash_driver fm4_flash;
 diff --git a/src/flash/nor/drivers.c b/src/flash/nor/drivers.c
-index 6e68a00..9ba6da4 100644
+index 06e3f6a8c..728a81419 100644
 --- a/src/flash/nor/drivers.c
 +++ b/src/flash/nor/drivers.c
-@@ -41,6 +41,7 @@ static const struct flash_driver * const flash_drivers[] = {
+@@ -43,6 +43,7 @@ static const struct flash_driver * const flash_drivers[] = {
  	&eneispif_flash,
  	&esirisc_flash,
  	&faux_flash,
@@ -23,10 +34,10 @@ index 6e68a00..9ba6da4 100644
  	&fm3_flash,
  	&fm4_flash,
 diff --git a/src/flash/nor/stm32f1x.c b/src/flash/nor/stm32f1x.c
-index f512a26..bacd665 100644
+index 8fdfd23b0..fbea949dc 100644
 --- a/src/flash/nor/stm32f1x.c
 +++ b/src/flash/nor/stm32f1x.c
-@@ -119,6 +119,10 @@ struct stm32x_flash_bank {
+@@ -120,6 +120,10 @@ struct stm32x_flash_bank {
  	uint32_t user_bank_size;
  };
  
@@ -37,7 +48,7 @@ index f512a26..bacd665 100644
  static int stm32x_mass_erase(struct flash_bank *bank);
  static int stm32x_write_block(struct flash_bank *bank, const uint8_t *buffer,
  		uint32_t address, uint32_t hwords_count);
-@@ -1741,3 +1745,157 @@ const struct flash_driver stm32f1x_flash = {
+@@ -1746,3 +1750,157 @@ const struct flash_driver stm32f1x_flash = {
  	.info = get_stm32x_info,
  	.free_driver_priv = default_flash_free_driver_priv,
  };

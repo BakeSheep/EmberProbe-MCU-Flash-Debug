@@ -30,12 +30,16 @@ const STM32_UID_BASE = {
     stm32wbx: 0x1fff7590,
     stm32wlx: 0x1fff7590,
     stm32c0x: 0x1fff7550,
-    stm32c5x: 0x08fff800
+    stm32c5x: 0x08fff800,
+    stm32h5x: 0x08fff800,
+    stm32h7rsx: 0x08fff800
 };
 const STM32_IDCODE_BASE = {
     stm32f0x: 0x40015800,
     stm32g0x: 0x40015800,
     stm32l0: 0x40015800,
+    stm32u0x: 0x40015800,
+    stm32h7rsx: 0x5c001000,
     stm32h7x: 0x5c001000,
     stm32f1x: 0xe0042000,
     stm32f2x: 0xe0042000,
@@ -44,12 +48,18 @@ const STM32_IDCODE_BASE = {
     stm32f7x: 0xe0042000,
     stm32l1: 0xe0042000,
     stm32l4x: 0xe0042000,
+    stm32l5x: 0xe0044000,
     stm32g4x: 0xe0042000,
+    stm32u3x: 0xe0044000,
+    stm32u5x: 0xe0044000,
+    stm32wba: 0xe0044000,
     stm32wbx: 0xe0042000,
     stm32wlx: 0xe0042000,
     stm32c0x: 0x40015800,
     // CPU-side DBGMCU (AHB3 + 0x4000, as ST's H5 driver reads it); stm32c5x.cfg reads the debug-AP alias 0xe00e4000.
-    stm32c5x: 0x44024000
+    stm32c5x: 0x44024000,
+    stm32h5x: 0x44024000,
+    stm32n6x: 0x44001000
 };
 // Geehy APM32F4 exposes DBGMCU_IDCODE at the classic address. Keep UID and
 // flash-size reads disabled until their addresses are verified for APM32F4.
@@ -90,9 +100,18 @@ const STM32_FLASHSIZE_BASE = {
     stm32f7x: 0x1ff0f442,
     stm32g0x: 0x1fff75e0,
     stm32g4x: 0x1fff75e0,
+    stm32h5x: 0x08fff80c,
+    stm32h7rsx: 0x08fff80c,
     stm32h7x: 0x1ff1e880,
     stm32l0: 0x1ff8007c,
     stm32l4x: 0x1fff75e0,
+    stm32l5x: 0x0bfa05e0,
+    stm32u3x: 0x0bfa07a0,
+    stm32u5x: 0x0bfa07a0,
+    stm32wba2x: 0x0bf8d7a0,
+    stm32wba5x: 0x0bf907a0,
+    stm32wbax: 0x0bf907a0,
+    stm32wba6x: 0x0bfa07a0,
     stm32wbx: 0x1fff75e0,
     stm32wlx: 0x1fff75e0,
     stm32c0x: 0x1fff75a0,
@@ -148,6 +167,11 @@ const DEV_ID_FAMILY = {
     0x450: "STM32H7x", // H74x/H75x (including dual-core H745/H747/H755/H757)
     0x480: "STM32H7x", // H7A3/H7B3
     0x483: "STM32H7x", // H72x/H73x
+    0x485: "STM32H7RSx", // H7R/H7S
+    0x474: "STM32H5x", // H503
+    0x478: "STM32H5x", // H523/H533
+    0x484: "STM32H5x", // H562/H563/H573
+    0x486: "STM32N6x", // N647/N657
     0x456: "STM32G0x", // G05x/G06x
     0x460: "STM32G0x", // G07x/G08x
     0x466: "STM32G0x", // G03x/G04x
@@ -164,8 +188,16 @@ const DEV_ID_FAMILY = {
     0x471: "STM32L4x", // L4P5/L4Q5
     0x472: "STM32L5x", // L552/L562
     0x455: "STM32U5x", // U535/U545
+    0x476: "STM32U5x", // U5F/U5G
     0x481: "STM32U5x", // U59x/U5Ax
     0x482: "STM32U5x", // U575/U585
+    0x459: "STM32U0x", // U031
+    0x489: "STM32U0x", // U073/U083
+    0x454: "STM32U3x", // U375/U385
+    0x42a: "STM32U3x", // U3B/U3C
+    0x492: "STM32WBAx", // WBA5x
+    0x4b0: "STM32WBAx", // WBA6x
+    0x4b2: "STM32WBAx", // WBA2x
     0x416: "STM32L1x", // cat.1
     0x429: "STM32L1x", // cat.2
     0x427: "STM32L1x", // cat.3
@@ -195,14 +227,20 @@ const STM32_SERIES_CORES = {
     STM32F3x: ["Cortex-M4"],
     STM32F4x: ["Cortex-M4"],
     STM32F7x: ["Cortex-M7"],
+    STM32H5x: ["Cortex-M33"],
+    STM32H7RSx: ["Cortex-M7"],
     STM32H7x: ["Cortex-M7", "Cortex-M4"],
+    STM32N6x: ["Cortex-M55"],
     STM32G0x: ["Cortex-M0+"],
     STM32G4x: ["Cortex-M4"],
     STM32L0x: ["Cortex-M0+"],
     STM32L1x: ["Cortex-M3"],
     STM32L4x: ["Cortex-M4"],
     STM32L5x: ["Cortex-M33"],
+    STM32U0x: ["Cortex-M0+"],
+    STM32U3x: ["Cortex-M33"],
     STM32U5x: ["Cortex-M33"],
+    STM32WBAx: ["Cortex-M33"],
     STM32WBx: ["Cortex-M4", "Cortex-M0+"],
     STM32WLx: ["Cortex-M4", "Cortex-M0+"],
     STM32C0x: ["Cortex-M0+"],

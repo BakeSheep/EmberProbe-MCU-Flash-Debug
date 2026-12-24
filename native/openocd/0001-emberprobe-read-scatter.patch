@@ -1,6 +1,6 @@
-From e5888bda38f4952e2ae92f7dc5b25fc9a2d1c2b3 Mon Sep 17 00:00:00 2001
+From d27c4d3c59072a8f4884ab1d424ecae2bd3ae4b6 Mon Sep 17 00:00:00 2001
 From: EmberProbe contributors <emberprobe@example.invalid>
-Date: Sat, 24 Oct 2026 12:00:00 +0800
+Date: Thu, 24 Dec 2026 12:32:18 +0800
 Subject: [PATCH] target: add bounded single-run Cortex-M MEM-AP scatter reads
 
 SPDX-License-Identifier: GPL-2.0-or-later
@@ -9,13 +9,18 @@ Keep all posted read destinations alive across segments and drain once.
 Probe unknown CSW widths/packing in that same queue, using single transfers
 until packing is confirmed. Return memory-order hex as a Tcl result.
 
-Base: e5888bda38f4952e2ae92f7dc5b25fc9a2d1c2b3 (xPack 0.12.0-7).
+Base: 782e24ef5b13175b0017570dd11424410bc8e4f5.
 ---
+ src/target/arm_adi_v5.c | 139 ++++++++++++++++++++++++++++++++++++++++
+ src/target/arm_adi_v5.h |  12 ++++
+ src/target/target.c     |  87 +++++++++++++++++++++++++
+ 3 files changed, 238 insertions(+)
+
 diff --git a/src/target/arm_adi_v5.c b/src/target/arm_adi_v5.c
-index 67a3fcc57..ceafa3236 100644
+index fb8d08ddc..0853bd787 100644
 --- a/src/target/arm_adi_v5.c
 +++ b/src/target/arm_adi_v5.c
-@@ -727,6 +727,145 @@ static int mem_ap_read(struct adiv5_ap *ap, uint8_t *buffer, uint32_t size, uint
+@@ -728,6 +728,145 @@ static int mem_ap_read(struct adiv5_ap *ap, uint8_t *buffer, uint32_t size, uint
  	return retval;
  }
  
@@ -162,10 +167,10 @@ index 67a3fcc57..ceafa3236 100644
  		uint8_t *buffer, uint32_t size, uint32_t count, target_addr_t address)
  {
 diff --git a/src/target/arm_adi_v5.h b/src/target/arm_adi_v5.h
-index ebd2752bd..81e7e8cbc 100644
+index ff60faaf5..e4079a2da 100644
 --- a/src/target/arm_adi_v5.h
 +++ b/src/target/arm_adi_v5.h
-@@ -713,6 +713,18 @@ int mem_ap_write_atomic_u32(struct adiv5_ap *ap,
+@@ -717,6 +717,18 @@ int mem_ap_write_atomic_u32(struct adiv5_ap *ap,
  		target_addr_t address, uint32_t value);
  
  /* Synchronous MEM-AP memory mapped bus block transfers. */
@@ -185,10 +190,10 @@ index ebd2752bd..81e7e8cbc 100644
  		uint8_t *buffer, uint32_t size, uint32_t count, target_addr_t address);
  int mem_ap_write_buf(struct adiv5_ap *ap,
 diff --git a/src/target/target.c b/src/target/target.c
-index bdf0ff244..58212a745 100644
+index 2b2962b38..756419230 100644
 --- a/src/target/target.c
 +++ b/src/target/target.c
-@@ -47,6 +47,8 @@
+@@ -49,6 +49,8 @@
  #include "rtos/rtos.h"
  #include "transport/transport.h"
  #include "arm_cti.h"
@@ -197,8 +202,8 @@ index bdf0ff244..58212a745 100644
  #include "smp.h"
  #include "semihosting_common.h"
  
-@@ -4404,6 +4406,76 @@ COMMAND_HANDLER(handle_profile_command)
- 	return retval;
+@@ -4494,6 +4496,77 @@ COMMAND_HANDLER(handle_profile_command)
+ 	return ERROR_OK;
  }
  
 +COMMAND_HANDLER(handle_emberprobe_read_scatter)
@@ -271,10 +276,11 @@ index bdf0ff244..58212a745 100644
 +	return ERROR_OK;
 +}
 +
++
  COMMAND_HANDLER(handle_target_read_memory)
  {
  	/*
-@@ -5612,6 +5684,13 @@ static const struct command_registration target_instance_command_handlers[] = {
+@@ -5748,6 +5821,13 @@ static const struct command_registration target_instance_command_handlers[] = {
  		.help = "Set target register values",
  		.usage = "dict",
  	},
@@ -288,7 +294,7 @@ index bdf0ff244..58212a745 100644
  	{
  		.name = "read_memory",
  		.mode = COMMAND_EXEC,
-@@ -6721,6 +6800,13 @@ static const struct command_registration target_exec_command_handlers[] = {
+@@ -6899,6 +6979,13 @@ static const struct command_registration target_exec_command_handlers[] = {
  		.help = "Set target register values",
  		.usage = "dict",
  	},
@@ -302,5 +308,3 @@ index bdf0ff244..58212a745 100644
  	{
  		.name = "read_memory",
  		.mode = COMMAND_EXEC,
--- 
-2.51.0

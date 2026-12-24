@@ -2,6 +2,7 @@
 // The OpenOCD server behind a managed session: its command line, spawn, line-by-line log delivery, the log tail that
 // diagnostics are built from, its exit, and stopping it (kill when the shutdown request could not be sent, then kill
 // again and SIGKILL while it outlives each wait). What a log line means for the session stays with the session.
+const net = require("net");
 const { spawn } = require("child_process");
 const { createLineDecoder } = require("./toolOutput");
 const { normalizeAdapterSpeed } = require("./hardware/probeConnection");
@@ -19,7 +20,6 @@ const {
     createTcpPeekDrainFilter,
     connectionDetails
 } = require("./hardware/openocdDiagnostics");
-const { isTcpBackend } = require("./hardware/probeSpeedPolicy");
 
 function isTransportProbeFailure(line) {
     return isProbeCommunicationFailure(line) || /WriteFile|ReadFile|LIBUSB_ERROR_NO_DEVICE/i.test(String(line || ""));
@@ -57,6 +57,45 @@ function waitForChildExit(child, timeoutMs, clock = SYSTEM_CLOCK) {
     });
 }
 
+const DCACHE_PROBE_CMD =
+    'set _ep_ci ""; catch { set _ep_ci [capture {cortex_m cache_info}] }; ' +
+    "if {[regexp -nocase {L[0-9]+ [DU]-Cache:} $_ep_ci]} { " +
+    'set _ep_ccr [read_memory 0xE000ED14 32 1]; format "EP_DCACHE:%s:%s" $_ep_ccr $_ep_ci ' +
+    '} else { format "EP_DCACHE:NONE" }';
+
+function parseDcacheProbe(reply) {
+    const match = String(reply || "").match(/^EP_DCACHE:([^:]+):([\s\S]*)$/);
+    if (!match) return { enabled: false, sizeKb: null };
+    const ccr = Number(match[1].trim());
+    if (!Number.isFinite(ccr) || ((ccr >>> 0) & 0x10000) === 0) return { enabled: false, sizeKb: null };
+    const sizeMatch = match[2].match(/L\d+\s+[DU]-Cache:[^\n]*?cache size\s+(\d+)\s*KBytes/i);
+    return { enabled: true, sizeKb: sizeMatch ? Number(sizeMatch[1]) : null };
+}
+
+async function detectDcache(tcl, options = {}) {
+    if (options.dcacheProbe === false) return { enabled: false, sizeKb: null };
+    try {
+        return parseDcacheProbe(await tcl.probe(DCACHE_PROBE_CMD, 500));
+    } catch {
+        return { enabled: false, sizeKb: null };
+    }
+}
+
+// Lets the OS pick a free ephemeral port. OpenOCD's Tcl port has no authentication, so a fixed port would let any local
+// process connect during sampling and issue halt/write_memory; pick a random one unless a port is configured.
+function findFreePort() {
+    return new Promise((resolve) => {
+        const server = net.createServer();
+        server.unref();
+        server.once("error", () => resolve(0));
+        server.listen(0, "127.0.0.1", () => {
+            const address = server.address();
+            const port = address && typeof address === "object" ? address.port : 0;
+            server.close(() => resolve(port));
+        });
+    });
+}
+
 // The executable, working directory and arguments of a managed server: Tcl on loopback `port`, GDB on `gdbPort` in
 // debug mode only, and init without halt or reset.
 function managedServerLaunch(options, mode, port, gdbPort) {
@@ -87,9 +126,7 @@ function managedServerLaunch(options, mode, port, gdbPort) {
         // Initialize only, without halt or reset, to stay non-intrusive; automatic mode checks the target chip
         // afterwards
         ...withTargetCheck(["init"], options.targetCheck, options.target).flatMap((command) => ["-c", command]),
-        ...(mode === "standalone" && isTcpBackend(options)
-            ? ["-c", "if {[llength [info commands poll_interval]]} { poll_interval 500 }"]
-            : [])
+        ...(mode === "standalone" ? ["-c", "if {[llength [info commands poll_interval]]} { poll_interval 500 }"] : [])
     ];
     return { executable: launch.executable, cwd: launch.cwd, probePath: launch.probePath, args };
 }
@@ -217,6 +254,10 @@ class OpenOcdProcess {
 module.exports = {
     OpenOcdProcess,
     managedServerLaunch,
+    findFreePort,
+    DCACHE_PROBE_CMD,
+    parseDcacheProbe,
+    detectDcache,
     isFatalProbeLog,
     isTransportProbeFailure,
     isTentativeBoostRecoverableLog,

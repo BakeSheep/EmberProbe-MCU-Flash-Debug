@@ -292,14 +292,12 @@ function createChipParser(target) {
             {
                 const seriesKey = String(info.series || "").toLowerCase();
                 const famFlashBase = lookupStmBase(STM32_FLASHSIZE_BASE, seriesKey);
-                // When DEV_ID confirms a family whose address is not in this table (L1/L5/U5, for example), reads at
-                // other families' addresses are noise
-                const knownLayoutElsewhere = Boolean(devFamily) && !famFlashBase;
                 let kb = null;
                 if (famFlashBase && flsReads[famFlashBase >>> 0] != null) kb = flsReads[famFlashBase >>> 0];
                 else if (flashSizeBase && flsReads[flashSizeBase >>> 0] != null) kb = flsReads[flashSizeBase >>> 0];
                 if (kb != null && kb > 0 && kb < 0xffff) info.flashSize = kb + " KiB";
-                else if (!info.flashSize && /^stm32/i.test(seriesKey) && !knownLayoutElsewhere) {
+                // Once DEV_ID confirms the exact STM32 family, reads at other families' addresses are noise.
+                else if (!info.flashSize && /^stm32/i.test(seriesKey) && !devFamily) {
                     for (const a of ALL_FLASHSIZE_ADDRS) {
                         const v = flsReads[a];
                         if (v != null && v > 0 && v < 0xffff) {
@@ -312,7 +310,7 @@ function createChipParser(target) {
                 const famUidBase = lookupStmBase(STM32_UID_BASE, seriesKey);
                 let uidWords =
                     (famUidBase && uidReads[famUidBase >>> 0]) || (uidBase && uidReads[uidBase >>> 0]) || null;
-                if (!uidWords && /^stm32/i.test(seriesKey) && !knownLayoutElsewhere) {
+                if (!uidWords && /^stm32/i.test(seriesKey) && !devFamily) {
                     for (const a of ALL_UID_ADDRS) {
                         if (uidReads[a]) {
                             uidWords = uidReads[a];

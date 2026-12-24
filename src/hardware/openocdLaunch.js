@@ -7,6 +7,7 @@ const {
     normalizeProbeSerial,
     normalizeAdapterSpeed,
     normalizeCmsisDapQuirk,
+    normalizeDapPowerDownOnExit,
     probeFamily
 } = require("./probeConnection");
 const { leavesDirectory } = require("../fileIdentity");
@@ -209,6 +210,7 @@ function buildOpenOcdConfigArgs(launch, transport = "auto", connection = {}) {
     const serial = normalizeProbeSerial(connection.adapterSerial ?? connection.probeSerial, family);
     const speed = normalizeAdapterSpeed(connection.adapterSpeedKhz);
     const cmsisDapQuirk = normalizeCmsisDapQuirk(connection.cmsisDapQuirk);
+    const dapPowerDownOnExit = normalizeDapPowerDownOnExit(connection.dapPowerDownOnExit);
     const cmsisDapTcp = normalizeCmsisDapTcp(connection.cmsisDapTcp);
     const resetConfig = normalizeResetConfig(connection.resetConfig);
     const verifiedBridgedTcp = Boolean(cmsisDapTcp) && isVerifiedBridgedTcp(connection, launch);
@@ -233,6 +235,12 @@ function buildOpenOcdConfigArgs(launch, transport = "auto", connection = {}) {
         ...(transport === "auto" ? [] : ["-c", `transport select ${transport}`]),
         "-f",
         launch.targetPath,
+        ...(dapPowerDownOnExit
+            ? [
+                  "-c",
+                  "if {[llength [info commands dap]]} { foreach _ep_dap [dap names] { catch { $_ep_dap configure -power-down-on-exit } } }"
+              ]
+            : []),
         ...(verifiedBridgedTcp && resetConfig ? ["-c", `reset_config ${resetConfig}`] : []),
         ...(speed
             ? [

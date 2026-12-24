@@ -2582,6 +2582,35 @@ function mockSession(options, overrides = {}) {
         }
     );
 
+    await scenario(
+        "OpenOCD backend normalizes dapPowerDownOnExit and emits live.dcacheEnabled startup notice",
+        async () => {
+            const { createOpenOcdBackend } = require("../src/backends/openocd");
+            const backend = createOpenOcdBackend(
+                {},
+                {
+                    vscode: {
+                        workspace: { getConfiguration: () => ({ get: (_k, fallback) => fallback }) }
+                    }
+                }
+            );
+            assert(backend.settingKeys.includes("dapPowerDownOnExit"));
+            assert.strictEqual(backend.normalizeSetting("dapPowerDownOnExit", true), true);
+            assert.strictEqual(backend.normalizeSetting("dapPowerDownOnExit", false), false);
+            assert.throws(() => backend.normalizeSetting("dapPowerDownOnExit", "yes"), {
+                code: "DAP_POWER_DOWN_INVALID"
+            });
+            assert.deepStrictEqual(
+                backend.facets.sampling.startupNotices({ stats: () => ({ dcacheEnabled: false }) }),
+                []
+            );
+            assert.deepStrictEqual(
+                backend.facets.sampling.startupNotices({ stats: () => ({ dcacheEnabled: true, dcacheSizeKb: 16 }) }),
+                [{ key: "live.dcacheEnabled" }]
+            );
+        }
+    );
+
     console.log("Hardware backend contract and decoupling tests passed");
 })().catch((error) => {
     console.error(error);
