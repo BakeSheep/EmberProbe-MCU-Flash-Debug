@@ -184,7 +184,6 @@ class MainViewProvider {
         const services = createServices(this, context, { vscode });
         this._backendRegistry = services.backendRegistry;
         this._backendRouter = services.backendRouter;
-        this.samplingFrequencyConfigurationChanged();
         this._probeCoordinator = services.probeCoordinator;
         this._externalDebug = services.externalDebug;
         this._runtimeSampleHold = services.runtimeSampleHold;
@@ -226,6 +225,7 @@ class MainViewProvider {
         this._mcpRegistration = services.mcpRegistration;
         this._legacySkillsCleanup = services.legacySkillsCleanup;
         this._latestSidebarSamples = this._liveWatchService.latestSidebarSamples;
+        this.samplingFrequencyConfigurationChanged();
         this.registerCommandHandlers();
     }
     get _downloadRunning() {
