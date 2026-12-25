@@ -586,6 +586,26 @@ async function rawWindows(dataPath, buffer, samples) {
         level.dropPage();
         assert.deepStrictEqual((await read()).times, all.times);
     });
+    await scenario("Indexed and frozen views bridge cache loss but preserve sampling gaps", async () => {
+        for (const sourceGap of [false, true]) {
+            const history = new ArchiveChartHistoryStore();
+            history.configure("p", [{ ...item, historyFromMs: 9020 }], 0);
+            for (const sample of samples.slice(-8, -4)) history.append("p", [sample], sample.t);
+            if (sourceGap) history.markGap("p");
+            else history.markLimited("p", 9050);
+            for (const sample of samples.slice(-4)) history.append("p", [sample], sample.t);
+            await history.archiveProgress({ dataPath, bytes: buffer.length });
+            const frozen = history.freeze("p");
+            for (const id of [undefined, frozen.snapshotId]) {
+                const view = await history.archiveViewport("p", ["x"], range, 800, id);
+                assert.deepStrictEqual(
+                    view.series.map((s) => s.arr.length),
+                    sourceGap ? [4, 4] : [8]
+                );
+            }
+            history.release(frozen.snapshotId);
+        }
+    });
     await scenario("Raw archive stitches a gap at the seam and skips disk for a full memory tail", async () => {
         store.configure("p", [{ ...item, historyFromMs: 9020 }], 0);
         store.markGap("p");
