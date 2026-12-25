@@ -538,9 +538,31 @@ class ChartHistoryStore {
                 sharedView: true
             };
         }
-        const times = new Float64Array(length),
-            values = new Float64Array(length),
-            present = omitFullPresent && !anyMissing ? null : new Uint8Array(length);
+        // Pure-archive reads with no head trim can hand off RawColumnSink's owned buffers directly.
+        if (
+            !memory.count &&
+            prefixLen === length &&
+            !skip &&
+            prefix.times.byteOffset === 0 &&
+            prefix.values.byteOffset === 0
+        ) {
+            const present = omitFullPresent && !anyMissing ? null : prefix.present || new Uint8Array(length).fill(1);
+            return {
+                name: s.item.name,
+                item: s.item,
+                times: prefix.times,
+                values: prefix.values,
+                present,
+                gaps: EMPTY_GAPS,
+                texts: prefix.texts,
+                truncated: truncated || memory.truncated,
+                source: "archive"
+            };
+        }
+        const allocF64 = options?.allocFloat64;
+        const times = allocF64 ? allocF64(length) : new Float64Array(length);
+        const values = allocF64 ? allocF64(length) : new Float64Array(length);
+        const present = omitFullPresent && !anyMissing ? null : new Uint8Array(length);
         const gaps = [],
             texts = [];
         let index = 0;
@@ -548,7 +570,10 @@ class ChartHistoryStore {
         if (keptPrefix > 0) {
             times.set(prefix.times.subarray(skip, prefixLen), 0);
             values.set(prefix.values.subarray(skip, prefixLen), 0);
-            if (present) present.set(prefix.present.subarray(skip, prefixLen), 0);
+            if (present) {
+                if (prefix.present) present.set(prefix.present.subarray(skip, prefixLen), 0);
+                else present.fill(1, 0, keptPrefix);
+            }
             if (prefix.texts.length) {
                 for (let i = 0; i < prefix.texts.length; i++) {
                     const entry = prefix.texts[i];
@@ -574,11 +599,34 @@ class ChartHistoryStore {
             times,
             values,
             present,
-            gaps: gaps.length ? Uint32Array.from(gaps) : new Uint32Array(0),
+            gaps: gaps.length ? Uint32Array.from(gaps) : EMPTY_GAPS,
             texts,
             truncated: truncated || memory.truncated || skip > 0,
             source
         };
+    }
+    hasCleanMemoryTail(scope, names, range, targetCount, snapshotId) {
+        if (!names?.length || !range || targetCount <= 0) return false;
+        const state = this._source(scope, snapshotId);
+        for (let i = 0; i < names.length; i++) {
+            const s = state.series.get(names[i]);
+            if (!s || s.count < targetCount) return false;
+            const from = Math.max(range.min, s.item.historyFromMs ?? -Infinity);
+            if (from > range.max) return false;
+            const mem = this._rawSpans(s, { min: from, max: range.max }, targetCount);
+            if (mem.count < targetCount) return false;
+            for (let j = 0; j < mem.spans.length; j++) {
+                const { block, first, to, gapAfter } = mem.spans[j];
+                if (gapAfter) return false;
+                const summary = block.summaries[1];
+                const firstBucket = first >> 6;
+                const lastBucket = (to - 1) >> 6;
+                for (let b = firstBucket; b <= lastBucket; b++) {
+                    if (summary.flags[b] & (SUMMARY_MISSING | SUMMARY_UNORDERED)) return false;
+                }
+            }
+        }
+        return true;
     }
     rawRange(scope, names, range, options = {}, snapshotId) {
         const maxPoints = this._rawLimit(range, options);

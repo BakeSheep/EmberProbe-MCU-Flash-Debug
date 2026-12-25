@@ -114,14 +114,20 @@
                 var start = dataStart + entry.offset;
                 var end = start + entry.byteLength;
                 if (end > buffer.byteLength) continue;
-                var slice = buffer.slice(start, end);
                 if (entry.type === "ArrayBuffer") {
-                    assignBinaryPath(envelope, entry.path, slice);
+                    assignBinaryPath(envelope, entry.path, buffer.slice(start, end));
                 } else if (Object.prototype.hasOwnProperty.call(BINARY_CTORS, entry.type)) {
                     var Ctor = BINARY_CTORS[entry.type];
                     if (!Ctor) continue;
-                    if (Ctor.BYTES_PER_ELEMENT && slice.byteLength % Ctor.BYTES_PER_ELEMENT !== 0) continue;
-                    assignBinaryPath(envelope, entry.path, new Ctor(slice));
+                    var bpe = Ctor.BYTES_PER_ELEMENT || 1;
+                    if (entry.byteLength % bpe !== 0) continue;
+                    if (entry.type === "DataView") {
+                        assignBinaryPath(envelope, entry.path, new DataView(buffer, start, entry.byteLength));
+                    } else if (start % bpe === 0) {
+                        assignBinaryPath(envelope, entry.path, new Ctor(buffer, start, entry.byteLength / bpe));
+                    } else {
+                        assignBinaryPath(envelope, entry.path, new Ctor(buffer.slice(start, end)));
+                    }
                 }
             }
         }

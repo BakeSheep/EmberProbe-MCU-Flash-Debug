@@ -3,6 +3,8 @@ const assert = require("assert");
 const { scenario } = require("./helpers/scenario");
 const {
     computeSeriesFft,
+    computeBatchFft,
+    createFftBatch,
     packChannelForTransfer,
     detectPeaks,
     WINDOWS,
@@ -894,3 +896,84 @@ scenario("Column-inversion decimation matches naive bin-by-bin decimation across
         }
     }
 });
+
+scenario(
+    "computeBatchFft and createFftBatch match computeSeriesFft across jitter, gaps, sub-ms and NaN channels",
+    () => {
+        const len = 2048;
+        const jitterTimes = new Float64Array(len);
+        for (let i = 0; i < len; i++) jitterTimes[i] = i * 0.5 + (((i * 2654435761) >>> 0) % 100) * 0.0008;
+        const ch0 = {
+            name: "a",
+            item: { type: "f32" },
+            times: jitterTimes,
+            values: Float64Array.from(jitterTimes, (t) => 2 * Math.sin((2 * Math.PI * t) / 16)),
+            gaps: Uint32Array.of(50)
+        };
+        const ch1 = {
+            name: "b",
+            item: { type: "f32" },
+            times: new Float64Array(jitterTimes),
+            values: Float64Array.from(jitterTimes, (t) => 1.5 * Math.cos((2 * Math.PI * t) / 32)),
+            gaps: Uint32Array.of(50)
+        };
+        const chNaN = {
+            name: "c",
+            item: { type: "f32" },
+            times: jitterTimes,
+            values: Float64Array.from(jitterTimes, (t, i) => (i === 500 ? NaN : Math.sin((2 * Math.PI * t) / 8))),
+            gaps: Uint32Array.of(50)
+        };
+        const opts = { fftSize: 1024, window: "hann" };
+        const batched = computeBatchFft([ch0, ch1, chNaN], opts);
+        const runner = createFftBatch(opts);
+        const streamed = [ch0, ch1, chNaN].map((c) => runner.compute(c));
+        for (let idx = 0; idx < 3; idx++) {
+            const ref = computeSeriesFft([ch0, ch1, chNaN][idx], opts);
+            assert.deepStrictEqual(batched[idx], ref, `batched mismatch ch${idx}`);
+            assert.deepStrictEqual(streamed[idx], ref, `streamed mismatch ch${idx}`);
+        }
+
+        // Sub-ms float grid (i * 0.1) detects uniform clock accurately without spurious resampling.
+        const subMs = {
+            name: "sub",
+            item: { type: "f32" },
+            times: Float64Array.from({ length: 1024 }, (_, i) => i * 0.1),
+            values: Float64Array.from({ length: 1024 }, (_, i) => Math.sin((2 * Math.PI * i) / 16))
+        };
+        const subRes = computeSeriesFft(subMs, { fftSize: 1024 });
+        assert.strictEqual(subRes.resampled, false);
+        assert(Math.abs(subRes.sampleRateHz - 10000) < 1e-9);
+        assert.strictEqual(subRes.peaks[0].bin, 64);
+
+        // Growing zero-padded non-power-of-two Hann windows stay accurate and preserve Float32 monomorphic accumulator.
+        for (const growLen of [301, 319, 355]) {
+            const raw = wave(growLen, 1, (t) => 1.25 * Math.sin((2 * Math.PI * t) / 16));
+            const res = computeSeriesFft(raw, { fftSize: 1024, window: "hann" });
+            assert.strictEqual(res.zeroPadded, true);
+            assert.strictEqual(res.peaks[0].bin, 64);
+            assert(Math.abs(res.peaks[0].amplitude - 1.25) < 0.02);
+        }
+
+        // Accumulator keeps Float32Array display/peakHold monomorphic while avoiding Float32 overflow in avgPower.
+        const acc = fftAnalysis.createTraceAccumulator({ now: () => 1000 });
+        const f32Mags = new Float32Array(33);
+        f32Mags[8] = 1e20;
+        const frame = {
+            name: "hi",
+            status: "ok",
+            fftSize: 64,
+            df: 10,
+            window: "hann",
+            removeDc: false,
+            sampleCount: 64,
+            analysisRange: { min: 0, max: 63 },
+            magnitudes: f32Mags,
+            peaks: []
+        };
+        const out = acc.update([frame], { averageCount: 4, peakHoldMode: "hold" })[0];
+        assert.ok(out.displayMagnitudes instanceof Float32Array);
+        assert.ok(out.peakHoldMagnitudes instanceof Float32Array);
+        assert.ok(Number.isFinite(out.displayMagnitudes[8]) && Math.abs(out.displayMagnitudes[8] / 1e20 - 1) < 1e-5);
+    }
+);

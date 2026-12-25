@@ -1026,7 +1026,7 @@ async function worker() {
                     assert(time.series[0].t.length > 0);
                     const first = (await frozen).series[0];
                     const second = (await request("fft", [...args, { fftSize: "auto" }])).series[0];
-                    assert(first.magnitudes instanceof Float64Array);
+                    assert(first.magnitudes instanceof Float32Array);
                     assert.equal(first.peaks[0].bin, 512);
                     assert.deepStrictEqual(first.magnitudes, second.magnitudes);
                     const movingViewport = (await request("fft", [...args, { fftSize: "auto", autoSizes: [] }]))
@@ -1083,6 +1083,8 @@ async function worker() {
                         res.series.map((s) => s.name),
                         ["a", "b", "u"]
                     );
+                    assert(res.series[0].magnitudes instanceof Float32Array);
+                    assert(res.series[2].magnitudes instanceof Float64Array, "u64 removeDc=false keeps Float64Array");
                     assert.equal(res.series[0].peaks[0].bin, 1024);
                     assert.equal(res.series[1].peaks[0].bin, 256);
                     assert(Math.abs(res.series[2].magnitudes[512] - 50) < 1);
@@ -1121,6 +1123,52 @@ async function worker() {
                 assert.deepStrictEqual(extra.magnitudes, clean.magnitudes);
                 await request("clear", ["offset"]);
             });
+            await scenario(
+                "Speculative 16384 auto-viewport tail expands on implicit timestamp gaps and cancelKey supersedes stale FFTs",
+                async () => {
+                    await request("configure", ["spec", [{ name: "x", type: "f32" }]]);
+                    // 16384 clean samples before an implicit 1 ms stall (dt = 1/32 ms), then 4096 after.
+                    const total = 16384 + 4096;
+                    for (let off = 0; off < total; off += 2048) {
+                        const batch = [];
+                        for (let i = off; i < Math.min(total, off + 2048); i++) {
+                            const t = i / 32 + (i >= 16384 ? 1 : 0);
+                            batch.push({ name: "x", t, value: Math.sin((2 * Math.PI * i) / 64) });
+                        }
+                        await request("append", ["spec", batch, batch[batch.length - 1].t]);
+                    }
+                    const range = { min: 0, max: (total - 1) / 32 + 1 };
+                    const held = (
+                        await request("fft", ["spec", ["x"], range, { fftSize: "auto", autoSizes: [["x", 16384]] }])
+                    ).series[0];
+                    assert.equal(held.status, "ok");
+                    assert.equal(
+                        held.sampleCount,
+                        16384,
+                        "implicit gap inside tail 16384 must trigger 32768 expansion"
+                    );
+                    assert.equal(held.atTail, false);
+                    assert.equal(held.gapCount, 1);
+
+                    // Two overlapping async offloaded requests with the same cancelKey supersede the older one cleanly.
+                    const firstReq = assert.rejects(
+                        request("fft", ["spec", ["x"], range, { fftSize: 32768 }, undefined, "panel:sup"]),
+                        { code: "CHART_FFT_SUPERSEDED" }
+                    );
+                    const secondReq = request("fft", [
+                        "spec",
+                        ["x"],
+                        range,
+                        { fftSize: 32768 },
+                        undefined,
+                        "panel:sup"
+                    ]);
+                    await firstReq;
+                    const winner = await secondReq;
+                    assert.equal(winner.series[0].status, "ok");
+                    await request("clear", ["spec"]);
+                }
+            );
             await scenario("FFT yields between channels and cancels on snapshot release or scope clear", async () => {
                 const names = ["a", "b"];
                 await request("configure", ["fft", names.map((name) => ({ name, type: "f32" }))]);

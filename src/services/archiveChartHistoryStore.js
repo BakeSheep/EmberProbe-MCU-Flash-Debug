@@ -14,10 +14,14 @@ function mergeColumnPrefixes(prefixes, maxPoints) {
     if (!prefixes.length) return null;
     if (prefixes.length === 1) return prefixes[0];
     let total = 0;
-    for (const p of prefixes) total += p.length;
+    let anyPresent = false;
+    for (const p of prefixes) {
+        total += p.length;
+        if (p.present) anyPresent = true;
+    }
     const times = new Float64Array(total);
     const values = new Float64Array(total);
-    const present = new Uint8Array(total);
+    const present = anyPresent ? new Uint8Array(total) : null;
     const texts = [];
     const cursors = new Uint32Array(prefixes.length);
     const textCursors = new Uint32Array(prefixes.length);
@@ -36,9 +40,11 @@ function mergeColumnPrefixes(prefixes, maxPoints) {
         const idx = cursors[best]++;
         times[out] = p.times[idx];
         values[out] = p.values[idx];
-        const pres = p.present[idx];
-        present[out] = pres;
-        if (!pres) hasMissing = true;
+        if (present) {
+            const pres = p.present ? p.present[idx] : 1;
+            present[out] = pres;
+            if (!pres) hasMissing = true;
+        }
         if (p.texts.length) {
             let tc = textCursors[best];
             while (tc < p.texts.length && p.texts[tc][0] < idx) tc++;
@@ -59,7 +65,7 @@ function mergeColumnPrefixes(prefixes, maxPoints) {
     return {
         times: times.subarray(skip),
         values: values.subarray(skip),
-        present: present.subarray(skip),
+        present: present ? present.subarray(skip) : null,
         texts: trimmedTexts,
         length: kept,
         hasMissing,
@@ -478,7 +484,18 @@ class ArchiveChartHistoryStore extends ChartHistoryStore {
         const source = this._memorySource({ ...state, series: new Map([[name, tail]]) });
         return this._rawSpans(source.series.get(name), range, maxPoints);
     }
-    async _readArchivedPrefixSingle(scope, state, s, archived, range, maxPoints, check, budget) {
+    async _readArchivedPrefixSingle(
+        scope,
+        state,
+        s,
+        archived,
+        range,
+        maxPoints,
+        check,
+        budget,
+        omitFullPresent,
+        allocFloat64 = null
+    ) {
         let seam,
             memory,
             prefixes = [],
@@ -493,7 +510,15 @@ class ArchiveChartHistoryStore extends ChartHistoryStore {
             if (limit > 0) {
                 for (const a of archived) {
                     const filter = this._archiveFilter(scope, state, s, a, seam, check);
-                    const prefix = await this.archive.queryRaw(a, filter, range, budget, limit);
+                    const prefix = await this.archive.queryRaw(
+                        a,
+                        filter,
+                        range,
+                        budget,
+                        limit,
+                        omitFullPresent,
+                        allocFloat64
+                    );
                     check();
                     truncated ||= prefix.truncated;
                     if (prefix.length) prefixes.push(prefix);
@@ -512,6 +537,8 @@ class ArchiveChartHistoryStore extends ChartHistoryStore {
     }
     async archiveRawRange(scope, names, range, options = {}, snapshotId, budget = { bytes: 0 }) {
         const maxPoints = this._rawLimit(range, options);
+        const omitFullPresent = !!options?.omitFullPresent;
+        const allocFloat64 = options?.allocFloat64 ?? null;
         const { state, check, needsArchive } = this._archiveRead(scope, names, range, snapshotId);
         if (needsArchive) await this.archive.pending;
         check();
@@ -549,7 +576,7 @@ class ArchiveChartHistoryStore extends ChartHistoryStore {
                     entries.push({ s: a, filter, maxPoints: limit, job });
                 }
             }
-            const results = await this.archive.queryRawBatch(entries, range, budget);
+            const results = await this.archive.queryRawBatch(entries, range, budget, omitFullPresent, allocFloat64);
             check();
             for (let i = 0; i < entries.length; i++) {
                 const job = entries[i].job;
@@ -567,7 +594,9 @@ class ArchiveChartHistoryStore extends ChartHistoryStore {
                         range,
                         maxPoints,
                         check,
-                        budget
+                        budget,
+                        omitFullPresent,
+                        allocFloat64
                     );
                     job.seam = retried.seam;
                     job.memory = retried.memory;
@@ -587,7 +616,9 @@ class ArchiveChartHistoryStore extends ChartHistoryStore {
                     range,
                     maxPoints,
                     check,
-                    budget
+                    budget,
+                    omitFullPresent,
+                    allocFloat64
                 );
                 job.seam = res.seam;
                 job.memory = res.memory;

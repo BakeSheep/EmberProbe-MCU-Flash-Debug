@@ -4731,8 +4731,14 @@ function spectrumPage(count = 256, initial = {}) {
             flushFrame();
             assert.equal(plots, 1);
             el("fftMaximize").click();
+            const vpBeforeMax = page.messages.filter((m) => m.type === "chartViewport").length;
             host.draw(400);
             assert.equal(timePlots, 0);
+            assert.equal(
+                page.messages.filter((m) => m.type === "chartViewport").length,
+                vpBeforeMax,
+                "maximized FFT must skip hidden time-chart viewport requests"
+            );
             el("fftMaximize").click();
             host.draw(600);
             assert(timePlots > 0);

@@ -54,6 +54,15 @@ const chartHistoryBuild = esbuild.build({
     format: "cjs",
     target: editorTarget
 });
+const fftComputeBuild = esbuild.build({
+    absWorkingDir: __dirname,
+    entryPoints: [path.join(__dirname, "src", "fftComputeWorker.js")],
+    bundle: true,
+    outfile: path.join(__dirname, "dist", "fftComputeWorker.js"),
+    platform: "node",
+    format: "cjs",
+    target: editorTarget
+});
 const svdBuild = esbuild.build({
     absWorkingDir: __dirname,
     entryPoints: [path.join(__dirname, "src", "svdWorker.js")],
@@ -136,6 +145,7 @@ Promise.all([
     extensionBuild,
     samplingBuild,
     chartHistoryBuild,
+    fftComputeBuild,
     elfBuild,
     svdBuild,
     debugBuild,

@@ -75,7 +75,8 @@ val stageEmberProbeRuntime by tasks.registering(Sync::class) {
 
     val bundles = listOf(
         "extension.js", "debugAdapter.js", "mcp-server.js", "samplingWorker.js", "chartHistoryWorker.js",
-        "svdWorker.js", "elfWorker.js", "rttPanelXterm.js", "rttPanelXterm.css", "buildInfo.json"
+        "fftComputeWorker.js", "svdWorker.js", "elfWorker.js", "rttPanelXterm.js", "rttPanelXterm.css",
+        "buildInfo.json"
     )
     inputs.property("productVersion", productVersion)
     doFirst {

@@ -262,10 +262,18 @@ function decodeRecords(buffer, offset = 0, dictionary) {
 // duplicate keys with different identities. An offsets sink collects validated row positions
 // without callbacks or payload decoding. Scratch space is bounded by the dictionary.
 function scanRecords(buffer, offset = 0, dictionary, visitor = {}) {
-    let layout = visitor.offsets ? { ids: [], positions: [], bytes: 0 } : null;
+    let layout = visitor.offsets ? { ids: [], positions: [], kindMasks: [], bytes: 0 } : null;
+    let uniformScope = -1,
+        uniformGen = -1,
+        chunkTMin = Infinity,
+        chunkTMax = -Infinity;
     if (visitor.offsets) {
         visitor.count = 0;
         visitor.layout = null;
+        visitor.uniformScope = -1;
+        visitor.uniformGen = -1;
+        visitor.tMin = Infinity;
+        visitor.tMax = -Infinity;
     }
     const state = seedDictionary(dictionary);
     let end = offset;
@@ -275,6 +283,7 @@ function scanRecords(buffer, offset = 0, dictionary, visitor = {}) {
         if (buffer.length < 16 || !buffer.subarray(0, 16).equals(FILE_HEADER)) return { end, dictionary: state };
         end = 16;
     }
+    const dv = new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength);
     const keys = new Map(),
         keyIds = [],
         last = [];
@@ -286,11 +295,12 @@ function scanRecords(buffer, offset = 0, dictionary, visitor = {}) {
         }
     };
     if (visitor.lastValueOnly) addKeys();
-    records: while (end + 5 <= buffer.length) {
+    const bufLen = buffer.length;
+    records: while (end + 5 <= bufLen) {
         const at = end,
             type = buffer[at],
-            next = at + 5 + buffer.readUInt32LE(at + 1);
-        if (next > buffer.length) break;
+            next = at + 5 + dv.getUint32(at + 1, true);
+        if (next > bufLen) break;
         if (type === 1 || type === 2) {
             try {
                 decodePayload(type, buffer.subarray(at + 5, next), state);
@@ -298,33 +308,39 @@ function scanRecords(buffer, offset = 0, dictionary, visitor = {}) {
                 break;
             }
             if (visitor.lastValueOnly) addKeys();
-            visitor.definition?.(type, buffer.readUInt16LE(at + 5), state);
+            visitor.definition?.(type, dv.getUint16(at + 5, true), state);
         } else if (type === 3) {
             if (at + 21 > next) break;
-            const scopeId = buffer.readUInt16LE(at + 5),
-                generation = buffer.readUInt32LE(at + 7),
-                t = buffer.readDoubleLE(at + 11),
-                count = buffer.readUInt16LE(at + 19);
+            const scopeId = dv.getUint16(at + 5, true),
+                generation = dv.getUint32(at + 7, true),
+                t = dv.getFloat64(at + 11, true),
+                count = dv.getUint16(at + 19, true);
             if (scopeId >= state.scopes.length || !Number.isFinite(t)) break;
             const firstLayout = visitor.count === 0;
             if (layout && !firstLayout && (count !== layout.ids.length || next - at !== layout.bytes)) layout = null;
+            const chanLen = state.channels.length;
             let cursor = at + 21;
             for (let i = 0; i < count; i++) {
                 if (cursor + 3 > next) break records;
-                const id = buffer.readUInt16LE(cursor),
+                const id = buffer[cursor] | (buffer[cursor + 1] << 8),
                     kind = buffer[cursor + 2];
-                if (id >= state.channels.length || kind > 4) break records;
+                if (id >= chanLen || kind > 4) break records;
                 if (layout) {
                     if (firstLayout) {
                         layout.ids.push(id);
                         layout.positions.push(cursor - at);
-                    } else if (id !== layout.ids[i] || cursor - at !== layout.positions[i]) layout = null;
+                        layout.kindMasks.push(1 << kind);
+                    } else if (id !== layout.ids[i] || cursor - at !== layout.positions[i]) {
+                        layout = null;
+                    } else {
+                        layout.kindMasks[i] |= 1 << kind;
+                    }
                 }
                 if (visitor.lastValueOnly) last[keyIds[id]] = cursor;
                 cursor += 3;
                 if (kind === 4) {
                     if (cursor + 4 > next) break records;
-                    const length = buffer.readUInt32LE(cursor);
+                    const length = dv.getUint32(cursor, true);
                     cursor += 4;
                     if (cursor + length > next || !isUtf8(buffer.subarray(cursor, cursor + length))) break records;
                     cursor += length;
@@ -333,8 +349,18 @@ function scanRecords(buffer, offset = 0, dictionary, visitor = {}) {
             }
             if (cursor !== next) break;
             if (visitor.offsets) {
+                if (firstLayout) {
+                    uniformScope = scopeId;
+                    uniformGen = generation;
+                    chunkTMin = chunkTMax = t;
+                    if (layout) layout.bytes = next - at;
+                } else {
+                    if (uniformScope !== scopeId) uniformScope = -1;
+                    if (uniformGen !== generation) uniformGen = -1;
+                    if (t < chunkTMin) chunkTMin = t;
+                    if (t > chunkTMax) chunkTMax = t;
+                }
                 visitor.offsets[visitor.count++] = at;
-                if (layout && firstLayout) layout.bytes = next - at;
                 end = next;
                 continue;
             }
@@ -343,18 +369,18 @@ function scanRecords(buffer, offset = 0, dictionary, visitor = {}) {
                 cursor = at + 21;
                 for (let i = 0; i < count; i++) {
                     const entry = cursor,
-                        id = buffer.readUInt16LE(cursor),
+                        id = buffer[cursor] | (buffer[cursor + 1] << 8),
                         kind = buffer[cursor + 2];
                     cursor += 3;
-                    const length = kind === 4 ? buffer.readUInt32LE(cursor) : kind === 0 ? 0 : kind === 3 ? 8 : 4;
+                    const length = kind === 4 ? dv.getUint32(cursor, true) : kind === 0 ? 0 : kind === 3 ? 8 : 4;
                     const wanted =
                         (!visitor.lastValueOnly || last[keyIds[id]] === entry) && visitor.select?.(id) !== false;
                     if (wanted) {
                         let number = NaN,
                             text = null;
-                        if (kind === 1) number = buffer.readInt32LE(cursor);
-                        else if (kind === 2) number = buffer.readFloatLE(cursor);
-                        else if (kind === 3) number = buffer.readDoubleLE(cursor);
+                        if (kind === 1) number = dv.getInt32(cursor, true);
+                        else if (kind === 2) number = dv.getFloat32(cursor, true);
+                        else if (kind === 3) number = dv.getFloat64(cursor, true);
                         else if (kind === 4) text = utf8.decode(buffer.subarray(cursor + 4, cursor + 4 + length));
                         visitor.value?.(id, kind, number === 0 ? 0 : number, text);
                     }
@@ -365,7 +391,13 @@ function scanRecords(buffer, offset = 0, dictionary, visitor = {}) {
         }
         end = next;
     }
-    if (visitor.offsets && visitor.count) visitor.layout = layout;
+    if (visitor.offsets && visitor.count) {
+        visitor.layout = layout;
+        visitor.uniformScope = uniformScope;
+        visitor.uniformGen = uniformGen;
+        visitor.tMin = chunkTMin;
+        visitor.tMax = chunkTMax;
+    }
     return { end, dictionary: state };
 }
 

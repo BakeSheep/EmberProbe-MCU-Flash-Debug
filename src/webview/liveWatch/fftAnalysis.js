@@ -502,7 +502,8 @@
             // Preserve narrow held peaks when several old bins map to one bin.
             if (entry.peak) {
                 const oldPeak = entry.peak;
-                const peak = new Float64Array(len);
+                const PeakCtor = entry.isF32 ? Float32Array : Float64Array;
+                const peak = new PeakCtor(len);
                 const invRatio = 1 / ratio;
                 for (let i = 0; i < len; i++) {
                     const j = Math.round(i * invRatio);
@@ -543,7 +544,16 @@
                 if (!s || s.status !== "ok" || !s.magnitudes) return s;
                 seen.add(s.name);
                 const len = s.magnitudes.length;
-                const key = [s.fftSize, s.window, s.removeDc, config.sourceMode || "viewport", len].join("|");
+                const isF32 = s.magnitudes instanceof Float32Array;
+                const OutCtor = isF32 ? Float32Array : Float64Array;
+                const key = [
+                    s.fftSize,
+                    s.window,
+                    s.removeDc,
+                    config.sourceMode || "viewport",
+                    len,
+                    isF32 ? "f32" : "f64"
+                ].join("|");
                 const range = s.analysisRange;
                 let entry = entries.get(s.name);
                 if (
@@ -556,6 +566,7 @@
                 ) {
                     entry = {
                         key,
+                        isF32,
                         df: s.df,
                         range: null,
                         avgPower: null,
@@ -587,7 +598,7 @@
                     displayMagnitudes = entry.display;
                 } else if (averageCount > 1) {
                     entry.avgPower ??= new Float64Array(len);
-                    entry.display ??= new Float64Array(len);
+                    entry.display ??= new OutCtor(len);
                     entry.count++;
                     const mags = s.magnitudes;
                     const avgPower = entry.avgPower;
@@ -619,7 +630,7 @@
                 let peakHoldMagnitudes = null;
                 if (peakHoldMode !== "off") {
                     if (!entry.peak || entry.peak.length !== len) {
-                        entry.peak = new Float64Array(displayMagnitudes);
+                        entry.peak = new OutCtor(displayMagnitudes);
                     } else if (!duplicate) {
                         const peak = entry.peak;
                         if (peakHoldMode === "decay") {

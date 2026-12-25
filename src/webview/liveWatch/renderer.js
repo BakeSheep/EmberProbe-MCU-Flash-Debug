@@ -1434,6 +1434,7 @@ function draw(now) {
     var animating = smooth || chartState.yFitMotion?.pending;
     var interval = animating ? Math.min(80, 2 * (chartState.drawDuration || 0)) : 80;
     if (!state.dirty || ((smooth || !chartState.fastDirty) && now - lastDraw < interval)) {
+        if (fftController.isMaximized()) return;
         if (performance.now() >= state.remoteHistory.refreshAt)
             requestChartViewport(chartState.x, viewportController.canvasSize().w);
         else dispatchChartViewport();
@@ -1450,7 +1451,6 @@ function draw(now) {
     var hasBounds = syncTimeBounds(),
         config = chartHistoryConfig();
     if (fftController.isMaximized()) {
-        requestChartViewport(chartState.x, canvasWidth, config);
         publishViewport();
         return;
     }
@@ -2004,15 +2004,22 @@ window.EmberProbeMessages.connect(window, {
         }
         if (!state.frozen) {
             var config = chartHistoryConfig(),
-                view = state.remoteHistory.view;
+                view = state.remoteHistory.view,
+                maximized = fftController.isMaximized();
             if (
+                maximized ||
                 !followingChartHistory() ||
                 !config.names.length ||
                 !view ||
                 view.configKey !== config.configKey ||
                 performance.now() - view.receivedAt > 1000
-            )
+            ) {
                 state.remoteHistory.status = m;
+                if (maximized && m.bounds && followingChartHistory()) {
+                    commitFollowClock(m.bounds);
+                    syncTimeBounds();
+                }
+            }
             state.dirty ||=
                 previousStatus?.revision !== m.revision ||
                 previousStatus?.bounds?.min !== m.bounds?.min ||
@@ -2056,16 +2063,10 @@ window.EmberProbeMessages.connect(window, {
                     !state.frozen &&
                     (followingChartHistory() || m.revision >= (state.remoteHistory.status?.revision ?? -Infinity))
                 ) {
-                    state.remoteHistory.status = {
-                        revision: m.revision,
-                        bounds: m.bounds,
-                        variables: m.variables,
-                        limited: m.limited,
-                        bytes: m.bytes,
-                        maxBytes: m.maxBytes
-                    };
+                    var { revision, bounds, variables, limited, bytes, maxBytes } = m;
+                    state.remoteHistory.status = { revision, bounds, variables, limited, bytes, maxBytes };
                     state.refresh.details++;
-                    commitFollowClock(m.bounds);
+                    commitFollowClock(bounds);
                     syncTimeBounds();
                     notifyAnalysis("historyStatus");
                 }
@@ -2075,7 +2076,7 @@ window.EmberProbeMessages.connect(window, {
                 }
             }
         }
-        requestChartViewport(chartState.x, viewportController.canvasSize().w);
+        if (!fftController.isMaximized()) requestChartViewport(chartState.x, viewportController.canvasSize().w);
     },
     chartFreezeResult: function (m) {
         if (m.historyRevision !== historyRevision || m.requestId !== state.remoteHistory.operation) return;
