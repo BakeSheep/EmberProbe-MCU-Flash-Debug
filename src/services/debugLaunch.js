@@ -1,4 +1,5 @@
 "use strict";
+const { guardImplicitDownload } = require("./deploymentPreview");
 const { frontendConfiguration } = require("./frontendSettings");
 const {
     isSupportedDebugSession,
@@ -138,6 +139,15 @@ class DebugLaunch {
             };
             if (!explicitRouter) backend?.assertAvailable?.("debug");
             let elfPath = configuration?.executable || this.host._context.workspaceState.get(CACHE_KEYS.elfPath);
+            const { folder: workspaceFolder } = this.host._commandContext(resource);
+            if (!workspaceFolder) return warn("msg.openWorkspaceForDebug");
+            if (request === "launch" && configuration?.loadFiles === undefined) {
+                const owner =
+                    configuration?.executable && this._vscode.Uri?.file && this._vscode.workspace.getWorkspaceFolder
+                        ? this._vscode.workspace.getWorkspaceFolder(this._vscode.Uri.file(elfPath))
+                        : this.host._commandContext().folder;
+                await guardImplicitDownload(this.host, "deployment.implicitDebug", workspaceFolder, owner);
+            }
             const debuggerCfg =
                 typeof debugFacet.resolveProbeConfig === "function"
                     ? await debugFacet.resolveProbeConfig({ configuration, serverOptions })
@@ -149,8 +159,6 @@ class DebugLaunch {
             // once, because the OpenOCD arguments and the adapter launch config must see the same value.
             const rtos = resolveRtos(configuration, frontendConfiguration(this._vscode).get("rtos", ""));
             elfPath = cleanWindowsPath(elfPath);
-            const { folder: workspaceFolder } = this.host._commandContext(resource);
-            if (!workspaceFolder) return warn("msg.openWorkspaceForDebug");
             let cortexTools = await this._modules.ensureDebugTools(
                 this._vscode,
                 workspaceFolder,

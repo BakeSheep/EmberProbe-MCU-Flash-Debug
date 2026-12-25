@@ -1040,6 +1040,7 @@ module.exports = Object.freeze({
     "msg.downloadRefreshFailed":
         "Firmware flashed, but ELF variables and memory information could not refresh: {error}",
     "msg.downloadSamplingFailed": "Firmware flashed, but sampling could not restart automatically: {error}",
+    ...require("./deployment").en,
     ...preFlashBuild.en,
     "msg.commandNotRegistered": "Command {cmd} is not registered",
     "msg.autoDoneWith": "Auto-detection complete — {found}",

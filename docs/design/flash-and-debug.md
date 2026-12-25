@@ -2,6 +2,84 @@
 
 用户行为见[烧录与下载](../guide/flash-debug.md#烧录与下载)。
 
+## 多镜像离线计划
+
+打开「其他配置」时发现镜像候选项。侧栏下载时另行检查固定位置的部署配置。宿主按当前工作区上下文限定搜索目录，最多列出 128 个镜像。Webview 只接收可见性，不传入路径、地址或执行选项。点击后重新发现，使用两端已有的选择框、输入框和消息框。配置为工作区内的 `.vscode/emberprobe.json` 或 `emberprobe.json`，路径相对工作区根目录。示例地址只用于说明格式，需按链接脚本和板级设计确认。
+
+```json
+{
+  "schemaVersion": 1,
+  "profiles": [{
+    "id": "example",
+    "target": "STM32F407VG",
+    "partitions": [
+      { "id": "boot", "role": "bootloader", "kind": "flash", "address": "0x08000000", "size": "0x4000" },
+      { "id": "app", "role": "application", "kind": "flash", "address": "0x08004000", "size": "0x1c000" }
+    ],
+    "images": [
+      { "id": "first", "role": "bootloader", "partition": "boot", "file": "build/boot.bin", "address": "0x08000000" },
+      { "id": "main", "role": "application", "partition": "app", "file": "build/app.elf" }
+    ]
+  }]
+}
+```
+
+配置文件不超过 128 KiB，每个列表最多 32 项，ID 在各自列表内唯一。每个方案至少包含一个应用镜像，默认排除引导镜像。仅接受显式 Flash 分区，不推断硬件布局。BIN 必须指定地址，ELF 和 HEX 可指定有符号偏移量。校验符号链接解析后的文件边界。所选镜像总计不超过 64 MiB，在同一份内存数据上计算 SHA-256 并复用现有 WASM 解析。按半开区间检查所有段的边界和重叠，界面显示首尾字节地址，每个镜像最多列出四段。
+
+计划摘要用于比较两次预览。它不授予烧录权限，也不证明与实际目标兼容。侧栏下载读取配置并重新构建计划，不从 Webview 接收路径或授权。无配置时沿用原单 ELF 行为。部署要求显式 target、匹配的内置工具与目标、已选 USB 探针和唯一匹配的应用 ELF。STM32F407VG 使用仓库锁定的 stm32f2x.c 扇区表，双存储区 GD32 使用 flash_targets.rs 约束的两组页大小。仅接受完整扇区分区，首分区保留给引导程序。应用和全量部署分开确认，确认后重新计算摘要。已有实时采样或 RTT 占用时拒绝部署。
+
+执行使用已有 WASM 段表和临时 ELF 生成器，校验每段物理地址、长度、内容和总字节数，拒绝未映射节。两个后端共用已有下载租约和 FlashService。probe-rs 通过 NativeFlashService 一次编程、校验和复位，复合镜像成功后清除单 ELF 记录。
+
+OpenOCD 部署仅接受内置运行时、标准 USB 接口和与 STM32F407VG 对应的 stm32f4x.cfg。按锁定版本的 FLASH_WRITE_GAP_SECTOR 规则列出镜像触及的完整扇区。确认后重新枚举 USB，核对设备 ID、序列号和启动参数中的序列号过滤器，禁止自动换探针。启动前清除单 ELF 记录，即使操作中断也不会误报旧镜像匹配。下载快照必须与已确认的加载范围和暂存摘要一致。复用单次 OpenOCD 下载流程，关闭自动提速重试。复位和擦除前在同一进程核对 Cortex-M4、DEV_ID 0x413、可读取的 UID、容量寄存器和 1 MiB 内部 Flash Bank。检查可排除部分错误配置，无法唯一识别封装、板型或预先绑定芯片 UID。仅当退出成功且收到目标检查、校验和复位阶段标记时报告成功。没有新增 Agent 权限或记忆授权。该路径经过模拟测试，尚未通过实板验证。
+
+### 外部存储示例
+
+对应 [#57](https://github.com/BakeSheep/EmberProbe-MCU-Flash-Debug/issues/57) 的存储模型。下列摘要和 UID 是无效占位值，不能据此授权。工作区 `.vscode/emberprobe.json` 中的 `board` 是自定义的板型和版本标识。此示例预留 128 KiB 片内引导区，外部应用分区为 1 MiB，实际长度须按板级设计核实。
+
+```json
+{
+  "schemaVersion": 1,
+  "profiles": [{
+    "id": "qspi",
+    "target": "STM32H750VB",
+    "externalLoader": {
+      "board": "example-revA",
+      "layout": "STM32H750VB-W25Q128-QSPI2",
+      "symbols": "build/app.elf",
+      "file": "loaders/board.stldr",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "partitions": [
+      { "id": "boot", "role": "bootloader", "kind": "flash", "address": "0x08000000", "size": 131072 },
+      { "id": "app", "role": "application", "kind": "flash", "address": "0x90000000", "size": 1048576 }
+    ],
+    "images": [
+      { "id": "app", "role": "application", "partition": "app", "file": "build/app.bin", "address": "0x90000000" }
+    ]
+  }]
+}
+```
+
+独立核实来源后，在当前机器的用户设置中登记唯一匹配的授权。UID 使用 OpenOCD 读取的三个 32 位字，按地址递增顺序分别格式化为八位十六进制再拼接。SHA-256 须与可信交付记录比对，不能只复制工作区的声明。删除此项可撤销后续授权。
+
+```json
+{
+  "emberprobe.trustedExternalFlash": [{
+    "board": "example-revA",
+    "layout": "STM32H750VB-W25Q128-QSPI2",
+    "uid": "000000000000000000000000",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "applicationBytes": 1048576
+  }]
+}
+```
+
+仅使用 `inspect().globalValue`，不向工作区设置快照或 Agent 暴露授权列表。确认时和启动前重查授权。ELF 的文件段应位于 AXI SRAM，可含 DTCM 数据。其摘要参与计划校验，写入源只有外部 BIN。该流程不自动证明 BIN 与符号文件对应。
+
+使用现有 WASM 读取 ARM ELF 和 StorageInfo。要求单个固定地址的 AXI SRAM 可执行节、栈与返回断点空间、Init、SectorErase、Write 和 Read，16 MiB 容量、256 字节页、统一的 4 或 64 KiB 扇区、擦除值 0xFF。加载器负责板级初始化。元数据不证明代码可信或外设存在。拒绝缺少用户授权、USB 身份不明确、非内置工具、额外 Flash 预设和片内外混写。
+
+下载复用 FlashService、私有快照和现有探针租约。固定命令在同一进程检查 Cortex-M7、DEV_ID、UID、容量寄存器和驱动返回的 Bank。仅向指定 Bank 发出按扇区擦除、写入与读回比对命令，失败时不自动重试或复位。成功后不登记单 ELF 匹配。测试使用合成加载器、虚拟目标和替代硬件命令，未验证实板接线、加载器行为、上电启动或外部数据保持。
+
 ## 烧录命令
 
 侧边栏下载与 Agent `flash.execute` 共用 `src/hardware/openocdFlash.js` 生成的 OpenOCD 命令。整体由 OpenOCD 自带的 `program <elf> verify reset exit` 执行，在 `flash write_image erase` 前后控制烧录时钟。

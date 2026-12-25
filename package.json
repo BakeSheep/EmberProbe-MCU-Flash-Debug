@@ -64,6 +64,15 @@
     "onDebugResolve:emberprobe"
   ],
   "contributes": {
+    "jsonValidation": [
+      {
+        "fileMatch": [
+          "/.vscode/emberprobe.json",
+          "/emberprobe.json"
+        ],
+        "url": "./resources/deployment.schema.json"
+      }
+    ],
     "mcpServerDefinitionProviders": [
       {
         "id": "emberprobe",
@@ -809,6 +818,48 @@
         "title": "EmberProbe: 烧录 / Flashing",
         "order": 6,
         "properties": {
+          "emberprobe.trustedExternalFlash": {
+            "type": "array",
+            "scope": "machine",
+            "default": [],
+            "maxItems": 32,
+            "description": "仅在用户设置中授权已独立核实的板型、芯片 UID、加载器摘要和应用分区长度。加载器可在芯片上运行代码。 / Only trust independently verified boards, chip UIDs, loader hashes and application lengths in User settings. Loaders can execute code on the target.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "board",
+                "layout",
+                "uid",
+                "sha256",
+                "applicationBytes"
+              ],
+              "properties": {
+                "board": {
+                  "type": "string",
+                  "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"
+                },
+                "layout": {
+                  "enum": [
+                    "STM32H750VB-W25Q128-QSPI2"
+                  ]
+                },
+                "uid": {
+                  "type": "string",
+                  "pattern": "^[a-fA-F0-9]{24}$"
+                },
+                "sha256": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                },
+                "applicationBytes": {
+                  "type": "integer",
+                  "minimum": 4096,
+                  "maximum": 16777216
+                }
+              }
+            }
+          },
           "emberprobe.flash.buildBeforeFlash": {
             "type": "boolean",
             "default": false,
@@ -1463,6 +1514,7 @@
     "dist/rttPanelXterm.css",
     "src/webview/**/*",
     "resources/**/*.tar.gz",
+    "resources/deployment.schema.json",
     "resources/elf-wasm/**/*",
     "resources/probe-rs/**/*",
     "resources/probe-rs-targets/*.yaml",

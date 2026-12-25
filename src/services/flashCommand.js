@@ -1,4 +1,6 @@
 "use strict";
+const { guardImplicitDownload } = require("./deploymentPreview");
+const { selectDeployment } = require("./deploymentDownload");
 const { frontendConfiguration } = require("./frontendSettings");
 const { isSupportedDebugSession } = require("./debugConfiguration");
 const { cleanWindowsPath } = require("../validation");
@@ -85,7 +87,9 @@ async function runDownload(host, vscode, resource) {
     if (checkDownloadBusy(host, notify, warn)) return false;
     const build = isBuildBeforeFlashEnabled(vscode);
     const selection = build ? buildSelection(host, vscode) : null;
+    let deployment;
     const assertSelection = () => {
+        deployment?.assertCurrent();
         if (flashResolved) router.assertOperationCurrent(flashResolved, "flash");
         else host._samplingConfiguration?.assertAvailable("flash");
         if (build && selection !== buildSelection(host, vscode))
@@ -116,6 +120,25 @@ async function runDownload(host, vscode, resource) {
     // Refuse before RTT and live watch are interrupted: a download that cannot reserve the probe changes nothing.
     try {
         host._probeCoordinator.assertAvailable("download", ["rtt", "liveWatch"]);
+        if (resource && vscode.workspace.workspaceFolders?.length) {
+            const selected = host._context.workspaceState.get(CACHE_KEYS.elfPath);
+            await guardImplicitDownload(
+                host,
+                "deployment.folderDownload",
+                host._commandContext(resource).folder,
+                host._commandContext().folder
+            );
+            if (selected !== host._context.workspaceState.get(CACHE_KEYS.elfPath))
+                return warn("flash.selectionChanged");
+            assertSelection();
+            if (checkDownloadBusy(host, notify, warn)) return false;
+        } else if (vscode.workspace.workspaceFolders?.length) {
+            deployment = await selectDeployment(host, vscode, flashResolved?.facet);
+            if (deployment === null) return null;
+            assertSelection();
+            if (checkDownloadBusy(host, notify, warn)) return false;
+            host._probeCoordinator.assertAvailable("download", deployment ? [] : ["rtt", "liveWatch"]);
+        }
         // Check local prerequisites before stopping sampling, yielding RTT or reporting progress.
         if (host._context.workspaceState.get(CACHE_KEYS.elfPath)) flashResolved?.facet?.assertDownloadReady?.();
     } catch (error) {
@@ -166,12 +189,15 @@ async function runDownload(host, vscode, resource) {
         if (flashResolved) {
             if (typeof flashResolved.facet.prepareDownload === "function") {
                 const prepared = await flashResolved.facet.prepareDownload({
+                    ...(deployment ? { deployment } : {}),
                     elfPath: cleanElfPath,
                     cwd,
                     config,
                     assertActive,
                     assertOperationCurrent: () => router.assertOperationCurrent(flashResolved, "flash")
                 });
+                if (deployment && prepared?.options?.deployment !== deployment)
+                    throw new Error("Deployment request lost");
                 if (prepared?.warnKey) return warn(prepared.warnKey);
                 assertActive();
                 await flashResolved.facet.download(prepared.options, onProgress);

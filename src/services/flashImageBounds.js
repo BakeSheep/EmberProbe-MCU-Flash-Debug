@@ -28,7 +28,10 @@ function relocate(start, length, offset) {
 }
 
 function readAt(fd, buffer, at, label) {
-    if (fs.readSync(fd, buffer, 0, buffer.length, at) !== buffer.length) throw new Error(`Truncated ${label}`);
+    const count = Buffer.isBuffer(fd)
+        ? fd.copy(buffer, 0, at, at + buffer.length)
+        : fs.readSync(fd, buffer, 0, buffer.length, at);
+    if (count !== buffer.length) throw new Error(`Truncated ${label}`);
     return buffer;
 }
 
@@ -177,7 +180,7 @@ function writeSegmentElf(sourceFile, targetFile, plan) {
     cursor += 4;
     const paddings = packed.subarray(cursor, cursor + padLen);
 
-    const src = fs.openSync(sourceFile, "r");
+    const src = Buffer.isBuffer(sourceFile) ? sourceFile : fs.openSync(sourceFile, "r");
     let dst;
     try {
         dst = fs.openSync(targetFile, "wx", 0o600);
@@ -204,7 +207,7 @@ function writeSegmentElf(sourceFile, targetFile, plan) {
         writeAll(suffix);
     } finally {
         if (dst !== undefined) fs.closeSync(dst);
-        fs.closeSync(src);
+        if (!Buffer.isBuffer(src)) fs.closeSync(src);
     }
 }
 
@@ -226,18 +229,39 @@ function elfRanges(file, size, offset, mode) {
     }
 }
 
-function hexRanges(file, offset, collect = true) {
-    const bytes = fs.readFileSync(file);
+function hexRanges(source, offset, collect = true) {
+    const bytes = Buffer.isBuffer(source) ? source : fs.readFileSync(source);
     return invoke(OP.HEX_RANGES, { offset, collect }, bytes);
 }
 
-function imageRanges({ file, format = "elf", offset = undefined, address = undefined }, forGdb = false) {
-    const size = imageSize(file);
+function rangesFor(source, size, { format = "elf", offset = undefined, address = undefined }, forGdb) {
     if (format === "bin") return size ? [relocate(offsetValue(address), size, 0)] : [];
     const displacement = offsetValue(offset);
-    return format === "hex"
-        ? hexRanges(file, displacement)
-        : elfRanges(file, size, displacement, forGdb ? "gdb" : "openocd");
+    if (format === "hex") return hexRanges(source, displacement);
+    if (Buffer.isBuffer(source))
+        return inspectElfTables(source, size, displacement, "openocd").segments.map((seg) => seg.range);
+    return elfRanges(source, size, displacement, forGdb ? "gdb" : "openocd");
+}
+
+// Parse the same bounded bytes the offline planner hashes, even during a concurrent build.
+function imageBufferRanges(bytes, spec) {
+    if (!Buffer.isBuffer(bytes) || bytes.length > MAX_ELF_BYTES) throw new Error("Invalid image buffer");
+    return rangesFor(bytes, bytes.length, spec, false);
+}
+
+// Native programming uses physical PT_LOAD addresses, without virtual address fallback.
+function physicalElfSegments(bytes) {
+    if (!Buffer.isBuffer(bytes) || bytes.length > MAX_ELF_BYTES) throw new Error("Invalid image buffer");
+    const physical = inspectElfTables(bytes, bytes.length, 0, "validate");
+    // The section-aware plan adds file-backed allocated sections outside PT_LOAD.
+    // Repacking such an input would hide the native helper's unmapped-section rejection.
+    const mapped = inspectElfTables(bytes, bytes.length, 0, "gdb");
+    if (mapped.segments.length !== physical.segments.length) throw new Error("ELF has unmapped load sections");
+    return physical;
+}
+
+function imageRanges(image, forGdb = false) {
+    return rangesFor(image.file, imageSize(image.file), image, forGdb);
 }
 
 function validateLoadImage({ file, format = undefined, offset = undefined }) {
@@ -250,6 +274,8 @@ function validateLoadImage({ file, format = undefined, offset = undefined }) {
 }
 
 module.exports = {
+    imageBufferRanges,
+    physicalElfSegments,
     imageRanges,
     validateLoadImage,
     assertExecutableStamp,

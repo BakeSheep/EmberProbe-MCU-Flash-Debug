@@ -1,4 +1,8 @@
 "use strict";
+const { deploymentIdentity, assertDeploymentConnection } = require("./deployment");
+const { probeDefaultOpenOcd, shouldUseBundledDefault } = require("../../openocdChecker");
+const { invalid } = require("../../services/deploymentPlan");
+const { checkStldr } = require("./loaderCapability");
 const { frontendConfiguration } = require("../../services/frontendSettings");
 
 const { HARDWARE_FEATURES, backendError, normalizeConnectionIdentity, normalizeEndpoint } = require("../contract");
@@ -256,9 +260,22 @@ function createOpenOcdFlashFacet(host, vscode) {
     return {
         supportsAgentFlash: true,
         ...createOpenOcdAgentFlashHandlers(),
-        async prepareDownload({ elfPath, cwd, config, assertActive, assertOperationCurrent }) {
+        checkExternalLoader: () => checkStldr(vscode, host._context),
+        deploymentIdentity(plan) {
+            const configured = frontendConfiguration(vscode).get("openocdPath", "openocd");
+            if (!shouldUseBundledDefault(configured, host._context))
+                throw invalid(plan.storage ? "deployment.externalBackend" : "deployment.openocd");
+            return deploymentIdentity(host._probeConnectionService, plan, frontendConfiguration(vscode));
+        },
+        async prepareDownload({ elfPath, cwd, config, assertActive, assertOperationCurrent, deployment }) {
             const configuredExecutable = config.get("openocdPath", "openocd");
-            const executable = await host._resolveOpenOcdPath(configuredExecutable);
+            const bundled = deployment ? await probeDefaultOpenOcd(configuredExecutable, host._context) : null;
+            if (deployment && (!bundled?.bundled || !bundled.found || !bundled.path))
+                throw invalid(deployment.identity.external ? "deployment.externalBackend" : "deployment.openocd");
+            if (deployment?.identity.external && !(await checkStldr(vscode, host._context, undefined, bundled.path)))
+                throw invalid("deployment.externalBackend");
+            const executable = deployment ? bundled.path : await host._resolveOpenOcdPath(configuredExecutable);
+            if (deployment) assertActive();
             if (!executable) return { warnKey: "notice.openocdRequired" };
             const debuggerCfg =
                 host._context.workspaceState.get(CACHE_KEYS.debugger) ||
@@ -270,6 +287,15 @@ function createOpenOcdFlashFacet(host, vscode) {
                 options: {
                     executable,
                     backend: "openocd",
+                    ...(deployment
+                        ? {
+                              deployment,
+                              beforeDeployment: async (observed) => {
+                                  assertDeploymentConnection(deployment.identity, observed, executable);
+                                  await host._firmwareRecord.forget();
+                              }
+                          }
+                        : {}),
                     elf: elfPath,
                     transport: config.get("transport", "auto"),
                     probe: debuggerCfg,
@@ -278,16 +304,18 @@ function createOpenOcdFlashFacet(host, vscode) {
                         assertOperationCurrent?.();
                         connection = await host._probeConnectionService.prepare(
                             { executable, probe: debuggerCfg, target: mcuCore },
-                            true
+                            !deployment
                         );
                         assertOperationCurrent?.();
                         return connection;
                     },
-                    onDownloaded: (image) =>
-                        host._firmwareRecord.record({
-                            ...image,
-                            connection: image.connection || { ...connection, probe: debuggerCfg, target: mcuCore }
-                        }),
+                    onDownloaded: deployment
+                        ? undefined
+                        : (image) =>
+                              host._firmwareRecord.record({
+                                  ...image,
+                                  connection: image.connection || { ...connection, probe: debuggerCfg, target: mcuCore }
+                              }),
                     assertActive,
                     cwd
                 },

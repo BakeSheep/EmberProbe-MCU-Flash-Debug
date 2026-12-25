@@ -305,7 +305,53 @@ async function testBundledOpenOcdIgnoresOpenOcdScripts() {
     }
 }
 
+async function testDeploymentPreview() {
+    const { deploymentAvailable, previewDeployment } = require("../../../src/services/deploymentPreview");
+    const { t } = require("../../../src/i18n");
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-clion-plan-"));
+    const selections = [0, 1, null];
+    const dialogs = [];
+    const vscode = createVscodeShim({
+        workspaceFolders: [root],
+        isTrusted: true,
+        rpc: {
+            async request(method, params) {
+                if (method === "ui.showQuickPick") return selections.shift();
+                if (method === "ui.showMessage") dialogs.push(params);
+            }
+        }
+    });
+    const host = { _t: t.bind(null, "en"), _commandContext: () => ({ folder: vscode.workspace.workspaceFolders[0] }) };
+    try {
+        const roles = ["application", "bootloader"];
+        const profile = {
+            id: "board",
+            partitions: roles.map((role, i) => ({ id: role, kind: "flash", role, address: i * 8, size: 8 })),
+            images: roles.map((role, i) => ({ id: role, role, partition: role, file: role + ".bin", address: i * 8 }))
+        };
+        for (const image of profile.images) fs.writeFileSync(path.join(root, image.file), "data");
+        assert(await deploymentAvailable(host, vscode));
+        fs.mkdirSync(path.join(root, ".vscode"));
+        const config = path.join(root, ".vscode", "emberprobe.json");
+        const before = JSON.stringify({ schemaVersion: 1, profiles: [profile] });
+        fs.writeFileSync(config, before);
+        assert(await previewDeployment(host, vscode));
+        assert(await previewDeployment(host, vscode));
+        assert.strictEqual(await previewDeployment(host, vscode), null);
+        assert.strictEqual(dialogs.length, 2);
+        assert(dialogs[0].modal);
+        assert.match(dialogs[0].detail, /application.bin/);
+        assert.doesNotMatch(dialogs[0].detail, /bootloader.bin/);
+        assert.match(dialogs[1].detail, /bootloader.bin/);
+        assert.strictEqual(fs.readFileSync(config, "utf8"), before);
+    } finally {
+        vscode.__clion.dispose();
+        fs.rmSync(root, { recursive: true, force: true });
+    }
+}
+
 async function run() {
+    await scenario("CLion preserves application-only, full preview and cancel choices", testDeploymentPreview);
     await testFileMemento();
     await testRpcBidirectional();
     await testThemeDefaults();

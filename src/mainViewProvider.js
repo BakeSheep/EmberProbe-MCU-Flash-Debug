@@ -20,6 +20,7 @@ const { variableDisplayName } = require("./webview/runtime");
 const { watchWriteBinding } = require("./webview/sidebar/watchWrites");
 const { displayWarnings } = require("./webview/elfDiagnostics");
 const openocdScripts = require("./openocdScripts");
+const { previewDeployment } = require("./services/deploymentPreview");
 const { runDownload } = require("./services/flashCommand");
 const { agentAccessDecision } = require("./services/agentService");
 const { createSidebarHandler } = require("./controllers/sidebarRoutes");
@@ -363,6 +364,7 @@ class MainViewProvider {
         return this._openOcdStatusService.resolve(executable, reveal);
     }
     registerCommandHandlers() {
+        this.commandHandlers["mcu-vscode.previewDeployment"] = () => previewDeployment(this, vscode);
         this.commandHandlers["mcu-vscode.autoDetect"] = async () => this.runAutoDetect(true);
         this.commandHandlers["mcu-vscode.selectIoc"] = () => this._cubemxConfiguration.selectIoc();
         this.commandHandlers["mcu-vscode.installCubeMxFirmware"] = () => this._cubemxFirmware.install();

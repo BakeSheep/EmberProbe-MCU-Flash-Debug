@@ -1,0 +1,182 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "EmberProbe offline deployment profiles",
+  "defaultSnippets": [
+    {
+      "label": "EmberProbe · STM32H750VB-W25Q128-QSPI2",
+      "body": {
+        "schemaVersion": 1,
+        "profiles": [{
+          "id": "qspi",
+          "target": "STM32H750VB",
+          "externalLoader": {
+            "board": "example-revA",
+            "layout": "STM32H750VB-W25Q128-QSPI2",
+            "symbols": "build/app.elf",
+            "file": "loaders/board.stldr",
+            "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+          },
+          "partitions": [
+            { "id": "boot", "role": "bootloader", "kind": "flash", "address": "0x08000000", "size": 131072 },
+            { "id": "app", "role": "application", "kind": "flash", "address": "0x90000000", "size": 1048576 }
+          ],
+          "images": [
+            { "id": "app", "role": "application", "partition": "app", "file": "build/app.bin", "address": "0x90000000" }
+          ]
+        }]
+      }
+    }
+  ],
+  "type": "object",
+  "required": ["schemaVersion", "profiles"],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "profiles": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "partitions", "images"],
+        "properties": {
+          "id": {
+            "$ref": "#/definitions/id"
+          },
+          "target": { "type": "string", "pattern": "^[a-zA-Z0-9_.+-]{1,128}$" },
+          "externalLoader": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["file", "sha256"],
+            "dependencies": {
+              "board": ["layout", "symbols"],
+              "layout": ["board", "symbols"],
+              "symbols": ["board", "layout"]
+            },
+            "properties": {
+              "file": { "type": "string", "pattern": "\\.[sS][tT][lL][dD][rR]$", "maxLength": 4096 },
+              "layout": { "const": "STM32H750VB-W25Q128-QSPI2" },
+              "board": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$" },
+              "symbols": { "type": "string", "pattern": "\\.[eE][lL][fF]$", "maxLength": 4096 },
+              "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+            }
+          },
+          "partitions": {
+            "type": "array",
+            "maxItems": 32,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["id", "kind", "role", "address", "size"],
+              "properties": {
+                "id": {
+                  "$ref": "#/definitions/id"
+                },
+                "kind": {
+                  "const": "flash"
+                },
+                "role": {
+                  "enum": ["bootloader", "application"]
+                },
+                "address": {
+                  "$ref": "#/definitions/address"
+                },
+                "size": {
+                  "$ref": "#/definitions/address"
+                }
+              }
+            },
+            "minItems": 1
+          },
+          "images": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 32,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["id", "role", "partition", "file"],
+              "properties": {
+                "id": {
+                  "$ref": "#/definitions/id"
+                },
+                "role": {
+                  "enum": ["bootloader", "application"]
+                },
+                "partition": {
+                  "$ref": "#/definitions/id"
+                },
+                "file": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "pattern": "\\.[eE][lL][fF]$|\\.[bB][iI][nN]$|\\.[hH][eE][xX]$"
+                },
+                "format": {
+                  "enum": ["elf", "hex", "bin"]
+                },
+                "address": {
+                  "$ref": "#/definitions/address"
+                },
+                "offset": {
+                  "oneOf": [
+                    {
+                      "type": "integer",
+                      "minimum": -4294967295,
+                      "maximum": 4294967295
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^-?(0x[0-9a-fA-F]+|[0-9]+)$"
+                    }
+                  ]
+                }
+              },
+              "if": {
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "pattern": "\\.[bB][iI][nN]$"
+                  }
+                }
+              },
+              "then": {
+                "required": ["address"],
+                "not": {
+                  "required": ["offset"]
+                }
+              },
+              "else": {
+                "not": {
+                  "required": ["address"]
+                }
+              }
+            }
+          }
+        }
+      },
+      "minItems": 1
+    }
+  },
+  "definitions": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,63}$"
+    },
+    "address": {
+      "oneOf": [
+        {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        {
+          "type": "string",
+          "pattern": "^(0x[0-9a-fA-F]+|[0-9]+)$"
+        }
+      ]
+    }
+  }
+}

@@ -7,6 +7,7 @@ const COMMAND_AREAS = Object.freeze({
     "mcu-vscode.download": "flash",
     "mcu-vscode.debug": "flash",
     "mcu-vscode.attachDebug": "flash",
+    "mcu-vscode.previewDeployment": "config",
     "mcu-vscode.autoDetect": "config",
     "mcu-vscode.selectElf": "config",
     "mcu-vscode.selectDebugger": "config",

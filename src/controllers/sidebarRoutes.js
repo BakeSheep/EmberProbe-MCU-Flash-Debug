@@ -1,4 +1,5 @@
 "use strict";
+const { deploymentAvailable } = require("../services/deploymentPreview");
 const { CACHE_KEYS } = require("../cacheKeys");
 const { connectedProbeId } = require("../validation");
 const { commandArea, COMMAND_FAILURE_TITLES } = require("../services/noticeService");
@@ -255,6 +256,10 @@ const SIDEBAR_ROUTES = {
             failure = error.message;
         }
         post(await host._mcpRegistration.clientStatuses(failure));
+    },
+    discoverDeployment: async ({ host, vscode, post }) => {
+        const available = await deploymentAvailable(host, vscode).catch(() => false);
+        post({ type: "deploymentAvailability", available });
     },
     executeCommand,
     initCheck,

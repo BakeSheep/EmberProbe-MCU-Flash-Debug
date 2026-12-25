@@ -10,8 +10,13 @@ const {
     flashSpeedKhz,
     flashTimeoutMs
 } = require("./openocdFlash");
-const { withTargetCheck } = require("../chip/targetIdentity");
-const { imageRanges } = require("../services/flashImageBounds");
+const { externalCommands } = require("./openocdExternalFlash");
+const { createHash } = require("crypto");
+const fs = require("fs");
+const { flashSizeBaseForTarget } = require("../chip/rules");
+const { invalid } = require("../services/deploymentPlan");
+const { withTargetCheck, targetCheckCommand } = require("../chip/targetIdentity");
+const { imageRanges, imageBufferRanges } = require("../services/flashImageBounds");
 
 const PRESERVE_WORK_AREA_CMD = "foreach _ep_target [target names] { $_ep_target configure -work-area-backup 1 }";
 
@@ -25,6 +30,40 @@ function buildOpenOcdVerifyCommands(fileWord) {
     return ["set _ep_target [target current]; $_ep_target configure -work-area-size 0", "init", verifyCommand];
 }
 
+// The bundled STM32 driver can fall back to maximum capacity when the size
+// register is unreadable. Require both a direct reading and a matching bank.
+// Run this in the programming process, before the first reset or erase.
+function deploymentChecks(snapshot, target, connection) {
+    const { identity, ranges } = connection.deployment;
+    if (
+        target !== "stm32f4x.cfg" ||
+        identity.target !== "STM32F407VG" ||
+        connection.targetCheck ||
+        /[{}\r\n]/.test(snapshot)
+    )
+        throw invalid("deployment.openocd");
+    const bytes = fs.readFileSync(snapshot);
+    if (
+        createHash("sha256").update(bytes).digest("hex") !== connection.elfSha256 ||
+        JSON.stringify(imageBufferRanges(bytes, {})) !== JSON.stringify(ranges) ||
+        ranges.some(([start, end]) => start < 0x08000000 || end > 0x08100000)
+    )
+        throw invalid("deployment.changed");
+    return [
+        "init",
+        targetCheckCommand(target),
+        "set uid [dict get $_ep_target_id uid]; " +
+            'if {![regexp {^[0-9A-F]{24}$} $uid] || $uid eq "000000000000000000000000" || $uid eq "FFFFFFFFFFFFFFFFFFFFFFFF" || ' +
+            '[_ep_target_key cpuid [dict get $_ep_target_id cpuid]] ne "410FC240" || ' +
+            '[_ep_target_key idcode [dict get $_ep_target_id idcode]] ne "00000413" || ' +
+            `[read_memory 0x${flashSizeBaseForTarget(target).toString(16)} 16 1] != 1024} { error {Unexpected STM32F4 identity or capacity} }; ` +
+            "flash probe stm32f4x.flash; set bank [lindex [flash list] 0]; " +
+            'if {[dict get $bank target] ne [target current] || [dict get $bank name] ne "stm32f4x.flash" || ' +
+            '[dict get $bank driver] ne "stm32f2x" || [dict get $bank base] != 0x08000000 || ' +
+            "[dict get $bank size] != 0x100000} { error {Unexpected STM32F4 Flash bank} }; echo EP_DEPLOYMENT_OK"
+    ];
+}
+
 function buildOpenOcdProgramCommands(
     snapshot,
     target,
@@ -32,19 +71,23 @@ function buildOpenOcdProgramCommands(
     { skipWorkAreaBackup = false, launch = null } = {}
 ) {
     assertFlashTarget(launch?.executable, target);
+    if (connection.deployment?.identity?.external)
+        return [PRESERVE_WORK_AREA_CMD, ...externalCommands(snapshot, target, connection)];
     const word = quoteTclWord(snapshot.replace(/\\/g, "/"));
     const verifiedBridged = isVerifiedBridgedTcp(connection, launch);
     const omitWorkAreaBackup =
         verifiedBridged && (skipWorkAreaBackup === true || connection.skipWorkAreaBackup === true);
     const programCmd = buildFlashProgramCommand(
         word,
-        flashSpeedKhz(connection, launch),
+        connection.deployment ? 0 : flashSpeedKhz(connection, launch),
         requiresFlashBounds(target) ? imageRanges({ file: snapshot }) : undefined,
         {
             explicitSpeed: Number(connection.adapterSpeedKhz) > 0,
             allowHighRtt: verifiedBridged && connection.allowHighRtt === true
         }
     );
+    if (connection.deployment)
+        return [PRESERVE_WORK_AREA_CMD, ...deploymentChecks(snapshot, target, connection), programCmd];
     return omitWorkAreaBackup ? [programCmd] : [PRESERVE_WORK_AREA_CMD, programCmd];
 }
 

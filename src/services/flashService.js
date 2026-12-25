@@ -3,6 +3,7 @@ const fs = require("fs/promises");
 const os = require("os");
 const path = require("path");
 const { inspectElf } = require("../elfFile");
+const { assertObservedFlashIdentity } = require("../flashAuthorization");
 const { assertWriteIdentity } = require("../hardware/probeConnection");
 
 const NATIVE_PHASE_LABELS = Object.freeze({
@@ -151,8 +152,14 @@ class FlashService {
         const directory = await fs.mkdtemp(path.join(os.tmpdir(), "emberprobe-ui-flash-"));
         try {
             const snapshot = path.join(directory, "firmware.elf");
-            const elf = await inspectElf(options.elf, { snapshot });
-            const { prepare, onDownloaded, ...request } = options;
+            const deployment = options.deployment;
+            if (deployment) {
+                options.assertActive();
+                if (!options.beforeDeployment && !this.native?.supportsDownload?.(options))
+                    throw new Error("Unsupported deployment backend");
+            }
+            const elf = await inspectElf(deployment ? deployment.stage(directory) : options.elf, { snapshot });
+            const { prepare, onDownloaded, beforeDeployment, ...request } = options;
             if (this.native?.supportsDownload?.(request)) {
                 const displayElfPath = sanitizeTerminalText(elf.path.replace(/\\/g, "/"));
                 const logger = createNativeTerminalLogger(vscode, this.runner, displayElfPath, onProgress);
@@ -163,13 +170,24 @@ class FlashService {
                             cwd: request.cwd,
                             elf: snapshot,
                             elfSha256: elf.sha256,
+                            ...(deployment ? { expectedImageBytes: deployment.expectedBytes } : {}),
                             assertActive: request.assertActive,
                             signal: logger.signal,
                             onProgress: (event) => logger.onProgress(event)
                         },
                         async (plan, attach) => {
+                            if (deployment) {
+                                assertWriteIdentity(plan);
+                                assertObservedFlashIdentity(deployment.identity, plan);
+                                if (plan.native?.targetDescription || !plan.target)
+                                    throw Object.assign(new Error("Deployment identity changed"), {
+                                        i18nKey: "deployment.changed"
+                                    });
+                            }
                             logger.onPlan(plan);
                             const { identity, perform } = await attach();
+                            if (deployment && !identity.native?.targetUid)
+                                throw Object.assign(new Error("Missing target UID"), { i18nKey: "deployment.target" });
                             logger.onAttached(identity);
                             return { result: await perform(false), identity };
                         }
@@ -184,10 +202,15 @@ class FlashService {
                     throw error;
                 }
             }
+            if (deployment && !beforeDeployment) throw new Error("Unsupported deployment backend");
             request.assertActive?.();
             const connection = prepare ? await prepare() : {};
             request.assertActive?.();
             assertWriteIdentity({ ...request, ...connection });
+            if (deployment) {
+                await beforeDeployment(connection);
+                request.assertActive();
+            }
             const result = await this.runner.runOpenOcd(
                 vscode,
                 {

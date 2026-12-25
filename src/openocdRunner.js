@@ -422,6 +422,20 @@ function runOpenOcd(vscode, options, onProgress) {
                 reject(mismatch);
                 return;
             }
+            if (
+                options.deployment &&
+                code === 0 &&
+                ![/^EP_DEPLOYMENT_OK$/, /^\*\* Verified OK \*\*$/, /^EP_FLASH_STAGE=reset_run$/].every((marker) =>
+                    rawTail.some((line) => marker.test(line.trim()))
+                )
+            ) {
+                reject(
+                    Object.assign(new Error("OpenOCD deployment result incomplete"), {
+                        i18nKey: "deployment.unverified"
+                    })
+                );
+                return;
+            }
             if (code === 0) {
                 const elfName = displayElfPath.split("/").pop() || displayElfPath;
                 print("\r\n\x1b[1;32m✓ 固件下载并校验成功\x1b[0m");

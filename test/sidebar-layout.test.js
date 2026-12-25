@@ -148,8 +148,9 @@ scenario("MCU configuration puts hardware backend first under manual config with
             view.document.querySelectorAll("#mcuConfigSection svg.codicon-svg"),
             (icon) => icon.innerHTML
         );
-        assert.equal(mcuIcons.length, 9);
-        assert.equal(new Set(mcuIcons).size, 9, "Every MCU configuration item must use a distinct Codicon");
+        assert.equal(mcuIcons.length, 10);
+        assert.equal(row("previewDeployment").hidden, true);
+        assert.equal(new Set(mcuIcons).size, 10, "Every MCU configuration item must use a distinct Codicon");
         assert.equal(row("selectBackend").querySelector("small").textContent, "probe-rs");
         assert.equal(row("selectProbeRsChip").querySelector("small").textContent, "STM32C593RGT6");
         assert.equal(row("selectProbeRsChip").hidden, false);

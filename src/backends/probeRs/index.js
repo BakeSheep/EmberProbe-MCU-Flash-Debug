@@ -2,6 +2,7 @@
 const { frontendConfiguration } = require("../../services/frontendSettings");
 
 const path = require("path");
+const { deploymentIdentity } = require("./deployment");
 const {
     HARDWARE_FEATURES,
     DEFAULT_SAMPLING_LIMITS,
@@ -437,14 +438,18 @@ function createProbeRsBackend(host, { vscode }) {
                 assertDownloadReady() {
                     host._nativeSamplingService.requireSelectedProbe();
                 },
-                prepareDownload({ elfPath, cwd, assertActive }) {
+                deploymentIdentity: (plan) => deploymentIdentity(host._nativeSamplingService, plan),
+                prepareDownload({ elfPath, cwd, assertActive, deployment }) {
                     if (!elfPath) return { warnKey: "msg.configIncomplete" };
                     return {
                         options: {
                             backend: "probe-rs",
                             elf: elfPath,
                             cwd,
-                            onDownloaded: (image) => host._firmwareRecord.record(image),
+                            ...(deployment ? { deployment } : {}),
+                            onDownloaded: deployment
+                                ? () => host._firmwareRecord.forget()
+                                : (image) => host._firmwareRecord.record(image),
                             assertActive
                         }
                     };

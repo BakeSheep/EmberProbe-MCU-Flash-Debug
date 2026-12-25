@@ -450,6 +450,7 @@ if (otherConfig) {
     otherConfig.open = !!(uiState && uiState.otherConfigOpen);
     otherConfig.addEventListener("toggle", () => {
         uiState.otherConfigOpen = otherConfig.open;
+        if (otherConfig.open) api?.postMessage({ type: "discoverDeployment" });
         if (api && api.setState) api.setState(uiState);
     });
 }
@@ -1312,6 +1313,10 @@ EmberProbePageZoom.create({
 window.EmberProbeMessages.connect(window, {
     ...dataBreakpoints.routes,
     memoryAnalysis: (m) => memoryView?.receive(m),
+    deploymentAvailability(m) {
+        const row = otherConfig?.querySelector('[data-command="mcu-vscode.previewDeployment"]');
+        if (row) row.hidden = m.available !== true;
+    },
     buildBeforeFlashStatus: (m) => memoryView?.receiveBuildBeforeFlash?.(m),
     initSuccess: () => setStat("ready", "sb.ready"),
     ...agentControls.routes,
