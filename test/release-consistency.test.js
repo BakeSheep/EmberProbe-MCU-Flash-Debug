@@ -38,7 +38,7 @@ for (const script of ["release:prepare", "quality", "test:e2e", "test:hil"]) {
     assert.ok(pkg.scripts[script], `package.json must expose the ${script} workflow`);
 }
 assert.match(
-    pkg.scripts.package,
+    require("../scripts/package-platform-vsix").vsceArgs("test.vsix").join(" "),
     /--allow-unused-files-pattern/u,
     "package workflow must tolerate optional platform-specific native helper files"
 );

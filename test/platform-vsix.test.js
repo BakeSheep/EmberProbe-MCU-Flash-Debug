@@ -7,6 +7,7 @@ const path = require("node:path");
 const { pipeline } = require("node:stream/promises");
 const yazl = require("yazl");
 const { RELEASE_VSIX_TARGETS, includesPlatformFile, verifyPlatformContents } = require("../scripts/platform-vsix");
+const { stagePackage, vsceArgs } = require("../scripts/package-platform-vsix");
 const { scenario } = require("./helpers/scenario");
 
 const identity = { name: "emberprobe", publisher: "BakeSheep", version: "1.2.3" };
@@ -45,6 +46,32 @@ async function run() {
     });
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-platform-test-"));
     try {
+        scenario("local staging keeps all listed platforms and excludes unrelated workspace files", () => {
+            const manifest = {
+                files: ["LICENSE", "resources/openocd-*.tar.gz", "optional-missing-file"],
+                scripts: { "vscode:prepublish": "npm run bundle", other: "echo kept" }
+            };
+            const stage = path.join(directory, "local");
+            stagePackage(manifest, stage);
+            assert.deepStrictEqual(fs.readdirSync(stage).sort(), ["LICENSE", "package.json", "resources"]);
+            assert.deepStrictEqual(fs.readdirSync(path.join(stage, "resources")).sort(), [
+                "openocd-linux-x64.tar.gz",
+                "openocd-win32-x64.tar.gz"
+            ]);
+            const staged = JSON.parse(fs.readFileSync(path.join(stage, "package.json"), "utf8"));
+            assert.deepStrictEqual(staged.scripts, { other: "echo kept" });
+            assert.strictEqual(manifest.scripts["vscode:prepublish"], "npm run bundle");
+            assert(!vsceArgs("local.vsix").includes("--target"));
+            const linux = path.join(directory, "linux");
+            stagePackage(manifest, linux, "linux-x64");
+            assert.deepStrictEqual(fs.readdirSync(path.join(linux, "resources")), ["openocd-linux-x64.tar.gz"]);
+            assert.deepStrictEqual(vsceArgs("linux.vsix", "linux-x64").slice(-4), [
+                "--target",
+                "linux-x64",
+                "--out",
+                "linux.vsix"
+            ]);
+        });
         const vsix = path.join(directory, "fixture.vsix");
         await scenario("VSIX validation binds package identity to the requested platform", async () => {
             await writeVsix(vsix, "linux-x64", ["resources/openocd-linux-x64.tar.gz"]);

@@ -6,6 +6,7 @@ const path = require("path");
 const yaml = require("yaml");
 const { publishRelease } = require("../scripts/publish-release");
 const { RELEASE_VSIX_PATHS } = require("../scripts/platform-vsix");
+const { vsceArgs } = require("../scripts/package-platform-vsix");
 const { scenario } = require("./helpers/scenario");
 const {
     DEFAULT_VSIX_PATH,
@@ -45,6 +46,33 @@ scenario("Rebuild cached native helpers when shared parser inputs change", () =>
         .map((value) => value.trim());
     for (const file of ["native/elf-core/Cargo.toml", "native/elf-core/src/**", "native/probe-rs/Cargo.lock"])
         assert(inputs.includes("'" + file + "'"), file);
+});
+
+scenario("CLion and installed VSIX checks consume verified native artifacts independently", () => {
+    const native = ci.jobs["native-probe-rs"];
+    const installed = ci.jobs["installed-vsix"];
+    const clion = ci.jobs.clion;
+    assert.strictEqual(installed.needs, "native-probe-rs");
+    assert.strictEqual(clion.needs, "native-probe-rs");
+    assert.deepStrictEqual(installed.strategy.matrix.os, native.strategy.matrix.os);
+    assert(!native.steps.some((step) => step.run?.includes("runPackaged") || step.run === "npm run package"));
+    const artifact = "native-probe-rs-${{ matrix.os }}";
+    assert(native.steps.some((step) => step.with?.name === artifact && step.with.path === "resources/probe-rs/"));
+    const steps = installed.steps;
+    const download = steps.findIndex((step) => step.with?.name === artifact && step.with.path === "resources/probe-rs");
+    const verify = steps.findIndex((step) => step.run === "node scripts/verify-probe-rs.js");
+    const mode = steps.findIndex((step) => step.run?.includes("chmod 755") && step.if === "runner.os != 'Windows'");
+    const pack = steps.findIndex((step) => step.run === "npm run package");
+    assert(download >= 0 && download < verify && verify < mode && mode < pack);
+    const smoke = steps.slice(pack + 1).filter((step) => step.run?.includes("test/e2e/runPackaged.js"));
+    assert.deepStrictEqual(
+        smoke.map((step) => step.if),
+        ["runner.os == 'Linux'", "runner.os != 'Linux'"]
+    );
+    assert(clion.steps.some((step) => step.run?.includes("test buildPlugin verifyPluginStructure verifyPlugin ")));
+    assert(clion.steps.some((step) => step.run?.includes("runtime-smoke.js")));
+    assert.strictEqual(pkg.scripts.package, "node scripts/package-platform-vsix.js --local");
+    assert.strictEqual(pkg.scripts["package:platforms"], "node scripts/package-platform-vsix.js");
 });
 
 scenario("Publish only the ELF parser rebuilt, verified and tested by the release gates", () => {
@@ -140,7 +168,7 @@ for (const [jobName, target] of [
     assert.ok(job.steps.some((step) => step.run === `node scripts/publish-store.js ${target}`));
 }
 assert.ok(
-    pkg.scripts.package.includes(VSCE_PACKAGE),
+    vsceArgs(DEFAULT_VSIX_PATH).includes(`--package=${VSCE_PACKAGE}`),
     `package script and publish-store.js must pin the same vsce version (${VSCE_PACKAGE})`
 );
 const buildScript = fs.readFileSync(path.join(__dirname, "../scripts/build-driver-helper.ps1"), "utf8");

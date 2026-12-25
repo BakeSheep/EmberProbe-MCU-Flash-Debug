@@ -31,10 +31,6 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref || github.sha }}
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
       - name: Cache prebuilt native sampler
         id: prebuilt-probe-rs
         if: github.workflow == 'CI'
@@ -42,6 +38,10 @@ jobs:
         with:
           path: resources/probe-rs
           key: probe-rs-prebuilt-${{ runner.os }}-1.100.0-${{ hashFiles('native/elf-core/Cargo.toml', 'native/elf-core/src/**', 'native/probe-rs/Cargo.toml', 'native/probe-rs/Cargo.lock', 'native/probe-rs/*.patch', 'native/probe-rs/apm32-flash*.c', 'native/probe-rs/src/**', 'src/hardware/native-flash-targets.json', 'resources/probe-rs-targets/**', 'scripts/prepare-probe-rs.js', 'scripts/probe-rs-targets.js', 'scripts/probe-rs-notices.js', 'scripts/build-probe-rs.js', 'scripts/build-apm32-flash.js') }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: ${{ steps.prebuilt-probe-rs.outputs.cache-hit != 'true' && 'npm' || '' }}
       - uses: dtolnay/rust-toolchain@stable
         if: steps.prebuilt-probe-rs.outputs.cache-hit != 'true'
         with:
@@ -58,17 +58,8 @@ jobs:
           key: rust-probe-rs-${{ runner.os }}-1.100.0-${{ hashFiles('native/probe-rs/Cargo.lock', 'native/probe-rs/Cargo.toml', 'native/probe-rs/*.patch', 'src/hardware/native-flash-targets.json', 'resources/probe-rs-targets/**', 'scripts/prepare-probe-rs.js', 'scripts/probe-rs-targets.js') }}
           restore-keys: |
             rust-probe-rs-${{ runner.os }}-1.100.0-
-      - name: Cache vsce packaging tool
-        uses: actions/cache@v6
-        with:
-          path: ${{ runner.temp }}/emberprobe-vsce-npm
-          key: vsce-${{ runner.os }}-v1-${{ hashFiles('scripts/publish-store.js') }}
-      - name: Cache VS Code test host
-        uses: actions/cache@v6
-        with:
-          path: ~/.cache/emberprobe/vscode
-          key: vscode-host-${{ runner.os }}-v1-${{ hashFiles('test/helpers/vscode-host.js') }}
       - run: npm ci
+        if: steps.prebuilt-probe-rs.outputs.cache-hit != 'true'
       - name: Build and test Linux helper on glibc 2.28
         if: runner.os == 'Linux'
         shell: bash
@@ -110,15 +101,6 @@ jobs:
         if: runner.os != 'Linux' && steps.prebuilt-probe-rs.outputs.cache-hit != 'true'
       - run: node scripts/verify-probe-rs.js
         if: runner.os != 'Linux'
-      - run: npm run package
-        env:
-          NPM_CONFIG_CACHE: ${{ runner.temp }}/emberprobe-vsce-npm
-      - name: Validate installed VSIX (Linux)
-        if: runner.os == 'Linux'
-        run: xvfb-run -a node test/e2e/runPackaged.js
-      - name: Validate installed VSIX (Windows and macOS)
-        if: runner.os != 'Linux'
-        run: node test/e2e/runPackaged.js
       - name: Upload native sampler failure diagnostics
         if: failure()
         uses: actions/upload-artifact@v7
@@ -151,7 +133,25 @@ jobs:
         with:
           distribution: temurin
           java-version: 25
-          cache: gradle
+      # modules-2 contains the CLion archive. Caching transforms as well uploads a second copy of the IDE.
+      - name: Cache Gradle dependencies and wrapper
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.gradle/wrapper/dists
+            ~/.gradle/caches/modules-2
+            ~/.gradle/caches/*/generated-gradle-jars
+            ~/.gradle/caches/*/kotlin-dsl
+            clion/plugin/.intellijPlatform/productReleases
+          key: clion-deps-${{ runner.os }}-jdk25-${{ hashFiles('clion/plugin/*.gradle.kts', 'clion/plugin/gradle.properties', 'clion/plugin/gradle/wrapper/gradle-wrapper.properties') }}
+      # Kotlin outputs change more often than the multi-GB IDE dependency cache.
+      - name: Cache CLion Gradle task outputs
+        uses: actions/cache@v6
+        with:
+          path: ~/.gradle/caches/build-cache-1
+          key: clion-tasks-${{ runner.os }}-jdk25-${{ hashFiles('clion/plugin/**', '!clion/plugin/.intellijPlatform/**', 'package.json') }}
+          restore-keys: |
+            clion-tasks-${{ runner.os }}-jdk25-
       - run: npm ci
       - run: npm run bundle
       - uses: actions/download-artifact@v8
@@ -163,7 +163,7 @@ jobs:
       - name: Ensure Ninja is available
         run: command -v ninja || (sudo apt-get update && sudo apt-get install -y ninja-build)
       - run: node clion/host/test/run.js
-      - run: clion/plugin/gradlew -p clion/plugin test buildPlugin verifyPluginStructure verifyPlugin --no-daemon
+      - run: clion/plugin/gradlew -p clion/plugin test buildPlugin verifyPluginStructure verifyPlugin --build-cache --no-daemon
       - name: Smoke test unpacked CLion runtime
         run: |
           unzip -q clion/plugin/build/distributions/*.zip -d "$RUNNER_TEMP/clion-test"
@@ -179,6 +179,68 @@ jobs:
         with:
           name: clion-test-reports
           path: clion/plugin/build/reports/
+          if-no-files-found: warn
+          retention-days: 14
+
+  installed-vsix:
+    name: Installed VSIX (${{ matrix.os }})
+    needs: native-probe-rs
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - name: Cache vsce packaging tool
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/emberprobe-vsce-npm
+          key: vsce-${{ runner.os }}-v1-${{ hashFiles('scripts/publish-store.js') }}
+      - name: Cache VS Code test host
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/emberprobe/vscode
+          key: vscode-host-${{ runner.os }}-v1-${{ hashFiles('test/helpers/vscode-host.js') }}
+      - run: npm ci
+      - uses: actions/download-artifact@v8
+        with:
+          name: native-probe-rs-${{ matrix.os }}
+          path: resources/probe-rs
+      - run: node scripts/verify-probe-rs.js
+      # Artifact downloads do not preserve Unix executable bits.
+      - name: Restore native helper permissions
+        if: runner.os != 'Windows'
+        run: chmod 755 resources/probe-rs/*/emberprobe-probe-rs
+      - run: npm run package
+        env:
+          NPM_CONFIG_CACHE: ${{ runner.temp }}/emberprobe-vsce-npm
+      - name: Verify VSIX STL budget and exclusions
+        if: runner.os == 'Linux'
+        run: |
+          node scripts/verify-stl-vsix.js
+          node scripts/verify-elf-wasm.js dist/emberprobe.vsix
+          node scripts/verify-openocd-vsix.js
+          node scripts/verify-sampling-timer-vsix.js --host
+      - name: Validate installed VSIX (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a node test/e2e/runPackaged.js
+      - name: Validate installed VSIX (Windows and macOS)
+        if: runner.os != 'Linux'
+        run: node test/e2e/runPackaged.js
+      - name: Upload packaged extension diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: installed-vsix-${{ matrix.os }}
+          path: dist/emberprobe.vsix
           if-no-files-found: warn
           retention-days: 14
 
@@ -293,22 +355,6 @@ jobs:
         run: npm run bundle
       - name: Verify bundled OpenOCD and native smoke tests
         run: npm run check:openocd-bundle
-      - name: Cache vsce packaging tool
-        if: runner.os == 'Linux'
-        uses: actions/cache@v6
-        with:
-          path: ${{ runner.temp }}/emberprobe-vsce-npm
-          key: vsce-${{ runner.os }}-v1-${{ hashFiles('scripts/publish-store.js') }}
-      - name: Verify VSIX STL budget and exclusions
-        if: runner.os == 'Linux'
-        env:
-          NPM_CONFIG_CACHE: ${{ runner.temp }}/emberprobe-vsce-npm
-        run: |
-          npm run package
-          node scripts/verify-stl-vsix.js
-          node scripts/verify-elf-wasm.js dist/emberprobe.vsix
-          node scripts/verify-openocd-vsix.js
-          node scripts/verify-sampling-timer-vsix.js --host
       - name: Upload failure diagnostics
         if: failure()
         uses: actions/upload-artifact@v7
