@@ -58,8 +58,10 @@ scenario("The waveform workspace fills the space below the toolbar", () => {
         document.getElementById("fftToggle").click();
         assert(!fftToggle.classList.contains("ghost"));
         assert.strictEqual(window.getComputedStyle(document.getElementById("chartWrap")).borderTopWidth, "0px");
-        assert.strictEqual(window.getComputedStyle(document.getElementById("chartTimePane")).borderRadius, "12px");
-        assert.strictEqual(window.getComputedStyle(document.getElementById("fftPane")).borderRadius, "12px");
+        assert.strictEqual(window.getComputedStyle(document.body).padding, "0px", "reset VS Code's webview insets");
+        assert.strictEqual(window.getComputedStyle(document.querySelector(".chart-pane")).padding, "4px");
+        assert.strictEqual(window.getComputedStyle(document.getElementById("chartTimePane")).borderRadius, "8px");
+        assert.strictEqual(window.getComputedStyle(document.getElementById("fftPane")).borderRadius, "8px");
         assert.strictEqual(
             window.getComputedStyle(document.getElementById("fftSplitter")).backgroundColor,
             "rgba(0, 0, 0, 0)"

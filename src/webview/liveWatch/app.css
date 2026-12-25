@@ -4,6 +4,7 @@
 body {
     container: emberprobe-page / inline-size;
     margin: 0;
+    padding: 0;
     color: var(--vscode-foreground);
     background: var(--vscode-editor-background);
     font: 13px/1.4 var(--vscode-font-family);
@@ -225,7 +226,7 @@ input[type="number"] {
     container: waveform-pane / inline-size;
     min-width: 0;
     flex-direction: column;
-    padding: 10px 12px 14px;
+    padding: 4px;
 }
 .chart-head {
     display: flex;
@@ -3411,15 +3412,18 @@ input[type="number"]::-webkit-outer-spin-button {
     border-radius: 0;
     background: transparent;
 }
-.chart-time-pane {
+.chart-time-pane,
+#fftPane:not([hidden]) {
     display: flex;
     flex-direction: column;
-    flex: 1 1 auto;
-    min-height: 0;
     border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
-    border-radius: 12px;
+    border-radius: 8px;
     overflow: hidden;
     background: var(--vscode-editor-background);
+}
+.chart-time-pane {
+    flex: 1 1 auto;
+    min-height: 0;
 }
 .chart-head {
     flex: none;
@@ -3569,14 +3573,8 @@ input[type="number"]::-webkit-outer-spin-button {
     background-color: color-mix(in srgb, var(--vscode-focusBorder) 14%, transparent);
 }
 #fftPane:not([hidden]) {
-    display: flex;
-    flex-direction: column;
     flex: 0 0 var(--fft-height, 46%);
     min-height: 140px;
-    border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
-    border-radius: 12px;
-    overflow: hidden;
-    background: var(--vscode-editor-background);
 }
 .fft-maximized #fftPane:not([hidden]) {
     flex: 1 1 auto;

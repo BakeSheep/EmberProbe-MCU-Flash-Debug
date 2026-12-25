@@ -599,7 +599,7 @@
             },
             frequencyPresets() {
                 const { minFrequencyHz: minHz, maxFrequencyHz: maxHz } = state.limits;
-                const base = maxHz > 200 ? [20, 100, 500, 2000, Math.min(10000, maxHz)] : [20, 50, 100, 200];
+                const base = maxHz > 200 ? [20, 50, 100, 500, 1000] : [20, 50, 100, 200];
                 const out = [];
                 for (const raw of base) {
                     const v = Math.min(maxHz, Math.max(minHz, raw));
