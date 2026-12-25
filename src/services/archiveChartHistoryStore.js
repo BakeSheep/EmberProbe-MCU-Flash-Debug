@@ -685,7 +685,7 @@ class ArchiveChartHistoryStore extends ChartHistoryStore {
             const memory = this._memoryViewport(scope, state, name, range, width, snapshotId, seam);
             if (archived.length > 1) points.sort((a, b) => (a?.t ?? -Infinity) - (b?.t ?? -Infinity));
             for (let i = 0; i < memory.series.length; i++) {
-                if (i) points.push(null);
+                if (i || (points.length && s.parts[seam.start]?.sourceGapAt === seam.time)) points.push(null);
                 const segment = memory.series[i];
                 let counted = false;
                 for (const p of segment.arr)
