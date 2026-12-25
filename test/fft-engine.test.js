@@ -8,10 +8,14 @@ const {
     packChannelForTransfer,
     detectPeaks,
     WINDOWS,
+    WINDOW_ENBW,
+    MIN_DB_FLOOR,
     normalizeFftOptions,
     fftReadLimit,
     toDb,
-    scaleAmplitude
+    dynamicDbFloor,
+    scaleAmplitude,
+    psdBandwidthHz
 } = require("../src/webview/liveWatch/fftEngine");
 const fftAnalysis = require("../src/webview/liveWatch/fftAnalysis");
 
@@ -558,6 +562,7 @@ scenario("Real-FFT Radix-4/2 and Dirichlet offset match direct DFT across window
         const c2 = 2 * c * c - 1;
         if (window === "blackman") return 0.42 - 0.5 * c + 0.08 * c2;
         const c3 = 4 * c * c * c - 3 * c;
+        if (window === "blackmanharris") return 0.35875 - 0.48829 * c + 0.14128 * c2 - 0.01168 * c3;
         const c4 = 2 * c2 * c2 - 1;
         return 0.21557895 - 0.41663158 * c + 0.277263158 * c2 - 0.083578947 * c3 + 0.006947368 * c4;
     }
@@ -1146,3 +1151,370 @@ scenario(
         assert.match(report, /Δf \+62\.5 Hz/);
     }
 );
+
+scenario(
+    "DSP-1: Window-aware separation and sidelobe envelope prevent zero-padded sidelobes from hijacking P2/P3",
+    () => {
+        const fs = 1000;
+        const rawHarm = wave(
+            512,
+            1,
+            (t) => Math.sin((2 * Math.PI * 50 * t) / fs) + 10 ** (-35 / 20) * Math.sin((2 * Math.PI * 100 * t) / fs)
+        );
+        const padded = computeSeriesFft(rawHarm, { fftSize: 4096, window: "hann" });
+        assert.strictEqual(padded.zeroPadded, true);
+        assert(padded.peaks.length >= 2, "detects fundamental and -35 dB 2nd harmonic");
+        assert(Math.abs(padded.peaks[0].freqHz - 50) < 0.05, "P1 hits 50 Hz: " + padded.peaks[0].freqHz);
+        assert(
+            Math.abs(padded.peaks[1].freqHz - 100) < 0.1,
+            "P2 hits 100 Hz, not Hann sidelobe: " + padded.peaks[1].freqHz
+        );
+
+        // Pure single tone zero-padded 8x under Hann leaves only 1 peak (all sidelobes rejected).
+        const pure = wave(512, 1, (t) => Math.sin((2 * Math.PI * 50 * t) / fs));
+        const pureRes = computeSeriesFft(pure, { fftSize: 4096, window: "hann" });
+        assert.strictEqual(pureRes.peaks.length, 1, "pure zero-padded tone yields only P1");
+        assert(Math.abs(pureRes.peaks[0].freqHz - 50) < 0.05);
+
+        // Blackman-Harris detects a -80 dB 3rd harmonic cleanly without sidelobe false positives.
+        const deep = wave(
+            1024,
+            1,
+            (t) => Math.sin((2 * Math.PI * 50 * t) / fs) + 1e-4 * Math.sin((2 * Math.PI * 150 * t) / fs)
+        );
+        const deepRes = computeSeriesFft(deep, { fftSize: 4096, window: "blackmanharris" });
+        assert(deepRes.peaks.length >= 2);
+        assert(Math.abs(deepRes.peaks[0].freqHz - 50) < 0.02);
+        assert(Math.abs(deepRes.peaks[1].freqHz - 150) < 0.05);
+
+        // Rectangular window zero-padded rejects -13.4 dB / -17.9 dB sinc sidelobes to surface a -22 dB second tone.
+        const rectDual = wave(
+            512,
+            1,
+            (t) => Math.sin((2 * Math.PI * 50 * t) / fs) + 10 ** (-22 / 20) * Math.sin((2 * Math.PI * 120 * t) / fs)
+        );
+        const rectRes = computeSeriesFft(rectDual, { fftSize: 4096, window: "rect" });
+        assert(rectRes.peaks.length >= 2);
+        assert(Math.abs(rectRes.peaks[1].freqHz - 120) < 0.2, "rect P2 hits 120 Hz: " + rectRes.peaks[1].freqHz);
+
+        // Power-domain peak detection applies identical sidelobe rejection and returns linear amplitude.
+        const power = Float64Array.from(padded.magnitudes, (v) => v * v);
+        const powPeaks = fftAnalysis.detectPeaksFromPower(power, padded.df, 3, { window: "hann", zeroPadRatio: 8 });
+        assert(powPeaks.length >= 2);
+        assert(Math.abs(powPeaks[1].freqHz - 100) < 0.1);
+        assert(Math.abs(powPeaks[0].amplitude - padded.peaks[0].amplitude) < 1e-9);
+    }
+);
+
+scenario("DSP-2: Sub-bin interpolation eliminates off-bin frequency error and amplitude scalloping", () => {
+    // 50.35 Hz sampled at 200 Hz (dt = 5 ms), M = 256 -> bin = 64.448 (worst-case ~0.45 bin off-grid; raw error 0.35 Hz).
+    const raw = wave(256, 5, (t) => 2.5 * Math.sin((2 * Math.PI * 50.35 * t) / 1000));
+    const bounds = {
+        hann: { f: 0.002, a: 0.005 },
+        rect: { f: 0.015, a: 0.03 },
+        blackmanharris: { f: 0.005, a: 0.015 },
+        blackman: { f: 0.01, a: 0.03 },
+        hamming: { f: 0.02, a: 0.12 },
+        flattop: { f: 0.05, a: 0.06 }
+    };
+    for (const [window, tol] of Object.entries(bounds)) {
+        const res = computeSeriesFft(raw, { fftSize: 256, window });
+        const p = res.peaks[0];
+        assert.strictEqual(p.bin, 64, window + " keeps integer bin index");
+        assert(Math.abs(p.freqHz - 50.35) < tol.f, `${window} freq=${p.freqHz}`);
+        assert(Math.abs(p.amplitude - 2.5) < tol.a, `${window} amp=${p.amplitude}`);
+    }
+    // Zero-padded 4x refinement achieves sub-millihertz accuracy for Hann and Blackman-Harris.
+    for (const window of ["hann", "blackmanharris"]) {
+        const padded = computeSeriesFft(raw, { fftSize: 1024, window });
+        const p = padded.peaks[0];
+        assert(Math.abs(p.freqHz - 50.35) < 0.002, `${window} padded freq=${p.freqHz}`);
+        assert(Math.abs(p.amplitude - 2.5) < 0.005, `${window} padded amp=${p.amplitude}`);
+    }
+    // Symmetric broadband hump does not get falsely shifted by closed-form pure-tone estimators.
+    const hump = detectPeaks(Float64Array.from([0, 0, 0.8, 1.0, 0.8, 0, 0]), 10, 3, {
+        window: "hann",
+        zeroPadRatio: 1
+    });
+    assert.strictEqual(hump[0].freqHz, 30);
+    assert.strictEqual(hump[0].amplitude, 1.0);
+    // Edge bin 1 and Nyquist-1 skip interpolation to avoid half-scaled DC/Nyquist neighbor bias.
+    const edge = detectPeaks(Float64Array.from([0, 2, 0.5, 0, 0, 0.5, 3, 0.2]), 10, 3, {
+        window: "hann",
+        zeroPadRatio: 1
+    });
+    assert.strictEqual(edge[0].bin, 6);
+    assert.strictEqual(edge[0].freqHz, 60);
+    assert.strictEqual(edge[1].bin, 1);
+    assert.strictEqual(edge[1].freqHz, 10);
+});
+
+scenario(
+    "DSP-3: Ratio-capped Cubic Hermite resampling preserves high-frequency amplitude and USB burst stability",
+    () => {
+        const N = 2048;
+        const jitterTimes = new Float64Array(N);
+        let seed = 0x12345678;
+        for (let i = 0; i < N; i++) {
+            seed = (seed * 1664525 + 1013904223) >>> 0;
+            const j = (seed / 0xffffffff - 0.5) * 0.4; // +/-20% jitter around 1 ms
+            jitterTimes[i] = Math.max(i === 0 ? 0 : jitterTimes[i - 1] + 0.05, i + j);
+        }
+        for (const [freqHz, maxDbErr] of [
+            [250, 0.4],
+            [350, 1.6]
+        ]) {
+            const vals = Float64Array.from(jitterTimes, (t) => 2 * Math.sin((2 * Math.PI * freqHz * t) / 1000));
+            const res = computeSeriesFft(
+                { name: "j", item: { type: "f64" }, times: jitterTimes, values: vals },
+                { fftSize: 2048, window: "hann" }
+            );
+            assert.strictEqual(res.resampled, true);
+            assert(Math.abs(res.peaks[0].freqHz - freqHz) < 1.5, `freq ${freqHz}: got ${res.peaks[0].freqHz}`);
+            const dbErr = Math.abs(20 * Math.log10(res.peaks[0].amplitude / 2));
+            assert(dbErr < maxDbErr, `Hermite jitter amp error at ${freqHz} Hz: ${dbErr.toFixed(2)} dB`);
+        }
+
+        // Clustered USB burst pairs (0.25 ms / 1.75 ms -> 7x ratio > 3x Hermite cap) remain bounded and batch-identical.
+        const burstTimes = new Float64Array(N);
+        for (let i = 1; i < N; i++) burstTimes[i] = burstTimes[i - 1] + (i % 2 === 1 ? 0.25 : 1.75);
+        const chA = {
+            name: "burstA",
+            item: { type: "f64" },
+            times: burstTimes,
+            values: Float64Array.from(burstTimes, (t) => 2 * Math.sin((2 * Math.PI * 125 * t) / 1000))
+        };
+        const chB = {
+            name: "burstB",
+            item: { type: "f64" },
+            times: new Float64Array(burstTimes),
+            values: Float64Array.from(burstTimes, (t) => 1.5 * Math.cos((2 * Math.PI * 200 * t) / 1000))
+        };
+        const singleA = computeSeriesFft(chA, { fftSize: 1024, window: "hann" });
+        const singleB = computeSeriesFft(chB, { fftSize: 1024, window: "hann" });
+        const [batchA, batchB] = computeBatchFft([chA, chB], { fftSize: 1024, window: "hann" });
+        assert.strictEqual(singleA.status, "ok");
+        assert(Math.abs(singleA.peaks[0].freqHz - 125) < 0.2);
+        assert(Math.abs(20 * Math.log10(singleA.peaks[0].amplitude / 2)) < 1.2);
+        assert(singleA.peaks[0].amplitude <= 2.05, "ratio cap prevents derivative overshoot on USB bursts");
+        assert.deepStrictEqual(
+            batchA.magnitudes,
+            singleA.magnitudes,
+            "shared Hermite batch matches single A bit-for-bit"
+        );
+        assert.deepStrictEqual(
+            batchB.magnitudes,
+            singleB.magnitudes,
+            "shared Hermite batch matches single B bit-for-bit"
+        );
+    }
+);
+
+scenario(
+    "DSP-4: Welch 50% overlapping averaging validates options, lowers noise variance, and skips double-EMA",
+    () => {
+        assert.throws(() => normalizeFftOptions({ welch: "yes" }), { code: "CHART_FFT_INVALID" });
+        assert.throws(() => normalizeFftOptions({ welchTarget: 8 }), { code: "CHART_FFT_INVALID" });
+        assert.throws(() => normalizeFftOptions({ welch: true, welchTarget: 1 }), { code: "CHART_FFT_INVALID" });
+        assert.throws(() => normalizeFftOptions({ welch: true, welchTarget: 65 }), { code: "CHART_FFT_INVALID" });
+        assert.deepStrictEqual(normalizeFftOptions({ welch: true, welchTarget: 8 }), {
+            fftSize: "auto",
+            window: "hann",
+            removeDc: true,
+            sourceMode: "viewport",
+            maxPoints: 65536,
+            welch: true,
+            welchTarget: 8
+        });
+        assert.strictEqual(fftReadLimit({ fftSize: 4096, maxPoints: 65536, welch: true }), 65536);
+        assert.strictEqual(fftReadLimit({ fftSize: 4096, maxPoints: 65536, welch: false }), 8192);
+
+        // Deterministic Box-Muller white noise (sigma = 1) + weak 125 Hz tone across 60,000 samples at 1 kHz.
+        const len = 60000;
+        const times = Float64Array.from({ length: len }, (_, i) => i);
+        const values = new Float64Array(len);
+        let s = 0xdeadbeef;
+        const rand = () => {
+            s = (s * 1664525 + 1013904223) >>> 0;
+            return (s + 1) / 4294967297;
+        };
+        for (let i = 0; i < len; i += 2) {
+            const u1 = rand();
+            const u2 = rand();
+            const r = Math.sqrt(-2 * Math.log(u1));
+            const g0 = r * Math.cos(2 * Math.PI * u2);
+            const g1 = r * Math.sin(2 * Math.PI * u2);
+            values[i] = g0 + 0.15 * Math.sin((2 * Math.PI * 125 * i) / 1000);
+            if (i + 1 < len) values[i + 1] = g1 + 0.15 * Math.sin((2 * Math.PI * 125 * (i + 1)) / 1000);
+        }
+        const raw = { name: "noisy", item: { type: "f64" }, times, values };
+        const single = computeSeriesFft(raw, { fftSize: 4096, window: "hann" });
+        const welch = computeSeriesFft(raw, { fftSize: 4096, window: "hann", welch: true });
+        assert.strictEqual(single.welchSegments, undefined);
+        assert.strictEqual(welch.welchSegments, 28);
+        assert.strictEqual(welch.sampleCount, 59392);
+        assert.strictEqual(welch.zeroPadded, false);
+        assert.strictEqual(welch.analysisRange.max - welch.analysisRange.min, 59391);
+        assert(Math.abs(welch.peaks[0].freqHz - 125) < 0.5);
+        assert(Math.abs(welch.peaks[0].amplitude - 0.15) < 0.02);
+
+        const stdRange = (mags) => {
+            let sum = 0;
+            let sum2 = 0;
+            const from = 800;
+            const to = 1800;
+            for (let k = from; k < to; k++) {
+                const p = mags[k] * mags[k];
+                sum += p;
+                sum2 += p * p;
+            }
+            const n = to - from;
+            const mean = sum / n;
+            return Math.sqrt(Math.max(0, sum2 / n - mean * mean));
+        };
+        assert(stdRange(welch.magnitudes) * 3 < stdRange(single.magnitudes), "Welch cuts spectral power variance >3x");
+
+        // Auto-Welch sizing partitions an 8192-sample static capture into overlapping segments.
+        const autoWelch = computeSeriesFft(
+            { name: "noisy", item: { type: "f64" }, times: times.subarray(0, 8192), values: values.subarray(0, 8192) },
+            { fftSize: "auto", window: "hann", welch: true, welchTarget: 8 }
+        );
+        assert.strictEqual(autoWelch.fftSize, 1024);
+        assert.strictEqual(autoWelch.welchSegments, 15);
+        assert.strictEqual(autoWelch.sampleCount, 8192);
+
+        // Accumulator passes pre-averaged Welch spectrum directly without double-EMA, while still honoring Peak Hold.
+        const acc = fftAnalysis.createTraceAccumulator({ now: () => 1000 });
+        const [out] = acc.update([welch], { averageCount: 8, peakHoldMode: "hold" });
+        assert.strictEqual(out.displayPower, null);
+        assert.strictEqual(out.displayMagnitudes, welch.magnitudes);
+        assert(out.peakHoldMagnitudes instanceof Float64Array);
+    }
+);
+
+scenario("DSP-5: Blackman-Harris window, dynamic dB floor, dBc carrier normalization, and ENBW-calibrated PSD", () => {
+    assert(WINDOWS.includes("blackmanharris"));
+    // Verify Blackman-Harris sidelobe floor (< -90 dB) and analytical ENBW match.
+    const N = 1024;
+    let sumW = 0;
+    let sumW2 = 0;
+    for (let i = 0; i < N; i++) {
+        const c = Math.cos((2 * Math.PI * i) / N);
+        const c2 = 2 * c * c - 1;
+        const c3 = 4 * c * c * c - 3 * c;
+        const w = 0.35875 - 0.48829 * c + 0.14128 * c2 - 0.01168 * c3;
+        sumW += w;
+        sumW2 += w * w;
+    }
+    const numericalEnbw = (N * sumW2) / (sumW * sumW);
+    assert(Math.abs(WINDOW_ENBW.blackmanharris - numericalEnbw) < 1e-12);
+    const tone = wave(N, 1, (t) => Math.sin((2 * Math.PI * 64 * t) / N));
+    const bh = computeSeriesFft(tone, { fftSize: N, window: "blackmanharris" });
+    let farMax = 0;
+    for (let k = 1; k < bh.magnitudes.length - 1; k++) {
+        if (Math.abs(k - 64) >= 5 && bh.magnitudes[k] > farMax) farMax = bh.magnitudes[k];
+    }
+    assert(20 * Math.log10(farMax / bh.magnitudes[64]) < -90, "Blackman-Harris far sidelobes < -90 dB");
+
+    // Dynamic dB floor extends to MIN_DB_FLOOR (-200 dB) for weak signals and stays at -120 dB for normal/large ones.
+    assert.strictEqual(MIN_DB_FLOOR, -200);
+    assert.strictEqual(dynamicDbFloor(0), -120);
+    assert.strictEqual(dynamicDbFloor(40), -120);
+    assert.strictEqual(dynamicDbFloor(-40), -160);
+    assert.strictEqual(dynamicDbFloor(-80), -200);
+    assert.strictEqual(dynamicDbFloor(-150), -200);
+    assert.strictEqual(dynamicDbFloor(-Infinity), -120);
+
+    // dBc transform normalizes carrier P1 to 0 dBc regardless of channel gain.
+    const dual = computeSeriesFft(
+        wave(
+            1024,
+            1,
+            (t) => 2 * Math.sin((2 * Math.PI * 64 * t) / 1024) + 0.2 * Math.sin((2 * Math.PI * 128 * t) / 1024)
+        ),
+        { fftSize: 1024, window: "hann" }
+    );
+    for (const gain of [1, 10]) {
+        const tx = fftAnalysis.yModeTransform(dual, gain, "dbc");
+        assert.strictEqual(tx.isLogY, true);
+        const carrierDb = toDb(scaleAmplitude(dual.magnitudes[64], tx.effGain, tx.rms, false));
+        const harmDb = toDb(scaleAmplitude(dual.magnitudes[128], tx.effGain, tx.rms, false));
+        assert(Math.abs(carrierDb) < 1e-9, "carrier sits at 0 dBc");
+        assert(Math.abs(harmDb - -20) < 1e-6, "2nd harmonic sits at -20 dBc");
+    }
+
+    // PSD (dB/Hz) is invariant across windows and zero-padding for unit-variance white noise at fs = 1000 Hz.
+    // True one-sided PSD = 2 * sigma^2 / fs = 0.002 = -26.9897 dB/Hz.
+    const expectedPsdDb = 10 * Math.log10(2 / 1000);
+    const len = 32768;
+    const times = Float64Array.from({ length: len }, (_, i) => i);
+    const noise = new Float64Array(len);
+    let seed = 0x51a7c0de;
+    const nextU = () => {
+        seed = (seed * 1664525 + 1013904223) >>> 0;
+        return (seed + 1) / 4294967297;
+    };
+    for (let i = 0; i < len; i += 2) {
+        const r = Math.sqrt(-2 * Math.log(nextU()));
+        const theta = 2 * Math.PI * nextU();
+        noise[i] = r * Math.cos(theta);
+        noise[i + 1] = r * Math.sin(theta);
+    }
+    const rawNoise = { name: "wn", item: { type: "f64" }, times, values: noise };
+    for (const window of ["rect", "hann", "blackmanharris", "flattop"]) {
+        const res = computeSeriesFft(rawNoise, { fftSize: 1024, window, welch: true });
+        assert(psdBandwidthHz(res) > 0);
+        const tx = fftAnalysis.yModeTransform(res, 1, "psd");
+        let meanPsd = 0;
+        const bins = res.magnitudes.length - 2;
+        for (let k = 1; k <= bins; k++) {
+            const a = scaleAmplitude(res.magnitudes[k], tx.effGain, tx.rms, false);
+            meanPsd += a * a;
+        }
+        const measDb = 10 * Math.log10(meanPsd / bins);
+        assert(
+            Math.abs(measDb - expectedPsdDb) < 0.5,
+            `${window} Welch PSD=${measDb.toFixed(2)} vs ${expectedPsdDb.toFixed(2)}`
+        );
+    }
+    // Zero-padded PSD also calibrates using active sampleCount (not padded fftSize).
+    const zRes = computeSeriesFft(
+        { name: "wn", item: { type: "f64" }, times: times.subarray(0, 2048), values: noise.subarray(0, 2048) },
+        { fftSize: 8192, window: "hann" }
+    );
+    const zTx = fftAnalysis.yModeTransform(zRes, 1, "psd");
+    let zMean = 0;
+    const zBins = zRes.magnitudes.length - 2;
+    for (let k = 1; k <= zBins; k++) {
+        const a = scaleAmplitude(zRes.magnitudes[k], zTx.effGain, zTx.rms, false);
+        zMean += a * a;
+    }
+    assert(Math.abs(10 * Math.log10(zMean / zBins) - expectedPsdDb) < 0.8, "zero-padded PSD matches 2*sigma^2/fs");
+
+    // Formatting and marker report for dBc, PSD, and Welch metadata.
+    assert.strictEqual(fftAnalysis.formatAmplitude(-20, "dbc"), "-20 dBc");
+    assert.strictEqual(fftAnalysis.formatAmplitude(-26.99, "psd"), "-26.99 dB/Hz");
+    const report = fftAnalysis.formatMarkerReport(
+        {
+            name: "sig",
+            sampleRateHz: 1000,
+            df: 1000 / 1024,
+            sampleCount: 16384,
+            fftSize: 1024,
+            welchSegments: 31,
+            window: "blackmanharris",
+            peaks: [{ bin: 64, freqHz: 62.5, amplitude: 2 }]
+        },
+        "sig",
+        [
+            { freqHz: 62.5, bin: 64, amplitude: 1, db: 0 },
+            { freqHz: 125, bin: 128, amplitude: 0.1, db: -20 }
+        ],
+        "dbc"
+    );
+    assert.match(report, /Welch 31×/);
+    assert.match(report, /ENBW 2\.00 bins/);
+    assert.match(report, /0 dBc/);
+    assert.match(report, /-20 dBc/);
+    assert.match(report, /Δ -20 dB/);
+});

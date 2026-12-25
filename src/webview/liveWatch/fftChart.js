@@ -70,27 +70,32 @@
         return { arr, isPower: false, version: arr ? (s.peakHoldVersion ?? 0) : 0 };
     }
 
-    function toDbPower(power) {
-        if (!Number.isFinite(power) || power <= 0) return engine.DB_FLOOR;
-        return Math.max(engine.DB_FLOOR, 10 * Math.log10(power));
+    function toDbPower(power, floorDb = engine.DB_FLOOR) {
+        if (!Number.isFinite(power) || power <= 0) return floorDb;
+        return Math.max(floorDb, 10 * Math.log10(power));
     }
 
-    function summaryBounds(summary, db) {
+    function summaryPeakDb(summary) {
+        if (!summary || summary.empty || !(summary.maxAmp > 0)) return -Infinity;
+        return (summary.isPower ? 10 : 20) * Math.log10(summary.maxAmp);
+    }
+
+    function summaryBounds(summary, db, floorDb = engine.DB_FLOOR) {
         if (!summary || summary.empty) return null;
         if (summary.isPower) {
             return {
-                min: db ? toDbPower(summary.minAmp) : Math.sqrt(summary.minAmp),
-                max: db ? toDbPower(summary.maxAmp) : Math.sqrt(summary.maxAmp)
+                min: db ? toDbPower(summary.minAmp, floorDb) : Math.sqrt(summary.minAmp),
+                max: db ? toDbPower(summary.maxAmp, floorDb) : Math.sqrt(summary.maxAmp)
             };
         }
         return {
-            min: db ? engine.toDb(summary.minAmp) : summary.minAmp,
-            max: db ? engine.toDb(summary.maxAmp) : summary.maxAmp
+            min: db ? engine.toDb(summary.minAmp, floorDb) : summary.minAmp,
+            max: db ? engine.toDb(summary.maxAmp, floorDb) : summary.maxAmp
         };
     }
 
-    function computeAutoY(min, max, db) {
-        if (db) return fftAnalysis.snapDbAutoRange(min, max, engine.DB_FLOOR);
+    function computeAutoY(min, max, db, floorDb = engine.DB_FLOOR) {
+        if (db) return fftAnalysis.snapDbAutoRange(min, max, floorDb);
         if (min > max) return { min: 0, max: 1 };
         return { min: 0, max: max > 0 ? max * 1.15 : 1 };
     }
@@ -184,7 +189,6 @@
             focusedCurve.holdVersion !== h.version ||
             (h.arr && !focusedCurve.holdCoords);
         if (!holdChanged) return true;
-        const rms = state.yMode === "rms";
         const holdSummary = h.arr
             ? fftAnalysis.summarizeCurveColumns(
                   focusedCurve.start,
@@ -192,8 +196,8 @@
                   focusedCurve.s.df,
                   cache.log,
                   h.arr,
-                  focusedCurve.gain,
-                  rms,
+                  focusedCurve.effGain,
+                  focusedCurve.rms,
                   cache.x.min,
                   cache.xSpan,
                   padL,
@@ -201,15 +205,19 @@
                   h.isPower
               )
             : null;
+        if (cache.db && holdSummary) {
+            const holdPeakDb = summaryPeakDb(holdSummary);
+            if (holdPeakDb > cache.maxSignalDb && engine.dynamicDbFloor(holdPeakDb) !== cache.floorDb) return false;
+        }
         if (state.autoY) {
             let min = cache.signalMin;
             let max = cache.signalMax;
-            const hb = summaryBounds(holdSummary, cache.db);
+            const hb = summaryBounds(holdSummary, cache.db, cache.floorDb);
             if (hb) {
                 if (hb.min < min) min = hb.min;
                 if (hb.max > max) max = hb.max;
             }
-            const nextY = computeAutoY(min, max, cache.db);
+            const nextY = computeAutoY(min, max, cache.db, cache.floorDb);
             if (nextY.min !== cache.y.min || nextY.max !== cache.y.max) return false;
         }
         focusedCurve.holdMags = h.arr;
@@ -218,21 +226,13 @@
         focusedCurve.holdScaled = makeHoldScaler(
             h.arr,
             h.isPower,
-            focusedCurve.gain,
-            rms,
+            focusedCurve.effGain,
+            focusedCurve.rms,
             focusedCurve.mags.length - 1
         );
         focusedCurve.holdDirect = holdSummary ? holdSummary.direct : true;
         focusedCurve.holdCoords = holdSummary
-            ? fftAnalysis.projectColumnSummary(
-                  holdSummary,
-                  cache.db,
-                  engine.DB_FLOOR,
-                  cache.y.max,
-                  cache.ySpan,
-                  padT,
-                  ph
-              )
+            ? fftAnalysis.projectColumnSummary(holdSummary, cache.db, cache.floorDb, cache.y.max, cache.ySpan, padT, ph)
             : null;
         cache.baseLayer = null;
         return true;
@@ -241,8 +241,8 @@
     function buildRenderCache(series, analysis, state, padL, padT, pw, ph, w, h, key) {
         const { xScale, yMode } = state;
         const log = xScale === "log";
-        const db = yMode === "db";
-        const rms = yMode === "rms";
+        const db = fftAnalysis.isLogYMode(yMode);
+        const rawRms = yMode === "rms";
         const project = log ? Math.log10 : (v) => v;
         const inverse = log ? (v) => 10 ** v : (v) => v;
         const domain = {
@@ -256,13 +256,10 @@
         const focusName = effectiveFocusName(series, state);
         const focusedSeries = series.find((s) => s.name === focusName) || series[0];
 
-        let signalMin = Infinity;
-        let signalMax = -Infinity;
-        let min = Infinity;
-        let max = -Infinity;
-
+        let maxSignalDb = -Infinity;
         const curves = series.map((s) => {
             const gain = analysis.getGain(s.name);
+            const { effGain, rms } = fftAnalysis.yModeTransform(s, gain, yMode);
             const mInfo = seriesMags(s);
             const hInfo = seriesHold(s);
             const mags = mInfo.arr;
@@ -274,10 +271,12 @@
             const start = Math.max(minBin, Math.floor(inverse(x.min) / s.df));
             const end = Math.min(last, Math.ceil(inverse(x.max) / s.df));
             const scaled = isPower
-                ? (bin) => engine.scaleAmplitude(Math.sqrt(mags[bin]), gain, rms, bin === 0 || bin === last)
-                : (bin) => engine.scaleAmplitude(mags[bin], gain, rms, bin === 0 || bin === last);
-            const value = db ? (bin) => engine.toDb(scaled(bin)) : scaled;
-            const holdScaled = makeHoldScaler(holdMags, holdIsPower, gain, rms, last);
+                ? (bin) => engine.scaleAmplitude(Math.sqrt(mags[bin]), effGain, rms, bin === 0 || bin === last)
+                : (bin) => engine.scaleAmplitude(mags[bin], effGain, rms, bin === 0 || bin === last);
+            const rawScaled = isPower
+                ? (bin) => engine.scaleAmplitude(Math.sqrt(mags[bin]), gain, rawRms, bin === 0 || bin === last)
+                : (bin) => engine.scaleAmplitude(mags[bin], gain, rawRms, bin === 0 || bin === last);
+            const holdScaled = makeHoldScaler(holdMags, holdIsPower, effGain, rms, last);
             const focused = s.name === focusedSeries.name;
             const summary = fftAnalysis.summarizeCurveColumns(
                 start,
@@ -285,7 +284,7 @@
                 s.df,
                 log,
                 mags,
-                gain,
+                effGain,
                 rms,
                 x.min,
                 xSpan,
@@ -301,7 +300,7 @@
                           s.df,
                           log,
                           holdMags,
-                          gain,
+                          effGain,
                           rms,
                           x.min,
                           xSpan,
@@ -310,26 +309,22 @@
                           holdIsPower
                       )
                     : null;
+            if (db) {
+                const sp = summaryPeakDb(summary);
+                if (sp > maxSignalDb) maxSignalDb = sp;
+                const hp = summaryPeakDb(holdSummary);
+                if (hp > maxSignalDb) maxSignalDb = hp;
+            }
             const globalMax = focused
                 ? computeGlobalMax(s, mags, isPower, summary.rawMax, minBin, start, end, last)
                 : null;
-            if (state.autoY && !summary.empty) {
-                const sb = summaryBounds(summary, db);
-                if (sb.min < signalMin) signalMin = sb.min;
-                if (sb.max > signalMax) signalMax = sb.max;
-                if (sb.min < min) min = sb.min;
-                if (sb.max > max) max = sb.max;
-                const hb = summaryBounds(holdSummary, db);
-                if (hb) {
-                    if (hb.min < min) min = hb.min;
-                    if (hb.max > max) max = hb.max;
-                }
-            }
             return {
                 s,
                 focused,
                 style: analysis.styleFor(s.name),
                 gain,
+                effGain,
+                rms,
                 mags,
                 isPower,
                 powerVersion: mInfo.version,
@@ -337,7 +332,8 @@
                 holdIsPower,
                 holdVersion: hInfo.version,
                 scaled,
-                value,
+                rawScaled,
+                value: null,
                 holdScaled,
                 start,
                 end,
@@ -352,23 +348,36 @@
             };
         });
 
+        const floorDb = db ? engine.dynamicDbFloor(maxSignalDb) : engine.DB_FLOOR;
+        let signalMin = Infinity;
+        let signalMax = -Infinity;
+        let min = Infinity;
+        let max = -Infinity;
+        for (const c of curves) {
+            c.value = db ? (bin) => engine.toDb(c.scaled(bin), floorDb) : c.scaled;
+            if (state.autoY && !c.summary.empty) {
+                const sb = summaryBounds(c.summary, db, floorDb);
+                if (sb.min < signalMin) signalMin = sb.min;
+                if (sb.max > signalMax) signalMax = sb.max;
+                if (sb.min < min) min = sb.min;
+                if (sb.max > max) max = sb.max;
+                const hb = summaryBounds(c.holdSummary, db, floorDb);
+                if (hb) {
+                    if (hb.min < min) min = hb.min;
+                    if (hb.max > max) max = hb.max;
+                }
+            }
+        }
+
         const y = state.autoY
-            ? computeAutoY(min, max, db)
-            : state.viewY || { min: db ? engine.DB_FLOOR : 0, max: db ? 0 : 1 };
+            ? computeAutoY(min, max, db, floorDb)
+            : state.viewY || { min: db ? floorDb : 0, max: db ? 0 : 1 };
         const ySpan = y.max - y.min || 1;
 
         for (const c of curves) {
-            c.coords = fftAnalysis.projectColumnSummary(c.summary, db, engine.DB_FLOOR, y.max, ySpan, padT, ph);
+            c.coords = fftAnalysis.projectColumnSummary(c.summary, db, floorDb, y.max, ySpan, padT, ph);
             if (c.holdSummary) {
-                c.holdCoords = fftAnalysis.projectColumnSummary(
-                    c.holdSummary,
-                    db,
-                    engine.DB_FLOOR,
-                    y.max,
-                    ySpan,
-                    padT,
-                    ph
-                );
+                c.holdCoords = fftAnalysis.projectColumnSummary(c.holdSummary, db, floorDb, y.max, ySpan, padT, ph);
             }
             c.summary = null;
             c.holdSummary = null;
@@ -391,6 +400,8 @@
             domain,
             x,
             y,
+            floorDb,
+            maxSignalDb,
             signalMin,
             signalMax,
             xSpan,
@@ -813,7 +824,10 @@
             return null;
         }
         const { w, h, dpr } = size;
-        const padL = Math.max(56, Math.min(96, Math.round(analysis.getPlotPadL?.() ?? 64)));
+        const padL = Math.max(
+            state.yMode === "psd" ? 72 : 56,
+            Math.min(96, Math.round(analysis.getPlotPadL?.() ?? 64))
+        );
         const padR = 18;
         const padT = 16;
         const padB = 26;
@@ -832,7 +846,7 @@
             cache = state.renderCache = buildRenderCache(series, analysis, state, padL, padT, pw, ph, w, h, cacheKey);
         }
 
-        const { domain, x, y, xSpan, ySpan, log, db, focusedSeries, curves } = cache;
+        const { domain, x, y, floorDb, xSpan, ySpan, log, db, focusedSeries, curves } = cache;
         const { yMode, pointer } = state;
         const project = log ? Math.log10 : (v) => v;
         const inverse = log ? (v) => 10 ** v : (v) => v;
@@ -926,9 +940,11 @@
             const maxBin = c.mags.length - 1;
             const bin = Math.max(log ? 1 : 0, Math.min(maxBin, Math.round(freqHz / c.s.df)));
             const amp = c.scaled(bin);
-            const dbVal = engine.toDb(amp);
+            const dbVal = engine.toDb(amp, floorDb);
+            const rawAmp = c.rawScaled(bin);
+            const rawDb = engine.toDb(rawAmp, floorDb);
             const holdAmp = c.holdScaled ? c.holdScaled(bin) : null;
-            const holdDb = holdAmp !== null ? engine.toDb(holdAmp) : null;
+            const holdDb = holdAmp !== null ? engine.toDb(holdAmp, floorDb) : null;
             const dotY = py(db ? dbVal : amp);
             if (dotY >= padT - 2 && dotY <= padT + ph + 2) {
                 ctx.save();
@@ -948,6 +964,7 @@
                 focused: c.focused,
                 amplitude: amp,
                 db: dbVal,
+                rawDb,
                 holdAmplitude: holdAmp,
                 holdDb,
                 bin

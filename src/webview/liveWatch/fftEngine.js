@@ -1,197 +1,39 @@
 "use strict";
 (function (root, factory) {
-    if (typeof module === "object" && module.exports) module.exports = factory();
-    else root.EmberProbeFftEngine = factory();
-})(globalThis, function () {
+    if (typeof module === "object" && module.exports) module.exports = factory(require("./fftKernel"));
+    else root.EmberProbeFftEngine = factory(root.EmberProbeFftKernel);
+})(globalThis, function (kernel) {
+    const {
+        WINDOWS,
+        WINDOW_ENBW,
+        WINDOW_LOBE_HALF_WIDTH,
+        DB_FLOOR,
+        MIN_DB_FLOOR,
+        ensureScratch,
+        spectrum,
+        welchSpectrum,
+        detectPeaks,
+        toDb,
+        dynamicDbFloor,
+        scaleAmplitude,
+        psdBandwidthHz
+    } = kernel;
+
     const FFT_SIZES = Object.freeze(["auto", 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536]);
-    const WINDOWS = Object.freeze(["hann", "hamming", "blackman", "flattop", "rect"]);
     const SOURCE_MODES = Object.freeze(["viewport", "latest"]);
     const MAX_FFT_SERIES = 8,
         MAX_FFT_POINTS = 65536,
         MIN_FFT_SAMPLES = 16,
         LIVE_HOLD_MS = 500,
         AUTO_MAX_SIZE = 16384,
-        DB_FLOOR = -120,
-        WINDOW_CACHE_MAX = 16,
         DIRECT_VALUE_TYPES = new Set(["u8", "i8", "u16", "i16", "u32", "i32", "f32", "f64"]);
 
-    // Superpose the constant offset after transforming the exact integer differences.
-    // At native bins the periodic window has only these cosine terms. Adding the
-    // offset before the FFT would round away a small AC component on a large u64.
-    const offsetWeights = {
-        rect: [1],
-        hann: [0.5, -0.25],
-        hamming: [0.54, -0.23],
-        blackman: [0.42, -0.25, 0.04],
-        flattop: [0.21557895, -0.20831579, 0.138631579, -0.0417894735, 0.003473684]
-    };
-
-    const fftPlans = new Map();
-    const windowCache = new Map();
-    let windowScratch = new Float64Array(0);
-    let lastNonPow2Key = "";
-    let lastNonPow2Entry = null;
     let stepsScratch = new Float64Array(0);
     const cadenceScratch = new Float64Array(63);
     const shortCadence = cadenceScratch.subarray(0, MIN_FFT_SAMPLES - 1);
     let tickCounts;
     let rebaseScratch = new Float64Array(0);
     let resampleScratch = new Float64Array(0);
-
-    function ensureScratch(current, needed) {
-        if (current.length >= needed) return current;
-        let cap = Math.max(64, current.length);
-        while (cap < needed) cap <<= 1;
-        return new Float64Array(Math.min(MAX_FFT_POINTS, Math.max(needed, cap)));
-    }
-
-    // Real-to-complex plan for an N-point real FFT using an M = N/2 complex mixed-radix-8/4 FFT.
-    // cos/sin hold W_N^k for k in [0, N/2) (used by unpack, windows, and Dirichlet offset), while
-    // stages pack contiguous [c1, s1, c2, s2, c3, s3] twiddles per Radix-4 stage for L1 locality.
-    function getPlan(size) {
-        let plan = fftPlans.get(size);
-        if (plan) return plan;
-        const m = size >> 1;
-        const bits = Math.round(Math.log2(m));
-        const rev = new Uint32Array(m);
-        for (let i = 1; i < m; i++) rev[i] = (rev[i >> 1] >> 1) | ((i & 1) << (bits - 1));
-        const q = size >> 2;
-        const oct = size >> 3;
-        const half = size >> 1;
-        const cos = new Float64Array(half);
-        const sin = new Float64Array(half);
-        const step = (2 * Math.PI) / size;
-        cos[0] = 1;
-        sin[0] = 0;
-        for (let k = 1; k <= oct; k++) {
-            const angle = step * k;
-            const c = Math.cos(angle);
-            const s = Math.sin(angle);
-            cos[k] = c;
-            sin[k] = -s;
-            cos[q - k] = s;
-            sin[q - k] = -c;
-        }
-        if (q > 0) {
-            cos[q] = 0;
-            sin[q] = -1;
-        }
-        for (let k = 1; k < q; k++) {
-            cos[q + k] = sin[k];
-            sin[q + k] = -cos[k];
-        }
-        const stages = [];
-        for (let span = bits & 1 ? 32 : 16; span <= m; span <<= 2) {
-            const sq = span >> 2;
-            const stride = size / span;
-            const tw = new Float64Array((sq - 1) * 6);
-            for (let k = 1, ti = 0, tw1 = stride; k < sq; k++, ti += 6, tw1 += stride) {
-                const tw2 = tw1 << 1;
-                const tw3 = tw2 + tw1;
-                tw[ti] = cos[tw1];
-                tw[ti + 1] = sin[tw1];
-                tw[ti + 2] = cos[tw2];
-                tw[ti + 3] = sin[tw2];
-                if (tw3 < half) {
-                    tw[ti + 4] = cos[tw3];
-                    tw[ti + 5] = sin[tw3];
-                } else {
-                    const idx3 = tw3 - half;
-                    tw[ti + 4] = -cos[idx3];
-                    tw[ti + 5] = -sin[idx3];
-                }
-            }
-            stages.push(tw);
-        }
-        plan = {
-            rev,
-            cos,
-            sin,
-            stages,
-            bits,
-            re: new Float64Array(m),
-            im: new Float64Array(m)
-        };
-        fftPlans.set(size, plan);
-        return plan;
-    }
-
-    function weight(window, c) {
-        if (window === "hann") return 0.5 * (1 - c);
-        if (window === "hamming") return 0.54 - 0.46 * c;
-        const c2 = 2 * c * c - 1;
-        if (window === "blackman") return 0.42 - 0.5 * c + 0.08 * c2;
-        const c3 = 4 * c * c * c - 3 * c;
-        const c4 = 2 * c2 * c2 - 1;
-        return 0.21557895 - 0.41663158 * c + 0.277263158 * c2 - 0.083578947 * c3 + 0.006947368 * c4;
-    }
-
-    function fillWindowWeights(weights, window, len) {
-        weights[0] = weight(window, 1);
-        const mid = len >> 1;
-        const existingPlan = fftPlans.get(len);
-        if (existingPlan) {
-            const pCos = existingPlan.cos;
-            for (let i = 1; i < mid; i++) {
-                const w = weight(window, pCos[i]);
-                weights[i] = w;
-                weights[len - i] = w;
-            }
-            if (mid > 0) weights[mid] = weight(window, -1);
-            return;
-        }
-        const factor = (2 * Math.PI) / len;
-        const symEnd = (len - 1) >> 1;
-        const dc = Math.cos(factor),
-            ds = Math.sin(factor);
-        let c = 1,
-            s = 0;
-        for (let i = 1; i <= symEnd; i++) {
-            if ((i & 255) === 0) {
-                const a = factor * i;
-                c = Math.cos(a);
-                s = Math.sin(a);
-            } else {
-                const nc = c * dc - s * ds;
-                s = s * dc + c * ds;
-                c = nc;
-            }
-            const w = weight(window, c);
-            weights[i] = w;
-            weights[len - i] = w;
-        }
-        if ((len & 1) === 0) weights[mid] = weight(window, -1);
-    }
-
-    function getWindow(window, len) {
-        const key = window + ":" + len;
-        const isPow2 = (len & (len - 1)) === 0;
-        if (isPow2) {
-            let entry = windowCache.get(key);
-            if (entry) {
-                windowCache.delete(key);
-                windowCache.set(key, entry);
-                return entry;
-            }
-            const weights = new Float64Array(len);
-            fillWindowWeights(weights, window, len);
-            // Periodic cosine-sum harmonics sum identically to zero for len >= MIN_FFT_SAMPLES > 4.
-            entry = { weights, sum: len * offsetWeights[window][0] };
-            if (windowCache.size >= WINDOW_CACHE_MAX) {
-                const oldest = windowCache.keys().next().value;
-                windowCache.delete(oldest);
-            }
-            windowCache.set(key, entry);
-            return entry;
-        }
-        if (lastNonPow2Key === key && lastNonPow2Entry) return lastNonPow2Entry;
-        windowScratch = ensureScratch(windowScratch, len);
-        const weights = windowScratch.subarray(0, len);
-        fillWindowWeights(weights, window, len);
-        lastNonPow2Key = key;
-        lastNonPow2Entry = { weights, sum: len * offsetWeights[window][0] };
-        return lastNonPow2Entry;
-    }
 
     function isScalarFftItem(item) {
         return !!(
@@ -223,6 +65,13 @@
         const options = { fftSize, window, removeDc, sourceMode, maxPoints };
         if (raw.live !== undefined && typeof raw.live !== "boolean") invalid("live");
         if (raw.live) options.live = true;
+        if (raw.welch !== undefined && typeof raw.welch !== "boolean") invalid("welch");
+        if (raw.welch) options.welch = true;
+        if (raw.welchTarget !== undefined) {
+            if (!options.welch || !Number.isInteger(raw.welchTarget) || raw.welchTarget < 2 || raw.welchTarget > 64)
+                invalid("welchTarget");
+            options.welchTarget = raw.welchTarget;
+        }
         // Only a moving automatic window carries the previous per-channel sizes.
         // They belong to this panel, never to the shared history or saved UI.
         const { autoSizes } = raw;
@@ -237,13 +86,14 @@
         return { ...options, autoSizes };
     }
 
-    function fftReadLimit({ fftSize, maxPoints, sourceMode = "viewport", autoSizes = undefined }) {
+    function fftReadLimit({ fftSize, maxPoints, sourceMode = "viewport", autoSizes = undefined, welch = false }) {
         if (fftSize === "auto") {
             if (!autoSizes) return maxPoints;
             if (sourceMode === "viewport") return Math.min(maxPoints, AUTO_MAX_SIZE * 2);
             const largest = autoSizes.length ? Math.max(...autoSizes.map(([, size]) => size)) : AUTO_MAX_SIZE;
             return Math.min(maxPoints, Math.max(256, 2 * largest));
         }
+        if (welch) return maxPoints;
         return Math.min(maxPoints, Math.max(1024, fftSize * 2));
     }
 
@@ -262,9 +112,21 @@
         return pickViewportPow2(length, AUTO_MAX_SIZE);
     }
 
-    function selectSize({ fftSize, sourceMode = "viewport", autoSizes = undefined }, name, length, sampleRateHz) {
+    function selectSize(
+        { fftSize, sourceMode = "viewport", autoSizes = undefined, welch = false, welchTarget = 4 },
+        name,
+        length,
+        sampleRateHz
+    ) {
         if (typeof fftSize === "number") return fftSize;
-        if (!autoSizes) return pickViewportPow2(length, MAX_FFT_POINTS);
+        if (!autoSizes) {
+            if (welch) {
+                const ideal = Math.floor((2 * length) / (welchTarget + 1));
+                if (ideal >= 256) return Math.min(MAX_FFT_POINTS, 2 ** Math.floor(Math.log2(ideal)));
+                if (length >= 384) return 256;
+            }
+            return pickViewportPow2(length, MAX_FFT_POINTS);
+        }
         const previous = autoSizes.find(([id]) => id === name)?.[1];
         if (sourceMode === "viewport") return viewportSize(length, previous);
         // Latest mode keeps a responsive ~1 s sliding window. Pad short captures instead of
@@ -277,16 +139,6 @@
     function validateFftRange(range, sourceMode) {
         if (range == null && sourceMode === "latest") return;
         if (!Number.isFinite(range?.min) || !Number.isFinite(range?.max) || range.min > range.max) invalid("range");
-    }
-
-    function toDb(amplitude, floorDb = DB_FLOOR) {
-        const floor = Number.isFinite(floorDb) ? floorDb : DB_FLOOR;
-        return Number.isFinite(amplitude) && amplitude > 0 ? Math.max(floor, 20 * Math.log10(amplitude)) : floor;
-    }
-
-    function scaleAmplitude(amplitude, gain, rms = false, isEdgeBin = false) {
-        if (!gain || !Number.isFinite(gain)) return 0;
-        return (amplitude * Math.abs(gain)) / (rms && !isEdgeBin ? Math.SQRT2 : 1);
     }
 
     function parseDigits(str, from, to) {
@@ -969,419 +821,6 @@
         return lo - 1;
     }
 
-    function radix4Unit(re, im, i0, i1, i2, i3) {
-        const r0 = re[i0],
-            m0 = im[i0],
-            r1 = re[i1],
-            m1 = im[i1],
-            r2 = re[i2],
-            m2 = im[i2],
-            r3 = re[i3],
-            m3 = im[i3];
-        const t0r = r0 + r1,
-            t0i = m0 + m1,
-            t1r = r0 - r1,
-            t1i = m0 - m1;
-        const t2r = r2 + r3,
-            t2i = m2 + m3,
-            t3r = r2 - r3,
-            t3i = m2 - m3;
-        re[i0] = t0r + t2r;
-        im[i0] = t0i + t2i;
-        re[i1] = t1r + t3i;
-        im[i1] = t1i - t3r;
-        re[i2] = t0r - t2r;
-        im[i2] = t0i - t2i;
-        re[i3] = t1r - t3i;
-        im[i3] = t1i + t3r;
-    }
-
-    // Mixed-radix-8/4 complex DIT FFT on bit-reversed (re, im) of length M = N/2,
-    // using a fused Radix-8 first stage when log2(M) is odd and packed per-stage twiddles.
-    function complexFft(re, im, plan) {
-        const m = re.length;
-        const { stages, bits } = plan;
-        let span;
-        if (bits & 1) {
-            const s12 = Math.SQRT1_2;
-            for (let i = 0; i < m; i += 8) {
-                const x0r = re[i],
-                    x0i = im[i],
-                    x1r = re[i + 1],
-                    x1i = im[i + 1];
-                const x2r = re[i + 2],
-                    x2i = im[i + 2],
-                    x3r = re[i + 3],
-                    x3i = im[i + 3];
-                const x4r = re[i + 4],
-                    x4i = im[i + 4],
-                    x5r = re[i + 5],
-                    x5i = im[i + 5];
-                const x6r = re[i + 6],
-                    x6i = im[i + 6],
-                    x7r = re[i + 7],
-                    x7i = im[i + 7];
-                const a0r = x0r + x1r,
-                    a0i = x0i + x1i,
-                    a1r = x0r - x1r,
-                    a1i = x0i - x1i;
-                const a2r = x2r + x3r,
-                    a2i = x2i + x3i,
-                    a3r = x2r - x3r,
-                    a3i = x2i - x3i;
-                const a4r = x4r + x5r,
-                    a4i = x4i + x5i,
-                    a5r = x4r - x5r,
-                    a5i = x4i - x5i;
-                const a6r = x6r + x7r,
-                    a6i = x6i + x7i,
-                    a7r = x6r - x7r,
-                    a7i = x6i - x7i;
-                const t0r = a0r + a2r,
-                    t0i = a0i + a2i,
-                    t1r = a0r - a2r,
-                    t1i = a0i - a2i;
-                const t2r = a4r + a6r,
-                    t2i = a4i + a6i,
-                    t3r = a4r - a6r,
-                    t3i = a4i - a6i;
-                re[i] = t0r + t2r;
-                im[i] = t0i + t2i;
-                re[i + 2] = t1r + t3i;
-                im[i + 2] = t1i - t3r;
-                re[i + 4] = t0r - t2r;
-                im[i + 4] = t0i - t2i;
-                re[i + 6] = t1r - t3i;
-                im[i + 6] = t1i + t3r;
-                const r2 = s12 * (a5r + a5i),
-                    m2 = s12 * (a5i - a5r);
-                const r3 = s12 * (a7i - a7r),
-                    m3 = -s12 * (a7r + a7i);
-                const u0r = a1r + a3i,
-                    u0i = a1i - a3r,
-                    u1r = a1r - a3i,
-                    u1i = a1i + a3r;
-                const u2r = r2 + r3,
-                    u2i = m2 + m3,
-                    u3r = r2 - r3,
-                    u3i = m2 - m3;
-                re[i + 1] = u0r + u2r;
-                im[i + 1] = u0i + u2i;
-                re[i + 3] = u1r + u3i;
-                im[i + 3] = u1i - u3r;
-                re[i + 5] = u0r - u2r;
-                im[i + 5] = u0i - u2i;
-                re[i + 7] = u1r - u3i;
-                im[i + 7] = u1i + u3r;
-            }
-            span = 32;
-        } else {
-            for (let i = 0; i < m; i += 4) radix4Unit(re, im, i, i + 1, i + 2, i + 3);
-            span = 16;
-        }
-        for (let sIdx = 0; span <= m; span <<= 2, sIdx++) {
-            const q = span >> 2;
-            const tw = stages[sIdx];
-            for (let base = 0; base < m; base += span) {
-                radix4Unit(re, im, base, base + q, base + q * 2, base + q * 3);
-                for (let k = 1, ti = 0; k < q; k++, ti += 6) {
-                    const c1 = tw[ti],
-                        s1 = tw[ti + 1],
-                        c2 = tw[ti + 2],
-                        s2 = tw[ti + 3],
-                        c3 = tw[ti + 4],
-                        s3 = tw[ti + 5];
-                    const i0 = base + k,
-                        i1 = i0 + q,
-                        i2 = i1 + q,
-                        i3 = i2 + q;
-                    const r0 = re[i0],
-                        m0 = im[i0];
-                    const xr1 = re[i1],
-                        xi1 = im[i1];
-                    const xr2 = re[i2],
-                        xi2 = im[i2];
-                    const xr3 = re[i3],
-                        xi3 = im[i3];
-                    const r1 = c2 * xr1 - s2 * xi1,
-                        m1 = s2 * xr1 + c2 * xi1;
-                    const r2 = c1 * xr2 - s1 * xi2,
-                        m2 = s1 * xr2 + c1 * xi2;
-                    const r3 = c3 * xr3 - s3 * xi3,
-                        m3 = s3 * xr3 + c3 * xi3;
-                    const t0r = r0 + r1,
-                        t0i = m0 + m1;
-                    const t1r = r0 - r1,
-                        t1i = m0 - m1;
-                    const t2r = r2 + r3,
-                        t2i = m2 + m3;
-                    const t3r = r2 - r3,
-                        t3i = m2 - m3;
-                    re[i0] = t0r + t2r;
-                    im[i0] = t0i + t2i;
-                    re[i1] = t1r + t3i;
-                    im[i1] = t1i - t3r;
-                    re[i2] = t0r - t2r;
-                    im[i2] = t0i - t2i;
-                    re[i3] = t1r - t3i;
-                    im[i3] = t1i + t3r;
-                }
-            }
-        }
-    }
-
-    function magnitudeOf(r, m) {
-        const raw = Math.sqrt(r * r + m * m);
-        return Number.isFinite(raw) ? raw : Math.hypot(r, m);
-    }
-
-    // Closed-form Dirichlet kernel evaluator for a zero-padded periodic cosine-sum window at bin k.
-    // Reuses plan.cos/sin with zero trig calls in the hot loop and no secondary FFT allocation.
-    function createDirichletOffset(window, len, size, base, plan) {
-        const weights = offsetWeights[window];
-        const pCount = weights.length - 1;
-        const mc = new Float64Array(pCount + 1);
-        const ms = new Float64Array(pCount + 1);
-        const stepL = (2 * Math.PI) / len;
-        for (let m = 0; m <= pCount; m++) {
-            mc[m] = Math.cos(stepL * m);
-            ms[m] = Math.sin(stepL * m);
-        }
-        const half = size >> 1;
-        const mask = size - 1;
-        const { cos, sin } = plan;
-        const c0 = weights[0];
-        let outR = 0,
-            outI = 0;
-        return {
-            eval(k) {
-                const kl = (k * len) & mask;
-                if (kl === 0) {
-                    const native = (k * len) / size;
-                    outR = base * len * (weights[native] ?? 0);
-                    outI = 0;
-                    return;
-                }
-                let nr, ni;
-                if (kl < half) {
-                    nr = 1 - cos[kl];
-                    ni = -sin[kl];
-                } else {
-                    const idx = kl - half;
-                    nr = 1 + cos[idx];
-                    ni = sin[idx];
-                }
-                const ck = k < half ? cos[k] : -1;
-                const sk = k < half ? sin[k] : 0;
-                const d0r = 1 - ck,
-                    d0i = -sk;
-                const d0 = c0 / (d0r * d0r + d0i * d0i);
-                let sr = d0r * d0,
-                    si = -d0i * d0;
-                for (let m = 1; m <= pCount; m++) {
-                    const cm = weights[m];
-                    const cmc = mc[m],
-                        cms = ms[m];
-                    const a1r = ck * cmc - sk * cms;
-                    const a1i = ck * cms + sk * cmc;
-                    const d1r = 1 - a1r,
-                        d1i = -a1i;
-                    const inv1 = cm / (d1r * d1r + d1i * d1i);
-                    sr += d1r * inv1;
-                    si -= d1i * inv1;
-
-                    const a2r = ck * cmc + sk * cms;
-                    const a2i = sk * cmc - ck * cms;
-                    const d2r = 1 - a2r,
-                        d2i = -a2i;
-                    const inv2 = cm / (d2r * d2r + d2i * d2i);
-                    sr += d2r * inv2;
-                    si -= d2i * inv2;
-                }
-                outR = base * (nr * sr - ni * si);
-                outI = base * (nr * si + ni * sr);
-            },
-            r: () => outR,
-            i: () => outI
-        };
-    }
-
-    function spectrum(signal, size, window, removeDc, base) {
-        const plan = getPlan(size);
-        const { rev, cos, sin, re, im } = plan;
-        const m = size >> 1;
-        const len = signal.length;
-        let mean = 0;
-        if (removeDc) {
-            for (let i = 0; i < len; i++) mean += signal[i];
-            mean /= len;
-        }
-        const preZero = len < (size * 3) >> 2;
-        if (preZero) {
-            re.fill(0);
-            im.fill(0);
-        }
-        let sum;
-        const pairs = len >> 1;
-        if (window === "rect") {
-            sum = len;
-            for (let k = 0; k < pairs; k++) {
-                const j = rev[k];
-                const i2 = k << 1;
-                re[j] = signal[i2] - mean;
-                im[j] = signal[i2 + 1] - mean;
-            }
-            if (len & 1) {
-                const j = rev[pairs];
-                re[j] = signal[len - 1] - mean;
-                im[j] = 0;
-            }
-        } else {
-            const win = getWindow(window, len);
-            const w = win.weights;
-            sum = win.sum;
-            for (let k = 0; k < pairs; k++) {
-                const j = rev[k];
-                const i2 = k << 1;
-                re[j] = (signal[i2] - mean) * w[i2];
-                im[j] = (signal[i2 + 1] - mean) * w[i2 + 1];
-            }
-            if (len & 1) {
-                const j = rev[pairs];
-                re[j] = (signal[len - 1] - mean) * w[len - 1];
-                im[j] = 0;
-            }
-        }
-        if (!preZero) {
-            for (let k = (len + 1) >> 1; k < m; k++) {
-                const j = rev[k];
-                re[j] = 0;
-                im[j] = 0;
-            }
-        }
-
-        complexFft(re, im, plan);
-
-        const magnitudes = new Float64Array(m + 1);
-        const invSum = 1 / sum;
-        const invSum2 = 2 / sum;
-        const restoreNative = !removeDc && base !== 0 && size === len;
-        const nativeWeights = restoreNative ? offsetWeights[window] : null;
-        const dirichlet =
-            !removeDc && base !== 0 && size > len ? createDirichletOffset(window, len, size, base, plan) : null;
-
-        let x0r = re[0] + im[0];
-        let xMr = re[0] - im[0],
-            xMi = 0;
-        if (restoreNative) {
-            x0r += base * len * nativeWeights[0];
-        } else if (dirichlet) {
-            dirichlet.eval(0);
-            x0r += dirichlet.r();
-            dirichlet.eval(m);
-            xMr += dirichlet.r();
-            xMi += dirichlet.i();
-        }
-        magnitudes[0] = Math.abs(x0r) * invSum;
-        magnitudes[m] = (xMi === 0 ? Math.abs(xMr) : magnitudeOf(xMr, xMi)) * invSum;
-
-        const q = m >> 1;
-        if (q > 0) {
-            let xqr = re[q],
-                xqi = -im[q];
-            if (restoreNative && q < nativeWeights.length) {
-                xqr += base * len * nativeWeights[q];
-            } else if (dirichlet) {
-                dirichlet.eval(q);
-                xqr += dirichlet.r();
-                xqi += dirichlet.i();
-            }
-            magnitudes[q] = magnitudeOf(xqr, xqi) * invSum2;
-        }
-
-        if (!restoreNative && !dirichlet) {
-            for (let k = 1; k < q; k++) {
-                const idx = m - k;
-                const rk = re[k],
-                    ik = im[k],
-                    rm = re[idx],
-                    im_ = im[idx];
-                const er = 0.5 * (rk + rm),
-                    ei = 0.5 * (ik - im_);
-                const or = 0.5 * (ik + im_),
-                    oi = 0.5 * (rm - rk);
-                const c = cos[k],
-                    s = sin[k];
-                const tr = c * or - s * oi,
-                    ti = s * or + c * oi;
-                magnitudes[k] = magnitudeOf(er + tr, ei + ti) * invSum2;
-                magnitudes[idx] = magnitudeOf(er - tr, ti - ei) * invSum2;
-            }
-        } else {
-            const nwLen = nativeWeights ? nativeWeights.length : 0;
-            for (let k = 1; k < q; k++) {
-                const idx = m - k;
-                const rk = re[k],
-                    ik = im[k],
-                    rm = re[idx],
-                    im_ = im[idx];
-                const er = 0.5 * (rk + rm),
-                    ei = 0.5 * (ik - im_);
-                const or = 0.5 * (ik + im_),
-                    oi = 0.5 * (rm - rk);
-                const c = cos[k],
-                    s = sin[k];
-                const tr = c * or - s * oi,
-                    ti = s * or + c * oi;
-                let xr1 = er + tr,
-                    xi1 = ei + ti;
-                let xr2 = er - tr,
-                    xi2 = ti - ei;
-                if (restoreNative) {
-                    if (k < nwLen) xr1 += base * len * nativeWeights[k];
-                } else {
-                    dirichlet.eval(k);
-                    xr1 += dirichlet.r();
-                    xi1 += dirichlet.i();
-                    dirichlet.eval(idx);
-                    xr2 += dirichlet.r();
-                    xi2 += dirichlet.i();
-                }
-                magnitudes[k] = magnitudeOf(xr1, xi1) * invSum2;
-                magnitudes[idx] = magnitudeOf(xr2, xi2) * invSum2;
-            }
-        }
-        return magnitudes;
-    }
-
-    function detectPeaks(magnitudes, df, maxPeaks = 3) {
-        const top = [];
-        const limit = Math.max(12, maxPeaks * 4);
-        const len = magnitudes.length;
-        if (len <= 1) return [];
-        let minTop = 0;
-        let prev = -Infinity;
-        let cur = magnitudes[1];
-        for (let bin = 1; bin < len; bin++) {
-            const next = bin + 1 < len ? magnitudes[bin + 1] : 0;
-            if (cur > minTop && cur > prev && cur >= next) {
-                let pos = top.length;
-                while (pos > 0 && cur > top[pos - 1].amplitude) pos--;
-                top.splice(pos, 0, { bin, freqHz: bin * df, amplitude: cur });
-                if (top.length > limit) top.pop();
-                if (top.length === limit) minTop = top[limit - 1].amplitude;
-            }
-            prev = cur;
-            cur = next;
-        }
-        const peaks = [];
-        for (const peak of top) {
-            if (peaks.every((p) => Math.abs(p.bin - peak.bin) >= 2)) peaks.push(peak);
-            if (peaks.length === maxPeaks) break;
-        }
-        return peaks;
-    }
-
     function arraysEqual(a, b) {
         if (a === b) return true;
         const lenA = a ? a.length : 0;
@@ -1398,16 +837,112 @@
         return true;
     }
 
+    // Ratio-capped 4-point non-uniform Cubic Hermite tangent weights on [times[cur], times[cur + 1]].
+    // Uses 3-point parabolic tangents when adjacent intervals are within 3x of h, falling back to
+    // bounded chord slopes across clustered USB bursts so derivatives never blow up.
+    function hermiteTangentCoeffs(times, start, end, cur, h, out) {
+        let a = 0,
+            b = 1;
+        if (cur > start) {
+            const hL = times[cur] - times[cur - 1];
+            if (hL > 0) {
+                if (h <= 3 * hL) {
+                    const wL = h / (hL + h);
+                    a = (wL * h) / hL;
+                    b = 1 - wL;
+                } else {
+                    a = b = h / (hL + h);
+                }
+            }
+        }
+        let c = 1,
+            e = 0;
+        if (cur + 1 < end) {
+            const hR = times[cur + 2] - times[cur + 1];
+            if (hR > 0) {
+                if (h <= 3 * hR) {
+                    const wR = h / (h + hR);
+                    e = (wR * h) / hR;
+                    c = 1 - wR;
+                } else {
+                    c = e = h / (h + hR);
+                }
+            }
+        }
+        out[0] = a;
+        out[1] = b;
+        out[2] = c;
+        out[3] = e;
+    }
+
+    const hermiteCoeffScratch = new Float64Array(4);
+
     function buildResampleMap(times, start, end, dt, activeLen) {
         const tEnd = times[end];
         const tFirst = Math.max(times[start], tEnd - (activeLen - 1) * dt);
         const left = findResampleLeft(times, start, end, tFirst);
+        const srcLeft = Math.max(start, left - 1);
         const indices = new Uint32Array(activeLen);
-        const alphas = new Float64Array(activeLen);
+        const weights = new Float64Array(activeLen * 4);
         let cur = left;
         let t0 = times[cur],
             t1 = times[cur + 1];
-        let invSpan = 1 / (t1 - t0);
+        let h = t1 - t0;
+        let invSpan = 1 / h;
+        hermiteTangentCoeffs(times, start, end, cur, h, hermiteCoeffScratch);
+        let a = hermiteCoeffScratch[0],
+            b = hermiteCoeffScratch[1],
+            c = hermiteCoeffScratch[2],
+            e = hermiteCoeffScratch[3];
+        for (let i = 0, wi = 0; i < activeLen; i++, wi += 4) {
+            const t = i === 0 ? tFirst : tEnd - (activeLen - 1 - i) * dt;
+            if (t > t1 && cur + 1 < end) {
+                do {
+                    cur++;
+                } while (cur + 1 < end && times[cur + 1] < t);
+                t0 = times[cur];
+                t1 = times[cur + 1];
+                h = t1 - t0;
+                invSpan = 1 / h;
+                hermiteTangentCoeffs(times, start, end, cur, h, hermiteCoeffScratch);
+                a = hermiteCoeffScratch[0];
+                b = hermiteCoeffScratch[1];
+                c = hermiteCoeffScratch[2];
+                e = hermiteCoeffScratch[3];
+            }
+            const u = (t - t0) * invSpan;
+            const u2 = u * u;
+            const u3 = u2 * u;
+            const h00 = 2 * u3 - 3 * u2 + 1;
+            const h10 = u3 - 2 * u2 + u;
+            const h01 = -2 * u3 + 3 * u2;
+            const h11 = u3 - u2;
+            indices[i] = cur - srcLeft;
+            weights[wi] = -h10 * a;
+            weights[wi + 1] = h00 + h10 * (a - b) - h11 * c;
+            weights[wi + 2] = h01 + h10 * b + h11 * (c - e);
+            weights[wi + 3] = h11 * e;
+        }
+        return { srcLeft, tFirst, tEnd, activeLen, indices, weights };
+    }
+
+    function resampleSingleHermite(times, src, start, end, left, srcLeft, dt, tFirst, tEnd, activeLen, active) {
+        const lastSrc = src.length - 1;
+        let cur = left;
+        let t0 = times[cur],
+            t1 = times[cur + 1];
+        let h = t1 - t0;
+        let invSpan = 1 / h;
+        hermiteTangentCoeffs(times, start, end, cur, h, hermiteCoeffScratch);
+        let a = hermiteCoeffScratch[0],
+            b = hermiteCoeffScratch[1],
+            c = hermiteCoeffScratch[2],
+            e = hermiteCoeffScratch[3];
+        let j = cur - srcLeft;
+        let v0 = src[j > 0 ? j - 1 : 0],
+            v1 = src[j],
+            v2 = src[j + 1],
+            v3 = src[j + 2 <= lastSrc ? j + 2 : lastSrc];
         for (let i = 0; i < activeLen; i++) {
             const t = i === 0 ? tFirst : tEnd - (activeLen - 1 - i) * dt;
             if (t > t1 && cur + 1 < end) {
@@ -1416,12 +951,32 @@
                 } while (cur + 1 < end && times[cur + 1] < t);
                 t0 = times[cur];
                 t1 = times[cur + 1];
-                invSpan = 1 / (t1 - t0);
+                h = t1 - t0;
+                invSpan = 1 / h;
+                hermiteTangentCoeffs(times, start, end, cur, h, hermiteCoeffScratch);
+                a = hermiteCoeffScratch[0];
+                b = hermiteCoeffScratch[1];
+                c = hermiteCoeffScratch[2];
+                e = hermiteCoeffScratch[3];
+                j = cur - srcLeft;
+                v0 = src[j > 0 ? j - 1 : 0];
+                v1 = src[j];
+                v2 = src[j + 1];
+                v3 = src[j + 2 <= lastSrc ? j + 2 : lastSrc];
             }
-            indices[i] = cur - left;
-            alphas[i] = (t - t0) * invSpan;
+            const u = (t - t0) * invSpan;
+            const u2 = u * u;
+            const u3 = u2 * u;
+            const h00 = 2 * u3 - 3 * u2 + 1;
+            const h10 = u3 - 2 * u2 + u;
+            const h01 = -2 * u3 + 3 * u2;
+            const h11 = u3 - u2;
+            const w0 = -h10 * a;
+            const w1 = h00 + h10 * (a - b) - h11 * c;
+            const w2 = h01 + h10 * b + h11 * (c - e);
+            const w3 = h11 * e;
+            active[i] = w0 * v0 + w1 * v1 + w2 * v2 + w3 * v3;
         }
-        return { left, tFirst, tEnd, activeLen, indices, alphas };
     }
 
     function computeSeriesWithOpts(raw, opts, sharedPlans) {
@@ -1474,7 +1029,11 @@
             };
         }
         const fftSize = selectSize(opts, name, signalLen, timing.sampleRateHz);
-        const activeLen = Math.min(signalLen, fftSize);
+        const hop = fftSize >> 1;
+        const welchSegments =
+            opts.welch && signalLen > fftSize && hop > 0 ? Math.floor((signalLen - fftSize) / hop) + 1 : 1;
+        const useWelch = welchSegments >= 2;
+        const activeLen = useWelch ? fftSize + (welchSegments - 1) * hop : Math.min(signalLen, fftSize);
         let active, base, analysisMin, analysisMax;
         if (!timing.resampled) {
             const srcStart = end - activeLen + 1;
@@ -1489,16 +1048,22 @@
                 rMap = buildResampleMap(times, start, end, dt, activeLen);
                 matchedPlan.resampleMap = rMap;
             }
-            const rebased = rebaseRange(raw, rMap.left, end);
+            const rebased = rebaseRange(raw, rMap.srcLeft, end);
             const src = rebased.slice;
             base = rebased.base;
             resampleScratch = ensureScratch(resampleScratch, activeLen);
             active = resampleScratch.subarray(0, activeLen);
-            const { indices, alphas } = rMap;
-            for (let i = 0; i < activeLen; i++) {
+            const { indices, weights } = rMap;
+            const lastSrc = src.length - 1;
+            for (let i = 0, wi = 0; i < activeLen; i++, wi += 4) {
                 const j = indices[i];
-                const v0 = src[j];
-                active[i] = v0 + alphas[i] * (src[j + 1] - v0);
+                const j0 = j > 0 ? j - 1 : 0;
+                const j3 = j + 2 <= lastSrc ? j + 2 : lastSrc;
+                active[i] =
+                    weights[wi] * src[j0] +
+                    weights[wi + 1] * src[j] +
+                    weights[wi + 2] * src[j + 1] +
+                    weights[wi + 3] * src[j3];
             }
             analysisMin = rMap.tFirst;
             analysisMax = rMap.tEnd;
@@ -1506,38 +1071,22 @@
             const tEnd = times[end];
             const tFirst = Math.max(times[start], tEnd - (activeLen - 1) * dt);
             const left = findResampleLeft(times, start, end, tFirst);
-            const rebased = rebaseRange(raw, left, end);
+            const srcLeft = Math.max(start, left - 1);
+            const rebased = rebaseRange(raw, srcLeft, end);
             const src = rebased.slice;
             base = rebased.base;
             resampleScratch = ensureScratch(resampleScratch, activeLen);
             active = resampleScratch.subarray(0, activeLen);
-            let cur = left;
-            let t0 = times[cur],
-                t1 = times[cur + 1];
-            let v0 = src[0],
-                v1 = src[1];
-            let invSpan = 1 / (t1 - t0);
-            let dv = v1 - v0;
-            for (let i = 0; i < activeLen; i++) {
-                const t = i === 0 ? tFirst : tEnd - (activeLen - 1 - i) * dt;
-                if (t > t1 && cur + 1 < end) {
-                    do {
-                        cur++;
-                    } while (cur + 1 < end && times[cur + 1] < t);
-                    t0 = times[cur];
-                    t1 = times[cur + 1];
-                    v0 = src[cur - left];
-                    v1 = src[cur + 1 - left];
-                    invSpan = 1 / (t1 - t0);
-                    dv = v1 - v0;
-                }
-                active[i] = v0 + (t - t0) * invSpan * dv;
-            }
+            resampleSingleHermite(times, src, start, end, left, srcLeft, dt, tFirst, tEnd, activeLen, active);
             analysisMin = tFirst;
             analysisMax = tEnd;
         }
-        const magnitudes = spectrum(active, fftSize, window, removeDc, base);
+        const magnitudes = useWelch
+            ? welchSpectrum(active, fftSize, window, removeDc, base, welchSegments, hop)
+            : spectrum(active, fftSize, window, removeDc, base);
         const df = timing.sampleRateHz / fftSize;
+        const zeroPadded = !useWelch && activeLen < fftSize;
+        const zeroPadRatio = useWelch ? 1 : fftSize / activeLen;
         return {
             ...meta,
             truncated: Boolean(raw.truncated || resampledTruncated),
@@ -1545,14 +1094,15 @@
             magnitudes,
             fftSize,
             sampleCount: activeLen,
-            zeroPadded: activeLen < fftSize,
+            zeroPadded,
+            ...(useWelch ? { welchSegments } : {}),
             ...timing,
             df,
             nyquistHz: timing.sampleRateHz / 2,
             analysisRange: { min: analysisMin, max: analysisMax },
             atTail: end === times.length - 1,
             gapCount,
-            peaks: detectPeaks(magnitudes, df)
+            peaks: detectPeaks(magnitudes, df, 3, { window, zeroPadRatio })
         };
     }
 
@@ -1580,6 +1130,8 @@
     return {
         FFT_SIZES,
         WINDOWS,
+        WINDOW_ENBW,
+        WINDOW_LOBE_HALF_WIDTH,
         SOURCE_MODES,
         MAX_FFT_SERIES,
         MAX_FFT_POINTS,
@@ -1587,12 +1139,15 @@
         MIN_FFT_SAMPLES,
         LIVE_HOLD_MS,
         DB_FLOOR,
+        MIN_DB_FLOOR,
         isScalarFftItem,
         normalizeFftOptions,
         fftReadLimit,
         validateFftRange,
         toDb,
+        dynamicDbFloor,
         scaleAmplitude,
+        psdBandwidthHz,
         detectPeaks,
         packChannelForTransfer,
         computeSeriesFft,

@@ -6,16 +6,48 @@
     const PEAK_HOLD_MODES = Object.freeze(["off", "hold", "decay"]);
     const AVERAGE_COUNTS = Object.freeze([1, 4, 8, 16]);
     const DEFAULT_DECAY_DB_PER_SEC = 8;
-    const WINDOW_ENBW = Object.freeze({
-        rect: 1,
-        hann: 1.5,
-        hamming: 1.3628257887517148,
-        blackman: 1.7267573696145125,
-        flattop: 3.7702469535089515
-    });
+    const WINDOW_ENBW = engine.WINDOW_ENBW;
 
     function windowEnbw(window) {
         return WINDOW_ENBW[window] ?? null;
+    }
+
+    function isLogYMode(mode) {
+        return mode === "db" || mode === "dbc" || mode === "psd";
+    }
+
+    function carrierReference(series) {
+        if (!series) return 0;
+        const power = series.displayPower;
+        const mags = power || series.displayMagnitudes || series.magnitudes;
+        if (!mags?.length) return 0;
+        const p0 = series.peaks?.[0];
+        if (p0 && Number.isInteger(p0.bin) && p0.bin >= 0 && p0.bin < mags.length) {
+            const v = power ? Math.sqrt(power[p0.bin]) : mags[p0.bin];
+            if (v > 0) return v;
+        }
+        let best = 0;
+        const start = mags.length > 1 ? 1 : 0;
+        for (let i = start; i < mags.length; i++) {
+            if (mags[i] > best) best = mags[i];
+        }
+        if (best <= 0 && mags.length > 0) best = mags[0];
+        return power ? Math.sqrt(best) : best;
+    }
+
+    function yModeTransform(series, gain, yMode) {
+        const absGain = gain && Number.isFinite(gain) ? Math.abs(gain) : 0;
+        if (yMode === "dbc") {
+            const ref = absGain > 0 ? carrierReference(series) : 0;
+            return { effGain: ref > 0 ? 1 / ref : 0, rms: false, isLogY: true };
+        }
+        if (yMode === "psd") {
+            const bEff = engine.psdBandwidthHz(series);
+            return { effGain: bEff > 0 ? absGain / Math.sqrt(bEff) : 0, rms: true, isLogY: true };
+        }
+        if (yMode === "db") return { effGain: absGain, rms: false, isLogY: true };
+        if (yMode === "rms") return { effGain: absGain, rms: true, isLogY: false };
+        return { effGain: absGain, rms: false, isLogY: false };
     }
 
     function scalar(value) {
@@ -42,7 +74,10 @@
 
     function formatAmplitude(value, mode) {
         if (!Number.isFinite(value)) return "—";
-        return mode === "db" ? scalar(value) + " dB" : scalar(value);
+        if (mode === "db") return scalar(value) + " dB";
+        if (mode === "dbc") return scalar(value) + " dBc";
+        if (mode === "psd") return scalar(value) + " dB/Hz";
+        return scalar(value);
     }
 
     function formatDeltaDb(value) {
@@ -518,10 +553,8 @@
 
     const detectPeaks = engine.detectPeaks;
 
-    function detectPeaksFromPower(power, df, maxPeaks = 3) {
-        const peaks = detectPeaks(power, df, maxPeaks);
-        for (let i = 0; i < peaks.length; i++) peaks[i].amplitude = Math.sqrt(peaks[i].amplitude);
-        return peaks;
+    function detectPeaksFromPower(power, df, maxPeaks = 3, opts = null) {
+        return detectPeaks(power, df, maxPeaks, { ...(opts || {}), isPower: true });
     }
 
     function createTraceAccumulator(clock = Date) {
@@ -694,13 +727,15 @@
                 const len = s.magnitudes.length;
                 const isF32 = s.magnitudes instanceof Float32Array;
                 const OutCtor = isF32 ? Float32Array : Float64Array;
+                const isWelch = s.welchSegments > 1;
                 const key = [
                     s.fftSize,
                     s.window,
                     s.removeDc,
                     config.sourceMode || "viewport",
                     len,
-                    isF32 ? "f32" : "f64"
+                    isF32 ? "f32" : "f64",
+                    isWelch ? "w" + s.welchSegments : "1"
                 ].join("|");
                 const range = s.analysisRange;
                 let entry = entries.get(s.name);
@@ -748,7 +783,7 @@
                     entry.sampleCount = s.sampleCount;
                 }
 
-                if (averageCount > 1) {
+                if (averageCount > 1 && !isWelch) {
                     if (entry.peak && !entry.peakPower) {
                         const pp = new Float64Array(len);
                         for (let i = 0; i < len; i++) pp[i] = entry.peak[i] * entry.peak[i];
@@ -811,9 +846,13 @@
                     }
 
                     const capturedPowerVersion = entry.powerVersion;
+                    const peakOpts = {
+                        window: s.window,
+                        zeroPadRatio: s.sampleCount > 0 && s.fftSize > s.sampleCount ? s.fftSize / s.sampleCount : 1
+                    };
                     const eagerPeaks =
                         focusedName === undefined || s.name === focusedName
-                            ? detectPeaksFromPower(entry.avgPower, s.df)
+                            ? detectPeaksFromPower(entry.avgPower, s.df, 3, peakOpts)
                             : null;
                     let cachedPeaks = eagerPeaks;
                     const item = {
@@ -845,7 +884,7 @@
                                 if (!cachedPeaks) {
                                     cachedPeaks =
                                         entry.avgPower && entry.powerVersion === capturedPowerVersion
-                                            ? detectPeaksFromPower(entry.avgPower, s.df)
+                                            ? detectPeaksFromPower(entry.avgPower, s.df, 3, peakOpts)
                                             : s.peaks;
                                 }
                                 return cachedPeaks;
@@ -1093,7 +1132,8 @@
             "f_s " + formatFrequency(focused.sampleRateHz),
             "Δf " + formatFrequency(focused.df)
         ];
-        if (focused.sampleCount < focused.fftSize) meta.push("RBW " + formatFrequency(rbw));
+        if (focused.welchSegments > 1) meta.push("Welch " + focused.welchSegments + "×");
+        else if (focused.sampleCount < focused.fftSize) meta.push("RBW " + formatFrequency(rbw));
         if (enbw !== null) meta.push("ENBW " + enbw.toFixed(2) + " bins");
         meta.push(focused.sampleCount + "/" + focused.fftSize);
         lines.push(meta.join(" · "));
@@ -1102,8 +1142,8 @@
             lines.push(peaks.map((p, i) => "P" + (i + 1) + " " + formatFrequency(p.freqHz)).join(" · "));
         }
         if (Array.isArray(evaluated) && evaluated.length) {
-            const fmtVal = (ev) =>
-                ev.bin === null ? "—" : formatAmplitude(yMode === "db" ? ev.db : ev.amplitude, yMode);
+            const logY = isLogYMode(yMode);
+            const fmtVal = (ev) => (ev.bin === null ? "—" : formatAmplitude(logY ? ev.db : ev.amplitude, yMode));
             for (let i = 0; i < evaluated.length; i++) {
                 const ev = evaluated[i];
                 lines.push("M" + (i + 1) + " " + formatFrequency(ev.freqHz) + " · " + fmtVal(ev));
@@ -1113,7 +1153,7 @@
                 const parts = ["Δf " + (delta.df > 0 ? "+" : "") + formatFrequency(delta.df)];
                 if (delta.periodSec !== null) parts.push("(" + formatPeriod(delta.periodSec) + ")");
                 if (delta.ratio !== null && delta.ratio > 0) parts.push(scalar(delta.ratio) + "×");
-                if (yMode === "db" && delta.dDb !== null) parts.push("Δ " + formatDeltaDb(delta.dDb));
+                if (logY && delta.dDb !== null) parts.push("Δ " + formatDeltaDb(delta.dDb));
                 else if (delta.dAmp !== null) parts.push("Δ " + (delta.dAmp > 0 ? "+" : "") + scalar(delta.dAmp));
                 lines.push(parts.join(" · "));
             }
@@ -1127,6 +1167,9 @@
         DEFAULT_DECAY_DB_PER_SEC,
         WINDOW_ENBW,
         windowEnbw,
+        isLogYMode,
+        carrierReference,
+        yModeTransform,
         scalar,
         formatFrequency,
         formatPeriod,

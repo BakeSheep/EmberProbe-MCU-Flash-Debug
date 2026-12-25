@@ -3631,6 +3631,9 @@ input[type="number"]::-webkit-outer-spin-button {
         background-color 120ms,
         color 120ms;
 }
+#fftYMode > button {
+    padding: 0 6px;
+}
 .fft-seg > button:hover {
     color: var(--vscode-foreground);
     background: color-mix(in srgb, var(--vscode-foreground) 8%, transparent);

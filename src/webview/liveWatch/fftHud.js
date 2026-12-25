@@ -113,8 +113,8 @@
                 }
             }
             const evaluated = state.markers.map((m) => evaluateMarker(m, focused)).filter(Boolean);
-            const fmtVal = (ev) =>
-                ev.bin === null ? "—" : chart.amplitude(state.yMode === "db" ? ev.db : ev.amplitude, state.yMode);
+            const logY = fftAnalysis.isLogYMode(state.yMode);
+            const fmtVal = (ev) => (ev.bin === null ? "—" : chart.amplitude(logY ? ev.db : ev.amplitude, state.yMode));
             const partsList = evaluated.map((ev, idx) => [
                 "M" + (idx + 1),
                 " " + chart.frequency(ev.freqHz) + " · " + fmtVal(ev)
@@ -125,7 +125,7 @@
                 const parts = ["Δf " + (delta.df > 0 ? "+" : "") + chart.frequency(delta.df)];
                 if (delta.periodSec !== null) parts.push("(" + chart.period(delta.periodSec) + ")");
                 if (delta.ratio !== null && delta.ratio > 0) parts.push(fftAnalysis.scalar(delta.ratio) + "×");
-                if (state.yMode === "db" && delta.dDb !== null) parts.push("Δ " + fftAnalysis.formatDeltaDb(delta.dDb));
+                if (logY && delta.dDb !== null) parts.push("Δ " + fftAnalysis.formatDeltaDb(delta.dDb));
                 else if (delta.dAmp !== null)
                     parts.push("Δ " + (delta.dAmp > 0 ? "+" : "") + fftAnalysis.scalar(delta.dAmp));
                 deltaText = parts.join(" · ");
@@ -325,16 +325,17 @@
             const headStr = "f = " + chart.frequency(hover.freqHz) + " · T = " + chart.period(hover.periodSec);
             const snappedText = hover.snapped ? t("lw.fftSnapped") : "";
             const holdLabel = t("lw.fftHoldLabel");
+            const logY = fftAnalysis.isLogYMode(state.yMode);
             const rows = hover.items.map((item) => {
-                const valText = chart.amplitude(state.yMode === "db" ? item.db : item.amplitude, state.yMode);
+                const valText = chart.amplitude(logY ? item.db : item.amplitude, state.yMode);
                 const subText =
                     item.holdAmplitude !== null && state.peakHoldMode !== "off"
-                        ? holdLabel +
-                          " " +
-                          chart.amplitude(state.yMode === "db" ? item.holdDb : item.holdAmplitude, state.yMode)
+                        ? holdLabel + " " + chart.amplitude(logY ? item.holdDb : item.holdAmplitude, state.yMode)
                         : state.yMode === "db"
                           ? chart.amplitude(item.amplitude, "linear")
-                          : chart.amplitude(item.db, "db");
+                          : logY
+                            ? chart.amplitude(item.rawDb ?? item.db, "db")
+                            : chart.amplitude(item.db, "db");
                 return [item.color, item.displayName, valText, subText];
             });
             const tipKey = JSON.stringify([headStr, snappedText, rows]);
@@ -396,7 +397,9 @@
                     "f_s " + fsText,
                     "Δf " + dfText
                 ];
-                if (primary.sampleCount < primary.fftSize && primary.sampleCount > 0) {
+                if (primary.welchSegments > 1) {
+                    titleParts.push("Welch " + primary.welchSegments + "×");
+                } else if (primary.sampleCount < primary.fftSize && primary.sampleCount > 0) {
                     titleParts.push("RBW " + hz(primary.sampleRateHz / primary.sampleCount));
                 }
                 const enbw = fftAnalysis.windowEnbw(primary.window);

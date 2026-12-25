@@ -59,6 +59,7 @@ const PAGE_PRELUDE = {
         "chartHistoryViewport.js",
         "chartControls.js",
         "chartTransport.js",
+        "fftKernel.js",
         "fftEngine.js",
         "fftAnalysis.js",
         "fftChart.js",

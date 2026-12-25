@@ -30,7 +30,7 @@
         averageCount: fftAnalysis.AVERAGE_COUNTS
     };
     const segChoices = {
-        yMode: ["db", "linear", "rms"],
+        yMode: ["db", "dbc", "psd", "linear", "rms"],
         xScale: ["linear", "log"]
     };
     const clamp = (n, min, max) => Math.max(min, Math.min(max, n));
@@ -160,9 +160,19 @@
             const bin = fftAnalysis.markerBin(focused, marker.freqHz, state.xScale === "log");
             if (bin === null) return { freqHz: marker.freqHz, amplitude: null, db: null, bin };
             const gain = analysis.getGain(focused.name);
+            const { effGain, rms, isLogY } = fftAnalysis.yModeTransform(focused, gain, state.yMode);
+            let floorDb = engine.DB_FLOOR;
+            if (isLogY) {
+                const ref = fftAnalysis.carrierReference(focused);
+                const scaledRef = engine.scaleAmplitude(ref, effGain, rms, false);
+                floorDb = scaledRef > 0 ? engine.dynamicDbFloor(20 * Math.log10(scaledRef)) : engine.DB_FLOOR;
+                if (state.renderCache?.focusedSeries === focused && Number.isFinite(state.renderCache.floorDb)) {
+                    floorDb = Math.min(floorDb, state.renderCache.floorDb);
+                }
+            }
             const rawAmp = power ? Math.sqrt(power[bin]) : mags[bin];
-            const amp = engine.scaleAmplitude(rawAmp, gain, state.yMode === "rms", bin === 0 || bin === last);
-            const dbVal = engine.toDb(amp);
+            const amp = engine.scaleAmplitude(rawAmp, effGain, rms, bin === 0 || bin === last);
+            const dbVal = engine.toDb(amp, floorDb);
             return { freqHz: marker.freqHz, amplitude: amp, db: dbVal, bin };
         }
 
@@ -241,6 +251,7 @@
                 if (selectControls.averageCount) selectControls.averageCount.value = "1";
                 accumulator.reset();
                 recomputeLocal();
+                if (!liveRequest() && state.open) softRefresh();
                 save();
             },
             onResetSource: () => {
@@ -273,6 +284,7 @@
                 if (key === "averageCount") {
                     accumulator.reset();
                     recomputeLocal();
+                    if (!liveRequest() && state.open) softRefresh();
                     save();
                     return;
                 }
@@ -731,10 +743,12 @@
         }
 
         function key() {
+            const moving = liveRequest();
             return JSON.stringify([
                 analysis.getHistoryConfig().configKey,
                 options(),
-                liveRequest(),
+                moving,
+                !moving && state.averageCount > 1 ? state.averageCount : 1,
                 usesLiveData() ? state.rateBoundary : null
             ]);
         }
@@ -795,6 +809,10 @@
             if (!moving || !prev?.moving || state.fftSize !== "auto") state.autoSizes.clear();
             if (moving && state.fftSize === "auto") requestOptions.autoSizes = [...state.autoSizes];
             else if (moving) requestOptions.live = true;
+            if (!moving && state.averageCount > 1) {
+                requestOptions.welch = true;
+                requestOptions.welchTarget = state.averageCount;
+            }
             state.lastInput = { moving, revision, min: range?.min, max: range?.max };
             const request = {
                 type: "chartFft",

@@ -5643,6 +5643,122 @@ function spectrumPage(count = 256, initial = {}) {
             }
         }
     );
+
+    await scenario(
+        "FFT supports Blackman-Harris, dBc/PSD units, dynamic dB floor on weak signals, and static Welch averaging",
+        async () => {
+            const copied = [];
+            const { page, host, el, change, pick, pointer, requests, w, clock, flushFrame } = spectrumPage(256);
+            w.navigator.clipboard = { writeText: (text) => copied.push(text) };
+            try {
+                // Clear initial samples via UI and inject 4096 uniform 1 kHz samples (125 Hz amp 2 + 250 Hz -20 dB).
+                el("clear").click();
+                host.pump();
+                const list = [];
+                for (let i = 0; i < 4096; i++) {
+                    const t = 2000 + i;
+                    const value =
+                        2 * Math.sin((2 * Math.PI * 125 * i) / 1000) + 0.2 * Math.sin((2 * Math.PI * 250 * i) / 1000);
+                    list.push({ name: "tone", value, t });
+                }
+                host.samples(list);
+                host.draw(200);
+                el("fftToggle").click();
+                host.pump();
+
+                // Blackman-Harris window option dispatches and computes cleanly.
+                change("fftWindow", "blackmanharris");
+                host.pump();
+                assert.strictEqual(requests().at(-1).options.window, "blackmanharris");
+                assert.match(el("fftSummary").title, /ENBW 2\.00 bins/);
+
+                // dBc mode normalizes P1 to 0 dBc and 2nd harmonic to -20 dBc in marker HUD, tooltip, and copied report.
+                const canvas = el("fftCanvas");
+                pick("fftYMode", "dbc");
+                assert.strictEqual(
+                    el("fftYMode").querySelector('button[data-value="dbc"]').getAttribute("aria-pressed"),
+                    "true"
+                );
+                canvas.dispatchEvent(new w.KeyboardEvent("keydown", { key: "1", code: "Digit1", cancelable: true }));
+                canvas.dispatchEvent(
+                    new w.KeyboardEvent("keydown", { key: "@", code: "Digit2", shiftKey: true, cancelable: true })
+                );
+                assert.match(el("fftMarkerHud").textContent, /M1 125 Hz · 0 dBc/);
+                assert.match(el("fftMarkerHud").textContent, /M2 250 Hz · -20 dBc/);
+                assert.match(el("fftMarkerHud").textContent, /Δ -20 dB/);
+                pointer(canvas, "pointermove", 64 + ((802 - 64 - 18) * 125) / 500, 100);
+                flushFrame();
+                assert.match(el("fftTooltip").textContent, /0 dBc/);
+                canvas.dispatchEvent(new w.KeyboardEvent("keydown", { key: "c", cancelable: true }));
+                assert.match(copied.at(-1), /0 dBc/);
+                assert.match(copied.at(-1), /-20 dBc/);
+
+                // PSD mode switches unit to dB/Hz in tooltip, marker HUD, and copied report.
+                pick("fftYMode", "psd");
+                assert.match(el("fftMarkerHud").textContent, /dB\/Hz/);
+                pointer(canvas, "pointermove", 72 + ((802 - 72 - 18) * 125) / 500, 100);
+                flushFrame();
+                assert.match(el("fftTooltip").textContent, /dB\/Hz/);
+                canvas.dispatchEvent(new w.KeyboardEvent("keydown", { key: "c", cancelable: true }));
+                assert.match(copied.at(-1), /dB\/Hz/);
+
+                // Persisting and restoring dBc / PSD yMode works cleanly.
+                const restored = spectrumPage(256, page.getState());
+                try {
+                    assert.strictEqual(
+                        restored.el("fftYMode").querySelector('button[data-value="psd"]').getAttribute("aria-pressed"),
+                        "true"
+                    );
+                } finally {
+                    restored.page.close();
+                }
+
+                // Static Averaging enables Welch segmented averaging in the worker and displays Welch K× in summary title.
+                pick("fftYMode", "db");
+                change("fftSize", "512");
+                host.pump();
+                change("fftAverage", "8");
+                host.pump();
+                const welchReq = requests().at(-1);
+                assert.strictEqual(welchReq.options.welch, true);
+                assert.strictEqual(welchReq.options.welchTarget, 8);
+                assert.match(el("fftSummary").title, /Welch 15×/);
+                assert.match(el("fftSummary").textContent, /4096\/512/);
+                // Disabling Averaging via chip clears welch and returns to single-window 512/512.
+                el("fftActiveChips").querySelector('[data-chip="avg"]').click();
+                host.pump();
+                assert.strictEqual(requests().at(-1).options.welch, undefined);
+                assert.doesNotMatch(el("fftSummary").title, /Welch/);
+                assert.match(el("fftSummary").textContent, /512\/512/);
+
+                // Weak 1e-4 (-80 dB) signal extends the dynamic dB floor below -120 dB instead of clipping.
+                el("clear").click();
+                host.pump();
+                const weak = [];
+                for (let i = 0; i < 512; i++) {
+                    weak.push({ name: "tone", value: 1e-4 * Math.sin((2 * Math.PI * 125 * i) / 1000), t: 7000 + i });
+                }
+                host.samples(weak);
+                host.draw(300);
+                await clock.advance(200);
+                host.pump();
+                assert(!el("fftEmpty").hidden === false, "weak-signal FFT rendered cleanly");
+                canvas.dispatchEvent(new w.KeyboardEvent("keydown", { key: "1", code: "Digit1", cancelable: true }));
+                assert(!el("fftMarkerHud").hidden);
+                assert.match(el("fftMarkerHud").textContent, /M1 125 Hz · -80 dB/);
+                pointer(canvas, "pointermove", 64 + ((802 - 64 - 18) * 10) / 500, 100);
+                flushFrame();
+                // Far-away floor bins sit below -120 dB (dynamically lowered to -200 dB) rather than clamped at -120 dB.
+                const tipText = el("fftTooltip").textContent;
+                const dbMatch = tipText.match(/(-?\d+(?:\.\d+)?)\s*dB/);
+                assert(dbMatch && Number(dbMatch[1]) < -120, "weak signal floor extends below -120 dB: " + tipText);
+
+                page.assertHealthy();
+            } finally {
+                page.close();
+            }
+        }
+    );
     console.log("Chart page controls, rendering, viewport and remote history tests passed");
 })().catch((error) => {
     console.error(error);
