@@ -2,6 +2,7 @@
 const fs = require("fs");
 const path = require("path");
 const { spawn } = require("child_process");
+const { leavesDirectory } = require("../fileIdentity");
 const { frontendConfiguration } = require("./frontendSettings");
 
 const CMAKE_TOOLS_EXTENSION_ID = "ms-vscode.cmake-tools";
@@ -39,7 +40,7 @@ function hasCmakeCache(dir, existsSync) {
 
 function isInsideRoot(target, root) {
     const rel = path.relative(root, target);
-    return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+    return !leavesDirectory(rel);
 }
 
 function findCmakeBuildDir(elfPath, workspaceFolders = [], deps = {}) {
@@ -49,9 +50,15 @@ function findCmakeBuildDir(elfPath, workspaceFolders = [], deps = {}) {
         .filter(Boolean)
         .map((root) => path.resolve(root));
 
+    let candidateRoots = roots;
     if (elfPath) {
         const resolvedElf = path.resolve(elfPath);
-        const matchingRoot = roots.find((root) => isInsideRoot(resolvedElf, root));
+        // In a multi-root workspace another project's successful build says nothing about this ELF.
+        const matchingRoot = roots
+            .filter((root) => isInsideRoot(resolvedElf, root))
+            .sort((a, b) => b.length - a.length)[0];
+        if (matchingRoot) candidateRoots = [matchingRoot];
+        else if (roots.length > 1) candidateRoots = [];
         let current = path.dirname(resolvedElf);
         for (let depth = 0; depth <= MAX_PARENT_SEARCH_DEPTH; depth++) {
             if (matchingRoot && !isInsideRoot(current, matchingRoot)) break;
@@ -63,7 +70,7 @@ function findCmakeBuildDir(elfPath, workspaceFolders = [], deps = {}) {
         }
     }
 
-    for (const root of roots) {
+    for (const root of candidateRoots) {
         for (const candidate of CANDIDATE_BUILD_DIRS) {
             const dir = path.join(root, candidate);
             if (hasCmakeCache(dir, existsSync)) return dir;

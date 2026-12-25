@@ -6,6 +6,8 @@ const os = require("os");
 const path = require("path");
 const { PassThrough } = require("stream");
 const { createVscodeShim, createExtensionContext, installVscodeHook } = require("../vscode-shim");
+const { scenario } = require("../../../test/helpers/scenario");
+const { AgentPermissions, FULL_ACCESS_KEY } = require("../../../src/services/agentPermissions");
 const { FileMemento } = require("../state-store");
 const { RpcConnection } = require("../rpc");
 const { buildThemeCss } = require("../theme-defaults");
@@ -26,6 +28,28 @@ async function testFileMemento() {
         const m2 = new FileMemento(stateFile);
         assert.deepStrictEqual(m2.keys(), ["alpha"]);
         assert.strictEqual(m2.get("beta", "fallback"), "fallback");
+
+        await scenario("A failed save cannot activate or later persist an Agent grant", async () => {
+            const permissions = new AgentPermissions({
+                available: () => true,
+                channelEnabled: () => true,
+                enableChannel: async () => {},
+                storage: m2
+            });
+            // Force the atomic rename to fail on all platforms.
+            fs.renameSync(stateFile, stateFile + ".saved");
+            fs.mkdirSync(stateFile);
+            await assert.rejects(permissions.setEnabled(true));
+            assert.strictEqual(permissions.isAllowed(), false);
+            assert.deepStrictEqual(fs.readdirSync(dir).sort(), ["state.json", "state.json.saved"]);
+            fs.rmdirSync(stateFile);
+            await m2.update("beta", 7);
+            assert.strictEqual(new FileMemento(stateFile).get(FULL_ACCESS_KEY), undefined);
+            await permissions.setEnabled(true);
+            assert.strictEqual(permissions.isAllowed(), true);
+            await permissions.setEnabled(false);
+            assert.strictEqual(new FileMemento(stateFile).get(FULL_ACCESS_KEY), false);
+        });
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -50,6 +74,13 @@ async function testRpcBidirectional() {
     server.notify("ping", { ok: true });
     await new Promise((resolve) => setImmediate(resolve));
     assert.deepStrictEqual(seen, [{ ok: true }]);
+
+    await scenario("RPC preserves multibyte file names across arbitrary stdin chunks", () => {
+        const params = { path: "项目/调试🚀.elf" };
+        const bytes = Buffer.from(JSON.stringify({ jsonrpc: "2.0", method: "ping", params }) + "\n");
+        for (const byte of bytes) bToA.write(Buffer.from([byte]));
+        assert.deepStrictEqual(seen.at(-1), params);
+    });
 
     client.close();
     server.close();

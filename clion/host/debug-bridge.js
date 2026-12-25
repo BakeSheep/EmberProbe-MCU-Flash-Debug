@@ -4,7 +4,7 @@ const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const { spawn } = require("child_process");
-const { EventEmitter: NodeEventEmitter } = require("events");
+const { EventEmitter: NodeEventEmitter, once } = require("events");
 const { EventEmitter, Disposable, DebugAdapterExecutable } = require("./vscode-shim");
 
 function encodeDapFrame(message) {
@@ -227,6 +227,13 @@ class DebugBridge {
             throw new Error("Only executable stdio debug adapters are supported in CLion host");
         }
 
+        const trackers = [];
+        for (const { debugType, factory } of this._trackerFactories) {
+            if (!matchesType(debugType, resolvedConfig.type)) continue;
+            const tracker = await factory.createDebugAdapterTracker(sessionObj);
+            if (tracker) trackers.push(tracker);
+        }
+
         const env = { ...process.env, ...(descriptor.options?.env || {}) };
         const cwd = descriptor.options?.cwd || folder?.uri?.fsPath || process.cwd();
         const child = spawn(descriptor.command, descriptor.args || [], {
@@ -236,12 +243,8 @@ class DebugBridge {
             shell: false
         });
 
-        const trackers = [];
-        for (const { debugType, factory } of this._trackerFactories) {
-            if (!matchesType(debugType, resolvedConfig.type)) continue;
-            const tracker = await factory.createDebugAdapterTracker(sessionObj);
-            if (tracker) trackers.push(tracker);
-        }
+        // A failed spawn emits error and close without exit. Do not publish a phantom session.
+        await once(child, "spawn");
 
         const state = {
             id: sessionId,
@@ -253,7 +256,7 @@ class DebugBridge {
             internalSeqBase: 1_000_000,
             externalSeqMap: new Map(),
             nextAdapterSeq: 1,
-            stopping: false,
+            stopPromise: null,
             terminated: false
         };
         this._sessions.set(sessionId, state);
@@ -272,10 +275,12 @@ class DebugBridge {
                 });
             }
         });
-        child.once("error", (error) => {
+        const reportError = (error) => {
             for (const tracker of state.trackers) tracker.onError?.(error);
-        });
-        child.once("exit", (code, signal) => this._finalizeSession(state, code, signal));
+        };
+        child.on("error", reportError);
+        child.stdin.on("error", reportError);
+        child.once("close", (code, signal) => this._finalizeSession(state, code, signal));
 
         for (const tracker of state.trackers) tracker.onWillStartSession?.();
         this._onDidStart.fire(sessionObj);
@@ -321,10 +326,13 @@ class DebugBridge {
         return { ok: true };
     }
 
-    async _stopState(state) {
+    _stopState(state) {
+        if (!state.stopPromise) state.stopPromise = this._disconnect(state);
+        return state.stopPromise;
+    }
+
+    async _disconnect(state) {
         if (state.terminated) return true;
-        if (state.stopping) return true;
-        state.stopping = true;
         try {
             if (state.child.exitCode === null && state.child.signalCode === null) {
                 const seq = state.internalSeqBase++;
@@ -352,7 +360,7 @@ class DebugBridge {
                 resolve();
             }, this._disconnectTimeoutMs);
             if (typeof timer.unref === "function") timer.unref();
-            state.child.once("exit", () => {
+            state.child.once("close", () => {
                 clearTimeout(timer);
                 resolve();
             });

@@ -763,8 +763,8 @@ const TOOLS = [
                 intervalMs: {
                     type: "number",
                     description:
-                        "Waveform interval in ms for start (0.1..10000; OpenOCD/probe-rs enforce integer 5..10000).",
-                    minimum: 0.1,
+                        "Waveform interval in ms for start (0.01..10000 for OpenOCD/XR-DAP/Near-DAP, integer 5..10000 for probe-rs).",
+                    minimum: 1000 / XRDAP_MAX_FREQUENCY_HZ,
                     maximum: 10000
                 }
             },

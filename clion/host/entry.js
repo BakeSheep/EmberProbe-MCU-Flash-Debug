@@ -90,6 +90,9 @@ async function main() {
         }
     }
     const rpc = new RpcConnection(process.stdin, process.stdout);
+    // The IDE can close either pipe first, including while a response is being written.
+    rpc.on("error", () => rpc.close());
+    process.stdout.on("error", () => rpc.close());
     const webviewHost = new WebviewHostManager({
         extensionRoot: args.extensionRoot,
         rpc,
@@ -125,14 +128,21 @@ async function main() {
     const extension = loadExtensionEntry(args.extensionRoot);
     await extension.activate(context);
 
-    // Pre-resolve sidebar and RTT panel so their URLs are immediately loadable by JCEF.
-    webviewHost.resolveView("mcu-vscode.mainView");
-    webviewHost.resolveView("emberprobe.rttTerminal");
-
     let shuttingDown = false;
-    async function shutdown() {
+    function requestShutdown() {
+        // Only the first trigger owns process exit. EOF or another request must not cut cleanup short.
         if (shuttingDown) return;
         shuttingDown = true;
+        shutdown().then(
+            () => process.exit(0),
+            (error) => {
+                console.error("Sidecar shutdown failed:", error);
+                process.exit(1);
+            }
+        );
+    }
+
+    async function shutdown() {
         try {
             await extension.deactivate?.();
         } catch (error) {
@@ -146,10 +156,19 @@ async function main() {
             }
         }
         await webviewHost.stop();
-        vscode.__clion.dispose();
+        await vscode.__clion.dispose();
         uninstallHook();
         rpc.close();
     }
+
+    if (rpc.closed) return requestShutdown();
+    rpc.on("close", requestShutdown);
+    process.on("SIGINT", requestShutdown);
+    process.on("SIGTERM", requestShutdown);
+
+    // Pre-resolve sidebar and RTT panel so their URLs are immediately loadable by JCEF.
+    webviewHost.resolveView("mcu-vscode.mainView");
+    webviewHost.resolveView("emberprobe.rttTerminal");
 
     rpc.onRequest("host.executeCommand", async (params) => {
         const command = String(params?.command || "");
@@ -169,9 +188,7 @@ async function main() {
         return { ok: true };
     });
     rpc.onRequest("host.shutdown", async () => {
-        setImmediate(() => {
-            shutdown().finally(() => process.exit(0));
-        });
+        setImmediate(requestShutdown);
         return { ok: true };
     });
 
@@ -184,16 +201,6 @@ async function main() {
             debugBridge.syncLineBreakpoints(params?.file, params?.breakpoints || [])
         );
     }
-
-    rpc.on("close", () => {
-        shutdown().finally(() => process.exit(0));
-    });
-    process.on("SIGINT", () => {
-        shutdown().finally(() => process.exit(0));
-    });
-    process.on("SIGTERM", () => {
-        shutdown().finally(() => process.exit(0));
-    });
 
     rpc.notify("host.ready", {
         port: webviewHost.port,

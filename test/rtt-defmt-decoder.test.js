@@ -216,6 +216,34 @@ function fakeChild() {
         await stopping;
     });
 
+    await scenario("Enforce the defmt reply byte limit per line and stop dispatch after failure", async () => {
+        const line = Buffer.from(JSON.stringify({ ok: true, frames: [{ message: "温".repeat(350000) }] }) + "\n");
+        const ready = Buffer.from('{"event":"ready"}\n');
+        const next = Buffer.from('{"ok":true,"frames":[{"message":"stale"}]}\n');
+        for (const chunks of [
+            [Buffer.concat([ready, line, next])],
+            [ready, line.subarray(0, -4), Buffer.concat([line.subarray(-4), next])],
+            [ready, Buffer.from("null\n"), next]
+        ]) {
+            const child = fakeChild();
+            const errors = [];
+            const emitted = [];
+            const decoder = new RttDefmtDecoder({
+                elfPath: "app.elf",
+                clock: new FakeClock(),
+                spawn: () => child,
+                onError: (error) => errors.push(error.code),
+                onText: (text) => emitted.push(text)
+            });
+            const starting = decoder.start();
+            for (const chunk of chunks) child.stdout.emit("data", chunk);
+            await starting;
+            child.emit("close", 0);
+            assert.deepStrictEqual(errors, ["RTT_DEFMT_INIT_FAILED"]);
+            assert.strictEqual(emitted.length, 0);
+        }
+    });
+
     await scenario("RttDefmtDecoder bounds queued input and reports unexpected helper exits", async () => {
         const clock = new FakeClock();
         const child = fakeChild();

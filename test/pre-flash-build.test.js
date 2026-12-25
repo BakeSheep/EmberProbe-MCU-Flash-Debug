@@ -191,6 +191,29 @@ function createVscodeStub({
         );
     });
 
+    await scenario("CLI fallback only builds in the most specific workspace containing the ELF", async () => {
+        const parent = path.resolve("projects");
+        const selected = path.join(parent, "device");
+        const other = path.resolve("another");
+        const elfPath = path.join(selected, "out", "app.elf");
+        const { vscode } = createVscodeStub({ workspaceFolders: [other, parent, selected] });
+        const { calls, spawnFn } = createFakeSpawn();
+        const caches = new Set([path.join(other, "build"), parent, path.join(selected, "build")]);
+        const run = () =>
+            runPreFlashBuild({
+                host: {},
+                vscode,
+                elfPath,
+                deps: { existsSync: (file) => caches.has(path.dirname(file)), spawn: spawnFn }
+            });
+        assert.strictEqual((await run()).buildDir, path.join(selected, "build"));
+        caches.delete(path.join(selected, "build"));
+        await assert.rejects(run(), { code: "flash.buildDirNotFound" });
+        caches.delete(parent);
+        await assert.rejects(run(), { code: "flash.buildDirNotFound" });
+        assert.strictEqual(calls.length, 1);
+    });
+
     await scenario("runPreFlashBuild rejects untrusted workspaces before saving or spawning", async () => {
         const { vscode, events } = createVscodeStub({ isTrusted: false });
         const host = {};

@@ -1103,7 +1103,7 @@ function createVscodeShim(options = {}) {
                 onDidChangeSelection.dispose();
                 onDidChangeWindowState.dispose();
                 for (const tab of [...openTabs]) tab.dispose?.();
-                debugBridge.dispose?.();
+                return debugBridge.dispose?.();
             }
         }
     };
