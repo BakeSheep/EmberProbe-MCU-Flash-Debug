@@ -3979,15 +3979,60 @@ input[type="number"]::-webkit-outer-spin-button {
     outline: 1px solid var(--vscode-focusBorder);
     outline-offset: -1px;
 }
+.fft-active-chips:not([hidden]) {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+}
+.fft-mode-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 20px;
+    padding: 0 6px;
+    border: 1px solid color-mix(in srgb, var(--vscode-focusBorder) 48%, transparent);
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--vscode-focusBorder) 14%, transparent);
+    color: var(--vscode-foreground);
+    font: 500 10px/1 var(--vscode-font-family);
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+        background-color 120ms,
+        border-color 120ms;
+}
+.fft-mode-chip:hover {
+    background: color-mix(in srgb, var(--vscode-focusBorder) 24%, transparent);
+    border-color: color-mix(in srgb, var(--vscode-focusBorder) 72%, transparent);
+}
+.fft-mode-chip:focus-visible {
+    outline: 1px solid var(--vscode-focusBorder);
+    outline-offset: -1px;
+}
+.fft-mode-chip-x {
+    opacity: 0.72;
+    font-size: 11px;
+    line-height: 1;
+}
 .fft-marker-hud:not([hidden]) {
-    flex: none;
+    position: absolute;
+    top: 6px;
+    right: 12px;
+    z-index: 2;
     display: flex;
     align-items: center;
-    gap: 8px;
-    min-height: 24px;
-    padding: 2px 8px 2px 10px;
-    border-bottom: 1px solid color-mix(in srgb, var(--vscode-panel-border, #888) 55%, transparent);
-    background: color-mix(in srgb, var(--vscode-focusBorder) 7%, var(--vscode-editor-background));
+    gap: 6px;
+    max-width: calc(100% - 84px);
+    min-height: 22px;
+    padding: 2px 6px 2px 9px;
+    border: 1px solid color-mix(in srgb, var(--vscode-focusBorder) 38%, var(--vscode-panel-border, #888));
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--vscode-editor-background) 88%, var(--vscode-focusBorder) 12%);
+    box-shadow: 0 2px 8px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.2));
+    backdrop-filter: blur(4px);
     font: 10.5px/1.35 var(--vscode-editor-font-family);
     font-variant-numeric: tabular-nums;
     font-feature-settings: "tnum";
@@ -3999,7 +4044,7 @@ input[type="number"]::-webkit-outer-spin-button {
     flex-wrap: wrap;
     align-items: center;
     gap: 2px 9px;
-    flex: 1 1 0;
+    flex: 1 1 auto;
     min-width: 0;
 }
 .fft-marker-tag {
@@ -4011,9 +4056,9 @@ input[type="number"]::-webkit-outer-spin-button {
     border-left: 1px solid color-mix(in srgb, var(--vscode-panel-border, #888) 65%, transparent);
     color: var(--vscode-foreground);
 }
+.fft-marker-copy,
 .fft-marker-clear {
     flex: none;
-    margin-left: auto;
     display: grid;
     place-items: center;
     width: 18px;
@@ -4023,9 +4068,17 @@ input[type="number"]::-webkit-outer-spin-button {
     border-radius: 3px;
     color: var(--vscode-descriptionForeground);
     background: transparent;
-    font-size: 13px;
+    font-size: 12px;
     line-height: 1;
+    cursor: pointer;
 }
+.fft-marker-clear {
+    font-size: 13px;
+}
+.fft-marker-copy[data-copied="true"] {
+    color: var(--vscode-focusBorder);
+}
+.fft-marker-copy:hover,
 .fft-marker-clear:hover {
     color: var(--vscode-foreground);
     background: var(--vscode-toolbar-hoverBackground, color-mix(in srgb, var(--vscode-foreground) 12%, transparent));
@@ -4231,6 +4284,7 @@ input[type="number"]::-webkit-outer-spin-button {
     .fft-icon-btn,
     .fft-focus-btn,
     .fft-focus-option,
+    .fft-mode-chip,
     .fft-settings-switch,
     .fft-settings-switch .switch,
     .fft-settings-switch .switch::before {

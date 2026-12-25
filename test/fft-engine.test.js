@@ -977,3 +977,172 @@ scenario(
         assert.ok(Number.isFinite(out.displayMagnitudes[8]) && Math.abs(out.displayMagnitudes[8] / 1e20 - 1) < 1e-5);
     }
 );
+
+scenario(
+    "fftAnalysis power-domain decimation, lazy focused decay/peaks, log nearest marker, view history and report",
+    () => {
+        // Power-domain summarizeCurveColumns + projectColumnSummary match amplitude path to < 1e-10.
+        const raw = wave(
+            4096,
+            1,
+            (t) => 2.5 * Math.sin((2 * Math.PI * t) / 16) + 0.4 * Math.cos((2 * Math.PI * t) / 5)
+        );
+        const res = computeSeriesFft(raw, { fftSize: 4096, window: "hann" });
+        const mags = res.magnitudes;
+        const power = Float64Array.from(mags, (m) => m * m);
+        const last = mags.length - 1;
+        for (const log of [false, true]) {
+            const start = log ? 1 : 0;
+            const xMin = log ? Math.log10(res.df) : 0;
+            const xSpan = (log ? Math.log10(res.nyquistHz) : res.nyquistHz) - xMin;
+            for (const [db, rms] of [
+                [true, false],
+                [false, false],
+                [false, true]
+            ]) {
+                const yMax = db ? 10 : 4;
+                const ySpan = db ? 130 : 4;
+                const ampCoords = fftAnalysis.projectColumnSummary(
+                    fftAnalysis.summarizeCurveColumns(
+                        start,
+                        last,
+                        res.df,
+                        log,
+                        mags,
+                        2,
+                        rms,
+                        xMin,
+                        xSpan,
+                        64,
+                        300,
+                        false
+                    ),
+                    db,
+                    -120,
+                    yMax,
+                    ySpan,
+                    16,
+                    200
+                );
+                const powCoords = fftAnalysis.projectColumnSummary(
+                    fftAnalysis.summarizeCurveColumns(
+                        start,
+                        last,
+                        res.df,
+                        log,
+                        power,
+                        2,
+                        rms,
+                        xMin,
+                        xSpan,
+                        64,
+                        300,
+                        true
+                    ),
+                    db,
+                    -120,
+                    yMax,
+                    ySpan,
+                    16,
+                    200
+                );
+                assert.strictEqual(powCoords.length, ampCoords.length);
+                let maxDiff = 0;
+                for (let i = 0; i < ampCoords.length; i++) {
+                    maxDiff = Math.max(maxDiff, Math.abs(powCoords[i] - ampCoords[i]));
+                }
+                assert(maxDiff < 1e-10, `power vs amp coord diff ${maxDiff} log=${log} db=${db} rms=${rms}`);
+            }
+        }
+
+        // Focused-only lazy decay matches multi-tick decay mathematically when idle channel catches up later.
+        let now = 1000;
+        const acc = fftAnalysis.createTraceAccumulator({ now: () => now });
+        const mk = (name, amp, min) => ({
+            name,
+            status: "ok",
+            fftSize: 64,
+            df: 10,
+            nyquistHz: 320,
+            sampleRateHz: 640,
+            sampleCount: 64,
+            window: "hann",
+            removeDc: true,
+            analysisRange: { min, max: min + 63 },
+            magnitudes: Float32Array.from([0, amp, 0, 0, 0, 0, 0, 0]),
+            peaks: [{ bin: 1, freqHz: 10, amplitude: amp }]
+        });
+        acc.update([mk("a", 10, 0), mk("b", 10, 0)], { averageCount: 4, peakHoldMode: "decay", focusedName: "a" });
+        now = 1050;
+        const afterDrop = acc.update([mk("a", 0.5, 64), mk("b", 0.5, 64)], {
+            averageCount: 4,
+            peakHoldMode: "decay",
+            focusedName: "a"
+        });
+        assert.ok(afterDrop[0].displayPower instanceof Float64Array, "averaged trace exposes power buffer");
+        assert.ok(afterDrop[0].peakHoldPower instanceof Float64Array, "averaged hold exposes power buffer");
+        const verB0 = afterDrop[1].peakHoldVersion;
+        for (let tick = 0; tick < 10; tick++) {
+            now += 50;
+            assert.strictEqual(acc.decay("decay", 8, "a"), true, "focused channel decays each tick");
+        }
+        assert.strictEqual(afterDrop[1].peakHoldVersion, verB0, "unfocused channel skips idle decay ticks");
+        // Catching up channel B in one pass yields the exact same decayed power as 10 ticks on channel A.
+        assert.strictEqual(acc.decay("decay", 8, "b"), true, "unfocused channel catches up on demand");
+        assert(
+            Math.abs(afterDrop[0].peakHoldPower[1] - afterDrop[1].peakHoldPower[1]) < 1e-10,
+            "1-pass lazy decay matches 10-tick stepwise decay"
+        );
+        // Lazy peaks on non-focused channel resolve accurately on demand.
+        assert.strictEqual(afterDrop[1].peaks[0].bin, 1);
+        assert(afterDrop[1].peaks[0].amplitude > 0);
+        // snapBin operates directly in power domain without materializing displayMagnitudes.
+        const snapPow = fftAnalysis.snapBin(afterDrop[0], 16, { min: 0, max: 320 }, 320, false, 8);
+        assert.strictEqual(snapPow.bin, 1);
+        assert.strictEqual(snapPow.snapped, true);
+
+        // Log-axis nearest marker compares in log10 space (200 Hz is visually closer to 1000 Hz than 10 Hz).
+        const markers = [{ freqHz: 10 }, { freqHz: 1000 }];
+        assert.strictEqual(fftAnalysis.nearestMarkerIndex(markers, 200, false), 0, "linear chooses 10 Hz");
+        assert.strictEqual(fftAnalysis.nearestMarkerIndex(markers, 200, true), 1, "log chooses 1000 Hz");
+
+        // 20-step view history caps at limit, coalesces consecutive wheel ticks, and suppresses duplicates.
+        const hist = fftAnalysis.createViewHistory(3);
+        hist.push({ viewX: null, viewY: null, autoY: true });
+        assert.strictEqual(hist.push({ viewX: null, viewY: null, autoY: true }), false, "suppress duplicate");
+        assert.strictEqual(hist.pushWheel({ viewX: { min: 1, max: 10 }, viewY: null, autoY: true }, 100, 400), true);
+        assert.strictEqual(hist.pushWheel({ viewX: { min: 2, max: 9 }, viewY: null, autoY: true }, 250, 400), false);
+        hist.push({ viewX: { min: 3, max: 8 }, viewY: null, autoY: true });
+        hist.push({ viewX: { min: 4, max: 7 }, viewY: null, autoY: true });
+        assert.strictEqual(hist.size(), 3, "caps history at limit");
+        assert.deepStrictEqual(hist.pop().viewX, { min: 4, max: 7 });
+        hist.clear();
+        assert.strictEqual(hist.pop(), null);
+
+        // windowEnbw & formatMarkerReport include RBW on zero-padded frames and ENBW.
+        assert.strictEqual(fftAnalysis.windowEnbw("hann"), 1.5);
+        assert.strictEqual(fftAnalysis.windowEnbw("unknown"), null);
+        const report = fftAnalysis.formatMarkerReport(
+            {
+                name: "tone",
+                sampleRateHz: 1000,
+                df: 1000 / 512,
+                sampleCount: 256,
+                fftSize: 512,
+                window: "hann",
+                peaks: [{ bin: 32, freqHz: 62.5, amplitude: 2 }]
+            },
+            "tone",
+            [
+                { freqHz: 62.5, bin: 32, amplitude: 2, db: 6.02 },
+                { freqHz: 125, bin: 64, amplitude: 0.5, db: -6.02 }
+            ],
+            "db"
+        );
+        assert.match(report, /RBW 3\.906 Hz/);
+        assert.match(report, /ENBW 1\.50 bins/);
+        assert.match(report, /M1 62\.5 Hz/);
+        assert.match(report, /M2 125 Hz/);
+        assert.match(report, /Δf \+62\.5 Hz/);
+    }
+);

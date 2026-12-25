@@ -76,6 +76,7 @@ ${liveWatchCss}
 </div>
 <button type="button" class="fft-focus-btn" id="fftFocusBtn" aria-haspopup="listbox" aria-expanded="false" aria-controls="fftFocusPopup" data-i18n-title="lw.fftFocusChannel" data-i18n-aria="lw.fftFocusChannel" title="${tr('lw.fftFocusChannel')}" aria-label="${tr('lw.fftFocusChannel')}" hidden><span class="fft-focus-dot" aria-hidden="true"></span><span class="fft-focus-name"></span><svg class="fft-focus-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button>
 <div class="fft-telemetry"><span id="fftSummary" class="fft-summary"></span><div id="fftWarnings" class="fft-warnings" role="status" data-i18n-aria="lw.fftWarningsLabel" aria-label="${tr('lw.fftWarningsLabel')}" hidden></div></div>
+<div id="fftActiveChips" class="fft-active-chips" role="group" data-i18n-aria="lw.fftActiveModes" aria-label="${tr('lw.fftActiveModes')}" hidden></div>
 <div class="fft-actions">
 <button type="button" class="fft-icon-btn fft-settings-btn" id="fftSettingsToggle" aria-expanded="false" aria-controls="fftSettingsPopup" data-i18n-title="lw.fftSettings" data-i18n-aria="lw.fftSettings" title="${tr('lw.fftSettings')}" aria-label="${tr('lw.fftSettings')}">${chartSettingsIcon}</button>
 <div class="fft-action-group" role="group">
@@ -85,9 +86,9 @@ ${liveWatchCss}
 </div>
 </div>
 </div>
-<div id="fftMarkerHud" class="fft-marker-hud" hidden></div>
 <div id="fftStage" class="fft-stage">
 <canvas id="fftCanvas" tabindex="0" data-i18n-aria="lw.fftCanvasAria" aria-label="${tr('lw.fftCanvasAria')}"></canvas>
+<div id="fftMarkerHud" class="fft-marker-hud" hidden></div>
 <div id="fftEmpty" role="status"></div>
 <div id="fftTooltip" class="fft-tooltip" hidden></div>
 </div>
