@@ -61,6 +61,59 @@ scenario("Window gain and DC subtraction use active samples before padding", () 
     assert.deepStrictEqual(computeSeriesFft(raw).analysisRange, { min: 32, max: 95 });
 });
 
+scenario("Removing a large representable offset preserves tones including the first bin", () => {
+    const base = 1760000000000123;
+    const constant = wave(1024, 1, () => base);
+    constant.item.type = "u64";
+    assert.deepStrictEqual(computeSeriesFft(constant).peaks, []);
+    assert.deepStrictEqual(
+        computeSeriesFft(
+            wave(65536, 1, () => 1e12 + 0.1),
+            { fftSize: 65536 }
+        ).peaks,
+        []
+    );
+    for (const window of WINDOWS) {
+        const raw = wave(1024, 1, (i) => base + [0, 1, 0, -1][i % 4]);
+        raw.item.type = "u64";
+        const result = computeSeriesFft(raw, { window });
+        assert.equal(result.peaks[0].freqHz, 250);
+        assert(Math.abs(result.peaks[0].amplitude - 1) < 1e-12);
+    }
+    const slow = wave(1024, 1, (i) => Math.round(32 * Math.sin((2 * Math.PI * i) / 1024)));
+    const shifted = { ...slow, values: slow.values.map((v) => v + base) };
+    const result = computeSeriesFft(shifted);
+    assert.equal(result.peaks[0].bin, 1);
+    assert.deepStrictEqual(result.magnitudes, computeSeriesFft(slow).magnitudes);
+});
+
+scenario("Sparse missing ticks below the gap threshold are resampled even with equal timing percentiles", () => {
+    for (const lost of [0, 1, 2, 8]) {
+        const raw = wave();
+        raw.times = raw.times.map((t) => (t >= 512 ? t + lost : t));
+        raw.values = raw.times.map((t) => [0, 1, 0, -1][t % 4]);
+        const result = computeSeriesFft(raw, { fftSize: 1024 });
+        assert.equal(result.resampled, lost === 1 || lost === 2);
+        assert.equal(result.gapCount, lost === 8 ? 1 : 0);
+        assert.equal(result.sampleCount, lost === 8 ? 512 : 1024);
+        assert.equal(result.sampleRateHz, 1000);
+        assert.equal(result.peaks[0].freqHz, 250);
+        assert(Math.abs(result.peaks[0].amplitude - 1) < 0.01);
+        assert.deepStrictEqual(result.analysisRange, { min: lost === 8 ? 520 : lost, max: 1023 + lost });
+    }
+});
+
+scenario("An isolated fractional stall uses the elapsed time without inventing whole ticks", () => {
+    const raw = wave();
+    raw.times = raw.times.map((t) => (t >= 512 ? t + 1.25 : t));
+    raw.values = raw.times.map((t) => Math.sin((2 * Math.PI * t) / 32));
+    const result = computeSeriesFft(raw);
+    assert(result.resampled);
+    assert.equal(result.sampleCount, 1024);
+    assert.equal(result.sampleRateHz, 1000 / (1024.25 / 1023));
+    assert(Math.abs(result.peaks[0].amplitude - 1) < 0.01);
+});
+
 scenario("Only jittered samples use interpolation", () => {
     for (const delta of [0.005, 0.1, 0.35]) {
         const raw = wave();

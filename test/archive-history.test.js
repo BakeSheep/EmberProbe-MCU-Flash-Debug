@@ -451,6 +451,33 @@ async function archivedFft(dir) {
             port2.close();
         }
     }
+    await scenario("Frozen archive FFT preserves a small tone across a two-tick omission", async () => {
+        const file = path.join(dir, "fft-ticks.bin");
+        const writer = new ArchiveEncoder();
+        const rows = [FILE_HEADER];
+        for (let i = 0; i < 1024; i++) {
+            const t = i + (i >= 512 ? 2 : 0);
+            const text = String(1760000000000123 + [0, 1, 0, -1][t % 4]);
+            rows.push(writer.encodeRow({ scope: "ticks", t: t + 1, values: [{ key: "x [u64]", text }] }));
+        }
+        const bytes = Buffer.concat(rows);
+        await fs.writeFile(file, bytes);
+        const service = new ChartHistoryService();
+        try {
+            await service.request("configure", ["ticks", [item], 0]);
+            await service.request("archiveProgress", [{ dataPath: file, bytes: bytes.length }]);
+            const { snapshotId } = await service.request("freeze", ["ticks"]);
+            const options = { sourceMode: "latest", fftSize: 1024 };
+            const reply = await service.request("fft", ["ticks", ["x"], null, options, snapshotId]);
+            const [spectrum] = decodeFft(reply.series);
+            assert.equal(spectrum.source, "archive");
+            assert.equal(spectrum.resampled, true);
+            assert.equal(spectrum.peaks[0].freqHz, 250);
+            assert(Math.abs(spectrum.peaks[0].amplitude - 1) < 0.01);
+        } finally {
+            await service.dispose();
+        }
+    });
     await scenario("Fixed FFT batches fallback channels and charges repeated disk reads", async () => {
         for (const budget of [data.length * 1.5, data.length]) {
             const series = await query(budget, 4096, 256);
