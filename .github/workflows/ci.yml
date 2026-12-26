@@ -302,11 +302,12 @@ jobs:
       - name: Show ARM toolchain versions
         run: |
           arm-none-eabi-g++ --version
-          arm-none-eabi-nm --version
+          arm-none-eabi-gcc-nm --version
           gdb-multiarch --version
       - run: node test/gdb/debug-images.test.js
         env:
           IMAGE_GDB: gdb-multiarch
+          IMAGE_NM: arm-none-eabi-gcc-nm
       - run: node test/gdb/external-debug.test.js
         env:
           IMAGE_GDB: gdb-multiarch
