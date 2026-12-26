@@ -59,12 +59,68 @@
         return state.focusedName || "";
     }
 
+    function seriesMags(s) {
+        if (s.displayPower) return { arr: s.displayPower, isPower: true, version: s.powerVersion ?? 0 };
+        return { arr: s.displayMagnitudes || s.magnitudes, isPower: false, version: 0 };
+    }
+
+    function seriesHold(s) {
+        if (s.peakHoldPower) return { arr: s.peakHoldPower, isPower: true, version: s.peakHoldVersion ?? 0 };
+        const arr = s.peakHoldMagnitudes || null;
+        return { arr, isPower: false, version: arr ? (s.peakHoldVersion ?? 0) : 0 };
+    }
+
+    function toDbPower(power, floorDb = engine.DB_FLOOR) {
+        if (!Number.isFinite(power) || power <= 0) return floorDb;
+        return Math.max(floorDb, 10 * Math.log10(power));
+    }
+
+    function summaryPeakDb(summary) {
+        if (!summary || summary.empty || !(summary.maxAmp > 0)) return -Infinity;
+        return (summary.isPower ? 10 : 20) * Math.log10(summary.maxAmp);
+    }
+
+    function summaryBounds(summary, db, floorDb = engine.DB_FLOOR) {
+        if (!summary || summary.empty) return null;
+        if (summary.isPower) {
+            return {
+                min: db ? toDbPower(summary.minAmp, floorDb) : Math.sqrt(summary.minAmp),
+                max: db ? toDbPower(summary.maxAmp, floorDb) : Math.sqrt(summary.maxAmp)
+            };
+        }
+        return {
+            min: db ? engine.toDb(summary.minAmp, floorDb) : summary.minAmp,
+            max: db ? engine.toDb(summary.maxAmp, floorDb) : summary.maxAmp
+        };
+    }
+
+    function computeAutoY(min, max, db, floorDb = engine.DB_FLOOR) {
+        if (db) return fftAnalysis.snapDbAutoRange(min, max, floorDb);
+        if (min > max) return { min: 0, max: 1 };
+        return { min: 0, max: max > 0 ? max * 1.15 : 1 };
+    }
+
+    function computeGlobalMax(s, mags, isPower, rawMax, minBin, start, end, last) {
+        if (start <= minBin && end >= last) return rawMax;
+        const peaks = s.peaks;
+        if (peaks?.length) {
+            const p0 = peaks[0].amplitude;
+            const peakMax = isPower ? p0 * p0 : p0;
+            let gm = rawMax > peakMax ? rawMax : peakMax;
+            if (minBin === 0 && mags[0] > gm) gm = mags[0];
+            return gm;
+        }
+        let gm = rawMax;
+        for (let i = minBin; i < start; i++) if (mags[i] > gm) gm = mags[i];
+        for (let i = end + 1; i <= last; i++) if (mags[i] > gm) gm = mags[i];
+        return gm;
+    }
+
     function buildCacheKey(series, analysis, state, padL, w, h) {
         const parts = [
             state.xScale,
             state.yMode,
             state.autoY ? 1 : 0,
-            effectiveFocusName(series, state),
             state.viewX ? state.viewX.min + ":" + state.viewX.max : "",
             !state.autoY && state.viewY ? state.viewY.min + ":" + state.viewY.max : "",
             padL,
@@ -86,26 +142,107 @@
         return parts.join("|");
     }
 
-    function seriesRefsMatch(cached, series) {
+    function signalRefsMatch(cached, series) {
         if (!cached || cached.seriesRefs.length !== series.length) return false;
         for (let i = 0; i < series.length; i++) {
             const ref = cached.seriesRefs[i];
             const s = series[i];
-            if (
-                ref.s !== s ||
-                ref.mags !== (s.displayMagnitudes || s.magnitudes) ||
-                ref.hold !== (s.peakHoldMagnitudes || null)
-            )
-                return false;
+            const m = seriesMags(s);
+            if (ref.s !== s || ref.mags !== m.arr || ref.powerVersion !== m.version) return false;
         }
+        return true;
+    }
+
+    function makeHoldScaler(holdArr, holdIsPower, gain, rms, last) {
+        if (!holdArr) return null;
+        return holdIsPower
+            ? (bin) => engine.scaleAmplitude(Math.sqrt(holdArr[bin]), gain, rms, bin === 0 || bin === last)
+            : (bin) => engine.scaleAmplitude(holdArr[bin], gain, rms, bin === 0 || bin === last);
+    }
+
+    function syncCacheFocusAndHold(cache, series, analysis, state, padL, padT, pw, ph) {
+        const focusName = effectiveFocusName(series, state);
+        const focusedCurve = cache.curves.find((c) => c.s.name === focusName) || cache.curves[0];
+        const focusChanged = cache.focusedSeries !== focusedCurve.s;
+        if (focusChanged) {
+            for (const c of cache.curves) c.focused = c === focusedCurve;
+            cache.focusedSeries = focusedCurve.s;
+            cache.ordered = cache.curves.slice().sort((a, b) => Number(a.focused) - Number(b.focused));
+            if (focusedCurve.globalMax === null) {
+                focusedCurve.globalMax = computeGlobalMax(
+                    focusedCurve.s,
+                    focusedCurve.mags,
+                    focusedCurve.isPower,
+                    focusedCurve.rawMax,
+                    cache.log ? 1 : 0,
+                    focusedCurve.start,
+                    focusedCurve.end,
+                    focusedCurve.mags.length - 1
+                );
+            }
+            cache.baseLayer = null;
+        }
+        const h = seriesHold(focusedCurve.s);
+        const holdChanged =
+            focusedCurve.holdMags !== h.arr ||
+            focusedCurve.holdIsPower !== h.isPower ||
+            focusedCurve.holdVersion !== h.version ||
+            (h.arr && !focusedCurve.holdCoords);
+        if (!holdChanged) return true;
+        const holdSummary = h.arr
+            ? fftAnalysis.summarizeCurveColumns(
+                  focusedCurve.start,
+                  focusedCurve.end,
+                  focusedCurve.s.df,
+                  cache.log,
+                  h.arr,
+                  focusedCurve.effGain,
+                  focusedCurve.rms,
+                  cache.x.min,
+                  cache.xSpan,
+                  padL,
+                  pw,
+                  h.isPower
+              )
+            : null;
+        if (cache.db && holdSummary) {
+            const holdPeakDb = summaryPeakDb(holdSummary);
+            if (holdPeakDb > cache.maxSignalDb && engine.dynamicDbFloor(holdPeakDb) !== cache.floorDb) return false;
+        }
+        if (state.autoY) {
+            let min = cache.signalMin;
+            let max = cache.signalMax;
+            const hb = summaryBounds(holdSummary, cache.db, cache.floorDb);
+            if (hb) {
+                if (hb.min < min) min = hb.min;
+                if (hb.max > max) max = hb.max;
+            }
+            const nextY = computeAutoY(min, max, cache.db, cache.floorDb);
+            if (nextY.min !== cache.y.min || nextY.max !== cache.y.max) return false;
+        }
+        focusedCurve.holdMags = h.arr;
+        focusedCurve.holdIsPower = h.isPower;
+        focusedCurve.holdVersion = h.version;
+        focusedCurve.holdScaled = makeHoldScaler(
+            h.arr,
+            h.isPower,
+            focusedCurve.effGain,
+            focusedCurve.rms,
+            focusedCurve.mags.length - 1
+        );
+        focusedCurve.holdDirect = holdSummary ? holdSummary.direct : true;
+        focusedCurve.holdCoords = holdSummary
+            ? fftAnalysis.projectColumnSummary(holdSummary, cache.db, cache.floorDb, cache.y.max, cache.ySpan, padT, ph)
+            : null;
+        cache.baseLayer = null;
         return true;
     }
 
     function buildRenderCache(series, analysis, state, padL, padT, pw, ph, w, h, key) {
         const { xScale, yMode } = state;
         const log = xScale === "log";
-        const db = yMode === "db";
-        const rms = yMode === "rms";
+        const db = fftAnalysis.isLogYMode(yMode);
+        const rawRms = yMode === "rms";
         const project = log ? Math.log10 : (v) => v;
         const inverse = log ? (v) => 10 ** v : (v) => v;
         const domain = {
@@ -119,22 +256,27 @@
         const focusName = effectiveFocusName(series, state);
         const focusedSeries = series.find((s) => s.name === focusName) || series[0];
 
-        let min = Infinity;
-        let max = -Infinity;
-
+        let maxSignalDb = -Infinity;
         const curves = series.map((s) => {
             const gain = analysis.getGain(s.name);
-            const mags = s.displayMagnitudes || s.magnitudes;
-            const holdMags = s.peakHoldMagnitudes || null;
+            const { effGain, rms } = fftAnalysis.yModeTransform(s, gain, yMode);
+            const mInfo = seriesMags(s);
+            const hInfo = seriesHold(s);
+            const mags = mInfo.arr;
+            const isPower = mInfo.isPower;
+            const holdMags = hInfo.arr;
+            const holdIsPower = hInfo.isPower;
             const last = mags.length - 1;
             const minBin = log ? 1 : 0;
             const start = Math.max(minBin, Math.floor(inverse(x.min) / s.df));
             const end = Math.min(last, Math.ceil(inverse(x.max) / s.df));
-            const scaled = (bin) => engine.scaleAmplitude(mags[bin], gain, rms, bin === 0 || bin === last);
-            const value = db ? (bin) => engine.toDb(scaled(bin)) : scaled;
-            const holdScaled = holdMags
-                ? (bin) => engine.scaleAmplitude(holdMags[bin], gain, rms, bin === 0 || bin === last)
-                : null;
+            const scaled = isPower
+                ? (bin) => engine.scaleAmplitude(Math.sqrt(mags[bin]), effGain, rms, bin === 0 || bin === last)
+                : (bin) => engine.scaleAmplitude(mags[bin], effGain, rms, bin === 0 || bin === last);
+            const rawScaled = isPower
+                ? (bin) => engine.scaleAmplitude(Math.sqrt(mags[bin]), gain, rawRms, bin === 0 || bin === last)
+                : (bin) => engine.scaleAmplitude(mags[bin], gain, rawRms, bin === 0 || bin === last);
+            const holdScaled = makeHoldScaler(holdMags, holdIsPower, effGain, rms, last);
             const focused = s.name === focusedSeries.name;
             const summary = fftAnalysis.summarizeCurveColumns(
                 start,
@@ -142,12 +284,13 @@
                 s.df,
                 log,
                 mags,
-                gain,
+                effGain,
                 rms,
                 x.min,
                 xSpan,
                 padL,
-                pw
+                pw,
+                isPower
             );
             const holdSummary =
                 focused && holdMags
@@ -157,45 +300,47 @@
                           s.df,
                           log,
                           holdMags,
-                          gain,
+                          effGain,
                           rms,
                           x.min,
                           xSpan,
                           padL,
-                          pw
+                          pw,
+                          holdIsPower
                       )
                     : null;
-            let globalMax = 0;
-            if (focused) {
-                globalMax = summary.rawMax;
-                for (let i = minBin; i < start; i++) if (mags[i] > globalMax) globalMax = mags[i];
-                for (let i = end + 1; i <= last; i++) if (mags[i] > globalMax) globalMax = mags[i];
+            if (db) {
+                const sp = summaryPeakDb(summary);
+                if (sp > maxSignalDb) maxSignalDb = sp;
+                const hp = summaryPeakDb(holdSummary);
+                if (hp > maxSignalDb) maxSignalDb = hp;
             }
-            if (state.autoY && !summary.empty) {
-                const vMin = db ? engine.toDb(summary.minAmp) : summary.minAmp;
-                const vMax = db ? engine.toDb(summary.maxAmp) : summary.maxAmp;
-                if (vMin < min) min = vMin;
-                if (vMax > max) max = vMax;
-                if (holdSummary && !holdSummary.empty) {
-                    const hMin = db ? engine.toDb(holdSummary.minAmp) : holdSummary.minAmp;
-                    const hMax = db ? engine.toDb(holdSummary.maxAmp) : holdSummary.maxAmp;
-                    if (hMin < min) min = hMin;
-                    if (hMax > max) max = hMax;
-                }
-            }
+            const globalMax = focused
+                ? computeGlobalMax(s, mags, isPower, summary.rawMax, minBin, start, end, last)
+                : null;
             return {
                 s,
                 focused,
                 style: analysis.styleFor(s.name),
                 gain,
+                effGain,
+                rms,
                 mags,
+                isPower,
+                powerVersion: mInfo.version,
                 holdMags,
+                holdIsPower,
+                holdVersion: hInfo.version,
                 scaled,
-                value,
+                rawScaled,
+                value: null,
                 holdScaled,
                 start,
                 end,
+                rawMax: summary.rawMax,
                 globalMax,
+                direct: summary.direct,
+                holdDirect: holdSummary ? holdSummary.direct : true,
                 summary,
                 holdSummary,
                 coords: null,
@@ -203,32 +348,36 @@
             };
         });
 
-        let y;
-        if (state.autoY) {
-            if (db) {
-                y = fftAnalysis.snapDbAutoRange(min, max, engine.DB_FLOOR);
-            } else if (min > max) {
-                y = { min: 0, max: 1 };
-            } else {
-                y = { min: 0, max: max > 0 ? max * 1.15 : 1 };
+        const floorDb = db ? engine.dynamicDbFloor(maxSignalDb) : engine.DB_FLOOR;
+        let signalMin = Infinity;
+        let signalMax = -Infinity;
+        let min = Infinity;
+        let max = -Infinity;
+        for (const c of curves) {
+            c.value = db ? (bin) => engine.toDb(c.scaled(bin), floorDb) : c.scaled;
+            if (state.autoY && !c.summary.empty) {
+                const sb = summaryBounds(c.summary, db, floorDb);
+                if (sb.min < signalMin) signalMin = sb.min;
+                if (sb.max > signalMax) signalMax = sb.max;
+                if (sb.min < min) min = sb.min;
+                if (sb.max > max) max = sb.max;
+                const hb = summaryBounds(c.holdSummary, db, floorDb);
+                if (hb) {
+                    if (hb.min < min) min = hb.min;
+                    if (hb.max > max) max = hb.max;
+                }
             }
-        } else {
-            y = state.viewY || { min: db ? engine.DB_FLOOR : 0, max: db ? 0 : 1 };
         }
+
+        const y = state.autoY
+            ? computeAutoY(min, max, db, floorDb)
+            : state.viewY || { min: db ? floorDb : 0, max: db ? 0 : 1 };
         const ySpan = y.max - y.min || 1;
 
         for (const c of curves) {
-            c.coords = fftAnalysis.projectColumnSummary(c.summary, db, engine.DB_FLOOR, y.max, ySpan, padT, ph);
+            c.coords = fftAnalysis.projectColumnSummary(c.summary, db, floorDb, y.max, ySpan, padT, ph);
             if (c.holdSummary) {
-                c.holdCoords = fftAnalysis.projectColumnSummary(
-                    c.holdSummary,
-                    db,
-                    engine.DB_FLOOR,
-                    y.max,
-                    ySpan,
-                    padT,
-                    ph
-                );
+                c.holdCoords = fftAnalysis.projectColumnSummary(c.holdSummary, db, floorDb, y.max, ySpan, padT, ph);
             }
             c.summary = null;
             c.holdSummary = null;
@@ -243,14 +392,18 @@
 
         return {
             key,
-            seriesRefs: series.map((s) => ({
-                s,
-                mags: s.displayMagnitudes || s.magnitudes,
-                hold: s.peakHoldMagnitudes || null
+            seriesRefs: curves.map((c) => ({
+                s: c.s,
+                mags: c.mags,
+                powerVersion: c.powerVersion
             })),
             domain,
             x,
             y,
+            floorDb,
+            maxSignalDb,
+            signalMin,
+            signalMax,
             xSpan,
             ySpan,
             log,
@@ -276,6 +429,7 @@
         const py = (v) => padT + (ph * (y.max - v)) / ySpan;
         const crisp = (v) => (Math.floor(v * dpr) + 0.5) / dpr;
         const markerHits = [];
+        const peakHits = [];
 
         // Grid & nice ticks
         ctx.save();
@@ -433,6 +587,7 @@
                 ctx.save();
                 ctx.strokeStyle = c.style.color;
                 ctx.lineWidth = 1.1;
+                ctx.lineJoin = c.holdDirect ? "round" : "bevel";
                 ctx.globalAlpha = hasHover && !isHovered ? 0.2 : 0.52;
                 ctx.setLineDash([4, 3]);
                 strokeCoords(ctx, c.holdCoords);
@@ -442,7 +597,7 @@
             ctx.save();
             ctx.strokeStyle = c.style.color;
             ctx.lineWidth = isHovered ? 3 : !hasHover && c.focused ? 1.8 : 1.2;
-            ctx.lineJoin = "round";
+            ctx.lineJoin = c.direct ? "round" : "bevel";
             ctx.globalAlpha = hasHover ? (isHovered ? 1 : 0.3) : multi && !c.focused ? 0.48 : 1;
             ctx.setLineDash(dash);
             strokeCoords(ctx, c.coords);
@@ -522,6 +677,16 @@
                     ctx.restore();
                     ctx.fillStyle = fg;
                     ctx.fillText(text, a + 5, b);
+                    peakHits.push({
+                        index,
+                        freqHz: peak.freqHz,
+                        left: a - 2,
+                        right: a + width + 2,
+                        top: b - 10,
+                        bottom: b + 10,
+                        x: left,
+                        y: top
+                    });
                     break;
                 }
             }
@@ -590,7 +755,7 @@
             markerHits.push({ index: i, x: u, left: tx - 3, right: tx + tw + 3, top: ty, bottom: ty + th + 4 });
         }
         ctx.restore();
-        return markerHits;
+        return { markerHits, peakHits };
     }
 
     function drawStaticBase(canvas, ctx, cache, state, layout, colors) {
@@ -614,30 +779,41 @@
             colors.font,
             state.showPeaks !== false ? 1 : 0,
             state.showHarmonics ? 1 : 0,
+            cache.focusedSeries.name,
             hasHover ? state.hoverName : "",
             markerKey
         ].join("|");
         let layer = cache.baseLayer;
-        if (!layer || layer.key !== baseKey) {
-            const baseCanvas =
-                state.baseLayerCanvas || (state.baseLayerCanvas = canvas.ownerDocument.createElement("canvas"));
-            const baseCtx = baseCanvas.getContext?.("2d");
-            if (!baseCtx) {
-                return paintStaticLayer(ctx, cache, state, layout, colors);
-            }
-            primitives.prepareCanvas(baseCanvas, baseCtx, w, h, dpr);
-            const markerHits = paintStaticLayer(baseCtx, cache, state, layout, colors);
-            layer = cache.baseLayer = { key: baseKey, canvas: baseCanvas, markerHits };
+        if (layer && layer.key === baseKey) {
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            ctx.drawImage(layer.canvas, 0, 0);
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            return { markerHits: layer.markerHits, peakHits: layer.peakHits };
         }
+        // Streamed non-interactive frames draw directly to the main canvas to avoid double HiDPI raster/blit bandwidth.
+        const interactive = !!(state.pointer || state.boxZoom || state.hoverAxis);
+        if (!interactive) {
+            cache.baseLayer = null;
+            return paintStaticLayer(ctx, cache, state, layout, colors);
+        }
+        const baseCanvas =
+            state.baseLayerCanvas || (state.baseLayerCanvas = canvas.ownerDocument.createElement("canvas"));
+        const baseCtx = baseCanvas.getContext?.("2d");
+        if (!baseCtx) {
+            return paintStaticLayer(ctx, cache, state, layout, colors);
+        }
+        primitives.prepareCanvas(baseCanvas, baseCtx, w, h, dpr);
+        const hits = paintStaticLayer(baseCtx, cache, state, layout, colors);
+        layer = cache.baseLayer = { key: baseKey, canvas: baseCanvas, ...hits };
         ctx.setTransform(1, 0, 0, 1, 0, 0);
         ctx.drawImage(layer.canvas, 0, 0);
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        return layer.markerHits;
+        return hits;
     }
 
-    function paint(canvas, series, analysis, state, pixelRatio) {
+    function paint(canvas, series, analysis, state, pixelRatio, canvasSize) {
         const ctx = canvas.getContext("2d");
-        const size = primitives.prepareCanvas(canvas, ctx, undefined, undefined, pixelRatio);
+        const size = primitives.prepareCanvas(canvas, ctx, canvasSize?.w, canvasSize?.h, pixelRatio);
         state.geometry = null;
         if (!size || !series.length) {
             state.renderCache = null;
@@ -648,7 +824,10 @@
             return null;
         }
         const { w, h, dpr } = size;
-        const padL = Math.max(56, Math.min(96, Math.round(analysis.getPlotPadL?.() ?? 64)));
+        const padL = Math.max(
+            state.yMode === "psd" ? 72 : 56,
+            Math.min(96, Math.round(analysis.getPlotPadL?.() ?? 64))
+        );
         const padR = 18;
         const padT = 16;
         const padB = 26;
@@ -658,11 +837,16 @@
 
         const cacheKey = buildCacheKey(series, analysis, state, padL, w, h);
         let cache = state.renderCache;
-        if (!cache || cache.key !== cacheKey || !seriesRefsMatch(cache, series)) {
+        if (
+            !cache ||
+            cache.key !== cacheKey ||
+            !signalRefsMatch(cache, series) ||
+            !syncCacheFocusAndHold(cache, series, analysis, state, padL, padT, pw, ph)
+        ) {
             cache = state.renderCache = buildRenderCache(series, analysis, state, padL, padT, pw, ph, w, h, cacheKey);
         }
 
-        const { domain, x, y, xSpan, ySpan, log, db, focusedSeries, curves } = cache;
+        const { domain, x, y, floorDb, xSpan, ySpan, log, db, focusedSeries, curves } = cache;
         const { yMode, pointer } = state;
         const project = log ? Math.log10 : (v) => v;
         const inverse = log ? (v) => 10 ** v : (v) => v;
@@ -680,7 +864,7 @@
             font: theme.fontFamily || "sans-serif"
         };
         const layout = { padL, padR, padT, padB, pw, ph, w, h, dpr };
-        const markerHits = drawStaticBase(canvas, ctx, cache, state, layout, colors);
+        const { markerHits, peakHits } = drawStaticBase(canvas, ctx, cache, state, layout, colors);
 
         const g = (state.geometry = {
             padL,
@@ -697,7 +881,8 @@
             log,
             db,
             focusedName: focusedSeries.name,
-            markerHits: markerHits.slice()
+            markerHits: markerHits.slice(),
+            peakHits: peakHits.slice()
         });
 
         const focusedCurve = curves.find((c) => c.focused) || curves[0];
@@ -755,9 +940,11 @@
             const maxBin = c.mags.length - 1;
             const bin = Math.max(log ? 1 : 0, Math.min(maxBin, Math.round(freqHz / c.s.df)));
             const amp = c.scaled(bin);
-            const dbVal = engine.toDb(amp);
+            const dbVal = engine.toDb(amp, floorDb);
+            const rawAmp = c.rawScaled(bin);
+            const rawDb = engine.toDb(rawAmp, floorDb);
             const holdAmp = c.holdScaled ? c.holdScaled(bin) : null;
-            const holdDb = holdAmp !== null ? engine.toDb(holdAmp) : null;
+            const holdDb = holdAmp !== null ? engine.toDb(holdAmp, floorDb) : null;
             const dotY = py(db ? dbVal : amp);
             if (dotY >= padT - 2 && dotY <= padT + ph + 2) {
                 ctx.save();
@@ -777,6 +964,7 @@
                 focused: c.focused,
                 amplitude: amp,
                 db: dbVal,
+                rawDb,
                 holdAmplitude: holdAmp,
                 holdDb,
                 bin

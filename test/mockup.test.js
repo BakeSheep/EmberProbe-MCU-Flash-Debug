@@ -1318,7 +1318,10 @@ let cachedShellBundle = null;
 function shellBundle() {
     if (cachedShellBundle) return cachedShellBundle;
     const assets = {
-        "fft-engine.js": fs.readFileSync(path.join(mockup, "../src/webview/liveWatch/fftEngine.js"), "utf8"),
+        "fft-engine.js":
+            fs.readFileSync(path.join(mockup, "../src/webview/liveWatch/fftKernel.js"), "utf8") +
+            "\n" +
+            fs.readFileSync(path.join(mockup, "../src/webview/liveWatch/fftEngine.js"), "utf8"),
         "csv.js": mockCsv.browserSource(),
         "rtt-formatter.js": mockRtt.browserSource(),
         "mcp-catalog.js": mockMcp.browserSource()

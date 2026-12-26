@@ -472,7 +472,8 @@ async function archivedFft(dir) {
             const [spectrum] = decodeFft(reply.series);
             assert.equal(spectrum.source, "archive");
             assert.equal(spectrum.resampled, true);
-            assert.equal(spectrum.peaks[0].freqHz, 250);
+            assert.equal(spectrum.peaks[0].bin, 256);
+            assert(Math.abs(spectrum.peaks[0].freqHz - 250) < spectrum.df * 1e-4);
             assert(Math.abs(spectrum.peaks[0].amplitude - 1) < 0.01);
         } finally {
             await service.dispose();
@@ -535,7 +536,7 @@ async function rawWindows(dataPath, buffer, samples) {
             assert.strictEqual(decoded.length, 8);
             assert.strictEqual(decoded[1].status, "noData");
             assert.strictEqual(decoded[0].source, "mixed");
-            assert.ok(decoded[0].magnitudes instanceof Float64Array);
+            assert.ok(decoded[0].magnitudes instanceof Float32Array);
             assert.strictEqual(decoded[0].peaks[0].bin, 30);
             const archive = (await request({}, frozen.snapshotId)).series[0];
             assert.strictEqual(archive.source, "archive");
@@ -814,6 +815,92 @@ async function rawWindows(dataPath, buffer, samples) {
                 }
 
                 if (!heterogeneous) {
+                    // Verify decodeUniformChunk (mixed i32/f32 kinds), omitFullPresent, zero-copy handoff, and allocFloat64.
+                    const cleanPath = path.join(batchDir, "clean-uniform.bin");
+                    const cleanEnc = new ArchiveEncoder();
+                    const cleanItems = [
+                        { name: "f", type: "f32", address: 0x20001000 },
+                        { name: "i", type: "i32", address: 0x20001004 },
+                        { name: "m", type: "f32", address: 0x20001008 },
+                        { name: "inf", type: "f32", address: 0x2000100c }
+                    ];
+                    const cleanIds = cleanItems.map((it) =>
+                        JSON.stringify([it.type, it.address, it.bitOffset, it.bitSize])
+                    );
+                    const cleanParts = [FILE_HEADER];
+                    for (let i = 0; i < 400; i++) {
+                        // Cross exact integers 0 and 1 on f32 channel so kindMasks mixes kind=1 (i32) and kind=2 (f32).
+                        const fv = i % 20 === 0 ? 0 : i % 20 === 10 ? 1 : Math.fround(Math.sin(i / 7));
+                        cleanParts.push(
+                            cleanEnc.encodeRow({
+                                scope: "p",
+                                generation: 0,
+                                t: i + 1,
+                                values: [
+                                    { key: "f [f32]", text: String(fv), identity: cleanIds[0] },
+                                    { key: "i [i32]", text: String(i - 200), identity: cleanIds[1] },
+                                    { key: "m [f32]", text: i === 123 ? null : String(fv), identity: cleanIds[2] },
+                                    {
+                                        key: "inf [f32]",
+                                        text: i === 123 ? "Infinity" : String(Math.fround(Math.sin(i / 7) + 0.25)),
+                                        identity: cleanIds[3]
+                                    }
+                                ]
+                            })
+                        );
+                    }
+                    const cleanBuf = Buffer.concat(cleanParts);
+                    await fs.writeFile(cleanPath, cleanBuf);
+                    const cleanStore = new ArchiveChartHistoryStore({ archive: { bucketSize: 32 } });
+                    cleanStore.configure("p", cleanItems, 0);
+                    await cleanStore.archiveProgress({ dataPath: cleanPath, bytes: cleanBuf.length });
+                    let pooledAllocs = 0;
+                    const compact = await cleanStore.archiveRawRange(
+                        "p",
+                        ["f", "i", "m", "inf"],
+                        { min: 1, max: 400 },
+                        {
+                            maxPoints: 400,
+                            omitFullPresent: true,
+                            allocFloat64: (n) => {
+                                pooledAllocs++;
+                                return new Float64Array(n);
+                            }
+                        }
+                    );
+                    assert(pooledAllocs >= 8, "archiveRawRange should allocate via allocFloat64");
+                    assert.strictEqual(compact.series[0].present, null, "complete mixed i32/f32 channel omits present");
+                    assert.strictEqual(compact.series[1].present, null, "complete i32 channel omits present");
+                    assert.strictEqual(
+                        compact.series[0].times.byteOffset,
+                        0,
+                        "pure-archive handoff keeps byteOffset 0"
+                    );
+                    assert.strictEqual(compact.series[0].values[0], 0);
+                    assert.strictEqual(compact.series[0].values[10], 1);
+                    assert.strictEqual(compact.series[1].values[0], -200);
+                    assert.ok(
+                        compact.series[2].present instanceof Uint8Array,
+                        "missing-sample channel materializes present"
+                    );
+                    assert.strictEqual(compact.series[2].present[123], 0);
+                    assert.strictEqual(compact.series[2].present[122], 1);
+                    assert.strictEqual(compact.series[2].present[124], 1);
+                    // Also verify single-channel and multi-channel uniform f32 chunk with mid-chunk Infinity + omitFullPresent.
+                    const infOnly = await cleanStore.archiveRawRange(
+                        "p",
+                        ["inf"],
+                        { min: 1, max: 400 },
+                        { maxPoints: 400, omitFullPresent: true }
+                    );
+                    for (const ch of [compact.series[3], infOnly.series[0]]) {
+                        assert.ok(ch.present instanceof Uint8Array, "mid-chunk Infinity materializes present");
+                        assert.strictEqual(ch.present[122], 1, "row before Infinity remains present");
+                        assert.strictEqual(ch.present[123], 0, "Infinity row marked missing");
+                        assert.strictEqual(ch.present[124], 1, "row after Infinity in same chunk remains present");
+                        assert.strictEqual(ch.present[399], 1, "tail row remains present");
+                    }
+
                     // Cancellation mid-batch rejects cleanly with CHART_HISTORY_RESTORE_CANCELLED.
                     const origBatch = batchStore.archive.rawBatch.bind(batchStore.archive);
                     let calls = 0;

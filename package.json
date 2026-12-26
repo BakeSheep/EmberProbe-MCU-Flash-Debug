@@ -1457,6 +1457,7 @@
     "dist/buildInfo.json",
     "dist/samplingWorker.js",
     "dist/chartHistoryWorker.js",
+    "dist/fftComputeWorker.js",
     "dist/sampling-timer/**/*",
     "dist/elfWorker.js",
     "dist/rttPanelXterm.js",

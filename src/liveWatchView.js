@@ -71,11 +71,11 @@ ${liveWatchCss}
 <div class="fft-head">
 <strong class="fft-title">FFT</strong>
 <div class="fft-quick">
-<div class="fft-seg" id="fftYMode" role="group" data-i18n-title="lw.fftUnit" data-i18n-aria="lw.fftUnit" title="${tr('lw.fftUnit')}" aria-label="${tr('lw.fftUnit')}"><button type="button" data-value="db" aria-pressed="true">dB</button><button type="button" data-value="linear" aria-pressed="false" data-i18n="lw.fftPeak">${tr('lw.fftPeak')}</button><button type="button" data-value="rms" aria-pressed="false">RMS</button></div>
+<div class="fft-seg" id="fftYMode" role="group" data-i18n-title="lw.fftUnit" data-i18n-aria="lw.fftUnit" title="${tr('lw.fftUnit')}" aria-label="${tr('lw.fftUnit')}"><button type="button" data-value="db" aria-pressed="true">dB</button><button type="button" data-value="dbc" aria-pressed="false">dBc</button><button type="button" data-value="psd" aria-pressed="false">PSD</button><button type="button" data-value="linear" aria-pressed="false" data-i18n="lw.fftPeak">${tr('lw.fftPeak')}</button><button type="button" data-value="rms" aria-pressed="false">RMS</button></div>
 <div class="fft-seg" id="fftXScale" role="group" data-i18n-title="lw.fftScale" data-i18n-aria="lw.fftScale" title="${tr('lw.fftScale')}" aria-label="${tr('lw.fftScale')}"><button type="button" data-value="linear" aria-pressed="true" data-i18n="lw.fftLin">${tr('lw.fftLin')}</button><button type="button" data-value="log" aria-pressed="false" data-i18n="lw.fftLog">${tr('lw.fftLog')}</button></div>
 </div>
 <button type="button" class="fft-focus-btn" id="fftFocusBtn" aria-haspopup="listbox" aria-expanded="false" aria-controls="fftFocusPopup" data-i18n-title="lw.fftFocusChannel" data-i18n-aria="lw.fftFocusChannel" title="${tr('lw.fftFocusChannel')}" aria-label="${tr('lw.fftFocusChannel')}" hidden><span class="fft-focus-dot" aria-hidden="true"></span><span class="fft-focus-name"></span><svg class="fft-focus-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button>
-<div class="fft-telemetry"><span id="fftSummary" class="fft-summary"></span><div id="fftWarnings" class="fft-warnings" role="status" data-i18n-aria="lw.fftWarningsLabel" aria-label="${tr('lw.fftWarningsLabel')}" hidden></div></div>
+<div id="fftActiveChips" class="fft-active-chips" role="group" data-i18n-aria="lw.fftActiveModes" aria-label="${tr('lw.fftActiveModes')}" hidden></div>
 <div class="fft-actions">
 <button type="button" class="fft-icon-btn fft-settings-btn" id="fftSettingsToggle" aria-expanded="false" aria-controls="fftSettingsPopup" data-i18n-title="lw.fftSettings" data-i18n-aria="lw.fftSettings" title="${tr('lw.fftSettings')}" aria-label="${tr('lw.fftSettings')}">${chartSettingsIcon}</button>
 <div class="fft-action-group" role="group">
@@ -85,11 +85,15 @@ ${liveWatchCss}
 </div>
 </div>
 </div>
-<div id="fftMarkerHud" class="fft-marker-hud" hidden></div>
 <div id="fftStage" class="fft-stage">
 <canvas id="fftCanvas" tabindex="0" data-i18n-aria="lw.fftCanvasAria" aria-label="${tr('lw.fftCanvasAria')}"></canvas>
 <div id="fftEmpty" role="status"></div>
 <div id="fftTooltip" class="fft-tooltip" hidden></div>
+</div>
+<div class="fft-telemetry">
+<div id="fftMarkerHud" class="fft-marker-hud" hidden></div>
+<span id="fftSummary" class="fft-summary"></span>
+<div id="fftWarnings" class="fft-warnings" role="status" data-i18n-aria="lw.fftWarningsLabel" aria-label="${tr('lw.fftWarningsLabel')}" hidden></div>
 </div>
 </section></div></section></main>
 <div class="fft-focus-popup" id="fftFocusPopup" role="listbox" aria-labelledby="fftFocusBtn" hidden></div>
@@ -97,12 +101,13 @@ ${liveWatchCss}
 <div class="fft-settings-section"><div class="fft-settings-heading" data-i18n="lw.fftSectionAnalysis">${tr('lw.fftSectionAnalysis')}</div>
 <div class="fft-settings-row"><label for="fftSource" data-i18n="lw.fftSource">${tr('lw.fftSource')}</label><select id="fftSource" data-i18n-aria="lw.fftSource" aria-label="${tr('lw.fftSource')}"><option value="viewport" data-i18n="lw.fftViewport">${tr('lw.fftViewport')}</option><option value="latest" data-i18n="lw.fftLatest">${tr('lw.fftLatest')}</option></select></div>
 <div class="fft-settings-row"><label for="fftSize" data-i18n="lw.fftSize">${tr('lw.fftSize')}</label><select id="fftSize" data-i18n-aria="lw.fftSize" aria-label="${tr('lw.fftSize')}"><option value="auto" data-i18n="lw.fftAuto">${tr('lw.fftAuto')}</option><option value="256">256</option><option value="512">512</option><option value="1024">1024</option><option value="2048">2048</option><option value="4096">4096</option><option value="8192">8192</option><option value="16384">16384</option><option value="32768">32768</option><option value="65536">65536</option></select></div>
-<div class="fft-settings-row"><label for="fftWindow" data-i18n="lw.fftWindow">${tr('lw.fftWindow')}</label><select id="fftWindow" data-i18n-aria="lw.fftWindow" aria-label="${tr('lw.fftWindow')}"><option value="hann">Hann</option><option value="hamming">Hamming</option><option value="blackman">Blackman</option><option value="flattop">Flat top</option><option value="rect" data-i18n="lw.fftRect">${tr('lw.fftRect')}</option></select></div>
+<div class="fft-settings-row"><label for="fftWindow" data-i18n="lw.fftWindow">${tr('lw.fftWindow')}</label><select id="fftWindow" data-i18n-aria="lw.fftWindow" aria-label="${tr('lw.fftWindow')}"><option value="hann">Hann</option><option value="hamming">Hamming</option><option value="blackman">Blackman</option><option value="blackmanharris">Blackman-Harris</option><option value="flattop">Flat top</option><option value="rect" data-i18n="lw.fftRect">${tr('lw.fftRect')}</option></select></div>
 <label class="fft-settings-switch"><span data-i18n="lw.fftDc">${tr('lw.fftDc')}</span><input type="checkbox" class="switch" role="switch" id="fftRemoveDc" checked></label>
 </div>
 <div class="fft-settings-section"><div class="fft-settings-heading" data-i18n="lw.fftSectionTrace">${tr('lw.fftSectionTrace')}</div>
 <div class="fft-settings-row"><label for="fftPeakHold" data-i18n="lw.fftPeakHold">${tr('lw.fftPeakHold')}</label><div class="fft-settings-inline"><select id="fftPeakHold" data-i18n-aria="lw.fftPeakHold" aria-label="${tr('lw.fftPeakHold')}"><option value="off" data-i18n="lw.fftHoldOff">${tr('lw.fftHoldOff')}</option><option value="hold" data-i18n="lw.fftHoldKeep">${tr('lw.fftHoldKeep')}</option><option value="decay" data-i18n="lw.fftHoldDecay">${tr('lw.fftHoldDecay')}</option></select><button type="button" class="secondary fft-clear-hold" id="fftClearHold" data-i18n="lw.fftHoldClear" disabled>${tr('lw.fftHoldClear')}</button></div></div>
 <div class="fft-settings-row"><label for="fftAverage" data-i18n="lw.fftAverage">${tr('lw.fftAverage')}</label><select id="fftAverage" data-i18n-aria="lw.fftAverage" aria-label="${tr('lw.fftAverage')}"><option value="1" data-i18n="lw.fftAvgOff">${tr('lw.fftAvgOff')}</option><option value="4">4×</option><option value="8">8×</option><option value="16">16×</option></select></div>
+<label class="fft-settings-switch" data-i18n-title="lw.fftWelchHint" title="${tr('lw.fftWelchHint')}"><span data-i18n="lw.fftWelch">${tr('lw.fftWelch')}</span><input type="checkbox" class="switch" role="switch" id="fftWelch"></label>
 </div>
 <div class="fft-settings-section"><div class="fft-settings-heading" data-i18n="lw.fftSectionOverlay">${tr('lw.fftSectionOverlay')}</div>
 <label class="fft-settings-switch"><span data-i18n="lw.fftShowPeaks">${tr('lw.fftShowPeaks')}</span><input type="checkbox" class="switch" role="switch" id="fftShowPeaks" checked></label>

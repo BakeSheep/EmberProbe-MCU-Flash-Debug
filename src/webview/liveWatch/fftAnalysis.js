@@ -6,6 +6,49 @@
     const PEAK_HOLD_MODES = Object.freeze(["off", "hold", "decay"]);
     const AVERAGE_COUNTS = Object.freeze([1, 4, 8, 16]);
     const DEFAULT_DECAY_DB_PER_SEC = 8;
+    const WINDOW_ENBW = engine.WINDOW_ENBW;
+
+    function windowEnbw(window) {
+        return WINDOW_ENBW[window] ?? null;
+    }
+
+    function isLogYMode(mode) {
+        return mode === "db" || mode === "dbc" || mode === "psd";
+    }
+
+    function carrierReference(series) {
+        if (!series) return 0;
+        const power = series.displayPower;
+        const mags = power || series.displayMagnitudes || series.magnitudes;
+        if (!mags?.length) return 0;
+        const p0 = series.peaks?.[0];
+        if (p0 && Number.isInteger(p0.bin) && p0.bin >= 0 && p0.bin < mags.length) {
+            const v = power ? Math.sqrt(power[p0.bin]) : mags[p0.bin];
+            if (v > 0) return v;
+        }
+        let best = 0;
+        const start = mags.length > 1 ? 1 : 0;
+        for (let i = start; i < mags.length; i++) {
+            if (mags[i] > best) best = mags[i];
+        }
+        if (best <= 0 && mags.length > 0) best = mags[0];
+        return power ? Math.sqrt(best) : best;
+    }
+
+    function yModeTransform(series, gain, yMode) {
+        const absGain = gain && Number.isFinite(gain) ? Math.abs(gain) : 0;
+        if (yMode === "dbc") {
+            const ref = absGain > 0 ? carrierReference(series) : 0;
+            return { effGain: ref > 0 ? 1 / ref : 0, rms: false, isLogY: true };
+        }
+        if (yMode === "psd") {
+            const bEff = engine.psdBandwidthHz(series);
+            return { effGain: bEff > 0 ? absGain / Math.sqrt(bEff) : 0, rms: true, isLogY: true };
+        }
+        if (yMode === "db") return { effGain: absGain, rms: false, isLogY: true };
+        if (yMode === "rms") return { effGain: absGain, rms: true, isLogY: false };
+        return { effGain: absGain, rms: false, isLogY: false };
+    }
 
     function scalar(value) {
         if (!Number.isFinite(value)) return "—";
@@ -31,7 +74,10 @@
 
     function formatAmplitude(value, mode) {
         if (!Number.isFinite(value)) return "—";
-        return mode === "db" ? scalar(value) + " dB" : scalar(value);
+        if (mode === "db") return scalar(value) + " dB";
+        if (mode === "dbc") return scalar(value) + " dBc";
+        if (mode === "psd") return scalar(value) + " dB/Hz";
+        return scalar(value);
     }
 
     function formatDeltaDb(value) {
@@ -184,18 +230,21 @@
         return points;
     }
 
-    // Single-pass column-inversion summary: computes linear-amplitude extrema per pixel column
-    // (zero Math.log in the bin loop) alongside global amplitude bounds for monotonic autoY.
-    function summarizeCurveColumns(start, end, df, log, mags, gain, rms, xMin, xSpan, padL, pw) {
+    // Single-pass column-inversion summary: computes amplitude (or power when isPower=true) extrema
+    // per pixel column without Math.log in the bin loop alongside bounds for monotonic autoY.
+    function summarizeCurveColumns(start, end, df, log, mags, gain, rms, xMin, xSpan, padL, pw, isPower = false) {
         const count = end - start + 1;
         const gainAbs = gain && Number.isFinite(gain) ? Math.abs(gain) : 0;
         const last = mags.length - 1;
         const invRms = rms ? Math.SQRT1_2 : 1;
         const scaleMid = gainAbs * invRms;
+        const gainScale = isPower ? gainAbs * gainAbs : gainAbs;
+        const midScale = isPower ? scaleMid * scaleMid : scaleMid;
         if (count <= 0) {
             return {
                 direct: true,
                 empty: true,
+                isPower,
                 minAmp: Infinity,
                 maxAmp: -Infinity,
                 rawMax: 0
@@ -211,7 +260,7 @@
             const innerEnd = end === last ? last - 1 : end;
             if (start === 0) {
                 const m = mags[0];
-                const a = m * gainAbs;
+                const a = m * gainScale;
                 if (a < minAmp) minAmp = a;
                 if (a > maxAmp) maxAmp = a;
                 if (m > rawMax) rawMax = m;
@@ -225,14 +274,14 @@
                     else if (m > mx) mx = m;
                 }
                 if (mx > rawMax) rawMax = mx;
-                const aMin = mn * scaleMid,
-                    aMax = mx * scaleMid;
+                const aMin = mn * midScale,
+                    aMax = mx * midScale;
                 if (aMin < minAmp) minAmp = aMin;
                 if (aMax > maxAmp) maxAmp = aMax;
             }
             if (end === last && end > start) {
                 const m = mags[last];
-                const a = m * gainAbs;
+                const a = m * gainScale;
                 if (a < minAmp) minAmp = a;
                 if (a > maxAmp) maxAmp = a;
                 if (m > rawMax) rawMax = m;
@@ -240,13 +289,14 @@
             return {
                 direct: true,
                 empty: false,
+                isPower,
                 start,
                 end,
                 df,
                 log,
                 mags,
-                gainAbs,
-                scaleMid,
+                gainAbs: gainScale,
+                scaleMid: midScale,
                 last,
                 xMin,
                 xScale,
@@ -268,6 +318,10 @@
         const dfXScale = df * xScale;
         const xOffset = -xMin * xScale;
         const invDf = 1 / df;
+        const stepRatio = log ? 10 ** (1 / xScale) : 0;
+        let prevCol = -2;
+        let nextBin = 0;
+        let reanchor = 0;
 
         while (i <= end) {
             const b0 = i;
@@ -276,17 +330,26 @@
                 if (b0 === 0) {
                     b1 = 0;
                     colX = -Infinity;
+                    prevCol = -2;
                 } else {
                     const pos0 = Math.log10(b0 * df);
                     const rel0 = (pos0 - xMin) * xScale;
                     const col = Math.floor(rel0);
                     colX = padL + rel0;
-                    const nextFreq = 10 ** (xMin + (col + 1) / xScale);
-                    b1 = Math.floor(nextFreq * invDf);
+                    if (col === prevCol + 1 && ++reanchor < 64) {
+                        nextBin *= stepRatio;
+                    } else {
+                        nextBin = 10 ** (xMin + (col + 1) / xScale) * invDf;
+                        reanchor = 0;
+                    }
+                    prevCol = col;
+                    b1 = Math.floor(nextBin);
                     if (b1 < b0) b1 = b0;
                     if (b1 > end) b1 = end;
-                    while (b1 < end && Math.floor((Math.log10((b1 + 1) * df) - xMin) * xScale) === col) b1++;
-                    while (b1 > b0 && Math.floor((Math.log10(b1 * df) - xMin) * xScale) > col) b1--;
+                    if (Math.abs(b1 + 1 - nextBin) <= 1e-8 || Math.abs(b1 - nextBin) <= 1e-8) {
+                        while (b1 < end && Math.floor((Math.log10((b1 + 1) * df) - xMin) * xScale) === col) b1++;
+                        while (b1 > b0 && Math.floor((Math.log10(b1 * df) - xMin) * xScale) > col) b1--;
+                    }
                 }
             } else {
                 const rel0 = b0 * dfXScale + xOffset;
@@ -310,20 +373,20 @@
                     else if (m > mx) mx = m;
                 }
                 if (mx > rawMax) rawMax = mx;
-                firstAmp = m0 * scaleMid;
-                cMinAmp = mn * scaleMid;
-                cMaxAmp = mx * scaleMid;
-                lastAmp = mags[b1] * scaleMid;
+                firstAmp = m0 * midScale;
+                cMinAmp = mn * midScale;
+                cMaxAmp = mx * midScale;
+                lastAmp = mags[b1] * midScale;
             } else {
                 const m0 = mags[b0];
-                const a0 = m0 * (b0 === 0 || b0 === last ? gainAbs : scaleMid);
+                const a0 = m0 * (b0 === 0 || b0 === last ? gainScale : midScale);
                 let mnA = a0,
                     mxA = a0,
                     mxR = m0;
                 for (let k = b0 + 1; k <= b1; k++) {
                     const m = mags[k];
                     if (m > mxR) mxR = m;
-                    const a = m * (k === last ? gainAbs : scaleMid);
+                    const a = m * (k === last ? gainScale : midScale);
                     if (a < mnA) mnA = a;
                     else if (a > mxA) mxA = a;
                 }
@@ -331,7 +394,7 @@
                 firstAmp = a0;
                 cMinAmp = mnA;
                 cMaxAmp = mxA;
-                lastAmp = b1 === b0 ? a0 : mags[b1] * (b1 === last ? gainAbs : scaleMid);
+                lastAmp = b1 === b0 ? a0 : mags[b1] * (b1 === last ? gainScale : midScale);
             }
 
             if (cMinAmp < minAmp) minAmp = cMinAmp;
@@ -348,6 +411,7 @@
         return {
             direct: false,
             empty: false,
+            isPower,
             cols,
             colLen: cOffset,
             minAmp,
@@ -359,6 +423,8 @@
     function projectColumnSummary(summary, db, floorDb, yMax, ySpan, padT, ph) {
         if (!summary || summary.empty) return new Float64Array(0);
         const yScale = ph / ySpan;
+        const isPower = !!summary.isPower;
+        const dbScale = isPower ? 10 : 20;
         if (summary.direct) {
             const { start, end, df, log, mags, gainAbs, scaleMid, last, xMin, xScale, padL } = summary;
             const out = new Float64Array((end - start + 1) * 2);
@@ -366,8 +432,14 @@
             for (let i = start; i <= end; i++) {
                 const f = i * df;
                 const pos = log ? Math.log10(f) : f;
-                const amp = mags[i] * (i === 0 || i === last ? gainAbs : scaleMid);
-                const val = db ? (amp > 0 ? Math.max(floorDb, 20 * Math.log10(amp)) : floorDb) : amp;
+                const raw = mags[i] * (i === 0 || i === last ? gainAbs : scaleMid);
+                const val = db
+                    ? raw > 0
+                        ? Math.max(floorDb, dbScale * Math.log10(raw))
+                        : floorDb
+                    : isPower
+                      ? Math.sqrt(raw)
+                      : raw;
                 out[o++] = padL + (pos - xMin) * xScale;
                 out[o++] = padT + (yMax - val) * yScale;
             }
@@ -377,17 +449,44 @@
         const out = new Float64Array((colLen / 5) * 8);
         let o = 0;
         if (db) {
+            const toY = (a) => padT + (yMax - (a > 0 ? Math.max(floorDb, dbScale * Math.log10(a)) : floorDb)) * yScale;
             for (let c = 0; c < colLen; c += 5) {
                 const colX = cols[c];
                 const a0 = cols[c + 1],
                     aMin = cols[c + 2],
                     aMax = cols[c + 3],
                     aLast = cols[c + 4];
-                const firstY = padT + (yMax - (a0 > 0 ? Math.max(floorDb, 20 * Math.log10(a0)) : floorDb)) * yScale;
-                const minY = padT + (yMax - (aMax > 0 ? Math.max(floorDb, 20 * Math.log10(aMax)) : floorDb)) * yScale;
-                const maxY = padT + (yMax - (aMin > 0 ? Math.max(floorDb, 20 * Math.log10(aMin)) : floorDb)) * yScale;
-                const lastY =
-                    padT + (yMax - (aLast > 0 ? Math.max(floorDb, 20 * Math.log10(aLast)) : floorDb)) * yScale;
+                const firstY = toY(a0);
+                const minY = aMax === a0 ? firstY : toY(aMax);
+                const maxY = aMin === a0 ? firstY : aMin === aMax ? minY : toY(aMin);
+                const lastY = aLast === a0 ? firstY : aLast === aMax ? minY : aLast === aMin ? maxY : toY(aLast);
+                out[o++] = colX;
+                out[o++] = firstY;
+                if (minY !== firstY) {
+                    out[o++] = colX;
+                    out[o++] = minY;
+                }
+                if (maxY !== minY && maxY !== firstY) {
+                    out[o++] = colX;
+                    out[o++] = maxY;
+                }
+                if (lastY !== out[o - 1]) {
+                    out[o++] = colX;
+                    out[o++] = lastY;
+                }
+            }
+        } else if (isPower) {
+            const toY = (p) => padT + (yMax - Math.sqrt(p)) * yScale;
+            for (let c = 0; c < colLen; c += 5) {
+                const colX = cols[c];
+                const p0 = cols[c + 1],
+                    pMin = cols[c + 2],
+                    pMax = cols[c + 3],
+                    pLast = cols[c + 4];
+                const firstY = toY(p0);
+                const minY = pMax === p0 ? firstY : toY(pMax);
+                const maxY = pMin === p0 ? firstY : pMin === pMax ? minY : toY(pMin);
+                const lastY = pLast === p0 ? firstY : pLast === pMax ? minY : pLast === pMin ? maxY : toY(pLast);
                 out[o++] = colX;
                 out[o++] = firstY;
                 if (minY !== firstY) {
@@ -454,6 +553,10 @@
 
     const detectPeaks = engine.detectPeaks;
 
+    function detectPeaksFromPower(power, df, maxPeaks = 3, opts = null) {
+        return detectPeaks(power, df, maxPeaks, { ...(opts || {}), isPower: true });
+    }
+
     function createTraceAccumulator(clock = Date) {
         const entries = new Map();
 
@@ -462,26 +565,37 @@
             else entries.delete(name);
         }
 
-        function decayFactor(dtSec, decayDbPerSec) {
+        function decayFactor(dtSec, decayDbPerSec, power = false) {
             if (!Number.isFinite(dtSec) || dtSec <= 0) return 1;
             const rate = Number.isFinite(decayDbPerSec) && decayDbPerSec > 0 ? decayDbPerSec : DEFAULT_DECAY_DB_PER_SEC;
-            return 10 ** ((-rate * dtSec) / 20);
+            return 10 ** ((-rate * dtSec) / (power ? 10 : 20));
         }
 
-        function decay(peakHoldMode, decayDbPerSec = DEFAULT_DECAY_DB_PER_SEC) {
-            if (peakHoldMode !== "decay") return false;
-            const now = clock.now();
+        function decayEntry(entry, now, peakHoldMode, decayDbPerSec) {
+            if (peakHoldMode !== "decay" || (!entry.peak && !entry.peakPower)) return false;
+            const dt = (now - entry.peakUpdatedAt) / 1000;
+            if (dt <= 0) return false;
+            entry.peakUpdatedAt = now;
             let changed = false;
-            for (const entry of entries.values()) {
-                if (!entry.peak) continue;
-                const dt = (now - entry.updatedAt) / 1000;
-                if (dt <= 0) continue;
-                const factor = decayFactor(dt, decayDbPerSec);
-                entry.updatedAt = now;
-                const peak = entry.peak;
-                const lastDisplay = entry.lastDisplay;
+            if (entry.peakPower) {
+                const factor = decayFactor(dt, decayDbPerSec, true);
+                const peak = entry.peakPower;
+                const floorArr = entry.avgPower;
                 for (let i = 0; i < peak.length; i++) {
-                    const floor = lastDisplay ? lastDisplay[i] : 0;
+                    const floor = floorArr ? floorArr[i] : 0;
+                    let next = Math.max(floor, peak[i] * factor);
+                    if (next <= Math.max(floor * (1 + 2e-6), 1e-24)) next = floor;
+                    if (next !== peak[i]) {
+                        peak[i] = next;
+                        changed = true;
+                    }
+                }
+            } else if (entry.peak) {
+                const factor = decayFactor(dt, decayDbPerSec, false);
+                const peak = entry.peak;
+                const floorArr = entry.lastDisplay;
+                for (let i = 0; i < peak.length; i++) {
+                    const floor = floorArr ? floorArr[i] : 0;
                     let next = Math.max(floor, peak[i] * factor);
                     if (next <= Math.max(floor * (1 + 1e-6), 1e-12)) next = floor;
                     if (next !== peak[i]) {
@@ -490,7 +604,51 @@
                     }
                 }
             }
+            if (changed) entry.peakVersion++;
             return changed;
+        }
+
+        function decay(peakHoldMode, decayDbPerSec = DEFAULT_DECAY_DB_PER_SEC, targetName) {
+            if (peakHoldMode !== "decay") return false;
+            const now = clock.now();
+            if (targetName !== undefined) {
+                const entry = entries.get(targetName);
+                return entry ? decayEntry(entry, now, peakHoldMode, decayDbPerSec) : false;
+            }
+            let changed = false;
+            for (const entry of entries.values()) {
+                if (decayEntry(entry, now, peakHoldMode, decayDbPerSec)) changed = true;
+            }
+            return changed;
+        }
+
+        function materializeAmplitude(power, cacheKey, versionKey, entry) {
+            if (!power) return null;
+            if (entry[cacheKey] && entry[cacheKey].length === power.length && entry[versionKey] === entry.powerVersion)
+                return entry[cacheKey];
+            const OutCtor = entry.isF32 ? Float32Array : Float64Array;
+            let out = entry[cacheKey];
+            if (!out || out.length !== power.length) out = entry[cacheKey] = new OutCtor(power.length);
+            for (let i = 0; i < power.length; i++) out[i] = Math.sqrt(power[i]);
+            entry[versionKey] = entry.powerVersion;
+            return out;
+        }
+
+        function materializePeakAmplitude(entry) {
+            const power = entry.peakPower;
+            if (!power) return entry.peak;
+            if (
+                entry.peakDisplay &&
+                entry.peakDisplay.length === power.length &&
+                entry.peakDisplayVersion === entry.peakVersion
+            )
+                return entry.peakDisplay;
+            const OutCtor = entry.isF32 ? Float32Array : Float64Array;
+            let out = entry.peakDisplay;
+            if (!out || out.length !== power.length) out = entry.peakDisplay = new OutCtor(power.length);
+            for (let i = 0; i < power.length; i++) out[i] = Math.sqrt(power[i]);
+            entry.peakDisplayVersion = entry.peakVersion;
+            return out;
         }
 
         // Compare to the grid that actually owns the history, not just the
@@ -502,13 +660,26 @@
             // Preserve narrow held peaks when several old bins map to one bin.
             if (entry.peak) {
                 const oldPeak = entry.peak;
-                const peak = new Float64Array(len);
+                const PeakCtor = entry.isF32 ? Float32Array : Float64Array;
+                const peak = new PeakCtor(len);
                 const invRatio = 1 / ratio;
                 for (let i = 0; i < len; i++) {
                     const j = Math.round(i * invRatio);
                     if (j < len && oldPeak[i] > peak[j]) peak[j] = oldPeak[i];
                 }
                 entry.peak = peak;
+                entry.peakVersion++;
+            }
+            if (entry.peakPower) {
+                const oldPeak = entry.peakPower;
+                const peak = new Float64Array(len);
+                const invRatio = 1 / ratio;
+                for (let i = 0; i < len; i++) {
+                    const j = Math.round(i * invRatio);
+                    if (j < len && oldPeak[i] > peak[j]) peak[j] = oldPeak[i];
+                }
+                entry.peakPower = peak;
+                entry.peakVersion++;
             }
             if (entry.avgPower) {
                 const power = entry.avgPower;
@@ -521,6 +692,7 @@
                     else next[i] = power[lo] + (power[lo + 1] - power[lo]) * (pos - lo);
                 }
                 entry.avgPower = next;
+                entry.powerVersion++;
             }
             entry.df = df;
             return true;
@@ -532,10 +704,20 @@
             if (averageCount === 1 && peakHoldMode === "off") {
                 entries.clear();
                 return seriesList.map((s) =>
-                    s?.status === "ok" ? { ...s, displayMagnitudes: s.magnitudes, peakHoldMagnitudes: null } : s
+                    s?.status === "ok"
+                        ? {
+                              ...s,
+                              displayMagnitudes: s.magnitudes,
+                              displayPower: null,
+                              peakHoldMagnitudes: null,
+                              peakHoldPower: null,
+                              peakHoldVersion: 0
+                          }
+                        : s
                 );
             }
             const decayDbPerSec = config.decayDbPerSec ?? DEFAULT_DECAY_DB_PER_SEC;
+            const focusedName = config.focusedName;
             const now = clock.now();
             const seen = new Set();
 
@@ -543,7 +725,18 @@
                 if (!s || s.status !== "ok" || !s.magnitudes) return s;
                 seen.add(s.name);
                 const len = s.magnitudes.length;
-                const key = [s.fftSize, s.window, s.removeDc, config.sourceMode || "viewport", len].join("|");
+                const isF32 = s.magnitudes instanceof Float32Array;
+                const OutCtor = isF32 ? Float32Array : Float64Array;
+                const isWelch = s.welchSegments > 1;
+                const key = [
+                    s.fftSize,
+                    s.window,
+                    s.removeDc,
+                    config.sourceMode || "viewport",
+                    len,
+                    isF32 ? "f32" : "f64",
+                    isWelch ? "w" + s.welchSegments : "1"
+                ].join("|");
                 const range = s.analysisRange;
                 let entry = entries.get(s.name);
                 if (
@@ -556,74 +749,173 @@
                 ) {
                     entry = {
                         key,
+                        isF32,
                         df: s.df,
                         range: null,
+                        sampleCount: 0,
                         avgPower: null,
                         display: null,
+                        displayVersion: -1,
+                        powerVersion: 0,
                         peak: null,
+                        peakPower: null,
+                        peakDisplay: null,
+                        peakDisplayVersion: -1,
+                        peakVersion: 0,
                         lastDisplay: null,
                         count: 0,
-                        updatedAt: now
+                        updatedAt: now,
+                        peakUpdatedAt: now
                     };
                     entries.set(s.name, entry);
                 }
                 const duplicate =
-                    entry.lastDisplay &&
+                    (entry.lastDisplay || entry.avgPower) &&
                     (config.replay ||
                         (range &&
                             entry.range &&
                             range.min === entry.range.min &&
                             range.max === entry.range.max &&
                             s.sampleCount === entry.sampleCount));
-                const dt = duplicate ? 0 : Math.max(0, (now - entry.updatedAt) / 1000);
                 if (!duplicate) {
                     entry.updatedAt = now;
                     entry.range = range;
                     entry.sampleCount = s.sampleCount;
                 }
 
-                let displayMagnitudes;
-                if (duplicate && averageCount > 1 && entry.count) {
-                    displayMagnitudes = entry.display;
-                } else if (averageCount > 1) {
-                    entry.avgPower ??= new Float64Array(len);
-                    entry.display ??= new Float64Array(len);
-                    entry.count++;
-                    const mags = s.magnitudes;
-                    const avgPower = entry.avgPower;
-                    const display = entry.display;
-                    if (entry.count === 1) {
-                        display.set(mags);
-                        for (let i = 0; i < len; i++) {
-                            const m = mags[i];
-                            avgPower[i] = m * m;
+                if (averageCount > 1 && !isWelch) {
+                    if (entry.peak && !entry.peakPower) {
+                        const pp = new Float64Array(len);
+                        for (let i = 0; i < len; i++) pp[i] = entry.peak[i] * entry.peak[i];
+                        entry.peakPower = pp;
+                        entry.peak = null;
+                    }
+                    if (!duplicate || !entry.avgPower) {
+                        entry.avgPower ??= new Float64Array(len);
+                        entry.count++;
+                        const mags = s.magnitudes;
+                        const avgPower = entry.avgPower;
+                        if (entry.count === 1) {
+                            for (let i = 0; i < len; i++) {
+                                const m = mags[i];
+                                avgPower[i] = m * m;
+                            }
+                        } else {
+                            const effectiveN = Math.min(entry.count, averageCount);
+                            const alpha = 2 / (effectiveN + 1);
+                            const oneMinusAlpha = 1 - alpha;
+                            for (let i = 0; i < len; i++) {
+                                const m = mags[i];
+                                avgPower[i] = avgPower[i] * oneMinusAlpha + alpha * m * m;
+                            }
+                        }
+                        entry.powerVersion++;
+                    }
+                    entry.lastDisplay = null;
+
+                    if (peakHoldMode !== "off") {
+                        const avgPower = entry.avgPower;
+                        if (!entry.peakPower || entry.peakPower.length !== len) {
+                            entry.peakPower = new Float64Array(avgPower);
+                            entry.peakUpdatedAt = now;
+                            entry.peakVersion++;
+                        } else if (!duplicate) {
+                            const peakDt = Math.max(0, (now - entry.peakUpdatedAt) / 1000);
+                            entry.peakUpdatedAt = now;
+                            const peak = entry.peakPower;
+                            if (peakHoldMode === "decay") {
+                                const factor = decayFactor(peakDt, decayDbPerSec, true);
+                                for (let i = 0; i < len; i++) {
+                                    const decayed = peak[i] * factor;
+                                    const p = avgPower[i];
+                                    peak[i] = decayed > p ? decayed : p;
+                                }
+                            } else {
+                                for (let i = 0; i < len; i++) {
+                                    const p = avgPower[i];
+                                    if (p > peak[i]) peak[i] = p;
+                                }
+                            }
+                            entry.peakVersion++;
+                        } else if (peakHoldMode === "decay") {
+                            decayEntry(entry, now, peakHoldMode, decayDbPerSec);
                         }
                     } else {
-                        const effectiveN = Math.min(entry.count, averageCount);
-                        const alpha = 2 / (effectiveN + 1);
-                        const oneMinusAlpha = 1 - alpha;
-                        for (let i = 0; i < len; i++) {
-                            const m = mags[i];
-                            const next = avgPower[i] * oneMinusAlpha + alpha * m * m;
-                            avgPower[i] = next;
-                            display[i] = Math.sqrt(next);
-                        }
+                        entry.peakPower = null;
+                        entry.peak = null;
                     }
-                    displayMagnitudes = display;
-                } else {
-                    entry.count = 0;
-                    displayMagnitudes = s.magnitudes;
+
+                    const capturedPowerVersion = entry.powerVersion;
+                    const peakOpts = {
+                        window: s.window,
+                        zeroPadRatio: s.sampleCount > 0 && s.fftSize > s.sampleCount ? s.fftSize / s.sampleCount : 1
+                    };
+                    const eagerPeaks =
+                        focusedName === undefined || s.name === focusedName
+                            ? detectPeaksFromPower(entry.avgPower, s.df, 3, peakOpts)
+                            : null;
+                    let cachedPeaks = eagerPeaks;
+                    const item = {
+                        ...s,
+                        displayPower: entry.avgPower,
+                        powerVersion: capturedPowerVersion,
+                        peakHoldPower: peakHoldMode !== "off" ? entry.peakPower : null
+                    };
+                    Object.defineProperties(item, {
+                        displayMagnitudes: {
+                            enumerable: true,
+                            configurable: true,
+                            get: () => materializeAmplitude(entry.avgPower, "display", "displayVersion", entry)
+                        },
+                        peakHoldMagnitudes: {
+                            enumerable: true,
+                            configurable: true,
+                            get: () => (peakHoldMode !== "off" ? materializePeakAmplitude(entry) : null)
+                        },
+                        peakHoldVersion: {
+                            enumerable: true,
+                            configurable: true,
+                            get: () => entry.peakVersion
+                        },
+                        peaks: {
+                            enumerable: true,
+                            configurable: true,
+                            get: () => {
+                                if (!cachedPeaks) {
+                                    cachedPeaks =
+                                        entry.avgPower && entry.powerVersion === capturedPowerVersion
+                                            ? detectPeaksFromPower(entry.avgPower, s.df, 3, peakOpts)
+                                            : s.peaks;
+                                }
+                                return cachedPeaks;
+                            }
+                        }
+                    });
+                    return item;
                 }
+
+                if (entry.peakPower && !entry.peak) {
+                    const pk = new OutCtor(len);
+                    for (let i = 0; i < len; i++) pk[i] = Math.sqrt(entry.peakPower[i]);
+                    entry.peak = pk;
+                    entry.peakPower = null;
+                }
+                entry.count = 0;
+                entry.avgPower = null;
+                const displayMagnitudes = s.magnitudes;
                 entry.lastDisplay = displayMagnitudes;
 
-                let peakHoldMagnitudes = null;
                 if (peakHoldMode !== "off") {
                     if (!entry.peak || entry.peak.length !== len) {
-                        entry.peak = new Float64Array(displayMagnitudes);
+                        entry.peak = new OutCtor(displayMagnitudes);
+                        entry.peakUpdatedAt = now;
+                        entry.peakVersion++;
                     } else if (!duplicate) {
+                        const peakDt = Math.max(0, (now - entry.peakUpdatedAt) / 1000);
+                        entry.peakUpdatedAt = now;
                         const peak = entry.peak;
                         if (peakHoldMode === "decay") {
-                            const factor = decayFactor(dt, decayDbPerSec);
+                            const factor = decayFactor(peakDt, decayDbPerSec, false);
                             for (let i = 0; i < len; i++) {
                                 const decayed = peak[i] * factor;
                                 const d = displayMagnitudes[i];
@@ -635,14 +927,28 @@
                                 if (d > peak[i]) peak[i] = d;
                             }
                         }
+                        entry.peakVersion++;
+                    } else if (peakHoldMode === "decay") {
+                        decayEntry(entry, now, peakHoldMode, decayDbPerSec);
                     }
-                    peakHoldMagnitudes = entry.peak;
                 } else {
                     entry.peak = null;
+                    entry.peakPower = null;
                 }
 
-                const peaks = averageCount > 1 ? detectPeaks(displayMagnitudes, s.df) : s.peaks;
-                return { ...s, displayMagnitudes, peakHoldMagnitudes, peaks };
+                const item = {
+                    ...s,
+                    displayMagnitudes,
+                    displayPower: null,
+                    peakHoldMagnitudes: peakHoldMode !== "off" ? entry.peak : null,
+                    peakHoldPower: null
+                };
+                Object.defineProperty(item, "peakHoldVersion", {
+                    enumerable: true,
+                    configurable: true,
+                    get: () => entry.peakVersion
+                });
+                return item;
             });
 
             for (const name of [...entries.keys()]) {
@@ -652,15 +958,22 @@
         }
 
         function clearHold() {
-            for (const entry of entries.values()) entry.peak = null;
+            for (const entry of entries.values()) {
+                entry.peak = null;
+                entry.peakPower = null;
+                entry.peakDisplay = null;
+                entry.peakVersion++;
+            }
         }
 
         return { update, decay, reset, clearHold };
     }
 
     function snapBin(series, rawFreqHz, xRange, plotWidth, log, snapPx = 8, precomputedMax) {
-        const mags = series?.displayMagnitudes || series?.magnitudes;
+        const power = series?.displayPower;
+        const mags = power || series?.displayMagnitudes || series?.magnitudes;
         if (!mags || !mags.length || !series.df || !xRange || !plotWidth) return null;
+        const isPower = !!power;
         const minBin = log ? 1 : 0;
         const maxBin = mags.length - 1;
         const nearest = Math.max(minBin, Math.min(maxBin, Math.round(rawFreqHz / series.df)));
@@ -681,7 +994,7 @@
                 if (mags[i] > globalMax) globalMax = mags[i];
             }
         }
-        const minPeak = Math.max(1e-12, globalMax * 1e-4);
+        const minPeak = isPower ? Math.max(1e-24, globalMax * 1e-8) : Math.max(1e-12, globalMax * 1e-4);
         let best = nearest;
         let bestVal = mags[nearest];
         for (let b = loBin; b <= hiBin; b++) {
@@ -697,9 +1010,10 @@
             (best === minBin || bestVal >= mags[best - 1]) &&
             (best === maxBin || bestVal >= mags[best + 1]);
         const pos = project(best * series.df);
+        const ratioGate = isPower ? 1.44 : 1.2;
         const snapped =
             isLocalPeak &&
-            bestVal > Math.max(minPeak, mags[nearest] * 1.2) &&
+            bestVal > Math.max(minPeak, mags[nearest] * ratioGate) &&
             pos >= xRange.min &&
             pos <= xRange.max &&
             Math.abs(pos - cursorPos) <= deltaPos;
@@ -711,6 +1025,78 @@
         const first = log ? 1 : 0;
         if (freqHz < first * series.df * (1 - 1e-12) || freqHz > series.nyquistHz * (1 + 1e-12)) return null;
         return Math.max(first, Math.min(series.magnitudes.length - 1, Math.round(freqHz / series.df)));
+    }
+
+    function nearestMarkerIndex(markers, freqHz, log) {
+        if (!Array.isArray(markers) || !markers.length) return -1;
+        const useLog = !!log && freqHz > 0;
+        const targetPos = useLog ? Math.log10(freqHz) : freqHz;
+        let best = 0;
+        let bestDist = Infinity;
+        for (let i = 0; i < markers.length; i++) {
+            const mFreq = markers[i]?.freqHz;
+            if (!Number.isFinite(mFreq)) continue;
+            const dist = useLog && mFreq > 0 ? Math.abs(Math.log10(mFreq) - targetPos) : Math.abs(mFreq - freqHz);
+            if (dist < bestDist) {
+                bestDist = dist;
+                best = i;
+            }
+        }
+        return best;
+    }
+
+    function createViewHistory(limit = 20) {
+        const stack = [];
+        let lastWheelAt = -Infinity;
+
+        function sameRange(a, b) {
+            if (!a && !b) return true;
+            if (!a || !b) return false;
+            return a.min === b.min && a.max === b.max;
+        }
+
+        function sameView(a, b) {
+            return !!a && !!b && a.autoY === b.autoY && sameRange(a.viewX, b.viewX) && sameRange(a.viewY, b.viewY);
+        }
+
+        function clone(view) {
+            return {
+                viewX: view.viewX ? { min: view.viewX.min, max: view.viewX.max } : null,
+                viewY: view.viewY ? { min: view.viewY.min, max: view.viewY.max } : null,
+                autoY: !!view.autoY
+            };
+        }
+
+        function push(view) {
+            const snap = clone(view);
+            if (stack.length && sameView(stack[stack.length - 1], snap)) return false;
+            stack.push(snap);
+            if (stack.length > limit) stack.shift();
+            lastWheelAt = -Infinity;
+            return true;
+        }
+
+        function pushWheel(view, now, coalesceMs = 400) {
+            if (now - lastWheelAt <= coalesceMs) {
+                lastWheelAt = now;
+                return false;
+            }
+            const pushed = push(view);
+            lastWheelAt = now;
+            return pushed;
+        }
+
+        function pop() {
+            lastWheelAt = -Infinity;
+            return stack.pop() || null;
+        }
+
+        function clear() {
+            stack.length = 0;
+            lastWheelAt = -Infinity;
+        }
+
+        return { push, pushWheel, pop, clear, size: () => stack.length };
     }
 
     function computeMarkerDelta(m1, m2) {
@@ -736,10 +1122,54 @@
         return list;
     }
 
+    function formatMarkerReport(focused, displayName, evaluated, yMode) {
+        if (!focused) return "";
+        const lines = [];
+        const rbw = focused.sampleCount > 0 ? focused.sampleRateHz / focused.sampleCount : focused.df;
+        const enbw = windowEnbw(focused.window);
+        const meta = [
+            displayName || focused.name,
+            "f_s " + formatFrequency(focused.sampleRateHz),
+            "Δf " + formatFrequency(focused.df)
+        ];
+        if (focused.welchSegments > 1) meta.push("Welch " + focused.welchSegments + "×");
+        else if (focused.sampleCount < focused.fftSize) meta.push("RBW " + formatFrequency(rbw));
+        if (enbw !== null) meta.push("ENBW " + enbw.toFixed(2) + " bins");
+        meta.push(focused.sampleCount + "/" + focused.fftSize);
+        lines.push(meta.join(" · "));
+        const peaks = (focused.peaks || []).slice(0, 3);
+        if (peaks.length) {
+            lines.push(peaks.map((p, i) => "P" + (i + 1) + " " + formatFrequency(p.freqHz)).join(" · "));
+        }
+        if (Array.isArray(evaluated) && evaluated.length) {
+            const logY = isLogYMode(yMode);
+            const fmtVal = (ev) => (ev.bin === null ? "—" : formatAmplitude(logY ? ev.db : ev.amplitude, yMode));
+            for (let i = 0; i < evaluated.length; i++) {
+                const ev = evaluated[i];
+                lines.push("M" + (i + 1) + " " + formatFrequency(ev.freqHz) + " · " + fmtVal(ev));
+            }
+            if (evaluated.length === 2) {
+                const delta = computeMarkerDelta(evaluated[0], evaluated[1]);
+                const parts = ["Δf " + (delta.df > 0 ? "+" : "") + formatFrequency(delta.df)];
+                if (delta.periodSec !== null) parts.push("(" + formatPeriod(delta.periodSec) + ")");
+                if (delta.ratio !== null && delta.ratio > 0) parts.push(scalar(delta.ratio) + "×");
+                if (logY && delta.dDb !== null) parts.push("Δ " + formatDeltaDb(delta.dDb));
+                else if (delta.dAmp !== null) parts.push("Δ " + (delta.dAmp > 0 ? "+" : "") + scalar(delta.dAmp));
+                lines.push(parts.join(" · "));
+            }
+        }
+        return lines.join("\n");
+    }
+
     return {
         PEAK_HOLD_MODES,
         AVERAGE_COUNTS,
         DEFAULT_DECAY_DB_PER_SEC,
+        WINDOW_ENBW,
+        windowEnbw,
+        isLogYMode,
+        carrierReference,
+        yModeTransform,
         scalar,
         formatFrequency,
         formatPeriod,
@@ -755,10 +1185,14 @@
         projectColumnSummary,
         decimateCurveCoords,
         detectPeaks,
+        detectPeaksFromPower,
         createTraceAccumulator,
         snapBin,
         markerBin,
+        nearestMarkerIndex,
+        createViewHistory,
         computeMarkerDelta,
-        computeHarmonics
+        computeHarmonics,
+        formatMarkerReport
     };
 });

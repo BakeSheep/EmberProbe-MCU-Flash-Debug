@@ -1,5 +1,6 @@
 "use strict";
 const os = require("os");
+const path = require("path");
 const { parentPort, workerData, isMainThread, Worker } = require("worker_threads");
 const { WINDOW_MS } = require("./services/chartHistoryStore");
 const { ArchiveChartHistoryStore } = require("./services/archiveChartHistoryStore");
@@ -10,32 +11,96 @@ const { encodeViewport, encodeFft } = require("./webview/liveWatch/chartTranspor
 const {
     normalizeFftOptions,
     validateFftRange,
-    computeSeriesFft,
+    createFftBatch,
     packChannelForTransfer,
     fftReadLimit,
+    AUTO_MAX_SIZE,
     LIVE_HOLD_MS,
     MIN_FFT_SAMPLES,
     MAX_FFT_SERIES
 } = require("./webview/liveWatch/fftEngine");
 
-const FFT_OFFLOAD_THRESHOLD = 16384;
+const FFT_OFFLOAD_WORKLOAD = 32768;
 const FFT_POOL_IDLE_MS = 30000;
 const FFT_MAX_WORKERS = Math.max(
     1,
     Math.min(4, (typeof os.availableParallelism === "function" ? os.availableParallelism() : os.cpus().length) - 1)
 );
+const FFT_COMPUTE_WORKER_PATH = path.join(__dirname, "fftComputeWorker.js");
+const POOL_MIN_LEN = 8192;
+const POOL_MAX_LEN = 65536;
+const POOL_MAX_BYTES = 16 * 1024 * 1024;
 
-function shouldOffloadFft(channel, opts) {
-    return !!(channel.times && Math.max(channel.times.length, Number(opts.fftSize) || 0) >= FFT_OFFLOAD_THRESHOLD);
+function channelWork(channel, opts) {
+    if (!channel?.times?.length) return 0;
+    const base = Math.max(channel.times.length, Number(opts.fftSize) || 0);
+    return channel.texts?.length > 128 ? base * 2 : base;
+}
+
+function sameFloat64(a, b) {
+    if (a === b) return true;
+    if (!a || !b || a.length !== b.length) return false;
+    const len = a.length;
+    if (!len) return true;
+    if (a[0] !== b[0] || a[len - 1] !== b[len - 1] || a[len >> 1] !== b[len >> 1]) return false;
+    for (let i = 1; i < len - 1; i++) if (a[i] !== b[i]) return false;
+    return true;
+}
+
+// Keep the input readable here if a compute worker exits mid-request. Only owned
+// sample arrays use shared memory, never the history blocks or webview payloads.
+function createFloat64Pool() {
+    const buckets = new Map();
+    let bytes = 0;
+
+    function alloc(length) {
+        if (length >= POOL_MIN_LEN && length <= POOL_MAX_LEN) {
+            const list = buckets.get(length);
+            while (list?.length) {
+                const view = list.pop();
+                bytes -= view.byteLength;
+                if (view.buffer.byteLength === length * 8) return view;
+            }
+        }
+        return new Float64Array(new SharedArrayBuffer(length * Float64Array.BYTES_PER_ELEMENT));
+    }
+
+    function recycleBuffer(ab) {
+        if (!ab || ab.byteLength < POOL_MIN_LEN * 8 || ab.byteLength > POOL_MAX_LEN * 8 || (ab.byteLength & 7) !== 0)
+            return;
+        if (bytes + ab.byteLength > POOL_MAX_BYTES) return;
+        const len = ab.byteLength >>> 3;
+        let list = buckets.get(len);
+        if (!list) buckets.set(len, (list = []));
+        for (let i = 0; i < list.length; i++) if (list[i].buffer === ab) return;
+        list.push(new Float64Array(ab));
+        bytes += ab.byteLength;
+    }
+
+    function recycleChannel(channel) {
+        if (!channel || channel.sharedView) return;
+        if (channel.times instanceof Float64Array && channel.times.byteOffset === 0)
+            recycleBuffer(channel.times.buffer);
+        if (channel.values instanceof Float64Array && channel.values.byteOffset === 0)
+            recycleBuffer(channel.values.buffer);
+    }
+
+    function clear() {
+        buckets.clear();
+        bytes = 0;
+    }
+
+    return { alloc, recycleChannel, clear };
 }
 
 // The history thread must stay available for appends and viewport reads during
-// long transforms. Lazily reuse a bounded compute pool (up to 4 threads),
-// sending only private raw copies and reaping idle threads automatically.
-function createSpectrumProcessor() {
+// long transforms. Lazily reuse a bounded compute pool of lightweight fftComputeWorker
+// threads, sending batched channels with shared timestamps and recycling Float64 buffers.
+function createSpectrumProcessor(pool) {
     const slots = [];
     let nextId = 0;
     let disposed = false;
+    let unavailable = false;
 
     function clearIdle(slot) {
         if (slot.idleTimer) {
@@ -44,13 +109,16 @@ function createSpectrumProcessor() {
         }
     }
 
-    function dropSlot(slot, error) {
+    function dropSlot(slot) {
         const index = slots.indexOf(slot);
         if (index >= 0) slots.splice(index, 1);
         clearIdle(slot);
         const worker = slot.worker;
         slot.worker = null;
-        for (const task of slot.pending.values()) task.reject(error);
+        for (const task of slot.pending.values()) {
+            if (disposed) task.reject(new Error("History closed"));
+            else task.resolve(null);
+        }
         slot.pending.clear();
         if (worker) void worker.terminate();
     }
@@ -59,30 +127,32 @@ function createSpectrumProcessor() {
         clearIdle(slot);
         if (disposed || !slot.worker || slot.pending.size) return;
         slot.idleTimer = setTimeout(() => {
-            if (!slot.pending.size) dropSlot(slot, new Error("FFT worker idle"));
+            if (!slot.pending.size) dropSlot(slot);
         }, FFT_POOL_IDLE_MS);
         slot.idleTimer.unref?.();
     }
 
     function spawnSlot() {
-        const worker = new Worker(__filename, { workerData: { fftOnly: true } });
+        const worker = new Worker(FFT_COMPUTE_WORKER_PATH);
         const slot = { worker, pending: new Map(), idleTimer: null };
         slots.push(slot);
-        worker.on("message", ({ id, result, error }) => {
+        worker.on("message", ({ id, results, error }) => {
             if (slot.worker !== worker) return;
             const task = slot.pending.get(id);
             if (!task) return;
             slot.pending.delete(id);
             armIdle(slot);
             if (error) task.reject(deserializeError(error));
-            else task.resolve(result);
+            else task.resolve(results);
         });
-        worker.on("error", (error) => {
-            if (slot.worker === worker) dropSlot(slot, error);
-        });
-        worker.on("exit", (code) => {
-            if (slot.worker === worker) dropSlot(slot, new Error("FFT worker exited (" + code + ")"));
-        });
+        const failed = () => {
+            if (slot.worker !== worker) return;
+            unavailable = true;
+            dropSlot(slot);
+        };
+        worker.on("error", failed);
+        worker.on("messageerror", failed);
+        worker.on("exit", failed);
         return slot;
     }
 
@@ -96,75 +166,69 @@ function createSpectrumProcessor() {
         return best;
     }
 
-    function prepareTransfer(channel) {
-        let prepared = channel;
-        if (prepared.sharedView) {
-            prepared = {
-                ...prepared,
-                times: new Float64Array(prepared.times),
-                values: new Float64Array(prepared.values),
-                present: prepared.present ? new Uint8Array(prepared.present) : null,
-                gaps: prepared.gaps ? new Uint32Array(prepared.gaps) : new Uint32Array(0),
-                sharedView: false
-            };
+    // A null result signals a transport failure. Computation errors and disposal
+    // remain errors. Don't keep launching broken workers on every live frame.
+    async function computeBatch(channels, opts) {
+        if (disposed) throw new Error("History closed");
+        if (unavailable) return null;
+        let slot;
+        try {
+            slot = pickSlot();
+        } catch {
+            unavailable = true;
+            return null;
         }
-        // Avoid structured-cloning thousands of decimal text tuples across threads.
-        if (prepared.texts?.length > 128) {
-            prepared = packChannelForTransfer(prepared);
-        }
-        const transfer = [prepared.times.buffer, prepared.values.buffer];
-        if (prepared.exactValues) transfer.push(prepared.exactValues.buffer);
-        if (prepared.present) transfer.push(prepared.present.buffer);
-        if (prepared.gaps?.byteLength) transfer.push(prepared.gaps.buffer);
-        return { channel: prepared, transfer };
-    }
-
-    function compute(channel, opts) {
-        if (!shouldOffloadFft(channel, opts)) return computeSeriesFft(channel, opts);
-        if (disposed) return Promise.reject(new Error("History closed"));
-        const slot = pickSlot();
+        const transfer = [];
+        const anchor = channels.find((channel) => channel.times?.length)?.times;
+        const payloads = channels.map((channel) => {
+            let payload = channel;
+            if (channel.texts?.length > 128) {
+                payload = packChannelForTransfer(channel);
+                // Only transfer newly packed data. Retain the original decimal text for fallback.
+                if (payload !== channel) transfer.push(payload.exactValues.buffer);
+            }
+            if (anchor && channel.times !== anchor && sameFloat64(channel.times, anchor))
+                payload = { ...payload, times: anchor };
+            return payload;
+        });
         clearIdle(slot);
         const id = ++nextId;
-        const { channel: payload, transfer } = prepareTransfer(channel);
         return new Promise((resolve, reject) => {
             slot.pending.set(id, { resolve, reject });
             try {
-                slot.worker.postMessage({ id, channel: payload, opts }, transfer);
-            } catch (error) {
-                slot.pending.delete(id);
-                armIdle(slot);
-                reject(error);
+                slot.worker.postMessage({ id, channels: payloads, opts }, transfer);
+            } catch {
+                unavailable = true;
+                dropSlot(slot);
             }
         });
     }
 
     return {
-        compute,
-        shouldOffload: shouldOffloadFft,
-        maxConcurrency: FFT_MAX_WORKERS,
+        computeBatch,
+        pool,
+        get maxConcurrency() {
+            return unavailable ? 0 : FFT_MAX_WORKERS;
+        },
+        get disposed() {
+            return disposed;
+        },
         dispose: () => {
             disposed = true;
-            const error = new Error("History closed");
-            for (const slot of slots.slice()) dropSlot(slot, error);
+            pool.clear();
+            for (const slot of slots.slice()) dropSlot(slot);
         }
     };
 }
 
-function runSpectrumProcessor(port) {
-    port.on("message", ({ id, channel, opts }) => {
-        try {
-            const result = computeSeriesFft(channel, opts);
-            const transfer = "magnitudes" in result ? [result.magnitudes.buffer] : [];
-            port.postMessage({ id, result }, transfer);
-        } catch (error) {
-            port.postMessage({ id, error: serializeError(error) });
-        }
-    });
-}
-
-async function fft(store, processor, scope, names, range, options = {}, snapshotId) {
+async function fft(store, processor, scope, names, range, options = {}, snapshotId, cancelKey, cancelTokens) {
     const opts = normalizeFftOptions(options);
     validateFftRange(range, opts.sourceMode);
+    let cancelToken = 0;
+    if (cancelKey && cancelTokens) {
+        cancelToken = (cancelTokens.get(cancelKey) || 0) + 1;
+        cancelTokens.set(cancelKey, cancelToken);
+    }
     const unique = [...new Set(names)];
     const selected = unique.slice(0, MAX_FFT_SERIES);
     const droppedSeriesCount = unique.length - selected.length;
@@ -176,23 +240,42 @@ async function fft(store, processor, scope, names, range, options = {}, snapshot
     }
     const epoch = store.epochs.get(scope);
     const state = store._source(scope, snapshotId);
-    const readPoints = fftReadLimit(opts);
-    const mayOffload = Math.max(readPoints, Number(opts.fftSize) || 0) >= FFT_OFFLOAD_THRESHOLD;
+    const baseReadPoints = fftReadLimit(opts);
+    // In live viewport + auto mode, avoid reading 2x (32768) samples when the tail 16384 samples
+    // are strictly in memory with zero recorded gaps/missing blocks; retry at 32768 if an implicit gap appears.
+    const speculativeAuto =
+        opts.fftSize === "auto" &&
+        !!opts.autoSizes &&
+        opts.sourceMode === "viewport" &&
+        baseReadPoints > AUTO_MAX_SIZE &&
+        store.hasCleanMemoryTail(scope, selected, range, AUTO_MAX_SIZE, snapshotId);
+    const readPoints = speculativeAuto ? AUTO_MAX_SIZE : baseReadPoints;
+    const estWork = selected.length * Math.max(readPoints, Number(opts.fftSize) || 0);
+    const mayOffload = estWork >= FFT_OFFLOAD_WORKLOAD;
     const budget = { bytes: 0, limitedNames: new Set() };
     const read = (channels, maxPoints, allowSharedView = false) =>
         store.archiveRawRange(
             scope,
             channels,
             range,
-            { maxPoints, omitFullPresent: true, allowSharedView },
+            {
+                maxPoints,
+                omitFullPresent: true,
+                allowSharedView,
+                allocFloat64: allowSharedView ? null : processor.pool.alloc
+            },
             snapshotId,
             budget
         );
-    const raw = await read(selected, readPoints, !mayOffload);
     function check() {
+        if (processor.disposed) throw new Error("History closed");
+        if (cancelKey && cancelTokens && cancelTokens.get(cancelKey) !== cancelToken)
+            throw Object.assign(new Error("Superseded by newer FFT request"), { code: "CHART_FFT_SUPERSEDED" });
         if (store.epochs.get(scope) !== epoch || (snapshotId && store.snapshots.get(snapshotId) !== state))
             throw Object.assign(new Error("History changed during FFT"), { code: "CHART_HISTORY_RESTORE_CANCELLED" });
     }
+    check();
+    const raw = await read(selected, readPoints, !mayOffload);
     check();
     const byName = new Map(raw.series.map((channel) => [channel.name, channel]));
     const jobs = [];
@@ -203,8 +286,7 @@ async function fft(store, processor, scope, names, range, options = {}, snapshot
         const limited = budget.limitedNames.has(name);
         // Suppress only intentional lookback limits, never an I/O or resampling limit.
         const shortRead = readPoints < opts.maxPoints && channel?.truncated && !limited;
-        // Decide before offload transfers the buffers. A longer read can only add
-        // an earlier run or complete a short run cut at the left edge.
+        // A longer read can only add an earlier run or complete a short run cut at the left edge.
         const times = channel?.times;
         const expired =
             opts.live &&
@@ -219,6 +301,30 @@ async function fft(store, processor, scope, names, range, options = {}, snapshot
     }
 
     const series = await computeAll(jobs);
+    // If speculative 16384 auto read encountered an implicit gap or insufficient run, expand to full 32768 lookback.
+    if (speculativeAuto) {
+        const expand = [];
+        for (let i = 0; i < jobs.length; i++) {
+            if (series[i].status !== "ok" || series[i].gapCount > 0) expand.push(i);
+        }
+        if (expand.length) {
+            const expanded = await read(
+                expand.map((i) => jobs[i].name),
+                baseReadPoints
+            );
+            check();
+            const expandedJobs = expanded.series.map((channel) => ({
+                channel:
+                    baseReadPoints < opts.maxPoints && channel.truncated ? { ...channel, truncated: false } : channel
+            }));
+            const expandedResults = await computeAll(expandedJobs);
+            const recovered = new Map(expandedResults.map((result) => [result.name, result]));
+            for (const i of expand) {
+                const result = recovered.get(jobs[i].name);
+                if (result) series[i] = result;
+            }
+        }
+    }
     // Recover broken fixed-size tails together, preserving channel order and the
     // original request budget. Moving windows must not revive stale segments.
     const retry = [];
@@ -243,44 +349,44 @@ async function fft(store, processor, scope, names, range, options = {}, snapshot
     check();
     return { ...raw, series, ...limits };
 
-    async function runJob({ channel }) {
-        check();
-        const result = await processor.compute(channel, opts);
-        check();
-        return result;
-    }
-
-    async function computeAll(jobs) {
-        const anyOffload = jobs.some((job) => job.channel && processor.shouldOffload(job.channel, opts));
-        let series;
-        if (!anyOffload || jobs.length <= 1 || processor.maxConcurrency <= 1) {
-            series = [];
-            for (const job of jobs) {
-                if (series.length) await new Promise((resolve) => setImmediate(resolve));
-                series.push(await runJob(job));
-            }
-        } else {
-            series = new Array(jobs.length);
-            const concurrency = Math.min(jobs.length, processor.maxConcurrency);
-            let cursor = 0;
-            let failed = null;
-            async function workerLoop() {
-                while (!failed) {
-                    const index = cursor++;
-                    if (index >= jobs.length) return;
-                    try {
-                        series[index] = await runJob(jobs[index]);
-                    } catch (error) {
-                        if (!failed) failed = error;
-                        return;
-                    }
-                }
-            }
-            await Promise.all(Array.from({ length: concurrency }, workerLoop));
-            if (failed) throw failed;
+    async function computeAll(batchJobs) {
+        let totalWork = 0;
+        for (let i = 0; i < batchJobs.length; i++) totalWork += channelWork(batchJobs[i].channel, opts);
+        const out = new Array(batchJobs.length);
+        const workerCount =
+            totalWork >= FFT_OFFLOAD_WORKLOAD ? Math.min(batchJobs.length, processor.maxConcurrency) : 0;
+        if (workerCount) {
+            check();
+            const groups = Array.from({ length: workerCount }, (_, index) => {
+                const start = Math.floor((index * batchJobs.length) / workerCount);
+                const end = Math.floor(((index + 1) * batchJobs.length) / workerCount);
+                return { start, channels: batchJobs.slice(start, end).map((job) => job.channel) };
+            });
+            await Promise.all(
+                groups.map(async ({ start, channels }) => {
+                    const results = await processor.computeBatch(channels, opts);
+                    if (results) for (let i = 0; i < channels.length; i++) out[start + i] = results[i];
+                })
+            );
             check();
         }
-        return series;
+        // Only recompute failed groups, using the original read and cancellation
+        // token. Never re-read a moving range or spend the archive budget twice.
+        let batch;
+        for (let i = 0; i < batchJobs.length; i++) {
+            if (out[i]) continue;
+            if (batch) await new Promise((resolve) => setImmediate(resolve));
+            else batch = createFftBatch(opts);
+            check();
+            out[i] = batch.compute(batchJobs[i].channel);
+            check();
+        }
+        // A failed worker may still be terminating. Do not return its shared
+        // inputs to the pool while it could still be reading them.
+        if (!workerCount || processor.maxConcurrency) {
+            for (const job of batchJobs) processor.pool.recycleChannel(job.channel);
+        }
+        return out;
     }
 }
 
@@ -363,7 +469,9 @@ async function restoreHistory(store, request) {
 
 function run(port, options = {}) {
     const store = new ArchiveChartHistoryStore(options);
-    const processor = createSpectrumProcessor();
+    const pool = createFloat64Pool();
+    const processor = createSpectrumProcessor(pool);
+    const cancelTokens = new Map();
     const timers = new Map();
     const update = (scope) => {
         if (timers.has(scope)) return;
@@ -378,7 +486,18 @@ function run(port, options = {}) {
     async function handle({ id, method, args = [] }) {
         try {
             let result;
-            if (method === "fft") result = await fft(store, processor, ...args);
+            if (method === "fft")
+                result = await fft(
+                    store,
+                    processor,
+                    args[0],
+                    args[1],
+                    args[2],
+                    args[3],
+                    args[4],
+                    args[5],
+                    cancelTokens
+                );
             else if (method === "restore") {
                 if (store.retiredArchivePaths?.has(args[0].dataPath))
                     throw Object.assign(new Error("Archive was compacted while restoring history"), {
@@ -415,6 +534,7 @@ function run(port, options = {}) {
                 // An append can evict live blocks belonging to another panel under the shared budget.
                 if (["append", "setBudget", "archiveProgress"].includes(method))
                     for (const scope of store.scopes.keys()) update(scope);
+                if (method === "clear" || method === "remove") pool.clear();
                 if (method === "remove" && timers.has(args[0])) {
                     clearTimeout(timers.get(args[0]));
                     timers.delete(args[0]);
@@ -452,11 +572,11 @@ function run(port, options = {}) {
     });
     port.on("close", () => {
         processor.dispose();
+        cancelTokens.clear();
         for (const timer of timers.values()) clearTimeout(timer);
     });
 }
 if (!isMainThread && require.main === module) {
-    if (workerData?.fftOnly) runSpectrumProcessor(parentPort);
-    else run(parentPort, workerData);
+    run(parentPort, workerData);
 }
 module.exports = { run, restoreHistory };

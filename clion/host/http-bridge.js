@@ -48,26 +48,32 @@ function timingSafeEqualString(a, b) {
     return crypto.timingSafeEqual(ba, bb);
 }
 
-function encodeWsFrame(opcode, payloadBuffer) {
-    const payload = Buffer.isBuffer(payloadBuffer) ? payloadBuffer : Buffer.from(payloadBuffer || "");
-    const length = payload.length;
+const ZERO_PAD = Buffer.alloc(8);
+const SPACE_PAD = Buffer.alloc(8, 0x20);
+
+function encodeWsFrameHeader(opcode, length) {
     let header;
     if (length < 126) {
-        header = Buffer.alloc(2);
+        header = Buffer.allocUnsafe(2);
         header[0] = 0x80 | (opcode & 0x0f);
         header[1] = length;
     } else if (length < 65536) {
-        header = Buffer.alloc(4);
+        header = Buffer.allocUnsafe(4);
         header[0] = 0x80 | (opcode & 0x0f);
         header[1] = 126;
         header.writeUInt16BE(length, 2);
     } else {
-        header = Buffer.alloc(10);
+        header = Buffer.allocUnsafe(10);
         header[0] = 0x80 | (opcode & 0x0f);
         header[1] = 127;
         header.writeBigUInt64BE(BigInt(length), 2);
     }
-    return Buffer.concat([header, payload]);
+    return header;
+}
+
+function encodeWsFrame(opcode, payloadBuffer) {
+    const payload = Buffer.isBuffer(payloadBuffer) ? payloadBuffer : Buffer.from(payloadBuffer || "");
+    return Buffer.concat([encodeWsFrameHeader(opcode, payload.length), payload]);
 }
 
 const BINARY_TYPES = new Set([
@@ -103,6 +109,11 @@ function extractBinary(value, pathSegments, bins, chunks, offsetState, stack) {
             binType === "ArrayBuffer"
                 ? Buffer.from(value)
                 : Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+        const pad = (8 - (offsetState.offset & 7)) & 7;
+        if (pad) {
+            chunks.push(ZERO_PAD.subarray(0, pad));
+            offsetState.offset += pad;
+        }
         bins.push({
             path: pathSegments.slice(),
             type: binType,
@@ -151,19 +162,32 @@ function extractBinary(value, pathSegments, bins, chunks, offsetState, stack) {
     return copy ? { changed: true, value: copy } : { changed: false, value };
 }
 
-function encodeWsEnvelope(obj) {
+function prepareWsEnvelopeParts(obj) {
     const bins = [];
     const chunks = [];
     const offsetState = { offset: 0 };
     const extracted = extractBinary(obj, [], bins, chunks, offsetState, new Set());
     if (!bins.length) {
-        return { opcode: 0x1, payload: Buffer.from(JSON.stringify(obj), "utf8") };
+        const jsonBuf = Buffer.from(JSON.stringify(obj), "utf8");
+        return { opcode: 0x1, parts: [jsonBuf], totalLength: jsonBuf.length };
     }
     const envelope = Object.assign({}, extracted.value, { __epBins: bins });
-    const header = Buffer.from(JSON.stringify(envelope), "utf8");
+    const rawHeader = Buffer.from(JSON.stringify(envelope), "utf8");
+    // Pad the JSON header with ASCII spaces so (4 + headerLen) is 8-byte aligned,
+    // enabling zero-copy TypedArray views on the client ArrayBuffer.
+    const headerPad = (8 - ((4 + rawHeader.length) & 7)) & 7;
+    const headerTotal = rawHeader.length + headerPad;
     const headerLen = Buffer.allocUnsafe(4);
-    headerLen.writeUInt32BE(header.length, 0);
-    return { opcode: 0x2, payload: Buffer.concat([headerLen, header, ...chunks]) };
+    headerLen.writeUInt32BE(headerTotal, 0);
+    const parts = headerPad
+        ? [headerLen, rawHeader, SPACE_PAD.subarray(0, headerPad), ...chunks]
+        : [headerLen, rawHeader, ...chunks];
+    return { opcode: 0x2, parts, totalLength: 4 + headerTotal + offsetState.offset };
+}
+
+function encodeWsEnvelope(obj) {
+    const { opcode, parts, totalLength } = prepareWsEnvelopeParts(obj);
+    return { opcode, payload: parts.length === 1 ? parts[0] : Buffer.concat(parts, totalLength) };
 }
 
 function createWsConnection(socket, onTextMessage, onClose) {
@@ -176,8 +200,19 @@ function createWsConnection(socket, onTextMessage, onClose) {
     function send(obj) {
         if (closed || socket.destroyed) return false;
         try {
-            const { opcode, payload } = encodeWsEnvelope(obj);
-            socket.write(encodeWsFrame(opcode, payload));
+            const { opcode, parts, totalLength } = prepareWsEnvelopeParts(obj);
+            const frameHeader = encodeWsFrameHeader(opcode, totalLength);
+            if (parts.length === 1 && totalLength < 4096) {
+                socket.write(Buffer.concat([frameHeader, parts[0]], frameHeader.length + totalLength));
+            } else {
+                socket.cork();
+                try {
+                    socket.write(frameHeader);
+                    for (let i = 0; i < parts.length; i++) socket.write(parts[i]);
+                } finally {
+                    socket.uncork();
+                }
+            }
             return true;
         } catch {
             return false;

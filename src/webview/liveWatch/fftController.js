@@ -5,6 +5,7 @@
             require("./fftChart"),
             require("./fftEngine"),
             require("./fftAnalysis"),
+            require("./fftHud"),
             require("./chartTransport"),
             require("../pageZoom")
         );
@@ -13,10 +14,11 @@
             root.EmberProbeFftChart,
             root.EmberProbeFftEngine,
             root.EmberProbeFftAnalysis,
+            root.EmberProbeFftHud,
             root.EmberProbeChartTransport,
             root.EmberProbePageZoom
         );
-})(globalThis, function (chart, engine, fftAnalysis, transport, zoom) {
+})(globalThis, function (chart, engine, fftAnalysis, fftHud, transport, zoom) {
     const LIVE_INTERVAL_MS = 33;
     const DECAY_TICK_MS = 50;
     const MAX_LIVE_BYTES_PER_MS = 8192;
@@ -28,7 +30,7 @@
         averageCount: fftAnalysis.AVERAGE_COUNTS
     };
     const segChoices = {
-        yMode: ["db", "linear", "rms"],
+        yMode: ["db", "dbc", "psd", "linear", "rms"],
         xScale: ["linear", "log"]
     };
     const clamp = (n, min, max) => Math.max(min, Math.min(max, n));
@@ -44,16 +46,32 @@
         const focusBtn = $("fftFocusBtn");
         const focusPopup = $("fftFocusPopup");
         const markerHud = $("fftMarkerHud");
+        const activeChips = $("fftActiveChips");
         const settingsToggle = $("fftSettingsToggle");
         const settingsPopup = $("fftSettingsPopup");
         const clearHoldBtn = $("fftClearHold");
         const accumulator = fftAnalysis.createTraceAccumulator(clock);
+        const viewHistory = fftAnalysis.createViewHistory(20);
+        const cachedCanvas = { w: 0, h: 0 };
+
+        function invalidateCanvas() {
+            cachedCanvas.w = cachedCanvas.h = 0;
+        }
+
+        function canvasSize() {
+            if (!cachedCanvas.w || !cachedCanvas.h) {
+                cachedCanvas.w = canvas.clientWidth;
+                cachedCanvas.h = canvas.clientHeight;
+            }
+            return cachedCanvas;
+        }
 
         const state = {
             open: initial?.open === true,
             maximized: initial?.maximized === true,
             heightRatio: Number.isFinite(initial?.heightRatio) ? clamp(initial.heightRatio, 0.15, 0.85) : 0.46,
             removeDc: initial?.removeDc !== false,
+            staticWelch: initial?.staticWelch === true,
             showPeaks: initial?.showPeaks !== false,
             snapPeak: initial?.snapPeak !== false,
             showHarmonics: initial?.showHarmonics === true,
@@ -100,7 +118,9 @@
             summaryNodes: null,
             lastMarkerHudKey: "",
             markerHudParts: null,
+            lastChipsKey: "",
             lastTooltipKey: "",
+            tooltipPool: null,
             tooltipWidth: 0,
             tooltipHeight: 0,
             renderCache: null,
@@ -119,6 +139,146 @@
             xScale: $("fftXScale")
         };
 
+        function okSeries() {
+            return state.series.filter((s) => s.status === "ok");
+        }
+
+        function focusedSeries(list = okSeries()) {
+            if (!list.length) return null;
+            return list.find((s) => s.name === state.focusedName) || list[0];
+        }
+
+        function activeSeries(list = okSeries()) {
+            if (!list.length) return null;
+            return (state.hoverName && list.find((s) => s.name === state.hoverName)) || focusedSeries(list);
+        }
+
+        function evaluateMarker(marker, focused) {
+            if (!focused) return null;
+            const power = focused.displayPower;
+            const mags = power || focused.displayMagnitudes || focused.magnitudes;
+            const last = mags.length - 1;
+            const bin = fftAnalysis.markerBin(focused, marker.freqHz, state.xScale === "log");
+            if (bin === null) return { freqHz: marker.freqHz, amplitude: null, db: null, bin };
+            const gain = analysis.getGain(focused.name);
+            const { effGain, rms, isLogY } = fftAnalysis.yModeTransform(focused, gain, state.yMode);
+            let floorDb = engine.DB_FLOOR;
+            if (isLogY) {
+                const ref = fftAnalysis.carrierReference(focused);
+                const scaledRef = engine.scaleAmplitude(ref, effGain, rms, false);
+                floorDb = scaledRef > 0 ? engine.dynamicDbFloor(20 * Math.log10(scaledRef)) : engine.DB_FLOOR;
+                if (state.renderCache?.focusedSeries === focused && Number.isFinite(state.renderCache.floorDb)) {
+                    floorDb = Math.min(floorDb, state.renderCache.floorDb);
+                }
+            }
+            const rawAmp = power ? Math.sqrt(power[bin]) : mags[bin];
+            const amp = engine.scaleAmplitude(rawAmp, effGain, rms, bin === 0 || bin === last);
+            const dbVal = engine.toDb(amp, floorDb);
+            return { freqHz: marker.freqHz, amplitude: amp, db: dbVal, bin };
+        }
+
+        function copyReport() {
+            const focused = activeSeries();
+            if (!focused) return false;
+            const evaluated = state.markers.map((m) => evaluateMarker(m, focused)).filter(Boolean);
+            const text = fftAnalysis.formatMarkerReport(
+                focused,
+                analysis.displayName(focused.name),
+                evaluated,
+                state.yMode
+            );
+            if (!text) return false;
+            const write = view.navigator?.clipboard?.writeText;
+            if (typeof write === "function") {
+                try {
+                    Promise.resolve(write.call(view.navigator.clipboard, text)).catch(() => {});
+                } catch {}
+            }
+            hud.flashCopied();
+            return true;
+        }
+
+        function syncHoldControls() {
+            const active = state.peakHoldMode !== "off";
+            if (selectControls.peakHoldMode) selectControls.peakHoldMode.value = state.peakHoldMode;
+            if (clearHoldBtn) clearHoldBtn.disabled = !active;
+        }
+
+        function syncWelchControl() {
+            const control = $("fftWelch");
+            control.disabled = state.averageCount === 1;
+            if (control.disabled) state.staticWelch = false;
+            control.checked = state.staticWelch;
+        }
+
+        function updateAveraging() {
+            const refreshStatic = state.staticWelch && !liveRequest();
+            syncWelchControl();
+            accumulator.reset();
+            recomputeLocal();
+            if (refreshStatic && state.open) softRefresh();
+            save();
+        }
+
+        const hud = fftHud.create({
+            doc,
+            view,
+            analysis,
+            state,
+            t,
+            elements: {
+                tooltip,
+                markerHud,
+                focusBtn,
+                focusPopup,
+                summary: $("fftSummary"),
+                warnings: $("fftWarnings"),
+                empty: $("fftEmpty"),
+                activeChips
+            },
+            evaluateMarker,
+            focusedSeries,
+            activeSeries,
+            setFocusOpen,
+            onSelectFocus: (name) => {
+                if (state.focusedName === name) return;
+                state.focusedName = name;
+                if (state.peakHoldMode === "decay") accumulator.decay("decay", undefined, name);
+                describe();
+            },
+            onClearMarkers: () => {
+                state.markers = [];
+                hud.renderMarkerHud();
+                repaint();
+            },
+            onCopyReport: copyReport,
+            onDisableHold: () => {
+                state.peakHoldMode = "off";
+                accumulator.clearHold();
+                recomputeLocal();
+                syncHoldControls();
+                save();
+            },
+            onClearHoldEnvelope: () => {
+                accumulator.clearHold();
+                recomputeLocal();
+            },
+            onDisableAverage: () => {
+                state.averageCount = 1;
+                if (selectControls.averageCount) selectControls.averageCount.value = "1";
+                updateAveraging();
+            },
+            onResetSource: () => {
+                state.sourceMode = "viewport";
+                if (selectControls.sourceMode) selectControls.sourceMode.value = "viewport";
+                accumulator.reset();
+                viewHistory.clear();
+                resetView();
+                softRefresh();
+                save();
+            }
+        });
+
         for (const [key, list] of Object.entries(selectChoices)) {
             state[key] = list.includes(initial?.[key]) ? initial[key] : list[0];
             const control = selectControls[key];
@@ -136,18 +296,18 @@
                     return;
                 }
                 if (key === "averageCount") {
-                    accumulator.reset();
-                    recomputeLocal();
-                    save();
+                    updateAveraging();
                     return;
                 }
                 accumulator.reset();
                 if (key === "sourceMode") {
+                    viewHistory.clear();
                     resetView();
                 } else {
                     state.autoY = true;
                     state.viewY = null;
                 }
+                hud.renderActiveChips();
                 softRefresh();
                 save();
             });
@@ -173,6 +333,7 @@
                 if (!next || next === state[key]) return;
                 state[key] = next;
                 syncSegmented(key);
+                viewHistory.clear();
                 if (key === "yMode") {
                     state.autoY = true;
                     state.viewY = null;
@@ -180,7 +341,7 @@
                 } else {
                     resetView();
                 }
-                renderMarkerHud();
+                hud.renderMarkerHud();
                 save();
             });
         }
@@ -202,16 +363,17 @@
             state.viewY = null;
             softRefresh();
         });
+        bindSwitch("fftWelch", "staticWelch", () => {
+            if (!liveRequest() && state.open) {
+                accumulator.reset();
+                softRefresh();
+            }
+        });
+        syncWelchControl();
         bindSwitch("fftShowPeaks", "showPeaks", () => repaint());
         bindSwitch("fftSnapPeak", "snapPeak", () => repaint());
         bindSwitch("fftHarmonics", "showHarmonics", () => repaint());
         bindSwitch("fftShowGate", "showTimeGate", () => syncTimeGate());
-
-        function syncHoldControls() {
-            const active = state.peakHoldMode !== "off";
-            if (selectControls.peakHoldMode) selectControls.peakHoldMode.value = state.peakHoldMode;
-            if (clearHoldBtn) clearHoldBtn.disabled = !active;
-        }
         syncHoldControls();
 
         if (clearHoldBtn) {
@@ -304,6 +466,12 @@
             }
         });
         doc.addEventListener("keydown", (e) => {
+            if (e.key === "Shift") {
+                if (state.open && state.pointer && !state.drag && !state.boxZoom && !state.markerDrag) {
+                    updateCursor(state.pointer, state.geometry, true);
+                }
+                return;
+            }
             if (e.key !== "Escape") return;
             if (state.focusOpen) {
                 e.preventDefault();
@@ -313,6 +481,18 @@
                 e.preventDefault();
                 e.stopPropagation();
                 setSettingsOpen(false, true);
+            }
+        });
+        doc.addEventListener("keyup", (e) => {
+            if (
+                e.key === "Shift" &&
+                state.open &&
+                state.pointer &&
+                !state.drag &&
+                !state.boxZoom &&
+                !state.markerDrag
+            ) {
+                updateCursor(state.pointer, state.geometry, false);
             }
         });
 
@@ -330,6 +510,7 @@
                 xScale,
                 peakHoldMode,
                 averageCount,
+                staticWelch,
                 showPeaks,
                 snapPeak,
                 showHarmonics,
@@ -343,26 +524,13 @@
                 xScale,
                 peakHoldMode,
                 averageCount,
+                staticWelch,
                 showPeaks,
                 snapPeak,
                 showHarmonics,
                 showTimeGate,
                 ...options()
             };
-        }
-
-        function okSeries() {
-            return state.series.filter((s) => s.status === "ok");
-        }
-
-        function focusedSeries(list = okSeries()) {
-            if (!list.length) return null;
-            return list.find((s) => s.name === state.focusedName) || list[0];
-        }
-
-        function activeSeries(list = okSeries()) {
-            if (!list.length) return null;
-            return (state.hoverName && list.find((s) => s.name === state.hoverName)) || focusedSeries(list);
         }
 
         function syncTimeGate() {
@@ -391,184 +559,6 @@
             });
         }
 
-        function evaluateMarker(marker, focused) {
-            if (!focused) return null;
-            const mags = focused.displayMagnitudes || focused.magnitudes;
-            const last = mags.length - 1;
-            const bin = fftAnalysis.markerBin(focused, marker.freqHz, state.xScale === "log");
-            if (bin === null) return { freqHz: marker.freqHz, amplitude: null, db: null, bin };
-            const gain = analysis.getGain(focused.name);
-            const amp = engine.scaleAmplitude(mags[bin], gain, state.yMode === "rms", bin === 0 || bin === last);
-            const dbVal = engine.toDb(amp);
-            return { freqHz: marker.freqHz, amplitude: amp, db: dbVal, bin };
-        }
-
-        function renderMarkerHud() {
-            if (!markerHud) return;
-            const focused = activeSeries();
-            if (!state.open || !focused || !state.markers.length) {
-                markerHud.hidden = true;
-                state.lastMarkerHudKey = "";
-                return;
-            }
-            markerHud.hidden = false;
-            if (!state.markerHudParts) {
-                markerHud.replaceChildren();
-                const itemsWrap = doc.createElement("div");
-                itemsWrap.className = "fft-marker-items";
-                const clearBtn = doc.createElement("button");
-                clearBtn.type = "button";
-                clearBtn.className = "fft-marker-clear";
-                clearBtn.textContent = "×";
-                clearBtn.addEventListener("click", () => {
-                    state.markers = [];
-                    renderMarkerHud();
-                    repaint();
-                });
-                markerHud.append(itemsWrap, clearBtn);
-                state.markerHudParts = { itemsWrap, clearBtn };
-            }
-            const { itemsWrap, clearBtn } = state.markerHudParts;
-            const clearLabel = t("lw.fftClearMarkers");
-            if (clearBtn.title !== clearLabel) {
-                clearBtn.title = clearLabel;
-                clearBtn.setAttribute("aria-label", clearLabel);
-            }
-            const evaluated = state.markers.map((m) => evaluateMarker(m, focused)).filter(Boolean);
-            const fmtVal = (ev) =>
-                ev.bin === null ? "—" : chart.amplitude(state.yMode === "db" ? ev.db : ev.amplitude, state.yMode);
-            const partsList = evaluated.map((ev, idx) => [
-                "M" + (idx + 1),
-                " " + chart.frequency(ev.freqHz) + " · " + fmtVal(ev)
-            ]);
-            let deltaText = "";
-            if (evaluated.length === 2) {
-                const delta = fftAnalysis.computeMarkerDelta(evaluated[0], evaluated[1]);
-                const parts = ["Δf " + (delta.df > 0 ? "+" : "") + chart.frequency(delta.df)];
-                if (delta.periodSec !== null) parts.push("(" + chart.period(delta.periodSec) + ")");
-                if (delta.ratio !== null && delta.ratio > 0) parts.push(fftAnalysis.scalar(delta.ratio) + "×");
-                if (state.yMode === "db" && delta.dDb !== null) parts.push("Δ " + fftAnalysis.formatDeltaDb(delta.dDb));
-                else if (delta.dAmp !== null)
-                    parts.push("Δ " + (delta.dAmp > 0 ? "+" : "") + fftAnalysis.scalar(delta.dAmp));
-                deltaText = parts.join(" · ");
-            }
-            const hudKey = JSON.stringify([partsList, deltaText]);
-            if (hudKey === state.lastMarkerHudKey) return;
-            state.lastMarkerHudKey = hudKey;
-            itemsWrap.replaceChildren();
-            for (const [tagText, bodyText] of partsList) {
-                const seg = doc.createElement("span");
-                const tag = doc.createElement("span");
-                tag.className = "fft-marker-tag";
-                tag.textContent = tagText;
-                seg.append(tag, bodyText);
-                itemsWrap.append(seg);
-            }
-            if (deltaText) {
-                const dEl = doc.createElement("span");
-                dEl.className = "fft-marker-delta";
-                dEl.textContent = deltaText;
-                itemsWrap.append(dEl);
-            }
-        }
-
-        function shortLabels(list) {
-            const displays = list.map((s) => analysis.displayName(s.name));
-            const uniqueShort = view.EmberProbeRuntime?.uniqueShortVariableNames;
-            if (typeof uniqueShort === "function") return uniqueShort(displays);
-            return displays.map((display) => {
-                const idx = Math.max(display.lastIndexOf("."), display.lastIndexOf("::"));
-                return idx >= 0 ? display.slice(idx) : display;
-            });
-        }
-
-        function renderFocusControl(list) {
-            if (!focusBtn || !focusPopup) return;
-            if (!state.open || !list.length) {
-                focusBtn.hidden = true;
-                setFocusOpen(false);
-                if (state.focusOrderKey) {
-                    focusPopup.replaceChildren();
-                    state.focusOptionButtons.clear();
-                    state.focusOrderKey = "";
-                }
-                return;
-            }
-            const focused = focusedSeries(list);
-            state.focusedName = focused.name;
-            const displayed = activeSeries(list);
-            const multi = list.length > 1;
-            const labels = shortLabels(list);
-            const displayedIdx = list.findIndex((s) => s.name === displayed.name);
-            const displayedDisplay = analysis.displayName(displayed.name);
-            const displayedShort = labels[displayedIdx] || displayedDisplay;
-            const displayedColor = analysis.styleFor(displayed.name).color;
-            const hint = t("lw.fftFocusChannel");
-            const btnTitle = multi ? displayedDisplay + " — " + hint : displayedDisplay;
-
-            focusBtn.hidden = false;
-            focusBtn.disabled = !multi;
-            if (multi) focusBtn.setAttribute("aria-haspopup", "listbox");
-            else {
-                focusBtn.removeAttribute("aria-haspopup");
-                setFocusOpen(false);
-            }
-            if (focusBtn.title !== btnTitle) {
-                focusBtn.title = btnTitle;
-                focusBtn.setAttribute("aria-label", btnTitle);
-            }
-            const dotEl = focusBtn.querySelector(".fft-focus-dot");
-            const nameEl = focusBtn.querySelector(".fft-focus-name");
-            if (dotEl && dotEl.style.background !== displayedColor) dotEl.style.background = displayedColor;
-            if (nameEl && nameEl.textContent !== displayedShort) nameEl.textContent = displayedShort;
-
-            const orderKey = list.map((s) => s.name).join("\0");
-            if (orderKey !== state.focusOrderKey) {
-                state.focusOrderKey = orderKey;
-                state.focusOptionButtons.clear();
-                focusPopup.replaceChildren();
-                for (const s of list) {
-                    const name = s.name;
-                    const opt = doc.createElement("button");
-                    opt.type = "button";
-                    opt.className = "fft-focus-option";
-                    opt.setAttribute("role", "option");
-                    opt.dataset.seriesName = name;
-                    const dot = doc.createElement("span");
-                    dot.className = "fft-focus-dot";
-                    const label = doc.createElement("span");
-                    label.className = "fft-focus-option-name";
-                    const check = doc.createElement("span");
-                    check.className = "fft-focus-check";
-                    check.setAttribute("aria-hidden", "true");
-                    opt.append(dot, label, check);
-                    opt.addEventListener("click", () => {
-                        setFocusOpen(false, true);
-                        if (state.focusedName === name) return;
-                        state.focusedName = name;
-                        describe();
-                    });
-                    focusPopup.append(opt);
-                    state.focusOptionButtons.set(name, { opt, dot, label, check });
-                }
-            }
-            for (const s of list) {
-                const entry = state.focusOptionButtons.get(s.name);
-                if (!entry) continue;
-                const displayName = analysis.displayName(s.name);
-                const color = analysis.styleFor(s.name).color;
-                const selected = s.name === focused.name;
-                const selectedStr = String(selected);
-                if (entry.opt.getAttribute("aria-selected") !== selectedStr)
-                    entry.opt.setAttribute("aria-selected", selectedStr);
-                if (entry.opt.title !== displayName) entry.opt.title = displayName;
-                if (entry.dot.style.background !== color) entry.dot.style.background = color;
-                if (entry.label.textContent !== displayName) entry.label.textContent = displayName;
-                const checkText = selected ? "✓" : "";
-                if (entry.check.textContent !== checkText) entry.check.textContent = checkText;
-            }
-        }
-
         function schedulePaint() {
             if (state.frame !== null || !state.open) return;
             state.frame = view.requestAnimationFrame(() => {
@@ -584,219 +574,21 @@
             }
             if (!state.open) return;
             const list = okSeries();
-            const hover = chart.paint(canvas, list, analysis, state, view.devicePixelRatio * zoom.scale(doc));
-            tooltip.hidden = !hover;
-            if (!hover) {
-                state.lastTooltipKey = "";
-                return;
-            }
-
-            const headText = "f = " + chart.frequency(hover.freqHz) + " · T = " + chart.period(hover.periodSec);
-            const snappedText = hover.snapped ? t("lw.fftSnapped") : "";
-            const holdLabel = t("lw.fftHoldLabel");
-            const rows = hover.items.map((item) => {
-                const valText = chart.amplitude(state.yMode === "db" ? item.db : item.amplitude, state.yMode);
-                const subText =
-                    item.holdAmplitude !== null && state.peakHoldMode !== "off"
-                        ? holdLabel +
-                          " " +
-                          chart.amplitude(state.yMode === "db" ? item.holdDb : item.holdAmplitude, state.yMode)
-                        : state.yMode === "db"
-                          ? chart.amplitude(item.amplitude, "linear")
-                          : chart.amplitude(item.db, "db");
-                return [item.color, item.displayName, valText, subText];
-            });
-            const tipKey = JSON.stringify([headText, snappedText, rows]);
-            if (tipKey !== state.lastTooltipKey) {
-                state.lastTooltipKey = tipKey;
-                tooltip.replaceChildren();
-                const head = doc.createElement("div");
-                head.className = "fft-tooltip-head";
-                head.textContent = headText;
-                if (snappedText) {
-                    const badge = doc.createElement("span");
-                    badge.className = "fft-tooltip-snap";
-                    badge.textContent = snappedText;
-                    head.append(badge);
-                }
-                tooltip.append(head);
-                for (const [color, displayName, valText, subText] of rows) {
-                    const row = doc.createElement("div");
-                    row.className = "fft-tooltip-row";
-                    row.style.borderLeftColor = color;
-                    const nameEl = doc.createElement("span");
-                    nameEl.className = "fft-tooltip-name";
-                    nameEl.textContent = displayName;
-                    const valEl = doc.createElement("span");
-                    valEl.className = "fft-tooltip-val";
-                    valEl.textContent = valText;
-                    const subEl = doc.createElement("span");
-                    subEl.className = "fft-tooltip-sub";
-                    subEl.textContent = subText;
-                    row.append(nameEl, valEl, subEl);
-                    tooltip.append(row);
-                }
-                state.tooltipWidth = tooltip.offsetWidth;
-                state.tooltipHeight = tooltip.offsetHeight;
-            }
-            const { x, y } = state.pointer;
-            const anchorX = Number.isFinite(hover.crossX) ? hover.crossX : x;
-            const canvasW = state.geometry?.w || canvas.clientWidth;
-            const canvasH = state.geometry?.h || canvas.clientHeight;
-            const tipW = state.tooltipWidth || tooltip.offsetWidth;
-            const tipH = state.tooltipHeight || tooltip.offsetHeight;
-            tooltip.style.left = Math.max(4, anchorX + tipW + 16 > canvasW ? anchorX - tipW - 12 : anchorX + 12) + "px";
-            tooltip.style.top = Math.max(4, Math.min(y + 10, canvasH - tipH - 4)) + "px";
-        }
-
-        function updateSummary(list = okSeries()) {
-            const primary = activeSeries(list);
-            const summary = $("fftSummary");
-            const hz = chart.frequency;
-
-            if (primary) {
-                const peakText = primary.peaks?.length ? hz(primary.peaks[0].freqHz) : "—";
-                const dfText = hz(primary.df);
-                const fsText = hz(primary.sampleRateHz);
-                const mnText = primary.sampleCount + "/" + primary.fftSize;
-                const titleText =
-                    analysis.displayName(primary.name) +
-                    " · P1 " +
-                    peakText +
-                    " · f_s " +
-                    fsText +
-                    " · Δf " +
-                    dfText +
-                    " · " +
-                    mnText +
-                    " · " +
-                    chart.period(primary.sampleCount / primary.sampleRateHz);
-                const summaryKey = titleText;
-                if (summaryKey !== state.lastSummaryKey) {
-                    state.lastSummaryKey = summaryKey;
-                    if (!state.summaryNodes) {
-                        summary.replaceChildren();
-                        const makeStat = (label, extraClass = "") => {
-                            if (summary.childNodes.length) {
-                                const sep = doc.createElement("span");
-                                sep.className = "fft-sep" + (extraClass ? " " + extraClass : "");
-                                sep.textContent = "·";
-                                summary.append(sep);
-                            }
-                            const stat = doc.createElement("span");
-                            stat.className = "fft-stat" + (extraClass ? " " + extraClass : "");
-                            if (label) stat.append(label + " ");
-                            const b = doc.createElement("b");
-                            stat.append(b);
-                            summary.append(stat);
-                            return b;
-                        };
-                        state.summaryNodes = {
-                            p1: makeStat("P1", "fft-stat-p1"),
-                            df: makeStat("Δf", "fft-stat-df"),
-                            fs: makeStat("f_s", "fft-stat-fs fft-stat-secondary"),
-                            mn: makeStat("", "fft-stat-mn fft-stat-secondary")
-                        };
-                    }
-                    state.summaryNodes.p1.textContent = peakText;
-                    state.summaryNodes.df.textContent = dfText;
-                    state.summaryNodes.fs.textContent = fsText;
-                    state.summaryNodes.mn.textContent = mnText;
-                    summary.title = titleText;
-                }
-            } else if (state.lastSummaryKey !== "") {
-                state.lastSummaryKey = "";
-                state.summaryNodes = null;
-                summary.replaceChildren();
-                summary.title = "";
-            }
-            return primary;
+            const sz = canvasSize();
+            const hover = chart.paint(canvas, list, analysis, state, view.devicePixelRatio * zoom.scale(doc), sz);
+            const canvasW = state.geometry?.w || sz.w;
+            const canvasH = state.geometry?.h || sz.h;
+            hud.renderTooltip(hover, canvasW, canvasH);
         }
 
         function describe() {
             const list = okSeries();
-            const primary = updateSummary(list);
-            const warnings = $("fftWarnings");
-            const empty = $("fftEmpty");
-
-            const notices = [];
-            function addNotice(key, strong = false) {
-                notices.push({ text: t(key), strong });
-            }
-            if (state.series.some((s) => s.highJitter || s.jitterRatio > 0.5)) addNotice("lw.fftJitter", true);
-            else if (state.series.some((s) => s.resampled)) addNotice("lw.fftResampled");
-            if (state.series.some((s) => s.gapCount > 0)) addNotice("lw.fftGaps");
-            if (state.sourceMode === "viewport" && state.series.some((s) => s.truncated))
-                addNotice("lw.fftTruncated", true);
-            if (state.limited) addNotice("lw.fftLimit");
-            const warningsKey = JSON.stringify(notices);
-            if (warningsKey !== state.lastWarningsKey) {
-                state.lastWarningsKey = warningsKey;
-                warnings.replaceChildren();
-                warnings.hidden = !notices.length;
-                const summaryNotices = notices.map((n) => n.text).join(" ");
-                warnings.title = summaryNotices;
-                if (notices.length) {
-                    const hasStrong = notices.some((n) => n.strong);
-                    const badge = doc.createElement("button");
-                    badge.type = "button";
-                    badge.className = "fft-warning-badge" + (hasStrong ? " warning" : "");
-                    badge.setAttribute("aria-expanded", "false");
-                    badge.title = summaryNotices;
-                    badge.innerHTML = hasStrong
-                        ? '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2 14.2 13H1.8Z"/><path d="M8 6.2v3.3"/><circle cx="8" cy="11.3" r=".55" fill="currentColor" stroke="none"/></svg>'
-                        : '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.8"/><path d="M8 7v3.8"/><circle cx="8" cy="5.1" r=".55" fill="currentColor" stroke="none"/></svg>';
-                    const count = doc.createElement("span");
-                    count.textContent = String(notices.length);
-                    badge.append(count);
-                    const pop = doc.createElement("div");
-                    pop.className = "fft-warning-popover";
-                    pop.hidden = true;
-                    for (const item of notices) {
-                        const row = doc.createElement("div");
-                        row.className = "fft-warning-item" + (item.strong ? " warning" : "");
-                        row.textContent = item.text;
-                        pop.append(row);
-                    }
-                    const placePopover = (open) => {
-                        pop.hidden = !open;
-                        badge.setAttribute("aria-expanded", String(open));
-                        if (!open) return;
-                        const rect = zoom.rect(badge);
-                        const vp = zoom.viewport(view);
-                        const popW = pop.offsetWidth || 240;
-                        const popH = pop.offsetHeight || 60;
-                        pop.style.left = clamp(rect.right - popW, 6, Math.max(6, vp.width - popW - 6)) + "px";
-                        const below = rect.bottom + 5;
-                        pop.style.top =
-                            below + popH <= vp.height - 6 ? below + "px" : Math.max(6, rect.top - popH - 5) + "px";
-                    };
-                    badge.addEventListener("pointerenter", () => placePopover(true));
-                    badge.addEventListener("pointerleave", () => {
-                        if (badge.dataset.pinned !== "true") placePopover(false);
-                    });
-                    badge.addEventListener("click", (e) => {
-                        e.stopPropagation();
-                        const next = badge.dataset.pinned !== "true";
-                        badge.dataset.pinned = String(next);
-                        placePopover(next);
-                    });
-                    warnings.append(badge, pop);
-                }
-            }
-
-            const status = state.series.some((s) => s.status === "insufficientSamples")
-                ? "lw.fftShort"
-                : state.series.some((s) => s.status === "unsupportedType")
-                  ? "lw.fftUnsupported"
-                  : "lw.fftEmpty";
-            empty.hidden = !!primary;
-            empty.textContent = primary
-                ? ""
-                : t(state.error ? "lw.fftError" : state.inFlight ? "lw.fftLoading" : status);
-
-            renderFocusControl(list);
-            renderMarkerHud();
+            const primary = hud.updateSummary(list);
+            hud.renderWarnings();
+            hud.renderEmpty(primary);
+            hud.renderFocusControl(list);
+            hud.renderActiveChips();
+            hud.renderMarkerHud();
             syncTimeGate();
             repaint();
         }
@@ -811,12 +603,12 @@
         function syncDecayTimer() {
             clearDecayTimer();
             if (!state.open || state.peakHoldMode !== "decay") return;
-            if (!okSeries().some((s) => s.peakHoldMagnitudes)) return;
+            if (!okSeries().some((s) => s.peakHoldPower || s.peakHoldMagnitudes)) return;
             state.decayTimer = view.setTimeout(() => {
                 state.decayTimer = null;
                 if (!state.open || state.peakHoldMode !== "decay") return;
-                if (!accumulator.decay("decay")) return;
-                state.renderCache = null;
+                const active = activeSeries();
+                if (!active || !accumulator.decay("decay", undefined, active.name)) return;
                 repaint();
                 syncDecayTimer();
             }, DECAY_TICK_MS);
@@ -827,7 +619,8 @@
                 replay: true,
                 sourceMode: state.sourceMode,
                 peakHoldMode: state.peakHoldMode,
-                averageCount: state.averageCount
+                averageCount: liveRequest() ? state.averageCount : 1,
+                focusedName: activeSeries()?.name || state.focusedName || undefined
             });
             describe();
             syncDecayTimer();
@@ -838,6 +631,7 @@
             wrap.classList.toggle("fft-open", state.open);
             wrap.classList.toggle("fft-maximized", full);
             analysis.invalidateTimeChart();
+            invalidateCanvas();
             pane.hidden = !state.open;
             split.hidden = !state.open || full;
             const fftToggle = $("fftToggle");
@@ -869,11 +663,30 @@
                 el.setAttribute("aria-label", el.title);
             }
             if (canvas.dataset.i18nAria) canvas.setAttribute("aria-label", t(canvas.dataset.i18nAria));
+            if (activeChips?.dataset.i18nAria) activeChips.setAttribute("aria-label", t(activeChips.dataset.i18nAria));
+            state.lastChipsKey = "";
             layout();
             describe();
         }
 
-        function resetView() {
+        function viewSnapshot() {
+            return { viewX: state.viewX, viewY: state.viewY, autoY: state.autoY };
+        }
+
+        function undoView() {
+            if (state.drag || state.boxZoom || state.markerDrag) return;
+            const prev = viewHistory.pop();
+            if (!prev) return;
+            state.viewX = prev.viewX;
+            state.viewY = prev.viewY;
+            state.autoY = prev.autoY;
+            repaint();
+        }
+
+        function resetView(record = false) {
+            if (record && (state.viewX || state.viewY || !state.autoY)) {
+                viewHistory.push(viewSnapshot());
+            }
             state.autoY = true;
             state.viewY = state.viewX = state.pointer = state.hoverAxis = state.drag = state.boxZoom = null;
             repaint();
@@ -931,7 +744,9 @@
         function cancel() {
             cancelRequest();
             clearDecayTimer();
+            hud.dispose();
             accumulator.reset();
+            viewHistory.clear();
             state.last = -Infinity;
             state.markers = [];
             clearResult();
@@ -947,11 +762,17 @@
             return analysis.isRunning() && usesLiveData();
         }
 
+        function welchTarget(moving) {
+            return !moving && state.staticWelch && state.averageCount > 1 ? state.averageCount : undefined;
+        }
+
         function key() {
+            const moving = liveRequest();
             return JSON.stringify([
                 analysis.getHistoryConfig().configKey,
                 options(),
-                liveRequest(),
+                moving,
+                welchTarget(moving),
                 usesLiveData() ? state.rateBoundary : null
             ]);
         }
@@ -1012,6 +833,11 @@
             if (!moving || !prev?.moving || state.fftSize !== "auto") state.autoSizes.clear();
             if (moving && state.fftSize === "auto") requestOptions.autoSizes = [...state.autoSizes];
             else if (moving) requestOptions.live = true;
+            const target = welchTarget(moving);
+            if (target) {
+                requestOptions.welch = true;
+                requestOptions.welchTarget = target;
+            }
             state.lastInput = { moving, revision, min: range?.min, max: range?.max };
             const request = {
                 type: "chartFft",
@@ -1087,13 +913,19 @@
                         if (s.status === "ok") state.autoSizes.set(s.name, s.fftSize);
                     }
                 }
+                const okRaw = state.rawSeries.filter((s) => s.status === "ok");
+                const activeName =
+                    (state.hoverName && okRaw.find((s) => s.name === state.hoverName)?.name) ||
+                    (state.focusedName && okRaw.find((s) => s.name === state.focusedName)?.name) ||
+                    okRaw[0]?.name;
                 state.series = m.error
                     ? []
                     : accumulator.update(state.rawSeries, {
                           inspect: analysis.isFrozen() || !analysis.isFollowing(),
                           sourceMode: state.sourceMode,
                           peakHoldMode: state.peakHoldMode,
-                          averageCount: state.averageCount
+                          averageCount: liveRequest() ? state.averageCount : 1,
+                          focusedName: activeName
                       });
                 state.limited = !!m.seriesLimitReached;
                 describe();
@@ -1115,9 +947,14 @@
                 state.hoverName = next;
                 if (state.open) {
                     const list = okSeries();
-                    updateSummary(list);
-                    renderFocusControl(list);
-                    renderMarkerHud();
+                    if (state.peakHoldMode === "decay") {
+                        const active = activeSeries(list);
+                        if (active) accumulator.decay("decay", undefined, active.name);
+                    }
+                    hud.updateSummary(list);
+                    hud.renderActiveChips();
+                    hud.renderFocusControl(list);
+                    hud.renderMarkerHud();
                     schedulePaint();
                 }
                 return;
@@ -1139,6 +976,7 @@
                 state.rateBoundary = end;
                 if (state.open && usesLiveData()) {
                     accumulator.reset();
+                    viewHistory.clear();
                     resetView();
                     refresh();
                 }
@@ -1146,8 +984,8 @@
             }
             if (!state.open) return;
             if (reason === "gain" || reason === "style") {
-                renderFocusControl(okSeries());
-                renderMarkerHud();
+                hud.renderFocusControl(okSeries());
+                hud.renderMarkerHud();
                 repaint();
                 return;
             }
@@ -1197,7 +1035,7 @@
             repaint();
             save();
         });
-        $("fftReset").addEventListener("click", resetView);
+        $("fftReset").addEventListener("click", () => resetView(true));
 
         function resize(ratio) {
             const height = wrap.clientHeight;
@@ -1271,6 +1109,14 @@
             return -1;
         }
 
+        function hitPeakBadge(p, g) {
+            if (!g?.peakHits?.length) return null;
+            for (const hit of g.peakHits) {
+                if (p.x >= hit.left && p.x <= hit.right && p.y >= hit.top && p.y <= hit.bottom) return hit;
+            }
+            return null;
+        }
+
         function plotArea(p, g) {
             if (!g) return "none";
             if (p.x >= g.padL && p.x <= g.padL + g.pw && p.y >= g.padT && p.y <= g.padT + g.ph) return "plot";
@@ -1290,6 +1136,11 @@
                 canvas.style.cursor = "grab";
                 return;
             }
+            if (!shiftKey && hitPeakBadge(p, g)) {
+                state.hoverAxis = null;
+                canvas.style.cursor = "pointer";
+                return;
+            }
             const area = plotArea(p, g);
             state.hoverAxis = area === "x" || area === "y" ? area : null;
             canvas.style.cursor =
@@ -1304,23 +1155,33 @@
                         : "default";
         }
 
-        function placeMarkerAt(xPx, g) {
-            const freqHz = freqAtX(xPx, g, true);
+        function placeMarkerAtFreq(freqHz, log, slot = -1) {
+            if (!Number.isFinite(freqHz)) return;
             const now = clock.now();
             if (!state.preClickMarkers || now - state.preClickMarkers.at >= 450) {
                 state.preClickMarkers = { at: now, list: state.markers.map((m) => ({ ...m })) };
             } else {
                 state.preClickMarkers.at = now;
             }
-            if (state.markers.length < 2) {
+            if (slot === 0) {
+                if (state.markers.length === 0) state.markers.push({ freqHz });
+                else state.markers[0] = { freqHz };
+            } else if (slot === 1) {
+                if (state.markers.length === 0) state.markers.push({ freqHz });
+                else if (state.markers.length === 1) state.markers.push({ freqHz });
+                else state.markers[1] = { freqHz };
+            } else if (state.markers.length < 2) {
                 state.markers.push({ freqHz });
             } else {
-                const d0 = Math.abs(state.markers[0].freqHz - freqHz);
-                const d1 = Math.abs(state.markers[1].freqHz - freqHz);
-                state.markers[d0 <= d1 ? 0 : 1] = { freqHz };
+                const idx = fftAnalysis.nearestMarkerIndex(state.markers, freqHz, log);
+                state.markers[idx >= 0 ? idx : 0] = { freqHz };
             }
-            renderMarkerHud();
+            hud.renderMarkerHud();
             repaint();
+        }
+
+        function placeMarkerAt(xPx, g) {
+            placeMarkerAtFreq(freqAtX(xPx, g, true), g.log);
         }
 
         canvas.addEventListener(
@@ -1332,6 +1193,7 @@
                 const area = plotArea(p, g);
                 if (area === "none") return;
                 e.preventDefault();
+                viewHistory.pushWheel(viewSnapshot(), clock.now(), 400);
                 const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 120 : 1;
                 const factor = Math.exp(clamp(e.deltaY * unit * 0.0015, -4, 4));
                 if (area === "y" || (area === "plot" && e.shiftKey)) {
@@ -1350,16 +1212,16 @@
             if (state.preClickMarkers && clock.now() - state.preClickMarkers.at < 450) {
                 state.markers = state.preClickMarkers.list;
                 state.preClickMarkers = null;
-                renderMarkerHud();
+                hud.renderMarkerHud();
             }
-            resetView();
+            resetView(true);
         });
 
         canvas.addEventListener("contextmenu", (e) => {
             if (!state.markers.length) return;
             e.preventDefault();
             state.markers = [];
-            renderMarkerHud();
+            hud.renderMarkerHud();
             repaint();
         });
 
@@ -1377,13 +1239,15 @@
             }
             if (plotArea(p, g) !== "plot") return;
             canvas.setPointerCapture?.(e.pointerId);
+            const peakHit = hitPeakBadge(p, g);
+            const startView = viewSnapshot();
             if (e.shiftKey) {
-                state.boxZoom = { id: e.pointerId, x0: p.x, y0: p.y, x1: p.x, y1: p.y, g };
+                state.boxZoom = { id: e.pointerId, x0: p.x, y0: p.y, x1: p.x, y1: p.y, g, peakHit, startView };
                 canvas.style.cursor = "zoom-in";
                 repaint();
                 return;
             }
-            state.drag = { ...p, id: e.pointerId, g, moved: false, movedX: false, movedY: false };
+            state.drag = { ...p, id: e.pointerId, g, peakHit, startView, moved: false, movedX: false, movedY: false };
         });
 
         canvas.addEventListener("pointermove", (e) => {
@@ -1398,7 +1262,7 @@
             if (state.markerDrag && state.markerDrag.id === e.pointerId && g) {
                 const freqHz = freqAtX(p.x, g, !e.altKey);
                 state.markers[state.markerDrag.index] = { freqHz };
-                renderMarkerHud();
+                hud.renderMarkerHud();
                 schedulePaint();
                 return;
             }
@@ -1430,6 +1294,7 @@
                 const box = state.boxZoom;
                 state.boxZoom = null;
                 if (committed && Math.abs(box.x1 - box.x0) >= 8 && Math.abs(box.y1 - box.y0) >= 8) {
+                    viewHistory.push(box.startView);
                     const { g } = box;
                     const xLo = Math.min(box.x0, box.x1);
                     const xHi = Math.max(box.x0, box.x1);
@@ -1446,6 +1311,10 @@
                         max: g.y.max - ((yTop - g.padT) / g.ph) * ySpan
                     };
                     state.autoY = false;
+                } else if (committed && box.peakHit && Math.abs(box.x1 - box.x0) < 4 && Math.abs(box.y1 - box.y0) < 4) {
+                    updateCursor(zoom.point(e, canvas), state.geometry, e.shiftKey);
+                    placeMarkerAtFreq(box.peakHit.freqHz, box.g.log, 1);
+                    return;
                 }
                 updateCursor(committed ? zoom.point(e, canvas) : null, state.geometry, e.shiftKey);
                 repaint();
@@ -1461,8 +1330,12 @@
                 const d = state.drag;
                 state.drag = null;
                 updateCursor(committed ? zoom.point(e, canvas) : null, state.geometry, e.shiftKey);
-                if (committed && !d.moved && state.geometry) {
-                    placeMarkerAt(d.x, state.geometry);
+                if (committed && d.moved) {
+                    viewHistory.push(d.startView);
+                    repaint();
+                } else if (committed && !d.moved && state.geometry) {
+                    if (d.peakHit) placeMarkerAtFreq(d.peakHit.freqHz, state.geometry.log, 0);
+                    else placeMarkerAt(d.x, state.geometry);
                 } else repaint();
             }
         }
@@ -1484,15 +1357,42 @@
                 e.preventDefault();
                 e.stopPropagation();
                 state.markers = [];
-                renderMarkerHud();
+                hud.renderMarkerHud();
                 repaint();
                 return;
             }
-            if (e.ctrlKey || e.metaKey || e.altKey) return;
             const k = e.key.toLowerCase();
+            if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
+                if (k === "z") {
+                    e.preventDefault();
+                    undoView();
+                    return;
+                }
+                if (k === "c" && !view.getSelection?.()?.toString?.()) {
+                    if (copyReport()) e.preventDefault();
+                    return;
+                }
+            }
+            if (e.ctrlKey || e.metaKey || e.altKey) return;
+            const peakKeyMap = { 1: 0, 2: 1, 3: 2, "!": 0, "@": 1, "#": 2 };
+            const codePeakMap = { Digit1: 0, Digit2: 1, Digit3: 2 };
+            const peakIdx = Object.hasOwn(peakKeyMap, e.key)
+                ? peakKeyMap[e.key]
+                : Object.hasOwn(codePeakMap, e.code)
+                  ? codePeakMap[e.code]
+                  : -1;
+            if (peakIdx >= 0) {
+                const focused = activeSeries();
+                const peak = focused?.peaks?.[peakIdx];
+                if (peak) {
+                    e.preventDefault();
+                    placeMarkerAtFreq(peak.freqHz, state.xScale === "log", e.shiftKey ? 1 : 0);
+                }
+                return;
+            }
             if (k === "r" || k === "0") {
                 e.preventDefault();
-                resetView();
+                resetView(true);
             } else if (k === "h") {
                 e.preventDefault();
                 state.peakHoldMode = state.peakHoldMode === "off" ? state.lastHoldMode : "off";
@@ -1504,14 +1404,18 @@
                 e.preventDefault();
                 state.xScale = state.xScale === "log" ? "linear" : "log";
                 syncSegmented("xScale");
+                viewHistory.clear();
                 resetView();
-                renderMarkerHud();
+                hud.renderMarkerHud();
                 save();
+            } else if (k === "c" && !e.shiftKey) {
+                if (copyReport()) e.preventDefault();
             }
         });
 
         if (view.ResizeObserver) {
             new view.ResizeObserver(() => {
+                invalidateCanvas();
                 if (state.settingsOpen) positionSettingsPopup();
                 if (state.focusOpen) positionFocusPopup();
                 repaint();

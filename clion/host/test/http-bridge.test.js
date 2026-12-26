@@ -424,12 +424,25 @@ async function run() {
             const textFramed = encodeWsEnvelope({ kind: "message", data: { type: "ping", n: 1 } });
             assert.strictEqual(textFramed.opcode, 0x1, "Plain JSON messages must keep text WS opcode 0x1");
 
+            // Verify 8-byte alignment of header end and every binary entry for zero-copy client TypedArray views.
+            const headerByteLen = framed.payload.readUInt32BE(0);
+            assert.strictEqual((4 + headerByteLen) % 8, 0, "binary envelope header end must be 8-byte aligned");
+            const headerObj = JSON.parse(framed.payload.subarray(4, 4 + headerByteLen).toString("utf8"));
+            for (const bin of headerObj.__epBins) {
+                assert.strictEqual(bin.offset % 8, 0, `binary chunk ${bin.path.join(".")} must be 8-byte aligned`);
+            }
+
             // Feed exact wire bytes (copied into a standalone ArrayBuffer) through prelude.js.
             const wireBuffer = framed.payload.buffer.slice(
                 framed.payload.byteOffset,
                 framed.payload.byteOffset + framed.payload.byteLength
             );
             for (const fn of listeners.message) fn({ data: wireBuffer });
+            assert.strictEqual(
+                dispatched[0].series[0].t.buffer,
+                wireBuffer,
+                "prelude.js must return zero-copy TypedArray views over aligned binary envelopes"
+            );
 
             // Also test real WebSocket transport sends opcode 0x2 and intact bytes.
             const req = http.request({
@@ -488,6 +501,7 @@ async function run() {
                                 );
                                 for (const fn of listeners.message) fn({ data: liveAb });
                                 assert.strictEqual(dispatched.length, 2);
+                                assert.strictEqual(dispatched[1].series[0].t.buffer, liveAb);
                                 const liveDecoded = decodeViewport(dispatched[1].series);
                                 assert.strictEqual(liveDecoded.length, 2);
                                 assert.strictEqual(liveDecoded[0].arr.length, 5);

@@ -63,17 +63,19 @@ function watchedHistoryNames({ host, entry, watchKey }, message) {
     return Array.isArray(message.names) ? message.names.filter((name) => watched.has(name)) : [];
 }
 
-async function queryHistory(context, message, scope, method, args) {
+let nextFftCancelId = 0;
+
+async function queryHistory(context, message, scope, method, args, extraArgs = []) {
     const { host, entry } = context;
     const names = watchedHistoryNames(context, message);
     const previousNames = new Set(entry.historyViewportNames || []);
     if (method === "viewport" && !message.snapshotId) entry.historyViewportNames = names;
     const request = [scope, names, ...args];
-    const result = await host._chartHistory.request(method, [...request, message.snapshotId]);
+    const result = await host._chartHistory.request(method, [...request, message.snapshotId, ...extraArgs]);
     const restoreNames = (result.evictedNames || []).filter((name) => !previousNames.has(name));
     if (message.snapshotId || !restoreNames.length || host._historyFeed.recovery) return result;
     await host._historyFeed.restore(entry, restoreNames);
-    return host._chartHistory.request(method, request);
+    return host._chartHistory.request(method, extraArgs.length ? [...request, undefined, ...extraArgs] : request);
 }
 
 function postHistoryResult({ host, entry, post, watchKey }, message, scope, revision, result) {
@@ -99,8 +101,17 @@ async function chartHistoryRequest(context, message) {
         try {
             const options = normalizeFftOptions(message.options);
             validateFftRange(message.range, options.sourceMode);
-            result = await queryHistory(context, message, scope, "fft", [message.range, options]);
+            if (!entry._fftCancelKey) entry._fftCancelKey = "panel:" + ++nextFftCancelId;
+            result = await queryHistory(
+                context,
+                message,
+                scope,
+                "fft",
+                [message.range, options],
+                [entry._fftCancelKey]
+            );
         } catch (error) {
+            if (error?.code === "CHART_FFT_SUPERSEDED") return;
             result = { error: error.message };
         }
         postHistoryResult(context, message, scope, revision, result);

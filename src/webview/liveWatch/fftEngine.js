@@ -1,153 +1,39 @@
 "use strict";
 (function (root, factory) {
-    if (typeof module === "object" && module.exports) module.exports = factory();
-    else root.EmberProbeFftEngine = factory();
-})(globalThis, function () {
+    if (typeof module === "object" && module.exports) module.exports = factory(require("./fftKernel"));
+    else root.EmberProbeFftEngine = factory(root.EmberProbeFftKernel);
+})(globalThis, function (kernel) {
+    const {
+        WINDOWS,
+        WINDOW_ENBW,
+        WINDOW_LOBE_HALF_WIDTH,
+        DB_FLOOR,
+        MIN_DB_FLOOR,
+        ensureScratch,
+        spectrum,
+        welchSpectrum,
+        detectPeaks,
+        toDb,
+        dynamicDbFloor,
+        scaleAmplitude,
+        psdBandwidthHz
+    } = kernel;
+
     const FFT_SIZES = Object.freeze(["auto", 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536]);
-    const WINDOWS = Object.freeze(["hann", "hamming", "blackman", "flattop", "rect"]);
     const SOURCE_MODES = Object.freeze(["viewport", "latest"]);
     const MAX_FFT_SERIES = 8,
         MAX_FFT_POINTS = 65536,
         MIN_FFT_SAMPLES = 16,
         LIVE_HOLD_MS = 500,
         AUTO_MAX_SIZE = 16384,
-        DB_FLOOR = -120,
-        WINDOW_CACHE_MAX = 8,
-        SAFE_INT_TYPES = new Set(["u8", "i8", "u16", "i16", "u32", "i32"]);
+        DIRECT_VALUE_TYPES = new Set(["u8", "i8", "u16", "i16", "u32", "i32", "f32", "f64"]);
 
-    // Superpose the constant offset after transforming the exact integer differences.
-    // At native bins the periodic window has only these cosine terms. Adding the
-    // offset before the FFT would round away a small AC component on a large u64.
-    const offsetWeights = {
-        rect: [1],
-        hann: [0.5, -0.25],
-        hamming: [0.54, -0.23],
-        blackman: [0.42, -0.25, 0.04],
-        flattop: [0.21557895, -0.20831579, 0.138631579, -0.0417894735, 0.003473684]
-    };
-
-    const fftPlans = new Map();
-    const windowCache = new Map();
     let stepsScratch = new Float64Array(0);
     const cadenceScratch = new Float64Array(63);
     const shortCadence = cadenceScratch.subarray(0, MIN_FFT_SAMPLES - 1);
     let tickCounts;
     let rebaseScratch = new Float64Array(0);
     let resampleScratch = new Float64Array(0);
-
-    function ensureScratch(current, needed) {
-        if (current.length >= needed) return current;
-        let cap = Math.max(64, current.length);
-        while (cap < needed) cap <<= 1;
-        return new Float64Array(Math.min(MAX_FFT_POINTS, Math.max(needed, cap)));
-    }
-
-    // Real-to-complex plan for an N-point real FFT using an M = N/2 complex mixed-radix-4/2 FFT.
-    // Twiddles W_N^k = cos(2*pi*k/N) - j*sin(2*pi*k/N) are stored for k in [0, 3*N/4) so Radix-4
-    // inner loops stay branchless, computed from a single octant [0, N/8].
-    function getPlan(size) {
-        let plan = fftPlans.get(size);
-        if (plan) return plan;
-        const m = size >> 1;
-        const bits = Math.round(Math.log2(m));
-        const rev = new Uint32Array(m);
-        for (let i = 1; i < m; i++) rev[i] = (rev[i >> 1] >> 1) | ((i & 1) << (bits - 1));
-        const q = size >> 2;
-        const oct = size >> 3;
-        const half = size >> 1;
-        const threeQ = q * 3;
-        const cos = new Float64Array(threeQ);
-        const sin = new Float64Array(threeQ);
-        const step = (2 * Math.PI) / size;
-        cos[0] = 1;
-        sin[0] = 0;
-        for (let k = 1; k <= oct; k++) {
-            const angle = step * k;
-            const c = Math.cos(angle);
-            const s = Math.sin(angle);
-            cos[k] = c;
-            sin[k] = -s;
-            cos[q - k] = s;
-            sin[q - k] = -c;
-        }
-        if (q > 0) {
-            cos[q] = 0;
-            sin[q] = -1;
-        }
-        for (let k = 1; k < q; k++) {
-            cos[q + k] = sin[k];
-            sin[q + k] = -cos[k];
-        }
-        if (half < threeQ) {
-            cos[half] = -1;
-            sin[half] = 0;
-        }
-        for (let k = 1; k < q; k++) {
-            cos[half + k] = -cos[k];
-            sin[half + k] = -sin[k];
-        }
-        plan = {
-            rev,
-            cos,
-            sin,
-            bits,
-            re: new Float64Array(m),
-            im: new Float64Array(m)
-        };
-        fftPlans.set(size, plan);
-        return plan;
-    }
-
-    function weight(window, c) {
-        if (window === "hann") return 0.5 * (1 - c);
-        if (window === "hamming") return 0.54 - 0.46 * c;
-        const c2 = 2 * c * c - 1;
-        if (window === "blackman") return 0.42 - 0.5 * c + 0.08 * c2;
-        const c3 = 4 * c * c * c - 3 * c;
-        const c4 = 2 * c2 * c2 - 1;
-        return 0.21557895 - 0.41663158 * c + 0.277263158 * c2 - 0.083578947 * c3 + 0.006947368 * c4;
-    }
-
-    function getWindow(window, len) {
-        const key = window + ":" + len;
-        let entry = windowCache.get(key);
-        if (entry) {
-            windowCache.delete(key);
-            windowCache.set(key, entry);
-            return entry;
-        }
-        const weights = new Float64Array(len);
-        weights[0] = weight(window, 1);
-        const mid = len >> 1;
-        const existingPlan = fftPlans.get(len);
-        if (existingPlan) {
-            const pCos = existingPlan.cos;
-            for (let i = 1; i < mid; i++) {
-                const w = weight(window, pCos[i]);
-                weights[i] = w;
-                weights[len - i] = w;
-            }
-            if (mid > 0) weights[mid] = weight(window, -1);
-        } else {
-            const factor = (2 * Math.PI) / len;
-            const symEnd = (len - 1) >> 1;
-            for (let i = 1; i <= symEnd; i++) {
-                const w = weight(window, Math.cos(factor * i));
-                weights[i] = w;
-                weights[len - i] = w;
-            }
-            if ((len & 1) === 0) weights[mid] = weight(window, -1);
-        }
-        // Periodic cosine-sum harmonics sum identically to zero for len >= MIN_FFT_SAMPLES > 4.
-        const sum = len * offsetWeights[window][0];
-        entry = { weights, sum };
-        if (windowCache.size >= WINDOW_CACHE_MAX) {
-            const oldest = windowCache.keys().next().value;
-            windowCache.delete(oldest);
-        }
-        windowCache.set(key, entry);
-        return entry;
-    }
 
     function isScalarFftItem(item) {
         return !!(
@@ -179,6 +65,13 @@
         const options = { fftSize, window, removeDc, sourceMode, maxPoints };
         if (raw.live !== undefined && typeof raw.live !== "boolean") invalid("live");
         if (raw.live) options.live = true;
+        if (raw.welch !== undefined && typeof raw.welch !== "boolean") invalid("welch");
+        if (raw.welch) options.welch = true;
+        if (raw.welchTarget !== undefined) {
+            if (!options.welch || !Number.isInteger(raw.welchTarget) || raw.welchTarget < 2 || raw.welchTarget > 64)
+                invalid("welchTarget");
+            options.welchTarget = raw.welchTarget;
+        }
         // Only a moving automatic window carries the previous per-channel sizes.
         // They belong to this panel, never to the shared history or saved UI.
         const { autoSizes } = raw;
@@ -193,13 +86,14 @@
         return { ...options, autoSizes };
     }
 
-    function fftReadLimit({ fftSize, maxPoints, sourceMode = "viewport", autoSizes = undefined }) {
+    function fftReadLimit({ fftSize, maxPoints, sourceMode = "viewport", autoSizes = undefined, welch = false }) {
         if (fftSize === "auto") {
             if (!autoSizes) return maxPoints;
             if (sourceMode === "viewport") return Math.min(maxPoints, AUTO_MAX_SIZE * 2);
             const largest = autoSizes.length ? Math.max(...autoSizes.map(([, size]) => size)) : AUTO_MAX_SIZE;
             return Math.min(maxPoints, Math.max(256, 2 * largest));
         }
+        if (welch) return maxPoints;
         return Math.min(maxPoints, Math.max(1024, fftSize * 2));
     }
 
@@ -218,9 +112,21 @@
         return pickViewportPow2(length, AUTO_MAX_SIZE);
     }
 
-    function selectSize({ fftSize, sourceMode = "viewport", autoSizes = undefined }, name, length, sampleRateHz) {
+    function selectSize(
+        { fftSize, sourceMode = "viewport", autoSizes = undefined, welch = false, welchTarget = 4 },
+        name,
+        length,
+        sampleRateHz
+    ) {
         if (typeof fftSize === "number") return fftSize;
-        if (!autoSizes) return pickViewportPow2(length, MAX_FFT_POINTS);
+        if (!autoSizes) {
+            if (welch) {
+                const ideal = Math.floor((2 * length) / (welchTarget + 1));
+                if (ideal >= 256) return Math.min(MAX_FFT_POINTS, 2 ** Math.floor(Math.log2(ideal)));
+                if (length >= 384) return 256;
+            }
+            return pickViewportPow2(length, MAX_FFT_POINTS);
+        }
         const previous = autoSizes.find(([id]) => id === name)?.[1];
         if (sourceMode === "viewport") return viewportSize(length, previous);
         // Latest mode keeps a responsive ~1 s sliding window. Pad short captures instead of
@@ -233,16 +139,6 @@
     function validateFftRange(range, sourceMode) {
         if (range == null && sourceMode === "latest") return;
         if (!Number.isFinite(range?.min) || !Number.isFinite(range?.max) || range.min > range.max) invalid("range");
-    }
-
-    function toDb(amplitude, floorDb = DB_FLOOR) {
-        const floor = Number.isFinite(floorDb) ? floorDb : DB_FLOOR;
-        return Number.isFinite(amplitude) && amplitude > 0 ? Math.max(floor, 20 * Math.log10(amplitude)) : floor;
-    }
-
-    function scaleAmplitude(amplitude, gain, rms = false, isEdgeBin = false) {
-        if (!gain || !Number.isFinite(gain)) return 0;
-        return (amplitude * Math.abs(gain)) / (rms && !isEdgeBin ? Math.SQRT2 : 1);
     }
 
     function parseDigits(str, from, to) {
@@ -329,7 +225,7 @@
             }
         }
         if (!hasTextsInRange) {
-            if (item && SAFE_INT_TYPES.has(item.type)) {
+            if (item && DIRECT_VALUE_TYPES.has(item.type)) {
                 return { slice: sliceValues(values, srcStart, srcEnd), base: 0 };
             }
             let hasUnsafeInt = false;
@@ -363,38 +259,59 @@
               }
             : (idx) => exactMap.get(idx);
 
-        // Parse base from srcStart.
+        let parsedHi = 0,
+            parsedLo = 0;
+        function parseHiLo(str) {
+            const neg = str.charCodeAt(0) === 45;
+            const start = neg ? 1 : 0;
+            const digits = str.length - start;
+            if (digits <= 0 || digits > 20) return false;
+            let hi = 0,
+                lo;
+            if (digits <= 9) {
+                lo = parseDigits(str, start, str.length);
+            } else {
+                const split = str.length - 9;
+                hi = parseDigits(str, start, split);
+                lo = parseDigits(str, split, str.length);
+            }
+            if (hi < 0 || lo < 0) return false;
+            parsedHi = neg ? -hi : hi;
+            parsedLo = neg ? -lo : lo;
+            return true;
+        }
+
+        // Parse base from srcStart into exact (baseHi * 1e9 + baseLo) so differences stay exact
+        // across 10^9 borrow/carry boundaries without BigInt allocation in the sample loop.
         const firstText = getText(srcStart);
-        let baseBig;
-        let usePrefix = false;
-        let prefix = "";
-        let prefixLen = 0;
-        let baseStrLen = 0;
-        let baseLo = 0;
-        let baseSign = 1;
         const baseStr = firstText !== undefined ? firstText : String(values[srcStart]);
         if (!isIntegerDecimal(baseStr)) return { slice: sliceValues(values, srcStart, srcEnd), base: 0 };
-        baseBig = BigInt(baseStr);
-        if (baseStr.length > 9 && baseStr.length <= 20) {
-            const neg = baseStr.charCodeAt(0) === 45;
-            if (baseStr.length - (neg ? 1 : 0) > 9) {
-                baseStrLen = baseStr.length;
-                prefixLen = baseStrLen - 9;
-                prefix = baseStr.slice(0, prefixLen);
-                baseLo = parseDigits(baseStr, prefixLen, baseStrLen);
-                baseSign = neg ? -1 : 1;
-                usePrefix = baseLo >= 0;
-            }
-        }
+        const baseBig = BigInt(baseStr);
+        const useHiLo = parseHiLo(baseStr);
+        const baseHi = parsedHi,
+            baseLo = parsedLo;
+        const baseNeg = baseStr.charCodeAt(0) === 45;
+        const baseSign = baseNeg ? -1 : 1;
+        const baseStrLen = baseStr.length;
+        const prefixLen = useHiLo && baseStrLen - (baseNeg ? 1 : 0) > 9 ? baseStrLen - 9 : 0;
+        const prefix = prefixLen ? baseStr.slice(0, prefixLen) : "";
+        const absBaseLo = baseNeg ? -baseLo : baseLo;
         out[0] = 0;
 
         for (let i = srcStart + 1; i <= srcEnd; i++) {
             const text = getText(i);
             if (text !== undefined) {
-                if (usePrefix && text.length === baseStrLen && text.startsWith(prefix)) {
+                if (prefixLen && text.length === baseStrLen && text.startsWith(prefix)) {
                     const lo = parseDigits(text, prefixLen, baseStrLen);
                     if (lo >= 0) {
-                        out[i - srcStart] = baseSign * (lo - baseLo);
+                        out[i - srcStart] = baseSign * (lo - absBaseLo);
+                        continue;
+                    }
+                }
+                if (useHiLo && parseHiLo(text)) {
+                    const dHi = parsedHi - baseHi;
+                    if (dHi >= -9000000 && dHi <= 9000000) {
+                        out[i - srcStart] = dHi * 1e9 + (parsedLo - baseLo);
                         continue;
                     }
                 }
@@ -633,26 +550,56 @@
             maxStep = -Infinity;
         let gCursor = 0;
         if (gLen) while (gCursor < gLen && gaps[gCursor] <= first) gCursor++;
+        let nextGap = gCursor < gLen ? gaps[gCursor] : len;
+        let prevT = len > first ? times[first] : NaN;
         let prevValid =
-            len > 0 &&
+            len > first &&
             (!present || present[first] !== 0) &&
-            Number.isFinite(times[first]) &&
-            Number.isFinite(values[first]);
-        for (let i = first + 1; i < len; i++) {
-            const curValid = (!present || present[i] !== 0) && Number.isFinite(times[i]) && Number.isFinite(values[i]);
+            prevT - prevT === 0 &&
+            values[first] - values[first] === 0;
+        let allValid = prevValid;
+        let monotone = true;
+        let i = first + 1;
+        if (!present && prevValid) {
+            for (; i < len; i++) {
+                const t = times[i];
+                const v = values[i];
+                if (i === nextGap) {
+                    if (t - t !== 0 || v - v !== 0) break;
+                    while (gCursor < gLen && gaps[gCursor] <= i) gCursor++;
+                    nextGap = gCursor < gLen ? gaps[gCursor] : len;
+                    prevT = t;
+                    continue;
+                }
+                const step = t - prevT;
+                if (!(step > 0) || t === Infinity || v - v !== 0) break;
+                stepsBuf[stepCount++] = step;
+                if (step < minStep) minStep = step;
+                if (step > maxStep) maxStep = step;
+                prevT = t;
+            }
+        }
+        for (; i < len; i++) {
+            const t = times[i];
+            const curValid = (!present || present[i] !== 0) && t - t === 0 && values[i] - values[i] === 0;
+            if (!curValid) allValid = false;
             let isGap = false;
-            if (gLen) {
-                while (gCursor < gLen && gaps[gCursor] < i) gCursor++;
-                isGap = gCursor < gLen && gaps[gCursor] === i;
+            if (i === nextGap) {
+                isGap = true;
+                while (gCursor < gLen && gaps[gCursor] <= i) gCursor++;
+                nextGap = gCursor < gLen ? gaps[gCursor] : len;
             }
             if (prevValid && curValid && !isGap) {
-                const step = times[i] - times[i - 1];
+                const step = t - prevT;
                 if (step > 0) {
                     stepsBuf[stepCount++] = step;
                     if (step < minStep) minStep = step;
                     if (step > maxStep) maxStep = step;
+                } else {
+                    monotone = false;
                 }
             }
+            prevT = t;
             prevValid = curValid;
         }
         // No interval can deviate from the tail median by 1.65x if the entire
@@ -661,35 +608,31 @@
             const cut = cadenceStart(times, present, values, gaps);
             if (cut > 0) return selectSegment(raw, opts, cut);
         }
-        let dt = 0,
-            uniform = false,
-            quantiles = null,
-            midIdx = -1;
-        if (stepCount > 0) {
-            if (minStep === maxStep) {
-                dt = minStep;
-                uniform = true;
-            } else {
-                midIdx = Math.floor((stepCount - 1) * 0.5);
-                if (stepCount >= 1024 && stepCount === maxSteps && times[first] >= 2 ** 40 && minStep < 2)
-                    quantiles = tickQuantiles(stepsBuf, stepCount);
-                dt = quantiles?.p50 ?? percentileSelect(stepsBuf, stepCount, 0.5, 0, stepCount - 1);
-            }
-        }
-        const threshold = dt < 0.5 ? 8 * dt : Math.max(8 * dt, dt + 5);
-        // Fast path: every sample from `first` onward is valid, strictly monotone, gap-free and within threshold.
-        if (stepCount > 0 && stepCount === len - first - 1 && maxStep <= threshold) {
-            return {
-                start: first,
-                length: len - first,
-                gapCount: first ? 1 : 0,
-                reused: true,
-                maxStep,
-                quantiles,
-                dt,
-                uniform,
-                midIdx
-            };
+        const exactUniform = stepCount > 0 && minStep === maxStep;
+        const uniform = exactUniform || (stepCount > 0 && minStep > 0 && maxStep - minStep <= minStep * 1e-10);
+        const makeSeg = (segStart, segLen, gapCount, reused, extra = {}) => ({
+            start: segStart,
+            length: segLen,
+            gapCount,
+            reused,
+            stepsOffset: 0,
+            quantiles: null,
+            dt: exactUniform ? minStep : 0,
+            uniform,
+            exactUniform,
+            minStep,
+            maxStep,
+            midIdx: -1,
+            allValid: true,
+            ...extra
+        });
+        // Because p50 >= minStep always and threshold(x) is non-decreasing, maxStep <= minThreshold
+        // guarantees zero implicit gaps without running a Pass-1 Floyd-Rivest median.
+        const minThreshold = minStep < 0.5 ? 8 * minStep : Math.max(8 * minStep, minStep + 5);
+        const noImplicitGaps = stepCount > 0 && maxStep <= minThreshold;
+        // Fast path 1: every sample from `first` onward is valid, strictly monotone, gap-free and within threshold.
+        if (allValid && monotone && stepCount === maxSteps && noImplicitGaps) {
+            return makeSeg(first, len - first, first ? 1 : 0, true);
         }
         const prevAuto = opts?.autoSizes?.find(([id]) => id === raw.name)?.[1];
         const desiredSize = typeof opts.fftSize === "number" ? opts.fftSize : MAX_FFT_POINTS;
@@ -702,6 +645,69 @@
             longest = 0,
             minReplace = MIN_FFT_SAMPLES,
             runs = first ? 1 : 0;
+        const considerRun = (runStart, runEnd) => {
+            const count = runEnd - runStart;
+            if (count <= 0) return false;
+            runs++;
+            if (
+                times[runEnd - 1] >= liveCutoff &&
+                (count >= minReplace || (length < MIN_FFT_SAMPLES && count >= length))
+            ) {
+                best = runStart;
+                length = count;
+                if (!opts.autoSizes) {
+                    minReplace = Math.max(MIN_FFT_SAMPLES, Math.floor(Math.min(count, desiredSize) * 0.25));
+                } else if (count > longest && longest < AUTO_MAX_SIZE && count >= MIN_FFT_SAMPLES) {
+                    // Compare with the longest fresh run, never a succession of shorter replacements.
+                    // A near-tie may follow the tail only if it also retains the viewport FFT size.
+                    longest = Math.min(count, AUTO_MAX_SIZE);
+                    minReplace = Math.max(MIN_FFT_SAMPLES, longest * 0.9);
+                    if (opts.sourceMode === "viewport") {
+                        const size = viewportSize(longest, prevAuto);
+                        minReplace = Math.max(minReplace, size * (size === prevAuto ? 0.75 : 0.95));
+                    }
+                }
+                return true;
+            }
+            return false;
+        };
+        // Fast path 2: all samples valid, monotone, zero implicit gaps -> split only at explicit gaps in O(gLen)
+        // and reuse the exact contiguous slice inside stepsBuf without rescanning or rebuilding steps.
+        if (allValid && monotone && gLen > 0 && noImplicitGaps) {
+            let uniqueGaps = 0;
+            let bestGapsBefore = 0;
+            let prevGap = first;
+            for (let k = 0; k < gLen; k++) {
+                const g = gaps[k];
+                if (g <= prevGap) continue;
+                if (g >= len) break;
+                if (considerRun(start, g)) bestGapsBefore = uniqueGaps;
+                uniqueGaps++;
+                prevGap = g;
+                start = g;
+            }
+            if (considerRun(start, len)) bestGapsBefore = uniqueGaps;
+            return makeSeg(best, length, Math.max(0, runs - 1), length >= 2, {
+                stepsOffset: best - first - bestGapsBefore
+            });
+        }
+        let dt = 0,
+            quantiles = null,
+            midIdx = -1;
+        if (stepCount > 0) {
+            if (uniform) {
+                dt = minStep;
+            } else {
+                midIdx = Math.floor((stepCount - 1) * 0.5);
+                if (stepCount >= 1024 && stepCount === maxSteps && times[first] >= 2 ** 40 && minStep < 2)
+                    quantiles = tickQuantiles(stepsBuf, stepCount);
+                dt = quantiles?.p50 ?? percentileSelect(stepsBuf, stepCount, 0.5, 0, stepCount - 1);
+            }
+        }
+        const threshold = dt < 0.5 ? 8 * dt : Math.max(8 * dt, dt + 5);
+        if (allValid && monotone && stepCount > 0 && stepCount === maxSteps && maxStep <= threshold) {
+            return makeSeg(first, len - first, first ? 1 : 0, true, { quantiles, dt, midIdx });
+        }
         gCursor = 0;
         if (gLen) while (gCursor < gLen && gaps[gCursor] < first) gCursor++;
         for (let i = first; i <= len; i++) {
@@ -717,33 +723,27 @@
                 (i === start || (!isGap && times[i] > times[i - 1] && times[i] - times[i - 1] <= threshold))
             )
                 continue;
-            const count = i - start;
-            if (count > 0) {
-                runs++;
-                if (
-                    times[i - 1] >= liveCutoff &&
-                    (count >= minReplace || (length < MIN_FFT_SAMPLES && count >= length))
-                ) {
-                    best = start;
-                    length = count;
-                    if (!opts.autoSizes) {
-                        minReplace = Math.max(MIN_FFT_SAMPLES, Math.floor(Math.min(count, desiredSize) * 0.25));
-                    } else if (count > longest && longest < AUTO_MAX_SIZE && count >= MIN_FFT_SAMPLES) {
-                        // Compare with the longest fresh run, never a succession of shorter replacements.
-                        // A near-tie may follow the tail only if it also retains the viewport FFT size.
-                        longest = Math.min(count, AUTO_MAX_SIZE);
-                        minReplace = Math.max(MIN_FFT_SAMPLES, longest * 0.9);
-                        if (opts.sourceMode === "viewport") {
-                            const size = viewportSize(longest, prevAuto);
-                            minReplace = Math.max(minReplace, size * (size === prevAuto ? 0.75 : 0.95));
-                        }
-                    }
-                }
-            }
+            considerRun(start, i);
             start = missing ? i + 1 : i;
         }
         const reused = best === first && length === len - first && stepCount === length - 1;
-        return { start: best, length, gapCount: Math.max(0, runs - 1), reused, dt, uniform, midIdx };
+        return makeSeg(best, length, Math.max(0, runs - 1), reused, {
+            quantiles: reused ? quantiles : null,
+            dt,
+            midIdx: reused ? midIdx : -1,
+            allValid
+        });
+    }
+
+    function quantilesOf(buf, n, startTime, minStep) {
+        const q = n >= 1024 && startTime >= 2 ** 40 && minStep < 2 ? tickQuantiles(buf, n) : null;
+        if (q) return q;
+        const midIdx = Math.floor((n - 1) * 0.5);
+        return {
+            p50: percentileSelect(buf, n, 0.5, 0, n - 1),
+            p05: percentileSelect(buf, n, 0.05, 0, midIdx),
+            p95: percentileSelect(buf, n, 0.95, midIdx + 1, n - 1)
+        };
     }
 
     // Sparse omissions can leave both outer percentiles unchanged. Only infer missing
@@ -763,18 +763,26 @@
         const { start, length, reused } = seg;
         const end = start + length - 1;
         const n = length - 1;
-        let p50, p05, p95, uniform;
+        const meanDt = (times[end] - times[start]) / n;
+        let p50, p05, p95, uniform, exactUniform;
         let maxStep = seg.maxStep;
         if (reused || seg.uniform) {
-            p50 = seg.dt;
             uniform = seg.uniform;
+            exactUniform = seg.exactUniform;
             if (uniform) {
-                p05 = p95 = p50;
+                p50 = p05 = p95 = exactUniform ? seg.dt : meanDt;
             } else if (seg.quantiles) {
-                ({ p05, p95 } = seg.quantiles);
+                ({ p50, p05, p95 } = seg.quantiles);
             } else {
-                p05 = percentileSelect(stepsScratch, n, 0.05, 0, seg.midIdx);
-                p95 = percentileSelect(stepsScratch, n, 0.95, seg.midIdx + 1, n - 1);
+                const off = seg.stepsOffset || 0;
+                const buf = off ? stepsScratch.subarray(off, off + n) : stepsScratch;
+                if (seg.midIdx >= 0) {
+                    p50 = seg.dt;
+                    p05 = percentileSelect(buf, n, 0.05, 0, seg.midIdx);
+                    p95 = percentileSelect(buf, n, 0.95, seg.midIdx + 1, n - 1);
+                } else {
+                    ({ p50, p05, p95 } = quantilesOf(buf, n, times[start], seg.minStep));
+                }
             }
         } else {
             stepsScratch = ensureScratch(stepsScratch, n);
@@ -786,22 +794,24 @@
                 if (step < minStep) minStep = step;
                 if (step > maxStep) maxStep = step;
             }
-            uniform = minStep === maxStep;
+            exactUniform = minStep === maxStep;
+            uniform = exactUniform || (minStep > 0 && maxStep - minStep <= minStep * 1e-10);
             if (uniform) {
-                p50 = p05 = p95 = minStep;
+                p50 = p05 = p95 = exactUniform ? minStep : meanDt;
             } else {
-                const midIdx = Math.floor((n - 1) * 0.5);
-                p50 = percentileSelect(stepsScratch, n, 0.5, 0, n - 1);
-                p05 = percentileSelect(stepsScratch, n, 0.05, 0, midIdx);
-                p95 = percentileSelect(stepsScratch, n, 0.95, midIdx + 1, n - 1);
+                ({ p50, p05, p95 } = quantilesOf(stepsScratch, n, times[start], minStep));
             }
         }
-        const meanDt = (times[end] - times[start]) / n;
         // Preserve nominal clock period only when a steady clock drops occasional whole ticks
         // (strongly left-packed intervals at p50 with >=1.8x dropped-tick spikes). For quantized
         // clocks, USB burst pairs, and normal jitter, meanDt avoids discrete window-width jumps.
         const droppedTickClock = !uniform && p95 >= p50 * 1.8 && p05 >= p50 * 0.9 && meanDt - p05 < (p95 - p05) * 0.35;
-        const sparseSpike = !uniform && maxStep >= p50 * 1.8 && p95 < p50 * 1.8;
+        let sparseSpike = !uniform && maxStep >= p50 * 1.8 && p95 < p50 * 1.8;
+        // A reused slice can share its upper bound with runs on the other side of an explicit gap.
+        if (sparseSpike && reused && seg.gapCount) {
+            const off = seg.stepsOffset;
+            sparseSpike = stepsScratch.subarray(off, off + n).some((step) => step >= p50 * 1.8);
+        }
         const missing = sparseSpike ? missingTicks(times, start, end, p50) : 0;
         const dt = missing ? (times[end] - times[start]) / (n + missing) : uniform || droppedTickClock ? p50 : meanDt;
         const jitterRatio = (p95 - p05) / dt;
@@ -822,6 +832,16 @@
         };
     }
 
+    // Both Hermite paths need small residuals before applying the interpolation weights.
+    // Raw values may be a read-only view into a history block shared by several queries.
+    function interpolationValues(slice, removeDc) {
+        if (!removeDc || slice[0] === 0) return slice;
+        const origin = slice[0];
+        rebaseScratch = ensureScratch(rebaseScratch, slice.length);
+        for (let i = 0; i < slice.length; i++) rebaseScratch[i] = slice[i] - origin;
+        return rebaseScratch.subarray(0, slice.length);
+    }
+
     function findResampleLeft(times, start, end, targetTime) {
         let lo = start + 1,
             hi = end;
@@ -833,359 +853,187 @@
         return lo - 1;
     }
 
-    // Mixed-radix-4/2 complex DIT FFT on bit-reversed (re, im) of length M = N/2.
-    function complexFft(re, im, plan, size) {
-        const m = re.length;
-        const { cos, sin, bits } = plan;
-        let span;
-        if (bits & 1) {
-            for (let i = 0; i < m; i += 2) {
-                const r0 = re[i],
-                    m0 = im[i],
-                    r1 = re[i + 1],
-                    m1 = im[i + 1];
-                re[i] = r0 + r1;
-                im[i] = m0 + m1;
-                re[i + 1] = r0 - r1;
-                im[i + 1] = m0 - m1;
-            }
-            span = 8;
-        } else {
-            for (let i = 0; i < m; i += 4) {
-                const r0 = re[i],
-                    m0 = im[i],
-                    r1 = re[i + 1],
-                    m1 = im[i + 1],
-                    r2 = re[i + 2],
-                    m2 = im[i + 2],
-                    r3 = re[i + 3],
-                    m3 = im[i + 3];
-                const t0r = r0 + r1,
-                    t0i = m0 + m1;
-                const t1r = r0 - r1,
-                    t1i = m0 - m1;
-                const t2r = r2 + r3,
-                    t2i = m2 + m3;
-                const t3r = r2 - r3,
-                    t3i = m2 - m3;
-                re[i] = t0r + t2r;
-                im[i] = t0i + t2i;
-                re[i + 1] = t1r + t3i;
-                im[i + 1] = t1i - t3r;
-                re[i + 2] = t0r - t2r;
-                im[i + 2] = t0i - t2i;
-                re[i + 3] = t1r - t3i;
-                im[i + 3] = t1i + t3r;
-            }
-            span = 16;
-        }
-        for (; span <= m; span <<= 2) {
-            const q = span >> 2;
-            const stride = size / span;
-            for (let base = 0; base < m; base += span) {
-                for (let k = 0, tw1 = 0; k < q; k++, tw1 += stride) {
-                    const tw2 = tw1 << 1;
-                    const tw3 = tw2 + tw1;
-                    const c1 = cos[tw1],
-                        s1 = sin[tw1];
-                    const c2 = cos[tw2],
-                        s2 = sin[tw2];
-                    const c3 = cos[tw3],
-                        s3 = sin[tw3];
-                    const i0 = base + k,
-                        i1 = i0 + q,
-                        i2 = i1 + q,
-                        i3 = i2 + q;
-                    const r0 = re[i0],
-                        m0 = im[i0];
-                    const xr1 = re[i1],
-                        xi1 = im[i1];
-                    const xr2 = re[i2],
-                        xi2 = im[i2];
-                    const xr3 = re[i3],
-                        xi3 = im[i3];
-                    const r1 = c2 * xr1 - s2 * xi1,
-                        m1 = s2 * xr1 + c2 * xi1;
-                    const r2 = c1 * xr2 - s1 * xi2,
-                        m2 = s1 * xr2 + c1 * xi2;
-                    const r3 = c3 * xr3 - s3 * xi3,
-                        m3 = s3 * xr3 + c3 * xi3;
-                    const t0r = r0 + r1,
-                        t0i = m0 + m1;
-                    const t1r = r0 - r1,
-                        t1i = m0 - m1;
-                    const t2r = r2 + r3,
-                        t2i = m2 + m3;
-                    const t3r = r2 - r3,
-                        t3i = m2 - m3;
-                    re[i0] = t0r + t2r;
-                    im[i0] = t0i + t2i;
-                    re[i1] = t1r + t3i;
-                    im[i1] = t1i - t3r;
-                    re[i2] = t0r - t2r;
-                    im[i2] = t0i - t2i;
-                    re[i3] = t1r - t3i;
-                    im[i3] = t1i + t3r;
-                }
-            }
-        }
+    function arraysEqual(a, b) {
+        if (a === b) return true;
+        const lenA = a ? a.length : 0;
+        const lenB = b ? b.length : 0;
+        if (lenA !== lenB) return false;
+        if (!lenA) return true;
+        if (a[0] !== b[0] || a[lenA - 1] !== b[lenA - 1] || a[lenA >> 1] !== b[lenA >> 1]) return false;
+        for (let i = 1; i < lenA - 1; i++) if (a[i] !== b[i]) return false;
+        return true;
     }
 
-    function magnitudeOf(r, m) {
-        const raw = Math.sqrt(r * r + m * m);
-        return Number.isFinite(raw) ? raw : Math.hypot(r, m);
+    function allFiniteValues(values, len) {
+        for (let i = 0; i < len; i++) if (!Number.isFinite(values[i])) return false;
+        return true;
     }
 
-    // Closed-form Dirichlet kernel evaluator for a zero-padded periodic cosine-sum window at bin k.
-    // Reuses plan.cos/sin with zero trig calls in the hot loop and no secondary FFT allocation.
-    function createDirichletOffset(window, len, size, base, plan) {
-        const weights = offsetWeights[window];
-        const pCount = weights.length - 1;
-        const mc = new Float64Array(pCount + 1);
-        const ms = new Float64Array(pCount + 1);
-        const stepL = (2 * Math.PI) / len;
-        for (let m = 0; m <= pCount; m++) {
-            mc[m] = Math.cos(stepL * m);
-            ms[m] = Math.sin(stepL * m);
-        }
-        const half = size >> 1;
-        const mask = size - 1;
-        const { cos, sin } = plan;
-        const c0 = weights[0];
-        let outR = 0,
-            outI = 0;
-        return {
-            eval(k) {
-                const kl = (k * len) & mask;
-                if (kl === 0) {
-                    const native = (k * len) / size;
-                    outR = base * len * (weights[native] ?? 0);
-                    outI = 0;
-                    return;
-                }
-                let nr, ni;
-                if (kl < half) {
-                    nr = 1 - cos[kl];
-                    ni = -sin[kl];
+    // Ratio-capped 4-point non-uniform Cubic Hermite tangent weights on [times[cur], times[cur + 1]].
+    // Uses 3-point parabolic tangents when adjacent intervals are within 3x of h, falling back to
+    // bounded chord slopes across clustered USB bursts so derivatives never blow up.
+    function hermiteTangentCoeffs(times, start, end, cur, h, out) {
+        let a = 0,
+            b = 1;
+        if (cur > start) {
+            const hL = times[cur] - times[cur - 1];
+            if (hL > 0) {
+                if (h <= 3 * hL) {
+                    const wL = h / (hL + h);
+                    a = (wL * h) / hL;
+                    b = 1 - wL;
                 } else {
-                    const idx = kl - half;
-                    nr = 1 + cos[idx];
-                    ni = sin[idx];
+                    a = b = h / (hL + h);
                 }
-                const ck = k < half ? cos[k] : -1;
-                const sk = k < half ? sin[k] : 0;
-                const d0r = 1 - ck,
-                    d0i = -sk;
-                const d0 = c0 / (d0r * d0r + d0i * d0i);
-                let sr = d0r * d0,
-                    si = -d0i * d0;
-                for (let m = 1; m <= pCount; m++) {
-                    const cm = weights[m];
-                    const cmc = mc[m],
-                        cms = ms[m];
-                    const a1r = ck * cmc - sk * cms;
-                    const a1i = ck * cms + sk * cmc;
-                    const d1r = 1 - a1r,
-                        d1i = -a1i;
-                    const inv1 = cm / (d1r * d1r + d1i * d1i);
-                    sr += d1r * inv1;
-                    si -= d1i * inv1;
-
-                    const a2r = ck * cmc + sk * cms;
-                    const a2i = sk * cmc - ck * cms;
-                    const d2r = 1 - a2r,
-                        d2i = -a2i;
-                    const inv2 = cm / (d2r * d2r + d2i * d2i);
-                    sr += d2r * inv2;
-                    si -= d2i * inv2;
-                }
-                outR = base * (nr * sr - ni * si);
-                outI = base * (nr * si + ni * sr);
-            },
-            r: () => outR,
-            i: () => outI
-        };
-    }
-
-    function spectrum(signal, size, window, removeDc, base) {
-        const plan = getPlan(size);
-        const { rev, cos, sin, re, im } = plan;
-        const m = size >> 1;
-        const len = signal.length;
-        // Keep the mean in residual coordinates. A large common offset can lose
-        // low bits during summation and leak into the first bins after windowing.
-        const origin = removeDc ? signal[0] : 0;
-        let mean = 0;
-        if (removeDc) {
-            for (let i = 0; i < len; i++) mean += signal[i] - origin;
-            mean /= len;
-        }
-        let sum;
-        const pairs = len >> 1;
-        if (window === "rect") {
-            sum = len;
-            for (let k = 0; k < pairs; k++) {
-                const j = rev[k];
-                const i2 = k << 1;
-                re[j] = signal[i2] - origin - mean;
-                im[j] = signal[i2 + 1] - origin - mean;
-            }
-            if (len & 1) {
-                const j = rev[pairs];
-                re[j] = signal[len - 1] - origin - mean;
-                im[j] = 0;
-            }
-        } else {
-            const win = getWindow(window, len);
-            const w = win.weights;
-            sum = win.sum;
-            for (let k = 0; k < pairs; k++) {
-                const j = rev[k];
-                const i2 = k << 1;
-                re[j] = (signal[i2] - origin - mean) * w[i2];
-                im[j] = (signal[i2 + 1] - origin - mean) * w[i2 + 1];
-            }
-            if (len & 1) {
-                const j = rev[pairs];
-                re[j] = (signal[len - 1] - origin - mean) * w[len - 1];
-                im[j] = 0;
             }
         }
-        for (let k = (len + 1) >> 1; k < m; k++) {
-            const j = rev[k];
-            re[j] = 0;
-            im[j] = 0;
-        }
-
-        complexFft(re, im, plan, size);
-
-        const magnitudes = new Float64Array(m + 1);
-        const invSum = 1 / sum;
-        const invSum2 = 2 / sum;
-        const restoreNative = !removeDc && base !== 0 && size === len;
-        const nativeWeights = restoreNative ? offsetWeights[window] : null;
-        const dirichlet =
-            !removeDc && base !== 0 && size > len ? createDirichletOffset(window, len, size, base, plan) : null;
-
-        let x0r = re[0] + im[0];
-        let xMr = re[0] - im[0],
-            xMi = 0;
-        if (restoreNative) {
-            x0r += base * len * nativeWeights[0];
-        } else if (dirichlet) {
-            dirichlet.eval(0);
-            x0r += dirichlet.r();
-            dirichlet.eval(m);
-            xMr += dirichlet.r();
-            xMi += dirichlet.i();
-        }
-        magnitudes[0] = Math.abs(x0r) * invSum;
-        magnitudes[m] = (xMi === 0 ? Math.abs(xMr) : magnitudeOf(xMr, xMi)) * invSum;
-
-        const q = m >> 1;
-        if (q > 0) {
-            let xqr = re[q],
-                xqi = -im[q];
-            if (restoreNative && q < nativeWeights.length) {
-                xqr += base * len * nativeWeights[q];
-            } else if (dirichlet) {
-                dirichlet.eval(q);
-                xqr += dirichlet.r();
-                xqi += dirichlet.i();
-            }
-            magnitudes[q] = magnitudeOf(xqr, xqi) * invSum2;
-        }
-
-        if (!restoreNative && !dirichlet) {
-            for (let k = 1; k < q; k++) {
-                const idx = m - k;
-                const rk = re[k],
-                    ik = im[k],
-                    rm = re[idx],
-                    im_ = im[idx];
-                const er = 0.5 * (rk + rm),
-                    ei = 0.5 * (ik - im_);
-                const or = 0.5 * (ik + im_),
-                    oi = 0.5 * (rm - rk);
-                const c = cos[k],
-                    s = sin[k];
-                const tr = c * or - s * oi,
-                    ti = s * or + c * oi;
-                magnitudes[k] = magnitudeOf(er + tr, ei + ti) * invSum2;
-                magnitudes[idx] = magnitudeOf(er - tr, ti - ei) * invSum2;
-            }
-        } else {
-            const nwLen = nativeWeights ? nativeWeights.length : 0;
-            for (let k = 1; k < q; k++) {
-                const idx = m - k;
-                const rk = re[k],
-                    ik = im[k],
-                    rm = re[idx],
-                    im_ = im[idx];
-                const er = 0.5 * (rk + rm),
-                    ei = 0.5 * (ik - im_);
-                const or = 0.5 * (ik + im_),
-                    oi = 0.5 * (rm - rk);
-                const c = cos[k],
-                    s = sin[k];
-                const tr = c * or - s * oi,
-                    ti = s * or + c * oi;
-                let xr1 = er + tr,
-                    xi1 = ei + ti;
-                let xr2 = er - tr,
-                    xi2 = ti - ei;
-                if (restoreNative) {
-                    if (k < nwLen) xr1 += base * len * nativeWeights[k];
+        let c = 1,
+            e = 0;
+        if (cur + 1 < end) {
+            const hR = times[cur + 2] - times[cur + 1];
+            if (hR > 0) {
+                if (h <= 3 * hR) {
+                    const wR = h / (h + hR);
+                    e = (wR * h) / hR;
+                    c = 1 - wR;
                 } else {
-                    dirichlet.eval(k);
-                    xr1 += dirichlet.r();
-                    xi1 += dirichlet.i();
-                    dirichlet.eval(idx);
-                    xr2 += dirichlet.r();
-                    xi2 += dirichlet.i();
-                }
-                magnitudes[k] = magnitudeOf(xr1, xi1) * invSum2;
-                magnitudes[idx] = magnitudeOf(xr2, xi2) * invSum2;
-            }
-        }
-        return magnitudes;
-    }
-
-    function detectPeaks(magnitudes, df, maxPeaks = 3) {
-        const top = [];
-        const limit = Math.max(12, maxPeaks * 4);
-        const len = magnitudes.length;
-        for (let bin = 1; bin < len; bin++) {
-            const amplitude = magnitudes[bin];
-            if (
-                amplitude > 0 &&
-                (bin === 1 || amplitude > magnitudes[bin - 1]) &&
-                amplitude >= (bin + 1 < len ? magnitudes[bin + 1] : 0)
-            ) {
-                if (top.length < limit || amplitude > top[top.length - 1].amplitude) {
-                    let pos = top.length;
-                    while (pos > 0 && amplitude > top[pos - 1].amplitude) pos--;
-                    top.splice(pos, 0, { bin, freqHz: bin * df, amplitude });
-                    if (top.length > limit) top.pop();
+                    c = e = h / (h + hR);
                 }
             }
         }
-        const peaks = [];
-        for (const peak of top) {
-            if (peaks.every((p) => Math.abs(p.bin - peak.bin) >= 2)) peaks.push(peak);
-            if (peaks.length === maxPeaks) break;
-        }
-        return peaks;
+        out[0] = a;
+        out[1] = b;
+        out[2] = c;
+        out[3] = e;
     }
 
-    function computeSeriesFft(raw, options) {
-        const opts = normalizeFftOptions(options);
+    const hermiteCoeffScratch = new Float64Array(4);
+
+    function buildResampleMap(times, start, end, dt, activeLen) {
+        const tEnd = times[end];
+        const tFirst = Math.max(times[start], tEnd - (activeLen - 1) * dt);
+        const left = findResampleLeft(times, start, end, tFirst);
+        const srcLeft = Math.max(start, left - 1);
+        const indices = new Uint32Array(activeLen);
+        const weights = new Float64Array(activeLen * 4);
+        let cur = left;
+        let t0 = times[cur],
+            t1 = times[cur + 1];
+        let h = t1 - t0;
+        let invSpan = 1 / h;
+        hermiteTangentCoeffs(times, start, end, cur, h, hermiteCoeffScratch);
+        let a = hermiteCoeffScratch[0],
+            b = hermiteCoeffScratch[1],
+            c = hermiteCoeffScratch[2],
+            e = hermiteCoeffScratch[3];
+        for (let i = 0, wi = 0; i < activeLen; i++, wi += 4) {
+            const t = i === 0 ? tFirst : tEnd - (activeLen - 1 - i) * dt;
+            if (t > t1 && cur + 1 < end) {
+                do {
+                    cur++;
+                } while (cur + 1 < end && times[cur + 1] < t);
+                t0 = times[cur];
+                t1 = times[cur + 1];
+                h = t1 - t0;
+                invSpan = 1 / h;
+                hermiteTangentCoeffs(times, start, end, cur, h, hermiteCoeffScratch);
+                a = hermiteCoeffScratch[0];
+                b = hermiteCoeffScratch[1];
+                c = hermiteCoeffScratch[2];
+                e = hermiteCoeffScratch[3];
+            }
+            const u = (t - t0) * invSpan;
+            const u2 = u * u;
+            const u3 = u2 * u;
+            const h00 = 2 * u3 - 3 * u2 + 1;
+            const h10 = u3 - 2 * u2 + u;
+            const h01 = -2 * u3 + 3 * u2;
+            const h11 = u3 - u2;
+            indices[i] = cur - srcLeft;
+            weights[wi] = -h10 * a;
+            weights[wi + 1] = h00 + h10 * (a - b) - h11 * c;
+            weights[wi + 2] = h01 + h10 * b + h11 * (c - e);
+            weights[wi + 3] = h11 * e;
+        }
+        return { srcLeft, tFirst, tEnd, activeLen, indices, weights };
+    }
+
+    function resampleSingleHermite(times, src, start, end, left, srcLeft, dt, tFirst, tEnd, activeLen, active) {
+        const lastSrc = src.length - 1;
+        let cur = left;
+        let t0 = times[cur],
+            t1 = times[cur + 1];
+        let h = t1 - t0;
+        let invSpan = 1 / h;
+        hermiteTangentCoeffs(times, start, end, cur, h, hermiteCoeffScratch);
+        let a = hermiteCoeffScratch[0],
+            b = hermiteCoeffScratch[1],
+            c = hermiteCoeffScratch[2],
+            e = hermiteCoeffScratch[3];
+        let j = cur - srcLeft;
+        let v0 = src[j > 0 ? j - 1 : 0],
+            v1 = src[j],
+            v2 = src[j + 1],
+            v3 = src[j + 2 <= lastSrc ? j + 2 : lastSrc];
+        for (let i = 0; i < activeLen; i++) {
+            const t = i === 0 ? tFirst : tEnd - (activeLen - 1 - i) * dt;
+            if (t > t1 && cur + 1 < end) {
+                do {
+                    cur++;
+                } while (cur + 1 < end && times[cur + 1] < t);
+                t0 = times[cur];
+                t1 = times[cur + 1];
+                h = t1 - t0;
+                invSpan = 1 / h;
+                hermiteTangentCoeffs(times, start, end, cur, h, hermiteCoeffScratch);
+                a = hermiteCoeffScratch[0];
+                b = hermiteCoeffScratch[1];
+                c = hermiteCoeffScratch[2];
+                e = hermiteCoeffScratch[3];
+                j = cur - srcLeft;
+                v0 = src[j > 0 ? j - 1 : 0];
+                v1 = src[j];
+                v2 = src[j + 1];
+                v3 = src[j + 2 <= lastSrc ? j + 2 : lastSrc];
+            }
+            const u = (t - t0) * invSpan;
+            const u2 = u * u;
+            const u3 = u2 * u;
+            const h00 = 2 * u3 - 3 * u2 + 1;
+            const h10 = u3 - 2 * u2 + u;
+            const h01 = -2 * u3 + 3 * u2;
+            const h11 = u3 - u2;
+            const w0 = -h10 * a;
+            const w1 = h00 + h10 * (a - b) - h11 * c;
+            const w2 = h01 + h10 * b + h11 * (c - e);
+            const w3 = h11 * e;
+            active[i] = w0 * v0 + w1 * v1 + w2 * v2 + w3 * v3;
+        }
+    }
+
+    function computeSeriesWithOpts(raw, opts, sharedPlans) {
         const { window, removeDc } = opts;
         const { name, item, source, truncated = false, times } = raw;
         const meta = { name, item, source, truncated, window, removeDc };
         if (!isScalarFftItem(item)) return { ...meta, status: "unsupportedType" };
         if (!times?.length) return { ...meta, status: "noData" };
-        const seg = selectSegment(raw, opts);
+        const prevAuto = opts.autoSizes ? opts.autoSizes.find(([id]) => id === name)?.[1] : undefined;
+        let matchedPlan = null;
+        if (sharedPlans && !raw.present) {
+            for (let p = 0; p < sharedPlans.length; p++) {
+                const candidate = sharedPlans[p];
+                if (
+                    (!opts.autoSizes || candidate.seg.gapCount === 0 || candidate.prevAuto === prevAuto) &&
+                    arraysEqual(times, candidate.times) &&
+                    arraysEqual(raw.gaps, candidate.gaps) &&
+                    allFiniteValues(raw.values, times.length)
+                ) {
+                    matchedPlan = candidate;
+                    break;
+                }
+            }
+        }
+        const seg = matchedPlan ? matchedPlan.seg : selectSegment(raw, opts);
         const { start, length, gapCount } = seg;
         const insufficient = {
             ...meta,
@@ -1196,7 +1044,12 @@
         };
         if (length < MIN_FFT_SAMPLES) return insufficient;
         const end = start + length - 1;
-        const { dt, timing, signalLen, resampledTruncated } = measureTiming(times, seg);
+        const measured = matchedPlan ? matchedPlan.measured : measureTiming(times, seg);
+        if (!matchedPlan && sharedPlans && !raw.present && seg.allValid) {
+            matchedPlan = { times, gaps: raw.gaps, prevAuto, seg, measured, resampleMap: null };
+            sharedPlans.push(matchedPlan);
+        }
+        const { dt, timing, signalLen, resampledTruncated } = measured;
         if (signalLen < MIN_FFT_SAMPLES) {
             const tEnd = times[end];
             return {
@@ -1208,7 +1061,11 @@
             };
         }
         const fftSize = selectSize(opts, name, signalLen, timing.sampleRateHz);
-        const activeLen = Math.min(signalLen, fftSize);
+        const hop = fftSize >> 1;
+        const welchSegments =
+            opts.welch && signalLen > fftSize && hop > 0 ? Math.floor((signalLen - fftSize) / hop) + 1 : 1;
+        const useWelch = welchSegments >= 2;
+        const activeLen = useWelch ? fftSize + (welchSegments - 1) * hop : Math.min(signalLen, fftSize);
         let active, base, analysisMin, analysisMax;
         if (!timing.resampled) {
             const srcStart = end - activeLen + 1;
@@ -1217,44 +1074,51 @@
             base = rebased.base;
             analysisMin = times[srcStart];
             analysisMax = times[end];
+        } else if (matchedPlan) {
+            let rMap = matchedPlan.resampleMap;
+            if (!rMap || rMap.activeLen !== activeLen) {
+                rMap = buildResampleMap(times, start, end, dt, activeLen);
+                matchedPlan.resampleMap = rMap;
+            }
+            const rebased = rebaseRange(raw, rMap.srcLeft, end);
+            const src = interpolationValues(rebased.slice, removeDc);
+            base = rebased.base;
+            resampleScratch = ensureScratch(resampleScratch, activeLen);
+            active = resampleScratch.subarray(0, activeLen);
+            const { indices, weights } = rMap;
+            const lastSrc = src.length - 1;
+            for (let i = 0, wi = 0; i < activeLen; i++, wi += 4) {
+                const j = indices[i];
+                const j0 = j > 0 ? j - 1 : 0;
+                const j3 = j + 2 <= lastSrc ? j + 2 : lastSrc;
+                active[i] =
+                    weights[wi] * src[j0] +
+                    weights[wi + 1] * src[j] +
+                    weights[wi + 2] * src[j + 1] +
+                    weights[wi + 3] * src[j3];
+            }
+            analysisMin = rMap.tFirst;
+            analysisMax = rMap.tEnd;
         } else {
             const tEnd = times[end];
             const tFirst = Math.max(times[start], tEnd - (activeLen - 1) * dt);
             const left = findResampleLeft(times, start, end, tFirst);
-            const rebased = rebaseRange(raw, left, end);
-            const src = rebased.slice;
+            const srcLeft = Math.max(start, left - 1);
+            const rebased = rebaseRange(raw, srcLeft, end);
+            const src = interpolationValues(rebased.slice, removeDc);
             base = rebased.base;
             resampleScratch = ensureScratch(resampleScratch, activeLen);
             active = resampleScratch.subarray(0, activeLen);
-            let cur = left;
-            let t0 = times[cur],
-                t1 = times[cur + 1];
-            // Interpolate small differences without rounding them back onto a large DC offset.
-            const origin = removeDc ? src[0] : 0;
-            let v0 = src[0] - origin,
-                v1 = src[1] - origin;
-            let invSpan = 1 / (t1 - t0);
-            let dv = v1 - v0;
-            for (let i = 0; i < activeLen; i++) {
-                const t = i === 0 ? tFirst : tEnd - (activeLen - 1 - i) * dt;
-                if (t > t1 && cur + 1 < end) {
-                    do {
-                        cur++;
-                    } while (cur + 1 < end && times[cur + 1] < t);
-                    t0 = times[cur];
-                    t1 = times[cur + 1];
-                    v0 = src[cur - left] - origin;
-                    v1 = src[cur + 1 - left] - origin;
-                    invSpan = 1 / (t1 - t0);
-                    dv = v1 - v0;
-                }
-                active[i] = v0 + (t - t0) * invSpan * dv;
-            }
+            resampleSingleHermite(times, src, start, end, left, srcLeft, dt, tFirst, tEnd, activeLen, active);
             analysisMin = tFirst;
             analysisMax = tEnd;
         }
-        const magnitudes = spectrum(active, fftSize, window, removeDc, base);
+        const magnitudes = useWelch
+            ? welchSpectrum(active, fftSize, window, removeDc, base, welchSegments, hop)
+            : spectrum(active, fftSize, window, removeDc, base);
         const df = timing.sampleRateHz / fftSize;
+        const zeroPadded = !useWelch && activeLen < fftSize;
+        const zeroPadRatio = useWelch ? 1 : fftSize / activeLen;
         return {
             ...meta,
             truncated: Boolean(raw.truncated || resampledTruncated),
@@ -1262,34 +1126,64 @@
             magnitudes,
             fftSize,
             sampleCount: activeLen,
-            zeroPadded: activeLen < fftSize,
+            zeroPadded,
+            ...(useWelch ? { welchSegments } : {}),
             ...timing,
             df,
             nyquistHz: timing.sampleRateHz / 2,
             analysisRange: { min: analysisMin, max: analysisMax },
             atTail: end === times.length - 1,
             gapCount,
-            peaks: detectPeaks(magnitudes, df)
+            peaks: detectPeaks(magnitudes, df, 3, { window, zeroPadRatio })
         };
+    }
+
+    function computeSeriesFft(raw, options) {
+        return computeSeriesWithOpts(raw, normalizeFftOptions(options), null);
+    }
+
+    // Compute multiple channels sharing a timing/resampling plan whenever timestamps and gaps match.
+    function createFftBatch(options) {
+        const opts = normalizeFftOptions(options);
+        const sharedPlans = [];
+        return { compute: (raw) => computeSeriesWithOpts(raw, opts, sharedPlans) };
+    }
+
+    function computeBatchFft(channels, options) {
+        const opts = normalizeFftOptions(options);
+        const sharedPlans = channels.length > 1 ? [] : null;
+        const results = new Array(channels.length);
+        for (let i = 0; i < channels.length; i++) {
+            results[i] = computeSeriesWithOpts(channels[i], opts, sharedPlans);
+        }
+        return results;
     }
 
     return {
         FFT_SIZES,
         WINDOWS,
+        WINDOW_ENBW,
+        WINDOW_LOBE_HALF_WIDTH,
         SOURCE_MODES,
         MAX_FFT_SERIES,
         MAX_FFT_POINTS,
+        AUTO_MAX_SIZE,
         MIN_FFT_SAMPLES,
         LIVE_HOLD_MS,
         DB_FLOOR,
+        MIN_DB_FLOOR,
         isScalarFftItem,
         normalizeFftOptions,
         fftReadLimit,
         validateFftRange,
         toDb,
+        dynamicDbFloor,
         scaleAmplitude,
+        psdBandwidthHz,
         detectPeaks,
         packChannelForTransfer,
-        computeSeriesFft
+        computeSeriesFft,
+        computeBatchFft,
+        createFftBatch
     };
 });

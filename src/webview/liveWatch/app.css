@@ -3523,7 +3523,7 @@ input[type="number"]::-webkit-outer-spin-button {
 }
 #chartWrap.fft-open {
     min-height: 0;
-    overflow: hidden;
+    overflow: hidden auto;
 }
 #chartWrap.fft-open .chart-time-pane {
     flex: 1 1 0;
@@ -3574,7 +3574,7 @@ input[type="number"]::-webkit-outer-spin-button {
 }
 #fftPane:not([hidden]) {
     flex: 0 0 var(--fft-height, 46%);
-    min-height: 140px;
+    min-height: min-content;
 }
 .fft-maximized #fftPane:not([hidden]) {
     flex: 1 1 auto;
@@ -3583,14 +3583,14 @@ input[type="number"]::-webkit-outer-spin-button {
 .fft-head {
     display: flex;
     align-items: center;
-    gap: 8px;
+    flex-wrap: wrap;
+    gap: 4px 8px;
     flex: none;
-    height: 32px;
-    padding: 0 8px 0 12px;
+    min-height: 32px;
+    padding: 3px 8px 3px 12px;
     border-bottom: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
     background: color-mix(in srgb, var(--vscode-editor-background) 92%, var(--vscode-sideBar-background) 8%);
     font-size: 11px;
-    overflow: hidden;
 }
 .fft-title {
     flex: none;
@@ -3629,6 +3629,9 @@ input[type="number"]::-webkit-outer-spin-button {
         background-color 120ms,
         color 120ms;
 }
+#fftYMode > button {
+    padding: 0 6px;
+}
 .fft-seg > button:hover {
     color: var(--vscode-foreground);
     background: color-mix(in srgb, var(--vscode-foreground) 8%, transparent);
@@ -3645,7 +3648,9 @@ input[type="number"]::-webkit-outer-spin-button {
     display: flex;
     align-items: center;
     gap: 6px;
-    flex: 1 1 0;
+    flex: 0 0 26px;
+    padding: 0 8px;
+    border-top: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
     min-width: 0;
     overflow: hidden;
 }
@@ -3653,7 +3658,7 @@ input[type="number"]::-webkit-outer-spin-button {
     display: flex;
     align-items: center;
     gap: 6px;
-    flex: 0 1 auto;
+    flex: 1 1 auto;
     min-width: 0;
     overflow: hidden;
     color: var(--vscode-descriptionForeground);
@@ -3773,6 +3778,7 @@ input[type="number"]::-webkit-outer-spin-button {
     align-items: center;
     gap: 5px;
     flex: none;
+    margin-left: auto;
 }
 .fft-action-group {
     display: inline-flex;
@@ -3787,7 +3793,7 @@ input[type="number"]::-webkit-outer-spin-button {
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    flex: 0 1 auto;
+    flex: none;
     height: 22px;
     max-width: 156px;
     min-width: 0;
@@ -3962,7 +3968,7 @@ input[type="number"]::-webkit-outer-spin-button {
 .fft-stage {
     position: relative;
     flex: 1 1 0;
-    min-height: 108px;
+    min-height: 80px;
     overflow: hidden;
 }
 #fftCanvas {
@@ -3977,15 +3983,52 @@ input[type="number"]::-webkit-outer-spin-button {
     outline: 1px solid var(--vscode-focusBorder);
     outline-offset: -1px;
 }
-.fft-marker-hud:not([hidden]) {
-    flex: none;
-    display: flex;
+.fft-active-chips:not([hidden]) {
+    display: inline-flex;
     align-items: center;
-    gap: 8px;
-    min-height: 24px;
-    padding: 2px 8px 2px 10px;
-    border-bottom: 1px solid color-mix(in srgb, var(--vscode-panel-border, #888) 55%, transparent);
-    background: color-mix(in srgb, var(--vscode-focusBorder) 7%, var(--vscode-editor-background));
+    gap: 4px;
+    flex-wrap: wrap;
+    max-width: 100%;
+}
+.fft-mode-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 20px;
+    padding: 0 6px;
+    border: 1px solid color-mix(in srgb, var(--vscode-focusBorder) 48%, transparent);
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--vscode-focusBorder) 14%, transparent);
+    color: var(--vscode-foreground);
+    font: 500 10px/1 var(--vscode-font-family);
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+        background-color 120ms,
+        border-color 120ms;
+}
+.fft-mode-chip:hover {
+    background: color-mix(in srgb, var(--vscode-focusBorder) 24%, transparent);
+    border-color: color-mix(in srgb, var(--vscode-focusBorder) 72%, transparent);
+}
+.fft-mode-chip:focus-visible {
+    outline: 1px solid var(--vscode-focusBorder);
+    outline-offset: -1px;
+}
+.fft-mode-chip-x {
+    opacity: 0.72;
+    font-size: 11px;
+    line-height: 1;
+}
+.fft-marker-hud:not([hidden]) + .fft-summary {
+    display: none;
+}
+.fft-marker-hud:not([hidden]) {
+    display: flex;
+    flex: 1 1 auto;
+    min-width: 0;
+    align-items: center;
+    gap: 6px;
     font: 10.5px/1.35 var(--vscode-editor-font-family);
     font-variant-numeric: tabular-nums;
     font-feature-settings: "tnum";
@@ -3994,11 +4037,16 @@ input[type="number"]::-webkit-outer-spin-button {
 }
 .fft-marker-items {
     display: flex;
-    flex-wrap: wrap;
+    white-space: nowrap;
+    overflow-x: auto;
+    scrollbar-width: thin;
     align-items: center;
     gap: 2px 9px;
-    flex: 1 1 0;
+    flex: 1 1 auto;
     min-width: 0;
+}
+.fft-marker-items::-webkit-scrollbar {
+    height: 4px;
 }
 .fft-marker-tag {
     font-weight: 650;
@@ -4009,9 +4057,9 @@ input[type="number"]::-webkit-outer-spin-button {
     border-left: 1px solid color-mix(in srgb, var(--vscode-panel-border, #888) 65%, transparent);
     color: var(--vscode-foreground);
 }
+.fft-marker-copy,
 .fft-marker-clear {
     flex: none;
-    margin-left: auto;
     display: grid;
     place-items: center;
     width: 18px;
@@ -4021,9 +4069,17 @@ input[type="number"]::-webkit-outer-spin-button {
     border-radius: 3px;
     color: var(--vscode-descriptionForeground);
     background: transparent;
-    font-size: 13px;
+    font-size: 12px;
     line-height: 1;
+    cursor: pointer;
 }
+.fft-marker-clear {
+    font-size: 13px;
+}
+.fft-marker-copy[data-copied="true"] {
+    color: var(--vscode-focusBorder);
+}
+.fft-marker-copy:hover,
 .fft-marker-clear:hover {
     color: var(--vscode-foreground);
     background: var(--vscode-toolbar-hoverBackground, color-mix(in srgb, var(--vscode-foreground) 12%, transparent));
@@ -4175,6 +4231,10 @@ input[type="number"]::-webkit-outer-spin-button {
     cursor: pointer;
     transition: background-color 120ms;
 }
+.fft-settings-switch:has(.switch:disabled) {
+    opacity: 0.6;
+    cursor: default;
+}
 .fft-settings-switch:hover {
     background: color-mix(in srgb, var(--vscode-foreground) 6%, transparent);
 }
@@ -4229,6 +4289,7 @@ input[type="number"]::-webkit-outer-spin-button {
     .fft-icon-btn,
     .fft-focus-btn,
     .fft-focus-option,
+    .fft-mode-chip,
     .fft-settings-switch,
     .fft-settings-switch .switch,
     .fft-settings-switch .switch::before {
@@ -4237,11 +4298,11 @@ input[type="number"]::-webkit-outer-spin-button {
 }
 @container waveform-pane (max-width: 820px) {
     .fft-head {
-        gap: 6px;
-        padding: 0 6px 0 10px;
+        column-gap: 6px;
+        padding-inline: 8px;
     }
-    .fft-summary .fft-stat-secondary {
-        display: none;
+    .fft-active-chips {
+        order: 1;
     }
 }
 @container waveform-pane (max-width: 680px) {
@@ -4249,19 +4310,33 @@ input[type="number"]::-webkit-outer-spin-button {
         display: none;
     }
 }
-@container waveform-pane (max-width: 600px) {
-    .fft-summary .fft-stat-df {
-        display: none;
+@container waveform-pane (max-width: 760px) {
+    .fft-telemetry {
+        flex-basis: 38px;
     }
+    .fft-marker-items {
+        display: grid;
+        grid-template-columns: max-content max-content;
+        justify-content: start;
+    }
+    .fft-marker-delta {
+        grid-column: 1 / -1;
+        padding-left: 0;
+        border-left: 0;
+    }
+}
+@container waveform-pane (max-width: 600px) {
     .chart-head #chartViewStatus {
         display: none;
     }
 }
 @container waveform-pane (max-width: 520px) {
-    .fft-summary {
+    .fft-summary .fft-stat-secondary,
+    .fft-title {
         display: none;
     }
-    .fft-seg > button {
+    .fft-seg > button,
+    #fftYMode > button {
         padding: 0 5px;
         font-size: 10.5px;
     }
@@ -4274,7 +4349,7 @@ input[type="number"]::-webkit-outer-spin-button {
         padding-block: 4px;
         flex-wrap: wrap;
     }
-    .fft-title {
-        display: none;
+    .fft-quick {
+        display: contents;
     }
 }

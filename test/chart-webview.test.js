@@ -4277,6 +4277,47 @@ function spectrumPage(count = 256, initial = {}) {
             page.close();
         }
     });
+    await scenario("Live averaging keeps the full auto FFT on freeze and stop until Welch is selected", async () => {
+        const { page, w, el, host, requests, clock, change } = spectrumPage(16384);
+        try {
+            w.chartState.follow = true;
+            w.chartState.x = { min: 1000, max: 17383 };
+            page.send({ type: "liveStatus", running: true });
+            assert(el("fftWelch").disabled);
+            change("fftAverage", "8");
+            el("fftToggle").click();
+            host.pump();
+            const fullSize = () => {
+                const { options } = requests().at(-1);
+                assert.equal(options.fftSize, "auto");
+                assert.equal(options.welch, undefined);
+                assert.equal(options.welchTarget, undefined);
+                assert.match(el("fftSummary").textContent, /16384\/16384/);
+            };
+            fullSize();
+            w.freezeChart();
+            host.pump();
+            assert(requests().at(-1).snapshotId);
+            fullSize();
+            w.resumeChart();
+            host.pump();
+            page.send({ type: "liveStatus", running: false });
+            await clock.advance(100);
+            host.pump();
+            assert.equal(requests().at(-1).options.autoSizes, undefined);
+            fullSize();
+            el("fftWelch").click();
+            host.pump();
+            assert.equal(requests().at(-1).options.welchTarget, 8);
+            assert.match(el("fftSummary").textContent, /16384\/2048/);
+            assert.match(el("fftActiveChips").textContent, /Welch 15×/);
+            el("fftWelch").click();
+            host.pump();
+            fullSize();
+        } finally {
+            page.close();
+        }
+    });
     await scenario(
         "Auto follows sampling, restores full history on inspection and accepts old saved settings",
         async () => {
@@ -4731,8 +4772,14 @@ function spectrumPage(count = 256, initial = {}) {
             flushFrame();
             assert.equal(plots, 1);
             el("fftMaximize").click();
+            const vpBeforeMax = page.messages.filter((m) => m.type === "chartViewport").length;
             host.draw(400);
             assert.equal(timePlots, 0);
+            assert.equal(
+                page.messages.filter((m) => m.type === "chartViewport").length,
+                vpBeforeMax,
+                "maximized FFT must skip hidden time-chart viewport requests"
+            );
             el("fftMaximize").click();
             host.draw(600);
             assert(timePlots > 0);
@@ -4796,27 +4843,33 @@ function spectrumPage(count = 256, initial = {}) {
                     )
                 );
                 page.send({ ...requests().at(-1), type: "chartFftResult", series });
-                assert(offscreenLineTos > 400, "initial paint renders curves into offscreen base layer");
-                assert.equal(mainDrawImages, 1, "initial paint blits offscreen base layer once");
+                assert(mainLineTos > 400, "initial non-interactive paint draws directly to main canvas");
+                assert.equal(offscreenLineTos, 0, "non-interactive frame skips offscreen base layer copy");
+                assert.equal(mainDrawImages, 0, "non-interactive frame performs no offscreen blit");
 
-                // Hovering moves crosshair without rebuilding static curves on the offscreen layer.
+                // First hover lazily builds the offscreen base layer; subsequent hovers reuse it with zero static redraw.
+                mainLineTos = 0;
+                pointer(canvas, "pointermove", 120, 90);
+                flushFrame();
+                assert(offscreenLineTos > 400, "first hover materializes offscreen base layer");
+                assert.equal(mainDrawImages, 1, "first hover blits cached base layer once");
                 const beforeHoverOffscreen = offscreenLineTos;
                 mainLineTos = 0;
-                for (let i = 0; i < 5; i++) {
+                for (let i = 1; i <= 4; i++) {
                     pointer(canvas, "pointermove", 120 + i * 35, 90);
                     flushFrame();
                 }
                 assert.equal(offscreenLineTos, beforeHoverOffscreen, "hover frames reuse cached base layer");
-                assert.equal(mainDrawImages, 6, "each hover frame blits cached base layer");
+                assert.equal(mainDrawImages, 5, "each hover frame blits cached base layer");
                 assert(mainLineTos <= 15, "hover draws only lightweight crosshair lines on main canvas");
 
-                // Placing a marker invalidates and rebuilds the static base layer.
+                // Placing a marker while pointer is active invalidates and rebuilds the static base layer.
                 pointer(canvas, "pointerdown", 180, 90);
                 pointer(canvas, "pointerup", 180, 90);
                 assert(offscreenLineTos > beforeHoverOffscreen, "marker placement rebuilds static base layer");
                 const afterMarker = offscreenLineTos;
 
-                // Toggling harmonics and showPeaks each invalidate the static base layer.
+                // Toggling harmonics and showPeaks each invalidate the static base layer while hovering.
                 el("fftHarmonics").click();
                 assert(offscreenLineTos > afterMarker, "toggling harmonics rebuilds static base layer");
                 const afterHarmonics = offscreenLineTos;
@@ -5441,6 +5494,314 @@ function spectrumPage(count = 256, initial = {}) {
                 });
                 assert.ok(Number.isFinite(chart.rangeStats.vMin), "non-finite cached rangeStats refreshes immediately");
                 assert.ok(chart.y.min <= 1234 && chart.y.max >= 1244);
+                page.assertHealthy();
+            } finally {
+                page.close();
+            }
+        }
+    );
+    await scenario(
+        "FFT P1/UX: marker readout bar, active mode chips, pooled tooltip, Ctrl+Z undo, Shift cursor, peak clicks, copy and RBW/jitter info",
+        async () => {
+            const { page, w, el, requests, pointer, canvas, clock, change, pick, flushFrame } = spectrumPage(256);
+            try {
+                const copied = [];
+                Object.defineProperty(w.navigator, "clipboard", {
+                    configurable: true,
+                    value: {
+                        writeText: (text) => {
+                            copied.push(text);
+                            return Promise.resolve();
+                        }
+                    }
+                });
+                page.send({
+                    type: "watchList",
+                    items: [
+                        { name: "chA", type: "f32", address: 0x20000000, size: 4 },
+                        { name: "chB", type: "f32", address: 0x20000004, size: 4 }
+                    ]
+                });
+                el("fftToggle").click();
+                assert.strictEqual(
+                    el("fftMarkerHud").parentElement,
+                    el("fftSummary").parentElement,
+                    "marker readings share the summary bar outside the plot"
+                );
+                assert(!el("fftStage").contains(el("fftMarkerHud")));
+                assert(el("fftActiveChips").hidden, "active mode chips stay hidden for default settings");
+
+                const mkSeries = (name, freqDiv, amp, extra = {}) => {
+                    const base = w.EmberProbeFftEngine.computeSeriesFft(
+                        {
+                            name,
+                            item: { type: "f32" },
+                            times: Float64Array.from({ length: 256 }, (_, k) => k),
+                            values: Float64Array.from(
+                                { length: 256 },
+                                (_, k) =>
+                                    amp * Math.sin((2 * Math.PI * k) / freqDiv) +
+                                    0.35 * amp * Math.sin((2 * Math.PI * k) / (freqDiv / 2))
+                            )
+                        },
+                        { fftSize: 512, window: "hann" }
+                    );
+                    return { ...base, ...extra };
+                };
+                const sA = mkSeries("chA", 16, 4, { resampled: true, jitterRatio: 0.084, gapCount: 1 });
+                const sB = mkSeries("chB", 8, 2);
+                page.send({ ...requests().at(-1), type: "chartFftResult", series: [sA, sB] });
+
+                // Summary tooltip carries Rayleigh RBW (zero-padded 256/512) and ENBW; warnings carry jitter % & channel name.
+                assert.match(el("fftSummary").title, /RBW 3\.906 Hz/);
+                assert.match(el("fftSummary").title, /ENBW 1\.50 bins/);
+                assert.match(el("fftWarnings").textContent, /Resampled \(jitter 8\.4% · chA\)/);
+                assert.match(el("fftWarnings").textContent, /Gaps excluded.*chA/);
+
+                // Hover tooltip pools DOM row elements across pointer moves instead of recreating them.
+                pointer(canvas, "pointermove", 150, 100);
+                flushFrame();
+                const firstTipRow = el("fftTooltip").querySelector(".fft-tooltip-row");
+                assert(firstTipRow, "tooltip renders rows");
+                pointer(canvas, "pointermove", 260, 100);
+                flushFrame();
+                assert.strictEqual(
+                    el("fftTooltip").querySelector(".fft-tooltip-row"),
+                    firstTipRow,
+                    "tooltip reuses pooled row DOM nodes"
+                );
+
+                // Shift key immediately refreshes hover cursor without moving pointer.
+                assert.strictEqual(canvas.style.cursor, "crosshair");
+                page.document.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Shift", bubbles: true }));
+                assert.strictEqual(canvas.style.cursor, "zoom-in");
+                page.document.dispatchEvent(new w.KeyboardEvent("keyup", { key: "Shift", bubbles: true }));
+                assert.strictEqual(canvas.style.cursor, "crosshair");
+
+                // Active mode chips appear for Hold/Decay, Averaging, Latest and toggle modes on click.
+                change("fftPeakHold", "decay");
+                change("fftAverage", "8");
+                change("fftSource", "latest");
+                assert(!el("fftActiveChips").hidden);
+                assert(el("fftActiveChips").querySelector('[data-chip="hold"]'));
+                assert(el("fftActiveChips").querySelector('[data-chip="avg"]'));
+                assert(el("fftActiveChips").querySelector('[data-chip="source"]'));
+                el("fftActiveChips").querySelector('[data-chip="source"]').click();
+                assert.strictEqual(el("fftSource").value, "viewport");
+                el("fftActiveChips").querySelector('[data-chip="avg"]').click();
+                assert.strictEqual(el("fftAverage").value, "1");
+                el("fftActiveChips").querySelector('[data-chip="hold"]').click();
+                assert.strictEqual(el("fftPeakHold").value, "off");
+                assert(el("fftActiveChips").hidden, "chips hide again once all modes return to default");
+
+                // Hovering sidebar variable card keeps cached coords without rebuilding renderCache.
+                page.send({ ...requests().at(-1), type: "chartFftResult", series: [sA, sB] });
+                w.notifyAnalysis("hover", "chB");
+                flushFrame();
+                assert.strictEqual(el("fftFocusBtn").querySelector(".fft-focus-name").textContent, "chB");
+                w.notifyAnalysis("hover", null);
+                flushFrame();
+
+                // Ctrl+Z undoes box-zoom and Reset cleanly.
+                el("fftSnapPeak").click();
+                pointer(canvas, "pointerdown", 140, 40, { shiftKey: true });
+                pointer(canvas, "pointermove", 340, 140, { shiftKey: true });
+                pointer(canvas, "pointerup", 340, 140, { shiftKey: true });
+                pointer(canvas, "pointermove", 64, 90);
+                assert.doesNotMatch(el("fftTooltip").textContent, /f = 0 Hz/, "box-zoom narrows X range");
+                el("fftReset").click();
+                pointer(canvas, "pointermove", 64, 90);
+                assert.match(el("fftTooltip").textContent, /f = 0 Hz/, "reset restores full range");
+                canvas.dispatchEvent(new w.KeyboardEvent("keydown", { key: "z", ctrlKey: true, cancelable: true }));
+                pointer(canvas, "pointermove", 64, 90);
+                assert.doesNotMatch(el("fftTooltip").textContent, /f = 0 Hz/, "Ctrl+Z restores pre-reset zoom");
+                canvas.dispatchEvent(new w.KeyboardEvent("keydown", { key: "z", ctrlKey: true, cancelable: true }));
+                pointer(canvas, "pointermove", 64, 90);
+                assert.match(el("fftTooltip").textContent, /f = 0 Hz/, "second Ctrl+Z restores initial full range");
+                el("fftSnapPeak").click();
+
+                // Keys 1 / Shift+2 jump M1 & M2 to P1 & P2; clicking copy button and C copies formatted report.
+                canvas.dispatchEvent(new w.KeyboardEvent("keydown", { key: "1", code: "Digit1", cancelable: true }));
+                assert(!el("fftMarkerHud").hidden);
+                assert.match(el("fftMarkerHud").textContent, /M1 62\.5 Hz/);
+                canvas.dispatchEvent(
+                    new w.KeyboardEvent("keydown", { key: "@", code: "Digit2", shiftKey: true, cancelable: true })
+                );
+                assert.match(el("fftMarkerHud").textContent, /M1 62\.5 Hz.*M2 125 Hz/);
+                const copyBtn = el("fftMarkerHud").querySelector(".fft-marker-copy");
+                assert(copyBtn, "marker HUD exposes copy report button");
+                copyBtn.click();
+                assert.strictEqual(copied.length, 1);
+                assert.match(copied[0], /M1 62\.5 Hz/);
+                assert.match(copied[0], /M2 125 Hz/);
+                assert.strictEqual(copyBtn.dataset.copied, "true");
+                await clock.advance(1300);
+                assert.strictEqual(copyBtn.dataset.copied, undefined);
+                // Pressing C on focused canvas also copies the measurement report.
+                canvas.dispatchEvent(new w.KeyboardEvent("keydown", { key: "c", cancelable: true }));
+                assert.strictEqual(copied.length, 2);
+
+                // Log-scale 3rd click moves the visually nearest marker in log10 space.
+                pick("fftXScale", "log");
+                const wideMags = new Float64Array(1001);
+                wideMags[10] = 2;
+                wideMags[200] = 1;
+                wideMags[1000] = 3;
+                const wide = {
+                    name: "chA",
+                    status: "ok",
+                    fftSize: 2000,
+                    df: 1,
+                    nyquistHz: 1000,
+                    sampleRateHz: 2000,
+                    sampleCount: 2000,
+                    window: "hann",
+                    removeDc: true,
+                    magnitudes: wideMags,
+                    analysisRange: { min: 0, max: 1999 },
+                    peaks: [{ bin: 1000, freqHz: 1000, amplitude: 3 }]
+                };
+                page.send({ ...requests().at(-1), type: "chartFftResult", series: [wide] });
+                el("fftMarkerHud").querySelector(".fft-marker-clear")?.click();
+                // Place M1 at 10 Hz (x = padL + pw/3) and M2 at 1000 Hz (x = padL + pw), then click 200 Hz.
+                const xForLog = (hz) => 64 + ((Math.log10(hz) - 0) / 3) * (802 - 64 - 18);
+                pointer(canvas, "pointerdown", xForLog(10), 100);
+                pointer(canvas, "pointerup", xForLog(10), 100);
+                await clock.advance(500);
+                pointer(canvas, "pointerdown", xForLog(1000), 100);
+                pointer(canvas, "pointerup", xForLog(1000), 100);
+                await clock.advance(500);
+                pointer(canvas, "pointerdown", xForLog(200), 100);
+                pointer(canvas, "pointerup", xForLog(200), 100);
+                assert.match(
+                    el("fftMarkerHud").textContent,
+                    /M1 10 Hz.*M2 200 Hz/,
+                    "log click replaces visually closer M2"
+                );
+
+                page.assertHealthy();
+            } finally {
+                page.close();
+            }
+        }
+    );
+
+    await scenario(
+        "FFT supports Blackman-Harris, dBc/PSD units, dynamic dB floor on weak signals, and static Welch averaging",
+        async () => {
+            const copied = [];
+            const { page, host, el, change, pick, pointer, requests, w, clock, flushFrame } = spectrumPage(256);
+            w.navigator.clipboard = { writeText: (text) => copied.push(text) };
+            try {
+                // Clear initial samples via UI and inject 4096 uniform 1 kHz samples (125 Hz amp 2 + 250 Hz -20 dB).
+                el("clear").click();
+                host.pump();
+                const list = [];
+                for (let i = 0; i < 4096; i++) {
+                    const t = 2000 + i;
+                    const value =
+                        2 * Math.sin((2 * Math.PI * 125 * i) / 1000) + 0.2 * Math.sin((2 * Math.PI * 250 * i) / 1000);
+                    list.push({ name: "tone", value, t });
+                }
+                host.samples(list);
+                host.draw(200);
+                el("fftToggle").click();
+                host.pump();
+
+                // Blackman-Harris window option dispatches and computes cleanly.
+                change("fftWindow", "blackmanharris");
+                host.pump();
+                assert.strictEqual(requests().at(-1).options.window, "blackmanharris");
+                assert.match(el("fftSummary").title, /ENBW 2\.00 bins/);
+
+                // dBc mode normalizes P1 to 0 dBc and 2nd harmonic to -20 dBc in marker HUD, tooltip, and copied report.
+                const canvas = el("fftCanvas");
+                pick("fftYMode", "dbc");
+                assert.strictEqual(
+                    el("fftYMode").querySelector('button[data-value="dbc"]').getAttribute("aria-pressed"),
+                    "true"
+                );
+                canvas.dispatchEvent(new w.KeyboardEvent("keydown", { key: "1", code: "Digit1", cancelable: true }));
+                canvas.dispatchEvent(
+                    new w.KeyboardEvent("keydown", { key: "@", code: "Digit2", shiftKey: true, cancelable: true })
+                );
+                assert.match(el("fftMarkerHud").textContent, /M1 125 Hz · 0 dBc/);
+                assert.match(el("fftMarkerHud").textContent, /M2 250 Hz · -20 dBc/);
+                assert.match(el("fftMarkerHud").textContent, /Δ -20 dB/);
+                pointer(canvas, "pointermove", 64 + ((802 - 64 - 18) * 125) / 500, 100);
+                flushFrame();
+                assert.match(el("fftTooltip").textContent, /0 dBc/);
+                canvas.dispatchEvent(new w.KeyboardEvent("keydown", { key: "c", cancelable: true }));
+                assert.match(copied.at(-1), /0 dBc/);
+                assert.match(copied.at(-1), /-20 dBc/);
+
+                // PSD mode switches unit to dB/Hz in tooltip, marker HUD, and copied report.
+                pick("fftYMode", "psd");
+                assert.match(el("fftMarkerHud").textContent, /dB\/Hz/);
+                pointer(canvas, "pointermove", 72 + ((802 - 72 - 18) * 125) / 500, 100);
+                flushFrame();
+                assert.match(el("fftTooltip").textContent, /dB\/Hz/);
+                canvas.dispatchEvent(new w.KeyboardEvent("keydown", { key: "c", cancelable: true }));
+                assert.match(copied.at(-1), /dB\/Hz/);
+
+                // Persisting and restoring dBc / PSD yMode works cleanly.
+                const restored = spectrumPage(256, page.getState());
+                try {
+                    assert.strictEqual(
+                        restored.el("fftYMode").querySelector('button[data-value="psd"]').getAttribute("aria-pressed"),
+                        "true"
+                    );
+                } finally {
+                    restored.page.close();
+                }
+
+                // Only explicit opt-in enables static Welch, even at a fixed size.
+                pick("fftYMode", "db");
+                change("fftSize", "512");
+                host.pump();
+                change("fftAverage", "8");
+                host.pump();
+                assert.strictEqual(requests().at(-1).options.welch, undefined);
+                assert.match(el("fftSummary").textContent, /512\/512/);
+                el("fftWelch").click();
+                host.pump();
+                assert.strictEqual(page.getState().fft.staticWelch, true);
+                assert.match(el("fftActiveChips").textContent, /Welch 15×/);
+                const welchReq = requests().at(-1);
+                assert.strictEqual(welchReq.options.welch, true);
+                assert.strictEqual(welchReq.options.welchTarget, 8);
+                assert.match(el("fftSummary").title, /Welch 15×/);
+                assert.match(el("fftSummary").textContent, /4096\/512/);
+                // Disabling Averaging via chip clears welch and returns to single-window 512/512.
+                el("fftActiveChips").querySelector('[data-chip="avg"]').click();
+                host.pump();
+                assert.strictEqual(requests().at(-1).options.welch, undefined);
+                assert(el("fftWelch").disabled && !el("fftWelch").checked);
+                assert.doesNotMatch(el("fftSummary").title, /Welch/);
+                assert.match(el("fftSummary").textContent, /512\/512/);
+
+                // Weak 1e-4 (-80 dB) signal extends the dynamic dB floor below -120 dB instead of clipping.
+                el("clear").click();
+                host.pump();
+                const weak = [];
+                for (let i = 0; i < 512; i++) {
+                    weak.push({ name: "tone", value: 1e-4 * Math.sin((2 * Math.PI * 125 * i) / 1000), t: 7000 + i });
+                }
+                host.samples(weak);
+                host.draw(300);
+                await clock.advance(200);
+                host.pump();
+                assert(!el("fftEmpty").hidden === false, "weak-signal FFT rendered cleanly");
+                canvas.dispatchEvent(new w.KeyboardEvent("keydown", { key: "1", code: "Digit1", cancelable: true }));
+                assert(!el("fftMarkerHud").hidden);
+                assert.match(el("fftMarkerHud").textContent, /M1 125 Hz · -80 dB/);
+                pointer(canvas, "pointermove", 64 + ((802 - 64 - 18) * 10) / 500, 100);
+                flushFrame();
+                // Far-away floor bins sit below -120 dB (dynamically lowered to -200 dB) rather than clamped at -120 dB.
+                const tipText = el("fftTooltip").textContent;
+                const dbMatch = tipText.match(/(-?\d+(?:\.\d+)?)\s*dB/);
+                assert(dbMatch && Number(dbMatch[1]) < -120, "weak signal floor extends below -120 dB: " + tipText);
+
                 page.assertHealthy();
             } finally {
                 page.close();

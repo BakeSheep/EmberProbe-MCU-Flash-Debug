@@ -1816,24 +1816,52 @@ async function transport() {
         "Huge composites under memory and queue pressure keep sampling, the full archive and one warning",
         recording
     );
-    await scenario("FFT transport isolates subarrays and transfers cross-realm spectra", () => {
-        const whole = vm.runInNewContext("new Float64Array([1,2,3])");
-        const slice = new Float64Array([0, 4, 5, 6]).subarray(1, 3);
-        const { message, transfer } = encodeFft({
-            series: [{ magnitudes: whole }, { magnitudes: slice }, { status: "noData" }]
-        });
-        assert.strictEqual(transfer.length, 2);
-        const decoded = decodeFft(structuredClone(message, { transfer }).series);
-        assert.strictEqual(whole.byteLength, 0);
-        assert.strictEqual(slice.byteLength, 16);
-        assert.deepStrictEqual([...decoded[0].magnitudes], [1, 2, 3]);
-        assert.deepStrictEqual([...decoded[1].magnitudes], [4, 5]);
-        assert.strictEqual(decoded[1].magnitudes.buffer.byteLength, 16);
-        assert.strictEqual(decoded[2].status, "noData");
-        assert.deepStrictEqual(decodeFft([null, { magnitudes: new Float32Array(1) }, {}]), []);
-    });
     await scenario(
-        "FFT filters watched channels, restores eviction and drops stale replies without changing viewport names",
+        "FFT transport compacts to Float32Array, preserves Float64Array precision, and isolates subarrays",
+        () => {
+            const wholeF32 = vm.runInNewContext("new Float32Array([1,2,3])");
+            const wholeF64 = vm.runInNewContext("new Float64Array([1e40, 2, 3])");
+            const compactF64 = new Float64Array([0, 4, 5, 6]).subarray(1, 3);
+            const u64Dc = {
+                item: { type: "u64" },
+                removeDc: false,
+                magnitudes: new Float64Array([18446744073709550000, 12.5])
+            };
+            const { message, transfer } = encodeFft({
+                series: [
+                    { magnitudes: wholeF32 },
+                    { magnitudes: compactF64 },
+                    { magnitudes: wholeF64 },
+                    u64Dc,
+                    { status: "noData" }
+                ]
+            });
+            assert.strictEqual(transfer.length, 4);
+            const cloned = structuredClone(message, { transfer });
+            const decoded = decodeFft(cloned.series);
+            assert.strictEqual(wholeF32.byteLength, 0);
+            assert.strictEqual(wholeF64.byteLength, 0);
+            assert.strictEqual(compactF64.byteLength, 16, "subarray source must not be detached");
+            assert.ok(decoded[0].magnitudes instanceof Float32Array);
+            assert.deepStrictEqual([...decoded[0].magnitudes], [1, 2, 3]);
+            assert.ok(decoded[1].magnitudes instanceof Float32Array);
+            assert.deepStrictEqual([...decoded[1].magnitudes], [4, 5]);
+            assert.strictEqual(decoded[1].magnitudes.buffer.byteLength, 8);
+            assert.ok(decoded[2].magnitudes instanceof Float64Array, "out-of-range Float32 values keep Float64Array");
+            assert.deepStrictEqual([...decoded[2].magnitudes], [1e40, 2, 3]);
+            assert.ok(decoded[3].magnitudes instanceof Float64Array, "u64 removeDc=false keeps Float64Array");
+            assert.strictEqual(decoded[3].magnitudes[0], 18446744073709550000);
+            assert.strictEqual(decoded[4].status, "noData");
+            // decodeFft preserves aligned subviews zero-copy (e.g. CLion binary WS envelopes).
+            const backing = new ArrayBuffer(32);
+            const subview = new Float32Array(backing, 8, 4);
+            subview.set([1, 2, 3, 4]);
+            assert.strictEqual(decodeFft([{ magnitudes: subview }])[0].magnitudes.buffer, backing);
+            assert.deepStrictEqual(decodeFft([null, { magnitudes: new Uint8Array(4) }, {}]), []);
+        }
+    );
+    await scenario(
+        "FFT filters watched channels, restores eviction and drops stale or superseded replies without changing viewport names",
         async () => {
             const posts = [],
                 requests = [],
@@ -1845,6 +1873,7 @@ async function transport() {
                 historyViewportNames: ["y"]
             };
             let stale = false;
+            let supersede = false;
             const handle = createLivePanelHandler(
                 {
                     _debugSamplingScope: () => "p",
@@ -1852,6 +1881,8 @@ async function transport() {
                     _chartHistory: {
                         request: async (method, args) => {
                             requests.push([method, ...args]);
+                            if (supersede)
+                                throw Object.assign(new Error("Superseded"), { code: "CHART_FFT_SUPERSEDED" });
                             if (stale) entry.historyRevision++;
                             return requests.length === 1 ? { evictedNames: ["x"] } : { series: [] };
                         }
@@ -1870,6 +1901,7 @@ async function transport() {
             await handle(message);
             assert.deepStrictEqual(requests[0].slice(0, 3), ["fft", "p", ["x"]]);
             assert.strictEqual(requests[0][4].window, "hann");
+            assert.ok(typeof requests[0][6] === "string" && requests[0][6].startsWith("panel:"));
             assert.deepStrictEqual(restores, [["x"]]);
             assert.deepStrictEqual(entry.historyViewportNames, ["y"]);
             assert.strictEqual(posts[0].type, "chartFftResult");
@@ -1885,10 +1917,14 @@ async function transport() {
                 assert.strictEqual(posts.at(-1).historyRevision, 3);
             }
             assert.strictEqual(requests.length, 2);
+            supersede = true;
+            await handle(message);
+            assert.strictEqual(posts.length, 5, "superseded FFT must not post an error to the webview");
+            supersede = false;
             stale = true;
             await handle(message);
             await handle(message);
-            assert.strictEqual(requests.length, 3);
+            assert.strictEqual(requests.length, 4);
             assert.strictEqual(posts.length, 5);
         }
     );
