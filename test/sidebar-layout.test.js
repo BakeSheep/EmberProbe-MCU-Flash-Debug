@@ -782,6 +782,190 @@ scenario("MCP client rows render monochrome theme-colored vector icons for every
     }
 });
 
+scenario(
+    "Deployment status distinguishes pending, missing and overlapping profiles without relabeling the selector",
+    () => {
+        const page = render(getModernWebviewContent(configured, "zh"));
+        try {
+            const block = page.document.getElementById("bootloaderBlock");
+            const bar = page.document.getElementById("deploymentBar");
+            const profiles = ["internal-app", "internal-app-2"].map((id) => ({
+                id,
+                name: "片内 Bootloader + 应用",
+                mode: "internal",
+                hasBootloader: true,
+                appFile: "app.elf"
+            }));
+            const pending = {
+                type: "deploymentState",
+                trustedWorkspace: true,
+                enabled: true,
+                activeProfileId: "",
+                activeMode: "external",
+                profiles
+            };
+            page.send(pending);
+            assert.strictEqual(block.querySelector("#deploymentEnabledToggle").getAttribute("aria-checked"), "true");
+            assert.ok(block.querySelector('[data-dep-action="wizardExternal"]'));
+            const flash = page.document.getElementById("noticeFlash");
+            assert.match(flash.querySelector('[data-notice-id="deployment-state"]').textContent, /已阻止烧录/);
+            assert.doesNotMatch(block.textContent, /已阻止烧录/);
+            page.send({ ...pending, error: "方案已删除" });
+            block.querySelector('[data-dep-action="pickProfile"]').click();
+            assert.deepStrictEqual(page.messages.at(-1), { type: "deploymentAction", action: "pickProfile" });
+            const range = "0x08000000–0x080050EF";
+            const overlapping = {
+                ...pending,
+                activeProfileId: "internal-app",
+                activeMode: "internal",
+                storageBars: [{ kind: "internal", overflow: true, bootOverlap: range }]
+            };
+            page.send(overlapping);
+            page.send(overlapping);
+            assert.ok(bar.classList.contains("is-err"));
+            assert.doesNotMatch(bar.textContent, /地址重叠|已保护/);
+            assert.strictEqual(block.querySelector('[role="alert"]'), null);
+            const card = () => flash.querySelector('[data-notice-id="deployment-overlap"]');
+            assert.strictEqual(flash.hidden, false);
+            assert.strictEqual(flash.childElementCount, 1);
+            assert.ok(card().matches('.notice.notice--error[role="alert"]'));
+            assert.match(card().querySelector(".notice-title").textContent, /地址重叠/);
+            assert.ok(card().querySelector(".notice-text").textContent.includes(range));
+            assert.match(card().textContent, /链接脚本/);
+            page.send({ type: "setLang", lang: "en" });
+            assert.match(card().textContent, /Bootloader address overlap/);
+            assert.ok(card().textContent.includes(range));
+            page.send({ type: "setLang", lang: "zh" });
+            page.send({
+                type: "notice",
+                area: "flash",
+                id: "mcu-vscode.download",
+                notice: { level: "info", busy: true }
+            });
+            page.send({
+                type: "notice",
+                area: "flash",
+                id: "mcu-vscode.download",
+                notice: {
+                    level: "error",
+                    error: { key: "deployment.bootProtected", diagnostic: { message: "app.elf" } }
+                }
+            });
+            assert.strictEqual(flash.childElementCount, 1);
+            assert.match(card().querySelector(".notice-diagnostic").textContent, /app.elf/);
+            const picker = block.querySelector("#deploymentProfileSelect");
+            assert.deepStrictEqual(
+                Array.from(picker.options, (o) => [o.value, o.text]),
+                profiles.map((p) => [p.id, p.name])
+            );
+            picker.selectedIndex = 1;
+            picker.dispatchEvent(new page.window.Event("change"));
+            assert.deepStrictEqual(page.messages.at(-1), {
+                type: "deploymentSelectProfile",
+                profileId: "internal-app-2"
+            });
+            page.send({ type: "notice", area: "flash", id: "other", notice: { level: "warning", message: "other" } });
+            page.send({
+                ...overlapping,
+                activeProfileId: "internal-app-2",
+                storageBars: [{ kind: "internal", overflow: true }]
+            });
+            assert.strictEqual(card(), null);
+            assert.ok(flash.querySelector('[data-notice-id="other"]'));
+            page.send({ type: "noticeClear", area: "flash", id: "other" });
+            page.send(overlapping);
+            page.send({ ...pending, enabled: false });
+            assert.strictEqual(flash.hidden, true);
+            assert.strictEqual(block.querySelector("#deploymentEnabledToggle").getAttribute("aria-checked"), "false");
+            assert.strictEqual(bar.hidden, true);
+            page.assertHealthy();
+        } finally {
+            page.close();
+        }
+    }
+);
+
+scenario("Deployment scopes and shared notice actions follow the selected application and one-shot switch", () => {
+    const page = render(getModernWebviewContent(configured, "zh"));
+    try {
+        const block = page.document.getElementById("bootloaderBlock");
+        const flash = page.document.getElementById("noticeFlash");
+        const status = () => page.document.querySelector("#deploymentBar .deployment-bar-state").textContent;
+        const update = (profile = {}, state = {}) =>
+            page.send({
+                type: "deploymentState",
+                enabled: true,
+                activeProfileId: "a",
+                profiles: [
+                    { id: "a", mode: "internal", name: "A", appFile: "app.bin", hasBootloaderFile: true, ...profile }
+                ],
+                ...state
+            });
+        update();
+        assert.strictEqual(block.querySelector('[data-dep-mode="internal"]').textContent, "片内应用");
+        assert.strictEqual(block.querySelector('[data-dep-mode="external"]').textContent, "片外应用");
+        assert.strictEqual(status(), "仅烧录 APP");
+        update({ extraImageCount: 2 });
+        assert.strictEqual(status(), "烧录 APP + 2 个镜像");
+        update({ mode: "external", loaderTrusted: true });
+        assert.strictEqual(status(), "仅烧录片外 APP");
+        update({ mode: "external", loaderError: "加载器校验失败" });
+        assert.match(flash.textContent, /加载器校验失败/);
+        assert.doesNotMatch(block.textContent, /加载器校验失败/);
+        const partitionIssue = { key: "deployment.singleSector", params: { item: "STM32H750VB" } };
+        update({}, { storageBars: [{ kind: "internal", partitionIssue }] });
+        assert.strictEqual(flash.childElementCount, 1);
+        assert.match(flash.textContent, /只有一个擦除扇区/);
+        update({}, { storageBars: [{ kind: "internal", partitionIssue, bootOverlap: "0x08000000–0x0800001F" }] });
+        assert.strictEqual(flash.childElementCount, 1);
+        assert.match(flash.textContent, /0x08000000–0x0800001F.*只有一个擦除扇区/);
+        update({}, { storageBars: [{ kind: "internal", partitionIssue }] });
+        assert.strictEqual(status(), "请检查配置");
+        page.send({
+            type: "notice",
+            area: "flash",
+            id: "deployment",
+            notice: { level: "error", error: { ...partitionIssue, diagnostic: { message: "sector" } } }
+        });
+        assert.strictEqual(flash.childElementCount, 1);
+        assert.match(flash.querySelector(".notice-diagnostic").textContent, /sector/);
+        update({}, { includeBootloader: true });
+        assert.strictEqual(status(), "烧录全部镜像");
+        assert.strictEqual(flash.hidden, true);
+        page.send({
+            type: "backendStatus",
+            backend: "probe-rs",
+            capabilities: { flashDeployment: { state: "unsupported", action: "switchToOpenOcd" } }
+        });
+        flash.querySelector('[data-notice-id="deployment-backend"] .notice-action').click();
+        assert.deepStrictEqual(page.messages.at(-1), { type: "executeCommand", cmd: "mcu-vscode.switchToOpenOcd" });
+        page.send({ type: "deploymentState", enabled: false, profiles: [] });
+        assert.strictEqual(flash.hidden, true);
+        page.assertHealthy();
+    } finally {
+        page.close();
+    }
+});
+
+scenario("Bootloader experimental tag stays beside the title across state and language changes", () => {
+    const page = render(getModernWebviewContent(configured, "zh"));
+    try {
+        const tag = () => page.document.querySelector("#bootloaderBlockTitle + .tag")?.textContent;
+        assert.strictEqual(tag(), "实验性");
+        page.send({ type: "deploymentState", enabled: true, trustedWorkspace: true, profiles: [] });
+        assert.strictEqual(tag(), "实验性");
+        assert.ok(page.document.querySelector("#bootloaderBlockTitle + .tag + #deploymentEnabledToggle"));
+        page.send({ type: "setLang", lang: "en" });
+        assert.strictEqual(tag(), "Experimental");
+        page.send({ type: "deploymentState", trustedWorkspace: false, profiles: [] });
+        assert.strictEqual(tag(), "Experimental");
+        assert.strictEqual(page.document.getElementById("deploymentEnabledToggle"), null);
+        page.assertHealthy();
+    } finally {
+        page.close();
+    }
+});
+
 scenario("Bootloader multi-image controls live under Flash -> Other and drive the active status bar", () => {
     const page = render(getModernWebviewContent(configured, "zh"), {}, { keepStyles: true });
     try {

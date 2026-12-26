@@ -4,6 +4,7 @@ const fs = require("fs");
 const path = require("path");
 const { createHash } = require("crypto");
 const { EM_ARM, readElf32Header } = require("../elfFormat");
+const { FLASH_LAYOUTS, normalizeNativeFlashChip } = require("../hardware/native-flash-options");
 const { MAX_ELF_BYTES } = require("../elfFile");
 const { physicalElfSegments, writeSegmentElf } = require("../services/flashImageBounds");
 const { deploymentError, readBoundedFile } = require("./schema");
@@ -109,6 +110,24 @@ function extractImageSegments(bytes, spec) {
         }));
     }
     throw new Error(`Unsupported format: ${spec.format}`);
+}
+
+function checkedImageSegments(bytes, spec, limit) {
+    let segments;
+    try {
+        segments = extractImageSegments(bytes, spec);
+    } catch (error) {
+        throw deploymentError("deployment.parse", `${spec.file} · ${error.message}`);
+    }
+    if (!segments.length) throw deploymentError("deployment.parse", spec.file);
+    if (segments.length > limit) throw deploymentError("deployment.transfer", spec.file);
+    return segments;
+}
+
+async function readImageRanges(root, spec) {
+    const loaded = await readBoundedFile(root, spec.file, MAX_ELF_BYTES);
+    const segments = checkedImageSegments(loaded.bytes, spec, MAX_SEGMENTS);
+    return segments.map((segment) => [segment.loadAddr, segment.loadAddr + segment.data.length]);
 }
 
 function assertNoOverlap(spans) {
@@ -228,7 +247,10 @@ function mergeExternalSlices(slices, loaderInfo) {
  * @param {{ includeBootloader?: boolean }} [options]
  */
 async function buildDeploymentPlan(root, profile, { includeBootloader = false } = {}) {
+    includeBootloader = Boolean(includeBootloader && profile.bootloader?.file);
     let remaining = MAX_ELF_BYTES;
+    const bootIssue = internalPartitionIssue(profile.target, profile.bootloader, []);
+    if (bootIssue) throw deploymentError(bootIssue.key, bootIssue.params.item);
     const loader = profile.externalLoader
         ? await readStldrFile(root, profile.externalLoader.file, profile.externalLoader.sha256)
         : null;
@@ -302,16 +324,11 @@ async function buildDeploymentPlan(root, profile, { includeBootloader = false } 
     for (const spec of activeSpecs) {
         const loaded = await readBoundedFile(root, spec.file, remaining);
         remaining -= loaded.bytes.length;
-        let segments;
-        try {
-            segments = extractImageSegments(loaded.bytes, spec);
-        } catch (error) {
-            throw deploymentError("deployment.parse", `${spec.file} · ${error.message}`);
-        }
-        if (!segments.length) throw deploymentError("deployment.parse", spec.file);
-        if (internalSegments.length + externalSlices.length + segments.length > MAX_SEGMENTS) {
-            throw deploymentError("deployment.transfer", spec.file);
-        }
+        const segments = checkedImageSegments(
+            loaded.bytes,
+            spec,
+            MAX_SEGMENTS - internalSegments.length - externalSlices.length
+        );
 
         const sha256 = createHash("sha256").update(loaded.bytes).digest("hex");
         if (spec.expectedSha256 && sha256 !== spec.expectedSha256) {
@@ -380,6 +397,9 @@ async function buildDeploymentPlan(root, profile, { includeBootloader = false } 
     }
 
     assertNoOverlap(allSpans);
+    const internalRanges = internalSegments.map((seg) => [seg.loadAddr, seg.loadAddr + seg.size]);
+    const issue = internalPartitionIssue(profile.target, profile.bootloader, internalRanges, includeBootloader);
+    if (issue) throw deploymentError(issue.key, issue.params.item);
     internalSegments.sort((a, b) => a.loadAddr - b.loadAddr);
     const externalPlan = externalSlices.length && loader ? mergeExternalSlices(externalSlices, loader.info) : null;
 
@@ -494,7 +514,7 @@ async function buildDeploymentPlan(root, profile, { includeBootloader = false } 
         loader: loader ? { file: loader.file, sha256: loader.sha256, info: loader.info } : null,
         symbols: symbolsInfo,
         images,
-        internalRanges: internalSegments.map((seg) => [seg.loadAddr, seg.loadAddr + seg.size]),
+        internalRanges,
         externalEraseRanges: externalPlan ? externalPlan.slices.map((s) => [s.eraseStart, s.eraseEnd]) : [],
         internalBytes,
         externalBytes,
@@ -507,6 +527,69 @@ async function buildDeploymentPlan(root, profile, { includeBootloader = false } 
 
 function hexAddr(n) {
     return "0x" + (n >>> 0).toString(16).padStart(8, "0").toUpperCase();
+}
+
+// Only use documented layouts for exact targets. A linker region may describe the
+// application alone. It cannot tell us the physical Flash capacity or erase size.
+function internalPartitionIssue(target, boot, ranges, includeBootloader = false) {
+    const chip = /^STM32H750VBT[6x]$/i.test(target) ? "STM32H750VB" : normalizeNativeFlashChip(target);
+    const layout = FLASH_LAYOUTS.get(chip);
+    if (!layout || !chip.startsWith("STM32")) return null;
+    const base = 0x08000000;
+    const limit = base + layout.capacity;
+    const item = `${chip} · ${hexAddr(base)}–${hexAddr(limit - 1)} (${formatBytesCompact(layout.capacity)})`;
+    if (boot && (boot.address < base || boot.end > limit)) {
+        return { key: "deployment.bootOutsideFlash", params: { item } };
+    }
+    if (ranges.some(([start, end]) => start < base || end > limit)) {
+        return { key: "deployment.outsideInternal", params: { item } };
+    }
+    if (!boot || includeBootloader) return null;
+    // STM32H750xx CMSIS FLASH_SECTOR_SIZE and STM32CubeF4 FLASH_EraseProgram.
+    const sectorEndsKiB =
+        chip === "STM32H750VB"
+            ? [128]
+            : chip === "STM32F407VG"
+              ? [16, 32, 48, 64, 128, 256, 384, 512, 640, 768, 896, 1024]
+              : [];
+    let first = base;
+    for (const kib of sectorEndsKiB) {
+        const last = base + kib * 1024;
+        if (boot.address < last && boot.end > first && ranges.some(([start, end]) => start < last && end > first)) {
+            return {
+                key: sectorEndsKiB.length === 1 ? "deployment.singleSector" : "deployment.sharedSector",
+                params: { item: `${chip} · ${hexAddr(first)}–${hexAddr(last - 1)}` }
+            };
+        }
+        first = last;
+    }
+    return null;
+}
+
+function externalRangeIssue(info, start, end) {
+    if (info && (start < info.base || end > info.base + info.size)) {
+        return {
+            key: "deployment.outsideExternal",
+            params: {
+                item: `${hexAddr(start)}–${hexAddr(end - 1)} / ${hexAddr(info.base)}–${hexAddr(info.base + info.size - 1)}`
+            }
+        };
+    }
+    return null;
+}
+
+// ELF code and the initial values of .data often occupy consecutive physical addresses.
+// Show the first contiguous conflict without counting gaps as occupied Flash.
+function firstOverlapRange(spans) {
+    if (!spans.length) return "";
+    spans.sort((a, b) => a.start - b.start);
+    const first = spans[0].start;
+    let end = spans[0].end;
+    for (const span of spans) {
+        if (span.start > end) break;
+        end = Math.max(end, span.end);
+    }
+    return `${hexAddr(first)}–${hexAddr(end - 1)}`;
 }
 
 function formatBytesCompact(bytes) {
@@ -552,7 +635,7 @@ function findInternalFlashCapacity(appStart, bootloader, maxSize, linkerRegions)
 async function readSegmentsQuiet(root, spec) {
     try {
         const loaded = await readBoundedFile(root, spec.file, MAX_ELF_BYTES);
-        const segments = extractImageSegments(loaded.bytes, spec);
+        const segments = checkedImageSegments(loaded.bytes, spec, MAX_SEGMENTS);
         return { segments, mtimeMs: loaded.mtimeMs, missing: false };
     } catch {
         return { segments: null, mtimeMs: 0, missing: true };
@@ -560,7 +643,13 @@ async function readSegmentsQuiet(root, spec) {
 }
 
 // Computes non-throwing storage address ranges and occupancy percentages for sidebar progress bars.
-async function inspectProfileStorageUsage(root, profile, loaderInfo = null, linkerRegions = []) {
+async function inspectProfileStorageUsage(
+    root,
+    profile,
+    loaderInfo = null,
+    linkerRegions = [],
+    includeBootloader = false
+) {
     const bars = [];
 
     if (profile.bootloader) {
@@ -640,9 +729,10 @@ async function inspectProfileStorageUsage(root, profile, loaderInfo = null, link
     let internalUsed = 0;
     let internalMin = Infinity;
     let internalMax = 0;
-    let internalOverlapBoot = false;
+    const overlaps = [];
     let externalUsed = 0;
-    let externalOutside = false;
+    let externalIssue = null;
+    const internalRanges = [];
     let hasAppData = Boolean(appRead.segments?.length);
 
     const allReads = [{ spec: { storage: profile.mode }, read: appRead }, ...extraReads];
@@ -651,25 +741,37 @@ async function inspectProfileStorageUsage(root, profile, loaderInfo = null, link
         for (const seg of read.segments) {
             const start = seg.loadAddr;
             const end = start + seg.data.length;
+            if (
+                overlaps.length < MAX_SEGMENTS &&
+                profile.bootloader &&
+                start < profile.bootloader.end &&
+                end > profile.bootloader.address
+            ) {
+                overlaps.push({
+                    start: Math.max(start, profile.bootloader.address),
+                    end: Math.min(end, profile.bootloader.end)
+                });
+            }
             const inExternal =
                 spec.storage !== "internal" &&
                 Boolean(loaderInfo && start >= loaderInfo.base && end <= loaderInfo.base + loaderInfo.size);
             if (spec.storage === "external" && !inExternal) {
-                externalOutside = true;
+                externalIssue ||= externalRangeIssue(loaderInfo, start, end);
                 externalUsed += seg.data.length;
             } else if (inExternal) {
                 externalUsed += seg.data.length;
             } else {
+                internalRanges.push([start, end]);
                 internalUsed += seg.data.length;
                 if (start < internalMin) internalMin = start;
                 if (end > internalMax) internalMax = end;
-                if (profile.bootloader && start < profile.bootloader.end && end > profile.bootloader.address) {
-                    internalOverlapBoot = true;
-                }
             }
         }
     }
 
+    const bootOverlap = firstOverlapRange(overlaps);
+    const partitionIssue =
+        externalIssue || internalPartitionIssue(profile.target, profile.bootloader, internalRanges, includeBootloader);
     if (profile.mode === "external" && loaderInfo) {
         const capacityBytes = loaderInfo.size;
         const usedBytes = hasAppData ? externalUsed : null;
@@ -684,7 +786,9 @@ async function inspectProfileStorageUsage(root, profile, loaderInfo = null, link
             percent,
             usedText: usedBytes !== null ? formatBytesCompact(usedBytes) : "",
             capacityText: formatBytesCompact(capacityBytes),
-            overflow: externalOutside || (usedBytes !== null && usedBytes > capacityBytes),
+            bootOverlap,
+            partitionIssue,
+            overflow: Boolean(bootOverlap || partitionIssue) || (usedBytes !== null && usedBytes > capacityBytes),
             protectOnly: false,
             missing: !hasAppData
         });
@@ -715,8 +819,11 @@ async function inspectProfileStorageUsage(root, profile, loaderInfo = null, link
             percent,
             usedText: usedBytes !== null ? formatBytesCompact(usedBytes) : "",
             capacityText: capacityBytes ? formatBytesCompact(capacityBytes) : "",
+            bootOverlap,
+            partitionIssue,
             overflow:
-                internalOverlapBoot || (usedBytes !== null && capacityBytes !== null && usedBytes > capacityBytes),
+                Boolean(bootOverlap || partitionIssue) ||
+                (usedBytes !== null && capacityBytes !== null && usedBytes > capacityBytes),
             protectOnly: false,
             missing: !hasAppData
         });
@@ -726,6 +833,10 @@ async function inspectProfileStorageUsage(root, profile, loaderInfo = null, link
 }
 
 module.exports = {
+    internalPartitionIssue,
+    externalRangeIssue,
+    firstOverlapRange,
+    readImageRanges,
     decodeIntelHex,
     extractImageSegments,
     inferRamVectorAddress,

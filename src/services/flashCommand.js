@@ -103,7 +103,13 @@ async function runDownload(host, vscode, resource) {
     const assertSelection = () => {
         if (flashResolved) router.assertOperationCurrent(flashResolved, "flash");
         else host._samplingConfiguration?.assertAvailable("flash");
-        if (build && selection !== buildSelection(host, vscode))
+        // A single-ELF download must not outlive a switch to pending or active deployment.
+        if (
+            (!deploymentPreflight &&
+                host._deploymentController &&
+                host._context.workspaceState.get(ACTIVE_PROFILE_KEY)) ||
+            (build && selection !== buildSelection(host, vscode))
+        )
             throw Object.assign(new Error(host._t("flash.selectionChanged")), {
                 code: "PROBE_CONFIGURATION_CHANGED",
                 i18nKey: "flash.selectionChanged"

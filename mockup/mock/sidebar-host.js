@@ -255,6 +255,7 @@
         }
         var mockDeployment = {
             trustedWorkspace: true,
+            enabled: false,
             hasConfig: depQuery !== "empty",
             configFile: ".vscode/emberprobe.json",
             error: "",
@@ -437,6 +438,7 @@
                           });
                       })
                     : [],
+                enabled: mockDeployment.enabled,
                 activeProfileId: activeId,
                 activeMode: (active && active.mode) || mockDeployment.lastMode || "internal",
                 storageBars: (active && mockDeployment.storageBarsByProfile[active.id]) || [],
@@ -1144,6 +1146,7 @@
                     sendDeploymentState();
                     break;
                 case "deploymentSetEnabled":
+                    mockDeployment.enabled = message.enabled === true;
                     mockDeployment.includeBootloader = false;
                     if (message.enabled === true && mockDeployment.hasConfig) {
                         var m = mockDeployment.lastMode || "internal";

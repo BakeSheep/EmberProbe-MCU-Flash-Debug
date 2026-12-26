@@ -3,6 +3,7 @@
 const fs = require("fs");
 const path = require("path");
 const { CACHE_KEYS } = require("../cacheKeys");
+const { SYSTEM_CLOCK } = require("../samplingClock");
 const {
     CONFIG_FILES,
     DEBUG_STRATEGIES,
@@ -17,6 +18,8 @@ const { findTrustMatch, promptToTrustLoader, revokeTrustedLoader } = require("..
 const { discoverWorkspaceArtifacts, runDeploymentWizard } = require("../deployment/wizard");
 
 const ACTIVE_PROFILE_KEY = "deployment.activeProfileId";
+// IDs must start with a letter. Only the empty string explicitly opts out of deployment.
+const PENDING_PROFILE = ":pending";
 const LAST_PROFILE_BY_MODE_KEY = "deployment.lastProfileByMode";
 const LAST_MODE_KEY = "deployment.lastMode";
 const DEBUG_STRATEGY_KEY = "deployment.debugStrategyByProfile";
@@ -27,7 +30,11 @@ function formatRange(start, end) {
 }
 
 class DeploymentController {
-    constructor(host, { vscode }) {
+    constructor(host, { vscode, clock = SYSTEM_CLOCK }) {
+        this._clock = clock;
+        this._imageTimer = null;
+        this._imageWatcher = null;
+        this._imagePath = "";
         this.host = host;
         this._vscode = vscode;
         this._includeBootloader = false;
@@ -35,6 +42,7 @@ class DeploymentController {
         this._loaderCache = new Map();
         this._watchers = [];
         this._disposed = false;
+        this._refreshGeneration = 0;
         this._setupWatchers();
     }
 
@@ -58,8 +66,34 @@ class DeploymentController {
         }
     }
 
+    // The deployment image can differ from the symbol ELF selected in MCU settings.
+    _watchApplication(file) {
+        if (file === this._imagePath) return;
+        this._clock.cancel(this._imageTimer);
+        this._imageWatcher?.dispose();
+        this._imageWatcher = null;
+        this._imagePath = "";
+        if (!file || !this._vscode.workspace.createFileSystemWatcher || !this._vscode.RelativePattern) return;
+        const changed = (uri) => {
+            if (this._disposed || file !== this._imagePath || path.relative(file, uri.fsPath)) return;
+            this._clock.cancel(this._imageTimer);
+            this._imageTimer = this._clock.schedule(() => {
+                this._imageTimer = null;
+                this.refresh().catch(console.error);
+            }, 300);
+        };
+        const pattern = new this._vscode.RelativePattern(path.dirname(file), "*");
+        const watcher = this._vscode.workspace.createFileSystemWatcher(pattern);
+        this._imageWatcher = watcher;
+        this._imagePath = file;
+        watcher.onDidCreate(changed);
+        watcher.onDidChange(changed);
+        watcher.onDidDelete(changed);
+    }
+
     dispose() {
         this._disposed = true;
+        this._watchApplication("");
         this._sessionApproved.clear();
         for (const watcher of this._watchers) {
             try {
@@ -88,6 +122,15 @@ class DeploymentController {
 
     _savedActiveProfileId() {
         return this._stateStorage()?.get?.(ACTIVE_PROFILE_KEY);
+    }
+
+    async _selectedId(profiles) {
+        const saved = this._savedActiveProfileId();
+        if (saved !== undefined || !profiles.length) return saved;
+        // Pin the implicit first choice so deleting it cannot redirect a later download.
+        const id = profiles[0].id;
+        await this._stateStorage()?.update?.(ACTIVE_PROFILE_KEY, id);
+        return id;
     }
 
     _savedLastProfileByMode() {
@@ -194,16 +237,12 @@ class DeploymentController {
                 : { loaders: [], images: [] };
 
         const rawProfiles = loaded?.profiles || [];
-        const savedId = this._savedActiveProfileId();
-        let activeProfileId = "";
-        if (rawProfiles.length) {
-            if (savedId === "") {
-                activeProfileId = "";
-            } else if (typeof savedId === "string" && rawProfiles.some((p) => p.id === savedId)) {
-                activeProfileId = savedId;
-            } else {
-                activeProfileId = rawProfiles[0].id;
-            }
+        const savedId = await this._selectedId(rawProfiles);
+        const activeProfileId = rawProfiles.some((p) => p.id === savedId) ? savedId : "";
+        if (savedId && savedId !== PENDING_PROFILE && !activeProfileId && !error) {
+            error = this.host._t("deployment.profileMissing", { item: savedId });
+        } else if (savedId === PENDING_PROFILE && rawProfiles.some((p) => p.mode === this._savedLastMode())) {
+            error = this.host._t("deployment.profileRequired");
         }
 
         const strategyOverrides = this._savedDebugStrategies();
@@ -254,6 +293,7 @@ class DeploymentController {
                     ? `${formatRange(profile.bootloader.address, profile.bootloader.end)} (${formatSize(profile.bootloader.size)})`
                     : "",
                 appFile: profile.application.file,
+                extraImageCount: profile.extraImages.length,
                 symbolsFile: profile.application.symbols || "",
                 debugStrategy,
                 loaderFile: profile.externalLoader?.file || "",
@@ -270,7 +310,13 @@ class DeploymentController {
         if (!active || !active.hasBootloaderFile) this._includeBootloader = false;
         const linkerRegions = this.host._memoryAnalysisController?.lastRegions || [];
         const storageBars = activeRawProfile
-            ? await inspectProfileStorageUsage(root, activeRawProfile, activeLoaderInfo, linkerRegions)
+            ? await inspectProfileStorageUsage(
+                  root,
+                  activeRawProfile,
+                  activeLoaderInfo,
+                  linkerRegions,
+                  this._includeBootloader
+              )
             : [];
 
         return {
@@ -280,6 +326,7 @@ class DeploymentController {
             error,
             profiles,
             activeProfileId,
+            enabled: Boolean(savedId || (error && savedId !== "")),
             activeMode: active?.mode || this._savedLastMode() || (discovered.loaders?.length ? "external" : "internal"),
             storageBars,
             includeBootloader: this._includeBootloader,
@@ -290,20 +337,26 @@ class DeploymentController {
 
     async refresh(post = undefined) {
         if (this._disposed) return null;
+        const generation = ++this._refreshGeneration;
         const state = await this.getState();
+        if (this._disposed || generation !== this._refreshGeneration) return state;
+        const active = state.profiles.find((profile) => profile.id === state.activeProfileId);
+        const root = active && this._activeFolder()?.uri.fsPath;
+        this._watchApplication(root && active.appFile ? path.resolve(root, active.appFile) : "");
         const send = post || ((msg) => this.host._webviewView?.webview?.postMessage?.(msg));
         send({ type: "deploymentState", ...state });
         return state;
     }
 
     async setActiveProfile(profileId) {
-        const nextId = typeof profileId === "string" ? profileId : "";
+        if (typeof profileId !== "string") throw deploymentError("deployment.invalid");
+        this.host._notices?.clear?.("flash", "deployment");
         this._includeBootloader = false;
-        await this._stateStorage()?.update?.(ACTIVE_PROFILE_KEY, nextId);
+        await this._stateStorage()?.update?.(ACTIVE_PROFILE_KEY, profileId);
         const state = await this.refresh();
-        if (nextId) {
+        if (profileId) {
             const folder = this._activeFolder();
-            const chosen = state?.profiles?.find((p) => p.id === nextId);
+            const chosen = state?.profiles?.find((p) => p.id === profileId);
             if (chosen) {
                 const byMode = { ...this._savedLastProfileByMode(), [chosen.mode]: chosen.id };
                 await this._stateStorage()?.update?.(LAST_PROFILE_BY_MODE_KEY, byMode);
@@ -324,15 +377,14 @@ class DeploymentController {
     async setEnabled(enabled) {
         if (!enabled) return this.setActiveProfile("");
         const state = await this.getState();
-        if (state.activeProfileId) return state;
+        if (this._savedActiveProfileId()) return this.refresh();
         const preferredMode = this._savedLastMode() || state.activeMode || "internal";
         const byMode = this._savedLastProfileByMode();
-        const target =
-            state.profiles.find((p) => p.id === byMode[preferredMode]) ||
-            state.profiles.find((p) => p.mode === preferredMode) ||
-            state.profiles[0];
+        if (byMode[preferredMode]) return this.setActiveProfile(byMode[preferredMode]);
+        const target = state.profiles.find((p) => p.mode === preferredMode) || state.profiles[0];
         if (target) return this.setActiveProfile(target.id);
-        return this.refresh();
+        await this._stateStorage()?.update?.(LAST_MODE_KEY, preferredMode);
+        return this.setActiveProfile(PENDING_PROFILE);
     }
 
     async selectMode(mode) {
@@ -340,11 +392,9 @@ class DeploymentController {
         await this._stateStorage()?.update?.(LAST_MODE_KEY, mode);
         const state = await this.getState();
         const byMode = this._savedLastProfileByMode();
-        const target =
-            state.profiles.find((p) => p.id === byMode[mode] && p.mode === mode) ||
-            state.profiles.find((p) => p.mode === mode);
+        const target = state.profiles.find((p) => p.mode === mode && (!byMode[mode] || p.id === byMode[mode]));
         if (target) return this.setActiveProfile(target.id);
-        return this.setActiveProfile("");
+        return this.setActiveProfile(PENDING_PROFILE);
     }
 
     async setIncludeBootloader(enabled) {
@@ -366,11 +416,11 @@ class DeploymentController {
         if (!folder) return null;
         const root = folder.uri.fsPath;
         const loaded = await loadDeploymentConfig(root);
-        if (!loaded?.profiles?.length) return null;
-        const savedId = this._savedActiveProfileId();
-        if (savedId === "") return null;
-        const profile =
-            (typeof savedId === "string" && loaded.profiles.find((p) => p.id === savedId)) || loaded.profiles[0];
+        const savedId = await this._selectedId(loaded?.profiles || []);
+        if (savedId === "" || savedId === undefined) return null;
+        if (savedId === PENDING_PROFILE) throw deploymentError("deployment.profileRequired");
+        const profile = loaded?.profiles.find((p) => p.id === savedId);
+        if (!profile) throw deploymentError("deployment.profileMissing", savedId);
         return { root, folder, configFile: profile.configFile, profile };
     }
 
@@ -598,12 +648,14 @@ class DeploymentController {
     // Cheap static preflight BEFORE pre-flash CMake build, so invalid configs or untrusted loaders fail fast.
     /** @returns {Promise<{ cancelled?: boolean, root?: string, configFile?: string, profileId?: string, includeBootloader?: boolean } | null>} */
     async preflightForFlash(facet, resource = undefined) {
-        if (!this._vscode?.workspace?.workspaceFolders?.length) return null;
         const folder = this.host._commandContext?.(resource)?.folder;
-        if (folder?.uri?.scheme !== "file") return null;
+        if (!this._vscode?.workspace?.workspaceFolders?.length || folder?.uri?.scheme !== "file") {
+            if (this._savedActiveProfileId()) throw deploymentError("deployment.profileRequired");
+            return null;
+        }
         if (this._vscode.workspace.isTrusted !== true) {
             const configs = await loadDeploymentConfig(folder.uri.fsPath).catch(() => null);
-            if (configs?.profiles?.length) throw deploymentError("deployment.trust");
+            if (configs?.profiles?.length || this._savedActiveProfileId()) throw deploymentError("deployment.trust");
             return null;
         }
         const active = await this._resolveActiveRawProfile(resource);
@@ -652,6 +704,7 @@ class DeploymentController {
         if (!preflight || preflight.cancelled) return null;
         const { root, profileId, includeBootloader } = preflight;
         const savedProfile = this._savedActiveProfileId();
+        if (savedProfile !== profileId) throw deploymentError("deployment.changed");
         const loaded = await loadDeploymentConfig(root);
         const profile = loaded?.profiles?.find((p) => p.id === profileId);
         if (!profile) throw deploymentError("deployment.changed");
@@ -689,7 +742,13 @@ class DeploymentController {
 
         let approve = false;
         if (needsModal) {
-            const action = t(includeBootloader ? "deployment.full" : "deployment.update");
+            const action = t(
+                includeBootloader
+                    ? "deployment.full"
+                    : profile.extraImages.length
+                      ? "deployment.updateExtras"
+                      : "deployment.update"
+            );
             const sessionAction = !includeBootloader ? t("deployment.approveSessionBtn") : null;
             const warningKey = includeBootloader
                 ? "deployment.fullWarning"

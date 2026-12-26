@@ -5,6 +5,9 @@ const crypto = require("crypto");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const { FakeClock } = require("./helpers/fake-clock");
+const { waitFor } = require("./helpers/wait");
+const { loadModule } = require("./helpers/load-module");
 const { scenario } = require("./helpers/scenario");
 const { buildStldrFixture, writeLoadableElf } = require("./helpers/stldr-fixture");
 const {
@@ -31,6 +34,11 @@ function createFakeVscode(workspaceDir, { isTrusted = true, globalTrust = [], wo
     let nextWarningChoice = null;
     let nextInfoChoice = null;
     const vscode = {
+        RelativePattern: class {
+            constructor(folder, pattern) {
+                this.pattern = pattern;
+            }
+        },
         ConfigurationTarget: { Global: 1, Workspace: 2 },
         Uri: { file: (p) => ({ scheme: "file", fsPath: p }) },
         workspace: {
@@ -164,6 +172,270 @@ function createMemoryStorage() {
             assert.deepStrictEqual(normalizeProfile(serializeProfile(original)), original);
         });
 
+        await scenario("Pending deployment and deleted profiles never fall back to another download", async () => {
+            const ws = path.join(tmp, "ws-pending");
+            fs.mkdirSync(ws);
+            const file = path.join(ws, "emberprobe.json");
+            const vscode = createFakeVscode(ws);
+            const folder = vscode.workspace.workspaceFolders[0];
+            const host = {
+                _context: { workspaceState: createMemoryStorage() },
+                _t: (key) => key,
+                _commandContext: () => ({ folder })
+            };
+            const facet = { prepareDeploymentIdentity: () => ({}) };
+            const controller = new DeploymentController(host, { vscode });
+            try {
+                assert.strictEqual(await controller.preflightForFlash(facet), null);
+                assert.strictEqual((await controller.setEnabled(true)).enabled, true);
+                await assert.rejects(controller.preflightForFlash(facet), { i18nKey: "deployment.profileRequired" });
+                await controller.setEnabled(false);
+                assert.strictEqual(await controller.preflightForFlash(facet), null);
+                const profiles = ["one", "two"].map((id) => ({ id, name: "App", application: { file: "app.elf" } }));
+                const save = (items) => fs.writeFileSync(file, JSON.stringify({ schemaVersion: 1, profiles: items }));
+                save(profiles);
+                assert.strictEqual((await controller.setEnabled(true)).activeProfileId, "one");
+                const pending = await controller.selectMode("external");
+                assert.strictEqual(pending.enabled, true);
+                assert.strictEqual(pending.activeProfileId, "");
+                assert.strictEqual(pending.activeMode, "external");
+                const restored = new DeploymentController(host, { vscode });
+                try {
+                    assert.strictEqual((await restored.getState()).enabled, true);
+                    await assert.rejects(restored.resolveDebugLaunch({}, folder), {
+                        i18nKey: "deployment.profileRequired"
+                    });
+                    await assert.rejects(restored.preflightForFlash(facet), { i18nKey: "deployment.profileRequired" });
+                } finally {
+                    restored.dispose();
+                }
+                await controller.selectMode("internal");
+                const before = await controller.preflightForFlash(facet);
+                await controller.setActiveProfile("two");
+                await assert.rejects(controller.prepareFlashDeployment(before, facet), {
+                    i18nKey: "deployment.changed"
+                });
+                save([profiles[0]]);
+                const stale = await controller.getState();
+                assert.strictEqual(stale.activeProfileId, "");
+                assert.strictEqual(stale.error, "deployment.profileMissing");
+                await assert.rejects(controller.preflightForFlash(facet), { i18nKey: "deployment.profileMissing" });
+                await assert.rejects(controller.resolveDebugLaunch({}, folder), {
+                    i18nKey: "deployment.profileMissing"
+                });
+                await controller.setActiveProfile("one");
+                assert.strictEqual((await controller.preflightForFlash(facet)).profileId, "one");
+                fs.unlinkSync(file);
+                await assert.rejects(controller.preflightForFlash(facet), { i18nKey: "deployment.profileMissing" });
+                await controller.setEnabled(false);
+                assert.strictEqual(await controller.preflightForFlash(facet), null);
+            } finally {
+                controller.dispose();
+            }
+        });
+
+        await scenario(
+            "Rebuilding the active application refreshes the overlap card without a config edit",
+            async () => {
+                const ws = path.join(tmp, "ws-rebuild");
+                fs.mkdirSync(ws);
+                const file = path.join(ws, "app.elf");
+                const profile = {
+                    id: "rtt",
+                    bootloader: { address: 0x08000000, size: 0x10000 },
+                    application: { file: "app.elf" }
+                };
+                fs.writeFileSync(
+                    path.join(ws, "emberprobe.json"),
+                    JSON.stringify({ schemaVersion: 1, profiles: [profile] })
+                );
+                writeLoadableElf(file, [{ address: 0x08000000, data: Buffer.alloc(16) }]);
+                const vscode = createFakeVscode(ws);
+                let changed;
+                let disposed = false;
+                vscode.workspace.createFileSystemWatcher = (pattern) =>
+                    typeof pattern === "string"
+                        ? {}
+                        : {
+                              onDidCreate: (handler) => {
+                                  changed = handler;
+                              },
+                              onDidChange: () => {},
+                              onDidDelete: () => {},
+                              dispose: () => {
+                                  disposed = true;
+                              }
+                          };
+                const messages = [];
+                const host = {
+                    _context: { workspaceState: createMemoryStorage() },
+                    _commandContext: () => ({ folder: vscode.workspace.workspaceFolders[0] }),
+                    _webviewView: { webview: { postMessage: (message) => messages.push(message) } }
+                };
+                const clock = new FakeClock();
+                const controller = new DeploymentController(host, { vscode, clock });
+                try {
+                    await controller.refresh();
+                    assert.strictEqual(messages[0].storageBars[1].bootOverlap, "0x08000000–0x0800000F");
+                    changed(vscode.Uri.file(file + ".bak"));
+                    assert.strictEqual(clock.tasks.size, 0);
+                    writeLoadableElf(file, [{ address: 0x08010000, data: Buffer.alloc(16) }]);
+                    changed(vscode.Uri.file(file));
+                    changed(vscode.Uri.file(file));
+                    assert.strictEqual(clock.tasks.size, 1);
+                    await clock.advance(300);
+                    await waitFor(() => messages.length === 2);
+                    assert.strictEqual(messages[1].storageBars[1].bootOverlap, "");
+                    changed(vscode.Uri.file(file));
+                    await controller.setEnabled(false);
+                    assert.strictEqual(clock.tasks.size, 0);
+                    assert.ok(disposed);
+                } finally {
+                    controller.dispose();
+                }
+            }
+        );
+
+        await scenario("The implicit first profile stays pinned across edits", async () => {
+            const ws = path.join(tmp, "ws-first");
+            fs.mkdirSync(ws);
+            const vscode = createFakeVscode(ws);
+            const host = {
+                _context: { workspaceState: createMemoryStorage() },
+                _t: (k) => k,
+                _commandContext: () => ({ folder: vscode.workspace.workspaceFolders[0] })
+            };
+            const controller = new DeploymentController(host, { vscode });
+            try {
+                for (const id of ["first", "other"]) {
+                    fs.writeFileSync(
+                        path.join(ws, "emberprobe.json"),
+                        JSON.stringify({ schemaVersion: 1, profiles: [{ id, application: { file: "app.elf" } }] })
+                    );
+                    const state = await controller.getState();
+                    assert.strictEqual(state.activeProfileId, id === "first" ? "first" : "");
+                }
+                await assert.rejects(controller.preflightForFlash({}), { i18nKey: "deployment.profileMissing" });
+            } finally {
+                controller.dispose();
+            }
+        });
+
+        await scenario("External loader selection separates discovery, import and execution trust", async () => {
+            const ws = path.join(tmp, "ws-import");
+            fs.mkdirSync(ws);
+            const vscode = createFakeVscode(ws);
+            const folder = vscode.workspace.workspaceFolders[0];
+            const host = { _commandContext: () => ({ folder }), _t: (k) => k };
+            const loader = buildStldrFixture({ name: "W25Q128" });
+            const outside = path.join(tmp, "Board.STLDR");
+            const app = path.join(ws, "app.elf");
+            writeLoadableElf(app, [{ address: 0x90000000, data: Buffer.alloc(16) }]);
+            let installed = [];
+            const wizard = loadModule("src/deployment/wizard.js", {
+                "fs/promises": { ...fs.promises, opendir: async () => installed }
+            });
+            let local = [];
+            vscode.workspace.findFiles = async ({ pattern }, exclude, limit) =>
+                pattern.includes("stldr") ? local : Array.from({ length: limit }, () => vscode.Uri.file(app));
+            const run = () => wizard.runDeploymentWizard(host, vscode, { initialMode: "external" });
+            vscode.window.showOpenDialog = async () => undefined;
+            assert.strictEqual(await run(), null);
+            vscode.window.showOpenDialog = async () => [{ scheme: "https", fsPath: outside }];
+            await assert.rejects(run(), { i18nKey: "deployment.path" });
+            vscode.window.showOpenDialog = async () => [vscode.Uri.file(outside)];
+            fs.writeFileSync(outside, "invalid");
+            await assert.rejects(run(), { i18nKey: "deployment.loaderFormat" });
+            fs.writeFileSync(outside, loader);
+            vscode.window.showQuickPick = async (items) => items[0];
+            writeLoadableElf(app, [{ address: 0x90fffff8, data: Buffer.alloc(16) }]);
+            await assert.rejects(run(), { i18nKey: "deployment.outsideExternal" });
+            assert.ok(!fs.existsSync(path.join(ws, ".vscode")));
+            writeLoadableElf(app, [{ address: 0x90fffff0, data: Buffer.alloc(16) }]);
+            assert.strictEqual(await run(), null);
+            assert.ok(!fs.existsSync(path.join(ws, ".vscode")));
+            vscode.__setInfoChoice((buttons) => buttons[0]);
+            const result = await run();
+            const { file, sha256 } = result.profile.externalLoader;
+            assert.match(file, /^\.vscode\/emberprobe\/loaders\/Board-[a-f0-9]{12}\.stldr$/);
+            assert.strictEqual(sha256, crypto.createHash("sha256").update(loader).digest("hex"));
+            assert.deepStrictEqual(fs.readFileSync(path.join(ws, file)), loader);
+            assert.deepStrictEqual(vscode.__getGlobalTrust(), []);
+            assert.strictEqual((await run()).profile.externalLoader.file, file);
+            fs.writeFileSync(path.join(ws, file), "conflict");
+            await assert.rejects(run(), { i18nKey: "deployment.loaderHash" });
+            assert.strictEqual(fs.readFileSync(path.join(ws, file), "utf8"), "conflict");
+            const inside = path.join(ws, "in.stldr");
+            fs.writeFileSync(inside, loader);
+            local = [vscode.Uri.file(inside)];
+            const discovered = await wizard.discoverWorkspaceArtifacts(folder, vscode);
+            assert.strictEqual(discovered.images.length, 128);
+            assert.deepStrictEqual(discovered.loaders, ["in.stldr"]);
+            vscode.window.showQuickPick = async (items, options) => {
+                if (options.title === "deployment.wizardPickLoader") {
+                    assert.ok(items.some((item) => item.label === "deployment.browseLoader"));
+                    return items.find((item) => item.relative === "in.stldr");
+                }
+                return items[0];
+            };
+            assert.strictEqual((await run()).profile.externalLoader.file, "in.stldr");
+            installed = ["board.stldr", "notes.txt"].map((name) => ({ name, isFile: () => true }));
+            let prompted = false;
+            vscode.window.showQuickPick = async (items) => {
+                prompted = true;
+                assert.ok(
+                    items.some((item) => item.description === "STM32CubeProgrammer" && item.label === "board.stldr")
+                );
+                assert.ok(!items.some((item) => item.label === "notes.txt"));
+                return items.find((item) => item.label === "deployment.browseLoader");
+            };
+            vscode.window.showOpenDialog = async () => undefined;
+            assert.strictEqual(await run(), null);
+            assert.ok(prompted);
+        });
+
+        await scenario(
+            "Wizard rejects invalid partitions before writing and keeps simultaneous updates available",
+            async () => {
+                const ws = path.join(tmp, "ws-partitions");
+                fs.mkdirSync(ws);
+                const vscode = createFakeVscode(ws);
+                const folder = vscode.workspace.workspaceFolders[0];
+                const host = {
+                    _commandContext: () => ({ folder }),
+                    _t: (key) => key,
+                    _configurationStore: { snapshot: () => ({ probeRsChip: "STM32H750VB" }) }
+                };
+                const app = path.join(ws, "app.elf");
+                const boot = path.join(ws, "boot.bin");
+                const files = [vscode.Uri.file(app)];
+                vscode.workspace.findFiles = async ({ pattern }) => (pattern.includes("stldr") ? [] : files);
+                let size = 65536;
+                vscode.window.showQuickPick = async (items, options) => {
+                    if (options.title === "deployment.wizardBootSize") return items.find((item) => item.bytes === size);
+                    if (options.title === "deployment.wizardPickBoot") return items[1];
+                    return items[0];
+                };
+                const run = () => runDeploymentWizard(host, vscode, { initialMode: "internal" });
+                fs.writeFileSync(app, "not an elf");
+                await assert.rejects(run(), { i18nKey: "deployment.parse" });
+                writeLoadableElf(app, [{ address: 0x08000000, data: Buffer.alloc(32) }]);
+                await assert.rejects(run(), {
+                    i18nKey: "deployment.bootProtected",
+                    i18nParams: { item: "0x08000000–0x0800001F" }
+                });
+                size = 262144;
+                await assert.rejects(run(), { i18nKey: "deployment.bootOutsideFlash" });
+                size = 65536;
+                writeLoadableElf(app, [{ address: 0x08010000, data: Buffer.alloc(32) }]);
+                await assert.rejects(run(), { i18nKey: "deployment.singleSector" });
+                assert.ok(!fs.existsSync(path.join(ws, ".vscode")));
+                fs.writeFileSync(boot, Buffer.alloc(64));
+                files.push(vscode.Uri.file(boot));
+                assert.strictEqual((await run()).profile.bootloader.file, "boot.bin");
+            }
+        );
+
         await scenario("Adding a wizard profile preserves custom formats and pinned bootloader digests", async () => {
             const ws = path.join(tmp, "ws-wizard");
             fs.mkdirSync(path.join(ws, ".vscode"), { recursive: true });
@@ -186,8 +458,7 @@ function createMemoryStorage() {
             const file = path.join(ws, "app.elf");
             writeLoadableElf(file, [{ address: 0x08010000, data: Buffer.alloc(32) }]);
             const vscode = createFakeVscode(ws);
-            vscode.RelativePattern = class {};
-            vscode.workspace.findFiles = async () => [{ fsPath: file }];
+            vscode.workspace.findFiles = async ({ pattern }) => (pattern.includes("stldr") ? [] : [{ fsPath: file }]);
             vscode.window.showQuickPick = async (items) => items[0];
             const host = {
                 _t: (key) => key,
@@ -341,7 +612,8 @@ function createMemoryStorage() {
                                 name: "Internal Dual",
                                 mode: "internal",
                                 bootloader: { file: "build/boot.elf", address: "0x08000000", size: "0x10000" },
-                                application: { file: "build/int_app.elf" }
+                                application: { file: "build/int_app.elf" },
+                                extraImages: [{ file: "build/extra.bin", address: "0x08030000" }]
                             },
                             {
                                 id: "ext-1",
@@ -371,6 +643,7 @@ function createMemoryStorage() {
                     // Default picks first profile (internal) and computes storageBars from ELF + linker regions.
                     const init = await controller.getState();
                     assert.strictEqual(init.activeProfileId, "int-1");
+                    assert.strictEqual(init.profiles[0].extraImageCount, 1);
                     assert.strictEqual(init.activeMode, "internal");
                     assert.strictEqual(init.storageBars.length, 2);
                     assert.strictEqual(init.storageBars[0].percent, 25);

@@ -9,6 +9,7 @@ const { scenario } = require("./helpers/scenario");
 const { buildStldrFixture, writeLoadableElf } = require("./helpers/stldr-fixture");
 const {
     loadDeploymentConfig,
+    normalizeProfile,
     normalizeSha256,
     normalizeUid,
     parseAddress,
@@ -141,6 +142,71 @@ function sha256(buf) {
         });
 
         await scenario(
+            "Offline partition checks distinguish capacity, shared sectors and actual byte overlap",
+            async () => {
+                const raw = {
+                    id: "sector",
+                    target: "STM32H750VB",
+                    bootloader: { address: 0x08000000, size: 65536, file: "boot.bin" },
+                    application: { file: "app.bin", address: 0x08010000 }
+                };
+                fs.writeFileSync(path.join(tmp, "boot.bin"), Buffer.alloc(16));
+                fs.writeFileSync(path.join(tmp, "app.bin"), Buffer.alloc(32));
+                const profile = normalizeProfile(raw);
+                const bar = async (include = false) =>
+                    (await inspectProfileStorageUsage(tmp, profile, null, [], include))[1];
+                assert.strictEqual((await bar()).bootOverlap, "");
+                assert.strictEqual((await bar()).partitionIssue.key, "deployment.singleSector");
+                await assert.rejects(buildDeploymentPlan(tmp, profile), { i18nKey: "deployment.singleSector" });
+                assert.strictEqual((await bar(true)).partitionIssue, null);
+                assert.strictEqual(
+                    (await buildDeploymentPlan(tmp, profile, { includeBootloader: true })).images.length,
+                    2
+                );
+                const protectOnly = normalizeProfile({ ...raw, bootloader: { address: 0x08000000, size: 65536 } });
+                await assert.rejects(buildDeploymentPlan(tmp, protectOnly, { includeBootloader: true }), {
+                    i18nKey: "deployment.singleSector"
+                });
+                const oversized = normalizeProfile({ ...raw, bootloader: { ...raw.bootloader, size: 262144 } });
+                await assert.rejects(buildDeploymentPlan(tmp, oversized, { includeBootloader: true }), {
+                    i18nKey: "deployment.bootOutsideFlash"
+                });
+                const outside = normalizeProfile({ ...raw, application: { file: "app.bin", address: 0x0801fff0 } });
+                await assert.rejects(buildDeploymentPlan(tmp, outside), { i18nKey: "deployment.outsideInternal" });
+                const f4 = { ...raw, target: "STM32F407VGTx" };
+                await buildDeploymentPlan(tmp, normalizeProfile(f4));
+                await assert.rejects(
+                    buildDeploymentPlan(
+                        tmp,
+                        normalizeProfile({
+                            ...f4,
+                            bootloader: { ...raw.bootloader, size: 0x11000 },
+                            application: { file: "app.bin", address: 0x08011000 }
+                        })
+                    ),
+                    { i18nKey: "deployment.sharedSector" }
+                );
+                await buildDeploymentPlan(tmp, normalizeProfile({ ...raw, target: "stm32h7x.cfg" }));
+            }
+        );
+
+        await scenario("Bootloader notice merges adjacent ELF loads and stops at the first gap", async () => {
+            const profile = normalizeProfile({
+                id: "internal-app",
+                bootloader: { address: 0x08000000, size: 0x10000 },
+                application: { file: "rtt.elf" }
+            });
+            writeLoadableElf(path.join(tmp, "rtt.elf"), [
+                { address: 0x08000000, data: Buffer.alloc(0x508c) },
+                { address: 0x0800508c, data: Buffer.alloc(0x64) },
+                { address: 0x08006000, data: Buffer.alloc(0x20) }
+            ]);
+            const bars = await inspectProfileStorageUsage(tmp, profile);
+            assert.strictEqual(bars.find((item) => item.id === "internalApp").bootOverlap, "0x08000000–0x080050EF");
+            await assert.rejects(buildDeploymentPlan(tmp, profile), { i18nKey: "deployment.bootProtected" });
+        });
+
+        await scenario(
             "Schema v1 validation, Intel HEX decoding, internal bootloader protection & staging",
             async () => {
                 const ws = path.join(tmp, "ws-internal");
@@ -253,6 +319,13 @@ function sha256(buf) {
                     async () => full.stage(stageDir2),
                     (err) => err.i18nKey === "deployment.changed"
                 );
+
+                // Report the actual intersection separately from a partition capacity warning.
+                const bar = async () =>
+                    (await inspectProfileStorageUsage(ws, profile)).find((item) => item.id === "internalApp");
+                assert.strictEqual((await bar()).bootOverlap, "");
+                fs.writeFileSync(appHexPath, makeIntelHex(0x0800fffe, [1, 2, 3, 4]));
+                assert.strictEqual((await bar()).bootOverlap, "0x0800FFFE–0x0800FFFF");
 
                 // Application overlapping protected bootloader region is rejected cleanly.
                 fs.writeFileSync(appHexPath, makeIntelHex(0x08008000, [0xde, 0xad, 0xbe, 0xef]));

@@ -2,13 +2,22 @@
 
 const fs = require("fs/promises");
 const path = require("path");
-const { leavesDirectory } = require("../fileIdentity");
+const os = require("os");
+const { leavesDirectory, workspaceOutputPath } = require("../fileIdentity");
 const { CACHE_KEYS } = require("../cacheKeys");
 const { readBoundedFile, parseAddress, parseConfigJson, findConfigFiles, deploymentError } = require("./schema");
 const { readStldrFile, formatSectorSummary, formatSize } = require("./stldr");
-const { extractImageSegments, isRamOnlyElf, inferRamVectorAddress } = require("./imageStaging");
+const {
+    readImageRanges,
+    internalPartitionIssue,
+    externalRangeIssue,
+    firstOverlapRange,
+    isRamOnlyElf,
+    inferRamVectorAddress
+} = require("./imageStaging");
 
-const DISCOVERY_GLOB = "**/*.{elf,ELF,bin,BIN,hex,HEX,stldr,STLDR}";
+const IMAGE_GLOB = "**/*.{elf,ELF,bin,BIN,hex,HEX}";
+const LOADER_GLOB = "**/*.{stldr,STLDR}";
 const DISCOVERY_EXCLUDE = "**/{.git,node_modules,CMakeFiles,.cache,.vscode-test,dist}/**";
 const BOOT_NAME = /(?:^|[\\/_.-])(?:boot(?:loader)?|bl)(?:[\\/_.-]|$)/i;
 const hex = (n) => "0x" + (n >>> 0).toString(16).padStart(8, "0").toUpperCase();
@@ -20,17 +29,18 @@ async function discoverWorkspaceArtifacts(folder, vscode) {
     }
     const root = folder.uri.fsPath;
     const configs = await findConfigFiles(root);
-    const uris = await vscode.workspace.findFiles(
-        new vscode.RelativePattern(folder, DISCOVERY_GLOB),
-        DISCOVERY_EXCLUDE,
-        129
-    );
-    const relPaths = uris
-        .map((uri) => toPosix(path.relative(root, uri.fsPath)))
-        .filter((file) => file && !leavesDirectory(file))
-        .sort();
-    const loaders = relPaths.filter((file) => /\.stldr$/i.test(file)).slice(0, 32);
-    const images = relPaths.filter((file) => !/\.stldr$/i.test(file)).slice(0, 128);
+    const discover = async (glob, limit) => {
+        const uris = await vscode.workspace.findFiles(
+            new vscode.RelativePattern(folder, glob),
+            DISCOVERY_EXCLUDE,
+            limit
+        );
+        return uris
+            .map((uri) => toPosix(path.relative(root, uri.fsPath)))
+            .filter((file) => file && !leavesDirectory(file))
+            .sort();
+    };
+    const [images, loaders] = await Promise.all([discover(IMAGE_GLOB, 128), discover(LOADER_GLOB, 32)]);
     return { configs, images, loaders };
 }
 
@@ -81,13 +91,13 @@ async function pickBootloaderSize(vscode, t, defaultBytes) {
     unique.push({ label: t("deployment.wizardCustomSize"), custom: true });
     const picked = await vscode.window.showQuickPick(unique, {
         title: t("deployment.wizardBootSize"),
-        placeHolder: t("deployment.wizardBootSizeHint")
+        placeHolder: t("deployment.wizardBootSizeHint", { size: formatSize(defaultBytes) })
     });
     if (!picked) return null;
     if (!picked.custom) return picked.bytes;
     const raw = await vscode.window.showInputBox({
         title: t("deployment.wizardBootSize"),
-        prompt: t("deployment.wizardBootSizeHint"),
+        prompt: t("deployment.wizardBootSizeHint", { size: formatSize(defaultBytes) }),
         value: hex(defaultBytes)
     });
     if (raw === undefined) return null;
@@ -100,9 +110,10 @@ async function pickBootloaderSize(vscode, t, defaultBytes) {
  */
 async function writeProfileToConfig(root, profile) {
     const targetFile = ".vscode/emberprobe.json";
-    const fullPath = path.join(root, targetFile);
+    const fullPath = workspaceOutputPath(root, targetFile);
     let data = { schemaVersion: 1, profiles: [] };
     try {
+        if ((await fs.lstat(fullPath)).isSymbolicLink()) throw deploymentError("deployment.path");
         const raw = await fs.readFile(fullPath, "utf8");
         parseConfigJson(raw);
         data = JSON.parse(raw);
@@ -180,19 +191,129 @@ function serializeProfile(profile) {
     return out;
 }
 
-async function runExternalWizard(root, vscode, t, { images, loaders }, currentTarget) {
-    if (!loaders.length) {
-        throw deploymentError("deployment.wizardNoLoader");
+// Only enumerate filenames in known install directories. Parse a loader after the user picks it.
+async function cubeProgrammerLoaders() {
+    const bases =
+        process.platform === "win32"
+            ? [process.env.ProgramFiles, process.env["ProgramFiles(x86)"]]
+            : [os.homedir(), "/opt", "/usr/local", "/Applications"];
+    const dirs = new Set(
+        bases
+            .filter((base) => base && path.isAbsolute(base))
+            .map((base) =>
+                path.join(base, "STMicroelectronics", "STM32Cube", "STM32CubeProgrammer", "bin", "ExternalLoader")
+            )
+    );
+    const files = [];
+    for (const dir of dirs) {
+        const entries = await fs.opendir(dir).catch(() => null);
+        if (!entries) continue;
+        let visited = 0;
+        for await (const entry of entries) {
+            if (entry.isFile() && /\.stldr$/i.test(entry.name)) files.push(path.join(dir, entry.name));
+            if (files.length >= 256) return files.sort();
+            if (++visited >= 512) break;
+        }
     }
-    const loaderPick =
-        loaders.length === 1
-            ? { label: loaders[0] }
-            : await vscode.window.showQuickPick(
-                  loaders.map((file) => ({ label: file })),
-                  { title: t("deployment.wizardPickLoader"), placeHolder: t("deployment.wizardPickLoaderHint") }
-              );
-    if (!loaderPick) return null;
-    const loader = await readStldrFile(root, loaderPick.label);
+    return files.sort();
+}
+
+async function pickExternalLoader(root, vscode, t, loaders) {
+    const title = t("deployment.wizardPickLoader");
+    const installed = await cubeProgrammerLoaders();
+    let file;
+    if (loaders.length || installed.length) {
+        const picked = await vscode.window.showQuickPick(
+            [
+                ...loaders.map((relative) => ({
+                    label: relative,
+                    description: t("deployment.workspaceLoader"),
+                    relative
+                })),
+                { label: t("deployment.browseLoader"), alwaysShow: true },
+                ...installed.map((source) => ({
+                    label: path.basename(source),
+                    description: "STM32CubeProgrammer",
+                    detail: source,
+                    source
+                }))
+            ],
+            { title, placeHolder: t("deployment.wizardPickLoaderHint"), matchOnDetail: true }
+        );
+        if (!picked) return null;
+        if (picked.relative) return { loader: await readStldrFile(root, picked.relative), imported: false };
+        file = picked.source;
+    }
+    if (!file) {
+        const [uri] =
+            (await vscode.window.showOpenDialog({
+                title,
+                canSelectFiles: true,
+                canSelectFolders: false,
+                canSelectMany: false,
+                filters: { "STM32 Flash Loader": ["stldr", "STLDR"] }
+            })) || [];
+        if (!uri) return null;
+        if (uri.scheme !== "file" || !path.isAbsolute(uri.fsPath)) throw deploymentError("deployment.path");
+        file = uri.fsPath;
+    }
+    const relative = path.relative(root, file);
+    if (!leavesDirectory(relative)) return { loader: await readStldrFile(root, toPosix(relative)), imported: false };
+    const loader = await readStldrFile(path.dirname(file), path.basename(file));
+    return { loader, imported: true };
+}
+
+async function importLoader(root, vscode, t, loader) {
+    const stem = path
+        .parse(loader.file)
+        .name.replace(/[^a-zA-Z0-9_.-]/g, "_")
+        .slice(0, 80);
+    const relative = `.vscode/emberprobe/loaders/${stem}-${loader.sha256.slice(0, 12)}.stldr`;
+    const action = t("deployment.importLoader");
+    const detail = [
+        loader.path,
+        `${loader.info.name} · ${hex(loader.info.base)}–${hex(loader.info.end - 1)}`,
+        relative
+    ].join("\n");
+    const choice = await vscode.window.showInformationMessage(
+        t("deployment.confirmImport"),
+        { modal: true, detail },
+        action
+    );
+    if (choice !== action) return null;
+    if (vscode.workspace.isTrusted !== true) throw deploymentError("deployment.trust");
+    const dest = workspaceOutputPath(root, relative);
+    await fs.mkdir(path.dirname(dest), { recursive: true });
+    try {
+        await fs.writeFile(dest, loader.bytes, { flag: "wx" });
+    } catch (error) {
+        if (error.code !== "EEXIST") throw error;
+    }
+    // Never overwrite an existing file, including an earlier import with the same name.
+    await readStldrFile(root, relative, loader.sha256);
+    return relative;
+}
+
+function validateWizardPartition(target, size, ranges, bootFile) {
+    const address = 0x08000000;
+    const end = address + size;
+    if (!size || end > 0x100000000) throw deploymentError("deployment.partition", "bootloader");
+    const boot = { address, end };
+    const capacityIssue = internalPartitionIssue(target, boot, []);
+    if (capacityIssue) throw deploymentError(capacityIssue.key, capacityIssue.params.item);
+    const conflicts = ranges
+        .filter(([a, b]) => a < end && b > address)
+        .map(([a, b]) => ({ start: Math.max(a, address), end: Math.min(b, end) }));
+    if (conflicts.length) throw deploymentError("deployment.bootProtected", firstOverlapRange(conflicts));
+    // A shared sector can be programmed together only if the user supplied a Bootloader image.
+    const issue = internalPartitionIssue(target, boot, ranges, Boolean(bootFile));
+    if (issue) throw deploymentError(issue.key, issue.params.item);
+}
+
+async function runExternalWizard(root, vscode, t, { images, loaders }, currentTarget) {
+    const selected = await pickExternalLoader(root, vscode, t, loaders);
+    if (!selected) return null;
+    const { loader } = selected;
 
     const appCandidates = rankApplicationCandidates(images);
     if (!appCandidates.length) throw deploymentError("deployment.wizardNoImage");
@@ -220,6 +341,12 @@ async function runExternalWizard(root, vscode, t, { images, loaders }, currentTa
         });
         if (addrInput === undefined) return null;
         appAddress = parseAddress(addrInput);
+    }
+
+    const ranges = await readImageRanges(root, { file: appFile, format: appExt, address: appAddress });
+    for (const [start, end] of ranges) {
+        const issue = externalRangeIssue(loader.info, start, end);
+        if (issue) throw deploymentError(issue.key, issue.params.item);
     }
 
     let symbolsFile = appExt === "elf" ? appFile : undefined;
@@ -273,12 +400,16 @@ async function runExternalWizard(root, vscode, t, { images, loaders }, currentTa
         if (!bootPick.skip) bootFile = bootPick.label;
     }
 
+    if (vscode.workspace.isTrusted !== true) throw deploymentError("deployment.trust");
+    validateWizardPartition(currentTarget, bootSize, [], bootFile);
+    const loaderFile = selected.imported ? await importLoader(root, vscode, t, loader) : loader.file;
+    if (!loaderFile) return null;
     const profile = {
         id: "external-app",
         name: `${loader.info.name} (${formatSize(loader.info.size)})`,
         mode: "external",
         ...(currentTarget ? { target: currentTarget } : {}),
-        externalLoader: { file: loader.file, sha256: loader.sha256 },
+        externalLoader: { file: loaderFile, sha256: loader.sha256 },
         bootloader: {
             address: 0x08000000,
             size: bootSize,
@@ -312,7 +443,6 @@ async function runInternalWizard(root, vscode, t, { images }, currentTarget) {
     const appExt = path.extname(appFile).slice(1).toLowerCase();
 
     let appAddress;
-    let inferredBootSize = 64 * 1024;
     if (appExt === "bin") {
         const addrInput = await vscode.window.showInputBox({
             title: t("deployment.wizardAppAddress"),
@@ -321,19 +451,9 @@ async function runInternalWizard(root, vscode, t, { images }, currentTarget) {
         });
         if (addrInput === undefined) return null;
         appAddress = parseAddress(addrInput);
-        inferredBootSize = suggestBootSizeFromApp([[appAddress, appAddress + 1]]);
-    } else {
-        const loaded = await readBoundedFile(root, appFile, 64 * 1024 * 1024).catch(() => null);
-        if (loaded) {
-            try {
-                const segs = extractImageSegments(loaded.bytes, { format: appExt, offset: 0 });
-                inferredBootSize = suggestBootSizeFromApp(segs.map((s) => [s.loadAddr, s.loadAddr + s.data.length]));
-            } catch {
-                // Keep default suggestion if parsing fails.
-            }
-        }
     }
-
+    const ranges = await readImageRanges(root, { file: appFile, format: appExt, address: appAddress });
+    const inferredBootSize = suggestBootSizeFromApp(ranges);
     const bootSize = await pickBootloaderSize(vscode, t, inferredBootSize);
     if (bootSize === null) return null;
 
@@ -354,6 +474,8 @@ async function runInternalWizard(root, vscode, t, { images }, currentTarget) {
         if (!bootPick.skip) bootFile = bootPick.label;
     }
 
+    if (vscode.workspace.isTrusted !== true) throw deploymentError("deployment.trust");
+    validateWizardPartition(currentTarget, bootSize, ranges, bootFile);
     const profile = {
         id: "internal-app",
         name: t("deployment.wizardInternalDefaultName"),

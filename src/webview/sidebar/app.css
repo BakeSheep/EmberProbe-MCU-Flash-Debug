@@ -246,6 +246,11 @@ details{border-bottom:1px solid var(--vscode-sideBarSectionHeader-border,transpa
     color: var(--vscode-foreground);
     font-size: 12px;
 }
+.bootloader-master-head > .tag {
+    flex: none;
+    margin-left: 0;
+    margin-right: auto;
+}
 .bootloader-master-head > .agent-toggle {
     flex: none;
 }
@@ -483,13 +488,6 @@ details{border-bottom:1px solid var(--vscode-sideBarSectionHeader-border,transpa
     color: var(--vscode-descriptionForeground);
     font-size: 10px;
 }
-.dep-loader-msg.err {
-    margin-top: 4px;
-    font-size: 10px;
-    line-height: 1.35;
-    color: var(--vscode-errorForeground, #f14c4c);
-    word-break: break-word;
-}
 .dep-boot-toggle {
     display: flex;
     align-items: center;
@@ -592,30 +590,6 @@ details{border-bottom:1px solid var(--vscode-sideBarSectionHeader-border,transpa
 }
 .dep-empty-foot > button {
     flex: none;
-}
-.dep-cap-notice {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 5px;
-    margin-top: 6px;
-    padding: 6px 8px;
-    border: 1px solid color-mix(in srgb, var(--vscode-editorWarning-foreground, #bf8803) 45%, var(--vscode-widget-border, transparent));
-    border-radius: 4px;
-    background: color-mix(in srgb, var(--vscode-sideBar-background) 38%, var(--vscode-editor-background));
-    font-size: 10.5px;
-    line-height: 1.4;
-    color: var(--vscode-descriptionForeground);
-}
-.bootloader-note {
-    margin: 6px 0 0;
-    font-size: 11px;
-    line-height: 1.45;
-    color: var(--vscode-descriptionForeground);
-}
-.bootloader-note.err {
-    color: var(--vscode-errorForeground, #f14c4c);
-    word-break: break-word;
 }
 #memoryUsageBlock {
     padding: 6px 8px;

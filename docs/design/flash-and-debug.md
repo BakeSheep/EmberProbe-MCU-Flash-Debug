@@ -95,10 +95,12 @@ Agent 烧录与校验和侧栏共用扩展宿主的运行时选择。Skill 与 M
   - **通用片外与混合部署**：通过 `flash bank ep.external stldr 0 0 1 1 [target current]` 与 `stldr set_loader` 注册片外 Bank，运行时复核驱动名、基址与容量；支持纯片内、纯片外以及「勾选同时刷写 Bootloader 时的片内 Bootloader + 片外应用」同事务烧录、逐片校验与 `reset run`，并由 `src/openocdRunner.js` 强校验 `EP_DEPLOYMENT_OK`、`** Verified OK **` 与 `EP_FLASH_STAGE=reset_run` 标记。
   - **RAM / work-area 诊断**：单 ELF 下载若加载段与 Cortex-M 默认 OpenOCD `work-area`（`0x20000000`）重叠或为纯 RAM 镜像，自动关闭提速并在校验失败诊断中给出明确建议与停机提示。
 - **`src/deployment/trustStore.js`**：仅从 `ConfigurationTarget.Global`（用户设置 `emberprobe.trustedExternalFlash`）读写片外 `.stldr` 信任记录，绑定 `sha256 + base + size`（可选芯片 `uid`）。`src/workspaceSettings.js` 将 `trustedExternalFlash` 列入 `AGENT_FORBIDDEN_KEYS`，工作区设置和 Agent 均不可授予或修改信任。
-- **`src/deployment/wizard.js`**：三步引导向导，自动扫描工作区镜像与 `.stldr`，按应用 ELF 起始地址推断片内 Bootloader 大小，或自动读取 `.stldr` 元数据与 SHA-256 写入 `.vscode/emberprobe.json`。
+- **`src/deployment/wizard.js`**：分别搜索工作区镜像与 `.stldr`，上限各为 128 和 32。片外向导还列出 STM32CubeProgrammer 常见安装目录下的加载器，支持本机文件选择。工作区外的加载器经解析和用户确认后，将已校验的字节以独占创建方式导入 `.vscode/emberprobe/loaders/`。重用已有文件时核对完整 SHA-256，配置只保存工作区相对路径和摘要。导入不授予执行信任。
+- **离线分区检查** 使用 ELF 物理加载段、HEX 地址或 BIN 指定地址，在导入加载器或保存向导方案前检查重叠和片外范围。对能匹配内置 STM32 容量表的目标，按芯片容量校验片内范围。STM32H750VB 和 STM32F407VG 另有已知擦除扇区边界。仅保护时拒绝共用扇区，有 Bootloader 文件且本次明确同时写入时允许共用扇区，镜像实际字节仍不得重叠。链接脚本中的应用区长度不作为芯片容量。未知布局保留后端检查。
 
 ### 烧录、后端与调试协同不变量
 
+- **部署选择**：首次读取有效配置时记住首个方案 ID。`deployment.activeProfileId` 为空字符串表示显式关闭，`:pending` 表示已开启但尚未选定方案。后者与合法 ID 的语法互斥。侧栏按宿主返回的 `enabled` 呈现开关。待配置或 ID 失效时，下载预检和默认调试启动均中止，直到用户选定方案或关闭开关。侧栏合并相邻的物理加载段，在烧录提示卡片中报告首个与 Bootloader 分区重叠的连续地址区间，实际下载仍由部署计划和扇区检查把关。
 - **编译前静态预检**：`flashCommand.js` 在 `buildBeforeFlash` 的 CMake 构建之前先执行 `preflightForFlash`，配置错误或未信任加载器立即中止，避免无效编译。
 - **RTT 与实时查看自动让出**：部署下载复用 `probeCoordinator.assertAvailable("download", ["rtt", "liveWatch"])`，自动暂停并恢复 RTT 和实时采样，不拒绝并发请求。
 - **分层确认与单次 Bootloader 开关**：`includeBootloader` 默认关闭，仅存在于内存并在下载成功后自动复位为关闭；勾选覆盖 Bootloader、存在构建漂移或首次执行时强制弹出模态确认，常规仅更新应用支持选择「本会话自动确认」（变更配置、加载器或后端时自动失效）。

@@ -223,7 +223,7 @@ const openocdCard = window.EmberProbeOpenocdCard?.create({
     initialUsesLegacyHealth: window.__BACKEND_INITIAL__?.usesLegacyHealthChannel
 });
 const memoryView = window.EmberProbeMemoryView?.create({ api, t, uiState });
-const bootloaderView = window.EmberProbeBootloaderView?.create({ api, t });
+const bootloaderView = window.EmberProbeBootloaderView?.create({ api, t, flashNotices: noticeArea("flash") });
 const agentControls = EmberProbeAgentControls.create({ document, api, state, setNotice, t });
 const easterEgg = window.EmberProbeSidebarEasterEgg?.create({ document, version: window.__APP_VERSION__, t });
 const mcuConfigSection = document.getElementById("mcuConfigSection");
@@ -1322,6 +1322,10 @@ window.EmberProbeMessages.connect(window, {
     agentAccess: (m) => renderAgentAccess(m),
     ...openocdCard?.routes,
     notice: function (m) {
+        if (m.area === "flash" && bootloaderView?.mergePartitionError(m.notice)) {
+            clearNotice(m.area, m.id);
+            return;
+        }
         setNotice(m.area, m.id, window.EmberProbeNotice.hostNotice(m.notice));
         if (m.area === "rtt" && (m.notice?.level === "error" || m.notice?.level === "warning")) rttView?.reveal();
     },

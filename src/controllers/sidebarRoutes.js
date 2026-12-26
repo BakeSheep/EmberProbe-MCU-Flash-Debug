@@ -447,6 +447,7 @@ const SIDEBAR_ROUTES = {
         const controller = host._deploymentController;
         if (!controller) return;
         const action = String(message.action || "");
+        host._notices.clear("flash", "deployment");
         try {
             if (action === "preview") await controller.previewActivePlan();
             else if (action === "wizard") await controller.runWizard();

@@ -68,16 +68,12 @@
         stopProbeSession: { labelKey: "sb.stop", command: "mcu-vscode.stopProbeSession" }
     };
 
-    function create({ api, t }) {
+    function create({ api, t, flashNotices }) {
         const bar = document.getElementById("deploymentBar");
         const block = document.getElementById("bootloaderBlock");
         let lastState = null;
         let backendCaps = null;
         let busy = false;
-        // Local UI expansion & viewed mode allow turning on the switch or toggling mode even before a profile exists.
-        let localExpanded = false;
-        let viewedMode = "internal";
-
         function post(message) {
             if (api && typeof api.postMessage === "function") api.postMessage(message);
         }
@@ -98,32 +94,95 @@
             return null;
         }
 
-        function renderCapabilityNotice(issue, mode) {
-            if (!issue) return "";
-            const reasonKey =
-                issue.reason || (mode === "external" ? "deployment.externalBackend" : "deployment.backend");
-            const actionSpec =
-                issue.action && typeof issue.action === "object"
-                    ? {
-                          label: issue.action.labelKey ? t(issue.action.labelKey) : issue.action.label || "",
-                          command: issue.action.command || ""
-                      }
-                    : CAP_ACTIONS[issue.action]
-                      ? { label: t(CAP_ACTIONS[issue.action].labelKey), command: CAP_ACTIONS[issue.action].command }
-                      : null;
-            const actionHtml =
-                actionSpec && actionSpec.command && actionSpec.label
-                    ? `<button class="mini" type="button" data-dep-command="${esc(actionSpec.command)}"${busy ? " disabled" : ""}>${esc(actionSpec.label)}</button>`
-                    : "";
-            return (
-                '<div class="dep-cap-notice" role="status">' +
-                `<span>${esc(t(reasonKey))}</span>` +
-                actionHtml +
-                "</div>"
-            );
+        function capabilityNotice(issue, mode) {
+            if (!issue) return null;
+            const reason = issue.reason || (mode === "external" ? "deployment.externalBackend" : "deployment.backend");
+            const action = typeof issue.action === "object" ? issue.action : CAP_ACTIONS[issue.action];
+            const label = action?.labelKey ? { key: action.labelKey } : action?.label;
+            return {
+                level: "warning",
+                dismissible: false,
+                text: { key: reason },
+                actions: action?.command && label ? [{ label, command: action.command, disabled: busy }] : []
+            };
         }
 
-        function renderBar(state, active) {
+        function partitionNotice(state) {
+            const issue = state.storageBars?.find((item) => item.partitionIssue)?.partitionIssue;
+            const range = state.storageBars?.find((item) => item.bootOverlap)?.bootOverlap;
+            if (
+                range &&
+                (!issue || issue.key === "deployment.sharedSector" || issue.key === "deployment.singleSector")
+            ) {
+                return {
+                    id: "deployment-overlap",
+                    key: "deployment.bootProtected",
+                    title: { key: "deployment.uiBarOverlap" },
+                    text: {
+                        key:
+                            issue?.key === "deployment.singleSector"
+                                ? "deployment.uiSingleSectorOverlap"
+                                : "deployment.uiBootOverlap",
+                        params: { range }
+                    }
+                };
+            }
+            if (issue)
+                return {
+                    id: "deployment-partition",
+                    key: issue.key,
+                    title: { key: "deployment.uiPartitionIssue" },
+                    text: issue
+                };
+            return null;
+        }
+
+        function syncNotices(state, active, partition) {
+            const enabled = active || state?.enabled;
+            const mode = active?.mode || state?.activeMode || "internal";
+            let notice = null;
+            if (state?.trustedWorkspace === false) {
+                notice = { level: "info", text: { key: "deployment.trust" } };
+            } else if (enabled && state.error) {
+                notice = { level: "error", text: state.error };
+            } else if (enabled && !active) {
+                notice = { level: "warning", text: { key: "deployment.profileRequired" } };
+            } else if (active?.loaderError) {
+                notice = { level: "error", title: { key: "deployment.uiBarError" }, text: active.loaderError };
+            }
+            flashNotices.set("deployment-state", notice && { ...notice, dismissible: false });
+            flashNotices.set(
+                "deployment-backend",
+                enabled && !state.error ? capabilityNotice(capabilityIssue(mode), mode) : null
+            );
+            for (const id of ["deployment-overlap", "deployment-partition"]) {
+                if (partition?.id !== id) {
+                    flashNotices.clear(id);
+                    continue;
+                }
+                const previous = flashNotices.get(id);
+                if (
+                    previous?.profileId === active.id &&
+                    JSON.stringify(previous.text) === JSON.stringify(partition.text)
+                )
+                    continue;
+                flashNotices.set(id, {
+                    profileId: active.id,
+                    level: "error",
+                    title: partition.title,
+                    text: partition.text,
+                    dismissible: false
+                });
+            }
+        }
+
+        function flashScope(active, includeBoot) {
+            if (includeBoot) return t("deployment.uiBarOverwrite");
+            if (active.extraImageCount) return t("deployment.uiBarExtras", { count: active.extraImageCount });
+            return t(active.mode === "external" ? "deployment.uiBarExternal" : "deployment.uiBarApp");
+        }
+
+        function renderBar(state, active, partition) {
             if (!bar) return;
             if (!state || !active) {
                 bar.hidden = true;
@@ -135,32 +194,24 @@
             const external = active.mode === "external";
             const capIssue = capabilityIssue(active.mode);
             const needsTrust = external && !active.loaderTrusted && !active.loaderError;
-            const hasErr = external && Boolean(active.loaderError);
+            const hasErr = partition || active.loaderError || state.error;
             const tone = hasErr ? "err" : capIssue || includeBoot || needsTrust ? "warn" : "ready";
-            const statusText = hasErr
-                ? t("deployment.uiBarError")
-                : capIssue
-                  ? t("deployment.uiBarUnsupported")
-                  : needsTrust
-                    ? t("deployment.uiBarUntrusted")
-                    : includeBoot
-                      ? t("deployment.uiBarOverwrite")
-                      : external
-                        ? t("deployment.uiModeExternalShort")
-                        : t("deployment.uiBarProtect");
+            let statusText = flashScope(active, includeBoot);
+            if (hasErr) statusText = t("deployment.uiCheckConfig");
+            else if (capIssue) statusText = t("deployment.uiBarUnsupported");
+            else if (needsTrust) statusText = t("deployment.uiBarUntrusted");
 
             bar.hidden = false;
             bar.className = `deployment-bar is-${tone}`;
             bar.innerHTML =
                 `<i class="deployment-bar-dot is-${tone}" aria-hidden="true"></i>` +
                 `<span class="deployment-bar-name" title="${esc(active.name)}">${esc(active.name)}</span>` +
-                `<span class="deployment-bar-state is-${tone}">${esc(statusText)}</span>` +
+                (statusText ? `<span class="deployment-bar-state is-${tone}">${esc(statusText)}</span>` : "") +
                 `<button type="button" class="deployment-bar-exit" id="deploymentBarExit" title="${esc(t("deployment.uiBackSingleElf"))}" aria-label="${esc(t("deployment.uiBackSingleElf"))}"${busy ? " disabled" : ""}>×</button>`;
 
             const exitBtn = bar.querySelector("#deploymentBarExit");
             if (exitBtn) {
                 exitBtn.onclick = () => {
-                    localExpanded = false;
                     post({ type: "deploymentSetEnabled", enabled: false });
                 };
             }
@@ -227,7 +278,6 @@
                     '<i class="live-state err" aria-hidden="true"></i>' +
                     `<code class="dep-loader-file" title="${esc(active.loaderFile)}">${esc(loaderLabel)}</code>` +
                     "</div>" +
-                    `<div class="dep-loader-msg err">${esc(active.loaderError)}</div>` +
                     "</div>"
                 );
             }
@@ -311,52 +361,49 @@
 
         function renderBlock(state, active) {
             if (!block) return;
-            const enabled = Boolean(active) || localExpanded;
-            const currentMode = active ? active.mode : viewedMode;
-            const disabledHead =
-                state && state.trustedWorkspace === false
-                    ? '<div class="other-block-head bootloader-master-head">' +
-                      `<strong id="bootloaderBlockTitle">${esc(t("deployment.uiTitle"))}</strong>` +
-                      "</div>" +
-                      `<p class="bootloader-note">${esc(t("deployment.trust"))}</p>`
-                    : "";
-            if (disabledHead) {
-                block.innerHTML = disabledHead;
+            const enabled = Boolean(active || state?.enabled);
+            const currentMode = active?.mode || state?.activeMode || "internal";
+            const header =
+                '<div class="other-block-head bootloader-master-head">' +
+                `<strong id="bootloaderBlockTitle">${esc(t("deployment.uiTitle"))}</strong>` +
+                `<span class="tag">${esc(t("deployment.uiExperimental"))}</span>`;
+            if (state?.trustedWorkspace === false) {
+                block.innerHTML = header + "</div>";
                 return;
             }
 
             const masterHead =
-                '<div class="other-block-head bootloader-master-head">' +
-                `<strong id="bootloaderBlockTitle">${esc(t("deployment.uiTitle"))}</strong>` +
+                header +
                 `<button type="button" role="switch" id="deploymentEnabledToggle" class="agent-toggle status-ready" aria-checked="${enabled ? "true" : "false"}" aria-labelledby="bootloaderBlockTitle" title="${esc(t("deployment.uiMasterToggleTitle"))}"${busy ? " disabled" : ""}><span></span></button>` +
                 "</div>";
 
             if (!state || !enabled) {
                 block.innerHTML = masterHead;
-                bindControls(state, active, currentMode);
+                bindControls();
                 return;
             }
 
             if (state.error) {
+                const recover = state.profiles?.length
+                    ? `<button class="mini" type="button" data-dep-action="pickProfile"${busy ? " disabled" : ""}>${esc(t("deployment.uiReselect"))}</button>`
+                    : "";
                 block.innerHTML =
                     masterHead +
-                    `<p class="bootloader-note err" role="status">${esc(state.error)}</p>` +
                     '<div class="dep-footer">' +
+                    recover +
                     `<button class="mini" type="button" data-dep-action="openConfig"${busy ? " disabled" : ""}>${esc(t("deployment.uiEditConfig"))}</button>` +
                     `<button class="mini" type="button" data-dep-action="wizard"${busy ? " disabled" : ""}>${esc(t("deployment.uiAddProfile"))}</button>` +
                     "</div>";
-                bindControls(state, active, currentMode);
+                bindControls();
                 return;
             }
 
-            // 1) Mode slider: Internal Bootloader vs External Flash (.stldr)
             const modeSlider =
                 `<div class="dep-segmented dep-mode-slider" id="deploymentModeSlider" role="radiogroup" aria-label="${esc(t("deployment.uiTitle"))}">` +
                 `<button type="button" role="radio" class="dep-seg-btn${currentMode === "internal" ? " is-active" : ""}" data-dep-mode="internal" aria-checked="${currentMode === "internal" ? "true" : "false"}"${busy ? " disabled" : ""}>${esc(t("deployment.uiModeInternalTab"))}</button>` +
                 `<button type="button" role="radio" class="dep-seg-btn${currentMode === "external" ? " is-active" : ""}" data-dep-mode="external" aria-checked="${currentMode === "external" ? "true" : "false"}"${busy ? " disabled" : ""}>${esc(t("deployment.uiModeExternalTab"))}</button>` +
                 "</div>";
 
-            const capNotice = renderCapabilityNotice(capabilityIssue(currentMode), currentMode);
             const modeProfiles = (state.profiles || []).filter((p) => p.mode === currentMode);
             let detailsHtml = "";
 
@@ -412,35 +459,23 @@
                     footer;
             }
 
-            block.innerHTML = masterHead + '<div class="dep-body">' + modeSlider + capNotice + detailsHtml + "</div>";
-            bindControls(state, active, currentMode);
+            block.innerHTML = masterHead + '<div class="dep-body">' + modeSlider + detailsHtml + "</div>";
+            bindControls();
         }
 
-        function bindControls(state, active, currentMode) {
+        function bindControls() {
             if (!block) return;
             const masterToggle = block.querySelector("#deploymentEnabledToggle");
             if (masterToggle) {
                 masterToggle.onclick = () => {
-                    const nextOn = masterToggle.getAttribute("aria-checked") !== "true";
-                    localExpanded = nextOn;
-                    if (nextOn) {
-                        viewedMode = state?.activeMode || currentMode || "internal";
-                        post({ type: "deploymentSetEnabled", enabled: true });
-                        render();
-                    } else {
-                        post({ type: "deploymentSetEnabled", enabled: false });
-                        render();
-                    }
+                    post({
+                        type: "deploymentSetEnabled",
+                        enabled: masterToggle.getAttribute("aria-checked") !== "true"
+                    });
                 };
             }
             block.querySelectorAll("[data-dep-mode]").forEach((btn) => {
-                btn.onclick = () => {
-                    const nextMode = btn.dataset.depMode;
-                    viewedMode = nextMode;
-                    localExpanded = true;
-                    post({ type: "deploymentSelectMode", mode: nextMode });
-                    render();
-                };
+                btn.onclick = () => post({ type: "deploymentSelectMode", mode: btn.dataset.depMode });
             });
             const profileSelect = block.querySelector("#deploymentProfileSelect");
             if (profileSelect) {
@@ -460,40 +495,30 @@
             block.querySelectorAll("[data-dep-action]").forEach((btn) => {
                 btn.onclick = () => post({ type: "deploymentAction", action: btn.dataset.depAction });
             });
-            block.querySelectorAll("[data-dep-command]").forEach((btn) => {
-                btn.onclick = () => post({ type: "executeCommand", cmd: btn.dataset.depCommand });
-            });
         }
 
         function render() {
             const active = activeProfile(lastState);
-            if (active) {
-                viewedMode = active.mode;
-                localExpanded = true;
-            } else if (lastState && lastState.activeMode && !localExpanded) {
-                viewedMode = lastState.activeMode;
-            }
-            renderBar(lastState, active);
+            const partition = active && partitionNotice(lastState);
+            syncNotices(lastState, active, partition);
+            renderBar(lastState, active, partition);
             renderBlock(lastState, active);
         }
 
         return {
             receive(message) {
-                const prevActive = activeProfile(lastState);
                 lastState = message || null;
-                const nextActive = activeProfile(lastState);
-                if (nextActive) {
-                    localExpanded = true;
-                    viewedMode = nextActive.mode;
-                } else if (prevActive && !nextActive) {
-                    // Keep expanded only if user switched to a mode with no profile; turning master off collapses cleanly.
-                    if (lastState?.activeMode && lastState.activeMode !== prevActive.mode) {
-                        viewedMode = lastState.activeMode;
-                    } else {
-                        localExpanded = false;
-                    }
-                }
                 render();
+            },
+            mergePartitionError(notice) {
+                if (!notice?.error || notice.titleKey === "deployment.wizardFailed" || !activeProfile(lastState))
+                    return false;
+                const partition = partitionNotice(lastState);
+                if (!partition || partition.key !== notice.error.key) return false;
+                const card = flashNotices.get(partition.id);
+                if (!card) return false;
+                flashNotices.set(partition.id, { ...card, diagnostic: notice.error.diagnostic });
+                return true;
             },
             onBackend(backend) {
                 backendCaps = backend?.capabilities || null;
