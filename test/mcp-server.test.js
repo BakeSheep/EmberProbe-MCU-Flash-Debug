@@ -285,6 +285,7 @@ const inspection = new AgentDebugInspection(debugBridge);
     let svdDownloadAborted = false;
     const bridge = await startBridge(workspace, {
         "config.get": () => ({ workspace }),
+        "deployment.plan": ({ profile, scope }) => ({ offline: true, profile, scope }),
         "svd.download": (_params, _calls, context) =>
             new Promise((resolve) =>
                 context.onAbort(() => {
@@ -940,6 +941,28 @@ const inspection = new AgentDebugInspection(debugBridge);
             await assert.rejects(client.getPrompt({ name: "missing_prompt" }), /Unknown prompt/);
             await client.close();
         });
+
+        await scenario(
+            "Offline deployment planning reaches only the selected workspace and requests no permission",
+            async () => {
+                const { client } = await connect({ env: { EMBERPROBE_WORKSPACE: workspace } });
+                try {
+                    const before = bridge.calls.length;
+                    const result = await client.callTool({
+                        name: "deployment_plan",
+                        arguments: { profile: "internal-app", scope: "all" }
+                    });
+                    assert.deepStrictEqual(result.structuredContent, {
+                        offline: true,
+                        profile: "internal-app",
+                        scope: "all"
+                    });
+                    assert.deepStrictEqual(callsSince(before), ["deployment.plan"]);
+                } finally {
+                    await client.close();
+                }
+            }
+        );
 
         await scenario("Reject invalid arguments and unknown tools", async () => {
             const { client } = await connect({ env: { EMBERPROBE_WORKSPACE: workspace } });

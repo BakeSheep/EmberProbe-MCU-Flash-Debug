@@ -65,7 +65,7 @@ const mcpTools = {
         "probe_scan_targets"
     ],
     target: ["chip_read", "target_control", "fault_read"],
-    flash: ["flash_program", "flash_verify"],
+    flash: ["deployment_plan", "flash_program", "flash_verify"],
     variables: ["variables_list", "variables_read", "variables_write"],
     watch: ["chart_panels_list", "watch_add", "watch_list", "watch_remove"],
     sampling: [
@@ -381,7 +381,7 @@ const content = {
                     "从识别调试器到检查芯片和内存，为操作做好准备。",
                     ["config", "target", "elf", "permission"]
                 ],
-                ["flash", "烧录与校验", "把固件写入目标芯片，校验结果，再复位运行。", ["flash"]],
+                ["flash", "烧录与校验", "不连接芯片也可查看烧录地址。支持烧录、校验和复位。", ["flash"]],
                 ["watch", "变量与波形", "读写变量、持续采样，回看波形并导出记录。", ["variables", "watch", "sampling"]],
                 ["debug", "断点与调试", "控制程序执行，查看断点现场与 FreeRTOS 任务。", ["debug", "inspect", "rtos"]],
                 ["peripherals", "外设与日志", "查看和修改外设寄存器，通过 RTT 读取固件输出。", ["peripherals", "rtt"]],
@@ -816,7 +816,12 @@ const content = {
                     "Find probes, inspect the chip, and check memory before you begin.",
                     ["config", "target", "elf", "permission"]
                 ],
-                ["flash", "Flash and verify", "Program firmware, verify the result, then reset and run.", ["flash"]],
+                [
+                    "flash",
+                    "Flash and verify",
+                    "Preview deployment profiles offline, program ELF firmware, verify, then reset and run.",
+                    ["flash"]
+                ],
                 [
                     "watch",
                     "Variables and waveforms",

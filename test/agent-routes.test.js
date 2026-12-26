@@ -36,6 +36,7 @@ const { scenario } = require("./helpers/scenario");
         "cubemx.execute": "_agentOps.executeCubeMx",
         "cubemx.permission": "_cubemxService.permission",
         "cubemx.cancel": "_cubemxService.cancel",
+        "deployment.plan": "_deploymentController.offlinePlan",
         "flash.authorize": "_agentFlashService.authorize",
         "flash.execute": "_agentFlashService.execute",
         "flash.verify": "_agentFlashService.execute",

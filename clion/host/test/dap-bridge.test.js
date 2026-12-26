@@ -77,6 +77,7 @@ async function testDapBridgeLifecycleAndIsolation() {
         () => rpcNotifications.some((n) => n.method === "debug.dapMessage" && n.params.message.event === "initialized"),
         "Expected initialized event"
     );
+    assert.ok(trace.includes("out:event:emberprobe.firmwareConsistency"));
     const initResp = rpcNotifications.find(
         (n) =>
             n.method === "debug.dapMessage" &&

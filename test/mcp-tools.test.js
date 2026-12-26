@@ -114,6 +114,15 @@ const validator = new AjvJsonSchemaValidator();
             method: "probe.select",
             params: { deviceId: String.raw`USB\A` }
         });
+        const preview = tools.TOOLS.find((tool) => tool.name === "deployment_plan");
+        assert.strictEqual(schema("deployment_plan")({ profile: "app-2", scope: "all" }).valid, true);
+        for (const invalid of [{ profile: "../escape" }, { scope: "erase" }, { file: "app.bin" }])
+            assert.strictEqual(schema("deployment_plan")(invalid).valid, false);
+        assert.strictEqual(tools.annotations(preview).readOnlyHint, true);
+        assert.deepStrictEqual(preview.request({ profile: "app" }), {
+            method: "deployment.plan",
+            params: { profile: "app" }
+        });
         assert.strictEqual(schema("flash_program")({ transport: "usb" }).valid, false);
         assert.strictEqual(schema("flash_program")({ probeSerial: "0001A" }).valid, true);
         assert.strictEqual(schema("flash_verify")({ remember: true }).valid, false, "verification never remembers");

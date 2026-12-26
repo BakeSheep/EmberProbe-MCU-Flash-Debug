@@ -214,6 +214,13 @@ class DebugLaunch {
                 resource
             );
             if (!effectiveConfig) return null;
+            delete effectiveConfig.__emberprobeRuntimeCheck;
+            const check = await this.host._deploymentController?.runtimeCheck?.(
+                workspaceFolder,
+                deploymentDebug,
+                request
+            );
+            if (check) effectiveConfig.__emberprobeRuntimeCheck = check;
             let cortexTools = await this._modules.ensureDebugTools(
                 this._vscode,
                 workspaceFolder,
@@ -1222,6 +1229,7 @@ class DebugLaunch {
             this.managedServer
         ) {
             this.managedSessionId = session.id;
+            if (session.configuration.__emberprobeRuntimeCheck) this.host._firmwareRecord?.beginRuntime(session.id);
             this.managedServer.invalidateTarget?.(
                 serverPolicyFor(this.managedServer).rttNeedsTransitionSuspend === true
             );
@@ -1237,6 +1245,18 @@ class DebugLaunch {
     handleAdapterMessage(session, message) {
         this.host._sidebarDataBreakpoints?.adapterMessage(session, message);
         void this.host._externalDebug?.message(session, message).catch(console.error);
+        if (
+            message?.type === "event" &&
+            message.event === "emberprobe.firmwareConsistency" &&
+            session?.id &&
+            session.id === this.managedSessionId &&
+            this.managedToken &&
+            session.configuration?.__emberprobeManagedToken === this.managedToken &&
+            session.configuration.__emberprobeRuntimeCheck &&
+            !this.terminatedSessionIds.has(session.id)
+        ) {
+            this.host._firmwareRecord?.observeRuntime(session.id, message.body);
+        }
         if (
             message?.type === "event" &&
             message.event === "emberprobe.firmwareLoaded" &&
@@ -1305,6 +1325,7 @@ class DebugLaunch {
         if (!session || !isSupportedDebugSession(session)) return;
         if (this.terminatedSessionIds.has(session.id)) return;
         this.terminatedSessionIds.add(session.id);
+        this.host._firmwareRecord?.endRuntime?.(session.id);
         const released = this._releaseTerminatedSession(session);
         // A failed release stays recorded so a concurrent debug.stop still reports it.
         this.sessionReleases?.set(session.id, released);

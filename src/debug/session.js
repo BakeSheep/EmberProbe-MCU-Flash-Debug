@@ -26,6 +26,7 @@ const { normalizeDebugImages, DebugImages } = require("../services/debugImages")
 const { normalizeDebugServerOptions, normalizeStartupTrace } = require("../services/debugConfiguration");
 const { initializePrettyPrinting } = require("../services/prettyPrinting");
 const { normalizeExternalTarget } = require("../services/externalDebugService");
+const { RuntimeVerifier } = require("./runtimeVerifier");
 const { inspectElf } = require("../elfFile");
 
 // GDB reports a single thread as a bare tuple rather than a one-element list, so -thread-info can
@@ -54,6 +55,7 @@ class EmberDebugSession extends DebugSession {
     constructor(options = {}) {
         super();
         this.mode = options.mode;
+        this.runtimeVerifier = null;
         this.mi = options.mi || new MiClient();
         this.miFailure = null;
         this.running = false;
@@ -331,6 +333,7 @@ class EmberDebugSession extends DebugSession {
         if (record.kind !== "*") return;
         if (record.class === "running") {
             this.executionEpoch++;
+            this.runtimeVerifier?.invalidate();
             this.running = true;
             this.selectedFrame = undefined;
             this.hoverEvaluations.clear();
@@ -387,8 +390,13 @@ class EmberDebugSession extends DebugSession {
             const dataStop = this.dataBreakpoints.stop(record.data);
             const event = new StoppedEvent(dataStop?.reason || dapReason, this.stopThreadId());
             Object.assign(event.body, { allThreadsStopped: true }, dataStop);
-            this.sendEvent(event);
+            this.reportStop(event);
         }
+    }
+    reportStop(event) {
+        this.sendEvent(event);
+        if (this.runtimeVerifier)
+            this.requestContext.exit(() => void this.runtimeVerifier.verify().catch(console.error));
     }
     updateBreakpoint(item, bkpt, notify = true) {
         const dap = { ...item.dap };
@@ -715,12 +723,12 @@ class EmberDebugSession extends DebugSession {
                 this.entryBreakpoint = result.bkpt.number;
             } catch (error) {
                 this.sendEvent(new OutputEvent(`Cannot stop at ${entry}: ${error.message}\n`, "stderr"));
-                this.sendEvent(new StoppedEvent("entry", this.stopThreadId()));
+                this.reportStop(new StoppedEvent("entry", this.stopThreadId()));
                 return;
             }
             // Deliberately unpinned: run-to-entry must resume the whole system, not one task.
             await this.execute("-exec-continue");
-        } else this.sendEvent(new StoppedEvent("entry", this.stopThreadId()));
+        } else this.reportStop(new StoppedEvent("entry", this.stopThreadId()));
     }
     async launch(args, attach) {
         if (args.__emberprobeLanguage) this.lang = adapterLanguage(args.__emberprobeLanguage);
@@ -780,6 +788,13 @@ class EmberDebugSession extends DebugSession {
             throw Object.assign(new Error("The ELF changed after native debug preparation"), {
                 i18nKey: "backend.debugElfMismatch"
             });
+        if (args.__emberprobeRuntimeCheck && args.__emberprobeManagedToken && !external && !this.config.serverGroup) {
+            this.runtimeVerifier = new RuntimeVerifier(this);
+            await this.runtimeVerifier.prepare(
+                path.resolve(this.config.cwd || "", this.config.executable),
+                args.__emberprobeRuntimeCheck.external
+            );
+        }
         await this.debugImages.symbols();
         trace?.phase("symbols");
         if (this.config.__emberprobeBackendKind === "tcp") {
@@ -975,6 +990,7 @@ class EmberDebugSession extends DebugSession {
         if (this.dataBreakpoints.unsafe)
             throw debugError("dataBreakpointUnsafe", "Remove the unconfirmed software watchpoint before continuing");
         const epoch = ++this.executionEpoch;
+        this.runtimeVerifier?.invalidate();
         const wasRunning = this.running;
         // ^running may arrive before *running. Block stopped reads before the MI write, and
         // never overwrite a fast stop (or a newer running event) when this command settles.
@@ -1162,6 +1178,7 @@ class EmberDebugSession extends DebugSession {
         // Resolve the supplied handle while it is valid, then discard all cached context before CLI execution.
         if (args.frameId !== undefined) await this.selectFrame(args.frameId);
         this.executionEpoch++;
+        this.runtimeVerifier?.invalidate();
         await this.clearVariables({ defer: true });
         this.invalidateVariables();
         let failure;
@@ -1236,6 +1253,8 @@ class EmberDebugSession extends DebugSession {
         return { value, ...metadata };
     }
     async handle(command, args) {
+        if (["restart", "writeMemory", "setExpression", "setVariable"].includes(command))
+            this.runtimeVerifier?.invalidate();
         switch (command) {
             case "initialize":
                 this.clientCapabilities = { ...args };
@@ -1258,7 +1277,7 @@ class EmberDebugSession extends DebugSession {
             case "attach":
                 return this.launch(args, true);
             case "configurationDone":
-                if (this.config.attach) this.sendEvent(new StoppedEvent("pause", this.stopThreadId()));
+                if (this.config.attach) this.reportStop(new StoppedEvent("pause", this.stopThreadId()));
                 else await this.enter();
                 return {};
             case "setExceptionBreakpoints":

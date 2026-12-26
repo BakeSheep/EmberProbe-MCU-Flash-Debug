@@ -165,6 +165,15 @@ function diagnoseScriptFailure(lines, make) {
 }
 
 function diagnoseFlashBounds(lines, make) {
+    if (lines.some((line) => line.startsWith("EP_IMAGE_LAYOUT_ERROR "))) {
+        return make(
+            "DEPLOYMENT_IMAGE_LAYOUT",
+            "configuration",
+            "OpenOCD 无法确认待烧录镜像的地址和长度与部署计划一致，已在擦除前中止。",
+            ["请重新构建并预览部署方案，检查镜像格式和加载地址。"],
+            false
+        );
+    }
     const prefix = "EP_FLASH_BOUNDS_ERROR ";
     const bounds = lines.find((line) => line.startsWith(prefix));
     if (bounds) {

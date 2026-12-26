@@ -321,6 +321,58 @@ function createMemoryStorage() {
             }
         });
 
+        await scenario(
+            "Agent deployment preview uses workspace profiles without changing selection or taking hardware",
+            async () => {
+                const ws = path.join(tmp, "preview");
+                fs.mkdirSync(ws);
+                const vscode = createFakeVscode(ws);
+                const profile = {
+                    id: "app",
+                    bootloader: { address: 0x08000000, size: 0x10000, file: "boot.bin" },
+                    application: { file: "app.bin", address: 0x08010000 }
+                };
+                fs.writeFileSync(
+                    path.join(ws, "emberprobe.json"),
+                    JSON.stringify({ schemaVersion: 1, profiles: [profile, { ...profile, id: "alt" }] })
+                );
+                fs.writeFileSync(path.join(ws, "boot.bin"), Buffer.alloc(8));
+                fs.writeFileSync(path.join(ws, "app.bin"), Buffer.alloc(20));
+                const host = {
+                    _commandContext: () => ({ folder: vscode.workspace.workspaceFolders[0] }),
+                    _context: { workspaceState: { get: () => undefined, update: () => assert.fail("read only") } }
+                };
+                const controller = new DeploymentController(host, { vscode });
+                const route = require("../src/services/agentRoutes").createAgentRoutes({
+                    ...host,
+                    _deploymentController: controller
+                })["deployment.plan"];
+                try {
+                    const folder = vscode.workspace.workspaceFolders[0];
+                    assert.deepStrictEqual(await controller.runtimeCheck(folder, null, "attach"), {});
+                    assert.strictEqual(await controller.runtimeCheck(folder, null, "launch"), null);
+                    const app = await route({});
+                    assert.strictEqual(app.profile, "app");
+                    assert.deepStrictEqual(app.protectedBoot, [0x08000000, 0x08010000]);
+                    assert.strictEqual(app.totalBytes, 20);
+                    assert.match(app.images[0].sha256, /^[a-f0-9]{64}$/);
+                    const full = await route({ profile: "alt", scope: "all" });
+                    assert.strictEqual(full.totalBytes, 28);
+                    assert.strictEqual(full.includeBootloader, true);
+                    assert.strictEqual(full.protectedBoot, null);
+                    assert.ok(!JSON.stringify(full).includes(ws));
+                    assert.strictEqual((await route()).includeBootloader, false);
+                    for (const bad of [null, { profile: "../bad" }, { scope: "bad" }, { root: "/tmp" }])
+                        await assert.rejects(route(bad), { i18nKey: "deployment.invalid" });
+                    await assert.rejects(route({ profile: "missing" }), { i18nKey: "deployment.profileMissing" });
+                    vscode.workspace.isTrusted = false;
+                    await assert.rejects(route({}), { i18nKey: "deployment.trust" });
+                } finally {
+                    controller.dispose();
+                }
+            }
+        );
+
         await scenario("External loader selection separates discovery, import and execution trust", async () => {
             const ws = path.join(tmp, "ws-import");
             fs.mkdirSync(ws);

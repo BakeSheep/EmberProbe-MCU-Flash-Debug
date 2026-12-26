@@ -62,7 +62,7 @@ async function runLiveOpenOcdGuard(executable, mockFlashListTcl, mockFlashInfoTc
                         loaderFile: "/tmp/qspi.stldr",
                         info: { base: 0x90000000, size: 0x01000000 },
                         eraseRuns: [{ firstSector: 0, lastSector: 2 }],
-                        slices: [{ file: "/tmp/s0.bin", bankOffset: 0 }]
+                        slices: [{ file: "/tmp/s0.bin", bankOffset: 0, start: 0x90000000, end: 0x90000004, size: 4 }]
                     }
                 },
                 "stm32h7x.cfg",
@@ -75,6 +75,9 @@ async function runLiveOpenOcdGuard(executable, mockFlashListTcl, mockFlashInfoTc
             assert.ok(body.includes("33002D000851393238343036"), "UID comparison must normalize to uppercase");
             assert.ok(body.includes("dict exists $_ep_target_id uid"));
             assert.ok(body.includes("flash write_image erase"));
+            assert.ok(body.indexOf("test_image") < body.indexOf("flash write_image erase"));
+            assert.ok(body.indexOf("0x90000000 bin") < body.indexOf("flash write_image erase"));
+            assert.ok(body.indexOf("flash probe ep.external") < body.indexOf("flash write_image erase"));
             assert.ok(body.includes("flash erase_sector ep.external 0 2"));
             assert.ok(body.includes("flash write_bank ep.external"));
             assert.ok(body.includes("flash verify_bank ep.external"));
@@ -116,6 +119,8 @@ async function runLiveOpenOcdGuard(executable, mockFlashListTcl, mockFlashInfoTc
             });
             assert.strictEqual(detectRamOrWorkAreaIssue([[0x08000000, 0x08020000]], "stm32h7x.cfg"), null);
 
+            const imageDiag = diagnoseOpenOcdFailure(["EP_IMAGE_LAYOUT_ERROR Incomplete image layout"]);
+            assert.strictEqual(imageDiag.code, "DEPLOYMENT_IMAGE_LAYOUT");
             const guardDiag = diagnoseOpenOcdFailure([
                 "EP_BOOTLOADER_GUARD_ERROR Sector stm32f4x.flash #3 (0x0800C000-0x0800FFFF) overlaps protected bootloader 0x08000000-0x0800FFFF"
             ]);
@@ -339,6 +344,64 @@ async function runLiveOpenOcdGuard(executable, mockFlashListTcl, mockFlashInfoTc
                         }
                     };
                     assert.strictEqual(await checkStldr(fakeVscode, ctx, undefined, probed.path), true);
+
+                    // Use the real ELF/BIN parser on a dummy adapter. No real flash command may run.
+                    const internalElf = path.join(tmp, "app [test] $.elf");
+                    const file = path.join(tmp, "external.bin");
+                    writeLoadableElf(internalElf, [
+                        { address: 0x08000000, data: Buffer.alloc(32) },
+                        { address: 0x08000040, data: Buffer.alloc(12) }
+                    ]);
+                    fs.writeFileSync(file, Buffer.alloc(4));
+                    const runLayout = async (ranges, setup = "") => {
+                        const command = buildDeploymentOpenOcdCommands(
+                            {
+                                internalElf,
+                                internalRanges: ranges,
+                                external: {
+                                    loaderFile: "mock.stldr",
+                                    info: { base: 0x90000000, size: 65536 },
+                                    eraseRuns: [{ firstSector: 0, lastSector: 0 }],
+                                    slices: [{ file, bankOffset: 4, start: 0x90000004, end: 0x90000008, size: 4 }]
+                                }
+                            },
+                            ""
+                        ).at(-1);
+                        const init =
+                            "noinit; adapter driver dummy; tcl_port disabled; gdb_port disabled; telnet_port disabled; jtag newtap virtual cpu -irlen 4; target create virtual.cpu testee -chain-position virtual.cpu; init";
+                        const stub = `proc reset {args} {}; proc poll {args} {}; proc target {args} {return cpu}; proc verify_image {args} {};
+                        proc flash {op args} {switch $op {
+                            list {return {{name bank driver mock base 0x08000000 size 0x10000 target cpu} {name ep.external driver stldr base 0x90000000 size 65536 target cpu}}}
+                            probe - info - verify_bank {return}
+                            default {echo EP_TEST_WRITE}
+                        }}`;
+                        const args = [init, stub + setup, command].flatMap((c) => ["-c", c]);
+                        try {
+                            const result = await execFileAsync(probed.path, args, { encoding: "utf8", timeout: 10000 });
+                            return result.stdout + result.stderr;
+                        } catch (error) {
+                            return String(error.stdout) + error.stderr;
+                        }
+                    };
+                    const layout = [
+                        [0x08000000, 0x08000020],
+                        [0x08000040, 0x0800004c]
+                    ];
+                    const ok = await runLayout(layout);
+                    assert.match(ok, /EP_TEST_WRITE/);
+                    assert.match(ok, /EP_DEPLOYMENT_OK/);
+                    const blocked = async (ranges, setup = "") => {
+                        const output = await runLayout(ranges, setup);
+                        assert.match(output, /EP_IMAGE_LAYOUT_ERROR/);
+                        assert.doesNotMatch(output, /EP_TEST_WRITE|EP_DEPLOYMENT_OK/);
+                    };
+                    await blocked(layout.slice(0, 1));
+                    await blocked([...layout, [0x08000080, 0x08000090]]);
+                    await blocked([[0x08000004, 0x08000024], layout[1]]);
+                    await blocked(layout, "; proc test_image {args} {echo unexpected}");
+                    await blocked(layout, "; proc test_image {args} {error invalid}");
+                    fs.writeFileSync(file, Buffer.alloc(3));
+                    await blocked(layout);
 
                     // Mock STM32F4 non-uniform sectors: #0..#3 16KB (0x08000000..0x0800FFFF), #4 64KB (0x08010000..0x0801FFFF), #5 128KB
                     const f4Banks =

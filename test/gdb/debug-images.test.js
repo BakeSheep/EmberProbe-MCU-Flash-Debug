@@ -7,6 +7,7 @@ const path = require("path");
 const { execFileSync } = require("child_process");
 const { MAX_ELF_BYTES } = require("../../src/elfFile");
 const { MiClient, quote } = require("../../src/debug/mi");
+const { RuntimeVerifier } = require("../../src/debug/runtimeVerifier");
 const { EmberDebugSession } = require("../../src/debug/session");
 const { normalizeDebugImages } = require("../../src/services/debugImages");
 const { FreeRtosSnapshot } = require("../../src/services/freeRtosSnapshot");
@@ -184,6 +185,20 @@ const { RspMemory } = require("./rsp-memory");
             17,
             "default executable download uses its file addresses"
         );
+        await scenario("Runtime verification reads real GDB target bytes and ignores writable sections", async () => {
+            const verifier = new RuntimeVerifier(adapter);
+            await verifier.prepare(primary);
+            const before = memory.writes.length;
+            const matched = await verifier.verify();
+            assert.strictEqual(matched?.status, "match", JSON.stringify(matched));
+            const original = memory.read(0x08000000, 1)[0];
+            memory.memory.set(0x08000000, original ^ 0xff);
+            const changed = await verifier.verify();
+            assert.strictEqual(changed.status, "mismatch");
+            assert.strictEqual(changed.address, 0x08000000);
+            memory.memory.set(0x08000000, original);
+            assert.strictEqual(memory.writes.length, before);
+        });
         // Even an identical image must transfer again; no pre-download qCRC can skip it.
         const programmedWrites = memory.writes.length;
         const crcPackets = memory.packets.length;

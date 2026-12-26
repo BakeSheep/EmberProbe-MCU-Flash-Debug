@@ -91,6 +91,7 @@ Agent 烧录与校验和侧栏共用扩展宿主的运行时选择。Skill 与 M
 - **`src/deployment/stldr.js`**：按 OpenOCD `stldr.c` ABI 通用解析任意 ARM `.stldr` ELF 加载器（验证 `Init`/`SectorErase`/`Write` 导出符号、可选 `Read`/`MassErase`/`Verify`/`CheckSum`、`StorageInfo` 最多 10 组非等长扇区表、重定位与固定地址模式），并按非等长扇区表精确计算外设擦除范围（`sectorSpanForRange`）。
 - **`src/deployment/imageStaging.js`**：统一支持 ELF、Intel HEX 与 BIN，在物理地址空间校验重叠、分区边界和受保护 Bootloader 区间；为片内合并生成临时 ELF，为片外输出合并连续切片与去重擦除扇区组；检测应用镜像与符号 ELF 的修改时间漂移（`buildDrift`）；在 `stage()` 落盘时按 SHA-256 复核无 TOCTOU 篡改。
 - **`src/deployment/openocdScript.js`**：
+  - **最终镜像预检** 在同一个 OpenOCD 进程先用 `test_image` 解析暂存的片内 ELF 和所有片外 BIN（含转换后的 HEX 数据），核对每段地址、长度和段数，并在首次擦写前检查片外 Bank。解析失败、未知输出或计划不符会中止整次部署。该检查验证布局，内容校验仍依赖源摘要、暂存回读和烧录后的 verify。
   - **运行时通用片内扇区保护**：不依赖芯片白名单，在 `reset init` 后遍历当前目标所有非 `ep.external` 的内部 Bank，调用 `flash probe` 与 `flash info <bank> sectors` 解析真实扇区边界；若镜像越界输出 `EP_FLASH_BOUNDS_ERROR`，若任何待擦写扇区与受保护 Bootloader 区间重叠（或无法解析扇区表）则输出 `EP_BOOTLOADER_GUARD_ERROR` 并立即中止。
   - **通用片外与混合部署**：通过 `flash bank ep.external stldr 0 0 1 1 [target current]` 与 `stldr set_loader` 注册片外 Bank，运行时复核驱动名、基址与容量；支持纯片内、纯片外以及「勾选同时刷写 Bootloader 时的片内 Bootloader + 片外应用」同事务烧录、逐片校验与 `reset run`，并由 `src/openocdRunner.js` 强校验 `EP_DEPLOYMENT_OK`、`** Verified OK **` 与 `EP_FLASH_STAGE=reset_run` 标记。
   - **RAM / work-area 诊断**：单 ELF 下载若加载段与 Cortex-M 默认 OpenOCD `work-area`（`0x20000000`）重叠或为纯 RAM 镜像，自动关闭提速并在校验失败诊断中给出明确建议与停机提示。

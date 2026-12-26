@@ -13,12 +13,14 @@ class FirmwareRecord {
         this.storageKey = options.storageKey || DEFAULT_STORAGE_KEY;
         this.now = options.now || (() => Date.now());
         this.inspectElf = options.inspectElf || null;
+        this.runtime = new Map();
     }
 
     /**
      * @param {{ elf?: string, sha256?: string, connection?: { target?: string, probe?: string, probeSerial?: string }, deployment?: Record<string, any> }} entry
      */
     async record({ elf, sha256, connection = {}, deployment = undefined }) {
+        for (const id of this.runtime.keys()) this.beginRuntime(id);
         if (!this.storage || typeof sha256 !== "string" || !/^[0-9a-f]{64}$/.test(sha256)) return;
         await this.storage.update(this.storageKey, {
             elfPath: normalizeFileIdentity(elf || ""),
@@ -51,6 +53,7 @@ class FirmwareRecord {
 
     // The target was programmed with something this record cannot identify; report "unknown", not a stale match.
     async forget() {
+        for (const id of this.runtime.keys()) this.beginRuntime(id);
         if (this.storage && this.saved()) await this.storage.update(this.storageKey, undefined);
     }
 
@@ -81,10 +84,55 @@ class FirmwareRecord {
         return saved && typeof saved === "object" && typeof saved.sha256 === "string" ? saved : null;
     }
 
+    beginRuntime(sessionId) {
+        this.runtime.set(sessionId, { scope: "runtime", sessionId, status: "unknown" });
+    }
+
+    endRuntime(sessionId) {
+        this.runtime.delete(sessionId);
+    }
+
+    observeRuntime(sessionId, body) {
+        const prior = this.runtime.get(sessionId);
+        if (!prior || body?.scope !== "runtime" || !Number.isSafeInteger(body.epoch) || body.epoch < (prior.epoch ?? 0))
+            return;
+        const { status, elfSha256, epoch, checkedBytes, address, checkedAt } = body;
+        const valid =
+            typeof elfSha256 === "string" &&
+            /^[a-f0-9]{64}$/.test(elfSha256) &&
+            Number.isSafeInteger(checkedBytes) &&
+            checkedBytes >= 0 &&
+            ((status === "match" && checkedBytes > 0) || status === "mismatch");
+        this.runtime.set(sessionId, {
+            scope: "runtime",
+            sessionId,
+            epoch,
+            elfSha256,
+            status: valid ? status : "unknown",
+            ...(valid
+                ? {
+                      checkedBytes,
+                      ...(address !== undefined ? { address } : {}),
+                      ...(checkedAt !== undefined ? { checkedAt } : {})
+                  }
+                : {})
+        });
+    }
+
+    runtimeStatus(sessionId) {
+        const evidence = this.runtime.get(sessionId);
+        return evidence ? { ...evidence } : null;
+    }
+
     // status: match | mismatch | unknown (nothing recorded by EmberProbe in this workspace).
-    check(elf = {}) {
+    check(elf = {}, sessionId = undefined) {
         const saved = this.saved();
         const elfSha256 = String(elf.sha256 || "");
+        const runtime = this.runtimeStatus(sessionId);
+        if (runtime) {
+            if (elfSha256 && runtime.elfSha256 === elfSha256) return runtime;
+            return { scope: "runtime", sessionId, elfSha256, status: "unknown" };
+        }
         if (!saved || !elfSha256) return { status: "unknown", elfSha256 };
         const flashed = {
             flashedSha256: saved.sha256,
@@ -97,13 +145,15 @@ class FirmwareRecord {
             : { status: "mismatch", elfSha256, ...flashed };
     }
 
-    warning(elf) {
-        const consistency = this.check(elf);
+    warning(elf, sessionId = undefined) {
+        const consistency = this.check(elf, sessionId);
         return consistency.status === "mismatch"
             ? {
                   code: "ELF_TARGET_MISMATCH",
                   message:
-                      "The configured ELF differs from the firmware EmberProbe last programmed; addresses may not match the running target. Flash the current ELF or rebuild the flashed version before trusting these values.",
+                      consistency.scope === "runtime"
+                          ? "Target memory differs from the debug ELF at a read-only runtime address."
+                          : "The configured ELF differs from the firmware EmberProbe last programmed; addresses may not match the running target. Flash the current ELF or rebuild the flashed version before trusting these values.",
                   details: consistency
               }
             : null;

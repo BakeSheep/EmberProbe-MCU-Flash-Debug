@@ -889,6 +889,7 @@ const OBSERVATION_METHODS = new Set([
     "rtt.status",
     "rtt.read",
     "rtt.input.permission",
+    "deployment.plan",
     "flash.permission",
     "variables.write.permission",
     "cubemx.permission"

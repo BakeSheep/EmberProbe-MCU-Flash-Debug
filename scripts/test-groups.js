@@ -149,6 +149,7 @@ const TEST_GROUPS = Object.freeze({
         "runtime-pointer-fallback.test.js",
         "runtime-sample-stability.test.js",
         "runtime-scatter-prefetch.test.js",
+        "runtime-verifier.test.js",
         "runtime-write-plan.test.js",
         "sampling-clock.test.js",
         "sampling-configuration.test.js",

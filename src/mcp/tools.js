@@ -345,6 +345,23 @@ const TOOLS = [
         request: (args) => ({ method: "memory.source.set", params: args })
     },
     {
+        name: "deployment_plan",
+        toolset: "core",
+        title: "Preview firmware deployment",
+        description:
+            "Read image hashes, load ranges and Bootloader protection for a workspace deployment profile. Offline only. Does not authorize flashing or check the attached hardware.",
+        methods: ["deployment.plan"],
+        inputSchema: object({
+            profile: str("Profile ID, defaults to the current selection", {
+                pattern: "^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$"
+            }),
+            scope: str("Application and extra images by default. Use all to include a configured Bootloader image.", {
+                enum: ["application", "all"]
+            })
+        }),
+        request: (args) => ({ method: "deployment.plan", params: args })
+    },
+    {
         name: "flash_program",
         toolset: "core",
         title: "Program firmware",

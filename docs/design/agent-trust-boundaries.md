@@ -29,6 +29,10 @@ Agent Bridge 在受信任的工作区按工作区授权启动。`emberprobe.agen
 
 Flash、RTT 输入和变量写入的权限查询与重置使用工作区授权状态。实际硬件操作仍按对应连接检查能力。已有的外部 GDB 会话按 DAP 的会话身份、停止状态和能力处理请求。
 
+## 离线部署预览
+
+`deployment_plan` 仅映射只读 Bridge 方法 `deployment.plan`，复用受信任工作区的配置加载、文件边界和部署计划校验。输入只允许 `profile` 及 `scope`（`application` 或 `all`）。不落盘、不写选择状态、不沿用一次性覆盖开关，也不读取探针或授予加载器信任。返回相对文件名、摘要和左闭右开的范围，不发送镜像字节或可执行计划。该工具不改变 `flash_program` 的参数与授权流程。
+
 ## 固件一致性
 
 EmberProbe 记录工作区中最近一次由自身烧录的镜像摘要。Agent 读取、采样和写入返回 `firmwareConsistency`（`match`、`mismatch` 或 `unknown`），不匹配时附 `ELF_TARGET_MISMATCH`，且记住的变量写入权限不适用。外部工具烧录不可见，旧记录只反映 EmberProbe 观察到的操作。

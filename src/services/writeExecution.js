@@ -705,7 +705,10 @@ class WriteExecution {
         const authorization = this.host._writeAuthorization.authorize(plan, {
             confirmationId: params.confirmationId,
             remember: params.remember,
-            allowTrusted: consistency.firmwareConsistency.status !== "mismatch"
+            allowTrusted:
+                consistency.firmwareConsistency.scope === "runtime"
+                    ? consistency.firmwareConsistency.status === "match"
+                    : consistency.firmwareConsistency.status !== "mismatch"
         });
         if (!authorization.authorized) return { ...authorization.response, ...consistency };
         const run = async (selected, selectedSource, start) => {
@@ -725,8 +728,9 @@ class WriteExecution {
     }
     firmwareConsistency(elfResult) {
         const record = this.host._firmwareRecord || new FirmwareRecord(null);
-        const firmwareConsistency = record.check(elfResult?.elf);
-        const warning = record.warning(elfResult?.elf);
+        const sessionId = this.host._debugBridge?.activeSession?.id;
+        const firmwareConsistency = record.check(elfResult?.elf, sessionId);
+        const warning = record.warning(elfResult?.elf, sessionId);
         return { firmwareConsistency, ...(warning ? { warnings: [warning] } : {}) };
     }
     async permissionGrant(authorization, plan) {

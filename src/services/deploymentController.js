@@ -580,6 +580,79 @@ class DeploymentController {
         return true;
     }
 
+    // Bridge previews never pin a selection, toggle the one-shot switch, touch a probe or grant loader trust.
+    /** @param {{profile?:string,scope?:string}} [params] */
+    async offlinePlan(params = {}) {
+        if (
+            !params ||
+            typeof params !== "object" ||
+            Array.isArray(params) ||
+            Object.keys(params).some((key) => !["profile", "scope"].includes(key)) ||
+            (params.profile !== undefined &&
+                (typeof params.profile !== "string" || !/^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$/.test(params.profile))) ||
+            (params.scope !== undefined && !["application", "all"].includes(params.scope))
+        )
+            throw deploymentError("deployment.invalid");
+        if (this._vscode.workspace.isTrusted !== true) throw deploymentError("deployment.trust");
+        const folder = this._activeFolder();
+        if (!folder) throw deploymentError("deployment.profileRequired");
+        const root = folder.uri.fsPath;
+        const config = await loadDeploymentConfig(root);
+        const id = params.profile ?? this._savedActiveProfileId() ?? config?.profiles[0]?.id;
+        if (!id || id === PENDING_PROFILE) throw deploymentError("deployment.profileRequired");
+        const profile = config?.profiles.find((p) => p.id === id);
+        if (!profile) throw deploymentError("deployment.profileMissing", id);
+        const scope = params.scope || "application";
+        const plan = await buildDeploymentPlan(root, profile, { includeBootloader: scope === "all" });
+        const {
+            digest,
+            protectedBoot,
+            includeBootloader,
+            internalRanges,
+            externalEraseRanges,
+            internalBytes,
+            externalBytes,
+            totalBytes,
+            buildDrift,
+            loader,
+            symbols
+        } = plan;
+        return {
+            offline: true,
+            profile: profile.id,
+            mode: profile.mode,
+            target: profile.target || "",
+            scope,
+            digest,
+            protectedBoot,
+            includeBootloader,
+            internalRanges,
+            externalEraseRanges,
+            internalBytes,
+            externalBytes,
+            totalBytes,
+            buildDrift,
+            rangeEndExclusive: true,
+            images: plan.images.map(({ id, role, file, format, storage, ranges, bytes, sha256 }) => ({
+                id,
+                role,
+                file,
+                format,
+                storage,
+                ranges,
+                bytes,
+                sha256
+            })),
+            symbols: symbols && { file: symbols.file, sha256: symbols.sha256 },
+            loader: loader && {
+                file: loader.file,
+                sha256: loader.sha256,
+                base: loader.info.base,
+                size: loader.info.size
+            }
+        };
+    }
+
     async previewActivePlan() {
         const active = await this._resolveActiveRawProfile();
         if (!active) return this.runWizard();
@@ -815,7 +888,24 @@ class DeploymentController {
         };
     }
 
-    // Resolves debug launch behavior for an active deployment profile instead of blocking F5.
+    async runtimeCheck(folder, deployment, request) {
+        if (!folder || folder.uri?.scheme !== "file" || this._vscode.workspace.isTrusted !== true) return null;
+        const root = folder.uri.fsPath;
+        let profile = deployment?.profile;
+        if (!profile && request === "attach") {
+            // Attaching must never select a profile, run the deployment or require its files to be valid.
+            const config = await loadDeploymentConfig(root).catch(() => null);
+            const selected = this._savedActiveProfileId() ?? config?.profiles[0]?.id;
+            profile = config?.profiles.find((item) => item.id === selected);
+        }
+        if (!profile) return null;
+        if (!profile.externalLoader) return {};
+        const loader = await readStldrFile(root, profile.externalLoader.file, profile.externalLoader.sha256).catch(
+            () => null
+        );
+        return loader ? { external: { base: loader.info.base, end: loader.info.end } } : {};
+    }
+
     async resolveDebugLaunch(configuration, folder) {
         if (!folder || folder.uri?.scheme !== "file") return null;
         if (configuration?.loadFiles !== undefined) return null;

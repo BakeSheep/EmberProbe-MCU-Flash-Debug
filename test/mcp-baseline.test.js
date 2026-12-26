@@ -270,6 +270,7 @@ const named = (report, status) => report.steps.filter((step) => step.status === 
                 "project_discover",
                 "openocd_check",
                 "memory_source_get",
+                "deployment_plan",
                 "memory_source_set",
                 "svd_list",
                 "svd_bind",

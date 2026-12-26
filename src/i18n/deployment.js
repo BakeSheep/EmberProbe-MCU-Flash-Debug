@@ -3,6 +3,8 @@
 const en = Object.freeze({
     "deployment.uiTitle": "Bootloader / Multi-Image",
     "deployment.uiExperimental": "Experimental",
+    "deployment.runtimeMismatch":
+        "Target memory at {address} differs from the debug ELF. Check the firmware before writing variables.",
     "deployment.uiMasterToggleTitle":
         "Enable Bootloader or external Flash deployment; turn off for standard Single-ELF flashing.",
     "deployment.uiSingleElfOption": "Single ELF (standard Flash)",
@@ -179,6 +181,7 @@ const en = Object.freeze({
 const zh = Object.freeze({
     "deployment.uiTitle": "Bootloader / 多镜像",
     "deployment.uiExperimental": "实验性",
+    "deployment.runtimeMismatch": "目标在 {address} 处的内容与调试 ELF 不一致。请在写入变量前核对固件。",
     "deployment.uiMasterToggleTitle": "开启多镜像 Bootloader 或片外 Flash 烧录；关闭时为普通单 ELF 烧录。",
     "deployment.uiSingleElfOption": "单 ELF（常规下载）",
     "deployment.uiProfileRow": "烧录方案",

@@ -134,7 +134,7 @@ function parseLine(line) {
     // OpenOCD prints "shutdown command invoked" on failure too, so completion is judged only by the exit code. "Info :
     // Unable to ..." may just be a normal hint such as a speed reduction; non-Info lines still match common failure
     // patterns.
-    if ((match = clean.match(/^EP_(?:FLASH_BOUNDS|BOOTLOADER_GUARD)_ERROR\s+(.+)$/)))
+    if ((match = clean.match(/^EP_(?:FLASH_BOUNDS|BOOTLOADER_GUARD|IMAGE_LAYOUT)_ERROR\s+(.+)$/)))
         return { stage: "error", level: "error", message: match[1] };
     const isInfo = /\bInfo\s*:/i.test(clean);
     if (

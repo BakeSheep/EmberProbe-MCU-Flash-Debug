@@ -96,6 +96,58 @@ const connection = { probe: "stlink", target: "stm32f4x", probeSerial: "1234", p
             assert.strictEqual(empty.values.size, 0);
         });
 
+        await scenario("Runtime evidence is bound to the managed session, stop generation and ELF", async () => {
+            const record = new FirmwareRecord(storage());
+            await record.record({ elf, sha256 });
+            const Provider = loadProvider({ debug: {}, workspace: {} });
+            const provider = Object.create(Provider.prototype);
+            Object.assign(provider, { _firmwareRecord: record, _debugBridge: { handleMessage() {} } });
+            const launch = provider.debugLaunch;
+            Object.assign(launch, {
+                managedToken: "token",
+                managedSessionId: "active",
+                terminatedSessionIds: new Set()
+            });
+            const managed = {
+                id: "active",
+                configuration: { __emberprobeManagedToken: "token", __emberprobeRuntimeCheck: {} }
+            };
+            const report = (session, status, epoch) =>
+                launch.handleAdapterMessage(session, {
+                    type: "event",
+                    event: "emberprobe.firmwareConsistency",
+                    body: { scope: "runtime", elfSha256: sha256, epoch, status, checkedBytes: 48 }
+                });
+            record.beginRuntime("active");
+            const check = () => record.check({ sha256 }, "active");
+            assert.strictEqual(check().status, "unknown");
+            report({ ...managed, id: "foreign" }, "match", 1);
+            report(
+                { ...managed, configuration: { ...managed.configuration, __emberprobeManagedToken: "wrong" } },
+                "match",
+                1
+            );
+            assert.strictEqual(check().status, "unknown");
+            report(managed, "match", 2);
+            assert.strictEqual(check().status, "match");
+            assert.strictEqual(record.check({ sha256: "a".repeat(64) }, "active").status, "unknown");
+            report(managed, "unknown", 3);
+            report(managed, "match", 2);
+            assert.strictEqual(check().status, "unknown");
+            report(managed, "mismatch", 4);
+            assert.strictEqual(record.warning({ sha256 }, "active").code, "ELF_TARGET_MISMATCH");
+            const status = require("../src/services/agentRoutes")
+                .createAgentRoutes({
+                    _firmwareRecord: record,
+                    _debugControlService: { status: () => ({ paused: true, session: { id: "active" } }) }
+                })
+                ["debug.status"]();
+            assert.strictEqual(status.firmwareConsistency.status, "mismatch");
+            assert.strictEqual(record.check({ sha256 }).status, "match");
+            record.endRuntime("active");
+            assert.strictEqual(record.runtimeStatus("active"), null);
+        });
+
         await scenario("Forward only managed sessions' firmware events to the record", async () => {
             const Provider = loadProvider({ debug: {}, workspace: {} });
             const provider = Object.create(Provider.prototype);

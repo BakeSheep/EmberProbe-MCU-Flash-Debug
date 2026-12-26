@@ -189,6 +189,7 @@ function createAgentRoutes(host, probes = listProbes) {
         "cubemx.execute": (params) => host._agentOps.executeCubeMx(params || {}),
         "cubemx.permission": (params) => host._cubemxService.permission(params || {}),
         "cubemx.cancel": (params) => host._cubemxService.cancel(params || {}),
+        "deployment.plan": (params) => host._deploymentController.offlinePlan(params),
         "flash.authorize": (params) => host._agentFlashService.authorize(params || {}),
         "flash.execute": (params) => host._agentFlashService.execute(params || {}),
         "flash.verify": (params) => host._agentFlashService.execute(params || {}, true),
@@ -229,7 +230,12 @@ function createAgentRoutes(host, probes = listProbes) {
         "peripherals.list": (params) => host._svdPeripheralService.list(params || {}),
         "peripherals.read": (params) => host._svdPeripheralService.read(params || {}),
         "peripherals.write": (params) => host._svdPeripheralService.write(params || {}),
-        "debug.status": () => host._debugControlService.status(),
+        "debug.status": () => {
+            const status = host._debugControlService.status();
+            if (!status.paused || !status.session?.id) return status;
+            const evidence = host._firmwareRecord?.runtimeStatus?.(status.session.id);
+            return evidence ? { ...status, firmwareConsistency: evidence } : status;
+        },
         "debug.inspect": (params) => debugInspection().inspect(params || {}),
         "debug.evaluate": (params) => debugInspection().evaluate(params || {}),
         "memory.read": (params) => debugInspection().readMemory(params || {}),

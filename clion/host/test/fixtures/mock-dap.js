@@ -19,6 +19,12 @@ function handle(msg) {
             command: "initialize",
             body: { supportsConfigurationDoneRequest: true }
         });
+        send({
+            seq: seq++,
+            type: "event",
+            event: "emberprobe.firmwareConsistency",
+            body: { scope: "runtime", status: "unknown", epoch: 1 }
+        });
         send({ seq: seq++, type: "event", event: "initialized" });
         return;
     }

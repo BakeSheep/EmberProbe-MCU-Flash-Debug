@@ -44,6 +44,54 @@ function buildInternalSectorGuard(internalRanges, protectedBoot) {
     );
 }
 
+// Ask the programming process to parse the exact staged files. A HEX input has
+// already been converted to ELF segments or external BIN slices at this point.
+const CHECK_IMAGE = String.raw`proc _ep_check_image {file offset format expected} {
+    if {[catch {capture [list test_image $file $offset $format]} report]} {
+        echo {EP_IMAGE_LAYOUT_ERROR Cannot parse staged image}; error {Invalid deployment image}
+    }
+    set index 0
+    foreach line [split $report "\n"] {
+        if {[string trim $line] eq "" || [regexp {^verified [0-9]+ bytes in } $line]} { continue }
+        if {![regexp {^\s*address\s+(0x[0-9a-fA-F]+)\s+length\s+(0x[0-9a-fA-F]+)\s*$} $line -> addr len] ||
+            $index >= [llength $expected]} {
+            echo {EP_IMAGE_LAYOUT_ERROR Unexpected image layout}; error {Unexpected image layout}
+        }
+        lassign [lindex $expected $index] base size
+        if {$addr != $base || $len != $size} {
+            echo {EP_IMAGE_LAYOUT_ERROR Image address or length mismatch}; error {Deployment image mismatch}
+        }
+        incr index
+    }
+    if {!$index || $index != [llength $expected]} {
+        echo {EP_IMAGE_LAYOUT_ERROR Incomplete image layout}; error {Incomplete deployment image}
+    }
+}`;
+
+function imagePreflight(staged) {
+    const commands = [CHECK_IMAGE];
+    if (staged.internalElf) {
+        const expected = staged.internalRanges.map(([start, end]) => `{${start} ${end - start}}`).join(" ");
+        commands.push(`_ep_check_image ${quoteTclWord(staged.internalElf.replace(/\\/g, "/"))} 0 elf {${expected}}`);
+    }
+    for (const slice of staged.external?.slices || []) {
+        const start = staged.external.info.base + slice.bankOffset;
+        if (
+            !Number.isSafeInteger(start) ||
+            !Number.isSafeInteger(slice.size) ||
+            slice.size <= 0 ||
+            start !== slice.start ||
+            start + slice.size !== slice.end ||
+            slice.bankOffset < 0 ||
+            slice.bankOffset + slice.size > staged.external.info.size
+        )
+            throw new Error("Invalid external image layout");
+        const file = quoteTclWord(slice.file.replace(/\\/g, "/"));
+        commands.push(`_ep_check_image ${file} 0x${start.toString(16)} bin {{${start} ${slice.size}}}`);
+    }
+    return commands.join("; ");
+}
+
 // Generic OpenOCD command sequence for internal bootloader+app, external .stldr app, or hybrid both.
 function buildDeploymentOpenOcdCommands(staged, target, connection = {}) {
     const commands = [PRESERVE_WORK_AREA];
@@ -72,15 +120,9 @@ function buildDeploymentOpenOcdCommands(staged, target, connection = {}) {
 
     runSteps.push("echo EP_FLASH_STAGE=reset_init; reset init");
 
-    if (hasInternal) {
-        const elfWord = quoteTclWord(staged.internalElf.replace(/\\/g, "/"));
-        runSteps.push(buildInternalSectorGuard(staged.internalRanges, staged.protectedBoot));
-        runSteps.push(`echo EP_FLASH_STAGE=program; flash write_image erase ${elfWord}`);
-        runSteps.push(`echo EP_FLASH_STAGE=verify; verify_image ${elfWord}`);
-    }
-
+    runSteps.push(imagePreflight(staged));
     if (hasExternal) {
-        const { info, eraseRuns, slices } = staged.external;
+        const { info } = staged.external;
         runSteps.push(
             "flash probe ep.external; " +
                 'set _ep_ext_bank {}; foreach _b [flash list] { if {[dict get $_b name] eq "ep.external"} { set _ep_ext_bank $_b; break } }; ' +
@@ -89,6 +131,17 @@ function buildDeploymentOpenOcdCommands(staged, target, connection = {}) {
                 `[dict get $_ep_ext_bank size] != 0x${info.size.toString(16)}} ` +
                 "{ error {External Flash bank geometry mismatch} }"
         );
+    }
+
+    if (hasInternal) {
+        const elfWord = quoteTclWord(staged.internalElf.replace(/\\/g, "/"));
+        runSteps.push(buildInternalSectorGuard(staged.internalRanges, staged.protectedBoot));
+        runSteps.push(`echo EP_FLASH_STAGE=program; flash write_image erase ${elfWord}`);
+        runSteps.push(`echo EP_FLASH_STAGE=verify; verify_image ${elfWord}`);
+    }
+
+    if (hasExternal) {
+        const { eraseRuns, slices } = staged.external;
         runSteps.push("echo EP_FLASH_STAGE=program");
         for (const run of eraseRuns) {
             runSteps.push(`flash erase_sector ep.external ${run.firstSector} ${run.lastSector}`);
