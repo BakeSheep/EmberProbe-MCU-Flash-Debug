@@ -40,7 +40,7 @@ CubeMX2 从所选 `.ioc2` 中读取解决方案、项目和层的包声明。包
 
 ### 日志、备份与退出
 
-宿主在读取 stdout/stderr 时跟踪完成和错误状态。生成失败提供最近 100 行（最多 16 Ki 个字符）和可获得的首个失败行，异常长的单行会被拒绝。对 `project generate` 的 `KO` 判为失败，其他脚本命令的 `KO` 不等同于生成失败。匹配 `WebUtils`、`HomeAdPanel`、`*Updater*` 或 `*Advert*` 的联网错误及其后续堆栈降为警告。固件包、迁移或生成错误始终阻止写回，其他来源的错误与异常也保持失败。
+宿主在读取 stdout/stderr 时跟踪完成和错误状态。生成失败提供最近 100 行（最多 16 Ki 个字符）和可获得的首个失败行，异常长的单行会被拒绝。对 `project generate` 的 `KO` 判为失败，其他脚本命令的 `KO` 不等同于生成失败。匹配 `WebUtils`、`HomeAdPanel`、`ServerAccessManage`、`*Updater*` 或 `*Advert*` 的联网错误及其后续堆栈，以及非管理员 Windows 下 `java.util.prefs.WindowsPreferences` 的注册表偏好警告和不含异常堆栈的 `WARN`/`WARNING` 级别记录降为警告。固件包、迁移或生成错误始终阻止写回，其他来源的错误与异常也保持失败。
 
 诊断目录由 `diagnosticsPath` 返回。生成日志写入 `baseline.log`、`generating.log` 或 `deepCheck.log`，漂移证据放入 `baseline-drift/`。首次写入工作区文件前，`backup/` 保存全部被修改或删除文件的原始字节，用于 `recoveryRequired` 恢复。每项目保留最近 20 个诊断目录，保留记录引用的备份以及源状态为 `recoveryRequired` 或 `unknown` 的目录不清理。操作记录保留最近 50 条。
 

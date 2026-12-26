@@ -55,12 +55,55 @@ const link = (target, location) => fs.symlink(target, location, "junction");
         assert.strictEqual(parseLog(script, updaterNoise).failureLine, "", "stderr records are classified alike");
     });
 
+    await scenario("Report WindowsPreferences and ServerAccessManage noise as warnings (issue #82)", () => {
+        const windowsPrefsEnglish = [
+            "Dec 26, 2026 12:41:14 PM java.util.prefs.WindowsPreferences <init>",
+            "WARNING: Could not open/create prefs root node Software\\JavaSoft\\Prefs at root 0xffffffff80000002. Windows RegCreateKeyEx(...) returned error code 5.",
+            ""
+        ].join("\n");
+        const windowsPrefsLocalized = [
+            "12月 26, 2026 12:41:14 下午 java.util.prefs.WindowsPreferences <init>",
+            "警告: Could not open/create prefs root node Software\\JavaSoft\\Prefs at root 0x80000002. Windows RegCreateKeyEx(...) returned error code 5.",
+            ""
+        ].join("\n");
+        const serverAccessNoise = [
+            "[INFO] ServerAccessManage:509 - Download File STMicroelectronics.X-CUBE-BLEMGR.pdsc",
+            "[ERROR] ServerAccessManage:1213 - Problem, file not found on Server",
+            "java.io.FileNotFoundException: STMicroelectronics.X-CUBE-BLEMGR.pdsc",
+            "\tat com.st.microxplorer.plugins.updater.util.ServerAccessManage.download(ServerAccessManage.java:1213)",
+            ""
+        ].join("\n");
+        const warnWithErrorWord = "2026-12-26 12:41:15,000 [WARN] OptionalCheck:18 - Non-fatal error code 5 ignored\n";
+
+        const combined = parseLog(serverAccessNoise + warnWithErrorWord + script, windowsPrefsEnglish);
+        assert.strictEqual(combined.failureLine, "");
+        assert.strictEqual(combined.confirmed, true);
+        assert(combined.warnings.some((warning) => warning.includes("Software\\JavaSoft\\Prefs")));
+        assert(combined.warnings.some((warning) => warning.includes("ServerAccessManage:1213")));
+        assert(combined.warnings.some((warning) => warning.includes("OptionalCheck:18")));
+        assert(!combined.warnings.some((warning) => warning.includes("FileNotFoundException")), "trace stays quiet");
+
+        const localized = parseLog(script, windowsPrefsLocalized);
+        assert.strictEqual(localized.failureLine, "");
+        assert.strictEqual(localized.confirmed, true);
+        assert(localized.warnings.some((warning) => warning.includes("Software\\JavaSoft\\Prefs")));
+    });
+
     await scenario("Keep blocking real generation failures", () => {
         assert(parseLog("[ERROR] ProjectManager:120 - Unable to write file\n" + script).failureLine);
+        assert(parseLog("[ERROR] ProjectManager:120 - Unable to process [WARN] block\n" + script).failureLine);
+        assert(
+            parseLog("[WARN] CodeGenerator:44 - java.lang.NullPointerException: missing template\n" + script)
+                .failureLine
+        );
         assert(parseLog("[ERROR] generation error\n" + script).failureLine);
         // Generation-relevant text blocks even when logged by an otherwise benign source.
         assert(
             parseLog("[ERROR] UpdaterManager:88 - Firmware package STM32Cube_FW_H7_V1.12.0 not installed\n" + script)
+                .failureLine
+        );
+        assert(
+            parseLog("[ERROR] ServerAccessManage:1213 - Firmware package STM32Cube_FW_H7_V1.13.0 not found\n" + script)
                 .failureLine
         );
         assert(parseLog("[WARN] WebUtils:12 - Project migration required\n" + script).failureLine);

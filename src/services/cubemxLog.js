@@ -2,10 +2,11 @@
 const fs = require("fs");
 const { createLineDecoder } = require("../toolOutput");
 
-// CubeMX also runs its online updater and home-page advertisement panel in script mode. Their
-// network failures are logged at ERROR level but are unrelated to code generation, so records
-// from these log4j sources (simple class name) are reported as warnings instead of failures.
-const BENIGN_LOG_SOURCE = /^(?:WebUtils|HomeAdPanel|[\w$]*Updater[\w$]*|[\w$]*Advert[\w$]*)$/;
+// CubeMX also runs its online updater, pack server index downloads, and home-page advertisement
+// panel in script mode. Their network failures are logged at ERROR level but are unrelated to
+// code generation, so records from these log4j sources (simple class name) are reported as
+// warnings instead of failures.
+const BENIGN_LOG_SOURCE = /^(?:WebUtils|HomeAdPanel|ServerAccessManage|[\w$]*Updater[\w$]*|[\w$]*Advert[\w$]*)$/;
 // log4j records look like "[ERROR] WebUtils:658 - Updater is busy", optionally after a timestamp.
 const logSource = (text) =>
     text.match(/\[(?:ERROR|FATAL|SEVERE|WARN(?:ING)?|INFO|DEBUG|TRACE)\]\s+(?:[\w$]+\.)*([\w$]+):\d+\s+-\s/i)?.[1];
@@ -22,11 +23,20 @@ const isGenerationFailure = (diagnostic) =>
         diagnostic
     );
 
-const isErrorOrException = (diagnostic) =>
-    /\b(?:error|fatal)\b/i.test(diagnostic) ||
+// Non-admin Windows JDK launches emit a harmless java.util.prefs.WindowsPreferences warning
+// whose level prefix is localized by java.util.logging (e.g. "WARNING:" or "警告:") while the
+// English message body contains "returned error code 5".
+const isBenignWindowsPrefsWarning = (text) =>
+    /Could not (?:open\/create prefs root node Software\\JavaSoft\\Prefs|(?:open|create|close|delete) windows registry node\b)[^\r\n]*Windows Reg(?:Create|Open|Close|Delete)Key(?:Ex)?\(\.\.\.\) returned error code \d+/i.test(
+        text
+    );
+
+const isExceptionOrTrace = (diagnostic) =>
     /(?:\bException\b|\bError\b):|^\s*at\s+[\w$./]+\([\w$.]+\.java:\d+\)|\b(?:NullPointerException|ClassNotFoundException|IOException|InvocationTargetException|RuntimeException)\b/i.test(
         diagnostic
     );
+
+const isErrorOrException = (diagnostic) => /\b(?:error|fatal)\b/i.test(diagnostic) || isExceptionOrTrace(diagnostic);
 
 // A Java stack trace printed directly below a log4j record belongs to that record.
 const isStackTraceLine = (text) =>
@@ -54,7 +64,12 @@ function createLogMonitor(options = {}) {
         }
     }
 
-    const isWarnLine = (text) => /^(?:.*?\[WARN(?:ING)?\]|WARN(?:ING)?\s*:)/i.test(text);
+    // Match records whose own log level is WARN/WARNING (optional timestamp + "[WARN]", or JUL
+    // "WARNING:"), without matching "[WARN]" appearing inside the body of an ERROR/FATAL record.
+    const isWarnLine = (text) =>
+        /^(?:(?:\d{4}[-/]\d{2}[-/]\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?\s+|\d{2}:\d{2}:\d{2}(?:[.,]\d+)?\s+)?\[WARN(?:ING)?\]|WARN(?:ING)?\s*:)/i.test(
+            text
+        );
 
     // Per stream: whether unattributed stack-trace lines continue a benign log4j record.
     const benignTrace = { stdout: false, stderr: false };
@@ -65,12 +80,14 @@ function createLogMonitor(options = {}) {
         if (source) benign = benignTrace[streamName] = BENIGN_LOG_SOURCE.test(source);
         else benign = benignTrace[streamName] = benignTrace[streamName] && isStackTraceLine(text);
         if (isGenerationFailure(diagnostic)) return "blocking";
+        if (isBenignWindowsPrefsWarning(text)) return "warning";
+        if (isWarnLine(text) && !isExceptionOrTrace(diagnostic)) return "warning";
         if (isErrorOrException(diagnostic)) {
             if (!benign) return "blocking";
             // Report the benign record once; its stack trace lines would only flood the warnings.
             return source ? "warning" : "";
         }
-        return isWarnLine(text) ? "warning" : "";
+        return "";
     };
 
     const line = (text, stdout) => {
