@@ -47,8 +47,8 @@ function sameFloat64(a, b) {
     return true;
 }
 
-// Bounded Float64Array buffer pool recycled across chartHistoryWorker <-> fftComputeWorker
-// transfers to eliminate repeated 512 KiB mmap/page-fault spikes on high-rate FFT updates.
+// Keep the input readable here if a compute worker exits mid-request. Only owned
+// sample arrays use shared memory, never the history blocks or webview payloads.
 function createFloat64Pool() {
     const buckets = new Map();
     let bytes = 0;
@@ -62,7 +62,7 @@ function createFloat64Pool() {
                 if (view.buffer.byteLength === length * 8) return view;
             }
         }
-        return new Float64Array(length);
+        return new Float64Array(new SharedArrayBuffer(length * Float64Array.BYTES_PER_ELEMENT));
     }
 
     function recycleBuffer(ab) {
@@ -90,7 +90,7 @@ function createFloat64Pool() {
         bytes = 0;
     }
 
-    return { alloc, recycleBuffer, recycleChannel, clear };
+    return { alloc, recycleChannel, clear };
 }
 
 // The history thread must stay available for appends and viewport reads during
@@ -100,6 +100,7 @@ function createSpectrumProcessor(pool) {
     const slots = [];
     let nextId = 0;
     let disposed = false;
+    let unavailable = false;
 
     function clearIdle(slot) {
         if (slot.idleTimer) {
@@ -108,13 +109,16 @@ function createSpectrumProcessor(pool) {
         }
     }
 
-    function dropSlot(slot, error) {
+    function dropSlot(slot) {
         const index = slots.indexOf(slot);
         if (index >= 0) slots.splice(index, 1);
         clearIdle(slot);
         const worker = slot.worker;
         slot.worker = null;
-        for (const task of slot.pending.values()) task.reject(error);
+        for (const task of slot.pending.values()) {
+            if (disposed) task.reject(new Error("History closed"));
+            else task.resolve(null);
+        }
         slot.pending.clear();
         if (worker) void worker.terminate();
     }
@@ -123,7 +127,7 @@ function createSpectrumProcessor(pool) {
         clearIdle(slot);
         if (disposed || !slot.worker || slot.pending.size) return;
         slot.idleTimer = setTimeout(() => {
-            if (!slot.pending.size) dropSlot(slot, new Error("FFT worker idle"));
+            if (!slot.pending.size) dropSlot(slot);
         }, FFT_POOL_IDLE_MS);
         slot.idleTimer.unref?.();
     }
@@ -132,10 +136,7 @@ function createSpectrumProcessor(pool) {
         const worker = new Worker(FFT_COMPUTE_WORKER_PATH);
         const slot = { worker, pending: new Map(), idleTimer: null };
         slots.push(slot);
-        worker.on("message", ({ id, results, recycled, error }) => {
-            if (recycled) {
-                for (let i = 0; i < recycled.length; i++) pool.recycleBuffer(recycled[i]);
-            }
+        worker.on("message", ({ id, results, error }) => {
             if (slot.worker !== worker) return;
             const task = slot.pending.get(id);
             if (!task) return;
@@ -144,12 +145,14 @@ function createSpectrumProcessor(pool) {
             if (error) task.reject(deserializeError(error));
             else task.resolve(results);
         });
-        worker.on("error", (error) => {
-            if (slot.worker === worker) dropSlot(slot, error);
-        });
-        worker.on("exit", (code) => {
-            if (slot.worker === worker) dropSlot(slot, new Error("FFT worker exited (" + code + ")"));
-        });
+        const failed = () => {
+            if (slot.worker !== worker) return;
+            unavailable = true;
+            dropSlot(slot);
+        };
+        worker.on("error", failed);
+        worker.on("messageerror", failed);
+        worker.on("exit", failed);
         return slot;
     }
 
@@ -163,92 +166,40 @@ function createSpectrumProcessor(pool) {
         return best;
     }
 
-    function cloneOwnedChannel(channel) {
-        let prepared = channel;
-        if (prepared.sharedView) {
-            const times = pool.alloc(prepared.times.length);
-            times.set(prepared.times);
-            const values = pool.alloc(prepared.values.length);
-            values.set(prepared.values);
-            prepared = {
-                ...prepared,
-                times,
-                values,
-                present: prepared.present ? new Uint8Array(prepared.present) : null,
-                gaps: prepared.gaps?.byteLength ? new Uint32Array(prepared.gaps) : new Uint32Array(0),
-                sharedView: false
-            };
-        }
-        // Avoid structured-cloning thousands of decimal text tuples across threads.
-        if (prepared.texts?.length > 128) {
-            prepared = packChannelForTransfer(prepared);
-        }
-        return prepared;
-    }
-
-    function prepareBatchTransfer(channels) {
-        const payloads = new Array(channels.length);
-        for (let i = 0; i < channels.length; i++) payloads[i] = cloneOwnedChannel(channels[i]);
-        let sharedTimes = null;
-        if (payloads.length >= 2) {
-            let anchorIdx = -1;
-            for (let i = 0; i < payloads.length; i++) {
-                if (payloads[i].times?.length) {
-                    anchorIdx = i;
-                    break;
-                }
-            }
-            if (anchorIdx >= 0) {
-                const anchor = payloads[anchorIdx].times;
-                let sharedCount = 1;
-                for (let i = anchorIdx + 1; i < payloads.length; i++) {
-                    const t = payloads[i].times;
-                    if (t && sameFloat64(t, anchor)) {
-                        sharedCount++;
-                        if (t.buffer !== anchor.buffer && t.byteOffset === 0) pool.recycleBuffer(t.buffer);
-                        payloads[i] = { ...payloads[i], times: null, useSharedTimes: true };
-                    }
-                }
-                if (sharedCount >= 2) {
-                    sharedTimes = anchor;
-                    payloads[anchorIdx] = { ...payloads[anchorIdx], times: null, useSharedTimes: true };
-                }
-            }
+    // A null result signals a transport failure. Computation errors and disposal
+    // remain errors. Don't keep launching broken workers on every live frame.
+    async function computeBatch(channels, opts) {
+        if (disposed) throw new Error("History closed");
+        if (unavailable) return null;
+        let slot;
+        try {
+            slot = pickSlot();
+        } catch {
+            unavailable = true;
+            return null;
         }
         const transfer = [];
-        const seen = new Set();
-        const add = (view) => {
-            if (view?.buffer && view.byteLength > 0 && !seen.has(view.buffer)) {
-                seen.add(view.buffer);
-                transfer.push(view.buffer);
+        const anchor = channels.find((channel) => channel.times?.length)?.times;
+        const payloads = channels.map((channel) => {
+            let payload = channel;
+            if (channel.texts?.length > 128) {
+                payload = packChannelForTransfer(channel);
+                // Only transfer newly packed data. Retain the original decimal text for fallback.
+                if (payload !== channel) transfer.push(payload.exactValues.buffer);
             }
-        };
-        if (sharedTimes) add(sharedTimes);
-        for (let i = 0; i < payloads.length; i++) {
-            const p = payloads[i];
-            if (!p.useSharedTimes) add(p.times);
-            add(p.values);
-            add(p.exactValues);
-            add(p.present);
-            add(p.gaps);
-        }
-        return { channels: payloads, sharedTimes, transfer };
-    }
-
-    function computeBatch(channels, opts) {
-        if (disposed) return Promise.reject(new Error("History closed"));
-        const slot = pickSlot();
+            if (anchor && channel.times !== anchor && sameFloat64(channel.times, anchor))
+                payload = { ...payload, times: anchor };
+            return payload;
+        });
         clearIdle(slot);
         const id = ++nextId;
-        const { channels: payloads, sharedTimes, transfer } = prepareBatchTransfer(channels);
         return new Promise((resolve, reject) => {
             slot.pending.set(id, { resolve, reject });
             try {
-                slot.worker.postMessage({ id, channels: payloads, sharedTimes, opts }, transfer);
-            } catch (error) {
-                slot.pending.delete(id);
-                armIdle(slot);
-                reject(error);
+                slot.worker.postMessage({ id, channels: payloads, opts }, transfer);
+            } catch {
+                unavailable = true;
+                dropSlot(slot);
             }
         });
     }
@@ -256,12 +207,16 @@ function createSpectrumProcessor(pool) {
     return {
         computeBatch,
         pool,
-        maxConcurrency: FFT_MAX_WORKERS,
+        get maxConcurrency() {
+            return unavailable ? 0 : FFT_MAX_WORKERS;
+        },
+        get disposed() {
+            return disposed;
+        },
         dispose: () => {
             disposed = true;
             pool.clear();
-            const error = new Error("History closed");
-            for (const slot of slots.slice()) dropSlot(slot, error);
+            for (const slot of slots.slice()) dropSlot(slot);
         }
     };
 }
@@ -313,6 +268,7 @@ async function fft(store, processor, scope, names, range, options = {}, snapshot
             budget
         );
     function check() {
+        if (processor.disposed) throw new Error("History closed");
         if (cancelKey && cancelTokens && cancelTokens.get(cancelKey) !== cancelToken)
             throw Object.assign(new Error("Superseded by newer FFT request"), { code: "CHART_FFT_SUPERSEDED" });
         if (store.epochs.get(scope) !== epoch || (snapshotId && store.snapshots.get(snapshotId) !== state))
@@ -330,8 +286,7 @@ async function fft(store, processor, scope, names, range, options = {}, snapshot
         const limited = budget.limitedNames.has(name);
         // Suppress only intentional lookback limits, never an I/O or resampling limit.
         const shortRead = readPoints < opts.maxPoints && channel?.truncated && !limited;
-        // Decide before offload transfers the buffers. A longer read can only add
-        // an earlier run or complete a short run cut at the left edge.
+        // A longer read can only add an earlier run or complete a short run cut at the left edge.
         const times = channel?.times;
         const expired =
             opts.live &&
@@ -397,44 +352,39 @@ async function fft(store, processor, scope, names, range, options = {}, snapshot
     async function computeAll(batchJobs) {
         let totalWork = 0;
         for (let i = 0; i < batchJobs.length; i++) totalWork += channelWork(batchJobs[i].channel, opts);
-        if (totalWork < FFT_OFFLOAD_WORKLOAD) {
-            const batch = createFftBatch(opts);
-            const out = new Array(batchJobs.length);
-            try {
-                for (let i = 0; i < batchJobs.length; i++) {
-                    if (i) await new Promise((resolve) => setImmediate(resolve));
-                    check();
-                    out[i] = batch.compute(batchJobs[i].channel);
-                    check();
-                }
-            } finally {
-                for (let i = 0; i < batchJobs.length; i++) processor.pool.recycleChannel(batchJobs[i].channel);
-            }
-            return out;
-        }
-        // Partition channels into up to FFT_MAX_WORKERS contiguous batches (1 postMessage per worker)
-        // so each worker shares timing/resampling across its assigned channels and minimizes IPC overhead.
-        const workerCount = Math.min(batchJobs.length, processor.maxConcurrency);
-        const groups = Array.from({ length: workerCount }, () => ({ indices: [], channels: [] }));
-        const baseSize = Math.floor(batchJobs.length / workerCount);
-        const extra = batchJobs.length % workerCount;
-        let offset = 0;
-        for (let g = 0; g < workerCount; g++) {
-            const take = baseSize + (g < extra ? 1 : 0);
-            for (let k = 0; k < take; k++) {
-                const idx = offset++;
-                groups[g].indices.push(idx);
-                groups[g].channels.push(batchJobs[idx].channel);
-            }
-        }
-        check();
         const out = new Array(batchJobs.length);
-        const settled = await Promise.all(groups.map((g) => processor.computeBatch(g.channels, opts)));
-        check();
-        for (let g = 0; g < workerCount; g++) {
-            const resList = settled[g];
-            const idxs = groups[g].indices;
-            for (let k = 0; k < idxs.length; k++) out[idxs[k]] = resList[k];
+        const workerCount =
+            totalWork >= FFT_OFFLOAD_WORKLOAD ? Math.min(batchJobs.length, processor.maxConcurrency) : 0;
+        if (workerCount) {
+            check();
+            const groups = Array.from({ length: workerCount }, (_, index) => {
+                const start = Math.floor((index * batchJobs.length) / workerCount);
+                const end = Math.floor(((index + 1) * batchJobs.length) / workerCount);
+                return { start, channels: batchJobs.slice(start, end).map((job) => job.channel) };
+            });
+            await Promise.all(
+                groups.map(async ({ start, channels }) => {
+                    const results = await processor.computeBatch(channels, opts);
+                    if (results) for (let i = 0; i < channels.length; i++) out[start + i] = results[i];
+                })
+            );
+            check();
+        }
+        // Only recompute failed groups, using the original read and cancellation
+        // token. Never re-read a moving range or spend the archive budget twice.
+        let batch;
+        for (let i = 0; i < batchJobs.length; i++) {
+            if (out[i]) continue;
+            if (batch) await new Promise((resolve) => setImmediate(resolve));
+            else batch = createFftBatch(opts);
+            check();
+            out[i] = batch.compute(batchJobs[i].channel);
+            check();
+        }
+        // A failed worker may still be terminating. Do not return its shared
+        // inputs to the pool while it could still be reading them.
+        if (!workerCount || processor.maxConcurrency) {
+            for (const job of batchJobs) processor.pool.recycleChannel(job.channel);
         }
         return out;
     }

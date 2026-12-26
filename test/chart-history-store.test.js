@@ -7,6 +7,8 @@ const path = require("path");
 const os = require("os");
 const fsSync = require("fs");
 const { PassThrough } = require("stream");
+const { EventEmitter } = require("events");
+const { loadModule } = require("./helpers/load-module");
 const { MessageChannel } = require("worker_threads");
 const {
     ChartHistoryStore,
@@ -928,10 +930,7 @@ async function worker() {
         await stalled.dispose();
     }
 
-    // Runs the worker's message loop in-process with a gated archive reader, so `clear` is guaranteed
-    // to be handled while the restore is in flight instead of racing the file read.
-    async function testRestoreCancellation(source, configuredItems) {
-        const archived = (await fs.readFile(source.dataPath)).subarray(0, source.cutoff);
+    function startHistory(start) {
         const { port1, port2 } = new MessageChannel();
         const pending = new Map();
         let nextId = 0;
@@ -948,6 +947,73 @@ async function worker() {
                 pending.set(id, { resolve, reject });
                 port1.postMessage({ id, method, args });
             });
+        start(port2);
+        return { request, close: () => port1.close() };
+    }
+
+    for (const failure of ["start", "post", "error", "exit", "messageerror", "compute", "cancel"]) {
+        await scenario("FFT compute worker failure: " + failure, async () => {
+            let starts = 0;
+            let crash;
+            const dispatched = Promise.withResolvers();
+            class ComputeWorker extends EventEmitter {
+                constructor() {
+                    super();
+                    starts++;
+                    if (failure === "start") throw new Error("Thread limit");
+                }
+                postMessage(message, transfer) {
+                    if (failure === "post") throw new Error("Cannot send");
+                    // Detach all transferred inputs just as a real worker would before a crash.
+                    const { id } = structuredClone(message, { transfer });
+                    crash = () => this.emit("exit", 1);
+                    dispatched.resolve();
+                    if (failure === "cancel") return;
+                    if (failure === "compute")
+                        this.emit("message", { id, error: { code: "FFT_TEST_ERROR", message: "Computation failed" } });
+                    else this.emit(failure, new Error("Worker unavailable"));
+                }
+                terminate() {}
+            }
+            const history = loadModule("src/chartHistoryWorker.js", { worker_threads: { Worker: ComputeWorker } });
+            const { request, close } = startHistory(history.run);
+            try {
+                await request("configure", ["scope", [{ name: "x", type: "u64" }]]);
+                const samples = Array.from({ length: 16384 }, (_, i) => {
+                    const value = 18000000000000000000n + BigInt(Math.round(50 * Math.sin((2 * Math.PI * i) / 32)));
+                    return { t: i + 1, name: "x", value: Number(value), valueText: String(value) };
+                });
+                await request("append", ["scope", samples, samples.length]);
+                const args = ["scope", ["x"], { min: 1, max: samples.length }, { fftSize: 16384 }];
+                const fft = () => request("fft", args);
+                if (failure === "compute") {
+                    await assert.rejects(fft(), { code: "FFT_TEST_ERROR" });
+                } else if (failure === "cancel") {
+                    const cancelled = assert.rejects(fft(), { code: "CHART_HISTORY_RESTORE_CANCELLED" });
+                    await dispatched.promise;
+                    await request("clear", ["scope"]);
+                    crash();
+                    await cancelled;
+                } else {
+                    for (let i = 0; i < 2; i++) {
+                        const [result] = (await fft()).series;
+                        assert.equal(result.status, "ok");
+                        assert.equal(result.peaks[0].bin, 512);
+                        assert(Math.abs(result.peaks[0].amplitude - 50) < 1);
+                    }
+                }
+                assert.equal(starts, 1, "avoid launching a failed worker again on every frame");
+            } finally {
+                close();
+            }
+        });
+    }
+
+    // Runs the worker's message loop in-process with a gated archive reader, so `clear` is guaranteed
+    // to be handled while the restore is in flight instead of racing the file read.
+    async function testRestoreCancellation(source, configuredItems) {
+        const archived = (await fs.readFile(source.dataPath)).subarray(0, source.cutoff);
+        const { request, close } = startHistory(run);
         let onOpen = null;
         const opened = () => new Promise((resolve) => (onOpen = resolve));
         const createReadStream = fsSync.createReadStream;
@@ -958,7 +1024,6 @@ async function worker() {
             return gate;
         };
         const cancelled = (error) => error.code === "CHART_HISTORY_RESTORE_CANCELLED";
-        run(port2);
         try {
             await scenario(
                 "FFT recovers a usable run before a broken tail within the original read budget",
@@ -1219,7 +1284,7 @@ async function worker() {
             assert.strictEqual((await request("status", ["panel"])).bounds, null);
         } finally {
             fsSync.createReadStream = createReadStream;
-            port1.close();
+            close();
         }
     }
 

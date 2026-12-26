@@ -163,9 +163,10 @@
                     });
                 }
                 if (state.averageCount > 1) {
+                    const segments = activeSeries()?.welchSegments;
                     chips.push({
                         kind: "avg",
-                        text: t("lw.fftChipAvg", { n: state.averageCount }),
+                        text: segments > 1 ? "Welch " + segments + "×" : t("lw.fftChipAvg", { n: state.averageCount }),
                         title: t("lw.fftChipAvgTitle")
                     });
                 }

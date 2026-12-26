@@ -75,7 +75,6 @@ ${liveWatchCss}
 <div class="fft-seg" id="fftXScale" role="group" data-i18n-title="lw.fftScale" data-i18n-aria="lw.fftScale" title="${tr('lw.fftScale')}" aria-label="${tr('lw.fftScale')}"><button type="button" data-value="linear" aria-pressed="true" data-i18n="lw.fftLin">${tr('lw.fftLin')}</button><button type="button" data-value="log" aria-pressed="false" data-i18n="lw.fftLog">${tr('lw.fftLog')}</button></div>
 </div>
 <button type="button" class="fft-focus-btn" id="fftFocusBtn" aria-haspopup="listbox" aria-expanded="false" aria-controls="fftFocusPopup" data-i18n-title="lw.fftFocusChannel" data-i18n-aria="lw.fftFocusChannel" title="${tr('lw.fftFocusChannel')}" aria-label="${tr('lw.fftFocusChannel')}" hidden><span class="fft-focus-dot" aria-hidden="true"></span><span class="fft-focus-name"></span><svg class="fft-focus-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button>
-<div class="fft-telemetry"><span id="fftSummary" class="fft-summary"></span><div id="fftWarnings" class="fft-warnings" role="status" data-i18n-aria="lw.fftWarningsLabel" aria-label="${tr('lw.fftWarningsLabel')}" hidden></div></div>
 <div id="fftActiveChips" class="fft-active-chips" role="group" data-i18n-aria="lw.fftActiveModes" aria-label="${tr('lw.fftActiveModes')}" hidden></div>
 <div class="fft-actions">
 <button type="button" class="fft-icon-btn fft-settings-btn" id="fftSettingsToggle" aria-expanded="false" aria-controls="fftSettingsPopup" data-i18n-title="lw.fftSettings" data-i18n-aria="lw.fftSettings" title="${tr('lw.fftSettings')}" aria-label="${tr('lw.fftSettings')}">${chartSettingsIcon}</button>
@@ -88,9 +87,13 @@ ${liveWatchCss}
 </div>
 <div id="fftStage" class="fft-stage">
 <canvas id="fftCanvas" tabindex="0" data-i18n-aria="lw.fftCanvasAria" aria-label="${tr('lw.fftCanvasAria')}"></canvas>
-<div id="fftMarkerHud" class="fft-marker-hud" hidden></div>
 <div id="fftEmpty" role="status"></div>
 <div id="fftTooltip" class="fft-tooltip" hidden></div>
+</div>
+<div class="fft-telemetry">
+<div id="fftMarkerHud" class="fft-marker-hud" hidden></div>
+<span id="fftSummary" class="fft-summary"></span>
+<div id="fftWarnings" class="fft-warnings" role="status" data-i18n-aria="lw.fftWarningsLabel" aria-label="${tr('lw.fftWarningsLabel')}" hidden></div>
 </div>
 </section></div></section></main>
 <div class="fft-focus-popup" id="fftFocusPopup" role="listbox" aria-labelledby="fftFocusBtn" hidden></div>
@@ -104,6 +107,7 @@ ${liveWatchCss}
 <div class="fft-settings-section"><div class="fft-settings-heading" data-i18n="lw.fftSectionTrace">${tr('lw.fftSectionTrace')}</div>
 <div class="fft-settings-row"><label for="fftPeakHold" data-i18n="lw.fftPeakHold">${tr('lw.fftPeakHold')}</label><div class="fft-settings-inline"><select id="fftPeakHold" data-i18n-aria="lw.fftPeakHold" aria-label="${tr('lw.fftPeakHold')}"><option value="off" data-i18n="lw.fftHoldOff">${tr('lw.fftHoldOff')}</option><option value="hold" data-i18n="lw.fftHoldKeep">${tr('lw.fftHoldKeep')}</option><option value="decay" data-i18n="lw.fftHoldDecay">${tr('lw.fftHoldDecay')}</option></select><button type="button" class="secondary fft-clear-hold" id="fftClearHold" data-i18n="lw.fftHoldClear" disabled>${tr('lw.fftHoldClear')}</button></div></div>
 <div class="fft-settings-row"><label for="fftAverage" data-i18n="lw.fftAverage">${tr('lw.fftAverage')}</label><select id="fftAverage" data-i18n-aria="lw.fftAverage" aria-label="${tr('lw.fftAverage')}"><option value="1" data-i18n="lw.fftAvgOff">${tr('lw.fftAvgOff')}</option><option value="4">4×</option><option value="8">8×</option><option value="16">16×</option></select></div>
+<label class="fft-settings-switch" data-i18n-title="lw.fftWelchHint" title="${tr('lw.fftWelchHint')}"><span data-i18n="lw.fftWelch">${tr('lw.fftWelch')}</span><input type="checkbox" class="switch" role="switch" id="fftWelch"></label>
 </div>
 <div class="fft-settings-section"><div class="fft-settings-heading" data-i18n="lw.fftSectionOverlay">${tr('lw.fftSectionOverlay')}</div>
 <label class="fft-settings-switch"><span data-i18n="lw.fftShowPeaks">${tr('lw.fftShowPeaks')}</span><input type="checkbox" class="switch" role="switch" id="fftShowPeaks" checked></label>

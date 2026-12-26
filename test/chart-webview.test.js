@@ -4277,6 +4277,47 @@ function spectrumPage(count = 256, initial = {}) {
             page.close();
         }
     });
+    await scenario("Live averaging keeps the full auto FFT on freeze and stop until Welch is selected", async () => {
+        const { page, w, el, host, requests, clock, change } = spectrumPage(16384);
+        try {
+            w.chartState.follow = true;
+            w.chartState.x = { min: 1000, max: 17383 };
+            page.send({ type: "liveStatus", running: true });
+            assert(el("fftWelch").disabled);
+            change("fftAverage", "8");
+            el("fftToggle").click();
+            host.pump();
+            const fullSize = () => {
+                const { options } = requests().at(-1);
+                assert.equal(options.fftSize, "auto");
+                assert.equal(options.welch, undefined);
+                assert.equal(options.welchTarget, undefined);
+                assert.match(el("fftSummary").textContent, /16384\/16384/);
+            };
+            fullSize();
+            w.freezeChart();
+            host.pump();
+            assert(requests().at(-1).snapshotId);
+            fullSize();
+            w.resumeChart();
+            host.pump();
+            page.send({ type: "liveStatus", running: false });
+            await clock.advance(100);
+            host.pump();
+            assert.equal(requests().at(-1).options.autoSizes, undefined);
+            fullSize();
+            el("fftWelch").click();
+            host.pump();
+            assert.equal(requests().at(-1).options.welchTarget, 8);
+            assert.match(el("fftSummary").textContent, /16384\/2048/);
+            assert.match(el("fftActiveChips").textContent, /Welch 15×/);
+            el("fftWelch").click();
+            host.pump();
+            fullSize();
+        } finally {
+            page.close();
+        }
+    });
     await scenario(
         "Auto follows sampling, restores full history on inspection and accepts old saved settings",
         async () => {
@@ -5460,7 +5501,7 @@ function spectrumPage(count = 256, initial = {}) {
         }
     );
     await scenario(
-        "FFT P1/UX: floating marker HUD, active mode chips, pooled tooltip, Ctrl+Z undo, Shift cursor, peak clicks, copy and RBW/jitter info",
+        "FFT P1/UX: marker readout bar, active mode chips, pooled tooltip, Ctrl+Z undo, Shift cursor, peak clicks, copy and RBW/jitter info",
         async () => {
             const { page, w, el, requests, pointer, canvas, clock, change, pick, flushFrame } = spectrumPage(256);
             try {
@@ -5484,9 +5525,10 @@ function spectrumPage(count = 256, initial = {}) {
                 el("fftToggle").click();
                 assert.strictEqual(
                     el("fftMarkerHud").parentElement,
-                    el("fftStage"),
-                    "marker HUD floats inside #fftStage without shifting canvas height"
+                    el("fftSummary").parentElement,
+                    "marker readings share the summary bar outside the plot"
                 );
+                assert(!el("fftStage").contains(el("fftMarkerHud")));
                 assert(el("fftActiveChips").hidden, "active mode chips stay hidden for default settings");
 
                 const mkSeries = (name, freqDiv, amp, extra = {}) => {
@@ -5713,12 +5755,18 @@ function spectrumPage(count = 256, initial = {}) {
                     restored.page.close();
                 }
 
-                // Static Averaging enables Welch segmented averaging in the worker and displays Welch K× in summary title.
+                // Only explicit opt-in enables static Welch, even at a fixed size.
                 pick("fftYMode", "db");
                 change("fftSize", "512");
                 host.pump();
                 change("fftAverage", "8");
                 host.pump();
+                assert.strictEqual(requests().at(-1).options.welch, undefined);
+                assert.match(el("fftSummary").textContent, /512\/512/);
+                el("fftWelch").click();
+                host.pump();
+                assert.strictEqual(page.getState().fft.staticWelch, true);
+                assert.match(el("fftActiveChips").textContent, /Welch 15×/);
                 const welchReq = requests().at(-1);
                 assert.strictEqual(welchReq.options.welch, true);
                 assert.strictEqual(welchReq.options.welchTarget, 8);
@@ -5728,6 +5776,7 @@ function spectrumPage(count = 256, initial = {}) {
                 el("fftActiveChips").querySelector('[data-chip="avg"]').click();
                 host.pump();
                 assert.strictEqual(requests().at(-1).options.welch, undefined);
+                assert(el("fftWelch").disabled && !el("fftWelch").checked);
                 assert.doesNotMatch(el("fftSummary").title, /Welch/);
                 assert.match(el("fftSummary").textContent, /512\/512/);
 

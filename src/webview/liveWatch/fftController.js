@@ -71,6 +71,7 @@
             maximized: initial?.maximized === true,
             heightRatio: Number.isFinite(initial?.heightRatio) ? clamp(initial.heightRatio, 0.15, 0.85) : 0.46,
             removeDc: initial?.removeDc !== false,
+            staticWelch: initial?.staticWelch === true,
             showPeaks: initial?.showPeaks !== false,
             snapPeak: initial?.snapPeak !== false,
             showHarmonics: initial?.showHarmonics === true,
@@ -203,6 +204,22 @@
             if (clearHoldBtn) clearHoldBtn.disabled = !active;
         }
 
+        function syncWelchControl() {
+            const control = $("fftWelch");
+            control.disabled = state.averageCount === 1;
+            if (control.disabled) state.staticWelch = false;
+            control.checked = state.staticWelch;
+        }
+
+        function updateAveraging() {
+            const refreshStatic = state.staticWelch && !liveRequest();
+            syncWelchControl();
+            accumulator.reset();
+            recomputeLocal();
+            if (refreshStatic && state.open) softRefresh();
+            save();
+        }
+
         const hud = fftHud.create({
             doc,
             view,
@@ -249,10 +266,7 @@
             onDisableAverage: () => {
                 state.averageCount = 1;
                 if (selectControls.averageCount) selectControls.averageCount.value = "1";
-                accumulator.reset();
-                recomputeLocal();
-                if (!liveRequest() && state.open) softRefresh();
-                save();
+                updateAveraging();
             },
             onResetSource: () => {
                 state.sourceMode = "viewport";
@@ -282,10 +296,7 @@
                     return;
                 }
                 if (key === "averageCount") {
-                    accumulator.reset();
-                    recomputeLocal();
-                    if (!liveRequest() && state.open) softRefresh();
-                    save();
+                    updateAveraging();
                     return;
                 }
                 accumulator.reset();
@@ -352,6 +363,13 @@
             state.viewY = null;
             softRefresh();
         });
+        bindSwitch("fftWelch", "staticWelch", () => {
+            if (!liveRequest() && state.open) {
+                accumulator.reset();
+                softRefresh();
+            }
+        });
+        syncWelchControl();
         bindSwitch("fftShowPeaks", "showPeaks", () => repaint());
         bindSwitch("fftSnapPeak", "snapPeak", () => repaint());
         bindSwitch("fftHarmonics", "showHarmonics", () => repaint());
@@ -492,6 +510,7 @@
                 xScale,
                 peakHoldMode,
                 averageCount,
+                staticWelch,
                 showPeaks,
                 snapPeak,
                 showHarmonics,
@@ -505,6 +524,7 @@
                 xScale,
                 peakHoldMode,
                 averageCount,
+                staticWelch,
                 showPeaks,
                 snapPeak,
                 showHarmonics,
@@ -599,7 +619,7 @@
                 replay: true,
                 sourceMode: state.sourceMode,
                 peakHoldMode: state.peakHoldMode,
-                averageCount: state.averageCount,
+                averageCount: liveRequest() ? state.averageCount : 1,
                 focusedName: activeSeries()?.name || state.focusedName || undefined
             });
             describe();
@@ -742,13 +762,17 @@
             return analysis.isRunning() && usesLiveData();
         }
 
+        function welchTarget(moving) {
+            return !moving && state.staticWelch && state.averageCount > 1 ? state.averageCount : undefined;
+        }
+
         function key() {
             const moving = liveRequest();
             return JSON.stringify([
                 analysis.getHistoryConfig().configKey,
                 options(),
                 moving,
-                !moving && state.averageCount > 1 ? state.averageCount : 1,
+                welchTarget(moving),
                 usesLiveData() ? state.rateBoundary : null
             ]);
         }
@@ -809,9 +833,10 @@
             if (!moving || !prev?.moving || state.fftSize !== "auto") state.autoSizes.clear();
             if (moving && state.fftSize === "auto") requestOptions.autoSizes = [...state.autoSizes];
             else if (moving) requestOptions.live = true;
-            if (!moving && state.averageCount > 1) {
+            const target = welchTarget(moving);
+            if (target) {
                 requestOptions.welch = true;
-                requestOptions.welchTarget = state.averageCount;
+                requestOptions.welchTarget = target;
             }
             state.lastInput = { moving, revision, min: range?.min, max: range?.max };
             const request = {
@@ -899,7 +924,7 @@
                           inspect: analysis.isFrozen() || !analysis.isFollowing(),
                           sourceMode: state.sourceMode,
                           peakHoldMode: state.peakHoldMode,
-                          averageCount: state.averageCount,
+                          averageCount: liveRequest() ? state.averageCount : 1,
                           focusedName: activeName
                       });
                 state.limited = !!m.seriesLimitReached;
@@ -927,6 +952,7 @@
                         if (active) accumulator.decay("decay", undefined, active.name);
                     }
                     hud.updateSummary(list);
+                    hud.renderActiveChips();
                     hud.renderFocusControl(list);
                     hud.renderMarkerHud();
                     schedulePaint();

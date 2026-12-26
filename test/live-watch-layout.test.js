@@ -51,7 +51,7 @@ scenario("The waveform workspace fills the space below the toolbar", () => {
         const focusBtn = document.getElementById("fftFocusBtn");
         assert(focusBtn, "compact FFT focus selector exists in header");
         assert.strictEqual(focusBtn.previousElementSibling, document.querySelector(".fft-quick"));
-        assert.strictEqual(focusBtn.nextElementSibling, document.querySelector(".fft-telemetry"));
+        assert.strictEqual(focusBtn.nextElementSibling, document.getElementById("fftActiveChips"));
         assert(document.getElementById("fftFocusPopup")?.hidden);
         assert(document.getElementById("fftSettingsPopup")?.hidden);
         assert(fftToggle.classList.contains("ghost"));
@@ -72,6 +72,28 @@ scenario("The waveform workspace fills the space below the toolbar", () => {
         );
         assert.strictEqual(header.parentElement, document.body);
         assert.strictEqual(header.nextElementSibling, document.getElementById("layout"));
+    } finally {
+        view.close();
+    }
+});
+
+scenario("FFT controls wrap as groups and marker readings stay outside the canvas", () => {
+    const view = render(getLiveWatchContent({}, "zh"), {}, { keepStyles: true });
+    try {
+        const { document, window } = view;
+        const style = (selector) => window.getComputedStyle(document.querySelector(selector));
+        const chips = document.getElementById("fftActiveChips");
+        chips.hidden = false;
+        assert.equal(style(".fft-head").flexWrap, "wrap");
+        assert.equal(style(".fft-actions").flexShrink, "0");
+        assert.equal(style("#fftActiveChips").flexWrap, "wrap");
+        assert(document.querySelector("#fftStage + .fft-telemetry > #fftMarkerHud + #fftSummary"));
+        const height = style(".fft-telemetry").flexBasis;
+        assert.notEqual(height, "auto");
+        document.getElementById("fftMarkerHud").hidden = false;
+        assert.equal(style(".fft-telemetry").flexBasis, height);
+        assert.equal(style("#fftSummary").display, "none");
+        assert.notEqual(style("#fftMarkerHud").position, "absolute");
     } finally {
         view.close();
     }
