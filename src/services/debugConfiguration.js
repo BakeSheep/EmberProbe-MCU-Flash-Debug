@@ -120,6 +120,13 @@ function validateDebugConfiguration(config, folder) {
     Object.assign(result, normalizeDebugImages(result, result.cwd || folder.uri.fsPath));
     if (result.runToEntryPoint !== undefined && typeof result.runToEntryPoint !== "string")
         throw new Error("runToEntryPoint must be a string");
+    if (result.postDownloadReset !== undefined && typeof result.postDownloadReset !== "boolean")
+        throw new Error("postDownloadReset must be a boolean");
+    if (
+        result.entryBreakpointType !== undefined &&
+        !["auto", "hardware", "software"].includes(result.entryBreakpointType)
+    )
+        throw new Error("entryBreakpointType must be auto, hardware, or software");
     // Keep null absent so resolveRtos can fall back to the workspace setting.
     if (result.rtos !== undefined && result.rtos !== null) result.rtos = normalizeRtos(result.rtos);
     if (
@@ -138,6 +145,7 @@ function validateDebugConfiguration(config, folder) {
     delete result.__emberprobeAllowHighRtt;
     delete result.__emberprobeBackendKind;
     delete result.__emberprobeFlashBounds;
+    delete result.__emberprobeRamImage;
     delete result.__emberprobeNativeDebug;
     delete result.__emberprobeNativeElfSha256;
     return result;

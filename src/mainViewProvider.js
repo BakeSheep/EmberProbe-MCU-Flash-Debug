@@ -209,6 +209,7 @@ class MainViewProvider {
         this._cubemxConfiguration = services.cubemxConfiguration;
         this._cubemxService = services.cubemxService;
         this._flashService = services.flashService;
+        this._deploymentController = services.deploymentController;
         this._faultService = services.faultService;
         this._elfService = services.elfService;
         this._openOcdStatusService = services.openOcdStatusService;
@@ -487,6 +488,9 @@ class MainViewProvider {
         this.commandHandlers["mcu-vscode.switchWorkspaceSvd"] = () => this._svdManager.switchBinding();
         this.commandHandlers["mcu-vscode.debug"] = (...args) => this.debugLaunch.start(...args);
         this.commandHandlers["mcu-vscode.download"] = (resource) => runDownload(this, vscode, resource);
+        this.commandHandlers["mcu-vscode.previewDeployment"] = () => this._deploymentController.previewActivePlan();
+        this.commandHandlers["mcu-vscode.deploymentWizard"] = () => this._deploymentController.runWizard();
+        this.commandHandlers["mcu-vscode.openDeploymentConfig"] = () => this._deploymentController.openConfig();
         this.commandHandlers["mcu-vscode.startRtt"] = async () => this._rttTerminals.startCommand();
         this.commandHandlers["mcu-vscode.stopRtt"] = async () => this._rttTerminals.stopCommand();
         this.commandHandlers["mcu-vscode.showRttTerminals"] = async () => this._rttTerminals.showTerminals();
@@ -1199,6 +1203,7 @@ class MainViewProvider {
         this.debugLaunch.gdbWarmup?.dispose();
         this._connectedProbes.stopMonitor();
         this._memoryAnalysisController?.dispose();
+        this._deploymentController?.dispose();
         this._cubemxService.cancel();
         this._elfService.invalidate();
         if (this._shutdownPromise) return this._shutdownPromise;

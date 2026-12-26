@@ -170,6 +170,7 @@ Webview 不再按后端名称做 `if/else` 分支，而是消费宿主推送的�
 - `configuration.js` 与 `modernView.js`：区分未声明（`null`）与显式声明的 `configFields`（含空数组或省略 `debugger` 字段），支持 `hideDebuggerRow`、通过 `BackendRouter.handleConfigCommand` 派发的自定义配置按钮，以及结构化阻塞提示按钮（`action: { labelKey?, label?, command }`）；新后端无需修改侧栏表单或 `MainViewProvider` 命令表。
 - `probeCard.js`：原生支持 `usb`/`wireless`/`wifi`/`serial`/`info` 图标与声明式 `cardActions`，动作提交经由宿主 `ConnectedProbes.runCardAction` 校验。
 - `writeList.js` 与 `rtos.js`：依据 `liveStatus.noWriteHaltRisk` / `requiresAlignedWordWrite` 控制写入暂停风险图标与 32 位对齐写入提示，依据 `capabilities.rtos` 控制 RTOS 面板可用性。
+- `bootloaderView.js` 与 `DeploymentController`：多镜像与片外 `.stldr` 能力在 `contract.js` / `router.js` 中分别声明为 `flashDeployment`（需 `facets.flash.download` + `prepareDeploymentIdentity`，通过 `hasFlashDeploymentFacet` 门禁）与 `externalFlash`（额外需 `supportsExternalDeployment: true` + `checkExternalLoader`，通过 `hasExternalFlashFacet` 门禁）。`openocd` 同时支持两项，`probe-rs` 仅支持片内 `flashDeployment`、`externalFlash` 返回 `unsupported`（原因 `deployment.externalBackend`，恢复动作 `switchToOpenOcd`），`near-dap`、`xrdap`、`external-gdb` 两项均返回 `unsupported`。侧栏 `bootloaderView.js` 仅消费 `backendStatus.capabilities`，不按后端名分支。
 - `samplingSpeedControl.js` 与 `liveWatch/renderer.js`：根据 `limits` 动态更新滑块与频率边界，根据 `activeBackend`（`showBadge`）、`telemetryMetrics`（含 `inline: true` 指标）与 `watchLimitNotice` 展示速率条与槽位限制提示。
 
 ## 验证边界

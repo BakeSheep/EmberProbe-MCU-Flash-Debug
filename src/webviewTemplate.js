@@ -37,6 +37,7 @@ const PAGE_PRELUDE = {
         "chipView.js",
         "probeCard.js",
         "memoryView.js",
+        "bootloaderView.js",
         "openocdCard.js",
         "peripherals.js",
         "rtt.js",

@@ -696,8 +696,22 @@ class EmberDebugSession extends DebugSession {
         }
         const entry = this.config.runToEntryPoint;
         if (entry) {
+            const bpType = this.config.entryBreakpointType || "auto";
+            const useHardware =
+                bpType === "hardware" ||
+                (bpType === "auto" && (this.config.loadFiles?.length === 0 || this.config.postDownloadReset === false));
             try {
-                const result = await this.mi.command(`-break-insert -t ${quote(entry)}`);
+                let result;
+                if (useHardware) {
+                    try {
+                        result = await this.mi.command(`-break-insert -t -h ${quote(entry)}`);
+                    } catch (hwError) {
+                        if (bpType === "hardware") throw hwError;
+                        result = await this.mi.command(`-break-insert -t ${quote(entry)}`);
+                    }
+                } else {
+                    result = await this.mi.command(`-break-insert -t ${quote(entry)}`);
+                }
                 this.entryBreakpoint = result.bkpt.number;
             } catch (error) {
                 this.sendEvent(new OutputEvent(`Cannot stop at ${entry}: ${error.message}\n`, "stderr"));
@@ -789,9 +803,11 @@ class EmberDebugSession extends DebugSession {
             trace?.phase("reset");
             const download = await this.debugImages.download(executableStamp);
             trace?.phase("download", download);
-            // Reload the reset vector after downloading the firmware.
-            await this.mi.command(`-interpreter-exec console ${quote("monitor reset halt")}`);
-            trace?.phase("postDownloadReset");
+            if (this.config.postDownloadReset !== false) {
+                // Reload the reset vector after downloading the firmware.
+                await this.mi.command(`-interpreter-exec console ${quote("monitor reset halt")}`);
+                trace?.phase("postDownloadReset");
+            }
             await this.reportFirmware(download, executableStamp);
         }
         await this.debugImages.hooks(attach ? "postAttachCommands" : "postLaunchCommands");

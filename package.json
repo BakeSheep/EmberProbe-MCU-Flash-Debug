@@ -814,8 +814,57 @@
             "default": false,
             "description": "烧录前先运行 CMake 编译。优先调用 CMake Tools 的 cmake.build，否则查找 CMakeCache.txt 并执行 cmake --build。编译失败或工作区未受信任时取消烧录。 / Run a CMake build before flashing. Prefers CMake Tools cmake.build; otherwise locates CMakeCache.txt and runs cmake --build. Aborts flashing if the build fails or the workspace is untrusted.",
             "order": 1
+          },
+          "emberprobe.trustedExternalFlash": {
+            "type": "array",
+            "default": [],
+            "scope": "machine",
+            "description": "本机已信任的片外 Flash 加载器（.stldr）列表，按文件 SHA-256 与 Flash 基址/容量校验，可选绑定目标芯片 UID。仅从用户级设置读取，工作区设置与 Agent 不可修改。 / Machine-scoped list of trusted external Flash loaders (.stldr), verified by file SHA-256 and Flash base/size with optional target chip UID binding. Read from User settings only; workspace settings and Agents cannot modify it.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "sha256",
+                "base",
+                "size"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-fA-F]{64}$"
+                },
+                "base": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                },
+                "size": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 4294967295
+                },
+                "uid": {
+                  "type": "string",
+                  "pattern": "^[0-9a-fA-F]{24}$"
+                }
+              }
+            },
+            "order": 2
           }
         }
+      }
+    ],
+    "jsonValidation": [
+      {
+        "fileMatch": "/.vscode/emberprobe.json",
+        "url": "./resources/deployment.schema.json"
+      },
+      {
+        "fileMatch": "/emberprobe.json",
+        "url": "./resources/deployment.schema.json"
       }
     ],
     "debuggers": [
@@ -879,6 +928,21 @@
                 "type": "string",
                 "default": "main",
                 "description": "Launch/restart entry point; empty keeps the target halted."
+              },
+              "postDownloadReset": {
+                "type": "boolean",
+                "default": true,
+                "description": "Reset and halt the target after GDB downloads the image. Set false for RAM-direct debugging so loaded RAM contents are preserved."
+              },
+              "entryBreakpointType": {
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "hardware",
+                  "software"
+                ],
+                "default": "auto",
+                "description": "Breakpoint mode for runToEntryPoint. auto uses a hardware breakpoint when loadFiles is [] or postDownloadReset is false (useful across Bootloader handoff and external XIP Flash)."
               },
               "sourceFileMap": {
                 "type": "object",
@@ -1506,6 +1570,7 @@
     "native/vendor/libwdi/COPYING-LGPL",
     "dist/debugAdapter.js",
     "dist/svdWorker.js",
+    "resources/deployment.schema.json",
     "resources/openocd-targets-manifest.json",
     "native/openocd/0001-emberprobe-read-scatter.patch",
     "native/openocd/0003-stm32c5x-target.patch",

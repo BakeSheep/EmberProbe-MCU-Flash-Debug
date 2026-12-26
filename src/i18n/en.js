@@ -3,6 +3,7 @@
 const fft = require("./fft");
 const nearDap = require("./nearDap");
 const preFlashBuild = require("./preFlashBuild");
+const deployment = require("./deployment");
 
 module.exports = Object.freeze({
     "sb.dataWrite": "Break on Value Change",
@@ -1489,5 +1490,6 @@ module.exports = Object.freeze({
     "err.BACKEND_BLOCKED": "The active hardware backend is not ready for this operation.",
     "err.BACKEND_NOT_FOUND": "The requested hardware backend is not available.",
     "err.ENDPOINT_INVALID": "The debug probe endpoint address is invalid.",
-    ...nearDap.en
+    ...nearDap.en,
+    ...deployment.en
 });

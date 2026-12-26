@@ -43,7 +43,7 @@ class NativeFlashService {
         this.createProcess = createProcess;
     }
 
-    async withPlan({ cwd, elf, elfSha256, assertActive, onProgress, signal }, use) {
+    async withPlan({ cwd, elf, elfSha256, expectedImageBytes = undefined, assertActive, onProgress, signal }, use) {
         signal?.throwIfAborted();
         const config = this.getConfig();
         const key = nativeFlashLimit(config.probeRsChip, config.probeRsTargetDescription, config.transport);
@@ -100,7 +100,8 @@ class NativeFlashService {
                 !SHA256.test(plan.algorithmSha256) ||
                 !Number.isInteger(plan.imageBytes) ||
                 plan.imageBytes <= 0 ||
-                plan.imageBytes > maxBytes
+                plan.imageBytes > maxBytes ||
+                (Number.isInteger(expectedImageBytes) && plan.imageBytes !== expectedImageBytes)
             )
                 throw failure("PROBE_RS_PROTOCOL_ERROR", "Invalid native Flash plan");
             current();

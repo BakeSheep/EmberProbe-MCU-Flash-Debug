@@ -16,6 +16,8 @@
 | 芯片信息 | ✓ | ✓ | CPUID 不能唯一确定型号。器件 ID、UID 和容量视芯片而定 |
 | 独立目标控制 | ✓ | × | 芯片面板暂停、继续和复位。调试会话内均可暂停、继续 |
 | 烧录 | ✓ | ✓ | 镜像须落在 Flash Bank 或算法覆盖范围内 |
+| 片内 Bootloader / 多镜像 | ✓ | ✓ | Cortex-M 通用方案；OpenOCD 运行时按真实扇区表保护 Bootloader，probe-rs 仅支持单核片内；明细见 [OpenOCD 分系列表](debug-openocd.md#bootloader-与片外-stldr-支持) |
+| 片外 Flash（`.stldr`） | ✓ | × | 依赖 OpenOCD `stldr` 驱动与 Cortex-M SRAM 工作区，适用任意 `.stldr` 加载器，详见 [OpenOCD 分系列表](debug-openocd.md#bootloader-与片外-stldr-支持) |
 | 独立校验 | ✓ | ✓ | OpenOCD 可能短暂停核，probe-rs 要求有匹配的烧录算法 |
 | 启动调试 | ✓ | ✓ | F5 默认下载，`loadFiles: []` 跳过下载 |
 | 附加调试 | ✓ | ✓ | 不下载。probe-rs 要求 ELF 与目标内容一致 |

@@ -1,17 +1,42 @@
 # OpenOCD 调试功能分系列表
 
-[调试功能总表](debug-compatibility.md) · [probe-rs 分系列表](debug-probe-rs.md)
+[调试功能总表](debug-compatibility.md) · [probe-rs 分系列表](debug-probe-rs.md) · [Bootloader 与片外 `.stldr` 支持](#bootloader-与片外-stldr-支持) · [烧录与调试启动设计](flash-and-debug.md)
 
 **✓** 预计支持　**△** 需额外配置　**部分** 仅部分型号支持　**×** 不支持。仅评估内置配置，未做实板验证。
 
 - **配置** 为目标脚本数。**识别** 指工程自动匹配，× 仍可手选。
-- **烧录** 双标记依次为芯片目标 / 板型或料号目标。✓¹ 仅指片内 Flash。**校验** 需地址已映射且可读，可能短暂停核。
+- **烧录** 双标记依次为芯片目标 / 板型或料号目标。✓¹ 仅指片内 Flash（不含 `.stldr` 片外加载器）。**校验** 需地址已映射且可读，可能短暂停核。
 - **信息** 中 C 为 CPUID，I 为器件 ID，U 为 UID，S 为容量。**控制** 指会话外的芯片控制，依赖身份回读。
 - 多核共享组禁用采样和 RTT，变量及外设仅在暂停时访问。
 
 ## 厂商索引
 
-[ST](#st) · [兆易创新 GigaDevice](#兆易创新-gigadevice) · [极海 Geehy](#极海-geehy) · [雅特力 Artery](#雅特力-artery) · [沁恒 WCH](#沁恒-wch) · [Nordic](#nordic) · [Raspberry Pi](#raspberry-pi) · [TI](#ti) · [NXP](#nxp) · [Microchip](#microchip) · [Silicon Labs](#silicon-labs) · [Renesas](#renesas) · [Analog Devices](#analog-devices) · [Bouffalo Lab](#bouffalo-lab) · [Holtek](#holtek) · [Infineon](#infineon) · [Milandr](#milandr) · [NIIET](#niiet) · [Nuvoton](#nuvoton) · [Qorvo](#qorvo) · [QuickLogic](#quicklogic) · [Realtek](#realtek) · [XMOS](#xmos) · [onsemi](#onsemi) · [乐鑫 Espressif](#乐鑫-espressif) · [先楫 HPMicro](#先楫-hpmicro) · [SiFive](#sifive) · [华芯微特 Synwit](#华芯微特-synwit)
+[Bootloader 与片外 `.stldr` 支持](#bootloader-与片外-stldr-支持) · [ST](#st) · [兆易创新 GigaDevice](#兆易创新-gigadevice) · [极海 Geehy](#极海-geehy) · [雅特力 Artery](#雅特力-artery) · [沁恒 WCH](#沁恒-wch) · [Nordic](#nordic) · [Raspberry Pi](#raspberry-pi) · [TI](#ti) · [NXP](#nxp) · [Microchip](#microchip) · [Silicon Labs](#silicon-labs) · [Renesas](#renesas) · [Analog Devices](#analog-devices) · [Bouffalo Lab](#bouffalo-lab) · [Holtek](#holtek) · [Infineon](#infineon) · [Milandr](#milandr) · [NIIET](#niiet) · [Nuvoton](#nuvoton) · [Qorvo](#qorvo) · [QuickLogic](#quicklogic) · [Realtek](#realtek) · [XMOS](#xmos) · [onsemi](#onsemi) · [乐鑫 Espressif](#乐鑫-espressif) · [先楫 HPMicro](#先楫-hpmicro) · [SiFive](#sifive) · [华芯微特 Synwit](#华芯微特-synwit)
+
+## Bootloader 与片外 `.stldr` 支持
+
+Bootloader / 多镜像部署不再维护芯片白名单，而是在解耦后端 SPI（[硬件后端架构](hardware-backends.md)）中以 `flashDeployment`（片内多镜像）和 `externalFlash`（片外 `.stldr`）两项能力独立声明，并在 OpenOCD 运行时按目标真实扇区表和 `stldr` 驱动能力执行保护与烧录。下表汇总本页 28 个厂商、165 个 OpenOCD 小系列的适用范围（与本页其余列一致，**基于内置配置静态核查与 Linux 内置 OpenOCD 离线测试，尚未完成实板 HIL 验收**）：
+
+### 芯片分类支持矩阵
+
+| 类别与覆盖系列（对应下表 165 个小系列） | 架构 | 片内 Bootloader (`flashDeployment`) | 片外 `.stldr` (`externalFlash`) | 条件与限制 |
+| --- | :---: | :---: | :---: | --- |
+| **具备内置 Flash Bank 的 Cortex-M 系列**（ST 除 N6 外的 25 个系列、GD32 ARM、APM32、AT32、CH32F103、Nordic nRF、RP2040 / RP2350 Cortex-M、TI ARM 除 CC2538、NXP Kinetis / LPC / S32K、Microchip SAM 除 SAML1x、Silicon Labs、ADI ADuCM / MAX326xx、Holtek HT32F4、Infineon FM3 / 指定 FM4 / PSoC / XMC、Milandr / NIIET / Nuvoton / Qorvo / XMOS / onsemi / Synwit） | Cortex-M | ✓（部分系列同下表「烧录」列） | △ | 片内更新在 OpenOCD 中通过 `flash probe` + `flash info <bank> sectors` 按真实扇区表执行保护，无扇区表时 Fail-Safe 拒绝；片外需提供匹配板卡总线与引脚的 ARM `.stldr` 且片内具备足够 SRAM work-area；支持混合部署（片内 Bootloader + 片外应用） |
+| **无片内 Flash Bank 的 Cortex-M 系列**（STM32N6、CC2538、SAML1x、S7G2、TLE987x、EOS S3、RTL872xD，以及未声明 Bank 的通用 `fm4.cfg` / `cc32xx.cfg` / `lpc18xx.cfg`） | Cortex-M | × | △ | 无内置片内 Flash Bank，无法执行片内烧录；典型如 STM32N6 等纯外部启动芯片，经非 HLA 探针接入并配置匹配的 `.stldr` 与 SRAM work-area 后可用于片外部署 |
+| **RV32 系列**（GD32VF103、BL602 / 616 / 702 / 702L、HPM5100 / 5300 / 5E00 / 6200 / 6300 / 6700 / 6800 / 6E00、FE310、ESP32-C2 / C3 / C6 / H2 及 RP2350 RV32 模式） | RV32 | × | × | 合成片内 ELF 固定为 `EM_ARM`，`ramDirectLoad` 写 Cortex-M `VTOR (0xE000ED08)` / `$sp` / `$pc`，且 OpenOCD `stldr` 驱动仅支持 ARM Thumb 调用约定；HPM XPI / HiFive1 `fespi` / BL602 / GD32VF103 请使用常规单镜像烧录 |
+| **Xtensa 系列**（ESP32 / ESP32-S2 / ESP32-S3） | Xtensa | × | × | 无内置 Flash Bank，且架构不兼容 `EM_ARM` / OpenOCD `stldr` |
+
+### 片外 Flash 路径对比：内置预设 / 板级驱动 vs 通用 `.stldr`
+
+- **内置 `openocdFlashPreset` / 专用驱动**：仅覆盖下表标注的固定系列——ST `F4 / F7 / G4 / H7 / L4`（`QUADSPI` / `OCTOSPI1` / `OCTOSPI2`）、ADI `MAX32690`（`max32_qspi`，默认固定 1.8 V）、NXP `LPC1850 / LPC4350 / LPC4370`（`_spifi.cfg`）以及 `STM3210E-EVAL` / `Diolan LPC4350` 的 CFI NOR；其中 QSPI/OSPI 预设仍要求板级先行初始化外设时钟与引脚。
+- **通用 `.stldr` 方案（内置 OpenOCD `782e24ef5` 已包含上游 `stldr` 驱动 `e83d622b1`）**：由 `.stldr` 自身的 `Init()` 完成控制器时钟与引脚初始化，通用支持任意 QSPI / OSPI / XSPI / FMC 片外 Flash（如 W25Q128、MX25L256 等任意颗粒、任意基址与容量、最多 10 组非等长扇区、可重定位与固定地址加载器、有/无 `Read` 导出），适用于 `STM32H7` / `STM32H7RS` / `STM32N6` / `STM32F4` / `F7` / `G4` / `L4` / `U5` / `H5` 及任意具备标准 ARM `.stldr` 的 Cortex-M 平台。外部 OpenOCD 会在运行时通过 `stldr set_loader` 动态探测支持情况。
+
+### 后端能力声明与附加硬件约束
+
+- **解耦后端能力矩阵**：`openocd` 同时声明 `flashDeployment: available` 与 `externalFlash: available`；`probe-rs` 仅声明 `flashDeployment: available`（单核 Cortex-M 片内多镜像），`externalFlash: unsupported`；`near-dap`、`xrdap`、`external-gdb` 当前两项均为 `unsupported`。
+- **芯片 UID 信任绑定**：片外 `.stldr` 在用户设置 `emberprobe.trustedExternalFlash` 中可选绑定 96 位芯片 UID，仅下表「信息」列带 **`U`** 的系列支持运行时 UID 核验（STM32 多数系列、GD32F10x / F1x0 / F30x / F3x0、AT32F403A / 407 / 435 / 437）；无 `U` 标记的系列仍可使用本机 SHA-256 信任，但不支持 UID 绑定。
+- **探针与接口约束**：`STM32C5`、`STM32N6` 等依赖直接 MEM-AP 访问的目标不可使用 `stlink-hla.cfg`，需选用 `stlink.cfg`（dapdirect SWD）、CMSIS-DAP 或 J-Link。
+- **RAM 直载调试（`ramDirectLoad`）**：依赖 Cortex-M `VTOR`（`0xE000ED08`）、`$sp`、`$pc` 初始化，并自动检测镜像与默认 OpenOCD 工作区（`0x20000000`）的重叠风险。
 
 ## ST
 
@@ -44,7 +69,7 @@
 | STM32 无线 | STM32WL | Cortex-M | 1 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | △ | ✓ CIUS | ✓ | 部分 |
 | BlueNRG | BlueNRG-x | Cortex-M | 1 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | × | ✓ C | ✓ | × |
 
-¹ STM3210E-EVAL 的外部 CFI NOR 位于 `0x64000000`。F4、F7、G4、H7、L4 外部烧录可通过 `emberprobe.openocdFlashPreset` 预设启用 `QUADSPI`（`0x90000000`）。H7、L4 还可选 `OCTOSPI1`（`0x90000000`）或 `OCTOSPI2`（`0x70000000`），H7 另有 `dual_bank` 组合。外部 Flash 仍需板级引脚/时钟初始化。BlueNRG 仅自动匹配 `BlueNRG-1/2/LP/LPS/LPF`，不含 `STM32WB0x`。
+¹ STM3210E-EVAL 的外部 CFI NOR 位于 `0x64000000`。F4、F7、G4、H7、L4 外部烧录可通过 `emberprobe.openocdFlashPreset` 预设启用 `QUADSPI`（`0x90000000`）。H7、L4 还可选 `OCTOSPI1`（`0x90000000`）或 `OCTOSPI2`（`0x70000000`），H7 另有 `dual_bank` 组合，此类预设仍需板级引脚/时钟初始化。若使用外部 `.stldr` 加载器（不限 STM32 系列、QSPI/OSPI/XSPI/FMC 或颗粒型号，含纯片外启动的 STM32N6），见上方 [Bootloader 与片外 `.stldr` 支持](#bootloader-与片外-stldr-支持)。BlueNRG 仅自动匹配 `BlueNRG-1/2/LP/LPS/LPF`，不含 `STM32WB0x`。
 
 [probe-rs 明细](debug-probe-rs.md#st)
 

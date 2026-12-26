@@ -300,6 +300,20 @@ async function run() {
         const sidebarView = webviewHost._views.get("mcu-vscode.mainView");
         await waitFor(() => sidebarView.sockets.size === 0, "Sidebar socket did not close");
         await sidebarView.handle.webview.postMessage({ type: "connectedProbes", probes: [] });
+        const pendingDeployment = {
+            type: "deploymentState",
+            enabled: true,
+            activeProfileId: "internal-app",
+            activeMode: "internal",
+            profiles: [{ id: "internal-app", extraImageCount: 1 }],
+            storageBars: [
+                {
+                    kind: "internal",
+                    partitionIssue: { key: "deployment.singleSector", params: { item: "STM32H750VB" } }
+                }
+            ]
+        };
+        await sidebarView.handle.webview.postMessage(pendingDeployment);
         const delivered = await sidebarView.handle.webview.postMessage({
             type: "svdStatus",
             state: "configured",
@@ -311,10 +325,12 @@ async function run() {
         const reconnectedTheme = await ws.nextMessage();
         assert.strictEqual(reconnectedTheme.kind, "theme");
         const until = Date.now() + 4000;
-        let flushed;
+        let flushed, restoredDeployment;
         do {
             flushed = await ws.nextMessage(Math.max(1, until - Date.now()));
+            if (flushed.data?.type === "deploymentState" && flushed.data.enabled) restoredDeployment = flushed.data;
         } while (flushed.data?.path !== "/mock/device.svd" && Date.now() < until);
+        assert.deepStrictEqual(restoredDeployment, pendingDeployment);
         assert.strictEqual(flushed.data?.path, "/mock/device.svd");
         assert.strictEqual(flushed.kind, "message");
         assert.strictEqual(flushed.data.type, "svdStatus");

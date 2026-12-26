@@ -3,6 +3,8 @@
 const {
     HARDWARE_FEATURES,
     hasCompleteAgentFlashFacet,
+    hasFlashDeploymentFacet,
+    hasExternalFlashFacet,
     DEFAULT_SAMPLING_LIMITS,
     assertBackendSessionCurrent,
     backendError,
@@ -47,6 +49,8 @@ const OPERATIONS = {
     sampling: ["sampling", "prepareOptions", "createSession"],
     flash: ["flash", "download"],
     flashVerify: ["flash", "download"],
+    flashDeployment: ["flash", "download", "prepareDeploymentIdentity"],
+    externalFlash: ["flash", "download", "prepareDeploymentIdentity"],
     debug: ["debug", "createServer"],
     attachDebug: ["debug", "createServer"],
     rtt: ["rtt", "createTransport"],
@@ -428,6 +432,8 @@ class BackendRouter {
         if (feature === "flashVerify" || (feature === "flash" && context.agent)) {
             if (!hasCompleteAgentFlashFacet(facet)) supported = false;
         }
+        if (feature === "flashDeployment" && !hasFlashDeploymentFacet(facet)) supported = false;
+        if (feature === "externalFlash" && !hasExternalFlashFacet(facet)) supported = false;
         if (
             feature === "targetControl" &&
             typeof backend.connectionIdentity !== "function" &&

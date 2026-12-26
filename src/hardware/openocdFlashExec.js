@@ -12,6 +12,7 @@ const {
 } = require("./openocdFlash");
 const { withTargetCheck } = require("../chip/targetIdentity");
 const { imageRanges } = require("../services/flashImageBounds");
+const { buildDeploymentOpenOcdCommands } = require("../deployment/openocdScript");
 
 const PRESERVE_WORK_AREA_CMD = "foreach _ep_target [target names] { $_ep_target configure -work-area-backup 1 }";
 
@@ -32,13 +33,17 @@ function buildOpenOcdProgramCommands(
     { skipWorkAreaBackup = false, launch = null } = {}
 ) {
     assertFlashTarget(launch?.executable, target);
+    if (connection.deploymentStaged) {
+        return buildDeploymentOpenOcdCommands(connection.deploymentStaged, target, connection);
+    }
     const word = quoteTclWord(snapshot.replace(/\\/g, "/"));
     const verifiedBridged = isVerifiedBridgedTcp(connection, launch);
     const omitWorkAreaBackup =
         verifiedBridged && (skipWorkAreaBackup === true || connection.skipWorkAreaBackup === true);
+    const speedKhz = connection.ramIssue ? 0 : flashSpeedKhz(connection, launch);
     const programCmd = buildFlashProgramCommand(
         word,
-        flashSpeedKhz(connection, launch),
+        speedKhz,
         requiresFlashBounds(target) ? imageRanges({ file: snapshot }) : undefined,
         {
             explicitSpeed: Number(connection.adapterSpeedKhz) > 0,

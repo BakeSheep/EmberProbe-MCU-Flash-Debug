@@ -119,6 +119,8 @@ function activate(context) {
             if (event.affectsConfiguration("emberprobe.samplingArchiveMaxMiB")) provider.samplingArchiveConfigurationChanged();
             if (event.affectsConfiguration("emberprobe.rtt")) provider.rttConfigurationChanged();
             if (["cubemxPath", "cubemx2Path"].some(key => event.affectsConfiguration("emberprobe." + key))) provider.refreshCubeMxStatus().catch(console.error);
+            if (event.affectsConfiguration("emberprobe.trustedExternalFlash"))
+                provider._deploymentController?.refresh().catch(console.error);
             if (event.affectsConfiguration("emberprobe.openocdPath")) {
                 openocdChecker.resetCache();
                 if (usesOpenOcdEnv()) provider.refreshOpenOcdStatus(true);
@@ -128,12 +130,14 @@ function activate(context) {
             await provider.stopAgentBridge().catch(() => {});
             provider._syncAgentBridge().catch(console.error);
             provider.legacySkillsCleanup().refresh().catch(console.error);
+            provider._deploymentController?.refresh().catch(console.error);
             provider.mcpConfigurationChanged();
         }),
         vscode.workspace.onDidGrantWorkspaceTrust(() => {
             provider.debugLaunch.scheduleGdbWarmup();
             provider._syncAgentBridge().catch(console.error);
             provider.legacySkillsCleanup().refresh().catch(console.error);
+            provider._deploymentController?.refresh().catch(console.error);
             provider.mcpConfigurationChanged();
         }),
         {

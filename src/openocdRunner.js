@@ -134,7 +134,7 @@ function parseLine(line) {
     // OpenOCD prints "shutdown command invoked" on failure too, so completion is judged only by the exit code. "Info :
     // Unable to ..." may just be a normal hint such as a speed reduction; non-Info lines still match common failure
     // patterns.
-    if ((match = clean.match(/^EP_FLASH_BOUNDS_ERROR\s+(.+)$/)))
+    if ((match = clean.match(/^EP_(?:FLASH_BOUNDS|BOOTLOADER_GUARD)_ERROR\s+(.+)$/)))
         return { stage: "error", level: "error", message: match[1] };
     const isInfo = /\bInfo\s*:/i.test(clean);
     if (
@@ -187,6 +187,46 @@ function acquireTerminal(vscode) {
     });
     return { terminal: sharedTerminal, writeEmitter, signal: close.signal, created: true };
 }
+function verifyDeploymentCompletion(options, rawTail) {
+    if (!options.deploymentStaged) return null;
+    const verifiedDeployment =
+        rawTail.some((line) => /^\s*EP_DEPLOYMENT_OK\s*$/.test(line)) &&
+        rawTail.some((line) => /\*\*\s*Verified OK\s*\*\*/i.test(line)) &&
+        rawTail.some((line) => /^\s*EP_FLASH_STAGE=reset_run\s*$/.test(line));
+    if (verifiedDeployment) return null;
+    return Object.assign(new Error("Deployment finished without verified reset confirmation"), {
+        code: "DEPLOYMENT_UNVERIFIED",
+        i18nKey: "deployment.unverified",
+        retryable: false,
+        details: {
+            ...connectionDetails(options),
+            openocdTail: rawTail.slice(-12).map((line) => line.slice(0, 500))
+        }
+    });
+}
+
+function printOpenOcdSuccessSummary(print, displayElfPath, stats, options) {
+    const elfName = displayElfPath.split("/").pop() || displayElfPath;
+    print("\r\n\x1b[1;32m✓ 固件下载并校验成功\x1b[0m");
+    print(`  固件 ${elfName}`);
+    const chipLine = [stats.chip, stats.deviceId].filter(Boolean).join(" · ");
+    if (chipLine) print(`  芯片 ${chipLine}`);
+    if (stats.flashSize) print(`  Flash 容量 ${stats.flashSize}`);
+    if (stats.probe) print(`  探针 ${stats.probe}`);
+    if (stats.clock) print(`  时钟 ${stats.clock}`);
+    if (stats.flashClock)
+        print(`  烧录时钟 ${stats.fallback ? `${stats.flashClock} 未通过，已降速重烧` : stats.flashClock}`);
+    if (stats.wrote)
+        print(
+            `  写入 ${stats.wrote.bytes} bytes，耗时 ${stats.wrote.seconds}s${stats.wrote.speed ? `（${stats.wrote.speed}）` : ""}`
+        );
+    if (stats.verified)
+        print(
+            `  校验 ${stats.verified.bytes} bytes，耗时 ${stats.verified.seconds}s${stats.verified.speed ? `（${stats.verified.speed}）` : ""}`
+        );
+    print(`  目标 ${options.target} · 探针配置 ${options.probeDisplay || options.probe}`);
+}
+
 function runOpenOcd(vscode, options, onProgress) {
     if (sharedChild && sharedChild.exitCode == null && sharedChild.signalCode == null) {
         return Promise.reject(
@@ -201,8 +241,10 @@ function runOpenOcd(vscode, options, onProgress) {
     if (!isSafeCfg(options.probe) || !isSafeCfg(options.target)) {
         return Promise.reject(new Error(`非法的 OpenOCD 配置名：${options.probe} / ${options.target}`));
     }
-    const elfPath = options.elf.replace(/\\/g, "/");
-    const displayElfPath = (options.originalElf || elfPath).replace(/\\/g, "/").replace(/[\x00-\x1f\x7f-\x9f]/g, " ");
+    const elfPath = String(options.elf || "").replace(/\\/g, "/");
+    const displayElfPath = String(options.originalElf || options.deploymentDisplayName || elfPath)
+        .replace(/\\/g, "/")
+        .replace(/[\x00-\x1f\x7f-\x9f]/g, " ");
     // ELF paths containing spaces must be quoted, or OpenOCD's Tcl parser splits them into several arguments
     let launch;
     let invocation;
@@ -423,25 +465,13 @@ function runOpenOcd(vscode, options, onProgress) {
                 return;
             }
             if (code === 0) {
-                const elfName = displayElfPath.split("/").pop() || displayElfPath;
-                print("\r\n\x1b[1;32m✓ 固件下载并校验成功\x1b[0m");
-                print(`  固件 ${elfName}`);
-                const chipLine = [stats.chip, stats.deviceId].filter(Boolean).join(" · ");
-                if (chipLine) print(`  芯片 ${chipLine}`);
-                if (stats.flashSize) print(`  Flash 容量 ${stats.flashSize}`);
-                if (stats.probe) print(`  探针 ${stats.probe}`);
-                if (stats.clock) print(`  时钟 ${stats.clock}`);
-                if (stats.flashClock)
-                    print(`  烧录时钟 ${stats.fallback ? `${stats.flashClock} 未通过，已降速重烧` : stats.flashClock}`);
-                if (stats.wrote)
-                    print(
-                        `  写入 ${stats.wrote.bytes} bytes，耗时 ${stats.wrote.seconds}s${stats.wrote.speed ? `（${stats.wrote.speed}）` : ""}`
-                    );
-                if (stats.verified)
-                    print(
-                        `  校验 ${stats.verified.bytes} bytes，耗时 ${stats.verified.seconds}s${stats.verified.speed ? `（${stats.verified.speed}）` : ""}`
-                    );
-                print(`  目标 ${options.target} · 探针配置 ${options.probeDisplay || options.probe}`);
+                const unverified = verifyDeploymentCompletion(options, rawTail);
+                if (unverified) {
+                    print(`\r\n\x1b[1;31m✗ ${unverified.message}\x1b[0m`);
+                    reject(unverified);
+                    return;
+                }
+                printOpenOcdSuccessSummary(print, displayElfPath, stats, options);
                 onProgress({ stage: "done", level: "success", key: "run.downloadSuccess", message: "下载成功" });
                 resolve({
                     code,
@@ -456,6 +486,7 @@ function runOpenOcd(vscode, options, onProgress) {
                 const diagContext = {
                     ...connectionDetails(options),
                     ...(options.backendKind ? { backendKind: options.backendKind } : {}),
+                    ...(options.ramIssue ? { ramIssue: options.ramIssue } : {}),
                     ...(tcpDrainFilter.hadTcpPeekWouldBlock ? { hadTcpPeekWouldBlock: true } : {})
                 };
                 if (errors.length) {

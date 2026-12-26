@@ -464,6 +464,24 @@ function createVscodeStub({
         assert.strictEqual(host._notices.get("flash", "mcu-vscode.download").key, "msg.debugBusyForDownload");
     });
 
+    await scenario(
+        "Enabling deployment during RTT handoff blocks single-ELF flashing even without a build",
+        async () => {
+            const state = createWorkspaceState({
+                "mcu.elfPath": "/ws/build/app.elf",
+                "mcu.debugger": "stlink.cfg",
+                "mcu.mcuCore": "stm32f4x.cfg"
+            });
+            const { vscode, events } = createVscodeStub({ buildBeforeFlash: false });
+            bindFrontendSettings(vscode, state);
+            const { host } = createDownloadHost({ state, vscode, events });
+            host._deploymentController = { preflightForFlash: async () => null };
+            host._rtt.yieldForRestart = () => state.update("deployment.activeProfileId", "new-profile");
+            await assert.rejects(runDownload(host, vscode), { code: "PROBE_CONFIGURATION_CHANGED" });
+            assert.ok(!events.some(([name]) => name === "flash"));
+        }
+    );
+
     await scenario("runDownload skips build when disabled", async () => {
         const events = [];
         const state = createWorkspaceState({

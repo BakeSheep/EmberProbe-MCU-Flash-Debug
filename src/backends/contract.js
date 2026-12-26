@@ -11,6 +11,8 @@ const HARDWARE_FEATURES = Object.freeze([
     "rtt",
     "flash",
     "flashVerify",
+    "flashDeployment",
+    "externalFlash",
     "debug",
     "attachDebug",
     "multicoreDebug",
@@ -771,8 +773,22 @@ function hasCompleteAgentFlashFacet(facet) {
     );
 }
 
+function hasFlashDeploymentFacet(facet) {
+    return typeof facet?.download === "function" && typeof facet?.prepareDeploymentIdentity === "function";
+}
+
+function hasExternalFlashFacet(facet) {
+    return (
+        hasFlashDeploymentFacet(facet) &&
+        facet?.supportsExternalDeployment === true &&
+        typeof facet?.checkExternalLoader === "function"
+    );
+}
+
 module.exports = {
     hasCompleteAgentFlashFacet,
+    hasFlashDeploymentFacet,
+    hasExternalFlashFacet,
     HARDWARE_FEATURES,
     ACTIVATION_MODES,
     TRANSPORT_KINDS,

@@ -65,6 +65,7 @@ const { RttController } = require("./services/rttController");
 const { RttTerminalService } = require("./services/rttTerminalService");
 const { NativeSamplingService } = require("./services/nativeSamplingService");
 const { SamplingConfiguration } = require("./services/samplingConfiguration");
+const { DeploymentController } = require("./services/deploymentController");
 const { createDefaultBackendRegistry, BackendRouter } = require("./backends");
 
 function activeOperationNames(host, probeCoordinator, debugBridge) {
@@ -642,6 +643,7 @@ function createServices(host, context, { vscode }) {
             peripheralWriteAuthorization.confirmations.clear();
             rttInputAuthorization.confirmations.clear();
             flashAuthorization.confirmations.clear();
+            host._deploymentController?.onBackendChanged();
             host._notices?.clear("config", "mcu-vscode.autoDetect");
         },
         t: (key, params) => host._t(key, params)
@@ -678,6 +680,7 @@ function createServices(host, context, { vscode }) {
         flashAuthorization,
         firmwareRecord,
         flashService: new FlashService(openocdRunner, nativeFlash),
+        deploymentController: new DeploymentController(host, { vscode }),
         faultService: new FaultService(faultInfo, elfSymbols),
         peripheralAccessService,
         svdPeripheralService,

@@ -21,6 +21,7 @@ const {
     writeSegmentElf
 } = require("./flashImageBounds");
 const { debugDownloadTimeoutMs } = require("./debugLifecycle");
+const { deploymentError } = require("../deployment/schema");
 const { inspectElf, MAX_ELF_BYTES } = require("../elfFile");
 const { normalizeFileIdentity } = require("../fileIdentity");
 
@@ -320,6 +321,8 @@ class DebugImages {
         // Hooks can select a different executable through GDB commands or sourced scripts.
         const executable = config.preLaunchCommands?.length ? await this.selectedExecutable() : configured;
         const customExecutable = normalizeFileIdentity(executable) !== normalizeFileIdentity(configured);
+        if (config.__emberprobeRamImage && (!executable || customExecutable))
+            throw deploymentError("deployment.changed");
         if (!executable && config.__emberprobeFlashBounds === true)
             throw debugError("elfRequired", "A valid ELF executable is required");
         const result = executable
@@ -338,7 +341,7 @@ class DebugImages {
             format === "elf" ? inspectExecutableHeader(file, stamp) : undefined
         );
         const snapshotNeeded = headers.map((header, index) => {
-            if (guarded) return true;
+            if (guarded || config.__emberprobeRamImage) return true;
             if (!header?.supportedElf32) return false;
             // Only the load plan needs inspection for a large ordinary ELF. Its non-loadable
             // sections are GDB's concern and do not count against the segment payload budget.
@@ -363,6 +366,24 @@ class DebugImages {
                     const snapshot = await inspectElf(image.file, { snapshot: file });
                     if (executable) assertExecutableStamp(snapshot, headers[index]);
                     plan = elfLoadPlan(file, image.offset);
+                    const ram = config.__emberprobeRamImage;
+                    if (ram) {
+                        if (snapshot.sha256 !== ram.sha256) throw deploymentError("deployment.changed");
+                        const ranges = elfLoadPlanRanges(plan);
+                        const loaded = (address, size) => ranges.some(([a, b]) => a <= address && b >= address + size);
+                        if (
+                            !loaded(ram.address, 8) ||
+                            !loaded(ram.reset, 2) ||
+                            ranges.some(
+                                ([a, b]) =>
+                                    a < 0x20000000 ||
+                                    b > 0x40000000 ||
+                                    b <= a ||
+                                    !plan.segments.some((seg) => a >= seg.loadAddr && b <= seg.loadAddr + seg.size)
+                            )
+                        )
+                            throw deploymentError("deployment.ramImage");
+                    }
                 } else {
                     // The inclusive limit captures at most one extra byte to detect a growing file.
                     await pipeline(
