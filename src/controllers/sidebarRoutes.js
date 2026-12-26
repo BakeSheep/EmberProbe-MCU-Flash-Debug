@@ -52,7 +52,7 @@ async function executeCommand({ host, post }, message) {
     if (result !== false && host._notices.get(area, cmd)?.busy) host._notices.clear(area, cmd);
 }
 
-function initCheck({ host, post, vscode }) {
+function initCheck({ host, post, vscode, view }) {
     host._getMemoryAnalysisController().refresh();
     post({ type: "buildBeforeFlashStatus", enabled: isBuildBeforeFlashEnabled(vscode) });
     host._deploymentController
@@ -69,6 +69,7 @@ function initCheck({ host, post, vscode }) {
     host._connectedProbes.startMonitor();
     // A rebuilt sidebar gets back the notices that are still current.
     host._notices.replay(post);
+    if (view?.visible !== false) host._extensionUpdates?.refresh().catch(console.error);
     host._syncSidebarTarget(post);
     host._syncChipInfo(post);
     host._svdManager.syncStatus().catch((error) => console.error("SVD status check failed:", error.message));

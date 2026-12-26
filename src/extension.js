@@ -81,6 +81,8 @@ function activate(context) {
             await provider.refreshOpenOcdStatus(true);
         }),
         vscode.workspace.onDidChangeConfiguration(event => {
+            if (event.affectsConfiguration("extensions.autoCheckUpdates") && provider._sidebarReady && provider._webviewView?.visible)
+                provider._extensionUpdates.refresh().catch(console.error);
             if (event.affectsConfiguration("editor.mouseWheelZoom")) broadcastWebviewSettings(provider, vscode);
             if (["gdbPath", "armToolchainPath", "armToolchainPrefix", "objdumpPath"].some(
                 key => event.affectsConfiguration("emberprobe." + key)

@@ -644,6 +644,8 @@ module.exports = Object.freeze({
     "sb.resizeHint": "上下拖动调整变量列表高度",
     "sb.resizePeripheralHint": "上下拖动调整外设列表高度",
     "sb.githubRepo": "打开 GitHub 仓库",
+    "sb.extensionUpdate": "EmberProbe v{version} 已发布",
+    "sb.viewUpdate": "查看更新",
     "sb.download": "烧录",
     "sb.footConnecting": "正在连接扩展服务…",
     "sb.extNotConnected": "扩展服务未连接",

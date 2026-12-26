@@ -6,6 +6,11 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 ## [Unreleased]
 
+### 扩展更新 / Extension updates
+
+- VS Code 扩展市场有适用于当前环境的新正式版时，EmberProbe 侧栏会持续显示版本号和「查看更新」按钮。
+- The EmberProbe sidebar shows a persistent **View update** button and version number when a newer compatible stable release is available on the VS Code Marketplace.
+
 ## [0.9.7-beta.1] - 2026-12-25
 
 ### 波形、采样与频谱分析 / Waveforms, sampling, and FFT spectrum analysis

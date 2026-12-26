@@ -35,6 +35,7 @@ const { createAgentRoutes } = require("./services/agentRoutes");
 const { ElfService } = require("./services/elfService");
 const { OpenOcdStatusService } = require("./services/openocdStatusService");
 const { LegacySkillsCleanup } = require("./services/legacySkillsCleanup");
+const { ExtensionUpdates } = require("./services/extensionUpdates");
 const { BridgeRegistry, cleanupStaleEntries } = require("./services/bridgeRegistry");
 const { McpRegistration } = require("./services/mcpRegistration");
 const { ChipInfoService } = require("./services/chipInfoService");
@@ -651,6 +652,7 @@ function createServices(host, context, { vscode }) {
     return {
         ...probe,
         ...sampling,
+        extensionUpdates: new ExtensionUpdates({ vscode, context, notices: () => host._notices }),
         samplingConfiguration: new SamplingConfiguration({ host, vscode }),
         nativeSamplingService: new NativeSamplingService({
             extensionPath: context.extensionPath,

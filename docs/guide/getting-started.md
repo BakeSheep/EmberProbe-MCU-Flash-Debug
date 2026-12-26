@@ -2,6 +2,12 @@
 
 安装工具链、连接探针、配置 OpenOCD 目标。
 
+## 更新 EmberProbe
+
+如果 VS Code 扩展市场有与当前平台和 VS Code 版本兼容的新正式版，EmberProbe 侧栏顶部会持续显示新版本号。点击 **查看更新** 打开扩展详情页，然后选择 **更新**。新版生效后，提醒自动消失。
+
+开启或关闭扩展自动更新都能收到提醒。侧栏可见时每 6 小时检查一次，连接失败时不弹窗。关闭 VS Code 的 `extensions.autoCheckUpdates` 会同时停止这项检查并隐藏提醒。
+
 ## 调试工具链
 
 调试需要 ARM GDB、objdump 和 nm。EmberProbe 直接使用本机已有的工具链，不需要另外安装一份。如果已经装过 STM32CubeCLT、STM32CubeIDE 或 ST bundles，通常无需任何配置。

@@ -66,6 +66,7 @@ const TEST_GROUPS = Object.freeze({
         "elf-write-readiness.test.js",
         "enum-variables.test.js",
         "extension-shutdown.test.js",
+        "extension-updates.test.js",
         "external-debug-host.test.js",
         "extracted-services.test.js",
         "fault-service.test.js",

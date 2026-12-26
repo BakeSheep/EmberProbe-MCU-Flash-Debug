@@ -110,6 +110,7 @@ async function testExtensionActivationAndConfig() {
         appName: "CLion"
     });
     const uninstall = installVscodeHook(vscode);
+    assert.strictEqual(vscode.env.uriScheme, "clion");
     const context = createExtensionContext({ extensionPath: REPO_ROOT, storageDir });
 
     let ext;

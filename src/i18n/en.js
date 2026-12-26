@@ -710,6 +710,8 @@ module.exports = Object.freeze({
     "sb.resizeHint": "Drag up/down to resize the variable list",
     "sb.resizePeripheralHint": "Drag up/down to resize the peripheral list",
     "sb.githubRepo": "Open GitHub repository",
+    "sb.extensionUpdate": "EmberProbe v{version} is available",
+    "sb.viewUpdate": "View update",
     "sb.download": "Flash",
     "sb.footConnecting": "Connecting to the extension service…",
     "sb.extNotConnected": "Extension service not connected",
