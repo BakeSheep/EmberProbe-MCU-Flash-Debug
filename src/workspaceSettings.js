@@ -5,9 +5,7 @@ const { contributes } = require("../package.json");
 const SETTINGS = Object.freeze(
     Object.fromEntries(
         contributes.configuration.flatMap(({ properties }) =>
-            Object.entries(properties)
-                .filter(([key]) => key !== "emberprobe.trustedExternalFlash")
-                .map(([key, definition]) => [key.slice("emberprobe.".length), definition])
+            Object.entries(properties).map(([key, definition]) => [key.slice("emberprobe.".length), definition])
         )
     )
 );
@@ -64,12 +62,12 @@ const HOST_CONFIRMATION_KEYS = new Set([
 ]);
 
 const AGENT_FORBIDDEN_KEYS = new Set([
-    "trustedExternalFlash",
     "backend",
     "samplingBackend",
     "probeRsChip",
     "probeRsNativePath",
-    "probeRsTargetDescription"
+    "probeRsTargetDescription",
+    "trustedExternalFlash"
 ]);
 
 module.exports = { SETTINGS, SETTING_SCHEMAS, HOST_CONFIRMATION_KEYS, AGENT_FORBIDDEN_KEYS };

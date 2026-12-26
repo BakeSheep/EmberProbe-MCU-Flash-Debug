@@ -3,6 +3,7 @@
 const fft = require("./fft");
 const nearDap = require("./nearDap");
 const preFlashBuild = require("./preFlashBuild");
+const deployment = require("./deployment");
 
 module.exports = Object.freeze({
     "sb.dataWrite": "Break on Value Change",
@@ -1040,7 +1041,6 @@ module.exports = Object.freeze({
     "msg.downloadRefreshFailed":
         "Firmware flashed, but ELF variables and memory information could not refresh: {error}",
     "msg.downloadSamplingFailed": "Firmware flashed, but sampling could not restart automatically: {error}",
-    ...require("./deployment").en,
     ...preFlashBuild.en,
     "msg.commandNotRegistered": "Command {cmd} is not registered",
     "msg.autoDoneWith": "Auto-detection complete — {found}",
@@ -1490,5 +1490,6 @@ module.exports = Object.freeze({
     "err.BACKEND_BLOCKED": "The active hardware backend is not ready for this operation.",
     "err.BACKEND_NOT_FOUND": "The requested hardware backend is not available.",
     "err.ENDPOINT_INVALID": "The debug probe endpoint address is invalid.",
-    ...nearDap.en
+    ...nearDap.en,
+    ...deployment.en
 });

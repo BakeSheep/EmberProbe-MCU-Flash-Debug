@@ -170,6 +170,16 @@
                     peripherals: available(),
                     rtt: available(),
                     flash: available(),
+                    flashDeployment:
+                        activeBackend === "near-dap"
+                            ? unsupported("backend.nearDapUnsupported", "switchToOpenOcd")
+                            : available(),
+                    externalFlash:
+                        activeBackend === "near-dap"
+                            ? unsupported("backend.nearDapUnsupported", "switchToOpenOcd")
+                            : native
+                              ? unsupported("deployment.externalBackend", "switchToOpenOcd")
+                              : available(),
                     debug: available(),
                     attachDebug: available(),
                     chip: available(),
@@ -236,6 +246,205 @@
             send({ type: "availableTypesDone", version: data.VERSION });
         }
 
+        var depQuery = "";
+        try {
+            depQuery = new URLSearchParams(root.location && root.location.search ? root.location.search : "").get("dep") || "";
+        } catch (_err) {
+            depQuery = "";
+        }
+        var mockDeployment = {
+            trustedWorkspace: true,
+            hasConfig: depQuery !== "empty",
+            configFile: ".vscode/emberprobe.json",
+            error: "",
+            activeProfileId: "",
+            lastMode: "internal",
+            lastProfileByMode: {
+                internal: "internal-boot",
+                external: "external-ospi"
+            },
+            includeBootloader: false,
+            debugStrategyByProfile: {
+                "internal-boot": "deployThenReset",
+                "external-ospi": "deployThenReset",
+                "external-qspi": "deployThenReset"
+            },
+            storageBarsByProfile: {
+                "internal-boot": [
+                    {
+                        id: "bootloader",
+                        kind: "bootloader",
+                        addressRange: "0x08000000–0x0800FFFF",
+                        usedBytes: 38092,
+                        capacityBytes: 65536,
+                        percent: 58.1,
+                        usedText: "37.2 KiB",
+                        capacityText: "64 KiB",
+                        overflow: false,
+                        protectOnly: false,
+                        missing: false
+                    },
+                    {
+                        id: "internalApp",
+                        kind: "internal",
+                        addressRange: "0x08010000–0x080FFFFF",
+                        usedBytes: 407961,
+                        capacityBytes: 983040,
+                        percent: 41.5,
+                        usedText: "398.4 KiB",
+                        capacityText: "960 KiB",
+                        overflow: false,
+                        protectOnly: false,
+                        missing: false
+                    }
+                ],
+                "external-ospi": [
+                    {
+                        id: "bootloader",
+                        kind: "bootloader",
+                        addressRange: "0x08000000–0x0801FFFF",
+                        usedBytes: 83886,
+                        capacityBytes: 131072,
+                        percent: 64.0,
+                        usedText: "81.9 KiB",
+                        capacityText: "128 KiB",
+                        overflow: false,
+                        protectOnly: false,
+                        missing: false
+                    },
+                    {
+                        id: "externalFlash",
+                        kind: "external",
+                        addressRange: "0x70000000–0x71FFFFFF",
+                        usedBytes: 3890216,
+                        capacityBytes: 33554432,
+                        percent: 11.6,
+                        usedText: "3.71 MiB",
+                        capacityText: "32 MiB",
+                        overflow: false,
+                        protectOnly: false,
+                        missing: false
+                    }
+                ],
+                "external-qspi": [
+                    {
+                        id: "bootloader",
+                        kind: "bootloader",
+                        addressRange: "0x08000000–0x0801FFFF",
+                        usedBytes: 83886,
+                        capacityBytes: 131072,
+                        percent: 64.0,
+                        usedText: "81.9 KiB",
+                        capacityText: "128 KiB",
+                        overflow: false,
+                        protectOnly: false,
+                        missing: false
+                    },
+                    {
+                        id: "externalFlash",
+                        kind: "external",
+                        addressRange: "0x90000000–0x90FFFFFF",
+                        usedBytes: 4634705,
+                        capacityBytes: 16777216,
+                        percent: 27.6,
+                        usedText: "4.42 MiB",
+                        capacityText: "16 MiB",
+                        overflow: false,
+                        protectOnly: false,
+                        missing: false
+                    }
+                ]
+            },
+            candidateLoaders: 2,
+            profiles: [
+                {
+                    id: "internal-boot",
+                    name: "Bootloader + 应用",
+                    mode: "internal",
+                    target: "STM32F407VG",
+                    configFile: ".vscode/emberprobe.json",
+                    hasBootloader: true,
+                    hasBootloaderFile: true,
+                    bootloaderRange: "0x08000000–0x0800FFFF (64 KiB)",
+                    appFile: "build/app.elf",
+                    symbolsFile: "build/app.elf",
+                    loaderFile: "",
+                    loaderName: "",
+                    loaderRange: "",
+                    loaderTrusted: false,
+                    loaderBoundUid: "",
+                    loaderError: "",
+                    loaderSha256Short: ""
+                },
+                {
+                    id: "external-ospi",
+                    name: "MX25L256 OSPI",
+                    mode: "external",
+                    target: "STM32H730VB",
+                    configFile: ".vscode/emberprobe.json",
+                    hasBootloader: true,
+                    hasBootloaderFile: true,
+                    bootloaderRange: "0x08000000–0x0801FFFF (128 KiB)",
+                    appFile: "build/app_ospi.elf",
+                    symbolsFile: "build/app_ospi.elf",
+                    loaderFile: "loaders/MX25L256_OSPI.stldr",
+                    loaderName: "MX25L256_OSPI",
+                    loaderRange: "0x70000000–0x71FFFFFF (32 MiB)",
+                    loaderTrusted: false,
+                    loaderBoundUid: "",
+                    loaderError: "",
+                    loaderSha256Short: "4a9e71b2"
+                },
+                {
+                    id: "external-qspi",
+                    name: "W25Q128 QSPI",
+                    mode: "external",
+                    target: "STM32H750VB",
+                    configFile: ".vscode/emberprobe.json",
+                    hasBootloader: true,
+                    hasBootloaderFile: true,
+                    bootloaderRange: "0x08000000–0x0801FFFF (128 KiB)",
+                    appFile: "build/app_qspi.elf",
+                    symbolsFile: "build/app_qspi.elf",
+                    loaderFile: "loaders/W25Q128_QSPI.stldr",
+                    loaderName: "W25Q128_QSPI",
+                    loaderRange: "0x90000000–0x90FFFFFF (16 MiB)",
+                    loaderTrusted: false,
+                    loaderBoundUid: "",
+                    loaderError: "",
+                    loaderSha256Short: "8c2f41a9"
+                }
+            ]
+        };
+
+        function sendDeploymentState() {
+            var activeId = mockDeployment.hasConfig ? mockDeployment.activeProfileId || "" : "";
+            var active = mockDeployment.profiles.find(function (p) {
+                return p.id === activeId;
+            });
+            var strategy = (active && mockDeployment.debugStrategyByProfile[active.id]) || "deployThenReset";
+            send({
+                type: "deploymentState",
+                trustedWorkspace: mockDeployment.trustedWorkspace,
+                hasConfig: mockDeployment.hasConfig,
+                configFile: mockDeployment.configFile,
+                error: mockDeployment.error,
+                profiles: mockDeployment.hasConfig
+                    ? mockDeployment.profiles.map(function (p) {
+                          return Object.assign({}, p, {
+                              debugStrategy: mockDeployment.debugStrategyByProfile[p.id] || "deployThenReset"
+                          });
+                      })
+                    : [],
+                activeProfileId: activeId,
+                activeMode: (active && active.mode) || mockDeployment.lastMode || "internal",
+                storageBars: (active && mockDeployment.storageBarsByProfile[active.id]) || [],
+                includeBootloader: Boolean(active && active.hasBootloaderFile && mockDeployment.includeBootloader),
+                debugStrategy: strategy,
+                candidateLoaders: mockDeployment.candidateLoaders
+            });
+        }
+
         function sendInitialState() {
             configuration.publish();
             postBackendStatus();
@@ -245,6 +454,7 @@
             send({ type: "sidebarWatchList", items: watchItems, resetValues: true });
             send({ type: "sidebarWriteList", items: writeItems });
             send(configuration.readMemory());
+            sendDeploymentState();
             send({ type: "svdStatus", state: "configured", path: data.SVD_PATH, key: "svd.configured" });
             sendChipState();
             sendDebugStatus();
@@ -918,6 +1128,200 @@
                 case "memorySelectSource":
                     configuration.selectMemory();
                     break;
+                case "deploymentSelectProfile":
+                    mockDeployment.activeProfileId = typeof message.profileId === "string" ? message.profileId : "";
+                    mockDeployment.includeBootloader = false;
+                    if (mockDeployment.activeProfileId) {
+                        var chosenP = mockDeployment.profiles.find(function (p) {
+                            return p.id === mockDeployment.activeProfileId;
+                        });
+                        if (chosenP) {
+                            mockDeployment.lastMode = chosenP.mode;
+                            mockDeployment.lastProfileByMode[chosenP.mode] = chosenP.id;
+                        }
+                    }
+                    sendDeploymentState();
+                    break;
+                case "deploymentSetEnabled":
+                    mockDeployment.includeBootloader = false;
+                    if (message.enabled === true && mockDeployment.hasConfig) {
+                        var m = mockDeployment.lastMode || "internal";
+                        mockDeployment.activeProfileId =
+                            mockDeployment.lastProfileByMode[m] ||
+                            (mockDeployment.profiles.find(function (p) {
+                                return p.mode === m;
+                            }) ||
+                                mockDeployment.profiles[0] ||
+                                {}).id ||
+                            "";
+                    } else {
+                        mockDeployment.activeProfileId = "";
+                    }
+                    sendDeploymentState();
+                    break;
+                case "deploymentSelectMode":
+                    if (message.mode === "internal" || message.mode === "external") {
+                        mockDeployment.lastMode = message.mode;
+                        mockDeployment.includeBootloader = false;
+                        if (mockDeployment.hasConfig) {
+                            mockDeployment.activeProfileId =
+                                mockDeployment.lastProfileByMode[message.mode] ||
+                                (mockDeployment.profiles.find(function (p) {
+                                    return p.mode === message.mode;
+                                }) || {}).id ||
+                                "";
+                        } else {
+                            mockDeployment.activeProfileId = "";
+                        }
+                    }
+                    sendDeploymentState();
+                    break;
+                case "deploymentSetIncludeBootloader":
+                    mockDeployment.includeBootloader = message.enabled === true;
+                    sendDeploymentState();
+                    break;
+                case "deploymentSetDebugStrategy":
+                    if (mockDeployment.activeProfileId && typeof message.strategy === "string") {
+                        mockDeployment.debugStrategyByProfile[mockDeployment.activeProfileId] = message.strategy;
+                    }
+                    sendDeploymentState();
+                    break;
+                case "deploymentAction": {
+                    var activeProfile = mockDeployment.profiles.find(function (p) {
+                        return p.id === mockDeployment.activeProfileId;
+                    });
+                    if (message.action === "pickProfile") {
+                        var profileItems = [
+                            {
+                                label: tr("deployment.uiSingleElfOption"),
+                                description: !mockDeployment.activeProfileId ? tr("deployment.uiCurrentTag") : "",
+                                profileId: ""
+                            }
+                        ].concat(
+                            mockDeployment.profiles.map(function (p) {
+                                var modeLabel = tr(
+                                    p.mode === "external" ? "deployment.modeExternal" : "deployment.modeInternal"
+                                );
+                                return {
+                                    label: p.name,
+                                    description:
+                                        p.id === mockDeployment.activeProfileId
+                                            ? modeLabel + " · " + tr("deployment.uiCurrentTag")
+                                            : modeLabel,
+                                    detail: [p.appFile, p.loaderRange || p.bootloaderRange].filter(Boolean).join(" · "),
+                                    profileId: p.id
+                                };
+                            }),
+                            [
+                                {
+                                    label: tr("deployment.uiSetupInternal"),
+                                    detail: tr("deployment.uiSetupInternalDesc"),
+                                    wizard: "internal"
+                                },
+                                {
+                                    label: tr("deployment.uiSetupExternal"),
+                                    detail: tr("deployment.uiSetupExternalDesc"),
+                                    wizard: "external"
+                                }
+                            ]
+                        );
+                        quickPick(
+                            profileItems,
+                            {
+                                title: tr("deployment.uiProfileRow"),
+                                placeHolder: tr("deployment.uiPickProfileHint")
+                            },
+                            function (picked) {
+                                if (!picked) return;
+                                if (picked.wizard === "internal") {
+                                    mockDeployment.hasConfig = true;
+                                    mockDeployment.activeProfileId = "internal-boot";
+                                } else if (picked.wizard === "external") {
+                                    mockDeployment.hasConfig = true;
+                                    mockDeployment.activeProfileId = "external-ospi";
+                                } else {
+                                    mockDeployment.activeProfileId = picked.profileId || "";
+                                }
+                                mockDeployment.includeBootloader = false;
+                                sendDeploymentState();
+                            }
+                        );
+                    } else if (message.action === "pickDebugStrategy" && activeProfile) {
+                        var currentStrategy =
+                            mockDeployment.debugStrategyByProfile[activeProfile.id] || "deployThenReset";
+                        var stratItems = [
+                            {
+                                strategy: "deployThenReset",
+                                label: tr("deployment.uiStrategyDeploy"),
+                                detail: tr("deployment.uiStrategyDeployDesc")
+                            },
+                            {
+                                strategy: "ramDirectLoad",
+                                label: tr("deployment.uiStrategyRam"),
+                                detail: tr("deployment.uiStrategyRamDesc")
+                            },
+                            {
+                                strategy: "noDownload",
+                                label: tr("deployment.uiStrategyNoDownload"),
+                                detail: tr("deployment.uiStrategyNoDownloadDesc")
+                            }
+                        ].map(function (item) {
+                            return Object.assign({}, item, {
+                                description: item.strategy === currentStrategy ? tr("deployment.uiCurrentTag") : ""
+                            });
+                        });
+                        quickPick(
+                            stratItems,
+                            {
+                                title: tr("deployment.uiDebugStrategy"),
+                                placeHolder: tr("deployment.uiPickDebugHint")
+                            },
+                            function (picked) {
+                                if (!picked) return;
+                                mockDeployment.debugStrategyByProfile[activeProfile.id] = picked.strategy;
+                                sendDeploymentState();
+                            }
+                        );
+                    } else if (message.action === "trustLoader" && activeProfile) {
+                        activeProfile.loaderTrusted = true;
+                        activeProfile.loaderBoundUid = "33002D000851393238343036";
+                        sendDeploymentState();
+                    } else if (message.action === "revokeTrust" && activeProfile) {
+                        activeProfile.loaderTrusted = false;
+                        activeProfile.loaderBoundUid = "";
+                        sendDeploymentState();
+                    } else if (message.action === "preview" && activeProfile) {
+                        send({
+                            type: "notice",
+                            area: "flash",
+                            id: "deployment",
+                            notice: {
+                                level: "info",
+                                message:
+                                    activeProfile.name +
+                                    " · " +
+                                    activeProfile.appFile +
+                                    (activeProfile.loaderRange ? " · " + activeProfile.loaderRange : "")
+                            }
+                        });
+                    } else if (message.action === "wizardInternal") {
+                        mockDeployment.hasConfig = true;
+                        mockDeployment.activeProfileId = "internal-boot";
+                        mockDeployment.includeBootloader = false;
+                        sendDeploymentState();
+                    } else if (message.action === "wizardExternal") {
+                        mockDeployment.hasConfig = true;
+                        mockDeployment.activeProfileId = "external-ospi";
+                        mockDeployment.includeBootloader = false;
+                        sendDeploymentState();
+                    } else if (message.action === "wizard") {
+                        mockDeployment.hasConfig = true;
+                        mockDeployment.activeProfileId = mockDeployment.profiles[0].id;
+                        mockDeployment.includeBootloader = false;
+                        sendDeploymentState();
+                    }
+                    break;
+                }
                 case "peripheralCatalogRequest":
                     send({
                         type: "peripheralCatalog",

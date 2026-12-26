@@ -223,6 +223,7 @@ const openocdCard = window.EmberProbeOpenocdCard?.create({
     initialUsesLegacyHealth: window.__BACKEND_INITIAL__?.usesLegacyHealthChannel
 });
 const memoryView = window.EmberProbeMemoryView?.create({ api, t, uiState });
+const bootloaderView = window.EmberProbeBootloaderView?.create({ api, t });
 const agentControls = EmberProbeAgentControls.create({ document, api, state, setNotice, t });
 const easterEgg = window.EmberProbeSidebarEasterEgg?.create({ document, version: window.__APP_VERSION__, t });
 const mcuConfigSection = document.getElementById("mcuConfigSection");
@@ -248,6 +249,7 @@ function renderBackendStatus(backend) {
     dataBreakpoints.renderBackend(backend);
     openocdCard?.onBackendStatus?.(backend);
     rtosView?.onBackend?.(backend);
+    bootloaderView?.onBackend?.(backend);
 }
 for (const id of [
     "mcuConfigSection",
@@ -450,7 +452,6 @@ if (otherConfig) {
     otherConfig.open = !!(uiState && uiState.otherConfigOpen);
     otherConfig.addEventListener("toggle", () => {
         uiState.otherConfigOpen = otherConfig.open;
-        if (otherConfig.open) api?.postMessage({ type: "discoverDeployment" });
         if (api && api.setState) api.setState(uiState);
     });
 }
@@ -512,6 +513,7 @@ function rerenderDynamic() {
     peripheralView?.render();
     rtosView?.render();
     memoryView?.render();
+    bootloaderView?.render();
     easterEgg?.render();
     if (chipHasData && lastChipInfo) renderChip(lastChipInfo);
     for (const area of Object.values(notices)) area.relocalize();
@@ -1313,11 +1315,8 @@ EmberProbePageZoom.create({
 window.EmberProbeMessages.connect(window, {
     ...dataBreakpoints.routes,
     memoryAnalysis: (m) => memoryView?.receive(m),
-    deploymentAvailability(m) {
-        const row = otherConfig?.querySelector('[data-command="mcu-vscode.previewDeployment"]');
-        if (row) row.hidden = m.available !== true;
-    },
     buildBeforeFlashStatus: (m) => memoryView?.receiveBuildBeforeFlash?.(m),
+    deploymentState: (m) => bootloaderView?.receive(m),
     initSuccess: () => setStat("ready", "sb.ready"),
     ...agentControls.routes,
     agentAccess: (m) => renderAgentAccess(m),
@@ -1499,6 +1498,7 @@ window.EmberProbeMessages.connect(window, {
         probeTargetScan = !!m.operations?.targetScan;
         state.probeOperationActive = !!m.debugSessionActive || Object.values(m.operations || {}).some(Boolean);
         setProbeDriverBusy(probeDriverBusy);
+        bootloaderView?.setBusy?.(state.probeOperationActive);
         renderBackendStatus(m.backend);
     },
     backendStatus: renderBackendStatus,

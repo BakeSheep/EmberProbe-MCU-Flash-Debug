@@ -97,43 +97,6 @@ const fs = require("fs");
         }
     });
 
-    await scenario("Deployment configuration prevents implicit F5 and sidebar ELF downloads", async () => {
-        const fixture = createFixture();
-        const original = host._commandContext;
-        const configured = fixture.vscode.workspace.workspaceFolders[0];
-        configured.uri.scheme = "file";
-        const launch = host.commandHandlers["mcu-vscode.debug"];
-        try {
-            fs.writeFileSync(require("path").join(fixture.temp, "emberprobe.json"), "{}");
-            host._commandContext = () => ({ folder: configured });
-            await assert.rejects(launch(configured.uri, { request: "launch" }), {
-                i18nKey: "deployment.implicitDebug"
-            });
-            await assert.rejects(launch(), { i18nKey: "deployment.implicitDebug" });
-            vscode.Uri = { file: (fsPath) => ({ fsPath }) };
-            vscode.workspace.getWorkspaceFolder = () => configured;
-            host._commandContext = () => ({ folder });
-            await assert.rejects(launch(folder.uri, { request: "launch", executable: fixture.elf }), {
-                i18nKey: "deployment.implicitDebug"
-            });
-            assert.equal(svdLookups, 2);
-            assert.equal(serverRequests.length, 2);
-            assert(!host._probeCoordinator.anyActive());
-            host._commandContext = () => ({ folder: configured });
-            const skipped = await launch(configured.uri, { request: "launch", loadFiles: [], svdFile: "explicit.svd" });
-            assert.deepStrictEqual(skipped.loadFiles, []);
-            await host.debugLaunch.stopManagedServer();
-            const attached = await launch(configured.uri, { request: "attach", svdFile: "explicit.svd" });
-            assert.equal(attached.request, "attach");
-            await host.debugLaunch.stopManagedServer();
-        } finally {
-            delete vscode.Uri;
-            delete vscode.workspace.getWorkspaceFolder;
-            host._commandContext = original;
-            fixture.dispose();
-        }
-    });
-
     // An explicit launch.json request is never overridden by the sidebar shortcut.
     const resolved = await host.commandHandlers["mcu-vscode.debug"](
         undefined,

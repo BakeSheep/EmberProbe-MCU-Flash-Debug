@@ -176,6 +176,38 @@ function diagnoseFlashBounds(lines, make) {
             false
         );
     }
+    const guardPrefix = "EP_BOOTLOADER_GUARD_ERROR ";
+    const guard = lines.find((line) => line.startsWith(guardPrefix));
+    if (guard) {
+        return make(
+            "DEPLOYMENT_BOOTLOADER_PROTECTED",
+            "configuration",
+            `目标擦除扇区与受保护的 Bootloader 区域重叠，已中止下载。${guard.slice(guardPrefix.length)}`,
+            [
+                "核对应用链接脚本起始地址是否对齐到 Bootloader 之后的完整 Flash 扇区边界。",
+                "如确实需要更新 Bootloader，请在侧边栏勾选「同时刷写 Bootloader」后再下载。"
+            ],
+            false
+        );
+    }
+    if (lines.some((line) => /external flash bank geometry mismatch/i.test(line))) {
+        return make(
+            "EXTERNAL_FLASH_GEOMETRY_MISMATCH",
+            "configuration",
+            "片外 Flash 加载器在 OpenOCD 中报告的基址或容量与校验元数据不一致，已中止下载。",
+            ["核对 .stldr 文件是否被替换，并重新检查部署配置与片外加载器信任记录。"],
+            false
+        );
+    }
+    if (lines.some((line) => /target chip uid does not match trusted loader binding/i.test(line))) {
+        return make(
+            "TARGET_UID_MISMATCH",
+            "target_configuration",
+            "当前连接芯片的 UID 与受信任的 .stldr 加载器绑定记录不一致，已拒绝执行片外加载器。",
+            ["确认当前连接的开发板是否正确，或在信任记录中重新绑定该芯片 UID。"],
+            false
+        );
+    }
 }
 
 const GENERIC_FALLBACK_LINE =
@@ -205,6 +237,20 @@ function fallbackOpenOcdCause(tail, retained = tail) {
             .find((line) => /\berror\b|failed|unable|denied/i.test(line)) ||
         "OpenOCD 未能建立采样连接。"
     );
+}
+
+function diagnoseVerifyFailure(details, make) {
+    const actions = ["检查原始校验输出、固件与目标配置；烧录失败后目标芯片可能仍处于暂停状态，需要复位或重新烧录。"];
+    if (details.ramIssue?.kind === "workAreaOverlap") {
+        actions.unshift(
+            "检测到 ELF 加载段与 OpenOCD 默认工作区 RAM（0x20000000）重叠，校验阶段可能覆盖镜像数据；请在「烧录 → 其他 → Bootloader」中改用「RAM 直载调试」或调整链接地址。"
+        );
+    } else if (details.ramIssue?.kind === "ramOnly") {
+        actions.unshift(
+            "检测到当前 ELF 仅包含 RAM 段，不适合常规 Flash 编程校验；请使用「RAM 直载调试」策略或核对链接脚本。"
+        );
+    }
+    return make("FLASH_VERIFY_FAILED", "verification", "固件校验失败。", actions, false);
 }
 
 // Normalizes raw OpenOCD logs into stable machine-readable diagnostics shared by the UI and MCP. Match order
@@ -479,13 +525,7 @@ function diagnoseOpenOcdFailure(lines, details = {}) {
         ]);
     }
     if (/ep_verify fail|verification failed|verify.*failed/.test(text)) {
-        return make(
-            "FLASH_VERIFY_FAILED",
-            "verification",
-            "固件校验失败。",
-            ["检查原始校验输出、固件与目标配置。"],
-            false
-        );
+        return diagnoseVerifyFailure(details, make);
     }
     if (/protected|read out protection|\brdp\b|option byte/.test(text)) {
         return make(

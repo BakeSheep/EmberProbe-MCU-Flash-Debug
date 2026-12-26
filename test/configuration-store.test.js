@@ -46,6 +46,7 @@ scenario("Expose grouped bilingual settings without removed configuration keys",
     const entries = groups.flatMap((group) => Object.entries(group.properties));
     const keys = entries.map(([key]) => key);
     assert.strictEqual(keys.length, 56);
+    assert.strictEqual(groups[5].properties["emberprobe.trustedExternalFlash"].scope, "machine");
     const keepAlive = groups[2].properties["emberprobe.nearDap.flashKeepAliveMs"];
     assert.deepStrictEqual([keepAlive.minimum, keepAlive.default, keepAlive.maximum], [0, 30000, 120000]);
     assert.strictEqual(new Set(keys).size, keys.length);
@@ -86,8 +87,8 @@ scenario("Native sampling remains opt-in", () => {
             "samplingBackend",
             "probeRsChip",
             "probeRsNativePath",
-            "trustedExternalFlash",
-            "probeRsTargetDescription"
+            "probeRsTargetDescription",
+            "trustedExternalFlash"
         ])
             await assert.rejects(store.update({ [key]: "untrusted" }), { code: "CONFIG_KEY_FORBIDDEN" });
         await scenario("Resolve the executable from User settings even when workspace settings also specify it", () => {
@@ -489,10 +490,7 @@ scenario("Native sampling remains opt-in", () => {
         };
         try {
             const snapshot = store.snapshot();
-            assert.deepStrictEqual(
-                registered.filter((key) => !Object.hasOwn(snapshot, key)),
-                ["trustedExternalFlash"]
-            );
+            assert.ok(registered.every((key) => Object.hasOwn(snapshot, key)));
             const values = {
                 debugger: "stlink.cfg",
                 cubemx2Path: "C:/Tools/STM32CubeMX2.exe",

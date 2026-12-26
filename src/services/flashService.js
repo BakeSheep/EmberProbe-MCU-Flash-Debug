@@ -3,8 +3,10 @@ const fs = require("fs/promises");
 const os = require("os");
 const path = require("path");
 const { inspectElf } = require("../elfFile");
-const { assertObservedFlashIdentity } = require("../flashAuthorization");
 const { assertWriteIdentity } = require("../hardware/probeConnection");
+const { imageRanges } = require("./flashImageBounds");
+const { detectRamOrWorkAreaIssue } = require("../deployment/openocdScript");
+const { deploymentError } = require("../deployment/schema");
 
 const NATIVE_PHASE_LABELS = Object.freeze({
     fill: "读取保留扇区数据",
@@ -151,15 +153,18 @@ class FlashService {
     async download(vscode, options, onProgress) {
         const directory = await fs.mkdtemp(path.join(os.tmpdir(), "emberprobe-ui-flash-"));
         try {
-            const snapshot = path.join(directory, "firmware.elf");
-            const deployment = options.deployment;
+            const { prepare, onDownloaded, deployment, ...request } = options;
             if (deployment) {
-                options.assertActive();
-                if (!options.beforeDeployment && !this.native?.supportsDownload?.(options))
-                    throw new Error("Unsupported deployment backend");
+                return await this._downloadDeployment(vscode, directory, {
+                    deployment,
+                    prepare,
+                    onDownloaded,
+                    request,
+                    onProgress
+                });
             }
-            const elf = await inspectElf(deployment ? deployment.stage(directory) : options.elf, { snapshot });
-            const { prepare, onDownloaded, beforeDeployment, ...request } = options;
+            const snapshot = path.join(directory, "firmware.elf");
+            const elf = await inspectElf(options.elf, { snapshot });
             if (this.native?.supportsDownload?.(request)) {
                 const displayElfPath = sanitizeTerminalText(elf.path.replace(/\\/g, "/"));
                 const logger = createNativeTerminalLogger(vscode, this.runner, displayElfPath, onProgress);
@@ -170,24 +175,13 @@ class FlashService {
                             cwd: request.cwd,
                             elf: snapshot,
                             elfSha256: elf.sha256,
-                            ...(deployment ? { expectedImageBytes: deployment.expectedBytes } : {}),
                             assertActive: request.assertActive,
                             signal: logger.signal,
                             onProgress: (event) => logger.onProgress(event)
                         },
                         async (plan, attach) => {
-                            if (deployment) {
-                                assertWriteIdentity(plan);
-                                assertObservedFlashIdentity(deployment.identity, plan);
-                                if (plan.native?.targetDescription || !plan.target)
-                                    throw Object.assign(new Error("Deployment identity changed"), {
-                                        i18nKey: "deployment.changed"
-                                    });
-                            }
                             logger.onPlan(plan);
                             const { identity, perform } = await attach();
-                            if (deployment && !identity.native?.targetUid)
-                                throw Object.assign(new Error("Missing target UID"), { i18nKey: "deployment.target" });
                             logger.onAttached(identity);
                             return { result: await perform(false), identity };
                         }
@@ -202,20 +196,22 @@ class FlashService {
                     throw error;
                 }
             }
-            if (deployment && !beforeDeployment) throw new Error("Unsupported deployment backend");
             request.assertActive?.();
             const connection = prepare ? await prepare() : {};
             request.assertActive?.();
             assertWriteIdentity({ ...request, ...connection });
-            if (deployment) {
-                await beforeDeployment(connection);
-                request.assertActive();
+            let ramIssue = null;
+            try {
+                ramIssue = detectRamOrWorkAreaIssue(imageRanges({ file: snapshot }), request.target);
+            } catch {
+                // Ignore non-standard ELF layouts when computing optional RAM diagnostics.
             }
             const result = await this.runner.runOpenOcd(
                 vscode,
                 {
                     ...request,
                     ...connection,
+                    ...(ramIssue ? { ramIssue } : {}),
                     elf: snapshot,
                     elfSha256: elf.sha256,
                     originalElf: elf.path
@@ -230,6 +226,87 @@ class FlashService {
         } finally {
             await fs.rm(directory, { recursive: true, force: true });
         }
+    }
+
+    async _downloadDeployment(vscode, directory, { deployment, prepare, onDownloaded, request, onProgress }) {
+        deployment.assertCurrent?.();
+        const staged = await deployment.stage(directory);
+        deployment.assertCurrent?.();
+        const displayName = sanitizeTerminalText(deployment.displayName || deployment.plan?.profile?.name || "deployment");
+        if (this.native?.supportsDownload?.(request)) {
+            if (staged.external) throw deploymentError("deployment.externalBackend");
+            if (!staged.internalElf) throw deploymentError("deployment.empty");
+            const stagedElf = await inspectElf(staged.internalElf);
+            const logger = createNativeTerminalLogger(vscode, this.runner, displayName, onProgress);
+            onProgress?.({ level: "info", key: "backend.flashWorking" });
+            try {
+                const { result, identity } = await this.native.withPlan(
+                    {
+                        cwd: request.cwd,
+                        elf: staged.internalElf,
+                        elfSha256: stagedElf.sha256,
+                        expectedImageBytes: deployment.expectedBytes,
+                        assertActive: () => {
+                            request.assertActive?.();
+                            deployment.assertCurrent?.();
+                        },
+                        signal: logger.signal,
+                        onProgress: (event) => logger.onProgress(event)
+                    },
+                    async (plan, attach) => {
+                        logger.onPlan(plan);
+                        const { identity, perform } = await attach();
+                        logger.onAttached(identity);
+                        return { result: await perform(false), identity };
+                    }
+                );
+                logger.onSuccess(identity, result);
+                await Promise.resolve()
+                    .then(() =>
+                        onDownloaded?.({
+                            elf: deployment.plan?.symbols?.path || staged.internalElf,
+                            sha256: deployment.plan?.symbols?.sha256 || stagedElf.sha256,
+                            connection: identity,
+                            deployment
+                        })
+                    )
+                    .catch(() => {});
+                return result;
+            } catch (error) {
+                logger.onError(error);
+                throw error;
+            }
+        }
+        request.assertActive?.();
+        const connection = prepare ? await prepare() : {};
+        request.assertActive?.();
+        deployment.assertCurrent?.();
+        assertWriteIdentity({ ...request, ...connection });
+        const result = await this.runner.runOpenOcd(
+            vscode,
+            {
+                ...request,
+                ...connection,
+                elf: staged.internalElf || "",
+                elfSha256: deployment.plan?.digest || "",
+                originalElf: displayName,
+                deploymentDisplayName: displayName,
+                deploymentStaged: staged,
+                ...(deployment.expectedUid ? { expectedUid: deployment.expectedUid } : {})
+            },
+            onProgress
+        );
+        await Promise.resolve()
+            .then(() =>
+                onDownloaded?.({
+                    elf: deployment.plan?.symbols?.path || "",
+                    sha256: deployment.plan?.symbols?.sha256 || "",
+                    connection,
+                    deployment
+                })
+            )
+            .catch(() => {});
+        return result;
     }
 }
 

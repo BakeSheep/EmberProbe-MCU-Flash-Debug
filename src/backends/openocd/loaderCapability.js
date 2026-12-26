@@ -17,18 +17,17 @@ const commands = [
     "shutdown"
 ];
 
-async function checkStldr(vscode, context, run = promisify(execFile), requiredPath = undefined) {
+async function checkStldr(vscode, context, run = promisify(execFile), executableOverride = undefined) {
     const workspace = vscode.workspace;
     if (workspace.isTrusted !== true) return false;
     const cfg = frontendConfiguration(vscode);
     const configured = cfg.get("openocdPath", "openocd");
     try {
-        const bundled = await probeDefaultOpenOcd(configured, context, undefined);
-        const executable = bundled?.found ? bundled.path : configured;
+        const bundled = executableOverride ? null : await probeDefaultOpenOcd(configured, context, undefined);
+        const executable = executableOverride || (bundled?.found ? bundled.path : configured);
         if (
-            (requiredPath !== undefined && (!bundled?.bundled || executable !== requiredPath)) ||
             !path.isAbsolute(executable) ||
-            (!bundled?.found && cfg.inspect("openocdPath")?.globalValue !== executable) ||
+            (!executableOverride && !bundled?.found && cfg.inspect("openocdPath")?.globalValue !== executable) ||
             workspace.isTrusted !== true
         )
             return false;

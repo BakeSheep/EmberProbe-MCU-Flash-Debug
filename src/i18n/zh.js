@@ -3,6 +3,7 @@
 const fft = require("./fft");
 const nearDap = require("./nearDap");
 const preFlashBuild = require("./preFlashBuild");
+const deployment = require("./deployment");
 
 module.exports = Object.freeze({
     "sb.dataWrite": "值变化时中断",
@@ -960,7 +961,6 @@ module.exports = Object.freeze({
     "msg.downloadSuccess": "固件下载并校验成功",
     "msg.downloadRefreshFailed": "烧录成功，但 ELF 变量与内存信息刷新失败：{error}",
     "msg.downloadSamplingFailed": "烧录成功，但自动恢复采样失败：{error}",
-    ...require("./deployment").zh,
     ...preFlashBuild.zh,
     "msg.commandNotRegistered": "命令 {cmd} 未注册",
     "msg.autoDoneWith": "自动检测完成 — {found}",
@@ -1399,5 +1399,6 @@ module.exports = Object.freeze({
     "err.BACKEND_BLOCKED": "当前硬件后端尚未就绪，暂不能执行此操作。",
     "err.BACKEND_NOT_FOUND": "未找到请求的硬件后端。",
     "err.ENDPOINT_INVALID": "调试器端点地址无效。",
-    ...nearDap.zh
+    ...nearDap.zh,
+    ...deployment.zh
 });

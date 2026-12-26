@@ -15,6 +15,7 @@ class MemoryAnalysisController {
         this.watchers = [];
         this.timer = null;
         this.disposed = false;
+        this.lastRegions = [];
         this.service = new MemoryAnalysisService({
             elfService: options.elfService,
             fs: options.fs,
@@ -40,6 +41,7 @@ class MemoryAnalysisController {
         try {
             const result = await this.service.analyze();
             if (this.disposed || requestId !== this.sequence) return;
+            this.lastRegions = Array.isArray(result.regions) ? result.regions : [];
             this.options.post({ type: "memoryAnalysis", requestId, state: "ready", result });
             this.watch(result.source.files);
         } catch (error) {

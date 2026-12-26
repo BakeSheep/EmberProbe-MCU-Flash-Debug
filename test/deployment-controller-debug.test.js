@@ -1,0 +1,532 @@
+"use strict";
+
+const assert = require("assert");
+const crypto = require("crypto");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const { scenario } = require("./helpers/scenario");
+const { buildStldrFixture, writeLoadableElf } = require("./helpers/stldr-fixture");
+const {
+    findTrustMatch,
+    saveTrustEntry,
+    revokeTrustedLoader,
+    promptToTrustLoader
+} = require("../src/deployment/trustStore");
+const { suggestBootSizeFromApp, serializeProfile } = require("../src/deployment/wizard");
+const { DeploymentController } = require("../src/services/deploymentController");
+const { FirmwareRecord } = require("../src/services/firmwareRecord");
+const { validateDebugConfiguration } = require("../src/services/debugConfiguration");
+const { DebugLaunch } = require("../src/services/debugLaunch");
+const { ProbeCoordinator } = require("../src/probeCoordinator");
+const { runDownload } = require("../src/services/flashCommand");
+
+function createFakeVscode(workspaceDir, { isTrusted = true, globalTrust = [], workspaceTrust = [] } = {}) {
+    let globalVal = [...globalTrust];
+    let workspaceVal = [...workspaceTrust];
+    const warnings = [];
+    const infos = [];
+    let nextWarningChoice = null;
+    let nextInfoChoice = null;
+    const vscode = {
+        ConfigurationTarget: { Global: 1, Workspace: 2 },
+        Uri: { file: (p) => ({ scheme: "file", fsPath: p }) },
+        workspace: {
+            isTrusted,
+            workspaceFolders: workspaceDir ? [{ uri: { scheme: "file", fsPath: workspaceDir } }] : [],
+            getConfiguration: () => ({
+                get: (key, fallback) => {
+                    if (key === "trustedExternalFlash") return workspaceVal.length ? workspaceVal : globalVal;
+                    if (key === "flash.buildBeforeFlash") return vscode.__buildBeforeFlash === true;
+                    return fallback;
+                },
+                inspect: (key) =>
+                    key === "trustedExternalFlash"
+                        ? { globalValue: globalVal, workspaceValue: workspaceVal }
+                        : { globalValue: undefined, workspaceValue: undefined },
+                update: async (key, val, target) => {
+                    if (key === "trustedExternalFlash") {
+                        if (target === 1) globalVal = Array.isArray(val) ? val : [];
+                        else workspaceVal = Array.isArray(val) ? val : [];
+                    }
+                }
+            })
+        },
+        window: {
+            showWarningMessage: async (msg, opts, ...buttons) => {
+                warnings.push({ msg, opts, buttons });
+                return typeof nextWarningChoice === "function" ? nextWarningChoice(buttons, msg, opts) : nextWarningChoice;
+            },
+            showInformationMessage: async (msg, opts, ...buttons) => {
+                infos.push({ msg, opts, buttons });
+                return typeof nextInfoChoice === "function" ? nextInfoChoice(buttons, msg, opts) : nextInfoChoice;
+            }
+        },
+        env: { clipboard: { writeText: async () => {} } },
+        __warnings: warnings,
+        __infos: infos,
+        __setWarningChoice: (fn) => {
+            nextWarningChoice = fn;
+        },
+        __setInfoChoice: (fn) => {
+            nextInfoChoice = fn;
+        },
+        __getGlobalTrust: () => globalVal,
+        __buildBeforeFlash: false
+    };
+    return vscode;
+}
+
+function createMemoryStorage() {
+    const map = new Map();
+    return {
+        get: (k, d) => (map.has(k) ? map.get(k) : d),
+        update: async (k, v) => {
+            if (v === undefined) map.delete(k);
+            else map.set(k, v);
+        }
+    };
+}
+
+(async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-dep-ctrl-"));
+    try {
+        await scenario("trustStore enforces Global-only scope and supports UID binding + revocation", async () => {
+            const stldrBuf = buildStldrFixture({ name: "S25FL128", base: 0x90000000, size: 0x01000000 });
+            const sha = crypto.createHash("sha256").update(stldrBuf).digest("hex");
+            const info = { name: "S25FL128", base: 0x90000000, size: 0x01000000, pageSize: 256, sectors: [{ count: 4096, size: 4096 }] };
+            const vscode = createFakeVscode(tmp, {
+                workspaceTrust: [{ sha256: sha, base: info.base, size: info.size }]
+            });
+            // Workspace-scoped entry MUST be ignored.
+            assert.strictEqual(findTrustMatch(vscode, info, sha).trusted, false);
+
+            // One-click prompt with UID binding stores to Global.
+            vscode.__setWarningChoice((buttons) => buttons[1]); // "Trust & Bind Chip UID"
+            const saved = await promptToTrustLoader(vscode, (k, p) => `${k}:${JSON.stringify(p || {})}`, {
+                file: "s25fl.stldr",
+                sha256: sha,
+                info,
+                chipUid: "33002D00 08513932 38343036"
+            });
+            assert.ok(saved);
+            assert.strictEqual(saved.uid, "33002D000851393238343036");
+            assert.strictEqual(findTrustMatch(vscode, info, sha, "33002D000851393238343036").trusted, true);
+            assert.strictEqual(findTrustMatch(vscode, info, sha, "112233445566778899AABBCC").trusted, false);
+
+            // Revoke removes entry.
+            assert.strictEqual(await revokeTrustedLoader(vscode, sha), true);
+            assert.strictEqual(findTrustMatch(vscode, info, sha).trusted, false);
+
+            // Save without UID matches any chip.
+            await saveTrustEntry(vscode, { name: info.name, sha256: sha, base: info.base, size: info.size });
+            assert.strictEqual(findTrustMatch(vscode, info, sha).trusted, true);
+        });
+
+        scenario("Wizard infers bootloader size from App ranges and serializes clean profile", () => {
+            assert.strictEqual(suggestBootSizeFromApp([[0x08010000, 0x08020000]]), 0x10000);
+            assert.strictEqual(suggestBootSizeFromApp([[0x08020000, 0x08040000]]), 0x20000);
+            assert.strictEqual(suggestBootSizeFromApp([]), 0x10000);
+
+            const serialized = serializeProfile({
+                id: "internal-app",
+                name: "Internal",
+                mode: "internal",
+                bootloader: { address: 0x08000000, size: 0x10000 },
+                application: { file: "app.elf" },
+                debug: { strategy: "deployThenReset" }
+            });
+            assert.strictEqual(serialized.id, "internal-app");
+            assert.strictEqual(serialized.bootloader.address, "0x08000000");
+            assert.strictEqual(serialized.bootloader.size, "0x00010000");
+        });
+
+        await scenario("DeploymentController tiered confirmation, session auto-approve, and ephemeral includeBootloader", async () => {
+            const ws = path.join(tmp, "ws-ctrl");
+            fs.mkdirSync(path.join(ws, ".vscode"), { recursive: true });
+            fs.mkdirSync(path.join(ws, "build"), { recursive: true });
+            writeLoadableElf(path.join(ws, "build", "boot.elf"), [{ address: 0x08000000, data: Buffer.from([1, 2, 3, 4]) }]);
+            writeLoadableElf(path.join(ws, "build", "app.elf"), [{ address: 0x08010000, data: Buffer.from([5, 6, 7, 8]) }]);
+            fs.writeFileSync(
+                path.join(ws, ".vscode", "emberprobe.json"),
+                JSON.stringify({
+                    schemaVersion: 1,
+                    profiles: [
+                        {
+                            id: "dual",
+                            name: "Dual Partition",
+                            mode: "internal",
+                            bootloader: { file: "build/boot.elf", address: "0x08000000", size: "0x10000" },
+                            application: { file: "build/app.elf" }
+                        }
+                    ]
+                })
+            );
+
+            const vscode = createFakeVscode(ws);
+            const storage = createMemoryStorage();
+            const host = {
+                _context: { workspaceState: storage },
+                _t: (k) => k,
+                _commandContext: () => ({ folder: vscode.workspace.workspaceFolders[0], cwd: ws }),
+                _webviewView: { webview: { postMessage: () => {} } }
+            };
+            const controller = new DeploymentController(host, { vscode });
+            const facet = {
+                supportsExternalDeployment: true,
+                prepareDeploymentIdentity: async () => ({ target: "stm32f4x", script: "stm32f4x.cfg", probe: "stlink.cfg", probeSerial: "SER1" })
+            };
+
+            try {
+                // First app-only download prompts modal; choosing "approveSessionBtn" approves session.
+                vscode.__setWarningChoice((buttons) => buttons[1]);
+                const pre1 = await controller.preflightForFlash(facet);
+                const dep1 = await controller.prepareFlashDeployment(pre1, facet);
+                assert.ok(dep1);
+                assert.strictEqual(vscode.__warnings.length, 1);
+
+                // Second app-only download skips modal completely!
+                const pre2 = await controller.preflightForFlash(facet);
+                const dep2 = await controller.prepareFlashDeployment(pre2, facet);
+                assert.ok(dep2);
+                assert.strictEqual(vscode.__warnings.length, 1);
+
+                // Enabling includeBootloader MUST force modal confirmation (only 1 confirm button, no session auto-approve)
+                // and reset back to false after onSuccess().
+                await controller.setIncludeBootloader(true);
+                vscode.__setWarningChoice((buttons) => {
+                    assert.strictEqual(buttons.length, 1, "Bootloader overwrite must not offer session auto-approve");
+                    return buttons[0];
+                });
+                const pre3 = await controller.preflightForFlash(facet);
+                const dep3 = await controller.prepareFlashDeployment(pre3, facet);
+                assert.ok(dep3);
+                assert.strictEqual(vscode.__warnings.length, 2);
+                assert.strictEqual(controller._includeBootloader, true);
+                await dep3.onSuccess();
+                assert.strictEqual(controller._includeBootloader, false);
+            } finally {
+                controller.dispose();
+            }
+        });
+
+        await scenario("DeploymentController master switch, internal/external mode slider, and storageBars state", async () => {
+            const ws = path.join(tmp, "ws-toggle");
+            fs.mkdirSync(path.join(ws, ".vscode"), { recursive: true });
+            fs.mkdirSync(path.join(ws, "build"), { recursive: true });
+            const stldrBuf = buildStldrFixture({ name: "MX25L256_OSPI", base: 0x70000000, size: 32 * 1024 * 1024 });
+            const stldrSha = crypto.createHash("sha256").update(stldrBuf).digest("hex");
+            fs.writeFileSync(path.join(ws, "mx25.stldr"), stldrBuf);
+            writeLoadableElf(path.join(ws, "build", "boot.elf"), [{ address: 0x08000000, data: Buffer.alloc(16384, 1) }]);
+            writeLoadableElf(path.join(ws, "build", "int_app.elf"), [{ address: 0x08010000, data: Buffer.alloc(65536, 2) }]);
+            writeLoadableElf(path.join(ws, "build", "ext_app.elf"), [{ address: 0x70000000, data: Buffer.alloc(262144, 3) }]);
+            fs.writeFileSync(
+                path.join(ws, ".vscode", "emberprobe.json"),
+                JSON.stringify({
+                    schemaVersion: 1,
+                    profiles: [
+                        {
+                            id: "int-1",
+                            name: "Internal Dual",
+                            mode: "internal",
+                            bootloader: { file: "build/boot.elf", address: "0x08000000", size: "0x10000" },
+                            application: { file: "build/int_app.elf" }
+                        },
+                        {
+                            id: "ext-1",
+                            name: "MX25L256 OSPI",
+                            mode: "external",
+                            externalLoader: { file: "mx25.stldr", sha256: stldrSha },
+                            bootloader: { file: "build/boot.elf", address: "0x08000000", size: "0x10000" },
+                            application: { file: "build/ext_app.elf" }
+                        }
+                    ]
+                })
+            );
+
+            const vscode = createFakeVscode(ws);
+            const storage = createMemoryStorage();
+            const host = {
+                _context: { workspaceState: storage },
+                _t: (k) => k,
+                _commandContext: () => ({ folder: vscode.workspace.workspaceFolders[0], cwd: ws }),
+                _webviewView: { webview: { postMessage: () => {} } },
+                _memoryAnalysisController: {
+                    lastRegions: [{ name: "FLASH", start: 0x08000000, size: 0x80000 }]
+                }
+            };
+            const controller = new DeploymentController(host, { vscode });
+            try {
+                // Default picks first profile (internal) and computes storageBars from ELF + linker regions.
+                const init = await controller.getState();
+                assert.strictEqual(init.activeProfileId, "int-1");
+                assert.strictEqual(init.activeMode, "internal");
+                assert.strictEqual(init.storageBars.length, 2);
+                assert.strictEqual(init.storageBars[0].percent, 25);
+                assert.strictEqual(init.storageBars[1].capacityBytes, 0x80000 - 0x10000);
+
+                // Mode slider switches cleanly to external profile and computes .stldr Flash occupancy.
+                const ext = await controller.selectMode("external");
+                assert.strictEqual(ext.activeProfileId, "ext-1");
+                assert.strictEqual(ext.activeMode, "external");
+                assert.strictEqual(ext.storageBars.length, 2);
+                assert.strictEqual(ext.storageBars[1].id, "externalFlash");
+                assert.strictEqual(ext.storageBars[1].addressRange, "0x70000000–0x71FFFFFF");
+                assert.strictEqual(ext.storageBars[1].capacityText, "32 MiB");
+
+                // Master switch OFF returns to Single-ELF with empty storageBars; ON restores last external profile!
+                const off = await controller.setEnabled(false);
+                assert.strictEqual(off.activeProfileId, "");
+                assert.strictEqual(off.storageBars.length, 0);
+
+                const backOn = await controller.setEnabled(true);
+                assert.strictEqual(backOn.activeProfileId, "ext-1");
+                assert.strictEqual(backOn.activeMode, "external");
+
+                // Real BackendRouter capability gating: probe-rs allows internal flashDeployment, blocks externalFlash.
+                const { BackendRouter } = require("../src/backends/router");
+                const { createDefaultBackendRegistry } = require("../src/backends");
+                const backendCfg = { backend: "probe-rs", probeRsChip: "STM32F407VGTx" };
+                const routerVscode = {
+                    ...vscode,
+                    workspace: {
+                        ...vscode.workspace,
+                        getConfiguration: () => ({
+                            get: (k, f) => (Object.hasOwn(backendCfg, k) ? backendCfg[k] : f),
+                            inspect: () => ({})
+                        })
+                    }
+                };
+                const registry = createDefaultBackendRegistry(host, { vscode: routerVscode });
+                host._backendRouter = new BackendRouter({
+                    registry,
+                    getConfig: () => routerVscode.workspace.getConfiguration("emberprobe")
+                });
+                const prFlashFacet = host._backendRouter.requireOperation("flash").facet;
+                await assert.rejects(
+                    () => controller.preflightForFlash(prFlashFacet),
+                    (err) => err.code === "BACKEND_UNSUPPORTED" && err.i18nKey === "deployment.externalBackend"
+                );
+                await controller.selectMode("internal");
+                const prInternal = await controller.preflightForFlash(prFlashFacet);
+                assert.strictEqual(prInternal.profileId, "int-1");
+
+                // Near-DAP rejects internal flashDeployment via SPI capability check.
+                backendCfg.backend = "near-dap";
+                await assert.rejects(
+                    () => controller.preflightForFlash(host._backendRouter.resolveFacet("flash").facet),
+                    (err) => err.code === "BACKEND_UNSUPPORTED"
+                );
+            } finally {
+                controller.dispose();
+            }
+        });
+
+        await scenario("flashCommand runs deployment preflight BEFORE CMake build and yields RTT/LiveWatch cleanly", async () => {
+            const ws = path.join(tmp, "ws-flashcmd");
+            fs.mkdirSync(path.join(ws, ".vscode"), { recursive: true });
+            const stldrBuf = buildStldrFixture({ name: "UNTRUSTED", base: 0x90000000, size: 0x100000 });
+            const stldrSha = crypto.createHash("sha256").update(stldrBuf).digest("hex");
+            fs.writeFileSync(path.join(ws, "ext.stldr"), stldrBuf);
+            writeLoadableElf(path.join(ws, "app.elf"), [{ address: 0x90000000, data: Buffer.from([1, 2, 3, 4]) }]);
+            fs.writeFileSync(
+                path.join(ws, ".vscode", "emberprobe.json"),
+                JSON.stringify({
+                    schemaVersion: 1,
+                    profiles: [
+                        {
+                            id: "ext",
+                            name: "Ext",
+                            mode: "external",
+                            externalLoader: { file: "ext.stldr", sha256: stldrSha },
+                            application: { file: "app.elf" }
+                        }
+                    ]
+                })
+            );
+
+            const vscode = createFakeVscode(ws);
+            vscode.__buildBeforeFlash = true;
+            // User cancels the one-click trust prompt -> preflight returns cancelled BEFORE build runs!
+            vscode.__setWarningChoice(() => undefined);
+            let buildInvoked = false;
+            vscode.commands = {
+                getCommands: async () => ["cmake.build"],
+                executeCommand: async () => {
+                    buildInvoked = true;
+                }
+            };
+            vscode.workspace.saveAll = async () => true;
+
+            const storage = createMemoryStorage();
+            const host = {
+                _context: { workspaceState: storage },
+                _t: (k) => k,
+                _commandContext: () => ({ folder: vscode.workspace.workspaceFolders[0], cwd: ws }),
+                _notices: { notify() {}, clear() {}, get() { return null; } },
+                _probeCoordinator: new ProbeCoordinator(),
+                _debugBridge: { hasAnySession: false },
+                debugLaunch: { starting: false, liveSession: () => null },
+                _agentOps: { readRunning: false },
+                _sampling: { starting: false, intent: false, running: false, session: null },
+                _backendRouter: {
+                    requireOperation: () => ({
+                        backend: { id: "openocd" },
+                        facet: { supportsExternalDeployment: true, prepareDeploymentIdentity: async () => ({}) }
+                    }),
+                    assertOperationCurrent() {}
+                }
+            };
+            host._deploymentController = new DeploymentController(host, { vscode });
+            try {
+                const res = await runDownload(host, vscode);
+                assert.strictEqual(res, null);
+                assert.strictEqual(buildInvoked, false, "Pre-flash CMake build must NOT run when deployment preflight cancels");
+            } finally {
+                host._deploymentController.dispose();
+            }
+        });
+
+        await scenario("Debug configuration validates postDownloadReset/entryBreakpointType and DebugLaunch keeps configIncomplete order + handles all 3 strategies", async () => {
+            const ws = path.join(tmp, "ws-dbg");
+            fs.mkdirSync(path.join(ws, ".vscode"), { recursive: true });
+            const ramElf = path.join(ws, "ram.elf");
+            writeLoadableElf(ramElf, [{ address: 0x24000000, data: Buffer.alloc(32, 0x11) }]);
+
+            const validCfg = validateDebugConfiguration(
+                { request: "launch", postDownloadReset: false, entryBreakpointType: "hardware" },
+                { uri: { fsPath: ws } }
+            );
+            assert.strictEqual(validCfg.postDownloadReset, false);
+            assert.strictEqual(validCfg.entryBreakpointType, "hardware");
+            assert.throws(() =>
+                validateDebugConfiguration({ request: "launch", postDownloadReset: "yes" }, { uri: { fsPath: ws } })
+            );
+            assert.throws(() =>
+                validateDebugConfiguration({ request: "launch", entryBreakpointType: "invalid" }, { uri: { fsPath: ws } })
+            );
+
+            // Regression check for PR #81 CI failure: missing workspace + missing config MUST warn msg.configIncomplete!
+            const notices = [];
+            const noWsVscode = createFakeVscode(null);
+            const noWsHost = {
+                _context: { workspaceState: createMemoryStorage() },
+                _t: (k) => k,
+                _commandContext: () => ({ folder: undefined, cwd: undefined }),
+                _notices: { notify: (_a, _id, n) => notices.push(n) },
+                _postProbeOperationStatus() {},
+                _agentOps: { readRunning: false },
+                _probeCoordinator: new ProbeCoordinator(),
+                _probeConnectionService: { resolveProbe: async () => "" },
+                _backendRouter: {
+                    requireOperation: () => ({ backend: { id: "openocd" }, facet: { usesOpenOcd: true } }),
+                    assertOperationCurrent() {}
+                }
+            };
+            const dlNoWs = new DebugLaunch(noWsHost, {
+                vscode: noWsVscode,
+                ensureDebugTools: async () => ({ gdbPath: "gdb" }),
+                findWarmupDebugTools: async () => null,
+                openocdScripts: { resolveOpenOcdLaunch: () => ({}) },
+                OpenOcdDebugController: class {},
+                allocateDebugPorts: async () => []
+            });
+            assert.strictEqual(await dlNoWs.start(), false);
+            assert.strictEqual(notices.at(-1).key, "msg.configIncomplete");
+
+            // ramDirectLoad strategy injects postDownloadReset: false, entryBreakpointType: "hardware", and VTOR/$sp/$pc hooks!
+            fs.writeFileSync(
+                path.join(ws, ".vscode", "emberprobe.json"),
+                JSON.stringify({
+                    schemaVersion: 1,
+                    profiles: [
+                        {
+                            id: "ram-profile",
+                            name: "RAM App",
+                            mode: "internal",
+                            application: { file: "ram.elf" },
+                            debug: { strategy: "ramDirectLoad" }
+                        }
+                    ]
+                })
+            );
+            const ramVscode = createFakeVscode(ws);
+            const ramStorage = createMemoryStorage();
+            await ramStorage.update("mcu.debugger", "stlink.cfg");
+            await ramStorage.update("mcu.mcuCore", "stm32h7x.cfg");
+            const ramHost = {
+                _context: { workspaceState: ramStorage },
+                _t: (k) => k,
+                _commandContext: () => ({ folder: ramVscode.workspace.workspaceFolders[0], cwd: ws }),
+                _notices: { notify() {} },
+                _postProbeOperationStatus() {},
+                _agentOps: { readRunning: false },
+                _svdManager: { pathForDebug: async () => "" },
+                _resolveOpenOcdPath: async () => "openocd",
+                _probeCoordinator: new ProbeCoordinator(),
+                _backendRouter: {
+                    requireOperation: () => ({
+                        backend: { id: "openocd" },
+                        facet: { usesOpenOcd: true, resolveLaunch: () => ({}) }
+                    }),
+                    assertOperationCurrent() {}
+                }
+            };
+            ramHost._deploymentController = new DeploymentController(ramHost, { vscode: ramVscode });
+            const dlRam = new DebugLaunch(ramHost, {
+                vscode: ramVscode,
+                ensureDebugTools: async () => ({ gdbPath: "fake-gdb" }),
+                findWarmupDebugTools: async () => null,
+                openocdScripts: { resolveOpenOcdLaunch: () => ({}) },
+                OpenOcdDebugController: class {},
+                allocateDebugPorts: async () => []
+            });
+            dlRam.prepareProbe = async () => {};
+            dlRam.startManagedServer = async () => ({ gdbTarget: "127.0.0.1:3333" });
+            dlRam.armStartupWatchdog = () => new Promise(() => {});
+            try {
+                const resolved = await dlRam.start(undefined, { request: "launch" });
+                assert.strictEqual(resolved.postDownloadReset, false);
+                assert.strictEqual(resolved.entryBreakpointType, "hardware");
+                assert.deepStrictEqual(resolved.postLaunchCommands, [
+                    "set *(uint32_t*)0xE000ED08 = 0x24000000",
+                    "set $sp = *(uint32_t*)(0x24000000)",
+                    "set $pc = *(uint32_t*)(0x24000000 + 4)"
+                ]);
+            } finally {
+                ramHost._deploymentController.dispose();
+            }
+        });
+
+        await scenario("FirmwareRecord.recordDeployment persists symbol SHA-256 + deployment digest and forgets when symbolless", async () => {
+            const storage = createMemoryStorage();
+            const record = new FirmwareRecord(storage);
+            const symSha = "a".repeat(64);
+            const digest = "b".repeat(64);
+            await record.recordDeployment({
+                plan: {
+                    profile: { id: "dual" },
+                    digest,
+                    symbols: { path: "/ws/app.elf", sha256: symSha },
+                    images: [{ role: "application", sha256: "c".repeat(64) }]
+                },
+                connection: { target: "stm32f4x", probe: "stlink.cfg", probeSerial: "S1" }
+            });
+            const saved = record.saved();
+            assert.strictEqual(saved.sha256, symSha);
+            assert.strictEqual(saved.deployment.profileId, "dual");
+            assert.strictEqual(saved.deployment.digest, digest);
+            assert.strictEqual(record.check({ sha256: symSha }).status, "match");
+
+            await record.recordDeployment({ plan: { profile: { id: "bin-only" }, digest, symbols: null } });
+            assert.strictEqual(record.saved(), null);
+        });
+
+        console.log("deployment-controller-debug tests passed");
+    } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+    }
+})().catch((err) => {
+    console.error(err);
+    process.exit(1);
+});

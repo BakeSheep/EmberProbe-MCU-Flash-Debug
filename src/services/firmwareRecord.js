@@ -18,7 +18,7 @@ class FirmwareRecord {
     /**
      * @param {{ elf?: string, sha256?: string, connection?: { target?: string, probe?: string, probeSerial?: string } }} entry
      */
-    async record({ elf, sha256, connection = {} }) {
+    async record({ elf, sha256, connection = {}, deployment = undefined }) {
         if (!this.storage || typeof sha256 !== "string" || !/^[0-9a-f]{64}$/.test(sha256)) return;
         await this.storage.update(this.storageKey, {
             elfPath: normalizeFileIdentity(elf || ""),
@@ -26,7 +26,26 @@ class FirmwareRecord {
             target: String(connection.target || ""),
             probe: String(connection.probe || ""),
             probeSerial: String(connection.probeSerial || ""),
-            flashedAt: new Date(this.now()).toISOString()
+            flashedAt: new Date(this.now()).toISOString(),
+            ...(deployment ? { deployment } : {})
+        });
+    }
+
+    async recordDeployment({ plan, connection = {} }) {
+        if (!plan?.symbols?.sha256) {
+            await this.forget();
+            return;
+        }
+        const appImage = plan.images?.find((img) => img.role === "application");
+        await this.record({
+            elf: plan.symbols.path || "",
+            sha256: plan.symbols.sha256,
+            connection,
+            deployment: {
+                profileId: String(plan.profile?.id || ""),
+                digest: String(plan.digest || ""),
+                ...(appImage?.sha256 ? { appSha256: appImage.sha256 } : {})
+            }
         });
     }
 

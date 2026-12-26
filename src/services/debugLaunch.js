@@ -1,5 +1,4 @@
 "use strict";
-const { guardImplicitDownload } = require("./deploymentPreview");
 const { frontendConfiguration } = require("./frontendSettings");
 const {
     isSupportedDebugSession,
@@ -42,6 +41,35 @@ const { GdbWarmup } = require("./gdbWarmup");
 const { cleanWindowsPath } = require("../validation");
 const { CACHE_KEYS } = require("../cacheKeys");
 const { SYSTEM_CLOCK } = require("../samplingClock");
+const { runDownload } = require("./flashCommand");
+const { deploymentError } = require("../deployment/schema");
+
+async function applyDeploymentDebugStrategy(deploymentDebug, configuration, host, vscode, resource) {
+    const effectiveConfig = configuration ? { ...configuration } : {};
+    if (!deploymentDebug) return effectiveConfig;
+    if (deploymentDebug.strategy === "deployThenReset") {
+        const deployed = await runDownload(host, vscode, resource);
+        if (!deployed) return null;
+        effectiveConfig.loadFiles = [];
+        effectiveConfig.entryBreakpointType = effectiveConfig.entryBreakpointType || "hardware";
+    } else if (deploymentDebug.strategy === "ramDirectLoad") {
+        effectiveConfig.postDownloadReset = false;
+        effectiveConfig.entryBreakpointType = effectiveConfig.entryBreakpointType || "hardware";
+        if (Number.isSafeInteger(deploymentDebug.ramVectorAddress)) {
+            const vec = `0x${(deploymentDebug.ramVectorAddress >>> 0).toString(16)}`;
+            const ramInit = [
+                `set *(uint32_t*)0xE000ED08 = ${vec}`,
+                `set $sp = *(uint32_t*)(${vec})`,
+                `set $pc = *(uint32_t*)(${vec} + 4)`
+            ];
+            effectiveConfig.postLaunchCommands = [...ramInit, ...(effectiveConfig.postLaunchCommands || [])];
+        }
+    } else if (deploymentDebug.strategy === "noDownload") {
+        effectiveConfig.loadFiles = [];
+        effectiveConfig.entryBreakpointType = effectiveConfig.entryBreakpointType || "hardware";
+    }
+    return effectiveConfig;
+}
 
 // Debug sessions on the managed probe: the debug and attach commands, the managed OpenOCD debug server, shared debug
 // groups, the startup watchdog and its failure cleanup, external GDB attach, the VS Code debug session and adapter
@@ -138,16 +166,24 @@ class DebugLaunch {
                     backend.assertGeneration(backendGeneration, "debug");
             };
             if (!explicitRouter) backend?.assertAvailable?.("debug");
-            let elfPath = configuration?.executable || this.host._context.workspaceState.get(CACHE_KEYS.elfPath);
             const { folder: workspaceFolder } = this.host._commandContext(resource);
-            if (!workspaceFolder) return warn("msg.openWorkspaceForDebug");
-            if (request === "launch" && configuration?.loadFiles === undefined) {
-                const owner =
-                    configuration?.executable && this._vscode.Uri?.file && this._vscode.workspace.getWorkspaceFolder
-                        ? this._vscode.workspace.getWorkspaceFolder(this._vscode.Uri.file(elfPath))
-                        : this.host._commandContext().folder;
-                await guardImplicitDownload(this.host, "deployment.implicitDebug", workspaceFolder, owner);
+            let deploymentDebug = null;
+            if (
+                workspaceFolder &&
+                request === "launch" &&
+                configuration?.loadFiles === undefined &&
+                this.host._deploymentController
+            ) {
+                deploymentDebug = await this.host._deploymentController.resolveDebugLaunch(
+                    configuration,
+                    workspaceFolder
+                );
             }
+            let elfPath =
+                configuration?.executable ||
+                deploymentDebug?.symbolsElf ||
+                this.host._context.workspaceState.get(CACHE_KEYS.elfPath);
+            if (deploymentDebug && !elfPath) throw deploymentError("deployment.debugNeedsSymbols");
             const debuggerCfg =
                 typeof debugFacet.resolveProbeConfig === "function"
                     ? await debugFacet.resolveProbeConfig({ configuration, serverOptions })
@@ -159,13 +195,22 @@ class DebugLaunch {
             // once, because the OpenOCD arguments and the adapter launch config must see the same value.
             const rtos = resolveRtos(configuration, frontendConfiguration(this._vscode).get("rtos", ""));
             elfPath = cleanWindowsPath(elfPath);
+            if (!workspaceFolder) return warn("msg.openWorkspaceForDebug");
+            const effectiveConfig = await applyDeploymentDebugStrategy(
+                deploymentDebug,
+                configuration,
+                this.host,
+                this._vscode,
+                resource
+            );
+            if (!effectiveConfig) return null;
             let cortexTools = await this._modules.ensureDebugTools(
                 this._vscode,
                 workspaceFolder,
                 this.host._context.workspaceState,
                 (key) => this.host._t(key),
                 undefined,
-                configuration || {}
+                effectiveConfig
             );
             // The user dismissed the toolchain prompt: a cancellation, not a failure.
             if (!cortexTools) return null;
@@ -174,21 +219,23 @@ class DebugLaunch {
             // completed; overlap any remainder with OpenOCD/SVD resolution, never a second cold GDB.
             const warming = this.gdbWarmup?.warm(cortexTools.gdbPath);
             const ownDebug = frontendConfiguration(this._vscode, workspaceFolder.uri);
-            const images = normalizeDebugImages(configuration || {}, configuration?.cwd || workspaceFolder.uri.fsPath);
+            const images = normalizeDebugImages(effectiveConfig, effectiveConfig.cwd || workspaceFolder.uri.fsPath);
             debugFacet.validateImages?.(images, serverOptions, rtos, request);
             const pretty = resolvePrettyPrinting(
-                configuration || {},
+                effectiveConfig,
                 {
                     prettyPrintingMode: configuredPrettyPrintingMode(ownDebug),
                     prettyPrinterFiles: ownDebug.get("prettyPrinterFiles", [])
                 },
-                configuration?.cwd || workspaceFolder.uri.fsPath
+                effectiveConfig.cwd || workspaceFolder.uri.fsPath
             );
             // Use the same OpenOCD path as programming, so debugging works when OpenOCD is not on PATH
             const configuredOpenOcdPath =
                 serverOptions.serverpath || frontendConfiguration(this._vscode).get("openocdPath", "openocd");
             const [resolvedSvdPath, openocdPath] = await Promise.all([
-                configuration?.svdFile || configuration?.svdPath || this.host._svdManager.pathForDebug(workspaceFolder),
+                effectiveConfig.svdFile ||
+                    effectiveConfig.svdPath ||
+                    this.host._svdManager.pathForDebug(workspaceFolder),
                 usesOpenOcd ? this.host._resolveOpenOcdPath(configuredOpenOcdPath) : null
             ]);
             if (usesOpenOcd && !openocdPath) return false;
@@ -224,7 +271,7 @@ class DebugLaunch {
                     serverOptions,
                     assertBackend,
                     debugConfig: {
-                        ...configuration,
+                        ...effectiveConfig,
                         ...serverOptions,
                         request,
                         ...cortexTools,
@@ -232,9 +279,9 @@ class DebugLaunch {
                         ...images,
                         type: "emberprobe",
                         executable: elfPath,
-                        cwd: configuration?.cwd || workspaceFolder.uri.fsPath,
-                        runToEntryPoint: configuration?.runToEntryPoint ?? "main",
-                        ...(svdPath ? { svdFile: cleanWindowsPath(configuration?.svdFile) || svdPath } : {}),
+                        cwd: effectiveConfig.cwd || workspaceFolder.uri.fsPath,
+                        runToEntryPoint: effectiveConfig.runToEntryPoint ?? "main",
+                        ...(svdPath ? { svdFile: cleanWindowsPath(effectiveConfig.svdFile) || svdPath } : {}),
                         rtos
                     }
                 });
@@ -246,7 +293,7 @@ class DebugLaunch {
             probePrepared = true;
             assertBackend();
             this.startLease = this.host._probeCoordinator.acquire("debugStart");
-            const cwd = configuration?.cwd || workspaceFolder.uri.fsPath;
+            const cwd = effectiveConfig.cwd || workspaceFolder.uri.fsPath;
             const managed =
                 typeof debugFacet.startManagedDebug === "function"
                     ? await debugFacet.startManagedDebug({
@@ -291,21 +338,21 @@ class DebugLaunch {
             this.managedToken = crypto.randomUUID();
             const debugConfig = addPeripheralViewerSvd(
                 {
-                    ...configuration,
+                    ...effectiveConfig,
                     ...serverOptions,
                     type: "emberprobe",
-                    name: configuration?.name || this.host._t("msg.debugConfigName"),
+                    name: effectiveConfig.name || this.host._t("msg.debugConfigName"),
                     request,
                     cwd,
                     executable: elfPath,
                     gdbTarget: managed.gdbTarget,
                     __emberprobeBackendId: operation.backend.id,
-                    runToEntryPoint: configuration?.runToEntryPoint ?? "main",
+                    runToEntryPoint: effectiveConfig.runToEntryPoint ?? "main",
                     __emberprobeManagedToken: this.managedToken
                 },
-                cleanWindowsPath(configuration?.svdPath) || svdPath
+                cleanWindowsPath(effectiveConfig.svdPath) || svdPath
             );
-            if (svdPath) debugConfig.svdFile = cleanWindowsPath(configuration?.svdFile) || svdPath;
+            if (svdPath) debugConfig.svdFile = cleanWindowsPath(effectiveConfig.svdFile) || svdPath;
             // The adapter uses this.host to decide whether it runs RTOS-aware; an explicit empty value must override an
             // old value in launch.json.
             if (rtos) debugConfig.rtos = rtos;

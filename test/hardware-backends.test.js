@@ -2753,6 +2753,60 @@ function mockSession(options, overrides = {}) {
         assert.strictEqual(probeRsPrepared.intervalMs, 5);
     });
 
+    await scenario(
+        "Decoupled SPI declares flashDeployment and externalFlash capabilities consistently across all backends",
+        () => {
+            assert.ok(HARDWARE_FEATURES.includes("flashDeployment"));
+            assert.ok(HARDWARE_FEATURES.includes("externalFlash"));
+            const configMap = { backend: "openocd", probeRsChip: "STM32F407VGTx" };
+            const vscode = createStubVscode(configMap);
+            const host = createStubHost();
+            const registry = createDefaultBackendRegistry(host, { vscode });
+            const router = new BackendRouter({
+                registry,
+                getConfig: () => vscode.workspace.getConfiguration("emberprobe")
+            });
+
+            // OpenOCD supports both internal multi-image deployment and external .stldr Flash.
+            const oocdStatus = router.status();
+            assert.strictEqual(oocdStatus.capabilities.flashDeployment.state, "available");
+            assert.strictEqual(oocdStatus.capabilities.externalFlash.state, "available");
+            assert.strictEqual(router.requireOperation("flashDeployment").backend.id, "openocd");
+            assert.strictEqual(router.requireOperation("externalFlash").backend.id, "openocd");
+
+            // probe-rs supports internal multi-image deployment, rejects external .stldr with switchToOpenOcd recovery.
+            configMap.backend = "probe-rs";
+            const prStatus = router.status();
+            assert.strictEqual(prStatus.capabilities.flashDeployment.state, "available");
+            assert.strictEqual(prStatus.capabilities.externalFlash.state, "unsupported");
+            assert.strictEqual(prStatus.capabilities.externalFlash.reason, "deployment.externalBackend");
+            assert.strictEqual(prStatus.capabilities.externalFlash.action, "switchToOpenOcd");
+            assert.strictEqual(router.requireOperation("flashDeployment").backend.id, "probe-rs");
+            assert.throws(() => router.requireOperation("externalFlash"), {
+                code: "BACKEND_UNSUPPORTED",
+                i18nKey: "deployment.externalBackend"
+            });
+
+            // Near-DAP currently reports both deployment capabilities as unsupported with switchToOpenOcd recovery.
+            configMap.backend = "near-dap";
+            const ndStatus = router.status();
+            assert.strictEqual(ndStatus.capabilities.flashDeployment.state, "unsupported");
+            assert.strictEqual(ndStatus.capabilities.externalFlash.state, "unsupported");
+            assert.strictEqual(ndStatus.capabilities.flashDeployment.action, "switchToOpenOcd");
+            assert.strictEqual(ndStatus.capabilities.externalFlash.action, "switchToOpenOcd");
+            assert.throws(() => router.requireOperation("flashDeployment"), { code: "BACKEND_UNSUPPORTED" });
+            assert.throws(() => router.requireOperation("externalFlash"), { code: "BACKEND_UNSUPPORTED" });
+
+            // Overlay and explicit-external backends also declare both unsupported.
+            const xrdapCaps = registry.get("xrdap").resolveCapabilities({});
+            assert.strictEqual(xrdapCaps.flashDeployment.state, "unsupported");
+            assert.strictEqual(xrdapCaps.externalFlash.state, "unsupported");
+            const extCaps = registry.get("external-gdb").resolveCapabilities({});
+            assert.strictEqual(extCaps.flashDeployment.state, "unsupported");
+            assert.strictEqual(extCaps.externalFlash.state, "unsupported");
+        }
+    );
+
     console.log("Hardware backend contract and decoupling tests passed");
 })().catch((error) => {
     console.error(error);

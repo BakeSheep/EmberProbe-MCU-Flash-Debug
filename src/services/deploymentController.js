@@ -1,0 +1,713 @@
+"use strict";
+
+const fs = require("fs");
+const path = require("path");
+const { CACHE_KEYS } = require("../cacheKeys");
+const {
+    CONFIG_FILES,
+    DEBUG_STRATEGIES,
+    deploymentError,
+    loadDeploymentConfig
+} = require("../deployment/schema");
+const { readStldrFile, formatSectorSummary, formatSize } = require("../deployment/stldr");
+const { buildDeploymentPlan, inspectProfileStorageUsage } = require("../deployment/imageStaging");
+const { findTrustMatch, promptToTrustLoader, revokeTrustedLoader } = require("../deployment/trustStore");
+const { discoverWorkspaceArtifacts, runDeploymentWizard } = require("../deployment/wizard");
+
+const ACTIVE_PROFILE_KEY = "deployment.activeProfileId";
+const LAST_PROFILE_BY_MODE_KEY = "deployment.lastProfileByMode";
+const LAST_MODE_KEY = "deployment.lastMode";
+const DEBUG_STRATEGY_KEY = "deployment.debugStrategyByProfile";
+const hex = (n) => "0x" + (n >>> 0).toString(16).padStart(8, "0").toUpperCase();
+
+function formatRange(start, end) {
+    return `${hex(start)}–${hex(end - 1)}`;
+}
+
+class DeploymentController {
+    constructor(host, { vscode }) {
+        this.host = host;
+        this._vscode = vscode;
+        this._includeBootloader = false;
+        this._sessionApproved = new Set();
+        this._loaderCache = new Map();
+        this._watchers = [];
+        this._disposed = false;
+        this._setupWatchers();
+    }
+
+    _setupWatchers() {
+        const createWatcher = this._vscode?.workspace?.createFileSystemWatcher;
+        if (typeof createWatcher !== "function") return;
+        for (const glob of ["**/.vscode/emberprobe.json", "**/emberprobe.json"]) {
+            try {
+                const watcher = createWatcher(glob);
+                const onChange = () => {
+                    this._sessionApproved.clear();
+                    void this.refresh();
+                };
+                watcher.onDidChange?.(onChange);
+                watcher.onDidCreate?.(onChange);
+                watcher.onDidDelete?.(onChange);
+                this._watchers.push(watcher);
+            } catch {
+                // Ignore watcher errors in minimal test stubs.
+            }
+        }
+    }
+
+    dispose() {
+        this._disposed = true;
+        this._sessionApproved.clear();
+        for (const watcher of this._watchers) {
+            try {
+                watcher.dispose?.();
+            } catch {
+                // Ignore dispose errors.
+            }
+        }
+        this._watchers = [];
+    }
+
+    onBackendChanged() {
+        this._sessionApproved.clear();
+        void this.refresh();
+    }
+
+    _activeFolder(resource = undefined) {
+        if (this._vscode?.workspace?.isTrusted !== true) return null;
+        const folder = this.host._commandContext?.(resource)?.folder;
+        return folder?.uri?.scheme === "file" ? folder : null;
+    }
+
+    _stateStorage() {
+        return this.host._context?.workspaceState;
+    }
+
+    _savedActiveProfileId() {
+        return this._stateStorage()?.get?.(ACTIVE_PROFILE_KEY);
+    }
+
+    _savedLastProfileByMode() {
+        const raw = this._stateStorage()?.get?.(LAST_PROFILE_BY_MODE_KEY, {});
+        return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+    }
+
+    _savedLastMode() {
+        const raw = this._stateStorage()?.get?.(LAST_MODE_KEY, "");
+        return raw === "internal" || raw === "external" ? raw : "";
+    }
+
+    _savedDebugStrategies() {
+        const raw = this._stateStorage()?.get?.(DEBUG_STRATEGY_KEY, {});
+        return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+    }
+
+    async _inspectLoaderCached(root, file, expectedSha) {
+        const fullPath = path.resolve(root, file);
+        try {
+            const stat = fs.statSync(fullPath);
+            const key = `${fullPath}|${stat.size}|${stat.mtimeMs}|${expectedSha || ""}`;
+            if (this._loaderCache.has(key)) return this._loaderCache.get(key);
+            const loaded = await readStldrFile(root, file, expectedSha);
+            const summary = { sha256: loaded.sha256, info: loaded.info };
+            if (this._loaderCache.size > 32) this._loaderCache.clear();
+            this._loaderCache.set(key, summary);
+            return summary;
+        } catch (error) {
+            return { error };
+        }
+    }
+
+    _knownChipUid() {
+        return this.host._chipInfoService?.lastInfo?.uid || "";
+    }
+
+    async getState(resource = undefined) {
+        const trusted = this._vscode?.workspace?.isTrusted === true;
+        const folder = this._activeFolder(resource);
+        if (!trusted || !folder) {
+            return {
+                trustedWorkspace: trusted,
+                hasConfig: false,
+                configFile: "",
+                error: "",
+                profiles: [],
+                activeProfileId: "",
+                activeMode: this._savedLastMode() || "internal",
+                storageBars: [],
+                includeBootloader: false,
+                debugStrategy: "deployThenReset",
+                candidateLoaders: 0
+            };
+        }
+        const root = folder.uri.fsPath;
+        let loaded = null;
+        let error = "";
+        try {
+            loaded = await loadDeploymentConfig(root);
+        } catch (err) {
+            error = err.i18nKey ? this.host._t(err.i18nKey, err.i18nParams) : err.message || String(err);
+        }
+
+        const discovered =
+            !loaded && typeof this._vscode.workspace.findFiles === "function"
+                ? await discoverWorkspaceArtifacts(folder, this._vscode).catch(() => ({ loaders: [], images: [] }))
+                : { loaders: [], images: [] };
+
+        const rawProfiles = loaded?.profiles || [];
+        const savedId = this._savedActiveProfileId();
+        let activeProfileId = "";
+        if (rawProfiles.length) {
+            if (savedId === "") {
+                activeProfileId = "";
+            } else if (typeof savedId === "string" && rawProfiles.some((p) => p.id === savedId)) {
+                activeProfileId = savedId;
+            } else {
+                activeProfileId = rawProfiles[0].id;
+            }
+        }
+
+        const strategyOverrides = this._savedDebugStrategies();
+        const chipUid = this._knownChipUid();
+        const profiles = [];
+        let activeRawProfile = null;
+        let activeLoaderInfo = null;
+        for (const profile of rawProfiles) {
+            let loaderName = "";
+            let loaderRange = "";
+            let loaderTrusted = false;
+            let loaderError = "";
+            let loaderBoundUid = "";
+            let inspectedInfo = null;
+            if (profile.externalLoader) {
+                const inspected = await this._inspectLoaderCached(
+                    root,
+                    profile.externalLoader.file,
+                    profile.externalLoader.sha256
+                );
+                if (inspected.error) {
+                    loaderError = inspected.error.i18nKey
+                        ? this.host._t(inspected.error.i18nKey, inspected.error.i18nParams)
+                        : inspected.error.message;
+                } else {
+                    inspectedInfo = inspected.info;
+                    loaderName = inspected.info.name;
+                    loaderRange = `${formatRange(inspected.info.base, inspected.info.end)} (${formatSize(inspected.info.size)})`;
+                    const trust = findTrustMatch(this._vscode, inspected.info, inspected.sha256, chipUid);
+                    loaderTrusted = trust.trusted;
+                    loaderBoundUid = trust.boundUid || "";
+                }
+            }
+            if (profile.id === activeProfileId) {
+                activeRawProfile = profile;
+                activeLoaderInfo = inspectedInfo;
+            }
+            const debugStrategy =
+                strategyOverrides[profile.id] || profile.debug?.strategy || "deployThenReset";
+            profiles.push({
+                id: profile.id,
+                name: profile.name,
+                mode: profile.mode,
+                target: profile.target || "",
+                configFile: profile.configFile,
+                hasBootloader: Boolean(profile.bootloader),
+                hasBootloaderFile: Boolean(profile.bootloader?.file),
+                bootloaderRange: profile.bootloader
+                    ? `${formatRange(profile.bootloader.address, profile.bootloader.end)} (${formatSize(profile.bootloader.size)})`
+                    : "",
+                appFile: profile.application.file,
+                symbolsFile: profile.application.symbols || "",
+                debugStrategy,
+                loaderFile: profile.externalLoader?.file || "",
+                loaderName,
+                loaderRange,
+                loaderTrusted,
+                loaderBoundUid,
+                loaderError,
+                loaderSha256Short: profile.externalLoader ? profile.externalLoader.sha256.slice(0, 8) : ""
+            });
+        }
+
+        const active = profiles.find((p) => p.id === activeProfileId) || null;
+        if (!active || !active.hasBootloaderFile) this._includeBootloader = false;
+        const linkerRegions = this.host._memoryAnalysisController?.lastRegions || [];
+        const storageBars = activeRawProfile
+            ? await inspectProfileStorageUsage(root, activeRawProfile, activeLoaderInfo, linkerRegions)
+            : [];
+
+        return {
+            trustedWorkspace: true,
+            hasConfig: Boolean(loaded?.files?.length),
+            configFile: loaded?.files?.[0] || "",
+            error,
+            profiles,
+            activeProfileId,
+            activeMode: active?.mode || this._savedLastMode() || (discovered.loaders?.length ? "external" : "internal"),
+            storageBars,
+            includeBootloader: this._includeBootloader,
+            debugStrategy: active?.debugStrategy || "deployThenReset",
+            candidateLoaders: discovered.loaders?.length || 0
+        };
+    }
+
+    async refresh(post = undefined) {
+        if (this._disposed) return null;
+        const state = await this.getState();
+        const send = post || ((msg) => this.host._webviewView?.webview?.postMessage?.(msg));
+        send({ type: "deploymentState", ...state });
+        return state;
+    }
+
+    async setActiveProfile(profileId) {
+        const nextId = typeof profileId === "string" ? profileId : "";
+        this._includeBootloader = false;
+        await this._stateStorage()?.update?.(ACTIVE_PROFILE_KEY, nextId);
+        const state = await this.refresh();
+        if (nextId) {
+            const folder = this._activeFolder();
+            const chosen = state?.profiles?.find((p) => p.id === nextId);
+            if (chosen) {
+                const byMode = { ...this._savedLastProfileByMode(), [chosen.mode]: chosen.id };
+                await this._stateStorage()?.update?.(LAST_PROFILE_BY_MODE_KEY, byMode);
+                await this._stateStorage()?.update?.(LAST_MODE_KEY, chosen.mode);
+            }
+            if (folder && chosen?.symbolsFile && !this._stateStorage()?.get?.(CACHE_KEYS.elfPath)) {
+                await this._stateStorage()?.update?.(CACHE_KEYS.elfPath, path.join(folder.uri.fsPath, chosen.symbolsFile));
+                await this.host._elfView?.refreshBindings?.();
+                await this.host.updateView?.();
+            }
+        }
+        return state;
+    }
+
+    async setEnabled(enabled) {
+        if (!enabled) return this.setActiveProfile("");
+        const state = await this.getState();
+        if (state.activeProfileId) return state;
+        const preferredMode = this._savedLastMode() || state.activeMode || "internal";
+        const byMode = this._savedLastProfileByMode();
+        const target =
+            state.profiles.find((p) => p.id === byMode[preferredMode]) ||
+            state.profiles.find((p) => p.mode === preferredMode) ||
+            state.profiles[0];
+        if (target) return this.setActiveProfile(target.id);
+        return this.refresh();
+    }
+
+    async selectMode(mode) {
+        if (mode !== "internal" && mode !== "external") return this.refresh();
+        await this._stateStorage()?.update?.(LAST_MODE_KEY, mode);
+        const state = await this.getState();
+        const byMode = this._savedLastProfileByMode();
+        const target =
+            state.profiles.find((p) => p.id === byMode[mode] && p.mode === mode) ||
+            state.profiles.find((p) => p.mode === mode);
+        if (target) return this.setActiveProfile(target.id);
+        return this.setActiveProfile("");
+    }
+
+    async setIncludeBootloader(enabled) {
+        this._includeBootloader = enabled === true;
+        return this.refresh();
+    }
+
+    async setDebugStrategy(strategy) {
+        if (!DEBUG_STRATEGIES.includes(strategy)) return this.refresh();
+        const state = await this.getState();
+        if (!state.activeProfileId) return state;
+        const map = { ...this._savedDebugStrategies(), [state.activeProfileId]: strategy };
+        await this._stateStorage()?.update?.(DEBUG_STRATEGY_KEY, map);
+        return this.refresh();
+    }
+
+    async _resolveActiveRawProfile(resource = undefined) {
+        const folder = this._activeFolder(resource);
+        if (!folder) return null;
+        const root = folder.uri.fsPath;
+        const loaded = await loadDeploymentConfig(root);
+        if (!loaded?.profiles?.length) return null;
+        const savedId = this._savedActiveProfileId();
+        if (savedId === "") return null;
+        const profile =
+            (typeof savedId === "string" && loaded.profiles.find((p) => p.id === savedId)) || loaded.profiles[0];
+        return { root, folder, configFile: profile.configFile, profile };
+    }
+
+    async openConfig() {
+        const folder = this._activeFolder();
+        if (!folder) return false;
+        const root = folder.uri.fsPath;
+        let target = CONFIG_FILES.map((file) => path.join(root, file)).find((full) => fs.existsSync(full));
+        if (!target) {
+            const wizardResult = await this.runWizard();
+            if (!wizardResult?.fullPath) return null;
+            target = wizardResult.fullPath;
+        }
+        if (this._vscode.workspace.openTextDocument && this._vscode.window.showTextDocument) {
+            const doc = await this._vscode.workspace.openTextDocument(this._vscode.Uri.file(target));
+            await this._vscode.window.showTextDocument(doc);
+        }
+        return true;
+    }
+
+    async runWizard(options = {}) {
+        const result = await runDeploymentWizard(this.host, this._vscode, options);
+        if (result?.profile?.id) {
+            await this._stateStorage()?.update?.(ACTIVE_PROFILE_KEY, result.profile.id);
+            this._includeBootloader = false;
+            await this.refresh();
+        }
+        return result;
+    }
+
+    async pickProfile() {
+        const t = this.host._t.bind(this.host);
+        const state = await this.getState();
+        const items = [
+            {
+                label: t("deployment.uiSingleElfOption"),
+                description: !state.activeProfileId ? t("deployment.uiCurrentTag") : "",
+                kindType: "profile",
+                profileId: ""
+            }
+        ];
+        for (const p of state.profiles || []) {
+            const modeLabel = t(p.mode === "external" ? "deployment.modeExternal" : "deployment.modeInternal");
+            const detail = [p.appFile, p.loaderRange || p.bootloaderRange].filter(Boolean).join(" · ");
+            items.push({
+                label: p.name,
+                description: p.id === state.activeProfileId ? `${modeLabel} · ${t("deployment.uiCurrentTag")}` : modeLabel,
+                detail,
+                kindType: "profile",
+                profileId: p.id
+            });
+        }
+        items.push(
+            {
+                label: t("deployment.uiSetupInternal"),
+                detail: t("deployment.uiSetupInternalDesc"),
+                kindType: "wizardInternal"
+            },
+            {
+                label: t("deployment.uiSetupExternal"),
+                detail: t("deployment.uiSetupExternalDesc"),
+                kindType: "wizardExternal"
+            }
+        );
+        if (state.hasConfig) {
+            items.push({ label: t("deployment.uiEditConfig"), kindType: "openConfig" });
+        }
+        const pick = await this._vscode.window?.showQuickPick?.(items, {
+            title: t("deployment.uiProfileRow"),
+            placeHolder: t("deployment.uiPickProfileHint")
+        });
+        if (!pick) return null;
+        if (pick.kindType === "profile") return this.setActiveProfile(pick.profileId);
+        if (pick.kindType === "wizardInternal") return this.runWizard({ initialMode: "internal" });
+        if (pick.kindType === "wizardExternal") return this.runWizard({ initialMode: "external" });
+        if (pick.kindType === "openConfig") return this.openConfig();
+        return null;
+    }
+
+    async pickDebugStrategy() {
+        const t = this.host._t.bind(this.host);
+        const state = await this.getState();
+        if (!state.activeProfileId) return null;
+        const items = [
+            {
+                strategy: "deployThenReset",
+                label: t("deployment.uiStrategyDeploy"),
+                detail: t("deployment.uiStrategyDeployDesc")
+            },
+            {
+                strategy: "ramDirectLoad",
+                label: t("deployment.uiStrategyRam"),
+                detail: t("deployment.uiStrategyRamDesc")
+            },
+            {
+                strategy: "noDownload",
+                label: t("deployment.uiStrategyNoDownload"),
+                detail: t("deployment.uiStrategyNoDownloadDesc")
+            }
+        ].map((item) => ({
+            ...item,
+            description: state.debugStrategy === item.strategy ? t("deployment.uiCurrentTag") : ""
+        }));
+        const pick = await this._vscode.window?.showQuickPick?.(items, {
+            title: t("deployment.uiDebugStrategy"),
+            placeHolder: t("deployment.uiPickDebugHint")
+        });
+        if (!pick) return null;
+        return this.setDebugStrategy(pick.strategy);
+    }
+
+    async trustActiveLoader() {
+        const active = await this._resolveActiveRawProfile();
+        if (!active?.profile?.externalLoader) return null;
+        const { file, sha256 } = active.profile.externalLoader;
+        const loader = await readStldrFile(active.root, file, sha256);
+        const entry = await promptToTrustLoader(this._vscode, this.host._t.bind(this.host), {
+            file: loader.file,
+            sha256: loader.sha256,
+            info: loader.info,
+            chipUid: this._knownChipUid()
+        });
+        await this.refresh();
+        return entry;
+    }
+
+    async revokeActiveLoaderTrust() {
+        const active = await this._resolveActiveRawProfile();
+        if (!active?.profile?.externalLoader) return false;
+        const revoked = await revokeTrustedLoader(this._vscode, active.profile.externalLoader.sha256);
+        this._sessionApproved.clear();
+        await this.refresh();
+        return revoked;
+    }
+
+    async syncMcuConfig() {
+        const active = await this._resolveActiveRawProfile();
+        if (!active) return false;
+        const { root, profile } = active;
+        const symRel = profile.application.symbols || (profile.application.format === "elf" ? profile.application.file : "");
+        if (symRel && this._stateStorage()?.update) {
+            await this._stateStorage().update(CACHE_KEYS.elfPath, path.join(root, symRel));
+            await this.host._elfView?.refreshBindings?.();
+            await this.host.updateView?.();
+        }
+        await this.refresh();
+        return true;
+    }
+
+    async previewActivePlan() {
+        const active = await this._resolveActiveRawProfile();
+        if (!active) return this.runWizard();
+        const t = this.host._t.bind(this.host);
+        const includeBootloader = this._includeBootloader && Boolean(active.profile.bootloader?.file);
+        const plan = await buildDeploymentPlan(active.root, active.profile, { includeBootloader });
+        const lines = this._formatPlanSummaryLines(plan, null, t);
+        const copyAction = t("deployment.copySummary");
+        const choice = await this._vscode.window.showInformationMessage(
+            t("deployment.preview"),
+            { modal: true, detail: lines.join("\n") },
+            copyAction
+        );
+        if (choice === copyAction && this._vscode.env?.clipboard?.writeText) {
+            await this._vscode.env.clipboard.writeText(lines.join("\n"));
+        }
+        return plan;
+    }
+
+    _formatPlanSummaryLines(plan, identity, t) {
+        const lines = [
+            `${plan.profile.name} (${plan.profile.id}) · ${t(plan.profile.mode === "external" ? "deployment.modeExternal" : "deployment.modeInternal")}`
+        ];
+        if (identity) {
+            const targetText = [identity.target, identity.script, identity.probe, identity.probeSerial]
+                .filter(Boolean)
+                .join(" · ");
+            if (targetText) lines.push(targetText);
+        }
+        if (plan.loader) {
+            const { info, file, sha256 } = plan.loader;
+            lines.push(
+                `${t("deployment.loaderLabel")} · ${file} (${info.name}, ${formatRange(info.base, info.end)})`
+            );
+            lines.push(
+                `${t("deployment.geometry", { sectors: formatSectorSummary(info), page: info.pageSize })} · SHA-256 ${sha256.slice(0, 12)}…`
+            );
+        }
+        if (plan.protectedBoot) {
+            lines.push(
+                `${t("deployment.protectedLabel")} · ${formatRange(plan.protectedBoot[0], plan.protectedBoot[1])}`
+            );
+        }
+        for (const image of plan.images) {
+            const ranges = image.ranges
+                .slice(0, 4)
+                .map(([a, b]) => formatRange(a, b))
+                .join(", ");
+            lines.push(`${image.role} · ${image.file} (${formatSize(image.bytes)}) · ${ranges}`);
+        }
+        if (plan.externalEraseRanges.length) {
+            lines.push(
+                `${t("deployment.eraseSummary")} · ${plan.externalEraseRanges.map(([a, b]) => formatRange(a, b)).join(", ")}`
+            );
+        }
+        if (plan.symbols) {
+            lines.push(`${t("deployment.symbols", { item: plan.symbols.file })} · ${plan.symbols.sha256.slice(0, 12)}…`);
+        }
+        if (plan.buildDrift) {
+            lines.push(t("deployment.buildDriftWarning", { seconds: plan.buildDrift.deltaSec }));
+        }
+        lines.push(`Plan SHA-256 · ${plan.digest.slice(0, 16)}…`);
+        return lines;
+    }
+
+    // Cheap static preflight BEFORE pre-flash CMake build, so invalid configs or untrusted loaders fail fast.
+    async preflightForFlash(facet, resource = undefined) {
+        if (!this._vscode?.workspace?.workspaceFolders?.length) return null;
+        const folder = this.host._commandContext?.(resource)?.folder;
+        if (folder?.uri?.scheme !== "file") return null;
+        if (this._vscode.workspace.isTrusted !== true) {
+            const configs = await loadDeploymentConfig(folder.uri.fsPath).catch(() => null);
+            if (configs?.profiles?.length) throw deploymentError("deployment.trust");
+            return null;
+        }
+        const active = await this._resolveActiveRawProfile(resource);
+        if (!active) return null;
+        const { root, profile, configFile } = active;
+        const includeBootloader = this._includeBootloader && Boolean(profile.bootloader?.file);
+
+        const feature = profile.mode === "external" ? "externalFlash" : "flashDeployment";
+        if (typeof this.host._backendRouter?.assertAvailable === "function") {
+            this.host._backendRouter.assertAvailable(feature);
+        }
+
+        if (profile.mode === "external") {
+            if (!facet?.supportsExternalDeployment) {
+                throw deploymentError("deployment.externalBackend");
+            }
+            const loader = await readStldrFile(root, profile.externalLoader.file, profile.externalLoader.sha256);
+            let trust = findTrustMatch(this._vscode, loader.info, loader.sha256, this._knownChipUid());
+            if (!trust.trusted) {
+                const entry = await promptToTrustLoader(this._vscode, this.host._t.bind(this.host), {
+                    file: loader.file,
+                    sha256: loader.sha256,
+                    info: loader.info,
+                    chipUid: this._knownChipUid()
+                });
+                if (!entry) return { cancelled: true };
+                trust = findTrustMatch(this._vscode, loader.info, loader.sha256, this._knownChipUid());
+                await this.refresh();
+            }
+            if (!trust.trusted) throw deploymentError("deployment.loaderTrust");
+        } else if (!facet?.prepareDeploymentIdentity) {
+            throw deploymentError("deployment.backend");
+        }
+
+        return { root, configFile, profileId: profile.id, includeBootloader };
+    }
+
+    // Runs AFTER optional pre-flash build: rebuilds exact plan, binds identity, runs tiered confirmation.
+    async prepareFlashDeployment(preflight, facet, { skipConfirmIfSessionApproved = true } = {}) {
+        if (!preflight || preflight.cancelled) return null;
+        const { root, profileId, includeBootloader } = preflight;
+        const loaded = await loadDeploymentConfig(root);
+        const profile = loaded?.profiles?.find((p) => p.id === profileId);
+        if (!profile) throw deploymentError("deployment.changed");
+
+        const plan = await buildDeploymentPlan(root, profile, { includeBootloader });
+        const identity = await facet.prepareDeploymentIdentity(plan);
+
+        let expectedUid = null;
+        if (plan.loader) {
+            const trust = findTrustMatch(this._vscode, plan.loader.info, plan.loader.sha256, this._knownChipUid());
+            if (!trust.trusted) throw deploymentError("deployment.loaderTrust");
+            expectedUid = trust.boundUid || null;
+        }
+
+        const sessionKey = JSON.stringify({
+            root,
+            profileId: profile.id,
+            mode: profile.mode,
+            loaderSha256: plan.loader?.sha256 || "",
+            protectedBoot: plan.protectedBoot,
+            target: identity.target || identity.script || "",
+            probe: identity.probe || "",
+            probeSerial: identity.probeSerial || "",
+            expectedUid
+        });
+
+        const t = this.host._t.bind(this.host);
+        const needsModal =
+            includeBootloader ||
+            Boolean(plan.buildDrift) ||
+            !skipConfirmIfSessionApproved ||
+            !this._sessionApproved.has(sessionKey);
+
+        if (needsModal) {
+            const action = t(includeBootloader ? "deployment.full" : "deployment.update");
+            const sessionAction = !includeBootloader ? t("deployment.approveSessionBtn") : null;
+            const warningKey = includeBootloader
+                ? "deployment.fullWarning"
+                : plan.loader
+                  ? "deployment.loaderWarning"
+                  : "deployment.appWarning";
+            const detail = this._formatPlanSummaryLines(plan, identity, t).join("\n");
+            const buttons = sessionAction ? [action, sessionAction] : [action];
+            const picked = await this._vscode.window.showWarningMessage(
+                t(warningKey),
+                { modal: true, detail },
+                ...buttons
+            );
+            if (picked !== action && picked !== sessionAction) return null;
+            if (picked === sessionAction && !includeBootloader) {
+                this._sessionApproved.add(sessionKey);
+            }
+            // Re-verify files did not mutate while confirmation modal was open.
+            const recheck = await loadDeploymentConfig(root);
+            const refreshedProfile = recheck?.profiles?.find((p) => p.id === profileId);
+            if (!refreshedProfile) throw deploymentError("deployment.changed");
+            const refreshedPlan = await buildDeploymentPlan(root, refreshedProfile, { includeBootloader });
+            if (refreshedPlan.digest !== plan.digest) throw deploymentError("deployment.changed");
+        }
+
+        const assertCurrent = () => {
+            if (this._vscode.workspace.isTrusted !== true) throw deploymentError("deployment.changed");
+            if (this.host._commandContext?.()?.folder?.uri?.fsPath !== root) throw deploymentError("deployment.changed");
+            if (this.host._shutdownPromise) throw deploymentError("deployment.changed");
+        };
+
+        return {
+            plan,
+            identity,
+            expectedUid,
+            includeBootloader,
+            displayName: `${profile.name} (${plan.images.map((i) => path.basename(i.file)).join(" + ")})`,
+            expectedBytes: plan.internalBytes,
+            stage: plan.stage,
+            assertCurrent,
+            onSuccess: async () => {
+                if (includeBootloader) {
+                    this._includeBootloader = false;
+                    await this.refresh();
+                }
+            }
+        };
+    }
+
+    // Resolves debug launch behavior for an active deployment profile instead of blocking F5.
+    async resolveDebugLaunch(configuration, folder) {
+        if (!folder || folder.uri?.scheme !== "file") return null;
+        if (configuration?.loadFiles !== undefined) return null;
+        if (this._vscode?.workspace?.isTrusted !== true) return null;
+        const active = await this._resolveActiveRawProfile(folder.uri);
+        if (!active) return null;
+        const { root, profile } = active;
+        const overrides = this._savedDebugStrategies();
+        const strategy = overrides[profile.id] || profile.debug?.strategy || "deployThenReset";
+        const symRel =
+            profile.application.symbols || (profile.application.format === "elf" ? profile.application.file : "");
+        const symbolsElf = symRel ? path.join(root, symRel) : "";
+        let ramVectorAddress = profile.debug?.ramVectorAddress ?? null;
+        if (strategy === "ramDirectLoad" && ramVectorAddress === null && symbolsElf && fs.existsSync(symbolsElf)) {
+            const { inferRamVectorAddress } = require("../deployment/imageStaging");
+            ramVectorAddress = inferRamVectorAddress(fs.readFileSync(symbolsElf));
+        }
+        return {
+            root,
+            profile,
+            strategy,
+            symbolsElf,
+            ramVectorAddress
+        };
+    }
+}
+
+module.exports = {
+    DeploymentController,
+    ACTIVE_PROFILE_KEY,
+    DEBUG_STRATEGY_KEY
+};

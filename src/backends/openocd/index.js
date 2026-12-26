@@ -1,8 +1,4 @@
 "use strict";
-const { deploymentIdentity, assertDeploymentConnection } = require("./deployment");
-const { probeDefaultOpenOcd, shouldUseBundledDefault } = require("../../openocdChecker");
-const { invalid } = require("../../services/deploymentPlan");
-const { checkStldr } = require("./loaderCapability");
 const { frontendConfiguration } = require("../../services/frontendSettings");
 
 const { HARDWARE_FEATURES, backendError, normalizeConnectionIdentity, normalizeEndpoint } = require("../contract");
@@ -23,6 +19,9 @@ const {
 const { detectWorkspace } = require("../../autoDetect");
 const { prepareXrDapConnection, xrDapSessionConfig } = require("../../xrdapControllerHelper");
 const { withXrDapTarget } = require("../../services/xrdapTargetSession");
+const { prepareOpenOcdDeploymentIdentity } = require("./deployment");
+const { checkStldr } = require("./loaderCapability");
+const { deploymentError } = require("../../deployment/schema");
 
 const OPENOCD_SETTING_KEYS = Object.freeze([
     "openocdPath",
@@ -259,69 +258,62 @@ function createOpenOcdSamplingFacet(host, currentConfig, sessionCtor) {
 function createOpenOcdFlashFacet(host, vscode) {
     return {
         supportsAgentFlash: true,
-        ...createOpenOcdAgentFlashHandlers(),
+        supportsExternalDeployment: true,
         checkExternalLoader: () => checkStldr(vscode, host._context),
-        deploymentIdentity(plan) {
-            const configured = frontendConfiguration(vscode).get("openocdPath", "openocd");
-            if (!shouldUseBundledDefault(configured, host._context))
-                throw invalid(plan.storage ? "deployment.externalBackend" : "deployment.openocd");
-            return deploymentIdentity(host._probeConnectionService, plan, frontendConfiguration(vscode));
-        },
+        prepareDeploymentIdentity: (plan) => prepareOpenOcdDeploymentIdentity(host, plan),
+        ...createOpenOcdAgentFlashHandlers(),
         async prepareDownload({ elfPath, cwd, config, assertActive, assertOperationCurrent, deployment }) {
             const configuredExecutable = config.get("openocdPath", "openocd");
-            const bundled = deployment ? await probeDefaultOpenOcd(configuredExecutable, host._context) : null;
-            if (deployment && (!bundled?.bundled || !bundled.found || !bundled.path))
-                throw invalid(deployment.identity.external ? "deployment.externalBackend" : "deployment.openocd");
-            if (deployment?.identity.external && !(await checkStldr(vscode, host._context, undefined, bundled.path)))
-                throw invalid("deployment.externalBackend");
-            const executable = deployment ? bundled.path : await host._resolveOpenOcdPath(configuredExecutable);
-            if (deployment) assertActive();
+            const executable = await host._resolveOpenOcdPath(configuredExecutable);
             if (!executable) return { warnKey: "notice.openocdRequired" };
+            if (deployment?.plan?.loader) {
+                const supported = await checkStldr(vscode, host._context, undefined, executable);
+                if (!supported) throw deploymentError("deployment.externalBackend");
+            }
             const debuggerCfg =
+                deployment?.identity?.probe ||
                 host._context.workspaceState.get(CACHE_KEYS.debugger) ||
                 (await host._probeConnectionService.resolveProbe());
-            const mcuCore = host._context.workspaceState.get(CACHE_KEYS.mcuCore);
-            if (!elfPath || !debuggerCfg || !mcuCore) return { warnKey: "msg.configIncomplete" };
+            const mcuCore = deployment?.identity?.script || host._context.workspaceState.get(CACHE_KEYS.mcuCore);
+            if ((!elfPath && !deployment) || !debuggerCfg || !mcuCore) return { warnKey: "msg.configIncomplete" };
             let connection;
             return {
                 options: {
                     executable,
                     backend: "openocd",
-                    ...(deployment
-                        ? {
-                              deployment,
-                              beforeDeployment: async (observed) => {
-                                  assertDeploymentConnection(deployment.identity, observed, executable);
-                                  await host._firmwareRecord.forget();
-                              }
-                          }
-                        : {}),
                     elf: elfPath,
                     transport: config.get("transport", "auto"),
                     probe: debuggerCfg,
                     target: mcuCore,
+                    ...(deployment ? { deployment } : {}),
                     prepare: async () => {
                         assertOperationCurrent?.();
-                        connection = await host._probeConnectionService.prepare(
+                        const interactive = !deployment?.identity?.probeSerial;
+                        const prepared = await host._probeConnectionService.prepare(
                             { executable, probe: debuggerCfg, target: mcuCore },
-                            !deployment
+                            interactive
                         );
+                        connection =
+                            deployment?.identity?.probeSerial && !prepared.probeSerial
+                                ? { ...prepared, probeSerial: deployment.identity.probeSerial }
+                                : prepared;
                         assertOperationCurrent?.();
                         return connection;
                     },
-                    onDownloaded: deployment
-                        ? undefined
-                        : (image) =>
-                              host._firmwareRecord.record({
-                                  ...image,
-                                  connection: image.connection || { ...connection, probe: debuggerCfg, target: mcuCore }
-                              }),
+                    onDownloaded: (image) => {
+                        const conn = image.connection || { ...connection, probe: debuggerCfg, target: mcuCore };
+                        if (deployment) {
+                            return host._firmwareRecord.recordDeployment({ plan: deployment.plan, connection: conn });
+                        }
+                        return host._firmwareRecord.record({ ...image, connection: conn });
+                    },
                     assertActive,
                     cwd
                 },
                 onComplete: async () => {
                     if (connection && !host._downloadLease?.released)
                         await host._probeConnectionService.recordSuccess(connection);
+                    await deployment?.onSuccess?.();
                 }
             };
         },

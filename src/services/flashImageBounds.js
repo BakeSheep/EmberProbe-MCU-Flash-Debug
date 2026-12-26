@@ -243,19 +243,18 @@ function rangesFor(source, size, { format = "elf", offset = undefined, address =
     return elfRanges(source, size, displacement, forGdb ? "gdb" : "openocd");
 }
 
-// Parse the same bounded bytes the offline planner hashes, even during a concurrent build.
+// Parse the same bounded bytes the deployment planner hashes, even during a concurrent build.
 function imageBufferRanges(bytes, spec) {
     if (!Buffer.isBuffer(bytes) || bytes.length > MAX_ELF_BYTES) throw new Error("Invalid image buffer");
     return rangesFor(bytes, bytes.length, spec, false);
 }
 
-// Native programming uses physical PT_LOAD addresses, without virtual address fallback.
-function physicalElfSegments(bytes) {
+// Physical PT_LOAD segments with optional displacement; rejects unmapped allocated sections.
+function physicalElfSegments(bytes, offset = 0) {
     if (!Buffer.isBuffer(bytes) || bytes.length > MAX_ELF_BYTES) throw new Error("Invalid image buffer");
-    const physical = inspectElfTables(bytes, bytes.length, 0, "validate");
-    // The section-aware plan adds file-backed allocated sections outside PT_LOAD.
-    // Repacking such an input would hide the native helper's unmapped-section rejection.
-    const mapped = inspectElfTables(bytes, bytes.length, 0, "gdb");
+    const displacement = offsetValue(offset);
+    const physical = inspectElfTables(bytes, bytes.length, displacement, "validate");
+    const mapped = inspectElfTables(bytes, bytes.length, displacement, "gdb");
     if (mapped.segments.length !== physical.segments.length) throw new Error("ELF has unmapped load sections");
     return physical;
 }

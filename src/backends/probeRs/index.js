@@ -2,7 +2,6 @@
 const { frontendConfiguration } = require("../../services/frontendSettings");
 
 const path = require("path");
-const { deploymentIdentity } = require("./deployment");
 const {
     HARDWARE_FEATURES,
     DEFAULT_SAMPLING_LIMITS,
@@ -26,6 +25,7 @@ const { writeConnectionIdentity } = require("../../writeAuthorization");
 const { elfImages, cubeMxChipModels, matchingProbeRsChips } = require("../../autoDetect");
 const { chooseElf } = require("../../hardware/targetDetection");
 const { DEFAULT_CONFIGS } = require("../../hardware/probeChoice");
+const { prepareProbeRsDeploymentIdentity } = require("./deployment");
 
 const nativeRttHelperRequired = () =>
     Object.assign(backendError("BACKEND_UNSUPPORTED", "Update the probe-rs helper to use RTT"), {
@@ -198,6 +198,7 @@ const KEY_ALIASES = {
     chipInfo: "chip",
     faultRead: "fault",
     flashVerify: "flash",
+    flashDeployment: "flash",
     attachDebug: "debug",
     variableWrite: "variables",
     runtimeVariables: "variables"
@@ -302,7 +303,9 @@ function createProbeRsBackend(host, { vscode }) {
                         (feature === "multicoreDebug" ? "backend.debugSingleCore" : null);
                     const action =
                         reasonAction[reason] ||
-                        (reason && !["flash", "flashVerify"].includes(feature) ? "switchToOpenOcd" : null);
+                        (reason && !["flash", "flashVerify", "flashDeployment"].includes(feature)
+                            ? "switchToOpenOcd"
+                            : null);
                     return [
                         feature,
                         {
@@ -435,22 +438,30 @@ function createProbeRsBackend(host, { vscode }) {
             },
             flash: {
                 ...createProbeRsAgentFlashHandlers(),
+                supportsExternalDeployment: false,
+                prepareDeploymentIdentity: (plan) => prepareProbeRsDeploymentIdentity(host._nativeSamplingService, plan),
                 assertDownloadReady() {
                     host._nativeSamplingService.requireSelectedProbe();
                 },
-                deploymentIdentity: (plan) => deploymentIdentity(host._nativeSamplingService, plan),
                 prepareDownload({ elfPath, cwd, assertActive, deployment }) {
-                    if (!elfPath) return { warnKey: "msg.configIncomplete" };
+                    if (!elfPath && !deployment) return { warnKey: "msg.configIncomplete" };
                     return {
                         options: {
                             backend: "probe-rs",
                             elf: elfPath,
                             cwd,
                             ...(deployment ? { deployment } : {}),
-                            onDownloaded: deployment
-                                ? () => host._firmwareRecord.forget()
-                                : (image) => host._firmwareRecord.record(image),
+                            onDownloaded: (image) =>
+                                deployment
+                                    ? host._firmwareRecord.recordDeployment({
+                                          plan: deployment.plan,
+                                          connection: image.connection
+                                      })
+                                    : host._firmwareRecord.record(image),
                             assertActive
+                        },
+                        onComplete: async () => {
+                            await deployment?.onSuccess?.();
                         }
                     };
                 },

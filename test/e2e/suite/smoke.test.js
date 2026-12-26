@@ -201,25 +201,6 @@ async function run() {
     await vscode.commands.executeCommand("workbench.view.extension.mcu-vscode-container");
     await waitFor(() => extension.exports.viewState().sidebar, "sidebar renderer");
     const provider = extension.exports.debugTestProvider;
-    await scenario("The sidebar discovers deployment candidates in the active workspace only", async () => {
-        const { createSidebarHandler } = require("../../../src/controllers/sidebarRoutes");
-        const replies = [];
-        const route = createSidebarHandler(
-            provider,
-            { webview: { postMessage: (message) => replies.push(message) } },
-            vscode
-        );
-        assert.equal(typeof provider.commandHandlers["mcu-vscode.previewDeployment"], "function");
-        const files = ["user-app.bin", "user-boot.HEX"].map((file) => path.join(workspace, file));
-        try {
-            for (const file of files) fs.writeFileSync(file, "discovery only");
-            await route({ type: "discoverDeployment" });
-            assert.deepStrictEqual(replies.pop(), { type: "deploymentAvailability", available: true });
-            assert(!fs.existsSync(path.join(workspace, ".vscode", "emberprobe.json")));
-        } finally {
-            for (const file of files) fs.rmSync(file, { force: true });
-        }
-    });
     await scenario("Frontend controls leave project settings untouched", async () => {
         const settingsPath = path.join(workspace, ".vscode", "settings.json");
         const snapshot = () => (fs.existsSync(settingsPath) ? fs.readFileSync(settingsPath, "utf8") : null);

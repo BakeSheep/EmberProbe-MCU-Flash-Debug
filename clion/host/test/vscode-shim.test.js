@@ -305,53 +305,117 @@ async function testBundledOpenOcdIgnoresOpenOcdScripts() {
     }
 }
 
-async function testDeploymentPreview() {
-    const { deploymentAvailable, previewDeployment } = require("../../../src/services/deploymentPreview");
-    const { t } = require("../../../src/i18n");
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-clion-plan-"));
-    const selections = [0, 1, null];
-    const dialogs = [];
-    const vscode = createVscodeShim({
-        workspaceFolders: [root],
-        isTrusted: true,
-        rpc: {
-            async request(method, params) {
-                if (method === "ui.showQuickPick") return selections.shift();
-                if (method === "ui.showMessage") dialogs.push(params);
-            }
+async function testDeploymentGlobalTrustAndController() {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-clion-dep-"));
+    const storageDir = path.join(tmpDir, "storage");
+    const workspaceDir = path.join(tmpDir, "workspace");
+    fs.mkdirSync(path.join(workspaceDir, ".vscode"), { recursive: true });
+    fs.mkdirSync(path.join(workspaceDir, "build"), { recursive: true });
+
+    const { buildStldrFixture, writeLoadableElf } = require(path.join(REPO_ROOT, "test", "helpers", "stldr-fixture.js"));
+    const crypto = require("crypto");
+
+    const stldrBytes = buildStldrFixture({ name: "CLION_QSPI_16M", base: 0x90000000, size: 0x01000000 });
+    const stldrSha = crypto.createHash("sha256").update(stldrBytes).digest("hex");
+    fs.writeFileSync(path.join(workspaceDir, "external.stldr"), stldrBytes);
+    writeLoadableElf(path.join(workspaceDir, "build", "app.elf"), [
+        { address: 0x90000000, data: Buffer.from([0x10, 0x20, 0x30, 0x40]) }
+    ]);
+    fs.writeFileSync(
+        path.join(workspaceDir, ".vscode", "emberprobe.json"),
+        JSON.stringify(
+            {
+                schemaVersion: 1,
+                profiles: [
+                    {
+                        id: "qspi-app",
+                        name: "QSPI App",
+                        mode: "external",
+                        externalLoader: { file: "external.stldr", sha256: stldrSha.toUpperCase() },
+                        application: { file: "build/app.elf" },
+                        debug: { strategy: "deployThenReset" }
+                    }
+                ]
+            },
+            null,
+            2
+        )
+    );
+
+    const notifications = [];
+    const fakeRpc = {
+        notify(method, params) {
+            notifications.push({ method, params });
+        },
+        async request() {
+            return null;
         }
+    };
+    const vscode = createVscodeShim({
+        extensionPath: REPO_ROOT,
+        workspaceFolders: [workspaceDir],
+        isTrusted: true,
+        language: "zh-cn",
+        appName: "CLion",
+        rpc: fakeRpc
     });
-    const host = { _t: t.bind(null, "en"), _commandContext: () => ({ folder: vscode.workspace.workspaceFolders[0] }) };
+    const context = createExtensionContext({ extensionPath: REPO_ROOT, storageDir });
+    const { findTrustMatch, saveTrustEntry } = require(path.join(REPO_ROOT, "src", "deployment", "trustStore.js"));
+    const { readStldrFile } = require(path.join(REPO_ROOT, "src", "deployment", "stldr.js"));
+    const { DeploymentController } = require(path.join(REPO_ROOT, "src", "services", "deploymentController.js"));
+
     try {
-        const roles = ["application", "bootloader"];
-        const profile = {
-            id: "board",
-            partitions: roles.map((role, i) => ({ id: role, kind: "flash", role, address: i * 8, size: 8 })),
-            images: roles.map((role, i) => ({ id: role, role, partition: role, file: role + ".bin", address: i * 8 }))
-        };
-        for (const image of profile.images) fs.writeFileSync(path.join(root, image.file), "data");
-        assert(await deploymentAvailable(host, vscode));
-        fs.mkdirSync(path.join(root, ".vscode"));
-        const config = path.join(root, ".vscode", "emberprobe.json");
-        const before = JSON.stringify({ schemaVersion: 1, profiles: [profile] });
-        fs.writeFileSync(config, before);
-        assert(await previewDeployment(host, vscode));
-        assert(await previewDeployment(host, vscode));
-        assert.strictEqual(await previewDeployment(host, vscode), null);
-        assert.strictEqual(dialogs.length, 2);
-        assert(dialogs[0].modal);
-        assert.match(dialogs[0].detail, /application.bin/);
-        assert.doesNotMatch(dialogs[0].detail, /bootloader.bin/);
-        assert.match(dialogs[1].detail, /bootloader.bin/);
-        assert.strictEqual(fs.readFileSync(config, "utf8"), before);
+        const loaded = await readStldrFile(workspaceDir, "external.stldr", stldrSha);
+        // Workspace-scoped setting must NOT grant trust.
+        await vscode.workspace
+            .getConfiguration("emberprobe")
+            .update(
+                "trustedExternalFlash",
+                [{ sha256: loaded.sha256, base: loaded.info.base, size: loaded.info.size }],
+                vscode.ConfigurationTarget.Workspace
+            );
+        assert.strictEqual(findTrustMatch(vscode, loaded.info, loaded.sha256).trusted, false);
+
+        // Saving via saveTrustEntry writes to ConfigurationTarget.Global and notifies CLion with scope "global".
+        await saveTrustEntry(vscode, {
+            name: loaded.info.name,
+            sha256: loaded.sha256,
+            base: loaded.info.base,
+            size: loaded.info.size
+        });
+        assert.strictEqual(findTrustMatch(vscode, loaded.info, loaded.sha256).trusted, true);
+        assert.ok(
+            notifications.some(
+                (n) => n.method === "settings.updated" && n.params.key === "emberprobe.trustedExternalFlash" && n.params.scope === "global"
+            )
+        );
+
+        const controller = new DeploymentController(
+            {
+                _context: context,
+                _t: (k) => k,
+                _commandContext: () => ({ folder: vscode.workspace.workspaceFolders[0], cwd: workspaceDir })
+            },
+            { vscode }
+        );
+        try {
+            const state = await controller.getState();
+            assert.strictEqual(state.hasConfig, true);
+            assert.strictEqual(state.activeProfileId, "qspi-app");
+            assert.strictEqual(state.profiles[0].loaderTrusted, true);
+            const dbg = await controller.resolveDebugLaunch({}, vscode.workspace.workspaceFolders[0]);
+            assert.strictEqual(dbg.strategy, "deployThenReset");
+            assert.ok(dbg.symbolsElf.endsWith("app.elf"));
+        } finally {
+            controller.dispose();
+        }
     } finally {
         vscode.__clion.dispose();
-        fs.rmSync(root, { recursive: true, force: true });
+        fs.rmSync(tmpDir, { recursive: true, force: true });
     }
 }
 
 async function run() {
-    await scenario("CLion preserves application-only, full preview and cancel choices", testDeploymentPreview);
     await testFileMemento();
     await testRpcBidirectional();
     await testThemeDefaults();
@@ -359,6 +423,7 @@ async function run() {
     await testExtensionActivationAndConfig();
     await testExpandableQuickPickAndTimeouts();
     await testBundledOpenOcdIgnoresOpenOcdScripts();
+    await testDeploymentGlobalTrustAndController();
 }
 
 module.exports = { run };
