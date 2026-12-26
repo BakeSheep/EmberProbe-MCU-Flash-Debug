@@ -53,7 +53,8 @@ const NATIVE_LIMITS = Object.freeze({
     dataBreakpoints: "backend.dataBreakpoints",
     rtos: "backend.rtos",
     targetControl: "backend.chip",
-    fault: "backend.fault"
+    fault: "backend.fault",
+    externalFlash: "deployment.externalBackend"
 });
 
 // Legacy feature-key projection derived from contract.js (keeps "chip"/"fault" aliases for older callers).

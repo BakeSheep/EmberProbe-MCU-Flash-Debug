@@ -782,4 +782,75 @@ scenario("MCP client rows render monochrome theme-colored vector icons for every
     }
 });
 
+scenario("Bootloader multi-image controls live under Flash -> Other and drive the active status bar", () => {
+    const page = render(getModernWebviewContent(configured, "zh"), {}, { keepStyles: true });
+    try {
+        const block = page.document.getElementById("bootloaderBlock");
+        const bar = page.document.getElementById("deploymentBar");
+        const other = page.document.getElementById("memoryAnalysisSection");
+        assert.ok(block && bar && other);
+        assert.strictEqual(block.parentElement, other);
+        assert.strictEqual(block.nextElementSibling?.id, "memoryUsageBlock");
+        assert.strictEqual(page.document.querySelector("#otherConfig #bootloaderBlock"), null);
+        assert.strictEqual(bar.hidden, true);
+
+        page.send({
+            type: "deploymentState",
+            trustedWorkspace: true,
+            hasConfig: true,
+            configFile: ".vscode/emberprobe.json",
+            error: "",
+            activeProfileId: "ext-qspi",
+            includeBootloader: false,
+            debugStrategy: "deployThenReset",
+            candidateLoaders: 1,
+            profiles: [
+                {
+                    id: "ext-qspi",
+                    name: "W25Q128 QSPI",
+                    mode: "external",
+                    hasBootloader: true,
+                    hasBootloaderFile: true,
+                    bootloaderRange: "0x08000000–0x0801FFFF (128 KiB)",
+                    appFile: "build/app.elf",
+                    loaderFile: "loaders/w25q128.stldr",
+                    loaderName: "W25Q128_H750",
+                    loaderRange: "0x90000000–0x90FFFFFF (16 MiB)",
+                    loaderTrusted: false,
+                    loaderError: "",
+                    loaderSha256Short: "12345678"
+                }
+            ]
+        });
+        assert.strictEqual(bar.hidden, false);
+        assert.ok(bar.classList.contains("is-warn"));
+        assert.ok(bar.textContent.includes("W25Q128 QSPI"));
+        assert.strictEqual(block.querySelector("#deploymentEnabledToggle")?.getAttribute("aria-checked"), "true");
+        assert.ok(block.querySelector(".dep-usage-bar"));
+        assert.ok(block.querySelector('[data-dep-action="trustLoader"]'));
+
+        block.querySelector('[data-dep-action="trustLoader"]').click();
+        assert.deepStrictEqual(page.messages.at(-1), { type: "deploymentAction", action: "trustLoader" });
+
+        block.querySelector("#deploymentIncludeBootloader").click();
+        assert.deepStrictEqual(page.messages.at(-1), { type: "deploymentSetIncludeBootloader", enabled: true });
+
+        block.querySelector('[data-dep-mode="internal"]').click();
+        assert.deepStrictEqual(page.messages.at(-1), { type: "deploymentSelectMode", mode: "internal" });
+
+        block.querySelector('[data-dep-strategy="ramDirectLoad"]').click();
+        assert.deepStrictEqual(page.messages.at(-1), {
+            type: "deploymentSetDebugStrategy",
+            strategy: "ramDirectLoad"
+        });
+
+        bar.querySelector("#deploymentBarExit").click();
+        assert.deepStrictEqual(page.messages.at(-1), { type: "deploymentSetEnabled", enabled: false });
+
+        page.assertHealthy();
+    } finally {
+        page.close();
+    }
+});
+
 console.log("Sidebar layout: peer MCU/Agent cards, confirmed permissions and shared flash notices");

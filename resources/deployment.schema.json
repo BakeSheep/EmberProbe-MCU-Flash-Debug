@@ -1,0 +1,305 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "EmberProbe Multi-Image Deployment Configuration",
+  "description": "Bootloader and external Flash (.stldr) deployment profiles for EmberProbe.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "profiles"],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1,
+      "description": "Configuration schema version (must be 1)."
+    },
+    "profiles": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 32,
+      "items": {
+        "$ref": "#/definitions/profile"
+      }
+    }
+  },
+  "defaultSnippets": [
+    {
+      "label": "片内 Bootloader + 应用 / Internal Bootloader + App",
+      "description": "Internal Flash dual-partition deployment with automatic bootloader sector protection.",
+      "body": {
+        "schemaVersion": 1,
+        "profiles": [
+          {
+            "id": "${1:internal-app}",
+            "name": "${2:片内 Bootloader + 应用}",
+            "mode": "internal",
+            "bootloader": {
+              "file": "${3:build/bootloader.elf}",
+              "address": "${4:0x08000000}",
+              "size": "${5:0x10000}"
+            },
+            "application": {
+              "file": "${6:build/app.elf}"
+            },
+            "debug": {
+              "strategy": "deployThenReset"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "label": "片外 Flash (.stldr) + 片内 Bootloader / External Flash + Bootloader",
+      "description": "External QSPI/OSPI/FMC Flash deployment using any .stldr loader.",
+      "body": {
+        "schemaVersion": 1,
+        "profiles": [
+          {
+            "id": "${1:external-qspi}",
+            "name": "${2:片外 Flash + Bootloader}",
+            "mode": "external",
+            "externalLoader": {
+              "file": "${3:loaders/external.stldr}",
+              "sha256": "${4:0000000000000000000000000000000000000000000000000000000000000000}"
+            },
+            "bootloader": {
+              "file": "${5:build/bootloader.elf}",
+              "address": "${6:0x08000000}",
+              "size": "${7:0x20000}"
+            },
+            "application": {
+              "file": "${8:build/app.elf}"
+            },
+            "debug": {
+              "strategy": "deployThenReset"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "definitions": {
+    "address": {
+      "oneOf": [
+        {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        {
+          "type": "string",
+          "pattern": "^(?:0[xX][0-9a-fA-F]+|[0-9]+)$"
+        }
+      ]
+    },
+    "size": {
+      "oneOf": [
+        {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        {
+          "type": "string",
+          "pattern": "^(?:0[xX][0-9a-fA-F]+|[0-9]+)$"
+        }
+      ]
+    },
+    "imageFormat": {
+      "type": "string",
+      "enum": ["elf", "hex", "bin"]
+    },
+    "bootloader": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["address", "size"],
+      "properties": {
+        "file": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional workspace-relative bootloader image (.elf/.hex/.bin). Omit to protect the bootloader region without flashing it."
+        },
+        "format": {
+          "$ref": "#/definitions/imageFormat"
+        },
+        "address": {
+          "$ref": "#/definitions/address",
+          "description": "Start address of the internal bootloader region."
+        },
+        "size": {
+          "$ref": "#/definitions/size",
+          "description": "Protected size of the bootloader region in bytes."
+        },
+        "offset": {
+          "$ref": "#/definitions/address",
+          "description": "Optional signed offset applied to ELF/HEX bootloader segments."
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{64}$",
+          "description": "Optional expected SHA-256 digest of the bootloader file."
+        }
+      }
+    },
+    "application": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file"],
+      "properties": {
+        "file": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Workspace-relative application image (.elf/.hex/.bin)."
+        },
+        "format": {
+          "$ref": "#/definitions/imageFormat"
+        },
+        "address": {
+          "$ref": "#/definitions/address",
+          "description": "Load address (required for BIN images; defaults to .stldr base in external mode)."
+        },
+        "offset": {
+          "$ref": "#/definitions/address",
+          "description": "Optional signed offset applied to ELF/HEX application segments."
+        },
+        "maxSize": {
+          "$ref": "#/definitions/size",
+          "description": "Optional maximum allowed application span in bytes."
+        },
+        "symbols": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional workspace-relative ELF file providing debug symbols for HEX/BIN application images."
+        }
+      }
+    },
+    "extraImage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+        },
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+        },
+        "file": {
+          "type": "string",
+          "minLength": 1
+        },
+        "format": {
+          "$ref": "#/definitions/imageFormat"
+        },
+        "address": {
+          "$ref": "#/definitions/address"
+        },
+        "offset": {
+          "$ref": "#/definitions/address"
+        },
+        "destination": {
+          "type": "string",
+          "enum": ["auto", "internal", "external"],
+          "default": "auto"
+        },
+        "storage": {
+          "type": "string",
+          "enum": ["auto", "internal", "external"]
+        }
+      }
+    },
+    "externalLoader": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file", "sha256"],
+      "properties": {
+        "file": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Workspace-relative .stldr external Flash loader file."
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{64}$",
+          "description": "Expected SHA-256 hash of the .stldr file (case-insensitive)."
+        }
+      }
+    },
+    "debug": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "strategy": {
+          "type": "string",
+          "enum": ["deployThenReset", "ramDirectLoad", "noDownload"],
+          "default": "deployThenReset",
+          "description": "How F5 / Debug launches when this profile is active."
+        },
+        "ramVectorAddress": {
+          "$ref": "#/definitions/address",
+          "description": "Optional vector table address in RAM for ramDirectLoad (inferred from ELF if omitted)."
+        }
+      }
+    },
+    "profile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "mode", "application"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["internal", "external"]
+        },
+        "target": {
+          "type": "string",
+          "description": "Optional display label or MCU hint."
+        },
+        "bootloader": {
+          "$ref": "#/definitions/bootloader"
+        },
+        "application": {
+          "$ref": "#/definitions/application"
+        },
+        "extraImages": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/definitions/extraImage"
+          }
+        },
+        "externalLoader": {
+          "$ref": "#/definitions/externalLoader"
+        },
+        "debug": {
+          "$ref": "#/definitions/debug"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "mode": {
+                "const": "external"
+              }
+            }
+          },
+          "then": {
+            "required": ["externalLoader"]
+          }
+        }
+      ]
+    }
+  }
+}

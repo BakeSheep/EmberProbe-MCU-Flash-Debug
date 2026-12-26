@@ -55,6 +55,9 @@ async function executeCommand({ host, post }, message) {
 function initCheck({ host, post, vscode }) {
     host._getMemoryAnalysisController().refresh();
     post({ type: "buildBeforeFlashStatus", enabled: isBuildBeforeFlashEnabled(vscode) });
+    host._deploymentController
+        ?.refresh(post)
+        .catch((error) => console.error("Deployment state failed:", error.message));
     host._sidebarReady = true;
     host._sidebarDataBreakpoints?.changed();
     // Acknowledge the webview's init check directly
@@ -405,6 +408,64 @@ const SIDEBAR_ROUTES = {
         }
     },
     cancelSvdDownload: ({ host }) => host._svdManager.cancel(),
+    deploymentSelectProfile: async ({ host }, message) => {
+        try {
+            await host._deploymentController?.setActiveProfile(message.profileId);
+        } catch (error) {
+            host._notices.notify("flash", "deployment", { level: "error", error });
+        }
+    },
+    deploymentSetIncludeBootloader: async ({ host }, message) => {
+        try {
+            await host._deploymentController?.setIncludeBootloader(message.enabled === true);
+        } catch (error) {
+            host._notices.notify("flash", "deployment", { level: "error", error });
+        }
+    },
+    deploymentSetEnabled: async ({ host }, message) => {
+        try {
+            await host._deploymentController?.setEnabled(message.enabled === true);
+        } catch (error) {
+            host._notices.notify("flash", "deployment", { level: "error", error });
+        }
+    },
+    deploymentSelectMode: async ({ host }, message) => {
+        try {
+            await host._deploymentController?.selectMode(message.mode);
+        } catch (error) {
+            host._notices.notify("flash", "deployment", { level: "error", error });
+        }
+    },
+    deploymentSetDebugStrategy: async ({ host }, message) => {
+        try {
+            await host._deploymentController?.setDebugStrategy(message.strategy);
+        } catch (error) {
+            host._notices.notify("flash", "deployment", { level: "error", error });
+        }
+    },
+    deploymentAction: async ({ host }, message) => {
+        const controller = host._deploymentController;
+        if (!controller) return;
+        const action = String(message.action || "");
+        try {
+            if (action === "preview") await controller.previewActivePlan();
+            else if (action === "wizard") await controller.runWizard();
+            else if (action === "wizardInternal") await controller.runWizard({ initialMode: "internal" });
+            else if (action === "wizardExternal") await controller.runWizard({ initialMode: "external" });
+            else if (action === "pickProfile") await controller.pickProfile();
+            else if (action === "pickDebugStrategy") await controller.pickDebugStrategy();
+            else if (action === "openConfig") await controller.openConfig();
+            else if (action === "trustLoader") await controller.trustActiveLoader();
+            else if (action === "revokeTrust") await controller.revokeActiveLoaderTrust();
+            else if (action === "syncMcu") await controller.syncMcuConfig();
+        } catch (error) {
+            host._notices.notify("flash", "deployment", {
+                level: "error",
+                titleKey: action.startsWith("wizard") ? "deployment.wizardFailed" : "deployment.previewFailed",
+                error
+            });
+        }
+    },
     openGitHub: ({ vscode }) => vscode.env.openExternal(vscode.Uri.parse(REPOSITORY_URL))
 };
 

@@ -66,7 +66,8 @@ const AGENT_FORBIDDEN_KEYS = new Set([
     "samplingBackend",
     "probeRsChip",
     "probeRsNativePath",
-    "probeRsTargetDescription"
+    "probeRsTargetDescription",
+    "trustedExternalFlash"
 ]);
 
 module.exports = { SETTINGS, SETTING_SCHEMAS, HOST_CONFIRMATION_KEYS, AGENT_FORBIDDEN_KEYS };

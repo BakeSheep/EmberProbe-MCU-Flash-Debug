@@ -80,3 +80,32 @@ Windows 上 GDB 冷启动可能需要数秒。隔离的 VS Code 扩展宿主连�
 Windows 与 Linux x64 上默认 `openocdPath` 使用内置运行时，只解压一次到扩展全局存储中以压缩包 SHA-256 命名的目录，因此扩展更新后只有内置压缩包变化时才会重新解压。其 `openocd --version` 校验在每个扩展宿主中只执行一次，可执行文件大小与修改时间不变时直接复用，之后的烧录、调试与实时查看不再额外启动 OpenOCD 进程。
 
 Agent 烧录与校验和侧栏共用扩展宿主的运行时选择。Skill 与 MCP 的烧录预检通过 `config.get` 请求解析后的路径；授权计划和实际执行绑定该路径。显式配置的外部版本仍优先。内置版本从随包 scripts 目录加载配置，并在 OpenOCD 子进程中清除继承的 `OPENOCD_SCRIPTS`。
+
+## Bootloader 与多镜像部署架构
+
+多镜像部署模块位于 `src/deployment/`，由 `src/composition.js` 组合 `DeploymentController`（`src/services/deploymentController.js`），前端视图位于 `src/webview/sidebar/bootloaderView.js`（挂在烧录卡片下方的「其他」区 `#memoryAnalysisSection` 内，外加烧录主按钮下方的激活状态条 `#deploymentBar`）。
+
+### 模块职责与通用化设计
+
+- **`src/deployment/schema.js`**：解析 `.vscode/emberprobe.json` 或 `emberprobe.json`（`schemaVersion: 1`），统一校验工作区内相对路径、文件大小上限（配置 128 KiB，镜像累计 64 MiB）、32 位地址/偏移、大小写不敏感 SHA-256 及容错 UID 格式（兼容带 `0x`、空格或连字符的芯片信息复制文本）。
+- **`src/deployment/stldr.js`**：按 OpenOCD `stldr.c` ABI 通用解析任意 ARM `.stldr` ELF 加载器（验证 `Init`/`SectorErase`/`Write` 导出符号、可选 `Read`/`MassErase`/`Verify`/`CheckSum`、`StorageInfo` 最多 10 组非等长扇区表、重定位与固定地址模式），并按非等长扇区表精确计算外设擦除范围（`sectorSpanForRange`）。
+- **`src/deployment/imageStaging.js`**：统一支持 ELF、Intel HEX 与 BIN，在物理地址空间校验重叠、分区边界和受保护 Bootloader 区间；为片内合并生成临时 ELF，为片外输出合并连续切片与去重擦除扇区组；检测应用镜像与符号 ELF 的修改时间漂移（`buildDrift`）；在 `stage()` 落盘时按 SHA-256 复核无 TOCTOU 篡改。
+- **`src/deployment/openocdScript.js`**：
+  - **运行时通用片内扇区保护**：不依赖芯片白名单，在 `reset init` 后遍历当前目标所有非 `ep.external` 的内部 Bank，调用 `flash probe` 与 `flash info <bank> sectors` 解析真实扇区边界；若镜像越界输出 `EP_FLASH_BOUNDS_ERROR`，若任何待擦写扇区与受保护 Bootloader 区间重叠（或无法解析扇区表）则输出 `EP_BOOTLOADER_GUARD_ERROR` 并立即中止。
+  - **通用片外与混合部署**：通过 `flash bank ep.external stldr 0 0 1 1 [target current]` 与 `stldr set_loader` 注册片外 Bank，运行时复核驱动名、基址与容量；支持纯片内、纯片外以及「勾选同时刷写 Bootloader 时的片内 Bootloader + 片外应用」同事务烧录、逐片校验与 `reset run`，并由 `src/openocdRunner.js` 强校验 `EP_DEPLOYMENT_OK`、`** Verified OK **` 与 `EP_FLASH_STAGE=reset_run` 标记。
+  - **RAM / work-area 诊断**：单 ELF 下载若加载段与 Cortex-M 默认 OpenOCD `work-area`（`0x20000000`）重叠或为纯 RAM 镜像，自动关闭提速并在校验失败诊断中给出明确建议与停机提示。
+- **`src/deployment/trustStore.js`**：仅从 `ConfigurationTarget.Global`（用户设置 `emberprobe.trustedExternalFlash`）读写片外 `.stldr` 信任记录，绑定 `sha256 + base + size`（可选芯片 `uid`）。`src/workspaceSettings.js` 将 `trustedExternalFlash` 列入 `AGENT_FORBIDDEN_KEYS`，工作区设置和 Agent 均不可授予或修改信任。
+- **`src/deployment/wizard.js`**：三步引导向导，自动扫描工作区镜像与 `.stldr`，按应用 ELF 起始地址推断片内 Bootloader 大小，或自动读取 `.stldr` 元数据与 SHA-256 写入 `.vscode/emberprobe.json`。
+
+### 烧录、后端与调试协同不变量
+
+- **编译前静态预检**：`flashCommand.js` 在 `buildBeforeFlash` 的 CMake 构建之前先执行 `preflightForFlash`，配置错误或未信任加载器立即中止，避免无效编译。
+- **RTT 与实时查看自动让出**：部署下载复用 `probeCoordinator.assertAvailable("download", ["rtt", "liveWatch"])`，自动暂停并恢复 RTT 和实时采样，不拒绝并发请求。
+- **分层确认与单次 Bootloader 开关**：`includeBootloader` 默认关闭，仅存在于内存并在下载成功后自动复位为关闭；勾选覆盖 Bootloader、存在构建漂移或首次执行时强制弹出模态确认，常规仅更新应用支持选择「本会话自动确认」（变更配置、加载器或后端时自动失效）。
+- **后端隔离与 SPI 能力声明**：`src/backends/contract.js` 与 `src/backends/router.js` 将多镜像能力拆分为 `flashDeployment`（门禁 `hasFlashDeploymentFacet`：`download` + `prepareDeploymentIdentity`）与 `externalFlash`（门禁 `hasExternalFlashFacet`：额外要求 `supportsExternalDeployment: true` + `checkExternalLoader`）。`openocd` 两项均为 `available`，`probe-rs` 仅片内 `flashDeployment` 可用（`externalFlash` 返回 `unsupported`），`near-dap`、`xrdap`、`external-gdb` 两项均为 `unsupported`。`src/services/`、`src/controllers/` 与 `src/webview/` 不出现后端 ID 字面量，仅消费 `BackendRouter` / `backendStatus.capabilities`；各芯片系列支持明细见 [OpenOCD 分系列表](debug-openocd.md#bootloader-与片外-stldr-支持)。
+- **调试衔接**：`src/debug/session.js` 新增通用 `postDownloadReset`（默认 `true`）与 `entryBreakpointType`（`auto` / `hardware` / `software`）。`DebugLaunch` 在保留原有 `msg.configIncomplete` 优先于工作区检查的前提下，按激活方案策略执行 `deployThenReset`（先调用部署下载，再以 `loadFiles: []` + 硬件入口断点启动 GDB）、`ramDirectLoad`（设 `postDownloadReset: false` 并通过 `postLaunchCommands` 写入 `VTOR`/`$sp`/`$pc`）或 `noDownload`。
+
+### 验证边界
+
+- 单元测试、JSON Schema 与内置 Linux OpenOCD `noinit` Tcl 测试验证了配置校验、`.stldr` 非等长扇区解析、Intel HEX/ELF/BIN 合并、片内扇区重叠拦截、片外信任隔离、CLion 侧车全局配置持久化以及调试策略转换。
+- 实板片外 QSPI/OSPI/FMC `.stldr` 算法执行、片内非均匀扇区实板擦写与 Bootloader 跳转至应用入口硬件断点仍需在目标硬件上单独完成 HIL 验收。
