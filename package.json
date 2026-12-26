@@ -2,7 +2,7 @@
   "name": "emberprobe",
   "displayName": "EmberProbe - MCU Flash & Debug",
   "description": "Modern MCU flashing and debugging with OpenOCD, probe-rs, XR-DAP, automatic target detection, live variables, and MCP.",
-  "version": "0.9.6",
+  "version": "0.9.7",
   "publisher": "BakeSheep",
   "repository": {
     "type": "git",
@@ -1547,7 +1547,7 @@
     "build:probe-rs": "node scripts/build-probe-rs.js",
     "test:probe-rs": "node scripts/prepare-probe-rs.js && cargo test --locked --manifest-path native/probe-rs/Cargo.toml",
     "vscode:prepublish": "npm run bundle",
-    "package": "npx --yes @vscode/vsce@4.1.1 package --no-dependencies --allow-unused-files-pattern --out dist/emberprobe.vsix",
+    "package": "node scripts/package-platform-vsix.js --local",
     "package:platforms": "node scripts/package-platform-vsix.js",
     "mockup": "node mockup/build.js",
     "mockup:serve": "node mockup/serve.js",

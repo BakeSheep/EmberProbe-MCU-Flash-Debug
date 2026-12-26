@@ -185,11 +185,24 @@ scenario("High-rate backends preserve and accept sampling rates above 200 Hz on 
         assert.strictEqual(input.value, "500");
         assert.strictEqual(input.max, "100000");
         assert.strictEqual(slider.max, "5");
-        assert.strictEqual(doc.getElementById("frequencyTicks").children.length, 6);
-        input.value = "1200";
+        const ticks = doc.getElementById("frequencyTicks").children;
+        assert.strictEqual(ticks.length, 6);
+        assert.deepStrictEqual(Array.from(ticks, (tick) => tick.title).slice(0, -1), [
+            "20 Hz",
+            "50 Hz",
+            "100 Hz",
+            "500 Hz",
+            "1000 Hz"
+        ]);
+        slider.dispatchEvent(new window.KeyboardEvent("keydown", { key: "End" }));
+        assert.strictEqual(input.value, "-");
+        slider.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowLeft" }));
+        assert.strictEqual(input.value, "1000");
+        assert.deepStrictEqual(view.messages.at(-1), { type: "setFrequency", frequencyHz: 1000, panelId: 7 });
+        input.value = "2000";
         input.dispatchEvent(new window.Event("change"));
-        assert.strictEqual(input.value, "1200");
-        assert.deepStrictEqual(view.messages.at(-1), { type: "setFrequency", frequencyHz: 1200, panelId: 7 });
+        assert.strictEqual(input.value, "2000");
+        assert.deepStrictEqual(view.messages.at(-1), { type: "setFrequency", frequencyHz: 2000, panelId: 7 });
         input.value = "150000";
         input.dispatchEvent(new window.Event("change"));
         assert.strictEqual(input.value, "100000");

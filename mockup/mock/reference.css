@@ -31,9 +31,6 @@ body[data-mock-page="livewatch"] .side-head {
 body[data-mock-page="sidebar"] button:focus:not(:focus-visible) {
     outline: none;
 }
-body[data-mock-page="livewatch"] .chart-pane {
-    padding-left: 12px;
-}
 :root[data-mock-theme="light"] body[data-mock-page="livewatch"] #langToggle {
     border: 1px solid var(--vscode-focusBorder);
     border-radius: 11px;

@@ -20,16 +20,17 @@ const PROBE_RS_ROOT = path.join(ROOT, "resources/probe-rs");
 
 function runNpm(args, cwd) {
     const npm = process.env.npm_execpath;
-    if (!npm) throw new Error("Run the platform build with npm run package:platforms");
+    if (!npm) throw new Error("Run with npm run package or npm run package:platforms");
     execFileSync(process.execPath, [npm, ...args], { cwd, stdio: "inherit" });
 }
 
-function stagePlatform(manifest, stage, target) {
+function stagePackage(manifest, stage, target) {
     fs.mkdirSync(stage);
     for (const match of fs.globSync(manifest.files, { cwd: ROOT })) {
         const file = match.split(path.sep).join("/");
         const source = path.join(ROOT, file);
-        if (!includesPlatformFile(file, target) || !fs.statSync(source).isFile()) continue;
+        if (target && !includesPlatformFile(file, target)) continue;
+        if (!fs.lstatSync(source).isFile()) continue;
         const destination = path.join(stage, file);
         fs.mkdirSync(path.dirname(destination), { recursive: true });
         fs.copyFileSync(source, destination);
@@ -68,29 +69,31 @@ async function restoreUnixMode(file, helper) {
     fs.renameSync(destination, file);
 }
 
+function vsceArgs(file, target) {
+    return [
+        "exec",
+        "--yes",
+        "--prefer-offline",
+        `--package=${VSCE_PACKAGE}`,
+        "--",
+        "vsce",
+        "package",
+        "--no-dependencies",
+        "--allow-unused-files-pattern",
+        ...(target ? ["--target", target] : []),
+        "--out",
+        file
+    ];
+}
+
 async function packagePlatform(manifest, stageRoot, target, driver) {
-    const stage = path.join(stageRoot, target);
-    const file = path.join(stageRoot, `emberprobe-${target}.vsix`);
+    const stage = path.join(stageRoot, target || "local");
+    const file = path.join(stageRoot, target ? `emberprobe-${target}.vsix` : "emberprobe.vsix");
     const helper = `resources/probe-rs/${target}/emberprobe-probe-rs`;
-    stagePlatform(manifest, stage, target);
-    if (target !== "win32-x64" && process.platform !== "win32") fs.chmodSync(path.join(stage, helper), 0o755);
-    runNpm(
-        [
-            "exec",
-            "--yes",
-            `--package=${VSCE_PACKAGE}`,
-            "--",
-            "vsce",
-            "package",
-            "--no-dependencies",
-            "--allow-unused-files-pattern",
-            "--target",
-            target,
-            "--out",
-            file
-        ],
-        stage
-    );
+    stagePackage(manifest, stage, target);
+    if (target && target !== "win32-x64" && process.platform !== "win32") fs.chmodSync(path.join(stage, helper), 0o755);
+    runNpm(vsceArgs(file, target), stage);
+    if (!target) return file;
     if (target !== "win32-x64" && process.platform === "win32") await restoreUnixMode(file, helper);
     await verifyPlatformContents(file, target, manifest);
     await verifyStlVsix(file);
@@ -103,29 +106,38 @@ async function packagePlatform(manifest, stageRoot, target, driver) {
 }
 
 async function main() {
-    const output = path.resolve(process.argv[2] || path.join(ROOT, "dist"));
+    const local = process.argv[2] === "--local";
+    const output = path.resolve(process.argv[local ? 3 : 2] || path.join(ROOT, "dist"));
     const manifest = require("../package.json");
-    verifyElfWasm(undefined, { checkSources: true });
-    verifyProbeRs(PROBE_RS_ROOT, true);
-    const driver = driverFiles();
+    let driver;
+    if (!local) {
+        verifyElfWasm(undefined, { checkSources: true });
+        verifyProbeRs(PROBE_RS_ROOT, true);
+        driver = driverFiles();
+    }
     runNpm(["run", "bundle"], ROOT);
     fs.mkdirSync(output, { recursive: true });
     const stageRoot = fs.mkdtempSync(path.join(output, ".platform-vsix-"));
     try {
         const packages = [];
-        for (const target of RELEASE_VSIX_TARGETS)
+        for (const target of local ? [null] : RELEASE_VSIX_TARGETS)
             packages.push(await packagePlatform(manifest, stageRoot, target, driver));
         for (const file of packages) {
             const destination = path.join(output, path.basename(file));
             fs.renameSync(file, destination);
-            console.log(`Verified ${path.basename(destination)} (${fs.statSync(destination).size} bytes)`);
+            console.log(
+                `${local ? "Packaged" : "Verified"} ${path.basename(destination)} (${fs.statSync(destination).size} bytes)`
+            );
         }
     } finally {
         fs.rmSync(stageRoot, { recursive: true, force: true });
     }
 }
 
-main().catch((error) => {
-    console.error(error);
-    process.exitCode = 1;
-});
+if (require.main === module)
+    main().catch((error) => {
+        console.error(error);
+        process.exitCode = 1;
+    });
+
+module.exports = { stagePackage, vsceArgs };

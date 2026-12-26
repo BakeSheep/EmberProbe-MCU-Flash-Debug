@@ -403,6 +403,22 @@ async function testAgentTemporaryXrDap() {
         assert.strictEqual(restored.clock.samplingAdapterSpeedKhz, 0);
     });
 
+    await scenario("Persistent sampling validates fast intervals against the selected backend", async () => {
+        const { provider } = fixture();
+        const routes = createAgentRoutes(provider);
+        await assert.rejects(routes["sampling.start"]({ intervalMs: 0.009 }), { code: "INVALID_PARAMS" });
+        try {
+            const status = await routes["sampling.start"]({ intervalMs: 0.01 });
+            assert.strictEqual(status.intervalMs, 0.01);
+            assert.strictEqual(provider._sampling.session.options.intervalMs, 0.01);
+        } finally {
+            await routes["sampling.stop"]();
+        }
+        provider._sampling._samplingLimits = () => ({ minIntervalMs: 5, maxIntervalMs: 10000 });
+        await assert.rejects(routes["sampling.start"]({ intervalMs: 0.01 }), { code: "INVALID_PARAMS" });
+        await assert.rejects(routes["sampling.start"]({ intervalMs: 5.5 }), { code: "INVALID_PARAMS" });
+    });
+
     await scenario("Agent sampling frequency follows the active backend limit", async () => {
         const { provider, config } = fixture();
         const routes = createAgentRoutes(provider);

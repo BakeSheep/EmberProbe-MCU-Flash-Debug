@@ -67,7 +67,9 @@ Windows 上的 J-Link 需要 WinUSB。
 | 波形窗口中的变量，包括隐藏的曲线 | OpenOCD、XR-DAP、Near-DAP 为 0.1 Hz–100 kHz，probe-rs 为 0.1–200 Hz，默认 30 Hz。独立采样可选不限速 | 是 |
 | 只在侧栏查看或写入的变量 | 目标 20 Hz | 否，只显示当前值 |
 
-在波形窗口工具栏输入频率，或使用输入框内的下拉滑条。Agent 可通过 `sampling_configure` 设置同一频率。超过 200 Hz 的设置保存在当前工作区，适用于 OpenOCD、XR-DAP 和 Near-DAP（`emberprobe.sampleFrequencyHz` 配置项与 probe-rs 上限仍为 200 Hz）。XR-DAP 需要通过 SWD 连接，目标配置须指定 CPU 的内存访问端口。需要自动探测端口或使用 HID 探针时，通过 OpenOCD 采样。
+在波形窗口工具栏输入频率，或使用输入框内的下拉滑条。使用 OpenOCD、XR-DAP 或 Near-DAP 时，滑条提供 20、50、100、500、1000 Hz 和不限速。要指定更高的频率，可直接在输入框中输入数值，例如 `2000`。Agent 可通过 `sampling_configure` 设置同一频率。
+
+超过 200 Hz 的设置保存在当前工作区，适用于 OpenOCD、XR-DAP 和 Near-DAP（`emberprobe.sampleFrequencyHz` 配置项与 probe-rs 上限仍为 200 Hz）。XR-DAP 需要通过 SWD 连接，目标配置须指定 CPU 的内存访问端口。需要自动探测端口或使用 HID 探针时，通过 OpenOCD 采样。
 
 XR-DAP 可连续采样固定地址的结构体、数组和类。波形窗口与侧栏复用重叠地址的读数。连续采样受探针容量限制，最多使用 32 项地址读取。超出容量的变量和需要跟随指针的对象在同一连接上轮询，目标最高 20 Hz。已纳入探针订阅的变量继续按原频率采样。
 

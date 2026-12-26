@@ -89,6 +89,7 @@ class RttDefmtDecoder {
         this._resolveExit = null;
         this._stdoutDecoder = new StringDecoder("utf8");
         this._stdoutBuffer = "";
+        this._stdoutBytes = 0;
         this._stderr = "";
         this._startPending = null;
         this._queue = []; // pending { kind, bytes } awaiting responses in FIFO order
@@ -236,18 +237,27 @@ class RttDefmtDecoder {
 
     _onStdout(chunk) {
         if (this._stopped) return;
-        this._stdoutBuffer += Buffer.isBuffer(chunk) ? this._stdoutDecoder.write(chunk) : String(chunk ?? "");
-        if (this._stdoutBuffer.length > MAX_LINE_BYTES && !this._stdoutBuffer.includes("\n")) {
-            this._handleFailure(defmtError("RTT_DEFMT_INIT_FAILED", "defmt decoder output exceeded its line budget"));
-            void this.stop();
-            return;
-        }
-        let newline = this._stdoutBuffer.indexOf("\n");
-        while (newline >= 0) {
-            const line = this._stdoutBuffer.slice(0, newline).trim();
-            this._stdoutBuffer = this._stdoutBuffer.slice(newline + 1);
+        const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk ?? ""));
+        // The helper budget applies to each wire line, regardless of UTF-8 width or pipe chunking.
+        let start = 0;
+        while (start < bytes.length && !this._stopped) {
+            const newline = bytes.indexOf(10, start);
+            const end = newline < 0 ? bytes.length : newline;
+            this._stdoutBytes += end - start;
+            if (this._stdoutBytes > MAX_LINE_BYTES) {
+                this._handleFailure(
+                    defmtError("RTT_DEFMT_INIT_FAILED", "defmt decoder output exceeded its line budget")
+                );
+                void this.stop();
+                return;
+            }
+            this._stdoutBuffer += this._stdoutDecoder.write(bytes.subarray(start, end));
+            if (newline < 0) return;
+            const line = (this._stdoutBuffer + this._stdoutDecoder.end()).trim();
+            this._stdoutBuffer = "";
+            this._stdoutBytes = 0;
             if (line) this._handleLine(line);
-            newline = this._stdoutBuffer.indexOf("\n");
+            start = newline + 1;
         }
     }
 
@@ -255,6 +265,8 @@ class RttDefmtDecoder {
         let message;
         try {
             message = JSON.parse(line);
+            if (!message || typeof message !== "object" || Array.isArray(message))
+                throw new Error("Invalid defmt response");
         } catch {
             this._handleFailure(classifyStartFailure(null, this._stderr || line, null));
             void this.stop();

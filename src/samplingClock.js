@@ -76,8 +76,9 @@ const SYSTEM_CLOCK = Object.freeze({
     cancelImmediate: (timer) => clearImmediate(timer)
 });
 
-// With a fine Windows timer, sleep for most of the wait. Without one, wake a coarse tick early and
-// yield with setImmediate for the short remainder so the Worker can still process pause/stop messages.
+// Node rounds delays below 1 ms (including overdue ticks) up to 1 ms. For shorter waits, yield
+// with setImmediate until the deadline so the Worker can still process pause/stop messages.
+// Windows also needs a lead time for longer waits, especially with a coarse timer.
 function scheduleSamplingTick(delayMs, callback, options = {}) {
     const clock = options.clock || SYSTEM_CLOCK;
     if (options.immediate === true) {
@@ -85,11 +86,11 @@ function scheduleSamplingTick(delayMs, callback, options = {}) {
         return { cancel: () => clock.cancelImmediate(handle) };
     }
     const platform = options.platform || process.platform;
-    const highResolution = options.highResolution === true;
-    if (platform !== "win32") {
-        const handle = clock.schedule(callback, Math.max(0, delayMs));
+    if (platform !== "win32" && delayMs >= 1) {
+        const handle = clock.schedule(callback, delayMs);
         return { cancel: () => clock.cancel(handle) };
     }
+    const highResolution = platform !== "win32" || options.highResolution === true;
     const deadline = clock.monotonicMs() + Math.max(0, delayMs);
     const activeWait = highResolution ? HIGH_RESOLUTION_LEAD_MS : WINDOWS_ACTIVE_WAIT_MS;
     let handle = null;

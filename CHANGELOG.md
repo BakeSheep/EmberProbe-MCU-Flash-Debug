@@ -6,7 +6,12 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 ## [Unreleased]
 
+## [0.9.7-beta.1] - 2026-12-25
+
 ### 波形、采样与频谱分析 / Waveforms, sampling, and FFT spectrum analysis
+
+- 波形窗口使用 OpenOCD、XR-DAP 或 Near-DAP 时，采样频率最高可设为 100 kHz，实际速率取决于探针、目标和采样内容。超过 200 Hz 的设置保存在当前工作区。probe-rs 的可设上限仍为 200 Hz。
+- Live Watch accepts requested rates up to 100 kHz for OpenOCD, XR-DAP, and Near-DAP. Actual rates depend on the probe, target, and sampled data. Rates above 200 Hz are saved per workspace. The probe-rs setting remains capped at 200 Hz.
 
 - 波形窗口新增实时 **FFT** 频谱分析，支持拖动分隔条调整高度、最大化/恢复分屏并按窗口记住布局与全部设置。顶栏可直接切换幅值单位（dB、峰值、RMS）、频率刻度（线性 Hz、对数 Hz）和峰值保持（关闭、持续保持、平滑衰减，Shift+点击或右键清除）；设置菜单提供采样范围（可见范围 / 最新采样）、FFT 点数（自动 16–16384 点，冻结/停止或查看历史最高 65536 点，亦可手动 256–65536 点）、窗函数（Hann、Hamming、Blackman、Flat top、矩形窗）、去除直流、4×/8×/16× 功率指数平均、主要峰值标注（P1–P3）、光标吸附峰值、谐波参考线（2f–5f）和时域分析区间高亮。每次最多分析 8 条标量曲线，支持图例切换焦点曲线、平移/滚轮缩放/Shift+拖动框选放大、M1/M2 测量光标及 `R`/`0`/`H`/`L` 快捷键；实时跟随仅分析连续片段（最多落后最新采样 500 ms，不足 16 个连续有效点时提示）。
 - Add live **FFT** spectrum analysis to Live Watch with resizable split panes, maximize/restore, and per-window persisted layout and settings. Switch amplitude unit (dB, Peak, RMS), frequency scale (Lin/Log Hz), and peak hold (Off, Hold, Decay; Shift+click or right-click to clear) from the header; configure sample range (Visible range / Latest samples), FFT size (Auto 16–16384 live, up to 65536 when frozen/stopped or viewing history, or manual 256–65536), window functions (Hann, Hamming, Blackman, Flat top, Rectangular), DC removal, 4×/8×/16× exponential power averaging, peak labels (P1–P3), cursor peak snapping, harmonic guides (2f–5f), and linked time-domain range highlights from settings. Analyze up to 8 scalar curves with focused-curve legend switching, pan/wheel zoom/Shift+drag box-zoom, M1/M2 measurement markers, and `R`/`0`/`H`/`L` shortcuts; live following analyzes only continuous segments (at most 500 ms behind the latest sample, warning when fewer than 16 continuous valid points exist).

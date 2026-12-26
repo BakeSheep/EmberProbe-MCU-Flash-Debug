@@ -7,8 +7,23 @@ function atomicWriteJson(filePath, data) {
     const dir = path.dirname(filePath);
     fs.mkdirSync(dir, { recursive: true });
     const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-    fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2) + "\n", { mode: 0o600 });
-    fs.renameSync(tmpPath, filePath);
+    const bytes = JSON.stringify(data, null, 2) + "\n";
+    const fd = fs.openSync(tmpPath, "wx", 0o600);
+    try {
+        try {
+            fs.writeFileSync(fd, bytes);
+        } finally {
+            fs.closeSync(fd);
+        }
+        fs.renameSync(tmpPath, filePath);
+    } catch (error) {
+        try {
+            fs.unlinkSync(tmpPath);
+        } catch {
+            // Preserve the original save failure.
+        }
+        throw error;
+    }
 }
 
 function readJsonOrEmpty(filePath) {
@@ -57,9 +72,12 @@ class FileMemento {
      * @param {any} value
      */
     async update(key, value) {
-        if (value === undefined) this._values.delete(key);
-        else this._values.set(key, structuredClone(value));
-        this._persist();
+        // A failed save must not activate a grant or leak it into a later, unrelated save.
+        const next = new Map(this._values);
+        if (value === undefined) next.delete(key);
+        else next.set(key, structuredClone(value));
+        if (this._filePath) atomicWriteJson(this._filePath, Object.fromEntries(next));
+        this._values = next;
     }
 
     /**
@@ -70,16 +88,7 @@ class FileMemento {
     }
 
     toJSON() {
-        const out = {};
-        for (const [key, value] of this._values.entries()) {
-            out[key] = value;
-        }
-        return out;
-    }
-
-    _persist() {
-        if (!this._filePath) return;
-        atomicWriteJson(this._filePath, this.toJSON());
+        return Object.fromEntries(this._values);
     }
 }
 

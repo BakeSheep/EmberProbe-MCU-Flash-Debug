@@ -20,7 +20,9 @@ CI 在 Windows x64、Linux x64 和 macOS ARM64 上构建及测试。Release 汇�
 `npm run package:platforms` 为每个目标创建独立暂存目录，恢复 Unix helper 的执行权限，并校验 VSIX 中的平台标记、包内字节和许可证。
 准备好三个平台的 helper、Windows 驱动组件及 Windows/Linux 的 Koffi 二进制后，也可在本地运行此命令并查看三份 VSIX 的字节数。
 
-每份包提供对应平台的 probe-rs helper。Windows 和 Linux 包还包含各自的 OpenOCD、XR-DAP 和采样计时器，Windows 包包含 libwdi 与驱动 helper。macOS ARM64 使用系统安装的 OpenOCD。其他平台可自行构建开发包。
+本地用 `npm run package` 生成 `dist/emberprobe.vsix`。它先运行一次 bundle，再按 `package.json` 的 `files` 清单把文件复制到临时目录，保留本机已有的各平台资源。VSCE 只扫描暂存目录，仍执行敏感信息检查。新增运行时文件时要更新清单。打包结束后自动清理临时目录。
+
+每份发布包提供对应平台的 probe-rs helper。Windows 和 Linux 包还包含各自的 OpenOCD、XR-DAP 和采样计时器，Windows 包包含 libwdi 与驱动 helper。macOS ARM64 使用系统安装的 OpenOCD。其他平台可自行构建开发包。
 CI 在各平台用隔离的 VS Code 配置安装开发 VSIX，验证扩展启动、helper 协议版本、完整性拒绝和缺包诊断。可用 `node test/e2e/runPackaged.js dist/emberprobe.vsix` 复跑。验证分平台包时传入文件和平台，例如 `node test/e2e/runPackaged.js dist/emberprobe-win32-x64.vsix win32-x64`。Linux 无桌面环境使用 `xvfb-run -a`。实板结果单独记录。
 
 本地运行 `npm run test:e2e` 或 `node test/e2e/runPackaged.js` 时，测试优先使用已安装的 VS Code，并隔离用户配置和扩展目录。Windows 会从 PATH 中的 `bin/code.cmd` 和常见安装目录查找，macOS 和 Linux 会检查常见安装目录。找不到时下载 CI 使用的 1.147.0。各工作区按版本和平台共用 `~/.cache/emberprobe/vscode`。本地可设置 `EMBERPROBE_VSCODE_VERSION=1.85.2` 等完整版本号来测试指定版本，取消该变量即可恢复自动选择。CI 始终使用固定版本。

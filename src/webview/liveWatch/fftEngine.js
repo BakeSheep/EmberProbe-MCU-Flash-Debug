@@ -621,6 +621,7 @@
             uniform,
             exactUniform,
             minStep,
+            maxStep,
             midIdx: -1,
             allValid: true,
             ...extra
@@ -745,12 +746,26 @@
         };
     }
 
+    // Sparse omissions can leave both outer percentiles unchanged. Only infer missing
+    // ticks when the entire selected run agrees with one clock, including the long steps.
+    function missingTicks(times, start, end, period) {
+        let missing = 0;
+        for (let i = start + 1; i <= end; i++) {
+            const ratio = (times[i] - times[i - 1]) / period;
+            const ticks = Math.round(ratio);
+            if (ticks < 1 || Math.abs(ratio - ticks) > 0.05) return 0;
+            missing += ticks - 1;
+        }
+        return missing;
+    }
+
     function measureTiming(times, seg) {
         const { start, length, reused } = seg;
         const end = start + length - 1;
         const n = length - 1;
         const meanDt = (times[end] - times[start]) / n;
         let p50, p05, p95, uniform, exactUniform;
+        let maxStep = seg.maxStep;
         if (reused || seg.uniform) {
             uniform = seg.uniform;
             exactUniform = seg.exactUniform;
@@ -771,8 +786,8 @@
             }
         } else {
             stepsScratch = ensureScratch(stepsScratch, n);
-            let minStep = Infinity,
-                maxStep = -Infinity;
+            let minStep = Infinity;
+            maxStep = -Infinity;
             for (let i = 0; i < n; i++) {
                 const step = times[start + i + 1] - times[start + i];
                 stepsScratch[i] = step;
@@ -791,23 +806,40 @@
         // (strongly left-packed intervals at p50 with >=1.8x dropped-tick spikes). For quantized
         // clocks, USB burst pairs, and normal jitter, meanDt avoids discrete window-width jumps.
         const droppedTickClock = !uniform && p95 >= p50 * 1.8 && p05 >= p50 * 0.9 && meanDt - p05 < (p95 - p05) * 0.35;
-        const dt = uniform || droppedTickClock ? p50 : meanDt;
+        let sparseSpike = !uniform && maxStep >= p50 * 1.8 && p95 < p50 * 1.8;
+        // A reused slice can share its upper bound with runs on the other side of an explicit gap.
+        if (sparseSpike && reused && seg.gapCount) {
+            const off = seg.stepsOffset;
+            sparseSpike = stepsScratch.subarray(off, off + n).some((step) => step >= p50 * 1.8);
+        }
+        const missing = sparseSpike ? missingTicks(times, start, end, p50) : 0;
+        const dt = missing ? (times[end] - times[start]) / (n + missing) : uniform || droppedTickClock ? p50 : meanDt;
         const jitterRatio = (p95 - p05) / dt;
         const timing = {
             sampleRateHz: 1000 / dt,
             jitterRatio,
             highJitter: jitterRatio > 0.5,
-            resampled: jitterRatio > 0.02
+            resampled: sparseSpike || jitterRatio > 0.02
         };
         if (!timing.resampled) return { dt, timing, signalLen: length, resampledTruncated: false };
         // Anchor the grid at the newest sample, including when the grid exceeds the point budget.
-        const rawCount = droppedTickClock ? 1 + Math.floor((times[end] - times[start]) / dt) : length;
+        const rawCount = droppedTickClock ? 1 + Math.floor((times[end] - times[start]) / dt) : length + missing;
         return {
             dt,
             timing,
             signalLen: Math.min(MAX_FFT_POINTS, rawCount),
             resampledTruncated: rawCount > MAX_FFT_POINTS
         };
+    }
+
+    // Both Hermite paths need small residuals before applying the interpolation weights.
+    // Raw values may be a read-only view into a history block shared by several queries.
+    function interpolationValues(slice, removeDc) {
+        if (!removeDc || slice[0] === 0) return slice;
+        const origin = slice[0];
+        rebaseScratch = ensureScratch(rebaseScratch, slice.length);
+        for (let i = 0; i < slice.length; i++) rebaseScratch[i] = slice[i] - origin;
+        return rebaseScratch.subarray(0, slice.length);
     }
 
     function findResampleLeft(times, start, end, targetTime) {
@@ -1049,7 +1081,7 @@
                 matchedPlan.resampleMap = rMap;
             }
             const rebased = rebaseRange(raw, rMap.srcLeft, end);
-            const src = rebased.slice;
+            const src = interpolationValues(rebased.slice, removeDc);
             base = rebased.base;
             resampleScratch = ensureScratch(resampleScratch, activeLen);
             active = resampleScratch.subarray(0, activeLen);
@@ -1073,7 +1105,7 @@
             const left = findResampleLeft(times, start, end, tFirst);
             const srcLeft = Math.max(start, left - 1);
             const rebased = rebaseRange(raw, srcLeft, end);
-            const src = rebased.slice;
+            const src = interpolationValues(rebased.slice, removeDc);
             base = rebased.base;
             resampleScratch = ensureScratch(resampleScratch, activeLen);
             active = resampleScratch.subarray(0, activeLen);

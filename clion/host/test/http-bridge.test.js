@@ -1,5 +1,7 @@
 "use strict";
 
+const { EventEmitter } = require("events");
+const { scenario } = require("../../../test/helpers/scenario");
 const { waitFor } = require("../../../test/helpers/wait");
 const assert = require("assert");
 const crypto = require("crypto");
@@ -193,6 +195,21 @@ async function run() {
         const missing = await httpGet(`${webviewHost.origin}/nope?token=${webviewHost.token}`);
         assert.strictEqual(missing.status, 404);
 
+        await scenario("Malformed paths and missing registered assets fail without stopping the host", async () => {
+            for (const route of ["views", "assets"]) {
+                const response = await httpGet(webviewHost.origin + "/" + route + "/%?token=" + webviewHost.token);
+                assert.strictEqual(response.status, 400);
+            }
+            let rejection;
+            webviewHost._handleUpgrade(
+                { url: "/ws/%?token=" + webviewHost.token },
+                { end: (line) => (rejection = line) }
+            );
+            assert.match(rejection, /400 Bad Request/);
+            const asset = webviewHost._registerAsset(vscode.Uri.file(path.join(tmpDir, "removed.js")));
+            assert.strictEqual((await httpGet(asset.toString())).status, 404);
+        });
+
         // Verify sidebar and RTT panel render externalized assets with matching CSP nonces.
         const sidebarRes = await waitForViewHtml(webviewHost.viewUrl("mcu-vscode.mainView"));
         assert.ok(sidebarRes.body.includes("clion-theme-vars"));
@@ -217,6 +234,51 @@ async function run() {
             const assetRes = await httpGet(assetUrl);
             assert.strictEqual(assetRes.status, 200, `LiveWatch asset should return 200: ${assetUrl}`);
         }
+
+        await scenario("WebSocket upgrade bytes precede data and close ends dispatch", async () => {
+            const panel = webviewHost.createPanel("test", "test");
+            const seen = [];
+            panel.webview.onDidReceiveMessage((message) => seen.push(message));
+            const request = {
+                url: "/ws/" + panel.viewId + "?token=" + webviewHost.token,
+                headers: { "sec-websocket-key": crypto.randomBytes(16).toString("base64") }
+            };
+            const message = (data) => maskClientTextFrame(JSON.stringify({ kind: "message", data }));
+            const socket = new EventEmitter();
+            const writes = [];
+            socket.write = (frame) => writes.push(frame);
+            socket.end = () => {};
+            const first = message(1);
+            webviewHost._handleUpgrade(request, socket, first);
+            socket.emit("data", message(2));
+            await new Promise((resolve) => setImmediate(resolve));
+            assert.deepStrictEqual(seen, [1, 2]);
+            const close = maskClientTextFrame("");
+            close[0] = 0x88;
+            socket.emit("data", Buffer.concat([close, message(3)]));
+            assert.deepStrictEqual(seen, [1, 2]);
+
+            const fragment = message(4);
+            fragment[0] = 0x01;
+            const next = new EventEmitter();
+            next.write = socket.write;
+            next.end = socket.end;
+            webviewHost._handleUpgrade(request, next, Buffer.alloc(0));
+            const prefix = maskClientTextFrame('{"kind":"message",');
+            prefix[0] = 0x01;
+            const suffix = maskClientTextFrame('"data":4}');
+            suffix[0] = 0x80;
+            next.emit("data", Buffer.concat([prefix, suffix]));
+            assert.deepStrictEqual(seen, [1, 2, 4]);
+            next.emit("data", fragment);
+            const header = Buffer.alloc(14);
+            header[0] = 0x80;
+            header[1] = 0xff;
+            header.writeBigUInt64BE(64n * 1024n * 1024n, 2);
+            next.emit("data", header);
+            assert.strictEqual(writes.at(-1).readUInt16BE(2), 1009, "limit applies to the entire message");
+            panel.dispose();
+        });
 
         // Verify WebSocket handshake, theme push, and real sidebar ready response.
         ws = await openWsClient(`${webviewHost.wsOrigin}/ws/mcu-vscode.mainView?token=${webviewHost.token}`);

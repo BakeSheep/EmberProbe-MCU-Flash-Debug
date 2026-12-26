@@ -110,8 +110,12 @@ function testPlanAndClock() {
             timer.cancel();
             assert.deepStrictEqual(calls.at(-1), ["cancel-immediate", "immediate-handle"]);
         }
-        scheduleSamplingTick(0, () => {}, { platform: "linux" }).cancel();
-        assert.deepStrictEqual(calls.at(-2).slice(0, 2), ["timeout", 0], "normal timing stays opt-in");
+        for (const platform of ["linux", "darwin"]) {
+            scheduleSamplingTick(0, () => {}, { platform }).cancel();
+            assert.strictEqual(calls.at(-2)[0], "immediate", "overdue capped ticks yield without a 1 ms sleep");
+            scheduleSamplingTick(1, () => {}, { platform }).cancel();
+            assert.deepStrictEqual(calls.at(-2).slice(0, 2), ["timeout", 1], "longer waits still sleep");
+        }
         const local = new ManagedOpenOcdSession({}, {});
         local.setSamplingPlan(plan());
         local.tcl.socket = { destroyed: false };

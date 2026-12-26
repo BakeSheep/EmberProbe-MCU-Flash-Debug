@@ -15,6 +15,10 @@ clion/plugin/gradlew -p clion/plugin test buildPlugin verifyPluginStructure veri
 
 在 CLion 的 Settings → Plugins → Install Plugin from Disk 中选择 `clion/plugin/build/distributions/emberprobe-clion-<版本>.zip`。插件使用 PATH 中的 Node.js 18 或更新版本，也可在 Settings → Tools → EmberProbe 指定 Node.js 和开发用运行时的绝对路径。修改后通过 Tools → EmberProbe → Restart EmberProbe Sidecar 重启。
 
+CI 在三个平台的原生采样程序校验通过后，并行运行 CLion 插件构建和 VSIX 安装测试。CLion 任务下载本次工作流的三个原生产物，检查哈希及 Linux ABI。
+
+Gradle 依赖缓存保留 `modules-2` 中的 CLion 安装包，省去上传和下载 `transforms` 中解压后的 IDE。新 runner 会在本地解压。编译等任务的输出单独缓存，Gradle 通过 `--build-cache` 按输入复用，仍执行插件结构和兼容性验证。
+
 CI 解压 ZIP 并用 `node clion/host/test/fixtures/runtime-smoke.js <解压目录>/emberprobe-clion/emberprobe-runtime` 校验启动、视图注册、隔离存储和退出。仅在构建目录具有对应原生组件时才包含 probe-rs 与 Windows 驱动辅助程序。使用 [发布指南](releasing.md) 的原生构建和校验步骤准备这些组件。开发 ZIP 不用于直接发布。CI 不签名或上传商店。
 
 ## 信任和构建边界

@@ -468,9 +468,11 @@
         const { rev, cos, sin, re, im } = plan;
         const m = size >> 1;
         const len = signal.length;
+        // Subtract the common offset before summing so it cannot leak into low bins.
+        const origin = removeDc ? signal[0] : 0;
         let mean = 0;
         if (removeDc) {
-            for (let i = 0; i < len; i++) mean += signal[i];
+            for (let i = 0; i < len; i++) mean += signal[i] - origin;
             mean /= len;
         }
         const preZero = len < (size * 3) >> 2;
@@ -485,12 +487,12 @@
             for (let k = 0; k < pairs; k++) {
                 const j = rev[k];
                 const i2 = k << 1;
-                re[j] = signal[i2] - mean;
-                im[j] = signal[i2 + 1] - mean;
+                re[j] = signal[i2] - origin - mean;
+                im[j] = signal[i2 + 1] - origin - mean;
             }
             if (len & 1) {
                 const j = rev[pairs];
-                re[j] = signal[len - 1] - mean;
+                re[j] = signal[len - 1] - origin - mean;
                 im[j] = 0;
             }
         } else {
@@ -500,12 +502,12 @@
             for (let k = 0; k < pairs; k++) {
                 const j = rev[k];
                 const i2 = k << 1;
-                re[j] = (signal[i2] - mean) * w[i2];
-                im[j] = (signal[i2 + 1] - mean) * w[i2 + 1];
+                re[j] = (signal[i2] - origin - mean) * w[i2];
+                im[j] = (signal[i2 + 1] - origin - mean) * w[i2 + 1];
             }
             if (len & 1) {
                 const j = rev[pairs];
-                re[j] = (signal[len - 1] - mean) * w[len - 1];
+                re[j] = (signal[len - 1] - origin - mean) * w[len - 1];
                 im[j] = 0;
             }
         }

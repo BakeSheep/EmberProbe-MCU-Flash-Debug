@@ -94,7 +94,12 @@ async function testDapBridgeLifecycleAndIsolation() {
     assert.strictEqual(bpResult.count, 1);
     assert.strictEqual(bridge.breakpoints.length, 1);
 
-    await bridge.stopDebugging(startedSession);
+    await scenario("Concurrent stops both wait for adapter termination", async () => {
+        const stopping = bridge.stopDebugging(startedSession);
+        await bridge.stopById(startedSession.id);
+        assert.ok(terminatedSession);
+        await stopping;
+    });
     assert.ok(terminatedSession);
     assert.strictEqual(terminatedSession.id, startedSession.id);
     assert.ok(trace.includes("resolve"));
@@ -233,6 +238,20 @@ async function testDefaultExecutableFromPackageJson() {
 }
 
 async function run() {
+    await scenario("Failed adapter spawn does not announce or retain a debug session", async () => {
+        const notifications = [];
+        const bridge = new DebugBridge({ rpc: { notify: (method) => notifications.push(method) } });
+        bridge.registerDebugAdapterDescriptorFactory("emberprobe", {
+            createDebugAdapterDescriptor: () => new DebugAdapterExecutable(path.join(__dirname, "missing-adapter"), [])
+        });
+        let starts = 0;
+        bridge.onDidStartDebugSession(() => starts++);
+        await assert.rejects(bridge.startDebugging(null, { type: "emberprobe" }), { code: "ENOENT" });
+        assert.strictEqual(starts, 0);
+        assert.strictEqual(bridge.activeDebugSession, undefined);
+        assert.deepStrictEqual(notifications, []);
+        await bridge.dispose();
+    });
     await testDapBridgeLifecycleAndIsolation();
     await testDefaultExecutableFromPackageJson();
     await scenario("Bind pre-flash builds to the selected output and wait for success", testCmakeBuildProxy);

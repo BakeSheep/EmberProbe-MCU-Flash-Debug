@@ -543,6 +543,32 @@ async function sampleMixedLoad(
         assert.strictEqual(highRate.targetIntervalMs, 0.25);
         assert.strictEqual(highRate.ratePlan.stats().graphTargetHz, 4000);
     });
+    await scenario("Capped OpenOCD sampling sustains 2 kHz with millisecond timers", async () => {
+        const fake = new FakeClock();
+        const clock = {
+            ...fake,
+            sampleNow: fake.now,
+            schedule: (callback, delay) => fake.schedule(callback, Math.max(1, Math.floor(delay))),
+            immediate: (callback) => fake.schedule(callback, 1 / 64),
+            cancelImmediate: fake.cancel
+        };
+        const session = new ManagedOpenOcdSession({ clock }, {});
+        session.setSamplingPlan({ graphItems: [item("graph")], graphIntervalMs: 0.5 });
+        session.tcl.socket = { destroyed: false };
+        const readMs = 0.3125;
+        session._warmUp(readMs);
+        session._readItems = (items) => new Promise((resolve) => fake.schedule(() => resolve(read(items)), readMs));
+        session._scheduleNext(0);
+        try {
+            await fake.advance(50);
+            assert.strictEqual(session.ratePlan.graphTicks.length, 100);
+            assert.strictEqual(session.stats().missedDeadlines, 0);
+            assert.ok(Math.abs(session.stats().actualHz - 2000) < 1);
+        } finally {
+            session.setSamplingEnabled(false);
+        }
+        assert.strictEqual(fake.tasks.size, 0, "stopping cancels the pending sub-millisecond wait");
+    });
     console.log("Layered consumer scheduling, timestamp and archive isolation tests passed");
 })().catch((error) => {
     console.error(error);

@@ -304,7 +304,10 @@ class ChartHistoryStore {
     // that the history could otherwise have shown, so the scope is not marked limited.
     markGap(scope) {
         const state = this._scope(scope);
-        for (const series of state.series.values()) series.discontinuous = true;
+        for (const series of state.series.values()) {
+            series.discontinuous = true;
+            series.pendingSourceGap = true;
+        }
         return this.status(scope);
     }
     append(scope, samples, tick) {
@@ -341,6 +344,9 @@ class ChartHistoryStore {
                 const block = { text: new Map(), refs: 1, bytes: blockBytes(INITIAL_BLOCK_POINTS) };
                 growBlock(block, INITIAL_BLOCK_POINTS);
                 part = { start: 0, end: 0, block, gapBefore: !!series.discontinuous };
+                // Keep the exact boundary so trimming cannot move a source gap to a later sample.
+                if (series.pendingSourceGap) part.sourceGapAt = time;
+                series.pendingSourceGap = false;
                 series.discontinuous = false;
                 series.parts.push(part);
                 block.live = { state, series, part };
@@ -403,7 +409,13 @@ class ChartHistoryStore {
             const parts = s.parts.map((part) => {
                 part.block.refs++;
                 this._untrack(part.block.live?.part);
-                return { start: part.start, end: part.end, block: part.block, gapBefore: part.gapBefore };
+                return {
+                    start: part.start,
+                    end: part.end,
+                    block: part.block,
+                    gapBefore: part.gapBefore,
+                    sourceGapAt: part.sourceGapAt
+                };
             });
             series.set(name, { ...s, parts });
         }
@@ -431,6 +443,7 @@ class ChartHistoryStore {
             s.trimmed = false;
             s.count = 0;
             s.discontinuous = false;
+            s.pendingSourceGap = false;
         }
         state.limited = false;
         state.tick = null;
