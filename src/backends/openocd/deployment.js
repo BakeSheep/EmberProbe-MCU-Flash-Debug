@@ -18,12 +18,18 @@ async function prepareOpenOcdDeploymentIdentity(host, plan) {
     // If the user has not manually clicked a probe card, auto-bind when exactly 1 USB probe matches.
     if (!probeSerial && host._connectedProbes?.scan) {
         const inventory = await host._connectedProbes.scan().catch(() => null);
-        const family = debuggerCfg.replace(/^interface\//, "").replace(/\.cfg$/i, "").toLowerCase();
+        const family = debuggerCfg
+            .replace(/^interface\//, "")
+            .replace(/\.cfg$/i, "")
+            .toLowerCase();
         const matches = (inventory?.devices || []).filter(
             (dev) =>
                 dev.selectable !== false &&
                 dev.serial &&
-                (!family || String(dev.family || "").toLowerCase().includes(family.split("-")[0]))
+                (!family ||
+                    String(dev.family || "")
+                        .toLowerCase()
+                        .includes(family.split("-")[0]))
         );
         if (matches.length === 1) {
             probeSerial = normalizeProbeSerial(matches[0].serial, matches[0].family) || matches[0].serial;

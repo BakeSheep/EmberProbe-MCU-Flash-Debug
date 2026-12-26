@@ -20,9 +20,8 @@ function stldrFixture({
     omitSymbols = []
 } = {}) {
     const groups = Array.isArray(sectors) && sectors.length ? sectors : [{ count, size: sector }];
-    const totalSize = Array.isArray(sectors) && sectors.length
-        ? sectors.reduce((sum, g) => sum + g.count * g.size, 0)
-        : size;
+    const totalSize =
+        Array.isArray(sectors) && sectors.length ? sectors.reduce((sum, g) => sum + g.count * g.size, 0) : size;
     const data = Buffer.alloc(200);
     data.write(String(name).slice(0, 99), 0, "utf8");
     data.writeUInt16LE(1, 100); // device type

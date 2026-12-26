@@ -43,7 +43,7 @@ class NativeFlashService {
         this.createProcess = createProcess;
     }
 
-    async withPlan({ cwd, elf, elfSha256, expectedImageBytes, assertActive, onProgress, signal }, use) {
+    async withPlan({ cwd, elf, elfSha256, expectedImageBytes = undefined, assertActive, onProgress, signal }, use) {
         signal?.throwIfAborted();
         const config = this.getConfig();
         const key = nativeFlashLimit(config.probeRsChip, config.probeRsTargetDescription, config.transport);

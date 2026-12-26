@@ -73,7 +73,9 @@ function inspectStldrBuffer(bytes) {
     const record = records[0];
     const containers = allocated.filter(
         (section) =>
-            section.type === 1 && record.address >= section.addr && record.address + record.size <= section.addr + section.size
+            section.type === 1 &&
+            record.address >= section.addr &&
+            record.address + record.size <= section.addr + section.size
     );
     if (containers.length !== 1) throw new Error("Ambiguous StorageInfo");
     const container = containers[0];

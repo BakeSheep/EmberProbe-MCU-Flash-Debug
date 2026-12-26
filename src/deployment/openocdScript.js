@@ -101,7 +101,9 @@ function buildDeploymentOpenOcdCommands(staged, target, connection = {}) {
         }
     }
 
-    runSteps.push("echo EP_DEPLOYMENT_OK; echo {** Verified OK **}; poll off; reset run; echo EP_FLASH_STAGE=reset_run; shutdown");
+    runSteps.push(
+        "echo EP_DEPLOYMENT_OK; echo {** Verified OK **}; poll off; reset run; echo EP_FLASH_STAGE=reset_run; shutdown"
+    );
     commands.push(runSteps.join("; "));
     return commands;
 }

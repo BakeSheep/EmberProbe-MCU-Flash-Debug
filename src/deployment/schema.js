@@ -135,6 +135,7 @@ function normalizeBootloader(raw) {
     const address = parseAddress(raw.address);
     const size = parseAddress(raw.size);
     if (!size || address + size > 0x100000000) throw deploymentError("deployment.partition", "bootloader");
+    /** @type {{ address: number, size: number, end: number, file?: string, format?: string, offset?: number, sha256?: string }} */
     const result = { address, size, end: address + size };
     if (raw.file !== undefined) {
         const format = inferImageFormat(raw.file, raw.format);
@@ -223,6 +224,7 @@ function normalizeExtraImages(list, mode) {
 function normalizeDebug(raw) {
     if (raw === undefined) return {};
     assertObjectKeys(raw, ["strategy", "ramVectorAddress"]);
+    /** @type {{ strategy?: string, ramVectorAddress?: number }} */
     const result = {};
     if (raw.strategy !== undefined) {
         if (!DEBUG_STRATEGIES.includes(raw.strategy)) throw deploymentError("deployment.invalid");
@@ -290,7 +292,12 @@ function parseConfigJson(text) {
         throw deploymentError("deployment.invalid");
     }
     assertObjectKeys(data, ["$schema", "schemaVersion", "profiles"]);
-    if (data.schemaVersion !== 1 || !Array.isArray(data.profiles) || !data.profiles.length || data.profiles.length > MAX_PROFILES) {
+    if (
+        data.schemaVersion !== 1 ||
+        !Array.isArray(data.profiles) ||
+        !data.profiles.length ||
+        data.profiles.length > MAX_PROFILES
+    ) {
         throw deploymentError("deployment.invalid");
     }
     const seen = new Set();

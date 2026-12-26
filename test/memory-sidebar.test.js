@@ -195,7 +195,7 @@ const { buildMemoryElf, snapshot, memoryMap, h750Regions } = require("./helpers/
         const card = dom.document.getElementById("flashDebugSection");
         assert.deepStrictEqual(
             [...card.children].map((child) => child.className),
-            ["primary-actions", "flash-notice-box", "memory-inline"]
+            ["primary-actions", "deployment-bar", "flash-notice-box", "memory-inline"]
         );
         assert.strictEqual(card.querySelector(".flash-notice-box #statusText")?.id, "statusText");
         const buildToggle = dom.document.getElementById("buildBeforeFlashToggle");
@@ -204,8 +204,11 @@ const { buildMemoryElf, snapshot, memoryMap, h750Regions } = require("./helpers/
         assert.strictEqual(buildToggle.getAttribute("aria-checked"), "false");
         assert.strictEqual(dom.document.getElementById("buildBeforeFlashLabel").textContent, "烧录前编译");
         const buildRow = buildToggle.closest(".flash-build-row");
-        assert.strictEqual(buildRow.nextElementSibling.id, "memoryUsageBlock");
+        const bootloaderBlock = buildRow.nextElementSibling;
+        assert.strictEqual(bootloaderBlock.id, "bootloaderBlock");
+        assert.strictEqual(bootloaderBlock.nextElementSibling.id, "memoryUsageBlock");
         assert.strictEqual(dom.window.getComputedStyle(buildRow).borderRadius, "4px");
+        assert.strictEqual(dom.window.getComputedStyle(bootloaderBlock).borderRadius, "4px");
         assert.strictEqual(
             dom.window.getComputedStyle(dom.document.getElementById("memoryUsageBlock")).borderRadius,
             "4px"

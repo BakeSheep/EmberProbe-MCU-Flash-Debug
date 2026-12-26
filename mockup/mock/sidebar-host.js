@@ -248,7 +248,8 @@
 
         var depQuery = "";
         try {
-            depQuery = new URLSearchParams(root.location && root.location.search ? root.location.search : "").get("dep") || "";
+            depQuery =
+                new URLSearchParams(root.location && root.location.search ? root.location.search : "").get("dep") || "";
         } catch (_err) {
             depQuery = "";
         }
@@ -1148,11 +1149,13 @@
                         var m = mockDeployment.lastMode || "internal";
                         mockDeployment.activeProfileId =
                             mockDeployment.lastProfileByMode[m] ||
-                            (mockDeployment.profiles.find(function (p) {
-                                return p.mode === m;
-                            }) ||
+                            (
+                                mockDeployment.profiles.find(function (p) {
+                                    return p.mode === m;
+                                }) ||
                                 mockDeployment.profiles[0] ||
-                                {}).id ||
+                                {}
+                            ).id ||
                             "";
                     } else {
                         mockDeployment.activeProfileId = "";
@@ -1166,9 +1169,11 @@
                         if (mockDeployment.hasConfig) {
                             mockDeployment.activeProfileId =
                                 mockDeployment.lastProfileByMode[message.mode] ||
-                                (mockDeployment.profiles.find(function (p) {
-                                    return p.mode === message.mode;
-                                }) || {}).id ||
+                                (
+                                    mockDeployment.profiles.find(function (p) {
+                                        return p.mode === message.mode;
+                                    }) || {}
+                                ).id ||
                                 "";
                         } else {
                             mockDeployment.activeProfileId = "";

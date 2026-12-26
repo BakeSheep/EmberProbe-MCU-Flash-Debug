@@ -55,7 +55,9 @@ async function executeCommand({ host, post }, message) {
 function initCheck({ host, post, vscode }) {
     host._getMemoryAnalysisController().refresh();
     post({ type: "buildBeforeFlashStatus", enabled: isBuildBeforeFlashEnabled(vscode) });
-    host._deploymentController?.refresh(post).catch((error) => console.error("Deployment state failed:", error.message));
+    host._deploymentController
+        ?.refresh(post)
+        .catch((error) => console.error("Deployment state failed:", error.message));
     host._sidebarReady = true;
     host._sidebarDataBreakpoints?.changed();
     // Acknowledge the webview's init check directly

@@ -439,11 +439,12 @@ function createProbeRsBackend(host, { vscode }) {
             flash: {
                 ...createProbeRsAgentFlashHandlers(),
                 supportsExternalDeployment: false,
-                prepareDeploymentIdentity: (plan) => prepareProbeRsDeploymentIdentity(host._nativeSamplingService, plan),
+                prepareDeploymentIdentity: (plan) =>
+                    prepareProbeRsDeploymentIdentity(host._nativeSamplingService, plan),
                 assertDownloadReady() {
                     host._nativeSamplingService.requireSelectedProbe();
                 },
-                prepareDownload({ elfPath, cwd, assertActive, deployment }) {
+                prepareDownload({ elfPath, cwd, assertActive, deployment = undefined }) {
                     if (!elfPath && !deployment) return { warnKey: "msg.configIncomplete" };
                     return {
                         options: {

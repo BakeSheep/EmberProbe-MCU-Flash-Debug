@@ -73,10 +73,10 @@ function decodeIntelHex(bytes, offset = 0) {
     const merged = [];
     for (const piece of pieces) {
         const last = merged.at(-1);
-        if (last && piece.loadAddr < last.loadAddr + last.data.length) {
+        if (last && piece.loadAddr < last.loadAddr + last.size) {
             throw new Error("Intel HEX contains overlapping records");
         }
-        if (last && piece.loadAddr === last.loadAddr + last.data.length) {
+        if (last && piece.loadAddr === last.loadAddr + last.size) {
             last.chunks.push(piece.data);
             last.size += piece.data.length;
         } else {
@@ -164,6 +164,7 @@ function mergeExternalSlices(slices, loaderInfo) {
             merged.push({ ...slice });
         }
     }
+    /** @type {Set<number>} */
     const eraseSectors = new Set();
     const enriched = merged.map((slice) => {
         const span = sectorSpanForRange(loaderInfo, slice.start, slice.end);
@@ -185,6 +186,11 @@ function mergeExternalSlices(slices, loaderInfo) {
     return { slices: enriched, eraseRuns };
 }
 
+/**
+ * @param {string} root
+ * @param {any} profile
+ * @param {{ includeBootloader?: boolean }} [options]
+ */
 async function buildDeploymentPlan(root, profile, { includeBootloader = false } = {}) {
     let remaining = MAX_ELF_BYTES;
     const loader = profile.externalLoader
@@ -213,6 +219,7 @@ async function buildDeploymentPlan(root, profile, { includeBootloader = false } 
                 ? loader.info.base
                 : profile.application.address
     };
+    /** @type {any[]} */
     const activeSpecs = [];
     if (includeBootloader && profile.bootloader?.file) {
         activeSpecs.push({
@@ -338,8 +345,7 @@ async function buildDeploymentPlan(root, profile, { includeBootloader = false } 
 
     assertNoOverlap(allSpans);
     internalSegments.sort((a, b) => a.loadAddr - b.loadAddr);
-    const externalPlan =
-        externalSlices.length && loader ? mergeExternalSlices(externalSlices, loader.info) : null;
+    const externalPlan = externalSlices.length && loader ? mergeExternalSlices(externalSlices, loader.info) : null;
 
     const digestInput = {
         profileId: profile.id,
@@ -449,9 +455,7 @@ async function buildDeploymentPlan(root, profile, { includeBootloader = false } 
         symbols: symbolsInfo,
         images,
         internalRanges: internalSegments.map((seg) => [seg.loadAddr, seg.loadAddr + seg.size]),
-        externalEraseRanges: externalPlan
-            ? externalPlan.slices.map((s) => [s.eraseStart, s.eraseEnd])
-            : [],
+        externalEraseRanges: externalPlan ? externalPlan.slices.map((s) => [s.eraseStart, s.eraseEnd]) : [],
         internalBytes,
         externalBytes,
         totalBytes: internalBytes + externalBytes,
@@ -531,7 +535,9 @@ async function inspectProfileStorageUsage(root, profile, loaderInfo = null, link
             });
             if (read.segments?.length) {
                 const usedBytes = read.segments.reduce((sum, s) => sum + s.data.length, 0);
-                const outside = read.segments.some((s) => s.loadAddr < boot.address || s.loadAddr + s.data.length > boot.end);
+                const outside = read.segments.some(
+                    (s) => s.loadAddr < boot.address || s.loadAddr + s.data.length > boot.end
+                );
                 const percent = Math.round((usedBytes / boot.size) * 1000) / 10;
                 bars.push({
                     id: "bootloader",
@@ -627,7 +633,8 @@ async function inspectProfileStorageUsage(root, profile, loaderInfo = null, link
     if (profile.mode === "external" && loaderInfo) {
         const capacityBytes = loaderInfo.size;
         const usedBytes = hasAppData ? externalUsed : null;
-        const percent = usedBytes !== null && capacityBytes > 0 ? Math.round((usedBytes / capacityBytes) * 1000) / 10 : null;
+        const percent =
+            usedBytes !== null && capacityBytes > 0 ? Math.round((usedBytes / capacityBytes) * 1000) / 10 : null;
         bars.push({
             id: "externalFlash",
             kind: "external",
@@ -647,7 +654,12 @@ async function inspectProfileStorageUsage(root, profile, loaderInfo = null, link
             : profile.bootloader
               ? profile.bootloader.end
               : 0x08000000;
-        const capInfo = findInternalFlashCapacity(appStart, profile.bootloader, profile.application.maxSize, linkerRegions);
+        const capInfo = findInternalFlashCapacity(
+            appStart,
+            profile.bootloader,
+            profile.application.maxSize,
+            linkerRegions
+        );
         const usedBytes = hasAppData ? internalUsed : null;
         const capacityBytes = capInfo?.capacity || null;
         const percent =
@@ -663,7 +675,8 @@ async function inspectProfileStorageUsage(root, profile, loaderInfo = null, link
             percent,
             usedText: usedBytes !== null ? formatBytesCompact(usedBytes) : "",
             capacityText: capacityBytes ? formatBytesCompact(capacityBytes) : "",
-            overflow: internalOverlapBoot || (usedBytes !== null && capacityBytes !== null && usedBytes > capacityBytes),
+            overflow:
+                internalOverlapBoot || (usedBytes !== null && capacityBytes !== null && usedBytes > capacityBytes),
             protectOnly: false,
             missing: !hasAppData
         });

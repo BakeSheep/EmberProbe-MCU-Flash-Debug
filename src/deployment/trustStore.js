@@ -18,9 +18,16 @@ function normalizeTrustEntry(raw) {
         const sha256 = normalizeSha256(raw.sha256);
         const base = Number(raw.base);
         const size = Number(raw.size);
-        if (!Number.isSafeInteger(base) || base < 0 || !Number.isSafeInteger(size) || size <= 0 || base + size > 0x100000000) {
+        if (
+            !Number.isSafeInteger(base) ||
+            base < 0 ||
+            !Number.isSafeInteger(size) ||
+            size <= 0 ||
+            base + size > 0x100000000
+        ) {
             return null;
         }
+        /** @type {{ sha256: string, base: number, size: number, name?: string, uid?: string }} */
         const entry = {
             sha256,
             base,

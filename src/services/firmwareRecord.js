@@ -16,7 +16,7 @@ class FirmwareRecord {
     }
 
     /**
-     * @param {{ elf?: string, sha256?: string, connection?: { target?: string, probe?: string, probeSerial?: string } }} entry
+     * @param {{ elf?: string, sha256?: string, connection?: { target?: string, probe?: string, probeSerial?: string }, deployment?: Record<string, any> }} entry
      */
     async record({ elf, sha256, connection = {}, deployment = undefined }) {
         if (!this.storage || typeof sha256 !== "string" || !/^[0-9a-f]{64}$/.test(sha256)) return;

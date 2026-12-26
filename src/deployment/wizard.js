@@ -70,6 +70,7 @@ async function pickBootloaderSize(vscode, t, defaultBytes) {
         { label: "128 KiB", description: "0x00020000", bytes: 128 * 1024 },
         { label: "256 KiB", description: "0x00040000", bytes: 256 * 1024 }
     ];
+    /** @type {any[]} */
     const unique = [];
     const seen = new Set();
     for (const item of presets) {
@@ -93,6 +94,10 @@ async function pickBootloaderSize(vscode, t, defaultBytes) {
     return parseAddress(raw);
 }
 
+/**
+ * @param {string} root
+ * @param {Record<string, any>} profile
+ */
 async function writeProfileToConfig(root, profile) {
     const targetFile = ".vscode/emberprobe.json";
     const fullPath = path.join(root, targetFile);
@@ -111,10 +116,7 @@ async function writeProfileToConfig(root, profile) {
     }
     const serialized = {
         schemaVersion: 1,
-        profiles: [
-            ...data.profiles.map((existing) => serializeProfile(existing)),
-            serializeProfile(profile)
-        ]
+        profiles: [...data.profiles.map((existing) => serializeProfile(existing)), serializeProfile(profile)]
     };
     await fs.mkdir(path.dirname(fullPath), { recursive: true });
     await fs.writeFile(fullPath, JSON.stringify(serialized, null, 2) + "\n", "utf8");
@@ -122,6 +124,7 @@ async function writeProfileToConfig(root, profile) {
 }
 
 function serializeProfile(profile) {
+    /** @type {Record<string, any>} */
     const out = {
         id: profile.id,
         name: profile.name,
@@ -364,7 +367,14 @@ async function runInternalWizard(root, vscode, t, { images }, currentTarget) {
     return writeProfileToConfig(root, profile);
 }
 
-async function runDeploymentWizard(host, vscode, { initialMode } = {}) {
+/**
+ * @param {any} host
+ * @param {any} vscode
+ * @param {{ initialMode?: string }} [options]
+ * @returns {Promise<{ configFile?: string, fullPath?: string, profile?: Record<string, any>, inspected?: any } | null>}
+ */
+async function runDeploymentWizard(host, vscode, options = {}) {
+    const { initialMode } = options;
     if (vscode.workspace.isTrusted !== true) throw deploymentError("deployment.trust");
     const folder = host._commandContext().folder;
     if (!folder || folder.uri.scheme !== "file") return null;
@@ -374,6 +384,7 @@ async function runDeploymentWizard(host, vscode, { initialMode } = {}) {
 
     let chosenMode = initialMode === "internal" || initialMode === "external" ? initialMode : "";
     if (!chosenMode) {
+        /** @type {any[]} */
         const modeItems = [
             {
                 label: t("deployment.wizardModeInternal"),
@@ -429,7 +440,9 @@ async function runDeploymentWizard(host, vscode, { initialMode } = {}) {
     if (!result) return null;
 
     // Auto-align selected ELF in MCU Config if the new profile specifies a symbol ELF.
-    const symRel = result.profile.application.symbols || (result.profile.application.file.endsWith(".elf") ? result.profile.application.file : "");
+    const symRel =
+        result.profile.application.symbols ||
+        (result.profile.application.file.endsWith(".elf") ? result.profile.application.file : "");
     if (symRel && host._context?.workspaceState?.update) {
         const symAbs = path.join(root, symRel);
         const currentElf = host._context.workspaceState.get(CACHE_KEYS.elfPath);

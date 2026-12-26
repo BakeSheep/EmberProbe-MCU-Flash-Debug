@@ -15,7 +15,11 @@
         "</svg>";
 
     function basename(filePath) {
-        return String(filePath || "").split(/[\\/]/).pop() || String(filePath || "");
+        return (
+            String(filePath || "")
+                .split(/[\\/]/)
+                .pop() || String(filePath || "")
+        );
     }
 
     function fallbackBars(active) {
@@ -96,7 +100,8 @@
 
         function renderCapabilityNotice(issue, mode) {
             if (!issue) return "";
-            const reasonKey = issue.reason || (mode === "external" ? "deployment.externalBackend" : "deployment.backend");
+            const reasonKey =
+                issue.reason || (mode === "external" ? "deployment.externalBackend" : "deployment.backend");
             const actionSpec =
                 issue.action && typeof issue.action === "object"
                     ? {
@@ -439,7 +444,8 @@
             });
             const profileSelect = block.querySelector("#deploymentProfileSelect");
             if (profileSelect) {
-                profileSelect.onchange = () => post({ type: "deploymentSelectProfile", profileId: profileSelect.value });
+                profileSelect.onchange = () =>
+                    post({ type: "deploymentSelectProfile", profileId: profileSelect.value });
             }
             const bootToggle = block.querySelector("#deploymentIncludeBootloader");
             if (bootToggle) {

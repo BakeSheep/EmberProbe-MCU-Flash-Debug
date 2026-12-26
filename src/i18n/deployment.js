@@ -2,7 +2,8 @@
 
 const en = Object.freeze({
     "deployment.uiTitle": "Bootloader / Multi-Image",
-    "deployment.uiMasterToggleTitle": "Enable Bootloader or external Flash deployment; turn off for standard Single-ELF flashing.",
+    "deployment.uiMasterToggleTitle":
+        "Enable Bootloader or external Flash deployment; turn off for standard Single-ELF flashing.",
     "deployment.uiSingleElfOption": "Single ELF (standard Flash)",
     "deployment.uiProfileRow": "Flash Profile",
     "deployment.uiCurrentTag": "Current",
@@ -30,7 +31,8 @@ const en = Object.freeze({
     "deployment.uiRevokeTrust": "Revoke",
     "deployment.uiIncludeBoot": "Also flash Bootloader",
     "deployment.uiIncludeBootOnce": "One-shot; turns off automatically after flashing",
-    "deployment.uiIncludeBootTitle": "One-shot toggle: updates Bootloader on the next download, then turns off automatically.",
+    "deployment.uiIncludeBootTitle":
+        "One-shot toggle: updates Bootloader on the next download, then turns off automatically.",
     "deployment.uiDebugStrategy": "Debug",
     "deployment.uiStrategyDeploy": "Deploy, then reset & debug",
     "deployment.uiStrategyDeployShort": "Deploy",
@@ -62,32 +64,42 @@ const en = Object.freeze({
     "deployment.copySummary": "Copy summary",
     "deployment.previewFailed": "Deployment preview failed",
     "deployment.wizardFailed": "Deployment wizard failed",
-    "deployment.buildDriftWarning": "Notice: application image and symbol ELF timestamps differ by {seconds}s; confirm both come from the same build.",
+    "deployment.buildDriftWarning":
+        "Notice: application image and symbol ELF timestamps differ by {seconds}s; confirm both come from the same build.",
 
     "deployment.full": "Flash Bootloader + App",
     "deployment.update": "Flash Application Only",
     "deployment.approveSessionBtn": "Flash & Auto-Approve Session",
-    "deployment.appWarning": "Erase and program application sectors, verify, and reset? Protected Bootloader sectors will not be erased.",
-    "deployment.fullWarning": "Overwrite the Bootloader together with the application? Power loss or interruption may prevent startup until recovered.",
-    "deployment.loaderWarning": "Execute this external .stldr loader on the MCU, erase and program external Flash, verify, and reset?",
+    "deployment.appWarning":
+        "Erase and program application sectors, verify, and reset? Protected Bootloader sectors will not be erased.",
+    "deployment.fullWarning":
+        "Overwrite the Bootloader together with the application? Power loss or interruption may prevent startup until recovered.",
+    "deployment.loaderWarning":
+        "Execute this external .stldr loader on the MCU, erase and program external Flash, verify, and reset?",
 
-    "deployment.trustPrompt": "Trust external Flash loader \"{name}\"?",
-    "deployment.trustDetail": "File: {file}\nAddress: {base} ({size})\nGeometry: {geometry}\nSHA-256: {sha256}\n\nLoader code executes on the target MCU. Saved to User settings only; workspace settings and Agents cannot modify it.",
+    "deployment.trustPrompt": 'Trust external Flash loader "{name}"?',
+    "deployment.trustDetail":
+        "File: {file}\nAddress: {base} ({size})\nGeometry: {geometry}\nSHA-256: {sha256}\n\nLoader code executes on the target MCU. Saved to User settings only; workspace settings and Agents cannot modify it.",
     "deployment.trustLoaderBtn": "Trust on This Machine",
     "deployment.trustLoaderUidBtn": "Trust & Bind Chip UID ({uid})",
-    "deployment.loaderTrust": "External Flash loader is not trusted in User settings (emberprobe.trustedExternalFlash). Click \"Trust Loader\" in Flash → Other or authorize it before downloading.",
+    "deployment.loaderTrust":
+        'External Flash loader is not trusted in User settings (emberprobe.trustedExternalFlash). Click "Trust Loader" in Flash → Other or authorize it before downloading.',
 
     "deployment.trust": "Trust the current workspace before configuring or running multi-image deployments.",
     "deployment.backend": "Select OpenOCD or probe-rs as the active hardware backend to run this deployment profile.",
-    "deployment.externalBackend": "External .stldr Flash deployment requires OpenOCD with the stldr driver (use bundled OpenOCD or a compatible build).",
+    "deployment.externalBackend":
+        "External .stldr Flash deployment requires OpenOCD with the stldr driver (use bundled OpenOCD or a compatible build).",
     "deployment.openocdTarget": "Select an MCU target script in MCU Configuration before running this deployment.",
     "deployment.openocdProbe": "Select a debug probe interface in MCU Configuration before running this deployment.",
     "deployment.target": "Configure a probe-rs target chip (or custom target YAML) before running this deployment.",
-    "deployment.debugNeedsSymbols": "Active deployment profile has no debug symbol ELF. Set application.symbols (or use an ELF application) before debugging.",
+    "deployment.debugNeedsSymbols":
+        "Active deployment profile has no debug symbol ELF. Set application.symbols (or use an ELF application) before debugging.",
     "deployment.empty": "Deployment profile has no internal image segments to program.",
-    "deployment.unverified": "OpenOCD exited without confirming deployment verification and target reset. Inspect the board before retrying.",
+    "deployment.unverified":
+        "OpenOCD exited without confirming deployment verification and target reset. Inspect the board before retrying.",
 
-    "deployment.invalid": "Invalid emberprobe.json deployment configuration. Check schemaVersion (must be 1), unique profile IDs, and required fields.",
+    "deployment.invalid":
+        "Invalid emberprobe.json deployment configuration. Check schemaVersion (must be 1), unique profile IDs, and required fields.",
     "deployment.path": "Deployment file paths must be relative paths inside the current workspace folder.",
     "deployment.missing": "Deployment file not found or inaccessible: {item}.",
     "deployment.size": "Deployment file exceeds size limits (128 KiB config, 64 MiB total images): {item}.",
@@ -100,20 +112,25 @@ const en = Object.freeze({
     "deployment.loaderFormat": "Could not parse ARM .stldr loader exports or StorageInfo table in {item}.",
     "deployment.outside": "Image range extends outside its configured partition: {item}.",
     "deployment.outsideExternal": "External image range extends outside the .stldr Flash address space: {item}.",
-    "deployment.bootProtected": "Application image overlaps the protected Bootloader region ({item}). Check linker script alignment or enable \"Also flash Bootloader\".",
+    "deployment.bootProtected":
+        'Application image overlaps the protected Bootloader region ({item}). Check linker script alignment or enable "Also flash Bootloader".',
     "deployment.overlap": "Image address ranges overlap: {item}.",
     "deployment.parse": "Could not parse loadable segments from image: {item}.",
     "deployment.transfer": "Invalid ELF/HEX/BIN segment layout in {item}.",
-    "deployment.changed": "Workspace files, trust state, or active selection changed during preparation; review the plan and retry. {item}",
+    "deployment.changed":
+        "Workspace files, trust state, or active selection changed during preparation; review the plan and retry. {item}",
 
     "deployment.wizardTitle": "Bootloader / Multi-Image Setup Wizard",
     "deployment.wizardModePlaceholder": "Choose deployment mode",
     "deployment.wizardModeInternal": "Internal Bootloader + Application",
-    "deployment.wizardModeInternalDesc": "Protect Bootloader sectors in internal Flash; supports OpenOCD and probe-rs on any MCU",
+    "deployment.wizardModeInternalDesc":
+        "Protect Bootloader sectors in internal Flash; supports OpenOCD and probe-rs on any MCU",
     "deployment.wizardModeExternal": "External Flash (.stldr) + Optional Bootloader",
     "deployment.wizardModeExternalDesc": "Program external QSPI/OSPI/FMC Flash with any .stldr loader via OpenOCD",
-    "deployment.wizardNoImage": "No .elf, .hex, or .bin images found in the workspace. Build the project first, then run the wizard again.",
-    "deployment.wizardNoLoader": "No .stldr external Flash loader files found in the workspace. Place your .stldr file in the workspace and retry.",
+    "deployment.wizardNoImage":
+        "No .elf, .hex, or .bin images found in the workspace. Build the project first, then run the wizard again.",
+    "deployment.wizardNoLoader":
+        "No .stldr external Flash loader files found in the workspace. Place your .stldr file in the workspace and retry.",
     "deployment.wizardPickApp": "Select the application firmware image (.elf / .hex / .bin)",
     "deployment.wizardPickBoot": "Select the Bootloader image (optional)",
     "deployment.wizardBootProtectOnly": "Protect Bootloader region only (do not flash Bootloader)",
@@ -204,18 +221,22 @@ const zh = Object.freeze({
     "deployment.loaderWarning": "确认在目标芯片上运行此片外 .stldr 加载器，擦写片外 Flash、校验并复位？",
 
     "deployment.trustPrompt": "是否信任片外 Flash 加载器「{name}」？",
-    "deployment.trustDetail": "文件：{file}\n地址：{base}（{size}）\n几何：{geometry}\nSHA-256：{sha256}\n\n加载器代码会在目标 MCU 上执行。信任记录仅保存到本机用户设置，工作区配置与 Agent 无法修改。",
+    "deployment.trustDetail":
+        "文件：{file}\n地址：{base}（{size}）\n几何：{geometry}\nSHA-256：{sha256}\n\n加载器代码会在目标 MCU 上执行。信任记录仅保存到本机用户设置，工作区配置与 Agent 无法修改。",
     "deployment.trustLoaderBtn": "信任此加载器",
     "deployment.trustLoaderUidBtn": "信任并绑定当前芯片 UID（{uid}）",
-    "deployment.loaderTrust": "片外 Flash 加载器尚未在本机用户设置（emberprobe.trustedExternalFlash）中获得信任。请在「烧录 → 其他」点击「信任加载器」后重试。",
+    "deployment.loaderTrust":
+        "片外 Flash 加载器尚未在本机用户设置（emberprobe.trustedExternalFlash）中获得信任。请在「烧录 → 其他」点击「信任加载器」后重试。",
 
     "deployment.trust": "请先信任当前工作区，再配置或执行多镜像部署。",
     "deployment.backend": "请先选择 OpenOCD 或 probe-rs 硬件后端，再执行该部署方案。",
-    "deployment.externalBackend": "片外 .stldr Flash 部署需要支持 stldr 驱动的 OpenOCD（请使用内置 OpenOCD 或兼容版本）。",
+    "deployment.externalBackend":
+        "片外 .stldr Flash 部署需要支持 stldr 驱动的 OpenOCD（请使用内置 OpenOCD 或兼容版本）。",
     "deployment.openocdTarget": "请先在「MCU 配置」中选择 MCU 目标脚本，再执行部署。",
     "deployment.openocdProbe": "请先在「MCU 配置」中选择调试探针接口，再执行部署。",
     "deployment.target": "请先配置 probe-rs 目标芯片（或自定义目标 YAML），再执行部署。",
-    "deployment.debugNeedsSymbols": "当前激活的部署方案未配置调试符号 ELF。请指定 application.symbols 或使用 ELF 应用镜像后再调试。",
+    "deployment.debugNeedsSymbols":
+        "当前激活的部署方案未配置调试符号 ELF。请指定 application.symbols 或使用 ELF 应用镜像后再调试。",
     "deployment.empty": "当前部署方案没有可写入片内 Flash 的镜像段。",
     "deployment.unverified": "OpenOCD 退出前未确认部署校验与目标复位结果，请检查设备状态后重试。",
 
@@ -232,7 +253,8 @@ const zh = Object.freeze({
     "deployment.loaderFormat": "无法解析 {item} 中的 ARM .stldr 导出函数或 StorageInfo 扇区表。",
     "deployment.outside": "镜像地址范围超出配置分区：{item}。",
     "deployment.outsideExternal": "片外镜像地址范围超出 .stldr 声明的 Flash 地址空间：{item}。",
-    "deployment.bootProtected": "应用镜像与受保护的 Bootloader 区域重叠（{item}）。请检查链接脚本对齐，或勾选「同时刷写 Bootloader」。",
+    "deployment.bootProtected":
+        "应用镜像与受保护的 Bootloader 区域重叠（{item}）。请检查链接脚本对齐，或勾选「同时刷写 Bootloader」。",
     "deployment.overlap": "镜像地址范围存在重叠：{item}。",
     "deployment.parse": "无法从镜像中解析可加载段：{item}。",
     "deployment.transfer": "镜像的 ELF / HEX / BIN 段布局无效：{item}。",

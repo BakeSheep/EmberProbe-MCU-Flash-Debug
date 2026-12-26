@@ -262,7 +262,7 @@ function createOpenOcdFlashFacet(host, vscode) {
         checkExternalLoader: () => checkStldr(vscode, host._context),
         prepareDeploymentIdentity: (plan) => prepareOpenOcdDeploymentIdentity(host, plan),
         ...createOpenOcdAgentFlashHandlers(),
-        async prepareDownload({ elfPath, cwd, config, assertActive, assertOperationCurrent, deployment }) {
+        async prepareDownload({ elfPath, cwd, config, assertActive, assertOperationCurrent, deployment = undefined }) {
             const configuredExecutable = config.get("openocdPath", "openocd");
             const executable = await host._resolveOpenOcdPath(configuredExecutable);
             if (!executable) return { warnKey: "notice.openocdRequired" };

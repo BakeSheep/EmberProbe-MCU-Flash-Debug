@@ -232,7 +232,9 @@ class FlashService {
         deployment.assertCurrent?.();
         const staged = await deployment.stage(directory);
         deployment.assertCurrent?.();
-        const displayName = sanitizeTerminalText(deployment.displayName || deployment.plan?.profile?.name || "deployment");
+        const displayName = sanitizeTerminalText(
+            deployment.displayName || deployment.plan?.profile?.name || "deployment"
+        );
         if (this.native?.supportsDownload?.(request)) {
             if (staged.external) throw deploymentError("deployment.externalBackend");
             if (!staged.internalElf) throw deploymentError("deployment.empty");

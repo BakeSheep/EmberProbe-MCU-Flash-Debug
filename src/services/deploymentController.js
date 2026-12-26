@@ -3,12 +3,7 @@
 const fs = require("fs");
 const path = require("path");
 const { CACHE_KEYS } = require("../cacheKeys");
-const {
-    CONFIG_FILES,
-    DEBUG_STRATEGIES,
-    deploymentError,
-    loadDeploymentConfig
-} = require("../deployment/schema");
+const { CONFIG_FILES, DEBUG_STRATEGIES, deploymentError, loadDeploymentConfig } = require("../deployment/schema");
 const { readStldrFile, formatSectorSummary, formatSize } = require("../deployment/stldr");
 const { buildDeploymentPlan, inspectProfileStorageUsage } = require("../deployment/imageStaging");
 const { findTrustMatch, promptToTrustLoader, revokeTrustedLoader } = require("../deployment/trustStore");
@@ -103,6 +98,7 @@ class DeploymentController {
         return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
     }
 
+    /** @returns {Promise<{ sha256?: string, info?: any, error?: any }>} */
     async _inspectLoaderCached(root, file, expectedSha) {
         const fullPath = path.resolve(root, file);
         try {
@@ -203,8 +199,7 @@ class DeploymentController {
                 activeRawProfile = profile;
                 activeLoaderInfo = inspectedInfo;
             }
-            const debugStrategy =
-                strategyOverrides[profile.id] || profile.debug?.strategy || "deployThenReset";
+            const debugStrategy = strategyOverrides[profile.id] || profile.debug?.strategy || "deployThenReset";
             profiles.push({
                 id: profile.id,
                 name: profile.name,
@@ -273,7 +268,10 @@ class DeploymentController {
                 await this._stateStorage()?.update?.(LAST_MODE_KEY, chosen.mode);
             }
             if (folder && chosen?.symbolsFile && !this._stateStorage()?.get?.(CACHE_KEYS.elfPath)) {
-                await this._stateStorage()?.update?.(CACHE_KEYS.elfPath, path.join(folder.uri.fsPath, chosen.symbolsFile));
+                await this._stateStorage()?.update?.(
+                    CACHE_KEYS.elfPath,
+                    path.join(folder.uri.fsPath, chosen.symbolsFile)
+                );
                 await this.host._elfView?.refreshBindings?.();
                 await this.host.updateView?.();
             }
@@ -351,6 +349,10 @@ class DeploymentController {
         return true;
     }
 
+    /**
+     * @param {{ initialMode?: string }} [options]
+     * @returns {Promise<{ configFile?: string, fullPath?: string, profile?: Record<string, any>, inspected?: any } | null>}
+     */
     async runWizard(options = {}) {
         const result = await runDeploymentWizard(this.host, this._vscode, options);
         if (result?.profile?.id) {
@@ -364,6 +366,7 @@ class DeploymentController {
     async pickProfile() {
         const t = this.host._t.bind(this.host);
         const state = await this.getState();
+        /** @type {any[]} */
         const items = [
             {
                 label: t("deployment.uiSingleElfOption"),
@@ -377,7 +380,8 @@ class DeploymentController {
             const detail = [p.appFile, p.loaderRange || p.bootloaderRange].filter(Boolean).join(" · ");
             items.push({
                 label: p.name,
-                description: p.id === state.activeProfileId ? `${modeLabel} · ${t("deployment.uiCurrentTag")}` : modeLabel,
+                description:
+                    p.id === state.activeProfileId ? `${modeLabel} · ${t("deployment.uiCurrentTag")}` : modeLabel,
                 detail,
                 kindType: "profile",
                 profileId: p.id
@@ -470,7 +474,8 @@ class DeploymentController {
         const active = await this._resolveActiveRawProfile();
         if (!active) return false;
         const { root, profile } = active;
-        const symRel = profile.application.symbols || (profile.application.format === "elf" ? profile.application.file : "");
+        const symRel =
+            profile.application.symbols || (profile.application.format === "elf" ? profile.application.file : "");
         if (symRel && this._stateStorage()?.update) {
             await this._stateStorage().update(CACHE_KEYS.elfPath, path.join(root, symRel));
             await this.host._elfView?.refreshBindings?.();
@@ -511,9 +516,7 @@ class DeploymentController {
         }
         if (plan.loader) {
             const { info, file, sha256 } = plan.loader;
-            lines.push(
-                `${t("deployment.loaderLabel")} · ${file} (${info.name}, ${formatRange(info.base, info.end)})`
-            );
+            lines.push(`${t("deployment.loaderLabel")} · ${file} (${info.name}, ${formatRange(info.base, info.end)})`);
             lines.push(
                 `${t("deployment.geometry", { sectors: formatSectorSummary(info), page: info.pageSize })} · SHA-256 ${sha256.slice(0, 12)}…`
             );
@@ -536,7 +539,9 @@ class DeploymentController {
             );
         }
         if (plan.symbols) {
-            lines.push(`${t("deployment.symbols", { item: plan.symbols.file })} · ${plan.symbols.sha256.slice(0, 12)}…`);
+            lines.push(
+                `${t("deployment.symbols", { item: plan.symbols.file })} · ${plan.symbols.sha256.slice(0, 12)}…`
+            );
         }
         if (plan.buildDrift) {
             lines.push(t("deployment.buildDriftWarning", { seconds: plan.buildDrift.deltaSec }));
@@ -546,6 +551,7 @@ class DeploymentController {
     }
 
     // Cheap static preflight BEFORE pre-flash CMake build, so invalid configs or untrusted loaders fail fast.
+    /** @returns {Promise<{ cancelled?: boolean, root?: string, configFile?: string, profileId?: string, includeBootloader?: boolean } | null>} */
     async preflightForFlash(facet, resource = undefined) {
         if (!this._vscode?.workspace?.workspaceFolders?.length) return null;
         const folder = this.host._commandContext?.(resource)?.folder;
@@ -591,6 +597,11 @@ class DeploymentController {
     }
 
     // Runs AFTER optional pre-flash build: rebuilds exact plan, binds identity, runs tiered confirmation.
+    /**
+     * @param {any} preflight
+     * @param {any} facet
+     * @param {{ skipConfirmIfSessionApproved?: boolean }} [options]
+     */
     async prepareFlashDeployment(preflight, facet, { skipConfirmIfSessionApproved = true } = {}) {
         if (!preflight || preflight.cancelled) return null;
         const { root, profileId, includeBootloader } = preflight;
@@ -656,7 +667,8 @@ class DeploymentController {
 
         const assertCurrent = () => {
             if (this._vscode.workspace.isTrusted !== true) throw deploymentError("deployment.changed");
-            if (this.host._commandContext?.()?.folder?.uri?.fsPath !== root) throw deploymentError("deployment.changed");
+            if (this.host._commandContext?.()?.folder?.uri?.fsPath !== root)
+                throw deploymentError("deployment.changed");
             if (this.host._shutdownPromise) throw deploymentError("deployment.changed");
         };
 

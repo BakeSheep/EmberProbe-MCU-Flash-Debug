@@ -44,7 +44,9 @@ const { SYSTEM_CLOCK } = require("../samplingClock");
 const { runDownload } = require("./flashCommand");
 const { deploymentError } = require("../deployment/schema");
 
+/** @returns {Promise<Record<string, any> | null>} */
 async function applyDeploymentDebugStrategy(deploymentDebug, configuration, host, vscode, resource) {
+    /** @type {Record<string, any>} */
     const effectiveConfig = configuration ? { ...configuration } : {};
     if (!deploymentDebug) return effectiveConfig;
     if (deploymentDebug.strategy === "deployThenReset") {
