@@ -1527,6 +1527,81 @@ async function transport() {
 }
 
 (async () => {
+    await scenario(
+        "FFT CSV writes the selected snapshot atomically and rejects stale or malformed frames",
+        async () => {
+            const fs = require("fs/promises");
+            const dir = await fs.mkdtemp(path.join(os.tmpdir(), "ep-fft-"));
+            const file = path.join(dir, "test.csv");
+            const replies = [];
+            const entry = { panelId: 1, watchKey: "watch", post: (m) => replies.push(m) };
+            let target = file;
+            let dialogs = 0;
+            const receive = createLivePanelHandler({ _debugSamplingScope: () => "panel" }, entry, {
+                workspace: {},
+                Uri: { file: (p) => p, joinPath: path.join },
+                window: {
+                    showSaveDialog: async (options) => {
+                        dialogs++;
+                        assert.match(path.basename(options.defaultUri), /^emberprobe-fft-/);
+                        return target ? { fsPath: target } : undefined;
+                    }
+                }
+            });
+            const channel = {
+                displayName: "速率",
+                sampleRateHz: 16,
+                sampleCount: 16,
+                fftSize: 16,
+                gain: 1,
+                averageCount: 1,
+                welchSegments: 1,
+                window: "hann",
+                holdMode: "off",
+                removeDc: true,
+                peakBin: null,
+                magnitudes: new Float32Array(9).fill(2)
+            };
+            const request = {
+                type: "exportCsv",
+                historyRevision: 0,
+                fileName: "../bad.csv",
+                spectrum: { series: [channel], parameters: false, unit: "linear" }
+            };
+            try {
+                await receive(request);
+                assert.deepEqual(replies.at(-1), {
+                    type: "exportCsvResult",
+                    ok: true,
+                    file: "test.csv",
+                    seriesCount: 1,
+                    rowCount: 9
+                });
+                const original = await fs.readFile(file, "utf8");
+                assert(original.startsWith("\uFEFFFrequency_Hz,速率_Peak\r\n0,2\r\n"));
+                assert.equal(entry._lastCsvExport.fsPath, file);
+                await receive({ ...request, spectrum: { ...request.spectrum, unit: "invalid" } });
+                assert.equal(dialogs, 1);
+                assert.equal(replies.at(-1).ok, false);
+                await receive({ ...request, historyRevision: 2 });
+                assert.match(replies.at(-1).message, /History changed/);
+                target = file + ".txt";
+                await receive(request);
+                assert.match(replies.at(-1).message, /CSV output path/);
+                target = null;
+                await receive(request);
+                assert(replies.at(-1).cancelled);
+                target = file;
+                channel.gain = Number.MAX_VALUE;
+                await receive(request);
+                assert.equal(replies.at(-1).ok, false);
+                assert.equal(await fs.readFile(file, "utf8"), original);
+                assert.deepEqual(await fs.readdir(dir), ["test.csv"]);
+            } finally {
+                await fs.rm(dir, { recursive: true, force: true });
+            }
+        }
+    );
     await scenario("Panel migration, multi-panel styles, history batches and snapshot export", panels);
     await scenario(
         "A session switch during an Agent clear keeps the new chart history and viewport in sync",

@@ -7,6 +7,8 @@ const { appendMissingWatchItems } = require("../services/watchListStore");
 const { displayWarnings } = require("../webview/elfDiagnostics");
 const { SHARED_ROUTES, isWebviewMessage, routeFor } = require("./webviewRoutes");
 
+const fftCsv = require("../webview/liveWatch/fftCsv");
+const { csvHeaderField, writeSpectrumCsv } = require("../services/samplingArchive");
 const { normalizeFftOptions, validateFftRange } = require("../webview/liveWatch/fftEngine");
 
 // Requests the chart answers from its history worker, each with a "<type>Result" reply.
@@ -125,9 +127,9 @@ async function chartHistoryRequest(context, message) {
 }
 
 // Treats webview input as a file name, never as a relative or absolute path; anything else gets a timestamped name.
-function csvExportFileName(requested, now = new Date()) {
+function csvExportFileName(requested, now = new Date(), spectrum = false) {
     const pad = (n) => String(n).padStart(2, "0");
-    const defaultName = `emberprobe-live-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}.csv`;
+    const defaultName = `emberprobe-${spectrum ? "fft" : "live"}-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}.csv`;
     const name = typeof requested === "string" ? requested.trim().replace(/\.csv$/i, "") : "";
     return name &&
         name.length <= 180 &&
@@ -141,39 +143,45 @@ function csvExportFileName(requested, now = new Date()) {
 async function exportCsv({ host, entry, post, watchKey, vscode }, message) {
     const archiveScope = host._debugSamplingScope(watchKey);
     const historyRevision = entry.historyRevision || 0;
-    const displayNames = host._displayNamesForSeries(
-        watchKey,
-        Array.isArray(message.names) && message.names.length
-            ? message.names
-            : host._samplingArchive.status(archiveScope).variables
-    );
-    const name = csvExportFileName(message.fileName);
-    const folder = vscode.workspace.workspaceFolders?.[0]?.uri;
-    const target = await vscode.window.showSaveDialog({
-        defaultUri: folder
-            ? vscode.Uri.joinPath(folder, name)
-            : vscode.Uri.joinPath(vscode.Uri.file(os.homedir()), name),
-        filters: { CSV: ["csv"] }
-    });
-    if (!target) {
-        post({ type: "exportCsvResult", ok: false, cancelled: true });
-        return;
-    }
     try {
+        const spectrum = message.spectrum === undefined ? null : fftCsv.prepare(message.spectrum, csvHeaderField);
+        const displayNames = spectrum
+            ? null
+            : host._displayNamesForSeries(
+                  watchKey,
+                  Array.isArray(message.names) && message.names.length
+                      ? message.names
+                      : host._samplingArchive.status(archiveScope).variables
+              );
+        const name = csvExportFileName(message.fileName, new Date(), !!spectrum);
+        const folder = vscode.workspace.workspaceFolders?.[0]?.uri;
+        const target = await vscode.window.showSaveDialog({
+            defaultUri: folder
+                ? vscode.Uri.joinPath(folder, name)
+                : vscode.Uri.joinPath(vscode.Uri.file(os.homedir()), name),
+            filters: { CSV: ["csv"] }
+        });
+        if (!target) {
+            post({ type: "exportCsvResult", ok: false, cancelled: true });
+            return;
+        }
         if (
+            entry.disposed ||
             archiveScope !== host._debugSamplingScope(watchKey) ||
             historyRevision !== (entry.historyRevision || 0) ||
             (message.historyRevision !== undefined && message.historyRevision !== historyRevision)
         )
             throw new Error("History changed before export");
-        const result = await host._exportArchiveCsvWithProgress(post, {
-            scope: archiveScope,
-            outputPath: target.fsPath,
-            names: message.names,
-            displayNames,
-            fromMs: message.fromMs,
-            toMs: message.toMs
-        });
+        const result = spectrum
+            ? await writeSpectrumCsv(target.fsPath, spectrum)
+            : await host._exportArchiveCsvWithProgress(post, {
+                  scope: archiveScope,
+                  outputPath: target.fsPath,
+                  names: message.names,
+                  displayNames,
+                  fromMs: message.fromMs,
+                  toMs: message.toMs
+              });
         // The panel's notice offers "reveal in folder" for the file it just wrote.
         entry._lastCsvExport = target;
         post({

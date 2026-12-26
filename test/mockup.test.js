@@ -33,6 +33,7 @@ function hostEnvironment() {
         EmberProbeSidebarData: sidebarData,
         EmberProbeLiveWatchData: liveData,
         EmberProbeMockCsv: mockCsv,
+        EmberProbeFftCsv: require("../src/webview/liveWatch/fftCsv"),
         EmberProbeFftEngine: require("../src/webview/liveWatch/fftEngine"),
         EmberProbeMockHistory: require("../src/services/chartHistoryStore"),
         EmberProbeMockStrings: STRINGS,
@@ -98,7 +99,7 @@ function hostEnvironment() {
             messages,
             contentWindow: {
                 postMessage(message) {
-                    const copy = JSON.parse(JSON.stringify(message));
+                    const copy = structuredClone(message);
                     messages.push(copy);
                     if (onSend) onSend(copy);
                 }
@@ -1318,10 +1319,9 @@ let cachedShellBundle = null;
 function shellBundle() {
     if (cachedShellBundle) return cachedShellBundle;
     const assets = {
-        "fft-engine.js":
-            fs.readFileSync(path.join(mockup, "../src/webview/liveWatch/fftKernel.js"), "utf8") +
-            "\n" +
-            fs.readFileSync(path.join(mockup, "../src/webview/liveWatch/fftEngine.js"), "utf8"),
+        "fft-engine.js": ["fftKernel", "fftEngine", "fftAnalysis", "fftCsv"]
+            .map((name) => fs.readFileSync(path.join(mockup, "../src/webview/liveWatch/" + name + ".js"), "utf8"))
+            .join("\n"),
         "csv.js": mockCsv.browserSource(),
         "rtt-formatter.js": mockRtt.browserSource(),
         "mcp-catalog.js": mockMcp.browserSource()
@@ -2001,6 +2001,19 @@ async function testServer() {
             assert.equal(result.series[0].status, "ok");
             assert.equal(result.droppedSeriesCount, 1);
             assert(result.seriesLimitReached);
+            const snapshot = env.root.EmberProbeFftCsv.snapshot(
+                result.series,
+                "g_motor_rpm",
+                { peakHoldMode: "off", yMode: "db" },
+                { displayName: (name) => name, getGain: () => 1 }
+            );
+            env.deliver(frame, {
+                type: "exportCsv",
+                spectrum: { ...snapshot, parameters: false },
+                fileName: "fft.csv"
+            });
+            assert.equal(env.downloadNames.at(-1), "fft.csv");
+            assert(env.downloads.at(-1).startsWith("\uFEFFFrequency_Hz,g_motor_rpm_dB\r\n"));
             env.deliver(frame, { ...request, names: 42 });
             assert.equal(latest(frame, "chartFftResult").series.length, 0);
             env.deliver(frame, { ...request, options: { sourceMode: "viewport" }, range: { min: -10, max: -1 } });

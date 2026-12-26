@@ -359,6 +359,7 @@ async function run() {
                     addEventListener() {}
                 },
                 WebSocket: class FakeWebSocket {
+                    static OPEN = 1;
                     constructor(url) {
                         this.url = url;
                         this.readyState = 1;
@@ -368,7 +369,9 @@ async function run() {
                     addEventListener(type, fn) {
                         listeners[type]?.push(fn);
                     }
-                    send() {}
+                    send(payload) {
+                        this.sent = JSON.parse(payload);
+                    }
                     close() {}
                 },
                 location: { reload() {} }
@@ -387,6 +390,12 @@ async function run() {
             };
             vm.runInNewContext(preludeSrc, sandbox, { filename: "prelude.js" });
             assert.strictEqual(fakeWs.binaryType, "arraybuffer", "prelude.js must set ws.binaryType = 'arraybuffer'");
+
+            sandbox.window.acquireVsCodeApi().postMessage({
+                type: "exportCsv",
+                spectrum: { series: [{ magnitudes: new Float32Array([1, 2]), hold: new Float64Array([2, 3]) }] }
+            });
+            assert.deepStrictEqual(fakeWs.sent.data.spectrum.series[0], { magnitudes: [1, 2], hold: [2, 3] });
 
             const packed = encodeViewport({
                 revision: 7,

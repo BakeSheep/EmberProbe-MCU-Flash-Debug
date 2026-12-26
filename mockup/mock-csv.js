@@ -3,20 +3,21 @@
 // through src/services/samplingArchive.js; the escaping rules here mirror its csvField / csvHeaderField.
 const { createSampleTimeFormatter } = require("../src/services/sampleTime");
 
+const NUMERIC_CELL = /^-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
+function esc(value, header) {
+    let text = String(value);
+    const risky = header
+        ? /^[=+\-@\t\r]/.test(text)
+        : /^[=+@\t\r]/.test(text) || (text.charAt(0) === "-" && !NUMERIC_CELL.test(text));
+    if (risky) text = "'" + text;
+    return /[",\r\n]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
+}
+
 // RFC 4180 with a UTF-8 BOM and CRLF rows: a time column plus one column per series, rows aligned by timestamp.
 function buildCsv(names, buffers, opts) {
     opts = opts || {};
     const from = Number.isFinite(opts.from) ? opts.from : -Infinity;
     const to = Number.isFinite(opts.to) ? opts.to : Infinity;
-    const NUMERIC_CELL = /^-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
-    function esc(value, header) {
-        let text = String(value);
-        const risky = header
-            ? /^[=+\-@\t\r]/.test(text)
-            : /^[=+@\t\r]/.test(text) || (text.charAt(0) === "-" && !NUMERIC_CELL.test(text));
-        if (risky) text = "'" + text;
-        return /[",\r\n]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
-    }
     const rows = [["time"].concat(names.map((name) => esc(name, true))).join(",")];
     const times = [];
     const cellsByTime = new Map();
@@ -58,9 +59,10 @@ function browserSource() {
     return (
         "window.EmberProbeMockCsv = (function () {\n" +
         `const createSampleTimeFormatter = ${createSampleTimeFormatter};\n` +
-        `return { buildCsv: ${buildCsv}, csvDataRowCount: ${csvDataRowCount} };\n` +
+        `const NUMERIC_CELL = ${NUMERIC_CELL}; const esc = ${esc};\n` +
+        `return { esc, buildCsv: ${buildCsv}, csvDataRowCount: ${csvDataRowCount} };\n` +
         "})();\n"
     );
 }
 
-module.exports = { buildCsv, csvDataRowCount, browserSource };
+module.exports = { esc, buildCsv, csvDataRowCount, browserSource };

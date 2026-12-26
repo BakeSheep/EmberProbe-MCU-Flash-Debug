@@ -813,6 +813,33 @@ input[type="number"]::-webkit-outer-spin-button {
 .export-panel {
     width: min(640px, calc(94 * var(--emberprobe-vw, 1vw)));
 }
+.export-panel:has(#exportSpectrum:not([hidden])) {
+    overflow-y: auto;
+}
+.export-panel:has(#exportSpectrum:not([hidden])) > * {
+    flex-shrink: 0;
+}
+#exportSpectrum {
+    margin-bottom: 10px;
+}
+.fft-export-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 18px;
+}
+.fft-export-row + .fft-export-row {
+    margin-top: 10px;
+}
+.fft-export-row label {
+    display: flex;
+    align-items: center;
+    flex: 1 0 auto;
+    white-space: nowrap;
+    gap: 6px;
+}
+.fft-export-row select {
+    flex: 1;
+}
 .export-filename {
     display: flex;
     align-items: center;
@@ -865,7 +892,7 @@ input[type="number"]::-webkit-outer-spin-button {
     background: transparent;
     font-size: 11px;
 }
-.export-series-actions button + button {
+.export-series-actions button:not([hidden]) + button {
     border-left: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
 }
 .export-series-actions button:hover {
@@ -3490,7 +3517,8 @@ input[type="number"]::-webkit-outer-spin-button {
     flex: none;
     margin-left: 4px;
 }
-.chart-head-actions > button {
+.chart-head-actions > button,
+.fft-actions > button.ghost {
     height: 22px;
     padding: 0 8px;
     border-radius: 4px;
@@ -3503,10 +3531,12 @@ input[type="number"]::-webkit-outer-spin-button {
         border-color 120ms,
         color 120ms;
 }
-.chart-head-actions > button.ghost {
+.chart-head-actions > button.ghost,
+.fft-actions > button.ghost {
     border-color: var(--vscode-widget-border, var(--vscode-panel-border, rgba(128, 128, 128, 0.35)));
 }
-.chart-head-actions > button.ghost:hover {
+.chart-head-actions > button.ghost:hover,
+.fft-actions > button.ghost:hover {
     background: var(--vscode-toolbar-hoverBackground, color-mix(in srgb, var(--vscode-foreground) 10%, transparent));
 }
 .chart-head-actions > #norm[aria-pressed="true"] {
@@ -3517,7 +3547,8 @@ input[type="number"]::-webkit-outer-spin-button {
 .chart-head-actions > #norm[aria-pressed="true"]:hover {
     background: var(--vscode-button-hoverBackground);
 }
-.chart-head-actions > button:focus-visible {
+.chart-head-actions > button:focus-visible,
+.fft-actions > button.ghost:focus-visible {
     outline: 1px solid var(--vscode-focusBorder);
     outline-offset: -1px;
 }
@@ -3660,7 +3691,8 @@ input[type="number"]::-webkit-outer-spin-button {
     gap: 6px;
     flex: 1 1 auto;
     min-width: 0;
-    overflow: hidden;
+    overflow-x: auto;
+    scrollbar-width: thin;
     color: var(--vscode-descriptionForeground);
     font-family: var(--vscode-editor-font-family);
     font-size: 10.5px;
@@ -3677,21 +3709,24 @@ input[type="number"]::-webkit-outer-spin-button {
     white-space: nowrap;
 }
 .fft-summary .fft-stat b {
-    display: inline-block;
-    text-align: right;
+    width: 12ch;
     font-weight: 600;
     color: var(--vscode-foreground);
     white-space: nowrap;
 }
-.fft-summary .fft-stat-p1 b,
-.fft-summary .fft-stat-df b {
-    min-width: 10ch;
+.fft-summary .fft-stat b,
+.fft-marker-value {
+    display: inline-block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    text-align: right;
+    vertical-align: bottom;
 }
-.fft-summary .fft-stat-fs b {
-    min-width: 9ch;
+.fft-marker-value {
+    width: 17ch;
 }
-.fft-summary .fft-stat-mn b {
-    min-width: 11ch;
+.fft-marker-reading {
+    flex: none;
 }
 .fft-summary .fft-sep {
     flex: none;
@@ -3779,15 +3814,6 @@ input[type="number"]::-webkit-outer-spin-button {
     gap: 5px;
     flex: none;
     margin-left: auto;
-}
-.fft-action-group {
-    display: inline-flex;
-    align-items: center;
-    gap: 1px;
-    height: 24px;
-    padding: 1px;
-    border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, rgba(128, 128, 128, 0.35)));
-    border-radius: 4px;
 }
 .fft-focus-btn {
     display: inline-flex;
@@ -3927,12 +3953,6 @@ input[type="number"]::-webkit-outer-spin-button {
 .fft-settings-btn {
     border-color: var(--vscode-widget-border, var(--vscode-panel-border, rgba(128, 128, 128, 0.35)));
 }
-.fft-action-group > .fft-icon-btn {
-    width: 22px;
-    height: 20px;
-    border: 0;
-    border-radius: 3px;
-}
 .fft-icon-btn:hover {
     color: var(--vscode-foreground);
     background: var(--vscode-toolbar-hoverBackground, color-mix(in srgb, var(--vscode-foreground) 10%, transparent));
@@ -3955,15 +3975,6 @@ input[type="number"]::-webkit-outer-spin-button {
     stroke-width: 1.3;
     stroke-linecap: round;
     stroke-linejoin: round;
-}
-#fftMaximize .icon-restore {
-    display: none;
-}
-.fft-maximized #fftMaximize .icon-max {
-    display: none;
-}
-.fft-maximized #fftMaximize .icon-restore {
-    display: block;
 }
 .fft-stage {
     position: relative;

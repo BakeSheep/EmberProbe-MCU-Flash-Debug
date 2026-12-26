@@ -1,15 +1,16 @@
 "use strict";
-// CSV export dialog of the live watch page: the archived series to export, a marquee to tick many rows at once and
-// the time range. The host lists the archive (samplingArchiveInfo with openExport) and writes the file (exportCsv).
+// Time and spectrum exports share the series picker. Time data comes from the archive,
+// while the FFT controller captures a frame as soon as the user opens the dialog.
 (function (root, factory) {
     const commonJs = typeof module === "object" && module.exports;
     const exportDialog = factory(
         commonJs ? require("../cardReorder") : root.EmberProbeCardReorder,
-        commonJs ? require("../pageZoom") : root.EmberProbePageZoom
+        commonJs ? require("../pageZoom") : root.EmberProbePageZoom,
+        commonJs ? require("./fftCsv") : root.EmberProbeFftCsv
     );
     if (commonJs) module.exports = exportDialog;
     else root.EmberProbeExportDialog = exportDialog;
-})(typeof globalThis === "object" ? globalThis : this, function (cardReorder, pageZoom) {
+})(typeof globalThis === "object" ? globalThis : this, function (cardReorder, pageZoom, fftCsv) {
     // The host archives separate type interpretations as "name [type]". Keep that key for export, but present its
     // variable name and sampled type in their own columns.
     function candidate(name, info, page) {
@@ -34,17 +35,23 @@
         };
     }
 
-    // page: { $, t, state, post, notice(key), displayName(name), formatElapsed(ms), historyRevision(),
+    // page: { $, t, state, post, noticeArea, spectrumSnapshot(), displayName(name), formatElapsed(ms), historyRevision(),
     // clearPending() }
     function create(page) {
         const { $, t } = page;
         const overlay = $("exportOverlay");
         let candidates = [],
+            spectrum = null,
             timelineStart = 0,
             timelineEnd = 0,
             previousFocus = null,
             background = [],
             drag = null;
+        function notice(key) {
+            const area = page.noticeArea("exportWarn");
+            if (key) area?.set("export", { level: "warning", text: { key }, dismissible: false });
+            else area?.clear("export");
+        }
         function selected() {
             const picked = [];
             $("exportSeries")
@@ -249,12 +256,14 @@
         }
         function hide() {
             endDrag();
+            spectrum = null;
+            candidates = [];
             overlay.classList.add("hidden");
             for (const element of background) element.removeAttribute("inert");
             background = [];
             if (previousFocus?.isConnected) previousFocus.focus();
             previousFocus = null;
-            page.notice(null);
+            notice(null);
         }
         function showOverlay() {
             if (overlay.classList.contains("hidden")) {
@@ -278,7 +287,7 @@
                     return String(n).padStart(2, "0");
                 };
             return (
-                "emberprobe-live-" +
+                (spectrum ? "emberprobe-fft-" : "emberprobe-live-") +
                 stamp.getFullYear() +
                 pad(stamp.getMonth() + 1) +
                 pad(stamp.getDate()) +
@@ -288,24 +297,56 @@
                 pad(stamp.getSeconds())
             );
         }
-        function show(info) {
+        function setup(frame) {
             endDrag();
+            spectrum = frame;
+            const title = $("exportTitle");
+            title.dataset.i18n = frame ? "lw.fftExportTitle" : "lw.exportTitle";
+            title.textContent = t(title.dataset.i18n);
+            $("exportCustom").hidden = !!frame;
+            $("exportSpectrum").hidden = !frame;
+            $("exportFocus").hidden = !frame || frame.series.length < 2;
             $("exportFileName").value = "";
             $("exportFileName").placeholder = defaultFileName();
             $("exportSearch").value = "";
+        }
+        function openSpectrum() {
+            if (page.clearPending()) return;
+            const frame = page.spectrumSnapshot();
+            if (!frame) return;
+            setup(frame);
+            const hold = $("exportHold");
+            hold.checked = frame.series.some((s) => s.hold);
+            hold.disabled = !hold.checked;
+            $("exportParameters").checked = true;
+            $("exportUnit").value = frame.unit;
+            $("exportFrequency").value = "all";
+            $("exportFrequency").options[1].disabled = !frame.visible;
+            candidates = frame.series;
+            renderSeries();
+            notice(null);
+            showOverlay();
+        }
+        function show(info) {
+            if (spectrum) return;
+            setup(null);
             const names = Array.isArray(info && info.variables) ? info.variables : [],
                 first = Number(info && info.firstTimestampMs),
                 last = Number(info && info.lastTimestampMs);
             if (!names.length || !Number.isFinite(first) || !Number.isFinite(last)) {
                 candidates = [];
                 $("exportSeries").textContent = "";
-                page.notice("lw.noDataToExport");
+                notice("lw.noDataToExport");
                 showOverlay();
                 return;
             }
-            candidates = names.map(function (name) {
-                return candidate(name, info, page);
-            });
+            candidates = names.map((name) => candidate(name, info, page));
+            renderSeries();
+            setupTimeline(first, last);
+            notice(info.limitReached ? "lw.archiveTruncated" : info.limited ? "lw.memoryHistoryLimited" : null);
+            showOverlay();
+        }
+        function renderSeries() {
             const box = $("exportSeries"),
                 table = document.createElement("table"),
                 header = table.createTHead().insertRow(),
@@ -336,26 +377,45 @@
                 label.append(cb, name);
                 nameCell.appendChild(label);
             });
-            setupTimeline(first, last);
-            page.notice(info.limitReached ? "lw.archiveTruncated" : info.limited ? "lw.memoryHistoryLimited" : null);
-            showOverlay();
         }
         function apply() {
             const picked = selected();
             if (!picked.length) {
-                page.notice("lw.exportNoSeries");
+                notice("lw.exportNoSeries");
+                return;
+            }
+            const fileName =
+                ($("exportFileName").value.trim() || $("exportFileName").placeholder).replace(/\.csv$/i, "") + ".csv";
+            if (spectrum) {
+                const band = $("exportFrequency").value === "visible" ? spectrum.visible : null;
+                if (!picked.some((s) => fftCsv.binRange(s, band).count)) {
+                    notice("lw.fftNoBins");
+                    return;
+                }
+                const unit = $("exportUnit").value;
+                page.post({
+                    type: "exportCsv",
+                    fileName,
+                    historyRevision: page.historyRevision(),
+                    spectrum: {
+                        series: picked.map((s) => ({ ...s, hold: $("exportHold").checked ? s.hold : undefined })),
+                        parameters: $("exportParameters").checked,
+                        range: band,
+                        unit,
+                        floorDb: unit === spectrum.unit ? spectrum.floorDb : null
+                    }
+                });
+                hide();
                 return;
             }
             const opts = range();
             if (!opts) {
-                page.notice("lw.exportInvalidRange");
+                notice("lw.exportInvalidRange");
                 return;
             }
             page.post({
                 type: "exportCsv",
-                fileName:
-                    ($("exportFileName").value.trim() || $("exportFileName").placeholder).replace(/\.csv$/i, "") +
-                    ".csv",
+                fileName,
                 historyRevision: page.historyRevision(),
                 names: picked.map(function (c) {
                     return c.name;
@@ -365,12 +425,17 @@
             });
             hide();
         }
-        // Cleared history: drop the listed series and close the dialog.
-        function clear() {
-            candidates = [];
-            hide();
-        }
         $("export").onclick = open;
+        $("fftExport").onclick = openSpectrum;
+        $("exportFocus").onclick = function () {
+            if (!spectrum) return;
+            $("exportSearch").value = "";
+            filter();
+            for (const cb of $("exportSeries").querySelectorAll("input")) {
+                cb.checked = candidates[Number(cb.dataset.index)].name === spectrum.focus;
+                if (cb.checked) cb.closest("tr").scrollIntoView?.({ block: "nearest" });
+            }
+        };
         $("exportCancel").onclick = hide;
         $("exportApply").onclick = apply;
         $("exportSearch").oninput = filter;
@@ -389,7 +454,7 @@
                 event.stopPropagation();
                 hide();
             } else if (event.key === "Tab") {
-                const controls = [...overlay.querySelectorAll("input:enabled, button:enabled")].filter(
+                const controls = [...overlay.querySelectorAll("input:enabled, button:enabled, select:enabled")].filter(
                     (item) => !item.closest("[hidden]")
                 );
                 const index = event.shiftKey ? 0 : controls.length - 1;
@@ -422,7 +487,7 @@
             show,
             hide,
             apply,
-            clear,
+            clear: hide,
             get candidates() {
                 return candidates;
             },

@@ -110,9 +110,9 @@ function main() {
     fs.mkdirSync(dist, { recursive: true });
     fs.writeFileSync(
         path.join(dist, "fft-engine.js"),
-        fs.readFileSync(path.join(root, "../src/webview/liveWatch/fftKernel.js"), "utf8") +
-            "\n" +
-            fs.readFileSync(path.join(root, "../src/webview/liveWatch/fftEngine.js"), "utf8"),
+        ["fftKernel", "fftEngine", "fftAnalysis", "fftCsv"]
+            .map((name) => fs.readFileSync(path.join(root, "../src/webview/liveWatch/" + name + ".js"), "utf8"))
+            .join("\n"),
         "utf8"
     );
     const historySource = fs

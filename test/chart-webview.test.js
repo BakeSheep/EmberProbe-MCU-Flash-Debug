@@ -3693,6 +3693,60 @@ function spectrumPage(count = 256, initial = {}) {
 }
 
 (async () => {
+    await scenario("FFT and time CSV reuse the dialog without sharing ranges, units or selections", () => {
+        const { page, w, el, host, pick, change } = spectrumPage();
+        try {
+            el("fftToggle").click();
+            host.pump();
+            assert(!el("fftExport").disabled);
+            change("fftPeakHold", "hold");
+            pick("fftYMode", "rms");
+            pick("fftXScale", "log");
+            w.chartAction("gain", { name: "tone", gain: 2 });
+            el("fftExport").click();
+            assert.match(el("exportFileName").placeholder, /^emberprobe-fft-/);
+            assert(el("exportCustom").hidden && !el("exportSpectrum").hidden);
+            assert(el("exportHold").checked && el("exportParameters").checked);
+            assert.equal(el("exportUnit").value, "rms");
+            el("exportFrequency").value = "visible";
+            el("exportUnit").value = "linear";
+            el("exportParameters").checked = false;
+            el("exportFileName").value = "tone.CSV";
+            w.chartAction("gain", { name: "tone", gain: 5 });
+            // Model VS Code's structured clone so typed FFT buffers survive the round trip.
+            w.api.postMessage = (m) => page.messages.push(structuredClone(m));
+            el("exportApply").click();
+            const message = page.messages.at(-1);
+            assert.equal(message.type, "exportCsv");
+            assert.equal(message.fileName, "tone.csv");
+            const { spectrum } = message;
+            assert.equal(spectrum.series[0].gain, 2);
+            assert.equal(spectrum.unit, "linear");
+            const { prepare } = require("../src/webview/liveWatch/fftCsv");
+            const { csvHeaderField } = require("../src/services/samplingArchive");
+            const plan = prepare(spectrum, csvHeaderField);
+            assert.equal(plan.rows, 128, "log viewport excludes DC and includes Nyquist");
+            const csv = [...plan.chunks()].join("").split("\r\n");
+            assert.equal(csv[0], "\uFEFFFrequency_Hz,tone_Peak,tone_Hold_Peak");
+            assert.equal(Number(csv[16].split(",")[0]), 62.5);
+            assert(Math.abs(Number(csv[16].split(",")[1]) - 2) < 0.01);
+            el("export").click();
+            page.send({
+                type: "samplingArchiveInfo",
+                openExport: true,
+                historyRevision: 0,
+                variables: ["tone"],
+                firstTimestampMs: 1,
+                lastTimestampMs: 2
+            });
+            assert(!el("exportCustom").hidden && el("exportSpectrum").hidden);
+            assert.match(el("exportFileName").placeholder, /^emberprobe-live-/);
+            el("exportCancel").click();
+            page.assertHealthy();
+        } finally {
+            page.close();
+        }
+    });
     await scenario("FFT is opt-in, resizable, maximizable and restored from panel state", async () => {
         const { page, w, clock, el, requests, pointer, host, change, pick } = spectrumPage();
         try {
@@ -3776,7 +3830,7 @@ function spectrumPage(count = 256, initial = {}) {
             }
             el("fftMaximize").click();
             assert(!split.hidden);
-            el("fftClose").click();
+            el("fftToggle").click();
             const n = requests().length;
             host.status();
             await clock.advance(600);
@@ -3906,6 +3960,17 @@ function spectrumPage(count = 256, initial = {}) {
             focusOptions[1].click();
             assert(el("fftFocusPopup").hidden);
             assert.match(el("fftSummary").textContent, /125 Hz/);
+            el("fftExport").click();
+            el("exportInvert").click();
+            el("exportApply").click();
+            assert(!el("exportWarn").hidden);
+            el("exportFocus").click();
+            assert.deepEqual(
+                Array.from(w.eval("exportDialog").selected(), (s) => s.name),
+                ["chB"]
+            );
+            assert(el("exportHold").disabled);
+            el("exportCancel").click();
             assert.equal(
                 el("fftFocusPopup").querySelector('[data-series-name="chB"]').getAttribute("aria-selected"),
                 "true"
@@ -4073,7 +4138,7 @@ function spectrumPage(count = 256, initial = {}) {
             page.send({ type: "liveStatus", running: false });
             page.send({ type: "liveFrequency", frequencyHz: 80 });
             assert.equal(w.chartState.analysisRange.max, 1031);
-            el("fftClose").click();
+            el("fftToggle").click();
             page.send({ type: "liveStatus", running: true });
             await add(1051, 20, 16);
             el("fftToggle").click();
@@ -4462,7 +4527,7 @@ function spectrumPage(count = 256, initial = {}) {
             assert.equal(requests().length, 4);
             assert.deepStrictEqual(requests().at(-1).range, { min: 1020, max: 1200 });
             w.notifyAnalysis("viewport");
-            el("fftClose").click();
+            el("fftToggle").click();
             await clock.advance(1000);
             assert.equal(requests().length, 4);
         } finally {
@@ -5609,7 +5674,7 @@ function spectrumPage(count = 256, initial = {}) {
                 pointer(canvas, "pointerup", 340, 140, { shiftKey: true });
                 pointer(canvas, "pointermove", 64, 90);
                 assert.doesNotMatch(el("fftTooltip").textContent, /f = 0 Hz/, "box-zoom narrows X range");
-                el("fftReset").click();
+                canvas.dispatchEvent(new w.KeyboardEvent("keydown", { key: "r" }));
                 pointer(canvas, "pointermove", 64, 90);
                 assert.match(el("fftTooltip").textContent, /f = 0 Hz/, "reset restores full range");
                 canvas.dispatchEvent(new w.KeyboardEvent("keydown", { key: "z", ctrlKey: true, cancelable: true }));

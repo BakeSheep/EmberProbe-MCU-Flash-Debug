@@ -6,6 +6,7 @@
             require("./fftEngine"),
             require("./fftAnalysis"),
             require("./fftHud"),
+            require("./fftCsv"),
             require("./chartTransport"),
             require("../pageZoom")
         );
@@ -15,10 +16,11 @@
             root.EmberProbeFftEngine,
             root.EmberProbeFftAnalysis,
             root.EmberProbeFftHud,
+            root.EmberProbeFftCsv,
             root.EmberProbeChartTransport,
             root.EmberProbePageZoom
         );
-})(globalThis, function (chart, engine, fftAnalysis, fftHud, transport, zoom) {
+})(globalThis, function (chart, engine, fftAnalysis, fftHud, fftCsv, transport, zoom) {
     const LIVE_INTERVAL_MS = 33;
     const DECAY_TICK_MS = 50;
     const MAX_LIVE_BYTES_PER_MS = 8192;
@@ -583,6 +585,7 @@
 
         function describe() {
             const list = okSeries();
+            $("fftExport").disabled = !list.length;
             const primary = hud.updateSummary(list);
             hud.renderWarnings();
             hud.renderEmpty(primary);
@@ -639,7 +642,7 @@
             fftToggle.classList.toggle("ghost", !state.open);
             const button = $("fftMaximize");
             button.setAttribute("aria-pressed", String(full));
-            button.title = t(full ? "lw.fftRestore" : "lw.fftMax");
+            button.textContent = button.title = t(full ? "lw.fftRestore" : "lw.fftMax");
             button.setAttribute("aria-label", button.title);
             wrap.style.setProperty("--fft-height", state.heightRatio * 100 + "%");
             split.setAttribute("aria-valuenow", String(Math.round(100 * (1 - state.heightRatio))));
@@ -1028,14 +1031,12 @@
             save();
         }
         $("fftToggle").addEventListener("click", toggle);
-        $("fftClose").addEventListener("click", toggle);
         $("fftMaximize").addEventListener("click", () => {
             state.maximized = !state.maximized;
             layout();
             repaint();
             save();
         });
-        $("fftReset").addEventListener("click", () => resetView(true));
 
         function resize(ratio) {
             const height = wrap.clientHeight;
@@ -1439,8 +1440,13 @@
                 observer.observe(el, { attributes: true, attributeFilter: ["class", "style"] });
         }
 
+        function spectrumSnapshot() {
+            const list = okSeries();
+            return list.length ? fftCsv.snapshot(list, activeSeries(list).name, state, analysis) : null;
+        }
+
         applyI18n();
-        return { saved, onResult, applyI18n, isMaximized: () => state.open && state.maximized };
+        return { spectrumSnapshot, saved, onResult, applyI18n, isMaximized: () => state.open && state.maximized };
     }
 
     return { create };

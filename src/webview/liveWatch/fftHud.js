@@ -115,10 +115,7 @@
             const evaluated = state.markers.map((m) => evaluateMarker(m, focused)).filter(Boolean);
             const logY = fftAnalysis.isLogYMode(state.yMode);
             const fmtVal = (ev) => (ev.bin === null ? "—" : chart.amplitude(logY ? ev.db : ev.amplitude, state.yMode));
-            const partsList = evaluated.map((ev, idx) => [
-                "M" + (idx + 1),
-                " " + chart.frequency(ev.freqHz) + " · " + fmtVal(ev)
-            ]);
+            const partsList = evaluated.map((ev, idx) => ["M" + (idx + 1), chart.frequency(ev.freqHz), fmtVal(ev)]);
             let deltaText = "";
             if (evaluated.length === 2) {
                 const delta = fftAnalysis.computeMarkerDelta(evaluated[0], evaluated[1]);
@@ -134,12 +131,16 @@
             if (hudKey === state.lastMarkerHudKey) return;
             state.lastMarkerHudKey = hudKey;
             itemsWrap.replaceChildren();
-            for (const [tagText, bodyText] of partsList) {
+            for (const [tagText, freqText, valueText] of partsList) {
                 const seg = doc.createElement("span");
                 const tag = doc.createElement("span");
                 tag.className = "fft-marker-tag";
                 tag.textContent = tagText;
-                seg.append(tag, bodyText);
+                seg.className = "fft-marker-reading";
+                const value = doc.createElement("span");
+                value.className = "fft-marker-value";
+                value.textContent = value.title = valueText;
+                seg.append(tag, " " + freqText + " · ", value);
                 itemsWrap.append(seg);
             }
             if (deltaText) {

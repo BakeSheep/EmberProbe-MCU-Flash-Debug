@@ -42,7 +42,10 @@
     }
 
     function sendRaw(envelope) {
-        var payload = JSON.stringify(envelope);
+        // Webview -> host uses JSON. Preserve FFT buffers as dense arrays, not objects with numeric keys.
+        var payload = envelope.data?.type === "exportCsv" && envelope.data.spectrum
+            ? JSON.stringify(envelope, (_, value) => ArrayBuffer.isView(value) ? Array.from(value) : value)
+            : JSON.stringify(envelope);
         if (ws && ws.readyState === WebSocket.OPEN) {
             ws.send(payload);
         } else if (!closed) {

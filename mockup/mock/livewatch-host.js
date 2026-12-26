@@ -443,6 +443,21 @@
                 if (exportScope !== scope || revision !== historyRevision)
                     return send({ type: "exportCsvResult", ok: false, message: "History changed before export" });
                 const fileName = name.toLowerCase().endsWith(".csv") ? name : name + ".csv";
+                if (message.spectrum) {
+                    const plan = root.EmberProbeFftCsv.prepare(message.spectrum, (text) =>
+                        root.EmberProbeMockCsv.esc(text, true)
+                    );
+                    const csv = [...plan.chunks()].join("");
+                    const ok = triggerDownload(csv, fileName);
+                    if (ok) lastCsv = { fileName, csv };
+                    return send({
+                        type: "exportCsvResult",
+                        ok,
+                        file: fileName,
+                        seriesCount: plan.seriesCount,
+                        rowCount: plan.rows
+                    });
+                }
                 const available = archive.status(scope).variables;
                 const names = (Array.isArray(message.names) ? [...new Set(message.names)] : available).filter((key) =>
                     available.includes(key)

@@ -124,6 +124,25 @@ async function openCsvPart(targetPath) {
     return open(`${targetPath}.${crypto.randomBytes(4).toString("hex")}.part`);
 }
 
+// A spectrum is already bounded and independent of the archive. Publish only a complete snapshot.
+async function writeSpectrumCsv(target, plan) {
+    if (!target || path.extname(target).toLowerCase() !== ".csv")
+        throw codedError("EXPORT_PATH_INVALID", "A CSV output path is required");
+    const temporary = target + "." + crypto.randomUUID() + ".part";
+    const output = await fsp.open(temporary, "wx", 0o600);
+    try {
+        for (const chunk of plan.chunks()) await output.writeFile(chunk);
+        await output.datasync();
+        await output.close();
+        await fsp.rename(temporary, target);
+        return { rows: plan.rows, seriesCount: plan.seriesCount };
+    } catch (error) {
+        await output.close().catch(() => {});
+        await fsp.rm(temporary, { force: true }).catch(() => {});
+        throw error;
+    }
+}
+
 class SamplingArchive {
     constructor(options) {
         this.rootDir = path.resolve(options.rootDir);
@@ -784,6 +803,7 @@ module.exports = {
     SamplingArchive,
     csvField,
     csvHeaderField,
+    writeSpectrumCsv,
     sampleValueText,
     cleanupStaleSamplingArchives,
     processIsAlive

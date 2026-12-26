@@ -62,6 +62,7 @@ const PAGE_PRELUDE = {
         "fftKernel.js",
         "fftEngine.js",
         "fftAnalysis.js",
+        "fftCsv.js",
         "fftChart.js",
         "fftHud.js",
         "fftController.js",

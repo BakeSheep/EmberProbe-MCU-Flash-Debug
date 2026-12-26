@@ -396,11 +396,6 @@ function panelNotice(id, notice) {
     var area = noticeArea("lwNotice");
     if (area) notice ? area.set(id, notice) : area.clear(id);
 }
-function exportNotice(key) {
-    var area = noticeArea("exportWarn");
-    if (area)
-        key ? area.set("export", { level: "warning", text: { key: key }, dismissible: false }) : area.clear("export");
-}
 // The status dot shows sampling state; errors and warnings stay in the import dialog, by source id.
 function renderStatus() {
     var txt = statusMsg.key ? t(statusMsg.key, statusMsg.params) : statusMsg.message != null ? statusMsg.message : "";
@@ -1007,12 +1002,13 @@ function formatElapsed(ms) {
 }
 const exportDialog = EmberProbeExportDialog.create({
     $,
-    t: (key, params) => t(key, params),
+    t,
     state,
-    post: (message) => post(message),
-    notice: (key) => exportNotice(key),
-    displayName: (name) => curveDisplayName(name),
-    formatElapsed: (ms) => formatElapsed(ms),
+    post,
+    noticeArea,
+    displayName: curveDisplayName,
+    formatElapsed,
+    spectrumSnapshot: () => fftController.spectrumSnapshot(),
     historyRevision: () => historyRevision,
     clearPending: () => historyClearPending
 });

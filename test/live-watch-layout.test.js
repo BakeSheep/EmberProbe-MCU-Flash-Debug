@@ -33,16 +33,18 @@ scenario("The waveform workspace fills the space below the toolbar", () => {
             window.getComputedStyle(document.getElementById("points")).lineHeight
         );
         const fftSettingsBtn = document.getElementById("fftSettingsToggle");
-        const fftActionGroup = document.querySelector(".fft-actions > .fft-action-group");
+        const fftActionGroup = document.querySelector(".fft-actions");
         assert(fftSettingsBtn.classList.contains("fft-settings-btn"));
         assert(fftActionGroup);
         assert.deepStrictEqual(
             Array.from(fftActionGroup.querySelectorAll("button"), (btn) => btn.id),
-            ["fftReset", "fftMaximize", "fftClose"]
+            ["fftExport", "fftMaximize", "fftSettingsToggle"]
         );
         assert.strictEqual(window.getComputedStyle(fftSettingsBtn).borderRadius, "4px");
-        assert.strictEqual(window.getComputedStyle(fftActionGroup).borderRadius, "4px");
-        assert.strictEqual(window.getComputedStyle(fftActionGroup).height, "24px");
+        const fullScreen = document.getElementById("fftMaximize");
+        assert.equal(fullScreen.textContent, "Full screen");
+        assert.equal(fullScreen.querySelector("svg"), null);
+        assert.equal(document.getElementById("fftExport").disabled, true);
         assert.strictEqual(window.getComputedStyle(fftSettingsBtn).height, "24px");
         assert(document.querySelector("#chartTimePane > .chart-head + #chartStage + #chartOverview"));
         assert(document.querySelector("#chartTimePane + #fftSplitter[hidden] + #fftPane[hidden]"));
@@ -57,6 +59,10 @@ scenario("The waveform workspace fills the space below the toolbar", () => {
         assert(fftToggle.classList.contains("ghost"));
         document.getElementById("fftToggle").click();
         assert(!fftToggle.classList.contains("ghost"));
+        fullScreen.click();
+        assert.equal(fullScreen.textContent, "Restore split view");
+        fullScreen.click();
+        assert.equal(fullScreen.textContent, "Full screen");
         assert.strictEqual(window.getComputedStyle(document.getElementById("chartWrap")).borderTopWidth, "0px");
         assert.strictEqual(window.getComputedStyle(document.body).padding, "0px", "reset VS Code's webview insets");
         assert.strictEqual(window.getComputedStyle(document.querySelector(".chart-pane")).padding, "4px");
@@ -90,6 +96,15 @@ scenario("FFT controls wrap as groups and marker readings stay outside the canva
         assert.equal(style(".fft-actions").flexShrink, "0");
         assert.equal(style("#fftActiveChips").flexWrap, "wrap");
         assert(document.querySelector("#fftStage + .fft-telemetry > #fftMarkerHud + #fftSummary"));
+        const stat = document.createElement("span");
+        stat.className = "fft-stat";
+        stat.appendChild(document.createElement("b"));
+        document.getElementById("fftSummary").appendChild(stat);
+        const reading = document.createElement("span");
+        reading.className = "fft-marker-value";
+        document.getElementById("fftMarkerHud").appendChild(reading);
+        assert.equal(style(".fft-stat b").width, "12ch");
+        assert.equal(style(".fft-marker-value").width, "17ch");
         const height = style(".fft-telemetry").flexBasis;
         assert.notEqual(height, "auto");
         document.getElementById("fftMarkerHud").hidden = false;
