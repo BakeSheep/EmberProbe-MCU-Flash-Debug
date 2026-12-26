@@ -41,6 +41,7 @@ const { ChartHistoryFeed } = require("./services/chartHistoryFeed");
 const { createServices, createRttController, createRttTerminals } = require("./composition");
 const { MemoryAnalysisController } = require("./services/memoryAnalysisController");
 const { CLEANUP_COMMAND } = require("./services/legacySkillsCleanup");
+const { OPEN_UPDATE_COMMAND } = require("./services/extensionUpdates");
 const { listProbes } = require("./hardware/probeInventory");
 const { toUiError } = require("./services/errorEnvelope");
 const { NoticeService, COMMAND_FAILURE_TITLES } = require("./services/noticeService");
@@ -224,6 +225,7 @@ class MainViewProvider {
         this._agentService = services.agentService;
         this._mcpRegistration = services.mcpRegistration;
         this._legacySkillsCleanup = services.legacySkillsCleanup;
+        this._extensionUpdates = services.extensionUpdates;
         this._latestSidebarSamples = this._liveWatchService.latestSidebarSamples;
         this.samplingFrequencyConfigurationChanged();
         this.registerCommandHandlers();
@@ -370,6 +372,7 @@ class MainViewProvider {
         this.commandHandlers["mcu-vscode.enableAgentAccess"] = async () => this.setAgentAccess("enabled");
         this.commandHandlers["mcu-vscode.disableAgentAccess"] = async () => this.setAgentAccess("disabled");
         this.commandHandlers[CLEANUP_COMMAND] = () => this.legacySkillsCleanup().remove();
+        this.commandHandlers[OPEN_UPDATE_COMMAND] = () => this._extensionUpdates.open();
         this.commandHandlers["mcu-vscode.installMcpServer"] = async () => this._mcpRegistration.installClient();
         this.commandHandlers["mcu-vscode.openLiveWatch"] = async () => this.openLiveWatchPanel();
         // Select ELF
@@ -1194,6 +1197,7 @@ class MainViewProvider {
         this._debugBridge.dispose();
     }
     shutdown() {
+        this._extensionUpdates?.stop();
         this._chartBackground?.cancel();
         this.debugLaunch.cancelGdbWarmup();
         this.debugLaunch.gdbWarmup?.dispose();
@@ -1325,6 +1329,7 @@ class MainViewProvider {
         if (!info || !info.deviceId || (chipInfo.uidBaseForTarget(diag.target) && !info.uid)) ch.show(true);
     }
     resolveWebviewView(webviewView) {
+        this._extensionUpdates?.stop();
         this._connectedProbes.stopMonitor();
         this._sidebarReady = false;
         this._webviewView = webviewView;
@@ -1343,10 +1348,12 @@ class MainViewProvider {
         const visibilityListener = webviewView.onDidChangeVisibility?.(() => {
             if (this._webviewView !== webviewView) return;
             if (!webviewView.visible) {
+                this._extensionUpdates?.stop();
                 this._connectedProbes.stopMonitor();
                 return;
             }
             this._connectedProbes.startMonitor();
+            if (this._sidebarReady) this._extensionUpdates?.refresh().catch(console.error);
             // Retained documents do not initialize again. Replay environment changes missed while hidden.
             this._postBackendStatus((message) => sidebarWebview.postMessage(message));
             if (
@@ -1363,6 +1370,7 @@ class MainViewProvider {
             visibilityListener?.dispose();
             this._webviewRenders?.delete(sidebarWebview);
             if (this._webviewView === webviewView) {
+                this._extensionUpdates?.stop();
                 this._connectedProbes.stopMonitor();
                 this._webviewView = null;
                 this._sidebarReady = false;

@@ -1009,6 +1009,7 @@ function createVscodeShim(options = {}) {
     const env = {
         language: options.language || "en",
         appName: options.appName || "CLion",
+        uriScheme: "clion",
         clipboard: {
             async readText() {
                 if (rpc) {

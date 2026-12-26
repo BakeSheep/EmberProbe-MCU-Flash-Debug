@@ -24,6 +24,7 @@ The bundled extension includes the following npm runtime packages:
 - `minizlib` 3.1.0 — MIT License, Copyright (c) 2017-2023 Isaac Z. Schlueter and Contributors; Node.js contributors; Joyent, Inc. and other Node contributors
 - `fast-xml-parser` 5.12.1 and its runtime dependencies (`@nodable/entities`, `fast-xml-builder`, `is-unsafe`, `path-expression-matcher`, `strnum`, `anynum`, and `xml-naming`) — MIT License
 - `jsonc-parser` 3.3.1 — MIT License
+- `semver` 7.8.6 — ISC License, Copyright (c) Isaac Z. Schlueter and Contributors
 - `yauzl` 3.4.0 and `pend` 1.2.0 — MIT License
 - `koffi` 3.3.8 and its Windows and Linux x64 native bindings — MIT License, Copyright (c) 2026 Niels Martignène. The packaged dependencies retain the Koffi license.
 - `yaml` 2.9.1 — ISC License, Copyright Eemeli Aro <eemeli@gmail.com>
