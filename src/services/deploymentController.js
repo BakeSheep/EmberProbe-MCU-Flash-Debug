@@ -3,9 +3,16 @@
 const fs = require("fs");
 const path = require("path");
 const { CACHE_KEYS } = require("../cacheKeys");
-const { CONFIG_FILES, DEBUG_STRATEGIES, deploymentError, loadDeploymentConfig } = require("../deployment/schema");
+const {
+    CONFIG_FILES,
+    DEBUG_STRATEGIES,
+    deploymentError,
+    loadDeploymentConfig,
+    readBoundedFile
+} = require("../deployment/schema");
 const { readStldrFile, formatSectorSummary, formatSize } = require("../deployment/stldr");
-const { buildDeploymentPlan, inspectProfileStorageUsage } = require("../deployment/imageStaging");
+const { MAX_ELF_BYTES } = require("../elfFile");
+const { buildDeploymentPlan, inspectProfileStorageUsage, validateRamImage } = require("../deployment/imageStaging");
 const { findTrustMatch, promptToTrustLoader, revokeTrustedLoader } = require("../deployment/trustStore");
 const { discoverWorkspaceArtifacts, runDeploymentWizard } = require("../deployment/wizard");
 
@@ -115,8 +122,43 @@ class DeploymentController {
         }
     }
 
-    _knownChipUid() {
-        return this.host._chipInfoService?.lastInfo?.uid || "";
+    _knownChipUid(identity = undefined) {
+        const service = this.host._chipInfoService;
+        const prior = service?.infoConnection;
+        const router = this.host._backendRouter;
+        if (
+            !service?.info?.uid ||
+            !prior ||
+            service.running ||
+            (service.infoBackend && service.infoBackend !== router?.activeBackend?.()) ||
+            (service.infoGeneration !== undefined && service.infoGeneration !== router?.currentGeneration?.())
+        )
+            return "";
+        const connection = this.host._probeConnectionService;
+        const current = connection?.getConfig?.();
+        const selected = identity || connection?.getSuccessfulConnection?.();
+        if (
+            !selected?.probeSerial ||
+            selected.probeSerial !== prior.probeSerial ||
+            selected.probe !== prior.probe ||
+            (current?.debugger && current.debugger !== prior.probe) ||
+            (identity?.script || current?.mcu) !== prior.target ||
+            (selected.deviceId && selected.deviceId !== prior.selectionIdentity?.deviceId)
+        )
+            return "";
+        return service.info.uid;
+    }
+
+    async _loaderChipUid(profile, facet) {
+        if (!this.host._chipInfoService?.info?.uid) return "";
+        const selectedUid = this._knownChipUid();
+        if (selectedUid || !facet?.prepareDeploymentIdentity) return selectedUid;
+        // Automatic mode remembers the chip, not the probe. Match a fresh passive scan.
+        try {
+            return this._knownChipUid(await facet.prepareDeploymentIdentity({ profile }));
+        } catch {
+            return "";
+        }
     }
 
     async getState(resource = undefined) {
@@ -455,7 +497,10 @@ class DeploymentController {
             file: loader.file,
             sha256: loader.sha256,
             info: loader.info,
-            chipUid: this._knownChipUid()
+            chipUid: await this._loaderChipUid(
+                active.profile,
+                this.host._backendRouter?.activeBackend?.()?.facets?.flash
+            )
         });
         await this.refresh();
         return entry;
@@ -576,16 +621,17 @@ class DeploymentController {
                 throw deploymentError("deployment.externalBackend");
             }
             const loader = await readStldrFile(root, profile.externalLoader.file, profile.externalLoader.sha256);
-            let trust = findTrustMatch(this._vscode, loader.info, loader.sha256, this._knownChipUid());
+            const chipUid = await this._loaderChipUid(profile, facet);
+            let trust = findTrustMatch(this._vscode, loader.info, loader.sha256, chipUid);
             if (!trust.trusted) {
                 const entry = await promptToTrustLoader(this._vscode, this.host._t.bind(this.host), {
                     file: loader.file,
                     sha256: loader.sha256,
                     info: loader.info,
-                    chipUid: this._knownChipUid()
+                    chipUid
                 });
                 if (!entry) return { cancelled: true };
-                trust = findTrustMatch(this._vscode, loader.info, loader.sha256, this._knownChipUid());
+                trust = findTrustMatch(this._vscode, loader.info, loader.sha256, chipUid);
                 await this.refresh();
             }
             if (!trust.trusted) throw deploymentError("deployment.loaderTrust");
@@ -605,6 +651,7 @@ class DeploymentController {
     async prepareFlashDeployment(preflight, facet, { skipConfirmIfSessionApproved = true } = {}) {
         if (!preflight || preflight.cancelled) return null;
         const { root, profileId, includeBootloader } = preflight;
+        const savedProfile = this._savedActiveProfileId();
         const loaded = await loadDeploymentConfig(root);
         const profile = loaded?.profiles?.find((p) => p.id === profileId);
         if (!profile) throw deploymentError("deployment.changed");
@@ -614,20 +661,22 @@ class DeploymentController {
 
         let expectedUid = null;
         if (plan.loader) {
-            const trust = findTrustMatch(this._vscode, plan.loader.info, plan.loader.sha256, this._knownChipUid());
+            const trust = findTrustMatch(
+                this._vscode,
+                plan.loader.info,
+                plan.loader.sha256,
+                this._knownChipUid(identity)
+            );
             if (!trust.trusted) throw deploymentError("deployment.loaderTrust");
             expectedUid = trust.boundUid || null;
         }
 
         const sessionKey = JSON.stringify({
             root,
-            profileId: profile.id,
-            mode: profile.mode,
-            loaderSha256: plan.loader?.sha256 || "",
-            protectedBoot: plan.protectedBoot,
-            target: identity.target || identity.script || "",
-            probe: identity.probe || "",
-            probeSerial: identity.probeSerial || "",
+            profile,
+            identity,
+            digest: plan.digest,
+            eraseRanges: plan.externalEraseRanges,
             expectedUid
         });
 
@@ -638,6 +687,7 @@ class DeploymentController {
             !skipConfirmIfSessionApproved ||
             !this._sessionApproved.has(sessionKey);
 
+        let approve = false;
         if (needsModal) {
             const action = t(includeBootloader ? "deployment.full" : "deployment.update");
             const sessionAction = !includeBootloader ? t("deployment.approveSessionBtn") : null;
@@ -653,25 +703,37 @@ class DeploymentController {
                 { modal: true, detail },
                 ...buttons
             );
-            if (picked !== action && picked !== sessionAction) return null;
-            if (picked === sessionAction && !includeBootloader) {
-                this._sessionApproved.add(sessionKey);
-            }
+            if (!picked || (picked !== action && picked !== sessionAction)) return null;
+            approve = picked === sessionAction;
             // Re-verify files did not mutate while confirmation modal was open.
             const recheck = await loadDeploymentConfig(root);
             const refreshedProfile = recheck?.profiles?.find((p) => p.id === profileId);
             if (!refreshedProfile) throw deploymentError("deployment.changed");
             const refreshedPlan = await buildDeploymentPlan(root, refreshedProfile, { includeBootloader });
-            if (refreshedPlan.digest !== plan.digest) throw deploymentError("deployment.changed");
+            if (refreshedPlan.digest !== plan.digest || JSON.stringify(profile) !== JSON.stringify(refreshedProfile))
+                throw deploymentError("deployment.changed");
+            const confirmed = await facet.prepareDeploymentIdentity(refreshedPlan);
+            if (JSON.stringify(confirmed) !== JSON.stringify(identity)) throw deploymentError("deployment.changed");
         }
 
         const assertCurrent = () => {
+            if (this._savedActiveProfileId() !== savedProfile) throw deploymentError("deployment.changed");
+            if (plan.loader) {
+                const trust = findTrustMatch(
+                    this._vscode,
+                    plan.loader.info,
+                    plan.loader.sha256,
+                    this._knownChipUid(identity)
+                );
+                if (!trust.trusted || trust.boundUid !== expectedUid) throw deploymentError("deployment.loaderTrust");
+            }
             if (this._vscode.workspace.isTrusted !== true) throw deploymentError("deployment.changed");
             if (this.host._commandContext?.()?.folder?.uri?.fsPath !== root)
                 throw deploymentError("deployment.changed");
             if (this.host._shutdownPromise) throw deploymentError("deployment.changed");
         };
 
+        assertCurrent();
         return {
             plan,
             identity,
@@ -682,6 +744,10 @@ class DeploymentController {
             stage: plan.stage,
             assertCurrent,
             onSuccess: async () => {
+                if (approve && !this._disposed) {
+                    if (this._sessionApproved.size >= 32) this._sessionApproved.clear();
+                    this._sessionApproved.add(sessionKey);
+                }
                 if (includeBootloader) {
                     this._includeBootloader = false;
                     await this.refresh();
@@ -703,17 +769,18 @@ class DeploymentController {
         const symRel =
             profile.application.symbols || (profile.application.format === "elf" ? profile.application.file : "");
         const symbolsElf = symRel ? path.join(root, symRel) : "";
-        let ramVectorAddress = profile.debug?.ramVectorAddress ?? null;
-        if (strategy === "ramDirectLoad" && ramVectorAddress === null && symbolsElf && fs.existsSync(symbolsElf)) {
-            const { inferRamVectorAddress } = require("../deployment/imageStaging");
-            ramVectorAddress = inferRamVectorAddress(fs.readFileSync(symbolsElf));
+        let ramImage;
+        if (strategy === "ramDirectLoad") {
+            if (!symRel) throw deploymentError("deployment.debugNeedsSymbols");
+            const { bytes } = await readBoundedFile(root, symRel, MAX_ELF_BYTES);
+            ramImage = validateRamImage(bytes, profile.debug?.ramVectorAddress, profile.bootloader);
         }
         return {
             root,
             profile,
             strategy,
             symbolsElf,
-            ramVectorAddress
+            ramImage
         };
     }
 }

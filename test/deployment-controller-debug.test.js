@@ -13,10 +13,12 @@ const {
     revokeTrustedLoader,
     promptToTrustLoader
 } = require("../src/deployment/trustStore");
-const { suggestBootSizeFromApp, serializeProfile } = require("../src/deployment/wizard");
+const { suggestBootSizeFromApp, serializeProfile, runDeploymentWizard } = require("../src/deployment/wizard");
 const { DeploymentController } = require("../src/services/deploymentController");
 const { FirmwareRecord } = require("../src/services/firmwareRecord");
 const { validateDebugConfiguration } = require("../src/services/debugConfiguration");
+const { normalizeProfile } = require("../src/deployment/schema");
+const { DebugImages } = require("../src/services/debugImages");
 const { DebugLaunch } = require("../src/services/debugLaunch");
 const { ProbeCoordinator } = require("../src/probeCoordinator");
 const { runDownload } = require("../src/services/flashCommand");
@@ -147,6 +149,55 @@ function createMemoryStorage() {
             assert.strictEqual(serialized.id, "internal-app");
             assert.strictEqual(serialized.bootloader.address, "0x08000000");
             assert.strictEqual(serialized.bootloader.size, "0x00010000");
+            const original = normalizeProfile({
+                id: "custom",
+                bootloader: {
+                    file: "boot.img",
+                    format: "bin",
+                    address: 0x08000000,
+                    size: 0x10000,
+                    sha256: "b".repeat(64)
+                },
+                application: { file: "app.axf", format: "elf" },
+                extraImages: [{ file: "extra.data", format: "hex" }]
+            });
+            assert.deepStrictEqual(normalizeProfile(serializeProfile(original)), original);
+        });
+
+        await scenario("Adding a wizard profile preserves custom formats and pinned bootloader digests", async () => {
+            const ws = path.join(tmp, "ws-wizard");
+            fs.mkdirSync(path.join(ws, ".vscode"), { recursive: true });
+            const configFile = path.join(ws, ".vscode", "emberprobe.json");
+            const original = {
+                id: "existing",
+                bootloader: {
+                    file: "boot.img",
+                    format: "bin",
+                    address: "0x08000000",
+                    size: 65536,
+                    sha256: "a".repeat(64)
+                },
+                application: { file: "firmware.axf", format: "elf" }
+            };
+            fs.writeFileSync(
+                configFile,
+                JSON.stringify({ $schema: "./profile.schema.json", schemaVersion: 1, profiles: [original] })
+            );
+            const file = path.join(ws, "app.elf");
+            writeLoadableElf(file, [{ address: 0x08010000, data: Buffer.alloc(32) }]);
+            const vscode = createFakeVscode(ws);
+            vscode.RelativePattern = class {};
+            vscode.workspace.findFiles = async () => [{ fsPath: file }];
+            vscode.window.showQuickPick = async (items) => items[0];
+            const host = {
+                _t: (key) => key,
+                _commandContext: () => ({ folder: vscode.workspace.workspaceFolders[0] })
+            };
+            await runDeploymentWizard(host, vscode, { initialMode: "internal" });
+            const result = JSON.parse(fs.readFileSync(configFile, "utf8"));
+            assert.strictEqual(result.profiles.length, 2);
+            assert.strictEqual(result.$schema, "./profile.schema.json");
+            assert.deepStrictEqual(result.profiles[0], original);
         });
 
         await scenario(
@@ -204,6 +255,7 @@ function createMemoryStorage() {
                     assert.ok(dep1);
                     assert.strictEqual(vscode.__warnings.length, 1);
 
+                    await dep1.onSuccess();
                     // Second app-only download skips modal completely!
                     const pre2 = await controller.preflightForFlash(facet);
                     const dep2 = await controller.prepareFlashDeployment(pre2, facet);
@@ -228,6 +280,33 @@ function createMemoryStorage() {
                     assert.strictEqual(controller._includeBootloader, true);
                     await dep3.onSuccess();
                     assert.strictEqual(controller._includeBootloader, false);
+                    const rewrite = (address, value) =>
+                        writeLoadableElf(path.join(ws, "build", "app.elf"), [
+                            { address, data: Buffer.alloc(4, value) }
+                        ]);
+                    rewrite(0x08060000, 1);
+                    vscode.__setWarningChoice((buttons) => {
+                        rewrite(0x08060000, 2);
+                        return buttons[1];
+                    });
+                    await assert.rejects(controller.prepareFlashDeployment(pre1, facet), {
+                        i18nKey: "deployment.changed"
+                    });
+                    rewrite(0x08060000, 1);
+                    vscode.__setWarningChoice((buttons) => buttons[1]);
+                    const moved = await controller.prepareFlashDeployment(pre1, facet);
+                    assert.strictEqual(vscode.__warnings.length, 4);
+                    await moved.onSuccess();
+                    rewrite(0x08060000, 2);
+                    await controller.prepareFlashDeployment(pre1, facet);
+                    assert.strictEqual(vscode.__warnings.length, 5);
+                    vscode.__setWarningChoice((buttons) => {
+                        facet.prepareDeploymentIdentity = async () => ({ probeSerial: "SER2" });
+                        return buttons[1];
+                    });
+                    await assert.rejects(controller.prepareFlashDeployment(pre1, facet), {
+                        i18nKey: "deployment.changed"
+                    });
                 } finally {
                     controller.dispose();
                 }
@@ -305,6 +384,27 @@ function createMemoryStorage() {
                     assert.strictEqual(ext.storageBars[1].id, "externalFlash");
                     assert.strictEqual(ext.storageBars[1].addressRange, "0x70000000–0x71FFFFFF");
                     assert.strictEqual(ext.storageBars[1].capacityText, "32 MiB");
+
+                    const selected = { probe: "stlink.cfg", probeSerial: "A", deviceId: "device" };
+                    host._chipInfoService = {
+                        info: { uid: "0x33002D000851393238343036" },
+                        infoConnection: {
+                            ...selected,
+                            target: "stm32h7x.cfg",
+                            selectionIdentity: { deviceId: "device" }
+                        }
+                    };
+                    host._probeConnectionService = {
+                        getConfig: () => ({ mcu: "stm32h7x.cfg", debugger: "stlink.cfg" }),
+                        getSuccessfulConnection: () => selected
+                    };
+                    vscode.__setWarningChoice((buttons) => buttons[1]);
+                    const bound = await controller.trustActiveLoader();
+                    assert.strictEqual(bound.uid, "33002D000851393238343036");
+                    selected.probeSerial = "B";
+                    assert.strictEqual(controller._knownChipUid(), "");
+                    await controller.trustActiveLoader();
+                    assert.strictEqual(vscode.__warnings.at(-1).buttons.length, 1);
 
                     // Master switch OFF returns to Single-ELF with empty storageBars; ON restores last external profile!
                     const off = await controller.setEnabled(false);
@@ -439,7 +539,11 @@ function createMemoryStorage() {
                 const ws = path.join(tmp, "ws-dbg");
                 fs.mkdirSync(path.join(ws, ".vscode"), { recursive: true });
                 const ramElf = path.join(ws, "ram.elf");
-                writeLoadableElf(ramElf, [{ address: 0x24000000, data: Buffer.alloc(32, 0x11) }]);
+                const payload = Buffer.alloc(32, 0x11);
+                payload.writeUInt32LE(0x24001000, 0);
+                payload.writeUInt32LE(0x24000011, 4);
+                const valid = { address: 0x24000000, data: payload };
+                writeLoadableElf(ramElf, [valid]);
 
                 const validCfg = validateDebugConfiguration(
                     { request: "launch", postDownloadReset: false, entryBreakpointType: "hardware" },
@@ -536,7 +640,30 @@ function createMemoryStorage() {
                 dlRam.startManagedServer = async () => ({ gdbTarget: "127.0.0.1:3333" });
                 dlRam.armStartupWatchdog = () => new Promise(() => {});
                 try {
+                    const resolveRam = () =>
+                        ramHost._deploymentController.resolveDebugLaunch({}, ramVscode.workspace.workspaceFolders[0]);
+                    for (const segments of [
+                        [{ address: 0x08000000, data: payload }],
+                        [valid, { address: 0x08000000, data: payload }],
+                        [{ address: 0x24000000, data: Buffer.alloc(32) }],
+                        [{ address: 0, data: payload }]
+                    ]) {
+                        writeLoadableElf(ramElf, segments);
+                        await assert.rejects(resolveRam(), { i18nKey: "deployment.ramImage" });
+                    }
+                    writeLoadableElf(ramElf, [valid]);
                     const resolved = await dlRam.start(undefined, { request: "launch" });
+                    const commands = [];
+                    const debugImages = new DebugImages({
+                        config: resolved,
+                        mi: { command: async (command) => commands.push(command) }
+                    });
+                    await debugImages.download();
+                    assert.ok(commands.includes("-target-download"));
+                    commands.length = 0;
+                    writeLoadableElf(ramElf, [{ address: 0x08000000, data: payload }]);
+                    await assert.rejects(debugImages.download(), { i18nKey: "deployment.changed" });
+                    assert.deepStrictEqual(commands, []);
                     assert.strictEqual(resolved.postDownloadReset, false);
                     assert.strictEqual(resolved.entryBreakpointType, "hardware");
                     assert.deepStrictEqual(resolved.postLaunchCommands, [

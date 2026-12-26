@@ -288,15 +288,19 @@ function createOpenOcdFlashFacet(host, vscode) {
                     ...(deployment ? { deployment } : {}),
                     prepare: async () => {
                         assertOperationCurrent?.();
-                        const interactive = !deployment?.identity?.probeSerial;
-                        const prepared = await host._probeConnectionService.prepare(
+                        if (deployment) {
+                            const current = host._probeConnectionService.getConfig();
+                            if (
+                                current.mcu !== mcuCore ||
+                                (current.debugger && current.debugger !== debuggerCfg) ||
+                                (current.transport || "auto") !== deployment.identity.transport
+                            )
+                                throw deploymentError("deployment.changed");
+                        }
+                        connection = await host._probeConnectionService.prepare(
                             { executable, probe: debuggerCfg, target: mcuCore },
-                            interactive
+                            !deployment
                         );
-                        connection =
-                            deployment?.identity?.probeSerial && !prepared.probeSerial
-                                ? { ...prepared, probeSerial: deployment.identity.probeSerial }
-                                : prepared;
                         assertOperationCurrent?.();
                         return connection;
                     },

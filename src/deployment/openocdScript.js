@@ -22,11 +22,14 @@ function buildInternalSectorGuard(internalRanges, protectedBoot) {
         'if {[dict get $bank target] ne $target || [dict get $bank name] eq "ep.external"} { continue }; ' +
         "set bname [dict get $bank name]; set base [dict get $bank base]; set size [dict get $bank size]; " +
         "if {$size <= 0} { continue }; lappend banks [list $base [expr {$base + $size}]]; " +
+        "set cursor $base; set index 0; " +
         "set info [capture [list flash info $bname sectors]]; " +
         'foreach line [split $info "\\n"] { ' +
         "if {[regexp {#[ \\t]*([0-9]+):[ \\t]*(0x[0-9a-fA-F]+)[ \\t]*\\((0x[0-9a-fA-F]+)} $line -> sidx soff ssize]} { " +
         "set s0 [expr {$base + $soff}]; set s1 [expr {$s0 + $ssize}]; " +
-        "lappend sectors [list $bname $sidx $s0 $s1] } } }; " +
+        "if {$bootEnd > $bootStart && ($sidx != $index || $s0 != $cursor || $s1 <= $s0 || $s1 > $base + $size)} { echo EP_BOOTLOADER_GUARD_ERROR; error {Invalid Flash sector layout} }; " +
+        "incr index; set cursor $s1; lappend sectors [list $bname $sidx $s0 $s1] } }; " +
+        "if {$bootEnd > $bootStart && $cursor != $base + $size} { echo EP_BOOTLOADER_GUARD_ERROR; error {Incomplete Flash sector layout} } }; " +
         'if {![llength $banks]} { set msg "No internal Flash banks found for target"; echo "EP_FLASH_BOUNDS_ERROR $msg"; error $msg }; ' +
         'if {$bootEnd > $bootStart && ![llength $sectors]} { set msg "Unable to inspect internal Flash sector layout to protect bootloader"; echo "EP_BOOTLOADER_GUARD_ERROR $msg"; error $msg }; ' +
         "set banks [lsort -integer -index 0 $banks]; " +

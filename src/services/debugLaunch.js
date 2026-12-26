@@ -57,15 +57,14 @@ async function applyDeploymentDebugStrategy(deploymentDebug, configuration, host
     } else if (deploymentDebug.strategy === "ramDirectLoad") {
         effectiveConfig.postDownloadReset = false;
         effectiveConfig.entryBreakpointType = effectiveConfig.entryBreakpointType || "hardware";
-        if (Number.isSafeInteger(deploymentDebug.ramVectorAddress)) {
-            const vec = `0x${(deploymentDebug.ramVectorAddress >>> 0).toString(16)}`;
-            const ramInit = [
-                `set *(uint32_t*)0xE000ED08 = ${vec}`,
-                `set $sp = *(uint32_t*)(${vec})`,
-                `set $pc = *(uint32_t*)(${vec} + 4)`
-            ];
-            effectiveConfig.postLaunchCommands = [...ramInit, ...(effectiveConfig.postLaunchCommands || [])];
-        }
+        effectiveConfig.__emberprobeRamImage = deploymentDebug.ramImage;
+        const vec = `0x${deploymentDebug.ramImage.address.toString(16)}`;
+        const ramInit = [
+            `set *(uint32_t*)0xE000ED08 = ${vec}`,
+            `set $sp = *(uint32_t*)(${vec})`,
+            `set $pc = *(uint32_t*)(${vec} + 4)`
+        ];
+        effectiveConfig.postLaunchCommands = [...ramInit, ...(effectiveConfig.postLaunchCommands || [])];
     } else if (deploymentDebug.strategy === "noDownload") {
         effectiveConfig.loadFiles = [];
         effectiveConfig.entryBreakpointType = effectiveConfig.entryBreakpointType || "hardware";
@@ -180,6 +179,15 @@ class DebugLaunch {
                     configuration,
                     workspaceFolder
                 );
+            }
+            if (
+                deploymentDebug?.strategy === "ramDirectLoad" &&
+                (!usesOpenOcd ||
+                    (configuration?.executable &&
+                        path.resolve(configuration.cwd || workspaceFolder.uri.fsPath, configuration.executable) !==
+                            deploymentDebug.symbolsElf))
+            ) {
+                throw deploymentError("deployment.ramImage");
             }
             let elfPath =
                 configuration?.executable ||

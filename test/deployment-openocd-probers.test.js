@@ -203,6 +203,7 @@ async function runLiveOpenOcdGuard(executable, mockFlashListTcl, mockFlashInfoTc
                         target: "stm32h7x.cfg",
                         probeSerial: "ABC123",
                         deployment: {
+                            identity: { probe: "stlink.cfg", probeSerial: "ABC123", script: "stm32h7x.cfg" },
                             displayName: "QSPI App",
                             expectedUid: "33002d000851393238343036",
                             plan: {
@@ -236,6 +237,45 @@ async function runLiveOpenOcdGuard(executable, mockFlashListTcl, mockFlashInfoTc
                 assert.strictEqual(capturedOptions.expectedUid, "33002d000851393238343036");
                 assert.ok(capturedOptions.deploymentStaged.external);
                 assert.strictEqual(recorded.sha256, "b".repeat(64));
+
+                for (const mismatch of [
+                    { probeSerial: "BBBB" },
+                    { probeSerial: "" },
+                    { adapterSerial: "BBBB" },
+                    { adapterSerial: "" },
+                    { deviceId: "other" },
+                    { target: "stm32f4x.cfg" },
+                    { transport: "jtag" },
+                    { selectionIdentity: { serial: "BBBB" } }
+                ]) {
+                    const identity = {
+                        probe: "stlink.cfg",
+                        probeSerial: "AAAA",
+                        script: "stm32h7x.cfg",
+                        transport: "swd",
+                        deviceId: "dev1"
+                    };
+                    capturedOptions = null;
+                    await assert.rejects(
+                        flashService.download(
+                            {},
+                            {
+                                probe: identity.probe,
+                                target: identity.script,
+                                deployment: { identity, stage: () => ({}) },
+                                prepare: async () => ({
+                                    probeSerial: "AAAA",
+                                    deviceId: "dev1",
+                                    transport: "swd",
+                                    ...mismatch
+                                })
+                            },
+                            () => {}
+                        ),
+                        { i18nKey: "deployment.changed" }
+                    );
+                    assert.strictEqual(capturedOptions, null);
+                }
 
                 // NativeFlashService rejects plan.imageBytes !== expectedImageBytes.
                 const elfFile = path.join(tmp, "native.elf");
@@ -309,7 +349,16 @@ async function runLiveOpenOcdGuard(executable, mockFlashListTcl, mockFlashInfoTc
                         "\t#  2: 0x00008000 (0x4000 16kB) not protected\n" +
                         "\t#  3: 0x0000c000 (0x4000 16kB) not protected\n" +
                         "\t#  4: 0x00010000 (0x10000 64kB) not protected\n" +
-                        "\t#  5: 0x00020000 (0x20000 128kB) not protected}";
+                        Array.from(
+                            { length: 7 },
+                            (_, i) =>
+                                "\t#  " +
+                                (i + 5) +
+                                ": 0x" +
+                                ((i + 1) * 0x20000).toString(16) +
+                                " (0x20000 128kB) not protected"
+                        ).join("\n") +
+                        "}";
 
                     // Aligned App at 0x08010000 with Bootloader protected at 0x08000000..0x08010000 -> PASS!
                     const okRes = await runLiveOpenOcdGuard(
@@ -343,6 +392,22 @@ async function runLiveOpenOcdGuard(executable, mockFlashListTcl, mockFlashInfoTc
                     );
                     assert.strictEqual(oobRes.ok, false);
                     assert.ok(oobRes.output.includes("EP_FLASH_BOUNDS_ERROR"), oobRes.output);
+
+                    for (const partial of [
+                        f4Info.replace(/.*#  4:.*\n/, ""),
+                        f4Info.replace(/.*#  11:.*}/, "}"),
+                        f4Info.replace("0x00010000", "0x0000f000")
+                    ]) {
+                        const result = await runLiveOpenOcdGuard(
+                            probed.path,
+                            f4Banks,
+                            partial,
+                            [[0x08018000, 0x0801c000]],
+                            [0x08000000, 0x08014000]
+                        );
+                        assert.strictEqual(result.ok, false, result.output);
+                        assert.ok(result.output.includes("EP_BOOTLOADER_GUARD_ERROR"), result.output);
+                    }
 
                     // Empty sector output with protected bootloader -> FAIL SAFE!
                     const emptySecRes = await runLiveOpenOcdGuard(

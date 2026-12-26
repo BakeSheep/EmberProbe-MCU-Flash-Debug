@@ -145,6 +145,7 @@ function validateDebugConfiguration(config, folder) {
     delete result.__emberprobeAllowHighRtt;
     delete result.__emberprobeBackendKind;
     delete result.__emberprobeFlashBounds;
+    delete result.__emberprobeRamImage;
     delete result.__emberprobeNativeDebug;
     delete result.__emberprobeNativeElfSha256;
     return result;

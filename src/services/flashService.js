@@ -8,6 +8,28 @@ const { imageRanges } = require("./flashImageBounds");
 const { detectRamOrWorkAreaIssue } = require("../deployment/openocdScript");
 const { deploymentError } = require("../deployment/schema");
 
+// Check the resolved connection, including the serial OpenOCD will actually use.
+function assertDeploymentIdentity(expected, actual, cwd) {
+    const selection = actual.selectionIdentity;
+    const serial = expected?.probeSerial;
+    if (
+        !serial ||
+        actual.probeSerial !== serial ||
+        (actual.adapterSerial ?? serial) !== serial ||
+        (selection && (selection.anonymous || selection.serial !== serial)) ||
+        (expected.deviceId && (actual.deviceId || selection?.deviceId) !== expected.deviceId) ||
+        (expected.deviceId && selection?.deviceId && selection.deviceId !== expected.deviceId) ||
+        expected.probe !== actual.probe ||
+        (expected.script || expected.target) !== actual.target ||
+        (expected.transport && expected.transport !== "auto" && actual.transport !== expected.transport) ||
+        (expected.targetDescription !== undefined &&
+            (actual.native?.targetDescription || "") !==
+                (expected.targetDescription ? path.resolve(cwd, expected.targetDescription) : ""))
+    ) {
+        throw deploymentError("deployment.changed");
+    }
+}
+
 const NATIVE_PHASE_LABELS = Object.freeze({
     fill: "读取保留扇区数据",
     erase: "擦除 Flash 扇区",
@@ -256,6 +278,7 @@ class FlashService {
                         onProgress: (event) => logger.onProgress(event)
                     },
                     async (plan, attach) => {
+                        assertDeploymentIdentity(deployment.identity, plan, request.cwd);
                         logger.onPlan(plan);
                         const { identity, perform } = await attach();
                         logger.onAttached(identity);
@@ -283,6 +306,7 @@ class FlashService {
         const connection = prepare ? await prepare() : {};
         request.assertActive?.();
         deployment.assertCurrent?.();
+        assertDeploymentIdentity(deployment.identity, { ...request, ...connection }, request.cwd);
         assertWriteIdentity({ ...request, ...connection });
         const result = await this.runner.runOpenOcd(
             vscode,

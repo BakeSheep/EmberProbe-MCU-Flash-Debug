@@ -104,7 +104,8 @@ async function writeProfileToConfig(root, profile) {
     let data = { schemaVersion: 1, profiles: [] };
     try {
         const raw = await fs.readFile(fullPath, "utf8");
-        data = parseConfigJson(raw);
+        parseConfigJson(raw);
+        data = JSON.parse(raw);
     } catch (error) {
         if (error.code !== "ENOENT") throw error;
     }
@@ -115,9 +116,10 @@ async function writeProfileToConfig(root, profile) {
         profile.id = `${profile.id}-${suffix}`;
     }
     const serialized = {
-        schemaVersion: 1,
-        profiles: [...data.profiles.map((existing) => serializeProfile(existing)), serializeProfile(profile)]
+        ...data,
+        profiles: [...data.profiles, serializeProfile(profile)]
     };
+    parseConfigJson(JSON.stringify(serialized));
     await fs.mkdir(path.dirname(fullPath), { recursive: true });
     await fs.writeFile(fullPath, JSON.stringify(serialized, null, 2) + "\n", "utf8");
     return { configFile: targetFile, fullPath, profile };
@@ -141,12 +143,15 @@ function serializeProfile(profile) {
         out.bootloader = {
             address: hex(profile.bootloader.address),
             size: hex(profile.bootloader.size),
+            ...(profile.bootloader.sha256 ? { sha256: profile.bootloader.sha256 } : {}),
+            ...(profile.bootloader.format ? { format: profile.bootloader.format } : {}),
             ...(profile.bootloader.file ? { file: profile.bootloader.file } : {}),
             ...(profile.bootloader.offset ? { offset: profile.bootloader.offset } : {})
         };
     }
     out.application = {
         file: profile.application.file,
+        ...(profile.application.format ? { format: profile.application.format } : {}),
         ...(profile.application.address !== undefined ? { address: hex(profile.application.address) } : {}),
         ...(profile.application.offset ? { offset: profile.application.offset } : {}),
         ...(profile.application.maxSize ? { maxSize: hex(profile.application.maxSize) } : {}),
@@ -158,6 +163,7 @@ function serializeProfile(profile) {
         out.extraImages = profile.extraImages.map((img) => ({
             id: img.id,
             file: img.file,
+            ...(img.format ? { format: img.format } : {}),
             ...(img.address !== undefined ? { address: hex(img.address) } : {}),
             ...(img.offset ? { offset: img.offset } : {}),
             storage: img.storage

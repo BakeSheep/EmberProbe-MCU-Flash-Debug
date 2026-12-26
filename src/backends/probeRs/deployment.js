@@ -15,7 +15,9 @@ function prepareProbeRsDeploymentIdentity(service, plan) {
     const selected = service.requireSelectedProbe();
     return {
         target,
-        probe: "probe-rs",
+        probe: selected.probe || "probe-rs",
+        transport: "swd",
+        targetDescription: config.probeRsTargetDescription || "",
         probeSerial: selected.probeSerial || "",
         deviceId: selected.deviceId || ""
     };

@@ -89,6 +89,9 @@ const en = Object.freeze({
     "deployment.backend": "Select OpenOCD or probe-rs as the active hardware backend to run this deployment profile.",
     "deployment.externalBackend":
         "External .stldr Flash deployment requires OpenOCD with the stldr driver (use bundled OpenOCD or a compatible build).",
+    "deployment.probeIdentity": "Select a probe with a unique USB serial number before deployment.",
+    "deployment.ramImage":
+        "Use OpenOCD and a matching Cortex-M SRAM ELF with a valid vector table, stack and reset handler for RAM direct load.",
     "deployment.openocdTarget": "Select an MCU target script in MCU Configuration before running this deployment.",
     "deployment.openocdProbe": "Select a debug probe interface in MCU Configuration before running this deployment.",
     "deployment.target": "Configure a probe-rs target chip (or custom target YAML) before running this deployment.",
@@ -232,6 +235,8 @@ const zh = Object.freeze({
     "deployment.backend": "请先选择 OpenOCD 或 probe-rs 硬件后端，再执行该部署方案。",
     "deployment.externalBackend":
         "片外 .stldr Flash 部署需要支持 stldr 驱动的 OpenOCD（请使用内置 OpenOCD 或兼容版本）。",
+    "deployment.probeIdentity": "请先选择具有唯一 USB 序列号的探针再部署。",
+    "deployment.ramImage": "RAM 直载需要 OpenOCD 和匹配的 Cortex-M SRAM ELF，请检查向量表、栈指针和复位入口。",
     "deployment.openocdTarget": "请先在「MCU 配置」中选择 MCU 目标脚本，再执行部署。",
     "deployment.openocdProbe": "请先在「MCU 配置」中选择调试探针接口，再执行部署。",
     "deployment.target": "请先配置 probe-rs 目标芯片（或自定义目标 YAML），再执行部署。",

@@ -152,6 +152,42 @@ function isRamOnlyElf(elfBytes) {
     }
 }
 
+// Restrict implicit Cortex-M RAM downloads to the SRAM window. Address zero
+// may alias internal Flash, even on chips which also provide ITCM.
+function validateRamImage(bytes, vector, bootloader) {
+    const fail = () => {
+        throw deploymentError("deployment.ramImage");
+    };
+    if (readElf32Header(bytes).machine !== EM_ARM) fail();
+    const { segments } = physicalElfSegments(bytes);
+    const address = vector ?? inferRamVectorAddress(bytes);
+    if (!Number.isSafeInteger(address) || address % 128 !== 0) fail();
+    for (const { loadAddr, size } of segments) {
+        const end = loadAddr + size;
+        if (
+            loadAddr < 0x20000000 ||
+            end > 0x40000000 ||
+            (bootloader && loadAddr < bootloader.end && end > bootloader.address)
+        )
+            fail();
+    }
+    const contains = (start, length) => (seg) => seg.loadAddr <= start && start + length <= seg.loadAddr + seg.size;
+    const table = segments.find(contains(address, 8));
+    if (!table) fail();
+    const offset = table.fileOffset + address - table.loadAddr;
+    const sp = bytes.readUInt32LE(offset);
+    const pc = bytes.readUInt32LE(offset + 4);
+    if (
+        sp <= 0x20000000 ||
+        sp > 0x40000000 ||
+        sp % 4 ||
+        !(pc & 1) ||
+        !segments.some((seg) => seg.flags & 1 && contains(pc - 1, 2)(seg))
+    )
+        fail();
+    return { address, reset: pc - 1, sha256: createHash("sha256").update(bytes).digest("hex") };
+}
+
 function mergeExternalSlices(slices, loaderInfo) {
     const sorted = [...slices].sort((a, b) => a.bankOffset - b.bankOffset);
     const merged = [];
@@ -370,6 +406,10 @@ async function buildDeploymentPlan(root, profile, { includeBootloader = false } 
                 throw deploymentError("deployment.changed", img.file);
             }
             if (current !== img.sha256) throw deploymentError("deployment.changed", img.file);
+        }
+        if (symbolsInfo && !images.some((img) => img.path === symbolsInfo.path)) {
+            const current = createHash("sha256").update(fs.readFileSync(symbolsInfo.path)).digest("hex");
+            if (current !== symbolsInfo.sha256) throw deploymentError("deployment.changed", symbolsInfo.file);
         }
         if (loader) {
             let current;
@@ -689,6 +729,7 @@ module.exports = {
     decodeIntelHex,
     extractImageSegments,
     inferRamVectorAddress,
+    validateRamImage,
     isRamOnlyElf,
     buildDeploymentPlan,
     inspectProfileStorageUsage
