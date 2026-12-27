@@ -6,6 +6,8 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 ## [Unreleased]
 
+## [0.9.8] - 2026-12-27
+
 ### 扩展更新 / Extension updates
 
 - VS Code 扩展市场有适用于当前环境的新正式版时，EmberProbe 侧栏会持续显示版本号和「查看更新」按钮。

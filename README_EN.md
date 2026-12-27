@@ -21,7 +21,7 @@ EmberProbe is an **Agent-friendly Cortex-M and RISC-V debugging extension** for 
 - **CLion 2026.3+** — companion plugin reusing the same UI and core (see below).
 - **Toolchains**: all three platform packages bundle probe-rs; Windows x64 and Linux x64 also bundle OpenOCD, while macOS ARM64 uses a system OpenOCD installation. Debugging automatically discovers your installed ARM GDB toolchain (including STM32CubeCLT, STM32CubeIDE, and `PATH`). Build with a Debug preset to keep full symbol information.
 
-The current extension version is `0.9.7-beta.1`.
+The current extension version is `0.9.8`.
 
 ## Agent Access via MCP
 
