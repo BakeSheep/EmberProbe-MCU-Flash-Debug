@@ -3,21 +3,30 @@
 // The guided tour around the mockup. The frames are same-origin, so the tour reads real element positions and
 // listens to real input. A step only completes on what the visitor does, or on what the mockup then shows.
 (() => {
-    const language = new URLSearchParams(location.search).get("lang") === "en" ? "en" : "zh";
+    const params = new URLSearchParams(location.search);
+    const englishPage = document.body.dataset.lang === "en";
+    const prefix = englishPage ? "../../" : "../";
+    const language = params.get("lang") === "en" || (!params.has("lang") && englishPage) ? "en" : "zh";
+    const home = prefix + (language === "en" ? "en/" : "");
     const c = JSON.parse(document.getElementById("demo-translations").textContent)[language];
-    const { chapters } = window.EmberProbeTour;
+    const { chapters = [] } = window.EmberProbeTour || {};
     const element = (id) => document.getElementById(id);
-    const source = (chapter) => `editor/?lang=${language}&theme=light${chapter?.query ?? ""}`;
+    const source = (chapter) =>
+        `${englishPage ? "../../demo/" : ""}editor/?lang=${language}&theme=light${chapter?.query ?? ""}`;
     const narrow = window.matchMedia?.("(max-width: 900px)");
     const POLL = 150;
-    const READY_DELAY = 900;
     const SPOT_PADDING = 4;
 
     const state = {
-        chapter: 0,
+        chapter: Math.max(
+            0,
+            chapters.findIndex((chapter) => chapter.id === params.get("chapter"))
+        ),
         step: 0,
         done: new Set(),
-        finished: false,
+        skipped: new Set(),
+        partial: new Set(),
+        error: false,
         active: false,
         preparing: false,
         settling: false
@@ -25,6 +34,8 @@
     // Bumped whenever a chapter starts or the tour stops, so a slower setup never touches a newer frame.
     let run = 0;
     let spotted = null;
+    let animation = 0;
+    let pendingSince = 0;
     const listened = new WeakSet();
 
     document.documentElement.lang = c.htmlLang;
@@ -40,37 +51,82 @@
         "tour-preparing": "tourPreparing",
         "mobile-hint": "mobileHint",
         "mobile-link": "mobileLink",
+        "load-editor": "loadEditor",
         "demo-language": "language"
     }))
         element(id).textContent = c[key];
-    element("demo-back").href = language === "en" ? "../en/" : "../";
-    element("mobile-link").href = language === "en" ? "../en/" : "../";
-    element("demo-language").href = `?lang=${language === "en" ? "zh" : "en"}`;
+    element("demo-back").href = home;
+    element("mobile-link").href = home + "#config";
     element("demo-editor").title = c.demoTitle;
+    element("demo-editor").parentElement.setAttribute("aria-label", c.simulation);
+    element("load-editor").hidden = false;
+    if (!chapters.length) {
+        document.body.classList.add("tour-unavailable");
+        element("mobile-hint").textContent = c.tourError;
+        element("load-editor").hidden = true;
+        return;
+    }
 
     const frame = () => element("demo-editor");
     const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
-    const env = {
-        sleep,
-        get shell() {
-            return frame().contentDocument;
-        },
-        get sidebar() {
-            return env.shell?.getElementById("sidebarFrame")?.contentDocument;
-        },
-        get chart() {
-            return env.shell?.getElementById("livewatchFrame")?.contentDocument;
-        },
-        async until(condition, timeout = 10000) {
-            const limit = Date.now() + timeout;
-            while (Date.now() < limit) {
-                if (condition(env)) return true;
-                await sleep(POLL);
+    // A late setup or action must never access the next chapter's documents.
+    let env;
+    function environment(token) {
+        const editor = frame();
+        return {
+            async sleep(ms) {
+                await sleep(ms);
+                if (token !== run) throw new Error("Tour restarted");
+            },
+            get shell() {
+                return editor.contentDocument;
+            },
+            get sidebar() {
+                return this.shell?.getElementById("sidebarFrame")?.contentDocument;
+            },
+            get chart() {
+                return this.shell?.getElementById("livewatchFrame")?.contentDocument;
+            },
+            async until(condition, timeout = 10000) {
+                const limit = Date.now() + timeout;
+                while (Date.now() < limit) {
+                    if (condition(this)) return;
+                    await this.sleep(POLL);
+                }
+                throw new Error("Tour condition timed out");
             }
-            return false;
+        };
+    }
+
+    async function bounded(action) {
+        let timeout;
+        try {
+            await Promise.race([
+                action(),
+                new Promise((_, reject) => {
+                    timeout = setTimeout(() => reject(new Error("Tour action timed out")), 15000);
+                })
+            ]);
+        } finally {
+            clearTimeout(timeout);
         }
-    };
+    }
+
+    function cancel() {
+        run++;
+        if (animation) cancelAnimationFrame(animation);
+        animation = 0;
+        spotted = null;
+        element("tour-spot").hidden = true;
+    }
+
+    function failed(token) {
+        if (token !== run) return;
+        cancel();
+        Object.assign(state, { error: true, preparing: false, settling: false });
+        draw(true);
+    }
 
     const replaceFrame = (src) => {
         // Replacing the frame discards all hosts, samples, pending debug starts and edited values.
@@ -88,24 +144,37 @@
     }
 
     function currentStep() {
-        if (!state.active || state.preparing || state.settling) return null;
+        if (!state.active || state.error || state.preparing || state.settling) return null;
         return chapters[state.chapter].steps[state.step] ?? null;
     }
 
-    async function completeStep(step) {
+    async function completeStep(step, skip = false) {
+        if (currentStep() !== step) return;
         const token = run;
+        state.settling = true;
         spotted = null;
-        state.step += 1;
-        const last = state.step >= chapters[state.chapter].steps.length;
-        if (last) {
-            state.done.add(state.chapter);
-            state.finished = state.done.size === chapters.length;
-        }
-        draw();
-        if (step.after) {
-            state.settling = true;
-            await step.after(env);
-            if (token === run) state.settling = false;
+        element("tour-spot").hidden = true;
+        try {
+            const after = skip ? step.skip : step.after;
+            if (after) await bounded(() => after.call(step, env));
+            if (token !== run) return;
+            const chapter = chapters[state.chapter];
+            if (skip) state.skipped.add(state.step);
+            state.step++;
+            // Omit dependent actions with their prerequisite. Never mark a skipped step as successful.
+            while (chapter.steps[state.step]?.requires?.some((index) => state.skipped.has(index))) {
+                state.skipped.add(state.step++);
+            }
+            if (state.step >= chapter.steps.length) {
+                state.done.add(state.chapter);
+                if (state.skipped.size) state.partial.add(state.chapter);
+                else state.partial.delete(state.chapter);
+            }
+            state.settling = false;
+            pendingSince = Date.now();
+            draw(skip || step.done === "read");
+        } catch {
+            failed(token);
         }
     }
 
@@ -113,13 +182,18 @@
         const step = currentStep();
         if (!step || typeof step.done !== "string") return;
         const wanted = { click: ["click"], input: ["input", "change"], enter: ["keydown"], hover: ["mouseover"] };
-        if (!wanted[step.done]?.includes(event.type)) return;
+        const sliderKey =
+            step.target === "#frequencyPreset" &&
+            event.type === "keydown" &&
+            /^(Arrow(Left|Right|Up|Down)|Home|End|PageUp|PageDown)$/.test(event.key);
+        if (!sliderKey && !wanted[step.done]?.includes(event.type)) return;
         if (step.done === "enter" && event.key !== "Enter") return;
         const target = targetOf(step);
         if (!target || event.target.ownerDocument !== target.ownerDocument || !target.contains(event.target)) return;
         // After the page's own handlers: a click may replace the very element the step was highlighting.
+        const token = run;
         setTimeout(() => {
-            if (currentStep() === step) completeStep(step);
+            if (token === run && currentStep() === step) completeStep(step);
         });
     }
 
@@ -155,26 +229,47 @@
         return right - left > 1 && bottom - top > 1 ? { left, top, right, bottom } : null;
     }
 
+    function canHit(target, box, step) {
+        const outer = element("editor-stage").getBoundingClientRect();
+        let x = outer.left + (box.left + box.right) / 2;
+        let y = outer.top + (box.top + box.bottom) / 2;
+        for (const parent of [
+            frame(),
+            step.frame === "shell"
+                ? null
+                : env.shell.getElementById(step.frame === "chart" ? "livewatchFrame" : "sidebarFrame")
+        ]) {
+            if (!parent) break;
+            if (parent.ownerDocument.elementFromPoint(x, y) !== parent) return false;
+            const rect = parent.getBoundingClientRect();
+            x -= rect.left;
+            y -= rect.top;
+        }
+        return target.contains(target.ownerDocument.elementFromPoint(x, y));
+    }
+
     function placeSpot() {
         const spot = element("tour-spot");
         const step = currentStep();
-        const target = step && targetOf(step);
+        const target = step && spotted === step && targetOf(step);
         // A disabled control ignores input, so it is not offered until it can be used.
         const box = target?.isConnected && !target.disabled ? boxOf(target, step) : null;
-        spot.hidden = !box;
-        if (box) {
+        spot.hidden = !box || !canHit(target, box, step);
+        if (!spot.hidden) {
+            pendingSince = Date.now();
             const width = box.right - box.left + SPOT_PADDING * 2;
             const height = box.bottom - box.top + SPOT_PADDING * 2;
             spot.style.width = `${width}px`;
             spot.style.height = `${height}px`;
             spot.style.transform = `translate(${box.left - SPOT_PADDING}px, ${box.top - SPOT_PADDING}px)`;
         }
-        if (state.active) requestAnimationFrame(placeSpot);
+        if (state.active && !state.error) animation = requestAnimationFrame(placeSpot);
     }
 
     function poll() {
         const step = currentStep();
         if (!step) return;
+        if (Date.now() - pendingSince > 12000 && !document.hidden) return failed(run);
         listen();
         const target = targetOf(step);
         if (target && spotted !== step) {
@@ -186,9 +281,16 @@
 
     function stepRow(step, index) {
         const [title, detail] = step[language];
-        const status = index < state.step ? "done" : index === state.step ? "current" : "";
+        const status = state.skipped.has(index)
+            ? "skipped"
+            : index < state.step
+              ? "done"
+              : index === state.step
+                ? "current"
+                : "";
         const row = document.createElement("li");
         row.className = `tour-step ${status}`;
+        if (state.skipped.has(index)) row.append(c.skipped + " · ");
         row.append(Object.assign(document.createElement("strong"), { textContent: title }));
         if (index === state.step) row.append(Object.assign(document.createElement("span"), { textContent: detail }));
         return row;
@@ -204,22 +306,35 @@
             control.addEventListener("click", action);
             row.append(control);
         };
+        if (state.error) {
+            row.append(Object.assign(document.createElement("p"), { textContent: c.tourError }));
+            button(c.retry, true, () => startChapter(state.chapter));
+            button(c.back, false, () => location.assign(home));
+            return row;
+        }
         if (state.step >= chapter.steps.length) {
-            const next = chapters.findIndex((_, index) => index > state.chapter && !state.done.has(index));
-            const message = next < 0 && state.finished ? c.tourAllDone : c.tourChapterDone;
+            const next = chapters
+                .map((_, offset) => (state.chapter + 1 + offset) % chapters.length)
+                .find((index) => !state.done.has(index));
+            const message = state.skipped.size
+                ? c.tourPartial
+                : next === undefined && !state.partial.size
+                  ? c.tourAllDone
+                  : c.tourChapterDone;
             row.append(Object.assign(document.createElement("p"), { textContent: message }));
-            if (next >= 0) button(c.tourNextChapter, true, () => startChapter(next));
-            else if (state.finished) button(c.tourExit, true, stopTour);
-            else button(c.tourNextChapter, true, () => startChapter(state.chapter + 1));
+            if (next === undefined) button(c.tourExit, true, stopTour);
+            else button(c.tourNextChapter, true, () => startChapter(next));
             return row;
         }
         const step = chapter.steps[state.step];
         if (step.done === "read") button(c.tourNext, true, () => completeStep(step));
-        else button(c.tourSkip, false, () => completeStep(step));
+        else button(c.tourSkip, false, () => completeStep(step, true));
         return row;
     }
 
-    function draw() {
+    function draw(focus = false) {
+        const chapter = chapters[state.chapter];
+        element("demo-language").href = prefix + (language === "en" ? "demo/" : "en/demo/") + "?chapter=" + chapter.id;
         const list = element("tour-chapters");
         list.replaceChildren();
         chapters.forEach((chapter, index) => {
@@ -231,7 +346,7 @@
             open.append(
                 Object.assign(document.createElement("span"), {
                     className: "number",
-                    textContent: state.done.has(index) ? "✓" : String(index + 1)
+                    textContent: state.partial.has(index) ? "–" : state.done.has(index) ? "✓" : String(index + 1)
                 }),
                 Object.assign(document.createElement("span"), { textContent: chapter.title[language] })
             );
@@ -249,55 +364,90 @@
         });
         document.body.classList.toggle("tour-on", state.active);
         document.body.classList.toggle("tour-preparing", state.active && state.preparing);
+        const current = list.querySelector(".current .tour-step.current");
+        const actions = list.querySelector(".tour-actions");
+        const message = state.error
+            ? c.tourError
+            : state.preparing
+              ? c.tourPreparing
+              : current?.textContent || actions?.querySelector("p")?.textContent || "";
+        element("tour-status").textContent = chapter.title[language] + " · " + message;
+        const target = state.error ? actions : current || actions;
+        if (state.active) {
+            target?.scrollIntoView?.({ block: "nearest" });
+            if (focus) {
+                target.tabIndex = -1;
+                target.focus({ preventScroll: true });
+            }
+        }
     }
 
-    async function ready(token) {
-        await env.until(() => env.sidebar?.getElementById("liveToggle") && env.chart?.getElementById("run"));
-        // The hosts answer the pages' first messages after their load events.
-        await sleep(READY_DELAY);
-        return token === run;
-    }
-
-    async function startChapter(index, { reuseFrame = false } = {}) {
-        const token = ++run;
+    async function startChapter(index) {
+        if (!chapters[index] || narrow?.matches) return;
+        cancel();
+        const token = run;
         const chapter = chapters[index];
-        Object.assign(state, { chapter: index, step: 0, active: true, preparing: true, settling: false });
-        spotted = null;
+        Object.assign(state, { chapter: index, step: 0, active: true, error: false, preparing: true, settling: false });
+        state.skipped.clear();
         draw();
-        requestAnimationFrame(placeSpot);
-        if (!reuseFrame) replaceFrame(source(chapter));
-        if (!(await ready(token))) return;
-        await chapter.setup?.(env);
-        await sleep(POLL);
-        if (token !== run) return;
-        state.preparing = false;
-        draw();
+        replaceFrame(source(chapter));
+        env = environment(token);
+        try {
+            await bounded(async () => {
+                const current = env;
+                await current.until(
+                    () => current.sidebar?.getElementById("liveToggle") && current.chart?.getElementById("run")
+                );
+                await current.until(
+                    () =>
+                        current.shell.readyState === "complete" &&
+                        current.chart.getElementById("vars")?.textContent.includes("g_motor_rpm") &&
+                        current.sidebar.querySelector(".av-watch")
+                );
+                await chapter.setup?.(current);
+                await current.sleep(POLL);
+            });
+            if (token !== run) return;
+            state.preparing = false;
+            pendingSince = Date.now();
+            draw(true);
+            poll();
+            animation = requestAnimationFrame(placeSpot);
+        } catch {
+            failed(token);
+        }
     }
 
     function stopTour() {
-        run += 1;
+        cancel();
         Object.assign(state, { active: false, preparing: false, settling: false });
         draw();
+        element("tour-resume").focus();
     }
 
     element("tour-exit").addEventListener("click", stopTour);
     element("tour-resume").addEventListener("click", () => startChapter(state.chapter));
     element("reset-demo").addEventListener("click", () => {
         state.done.clear();
-        state.finished = false;
-        if (narrow?.matches) {
-            replaceFrame(source());
-            return;
-        }
-        startChapter(0);
+        state.partial.clear();
+        if (narrow?.matches) replaceFrame(source());
+        else startChapter(0);
     });
-
+    element("load-editor").addEventListener("click", () => {
+        replaceFrame(source());
+        element("load-editor").hidden = true;
+        frame().parentElement.focus();
+    });
     setInterval(poll, POLL);
-    const loaded = frame().getAttribute("src") === source();
-    if (!narrow?.matches) startChapter(0, { reuseFrame: loaded });
-    else {
-        if (!loaded) replaceFrame(source());
-        draw();
-    }
-    narrow?.addEventListener("change", (event) => (event.matches ? stopTour() : startChapter(state.chapter)));
+    document.addEventListener("visibilitychange", () => {
+        pendingSince = Date.now();
+    });
+    if (!narrow?.matches) startChapter(state.chapter);
+    else draw();
+    narrow?.addEventListener("change", (event) => {
+        if (!event.matches) return startChapter(state.chapter);
+        stopTour();
+        frame().removeAttribute("src");
+        element("load-editor").hidden = false;
+    });
 })();

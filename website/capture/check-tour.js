@@ -4,11 +4,11 @@
 // Needs `node website/build.js` first and the same LIB as record.js:
 //   LIB=<dir with node_modules/playwright-core> node website/capture/check-tour.js [--lang=zh|en] [chapter...]
 const path = require("path");
-const { output } = require("../build");
-const { createSiteServer, base } = require("../serve");
+const { withSite } = require("./browser");
 const { chapters } = require("../tour-data");
 
-const { chromium } = require(path.join(process.env.LIB || ".", "node_modules/playwright-core"));
+const width = Number(process.env.TOUR_WIDTH || 1440);
+const height = Number(process.env.TOUR_HEIGHT || 900);
 const STEP_TIMEOUT = 15000;
 
 function frameOf(page, step) {
@@ -72,14 +72,17 @@ async function perform(page, step) {
 }
 
 async function walk(browser, url, lang, wanted) {
-    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, acceptDownloads: true });
+    const context = await browser.newContext({ viewport: { width, height }, acceptDownloads: true });
     const page = await context.newPage();
     const failures = [];
     page.on("pageerror", (error) => failures.push(error.message));
     page.on("console", (message) => {
         if (message.type() === "error") failures.push(message.text());
     });
-    await page.goto(`${url}demo/?lang=${lang}`);
+    await page.goto(url + (lang === "en" ? "en/" : ""));
+    await page.locator(".tour-link").click();
+    await page.waitForURL("**/demo/");
+    let completed = 0;
     for (const [index, chapter] of chapters.entries()) {
         if (wanted.length && !wanted.includes(chapter.id)) continue;
         if (index > 0) await page.locator(".tour-chapter").nth(index).locator("button").first().click();
@@ -97,36 +100,33 @@ async function walk(browser, url, lang, wanted) {
             } catch (error) {
                 failures.push(`${label}: ${error.message.split("\n")[0]}`);
                 if (process.env.TOUR_SHOTS) {
-                    const name = `${chapter.id}-${position + 1}.png`;
+                    const name = `${lang}-${width}x${height}-${chapter.id}-${position + 1}.png`;
                     await page.screenshot({ path: path.join(process.env.TOUR_SHOTS, name) });
                 }
-                const skip = page.locator(".tour-button", { hasText: /跳过|Skip/ });
-                if (await skip.count()) await skip.click();
+                break;
             }
-            await page.waitForTimeout(150);
+            completed++;
         }
         const finished = await page.locator(".tour-chapter.current.done").count();
         if (!finished) failures.push(`${lang} ${chapter.id}: not marked complete`);
-        console.log(`${lang} ${chapter.id}: ${chapter.steps.length} steps`);
+        if (await page.locator(".tour-step.skipped").count()) failures.push(`${lang} ${chapter.id}: skipped a step`);
+        console.log(`${lang} ${chapter.id}: ${completed} steps completed so far`);
     }
+    if (!wanted.length && (chapters.length !== 11 || completed !== 39))
+        failures.push(`${lang}: expected 11 chapters with 39 steps`);
     await context.close();
     return failures;
 }
 
-(async () => {
+withSite(async (browser, url) => {
     const options = process.argv.slice(2);
     const lang = options.find((option) => option.startsWith("--lang="))?.slice(7);
     const wanted = options.filter((option) => !option.startsWith("--"));
-    const server = createSiteServer(output);
-    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const browser = await chromium.launch();
-    const url = `http://127.0.0.1:${server.address().port}${base}`;
+    if (wanted.some((id) => !chapters.some((chapter) => chapter.id === id))) throw new Error("Unknown chapter");
     const failures = [];
     for (const language of lang ? [lang] : ["zh", "en"]) failures.push(...(await walk(browser, url, language, wanted)));
-    await browser.close();
-    server.close();
     if (failures.length) {
         console.error(failures.join("\n"));
         process.exitCode = 1;
     } else console.log("Tour walked without failures");
-})();
+});

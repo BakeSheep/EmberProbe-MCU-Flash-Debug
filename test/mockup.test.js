@@ -1329,7 +1329,6 @@ function shellBundle() {
     const scripts = [];
     const markup = fs
         .readFileSync(path.join(mockup, "shell/index.html"), "utf8")
-        .replace(/src="(?:sidebar|livewatch|rtt-panel)\.(?:zh|en)\.html"/g, 'src="about:blank"')
         .replace(/<script src="([^"]+)"><\/script>/g, (_match, name) => {
             if (name === "i18n.js") return "";
             const directory = name.startsWith("shell") ? "shell" : "mock";
@@ -1532,7 +1531,7 @@ async function testShell() {
             const contentWindow = frame.contentWindow;
             hostMessage(id, { type: "setLang", lang: "en" });
             assert.equal(frame.contentWindow, contentWindow, "language changes keep the frame alive");
-            assert.equal(frame.getAttribute("src"), "about:blank");
+            assert.equal(frame.getAttribute("src"), id.replace("Frame", ".zh.html"));
         }
         hostMessage("sidebarFrame", { type: "executeCommand", cmd: "mcu-vscode.openLiveWatch" });
         assert.ok(doc.querySelector('[data-tab="livewatch-2"].active'));
@@ -2038,6 +2037,8 @@ async function testServer() {
                 assert.equal(view.document.documentElement.lang, lang);
                 assert.equal(view.document.documentElement.dataset.mockTheme, theme);
                 if (lang === "en") {
+                    assert.equal(view.document.querySelector("#menubar button").textContent, "File");
+                    assert.equal(view.document.getElementById("rttFrame").getAttribute("title"), "RTT Terminal");
                     assert.ok(view.document.getElementById("sidebarFrame").src.endsWith("sidebar.en.html"));
                     assert.ok(view.document.getElementById("livewatchFrame").src.endsWith("livewatch.en.html"));
                 }

@@ -19,6 +19,7 @@ function buildSite() {
     fs.mkdirSync(path.join(output, "en"), { recursive: true });
     fs.mkdirSync(path.join(output, "install"), { recursive: true });
     fs.mkdirSync(path.join(output, "en/install"), { recursive: true });
+    fs.mkdirSync(path.join(output, "en/demo"), { recursive: true });
     fs.mkdirSync(path.join(output, "demo"), { recursive: true });
     fs.cpSync(path.join(root, "mockup/dist"), path.join(output, "demo/editor"), { recursive: true });
     fs.cpSync(path.join(__dirname, "assets"), path.join(output, "assets"), { recursive: true });
@@ -32,6 +33,7 @@ function buildSite() {
         );
     }
     fs.writeFileSync(path.join(output, "demo/index.html"), demoPage());
+    fs.writeFileSync(path.join(output, "en/demo/index.html"), demoPage("en"));
     fs.writeFileSync(path.join(output, ".nojekyll"), "");
     fs.writeFileSync(path.join(output, "robots.txt"), `User-agent: *\nAllow: /\nSitemap: ${origin}sitemap.xml\n`);
     fs.writeFileSync(

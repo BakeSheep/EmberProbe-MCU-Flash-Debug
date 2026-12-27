@@ -284,6 +284,7 @@
     }
 
     function showToast(text, iconName, duration = 4200) {
+        if (state.lang === "en") text = D.translate(text);
         var box = document.createElement("div");
         box.className = "toast" + (iconName === "error" ? " error" : "");
         box.innerHTML =
@@ -985,7 +986,14 @@
     function updateDebugToolbar() {
         $("debug-toolbar").classList.toggle("hidden", !state.debugActive);
         $("dbgContinue").innerHTML = icon(state.debugPaused ? "debug-continue" : "debug-pause");
-        $("dbgContinue").title = state.debugPaused ? "继续 (F5)" : "暂停 (F6)";
+        $("dbgContinue").title =
+            state.lang === "en"
+                ? state.debugPaused
+                    ? "Continue (F5)"
+                    : "Pause (F6)"
+                : state.debugPaused
+                  ? "继续 (F5)"
+                  : "暂停 (F6)";
         $("dbgContinue").setAttribute("aria-label", $("dbgContinue").title);
         $("dbgContinue").disabled = state.debugStopping || !!pauseTimer;
         const detach = state.debugKind === "attach";
@@ -1809,7 +1817,10 @@
         }).slice(0, 40);
         paletteIndex = Math.min(paletteIndex, Math.max(0, paletteItems.length - 1));
         if (!paletteItems.length) {
-            $("paletteList").innerHTML = '<div class="palette-empty">未找到匹配的命令</div>';
+            $("paletteList").innerHTML =
+                '<div class="palette-empty"> ' +
+                (state.lang === "en" ? "No matching commands" : "未找到匹配的命令") +
+                "</div>";
             return;
         }
         $("paletteList").innerHTML = paletteItems
@@ -2315,11 +2326,12 @@
         return page + "." + state.lang + ".html";
     }
 
+    $("sidebarFrame").src = frameSource("sidebar");
+    $("livewatchFrame").src = frameSource("livewatch");
+    $("rttFrame").src = frameSource("rtt-panel");
     if (state.lang === "en") {
-        $("sidebarFrame").src = frameSource("sidebar");
-        $("livewatchFrame").src = frameSource("livewatch");
         document.documentElement.lang = "en";
-        $("rttFrame").src = "rtt-panel.en.html";
+        document.title = "EmberProbe · VS Code simulation";
         TAB_META.livewatch.label = "Waveform #1";
         D.useEnglish();
     }

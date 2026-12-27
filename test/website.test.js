@@ -64,10 +64,15 @@ function testProductClaims() {
     };
     for (const platform of ["linux-x64", "win32-x64"]) {
         const archive = path.join(__dirname, "../resources", `openocd-${platform}.tar.gz`);
-        const files = require("child_process").execFileSync("tar", ["-tzf", archive], { encoding: "utf8" });
+        const files = new Set();
+        require("tar").list({
+            file: archive,
+            sync: true,
+            onReadEntry: (entry) => files.add(path.basename(entry.path))
+        });
         for (const [, family, series] of chipVendors) {
             const script = examples[family];
-            assert.ok(files.includes("/" + script + ".cfg"), script);
+            assert.ok(files.has(script + ".cfg"), script);
             assert.ok(
                 series.some((name) =>
                     name.toLowerCase().replaceAll(" ", "").startsWith(script.toLowerCase().replace(/x$/, ""))
@@ -89,7 +94,7 @@ function testPages() {
         assert.ok(doc.querySelector(".hero-card img").getAttribute("alt"), "the first image is described");
         const [install, marketplace] = doc.querySelectorAll(".hero-actions a:not([hidden])");
         const extensionId = `${publisher}.${name}`;
-        assert.equal(install.getAttribute("href"), `vscode:extension/${extensionId}`);
+        assert.equal(install.getAttribute("href"), "./install/");
         assert.equal(marketplace.href, `https://marketplace.visualstudio.com/items?itemName=${extensionId}`);
         assert.ok(doc.querySelector(".footer").textContent.includes("1.2.3-test"));
         assert.equal(doc.querySelectorAll("iframe").length, 0, "homepage does not load the editor");
@@ -804,10 +809,11 @@ function testInstallRedirect() {
             assert.equal(doc.documentElement.lang, content[lang].htmlLang);
             assert.equal(doc.querySelector('meta[name="robots"]').getAttribute("content"), "noindex");
             assert.equal(doc.querySelector('link[rel="canonical"]').href, pageUrl.href);
-            const noscript = doc.querySelector("noscript");
-            assert.ok(noscript);
-            assert.ok(noscript.innerHTML.includes('http-equiv="refresh"'));
-            assert.ok(noscript.innerHTML.includes(`vscode:extension/${extensionId}`));
+            assert.equal(doc.querySelector('meta[http-equiv="refresh"]'), null);
+            assert.equal(
+                doc.querySelector(".install-actions a:last-child").href,
+                "https://open-vsx.org/extension/BakeSheep/emberprobe"
+            );
 
             const open = doc.getElementById("install-open");
             assert.equal(open.getAttribute("href"), `vscode:extension/${extensionId}`);
@@ -817,7 +823,12 @@ function testInstallRedirect() {
 
             for (const element of doc.querySelectorAll("link[href], script[src], img[src], a[href]")) {
                 const raw = element.getAttribute("href") || element.getAttribute("src");
-                if (raw.startsWith("vscode:") || raw.startsWith("https://marketplace.visualstudio.com/")) continue;
+                if (
+                    raw.startsWith("https://open-vsx.org/") ||
+                    raw.startsWith("vscode:") ||
+                    raw.startsWith("https://marketplace.visualstudio.com/")
+                )
+                    continue;
                 const resolved = new URL(raw, pageUrl);
                 assert.equal(resolved.origin, baseOrigin.origin);
                 assert.ok(resolved.pathname.startsWith(baseOrigin.pathname), `${pagePath}: escapes base ${raw}`);

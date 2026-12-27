@@ -74,6 +74,7 @@
                     ]
                 },
                 {
+                    requires: [1],
                     target: "#connectedProbeList .probe-card:nth-child(2) .probe-card-main",
                     done: "click",
                     zh: ["选择探针", "本例使用 OpenOCD，只有一台探针时可自动选择。probe-rs 下载需手选带序列号的探针。"],
@@ -83,6 +84,7 @@
                     ]
                 },
                 {
+                    requires: [1],
                     target: "#connectedProbeList .probe-card:nth-child(2) select",
                     done: "input",
                     zh: ["切换 J-Link 驱动", "Windows 上的 J-Link 需要 WinUSB 驱动。原驱动会备份，可切回 SEGGER。"],
@@ -108,6 +110,7 @@
                 },
                 {
                     frame: "shell",
+                    requires: [0],
                     target: "#terminalBody",
                     done: (env) =>
                         /(Flash 容量|Flash size) 1024 kbytes/.test(
@@ -145,6 +148,7 @@
                 },
                 {
                     frame: "shell",
+                    requires: [1],
                     target: "#dbgContinue:has(.codicon-debug-continue)",
                     done: "click",
                     zh: ["继续运行", "目标运行到刚才设置的断点。"],
@@ -152,6 +156,7 @@
                 },
                 {
                     frame: "shell",
+                    requires: [1, 2],
                     target: "#dbgStepOver",
                     done: "click",
                     zh: ["单步跳过", "执行当前行，编辑器标出新的暂停位置。可在“运行和调试”视图查看变量和调用栈。"],
@@ -162,6 +167,7 @@
                 },
                 {
                     frame: "shell",
+                    requires: [1],
                     target: "#dbgStop",
                     done: "click",
                     after: async (env) => {
@@ -172,10 +178,14 @@
                     en: ["Stop", "Ends the debug session."]
                 },
                 {
+                    requires: [4],
                     target: command("attachDebug"),
                     done: "click",
                     zh: ["点击“不复位调试”", "核对 ELF。附加会暂停目标，不复位、不写入 Flash。"],
-                    en: ["Click Debug Without Reset", "Check the ELF. Attaching halts the target without resetting it or writing Flash."]
+                    en: [
+                        "Click Debug Without Reset",
+                        "Check the ELF. Attaching halts the target without resetting it or writing Flash."
+                    ]
                 }
             ]
         },
@@ -204,12 +214,14 @@
                     ]
                 },
                 {
+                    requires: [0],
                     target: '#availableVars .av-watch[data-selection-name="g_target_rpm"]',
                     done: "click",
                     zh: ["加入查看列表", "加入后在采样时显示 g_target_rpm 的当前值。"],
                     en: ["Add to the watch list", "The current value of g_target_rpm appears while sampling."]
                 },
                 {
+                    requires: [0],
                     target: '#availableVars .av-write[data-selection-name="g_target_rpm"]',
                     done: "click",
                     zh: ["加入写入列表", "写入列表提供输入框，数值型变量还提供步进和滑块。"],
@@ -225,6 +237,7 @@
                     en: ["Start sampling", "The sidebar targets 20 Hz and slows under load."]
                 },
                 {
+                    requires: [2],
                     target: '.write-row[data-reorder-key="g_target_rpm"] .write-input',
                     done: "enter",
                     zh: ["写入新值", "输入 2400 后按 Enter，写入后自动回读校验。"],
@@ -239,16 +252,22 @@
             id: "waveform",
             title: { zh: "波形与历史", en: "Waveforms and history" },
             query: "&unlimited=1",
-            setup(env) {
+            async setup(env) {
                 openSections(env, ["liveValuesSection"]);
                 setChartWindow(env, "10");
                 env.chart.getElementById("run").click();
                 normalize(env);
+                await env.until((e) => !e.chart.getElementById("chartEmpty").getClientRects().length);
             },
             steps: [
                 {
                     frame: "chart",
                     target: "#frequencyToggle",
+                    // The next step needs an open picker even when this explanation is skipped.
+                    skip(env) {
+                        if (env.chart.getElementById("frequencyPopup").hidden)
+                            env.chart.getElementById("frequencyToggle").click();
+                    },
                     done: "click",
                     zh: [
                         "打开采样率设置",
@@ -262,6 +281,18 @@
                 {
                     frame: "chart",
                     target: "#frequencyPreset",
+                    skip(env) {
+                        return this.after(env);
+                    },
+                    // Commit the drag before closing the picker. Keyboard changes commit immediately.
+                    async after(env) {
+                        await env.until(
+                            (e) => !e.chart.getElementById("frequencySlider").classList.contains("is-dragging")
+                        );
+                        if (!env.chart.getElementById("frequencyPopup").hidden)
+                            env.chart.getElementById("frequencyToggle").click();
+                        await env.until((e) => e.chart.getElementById("frequencyPopup").hidden);
+                    },
                     done: "input",
                     zh: [
                         "拖动滑块",
@@ -281,6 +312,7 @@
                 },
                 {
                     frame: "chart",
+                    requires: [2],
                     target: (doc) => doc.getElementById("chartFromRange").parentElement,
                     done: "input",
                     zh: ["回看历史", "拖动时间轴两端的手柄。时间轴覆盖整段会话。"],
@@ -298,6 +330,7 @@
                 },
                 {
                     frame: "chart",
+                    requires: [4],
                     target: "#exportApply",
                     done: "click",
                     zh: ["导出 CSV", "退出前请导出本次会话的采样点。退出时会删除临时归档。"],
@@ -336,6 +369,7 @@
                 },
                 {
                     frame: "shell",
+                    requires: [1],
                     target: "#dbgContinue:has(.codicon-debug-continue)",
                     done: "click",
                     after: (env) => showTab(env, "livewatch"),
@@ -344,6 +378,7 @@
                 },
                 {
                     frame: "shell",
+                    requires: [2],
                     target: "#dbgContinue",
                     done: "click",
                     after: (env) => env.until((e) => !e.shell.getElementById("dbgStepOver").disabled),
@@ -352,6 +387,7 @@
                 },
                 {
                     frame: "shell",
+                    requires: [3],
                     target: "#dbgStepOver",
                     done: "click",
                     zh: ["单步", "暂停时不连续采样，每次停下读取一份当前值。"],
@@ -380,6 +416,7 @@
                     en: ["Expand a peripheral", "Expand TIM2. Peripherals and registers come from the SVD file."]
                 },
                 {
+                    requires: [0],
                     target: (doc) =>
                         [...doc.querySelectorAll(".peripheral-register")]
                             .find((row) => /\bCR1\b/.test(row.textContent))
@@ -416,6 +453,7 @@
                     ]
                 },
                 {
+                    requires: [0],
                     target: ".rtos-task-row:nth-child(2) td:nth-child(2)",
                     done: "click",
                     zh: ["展开任务", "显示 TCB 地址、栈基址和栈使用量。"],
@@ -438,6 +476,7 @@
                     en: ["Refresh the usage", "Reads FLASH, RAM, and region usage from the map file."]
                 },
                 {
+                    requires: [0],
                     target: ".memory-region:nth-of-type(2)",
                     done: "hover",
                     zh: ["查看区域", "将光标移到内存区域上。"],
@@ -463,6 +502,7 @@
                     ]
                 },
                 {
+                    requires: [0],
                     target: "#chipMore summary",
                     done: "click",
                     zh: ["展开更多信息", "显示调试连接等其余字段。"],

@@ -9,5 +9,14 @@
     const mobile =
         /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || "") ||
         (window.matchMedia?.("(hover: none) and (pointer: coarse)").matches ?? false);
-    if (!mobile) link.click();
+    const store = document.querySelector(".install-actions a:nth-child(2)");
+    if (mobile) {
+        link.classList.remove("primary");
+        store.classList.add("primary");
+        link.before(store);
+        return;
+    }
+    const heading = document.querySelector("h1");
+    heading.textContent = heading.dataset.attempt;
+    link.click();
 })();

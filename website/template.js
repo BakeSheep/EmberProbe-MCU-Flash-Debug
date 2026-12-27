@@ -18,7 +18,7 @@ const MOTION_FLAG = `<script>if(!matchMedia("(prefers-reduced-motion: reduce)").
 
 function head(lang, prefix, demo = false) {
     const c = content[lang];
-    const canonical = origin + (demo ? "demo/" : lang === "en" ? "en/" : "");
+    const canonical = origin + (lang === "en" ? "en/" : "") + (demo ? "demo/" : "");
     const hero = `${prefix}assets/media/${heroImage.file}`;
     const preload = demo ? "" : `<link rel="preload" as="image" href="${hero}" fetchpriority="high">`;
     // Without motion.js nothing would reveal what the flag hides.
@@ -31,7 +31,7 @@ function head(lang, prefix, demo = false) {
 <meta name="theme-color" content="#ffffff"><link rel="icon" href="${prefix}assets/icon.png">
 <link rel="canonical" href="${canonical}">
 ${demo ? '<meta name="robots" content="noindex">' : `<link rel="alternate" hreflang="zh-CN" href="${origin}"><link rel="alternate" hreflang="en" href="${origin}en/"><link rel="alternate" hreflang="x-default" href="${origin}">`}
-<meta property="og:type" content="website"><meta property="og:title" content="${escape(c.title)}"><meta property="og:description" content="${escape(c.description)}"><meta property="og:url" content="${canonical}"><meta property="og:image" content="${origin}assets/media/og-${lang}.jpg"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name="twitter:card" content="summary_large_image">
+<meta property="og:type" content="website"><meta property="og:title" content="${escape(demo ? c.demoTitle : c.title)}"><meta property="og:description" content="${escape(c.description)}"><meta property="og:url" content="${canonical}"><meta property="og:image" content="${origin}assets/media/og-${lang}.jpg"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name="twitter:card" content="summary_large_image">
 <link rel="preload" as="font" type="font/woff2" href="${prefix}assets/fonts/inter.woff2" crossorigin>${preload}
 <link rel="stylesheet" href="${prefix}assets/site.css">${demo ? "" : MOTION_FLAG}${demo ? `<script src="${prefix}assets/tour-data.js" defer></script>` : ""}<script src="${prefix}assets/${demo ? "demo" : "site"}.js" defer></script>${motion}</head>`;
 }
@@ -266,13 +266,13 @@ function heroVisual(c, prefix) {
 function heroCopy(c, links, demo) {
     const letters = [..."EmberProbe"].map((letter, i) => `<span style="--i:${i}">${letter}</span>`).join("");
     return `<div class="hero-copy"><h1><span class="visually-hidden">EmberProbe</span><span class="title-letters" aria-hidden="true">${letters}</span></h1><p class="subtitle" data-reveal style="--i:3">${escape(c.subtitle)}</p>
-<div class="hero-actions" data-reveal style="--i:5"><a class="button primary" href="${links.install}">${escape(c.install)}</a><a class="button" href="${links.marketplace}">${escape(c.marketplace)}</a><a class="button" href="${demo}" hidden>${c.tour}</a></div></div>`;
+<div class="hero-actions" data-reveal style="--i:5"><a class="button primary" href="./install/">${escape(c.install)}</a><a class="button" href="${links.marketplace}">${escape(c.marketplace)}</a><a href="${demo}" class="button tour-link">${c.tour}</a><a class="button clips-link" href="#config">${c.watchClips}</a></div><p class="media-note">${c.mediaNote}</p></div>`;
 }
 
 function home(lang, version) {
     const c = content[lang];
     const prefix = lang === "en" ? "../" : "./";
-    const demo = `${prefix}demo/?lang=${lang}`;
+    const demo = "./demo/";
     return `${head(lang, prefix)}<body>
 <a class="skip" href="#main">${c.skip}</a>
 <header class="header"><div class="wrap header-row"><a class="brand" href="${lang === "en" ? "./" : prefix}"><img src="${prefix}assets/icon.png" width="24" height="24" alt="">EmberProbe</a>
@@ -288,7 +288,7 @@ ${toolsChapter(c, prefix, lang)}
 </body></html>`;
 }
 
-// demo.js fills the page in for the language in the URL, so every language shares this one file.
+// Static language routes also work without script. Legacy ?lang links still work in demo.js.
 function demoPage(lang = "zh") {
     const c = content[lang];
     const names = [
@@ -308,7 +308,12 @@ function demoPage(lang = "zh") {
         "tourChapterDone",
         "tourAllDone",
         "mobileHint",
-        "mobileLink"
+        "mobileLink",
+        "loadEditor",
+        "tourError",
+        "retry",
+        "skipped",
+        "tourPartial"
     ];
     const translations = Object.fromEntries(
         Object.entries(content).map(([key, value]) => [
@@ -316,7 +321,9 @@ function demoPage(lang = "zh") {
             Object.fromEntries(names.map((name) => [name, value[name]]))
         ])
     );
-    return `${head(lang, "../", true)}<body class="demo-page" data-lang="${lang}"><header class="demo-header"><a class="brand" id="demo-back" href="${lang === "en" ? "../en/" : "../"}"><img src="../assets/icon.png" width="24" height="24" alt="">EmberProbe<span id="back-label">${c.back}</span></a><span id="simulation-label">${c.simulation}</span><div><button type="button" id="tour-resume">${c.tourResume}</button><a id="demo-language" href="?lang=${lang === "en" ? "zh" : "en"}">${c.language}</a><button type="button" id="reset-demo">${c.reset}</button></div></header><main><aside class="tour" aria-labelledby="tour-heading"><div class="tour-head"><h1 id="tour-heading">${c.tourTitle}</h1><button type="button" id="tour-exit">${c.tourExit}</button></div><ol id="tour-chapters"></ol></aside><div class="mobile-note"><p id="mobile-hint">${c.mobileHint}</p><a id="mobile-link" href="${lang === "en" ? "../en/" : "../"}">${c.mobileLink}</a></div><div class="editor-stage" id="editor-stage"><div class="editor-scroll"><iframe id="demo-editor" title="${c.demoTitle}" src="editor/?lang=${lang}&amp;theme=light" allow="clipboard-write"></iframe></div><div class="tour-layer" aria-hidden="true"><i id="tour-spot" hidden></i></div><p class="tour-wait" id="tour-preparing">${c.tourPreparing}</p></div><noscript>${c.noScript}</noscript></main><script type="application/json" id="demo-translations">${JSON.stringify(translations)}</script></body></html>`;
+    const prefix = lang === "en" ? "../../" : "../";
+    const alternate = lang === "en" ? "../../demo/" : "../en/demo/";
+    return `${head(lang, prefix, true)}<body class="demo-page" data-lang="${lang}"><header class="demo-header"><a class="brand" id="demo-back" href="../"><img src="${prefix}assets/icon.png" width="24" height="24" alt="">EmberProbe<span id="back-label">${c.back}</span></a><span id="simulation-label">${c.simulation}</span><div><button type="button" id="tour-resume">${c.tourResume}</button><a id="demo-language" href="${alternate}">${c.language}</a><button type="button" id="reset-demo">${c.reset}</button></div></header><main><aside class="tour" aria-labelledby="tour-heading"><div class="tour-head"><h1 id="tour-heading">${c.tourTitle}</h1><button type="button" id="tour-exit">${c.tourExit}</button></div><p class="visually-hidden" role="status" id="tour-status"></p><ol id="tour-chapters"></ol></aside><div class="mobile-note"><p id="mobile-hint">${c.mobileHint}</p><a id="mobile-link" href="../#config">${c.mobileLink}</a> <button id="load-editor" class="tour-button" hidden>${c.loadEditor}</button></div><div class="editor-stage" id="editor-stage"><div class="editor-scroll" role="region" aria-label="${c.simulation}" tabindex="0"><iframe id="demo-editor" title="${c.demoTitle}" allow="clipboard-write"></iframe></div><div class="tour-layer" aria-hidden="true"><i id="tour-spot" hidden></i></div><p class="tour-wait" id="tour-preparing">${c.tourPreparing}</p></div><noscript><style>.editor-stage,.demo-header button,.mobile-note{display:none!important}</style><p>${c.noScript} <a href="../#config">${c.mobileLink}</a> · <a href="${alternate}">${c.language}</a></p></noscript></main><script type="application/json" id="demo-translations">${JSON.stringify(translations)}</script></body></html>`;
 }
 
 function installPage(lang = "zh") {
@@ -333,11 +340,11 @@ function installPage(lang = "zh") {
 <link rel="canonical" href="${canonical}">
 <meta name="robots" content="noindex">
 <link rel="preload" as="font" type="font/woff2" href="${prefix}assets/fonts/inter.woff2" crossorigin>
-<link rel="stylesheet" href="${prefix}assets/site.css"><noscript><meta http-equiv="refresh" content="0;url=${escape(links.install)}"></noscript><script src="${prefix}assets/install.js" defer></script></head>
+<link rel="stylesheet" href="${prefix}assets/site.css"><script src="${prefix}assets/install.js" defer></script></head>
 <body class="install-page"><main class="install-card"><header class="install-top"><a class="brand" href="../"><img src="${prefix}assets/icon.png" width="24" height="24" alt="">EmberProbe</a><a class="install-lang" href="${switchHref}" lang="${switchLang}">${escape(c.language)}</a></header>
-<h1>${escape(c.installHeading)}</h1>
+<h1 data-attempt="${escape(c.installAttempt)}">${escape(c.installHeading)}</h1>
 <p class="install-lead">${escape(c.installLead)}</p>
-<div class="install-actions"><a id="install-open" class="button primary" href="${escape(links.install)}">${escape(c.install)}</a><a class="button" href="${links.marketplace}">${escape(c.marketplace)}</a></div>
+<div class="install-actions"><a id="install-open" class="button primary" href="${escape(links.install)}">${escape(c.install)}</a><a class="button" href="${links.marketplace}">${escape(c.marketplace)}</a><a class="button" href="${links.vsx}">Open VSX</a></div>
 <div class="install-command"><p>${escape(c.installCommandHint)}</p><code>ext install ${escape(extensionId)}</code></div>
 <p class="install-foot"><a href="../">${escape(c.back)}</a></p></main></body></html>`;
 }

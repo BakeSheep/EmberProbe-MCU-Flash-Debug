@@ -42,7 +42,9 @@ function python(args) {
 function build(source, name, weights, selection) {
     const temporary = path.join(os.tmpdir(), `emberprobe-${name}.ttf`);
     const file = path.join(output, `${name}.woff2`);
-    python(["fontTools.varLib.instancer", source, `wght=${weights}`, "-o", temporary, "-q"]);
+    // Discard unused glyphs before instancing the 30,000+ glyph CJK variable font.
+    python(["fontTools.subset", source, ...selection, "--layout-features=*", `--output-file=${temporary}`]);
+    python(["fontTools.varLib.instancer", temporary, `wght=${weights}`, "-o", temporary, "-q"]);
     python([
         "fontTools.subset",
         temporary,

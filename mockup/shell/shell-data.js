@@ -653,6 +653,98 @@
 
     // The English window: every Chinese string an English recording or tour shows.
     var ENGLISH = {
+        文件: "File",
+        编辑: "Edit",
+        选择: "Selection",
+        查看: "View",
+        转到: "Go",
+        运行: "Run",
+        帮助: "Help",
+        后退: "Back",
+        前进: "Forward",
+        搜索或运行命令: "Search or run a command",
+        切换主侧边栏: "Toggle Primary Side Bar",
+        切换面板: "Toggle Panel",
+        切换辅助侧边栏: "Toggle Secondary Side Bar",
+        自定义布局: "Customize Layout",
+        最小化: "Minimize",
+        最大化: "Maximize",
+        关闭: "Close",
+        搜索: "Search",
+        源代码管理: "Source Control",
+        扩展: "Extensions",
+        账户: "Accounts",
+        管理: "Manage",
+        新建文件: "New File",
+        新建文件夹: "New Folder",
+        刷新: "Refresh",
+        全部折叠: "Collapse All",
+        大纲: "Outline",
+        时间线: "Timeline",
+        替换: "Replace",
+        更多操作: "More Actions",
+        提交: "Commit",
+        图表: "Graph",
+        开始调试: "Start Debugging",
+        启动调试: "Start Debugging",
+        打开: "Open",
+        添加: "Add",
+        切换激活断点: "Toggle Breakpoints",
+        清除扩展搜索结果: "Clear Extensions Search",
+        禁用: "Disable",
+        卸载: "Uninstall",
+        切换版本: "Switch Version",
+        推荐: "Recommended",
+        侧边栏: "Side Bar",
+        拖动调整宽度: "Drag to resize",
+        拆分编辑器: "Split Editor",
+        实时变量查看: "Live Watch",
+        "搜索 RTT 终端": "Find in RTT Terminal",
+        "清除 RTT 输出": "Clear RTT Output",
+        新建终端: "New Terminal",
+        拆分终端: "Split Terminal",
+        最大化面板: "Maximize Panel",
+        关闭面板: "Close Panel",
+        辅助侧边栏: "Secondary Side Bar",
+        "没有打开的视图。": "No views are open.",
+        拖动调试工具栏: "Drag debug toolbar",
+        继续: "Continue",
+        暂停: "Pause",
+        单步跳过: "Step Over",
+        单步调试: "Step Into",
+        单步跳出: "Step Out",
+        重启: "Restart",
+        停止: "Stop",
+        打开远程窗口: "Open a Remote Window",
+        当前分支: "Current Branch",
+        同步更改: "Synchronize Changes",
+        "问题（0 个错误，2 个警告）": "problems (0 errors, 2 warnings)",
+        调试会话: "Debug Session",
+        通知: "Notifications",
+        输入命令名称: "Type a command",
+        确定: "OK",
+        主侧边栏: "Primary Side Bar",
+        面板: "Panel",
+        颜色主题: "Color Theme",
+        "深色现代 · Dark Modern": "Dark Modern",
+        "浅色现代 · Light Modern": "Light Modern",
+        首选项: "Preferences",
+        下载程序: "Flash firmware",
+        工作区设置: "Workspace Settings",
+        芯片诊断: "Chip Diagnostics",
+        "该文件未包含在复刻演示中：": "File unavailable in this simulation: ",
+        账户同步为演示占位: "Account sync is unavailable in the simulation.",
+        "菜单「": "Menu “",
+        "」为演示占位，请使用 Ctrl+Shift+P 命令面板": "” is simulated. Use the Command Palette (Ctrl+Shift+P).",
+        窗口控制为演示占位: "Window controls are simulated.",
+        "已提交：": "Committed: ",
+        请输入提交消息: "Enter a commit message",
+        "检测到 2 个问题（0 个错误，2 个警告）": "2 problems (0 errors, 2 warnings)",
+        "3 个文件中有 6 个结果": "6 results in 3 files",
+        "消息（按 Ctrl+Enter 提交）": "Message (Ctrl+Enter to commit)",
+        "STM32 烧录、DAP 调试、实时变量采样、SVD 外设查看与 FreeRTOS 任务分析":
+            "MCU flashing, debugging, live sampling, peripherals and FreeRTOS tasks",
+        "IntelliSense、调试与代码浏览": "IntelliSense, debugging and code navigation",
         "FOC 电机控制器演示": "FOC motor controller demo",
         "通过 EmberProbe 扩展可以实时观察下列全局变量、外设寄存器与 FreeRTOS 任务。":
             "Watch these globals, peripheral registers and FreeRTOS tasks live with EmberProbe.",
@@ -694,12 +786,21 @@
     }
 
     function useEnglish() {
+        for (const command of COMMANDS) {
+            command.title = translate(command.title);
+            command.category = translate(command.category || "");
+        }
         Object.keys(FILES).forEach(function (name) {
             FILES[name].content = translate(FILES[name].content);
         });
     }
 
     function translateDocument(root) {
+        for (const node of root.querySelectorAll("[title], [aria-label], [placeholder]")) {
+            for (const attr of ["title", "aria-label", "placeholder"]) {
+                if (node.hasAttribute(attr)) node.setAttribute(attr, translate(node.getAttribute(attr)));
+            }
+        }
         var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
         while (walker.nextNode()) walker.currentNode.textContent = translate(walker.currentNode.textContent);
     }
