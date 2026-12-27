@@ -444,7 +444,8 @@ function createQuickPickObject(windowApi) {
                             placeHolder: qp.placeholder,
                             canPickMany: qp.canSelectMany,
                             matchOnDescription: qp.matchOnDescription,
-                            matchOnDetail: qp.matchOnDetail
+                            matchOnDetail: qp.matchOnDetail,
+                            activeItem: qp.activeItems[0]
                         });
                         if (!open || disposed) break;
                         if (picked === undefined) {
@@ -498,6 +499,10 @@ function createVscodeShim(options = {}) {
     }
 
     const rpc = options.rpc || null;
+    const cancellations = new Map();
+    const unregisterCancel = rpc?.onNotification?.("ui.cancelProgress", (params) => {
+        cancellations.get(params?.id)?.();
+    });
     const webviewHost = options.webviewHost || null;
     const debugBridge = options.debugBridge || createMemoryDebugFallback();
     let workspaceFolders = (options.workspaceFolders || []).map((folder, index) => {
@@ -797,21 +802,31 @@ function createVscodeShim(options = {}) {
         showErrorMessage: (msg, ...rest) => showMessage("error", msg, ...rest),
         async showInputBox(inputOptions = {}) {
             if (!rpc) return undefined;
-            try {
-                const value = await rpc.request(
-                    "ui.showInputBox",
-                    {
-                        title: inputOptions.title || "",
-                        prompt: inputOptions.prompt || "",
-                        placeHolder: inputOptions.placeHolder || "",
-                        value: inputOptions.value || "",
-                        password: inputOptions.password === true
-                    },
-                    0
-                );
-                return typeof value === "string" ? value : undefined;
-            } catch {
-                return undefined;
+            const password = inputOptions.password === true;
+            let value = password ? "" : inputOptions.value || "";
+            let validation = "";
+            for (;;) {
+                try {
+                    value = await rpc.request(
+                        "ui.showInputBox",
+                        {
+                            title: inputOptions.title || "",
+                            prompt: inputOptions.prompt || "",
+                            placeHolder: inputOptions.placeHolder || "",
+                            value,
+                            password,
+                            validation
+                        },
+                        0
+                    );
+                } catch {
+                    return undefined;
+                }
+                if (typeof value !== "string") return undefined;
+                const error = await inputOptions.validateInput?.(value);
+                validation = typeof error === "string" ? error : error?.message || "";
+                if (!validation) return value;
+                if (password) value = "";
             }
         },
         async showQuickPick(itemsOrPromise, pickOptions = {}) {
@@ -828,7 +843,8 @@ function createVscodeShim(options = {}) {
                           label: String(item?.label || ""),
                           description: String(item?.description || ""),
                           detail: String(item?.detail || ""),
-                          picked: item?.picked === true
+                          picked: item?.picked === true,
+                          alwaysShow: item?.alwaysShow === true
                       }
             );
             try {
@@ -838,6 +854,7 @@ function createVscodeShim(options = {}) {
                         title: pickOptions.title || "",
                         placeHolder: pickOptions.placeHolder || "",
                         canPickMany: pickOptions.canPickMany === true,
+                        activeIndex: items.indexOf(pickOptions.activeItem),
                         items: serialized
                     },
                     0
@@ -908,24 +925,29 @@ function createVscodeShim(options = {}) {
             return { document: docOrUri };
         },
         async withProgress(progressOptions, task) {
-            const progressId = `prog-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-            if (rpc) {
-                rpc.notify("ui.progressStart", {
-                    id: progressId,
-                    title: progressOptions?.title || "",
-                    cancellable: progressOptions?.cancellable === true
+            const id = require("node:crypto").randomUUID();
+            const cancellable = progressOptions?.cancellable === true;
+            const cancelled = new EventEmitter();
+            const token = { isCancellationRequested: false, onCancellationRequested: cancelled.event };
+            if (cancellable) {
+                cancellations.set(id, () => {
+                    if (token.isCancellationRequested) return;
+                    token.isCancellationRequested = true;
+                    cancelled.fire();
                 });
             }
             const progress = {
                 report(value) {
-                    if (rpc) rpc.notify("ui.progressReport", { id: progressId, ...value });
+                    rpc?.notify("ui.progressReport", { id, message: value?.message, increment: value?.increment });
                 }
             };
-            const token = { isCancellationRequested: false, onCancellationRequested: () => new Disposable() };
             try {
+                rpc?.notify("ui.progressStart", { id, title: progressOptions?.title || "", cancellable });
                 return await task(progress, token);
             } finally {
-                if (rpc) rpc.notify("ui.progressEnd", { id: progressId });
+                cancellations.delete(id);
+                cancelled.dispose();
+                rpc?.notify("ui.progressEnd", { id });
             }
         },
         createOutputChannel(name) {
@@ -1097,6 +1119,8 @@ function createVscodeShim(options = {}) {
                 onDidChangeFolders.fire({ added: workspaceFolders, removed: previous });
             },
             dispose() {
+                unregisterCancel?.();
+                cancellations.clear();
                 onDidChangeConfig.dispose();
                 onDidChangeFolders.dispose();
                 onDidGrantTrust.dispose();

@@ -17,6 +17,7 @@ import com.intellij.openapi.application.PathManager
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
+import com.intellij.util.concurrency.AppExecutorUtil
 import java.io.BufferedWriter
 import java.io.File
 import java.io.OutputStreamWriter
@@ -41,6 +42,8 @@ class EmberProbeHostService(private val project: Project) : Disposable {
     private val requestHandlers = ConcurrentHashMap<String, RpcRequestHandler>()
     private val notificationHandlers = ConcurrentHashMap<String, CopyOnWriteArrayList<RpcNotificationHandler>>()
     private val readyListeners = CopyOnWriteArrayList<(SidecarProtocol.ReadyInfo) -> Unit>()
+    private val stoppedListeners = CopyOnWriteArrayList<() -> Unit>()
+    private val lifecycleExecutor = AppExecutorUtil.createBoundedApplicationPoolExecutor("EmberProbe startup", 1)
     private val uiBridge = IdeUiBridge(project, this)
     private var installed = false
     @Volatile private var startup = CompletableFuture<SidecarProtocol.ReadyInfo>()
@@ -84,6 +87,21 @@ class EmberProbeHostService(private val project: Project) : Disposable {
         return Disposable { readyListeners.remove(listener) }
     }
 
+    fun onStopped(listener: () -> Unit): Disposable {
+        stoppedListeners.add(listener)
+        return Disposable { stoppedListeners.remove(listener) }
+    }
+
+    private fun notifyStopped() {
+        for (listener in stoppedListeners) {
+            try {
+                listener()
+            } catch (ex: Exception) {
+                log.warn("Stop listener failed", ex)
+            }
+        }
+    }
+
     fun registerRequestHandler(method: String, handler: RpcRequestHandler) {
         requestHandlers[method] = handler
     }
@@ -96,38 +114,53 @@ class EmberProbeHostService(private val project: Project) : Disposable {
 
     fun isRunning(): Boolean = !disposed.get() && process?.isAlive == true && readyInfo != null
 
-    fun ensureStarted(): SidecarProtocol.ReadyInfo? {
-        synchronized(lifecycleLock) {
-            if (disposed.get() || project.isDisposed) return null
-            if (!TrustedProjects.isProjectTrusted(project) || project.basePath == null) {
-                stopInternal()
-                lastError = "Trust this project in CLion, then restart EmberProbe."
-                return null
+    // Node version checks, process launch and shutdown can all block. Serialize them
+    // off the EDT, including commands issued while a restart is being scheduled.
+    fun ensureStarted(restart: Boolean = false): CompletableFuture<SidecarProtocol.ReadyInfo> {
+        return CompletableFuture.supplyAsync({
+            synchronized(lifecycleLock) {
+                check(!disposed.get() && !project.isDisposed) { "Project closed" }
+                if (restart) {
+                    lastError = null
+                    stopInternal()
+                }
+                if (!TrustedProjects.isProjectTrusted(project) || project.basePath == null) {
+                    stopInternal()
+                    error("Trust this project in CLion, then restart EmberProbe.")
+                }
+                if (!installed) {
+                    uiBridge.install()
+                    CmakeBuildBridge(project, this).install()
+                    EmberProbeDebugManager.getInstance(project).install()
+                    ThemeBridge.install(project, this, this)
+                    installed = true
+                }
+                if (process?.isAlive != true || (startup.isDone && readyInfo == null)) {
+                    if (process != null) stopInternal()
+                    startup = CompletableFuture()
+                    startInternal()
+                    lastError?.let { startup.completeExceptionally(IllegalStateException(it)) }
+                }
+                startup.copy().orTimeout(30, TimeUnit.SECONDS)
             }
-            if (!installed) {
-                uiBridge.install()
-                CmakeBuildBridge(project, this).install()
-                EmberProbeDebugManager.getInstance(project).install()
-                ThemeBridge.install(project, this, this)
-                installed = true
-            }
-            val existing = process
-            if (existing != null && existing.isAlive) {
-                return readyInfo
-            }
-            if (existing != null) stopInternal()
-            startup = CompletableFuture()
-            startInternal()
-            lastError?.let { startup.completeExceptionally(IllegalStateException(it)) }
-            return readyInfo
-        }
+        }, lifecycleExecutor).thenCompose { it }
     }
 
     fun restart() {
-        synchronized(lifecycleLock) {
-            stopInternal()
-            ensureStarted()
+        ensureStarted(restart = true).whenComplete { _, failure ->
+            if (failure != null && !project.isDisposed && !disposed.get() && readyInfo == null) {
+                lastError = failure.cause?.message ?: failure.message ?: "Failed to restart EmberProbe"
+                notifyStopped()
+                notifyFailure(failure)
+            }
         }
+    }
+
+    private fun notifyFailure(failure: Throwable) {
+        if (project.isDisposed) return
+        NotificationGroupManager.getInstance().getNotificationGroup("EmberProbe")
+            .createNotification("EmberProbe", failure.cause?.message ?: failure.message ?: "Command failed", NotificationType.ERROR)
+            .notify(project)
     }
 
     fun sendRequest(method: String, params: Any? = null, timeoutSeconds: Long = 30): CompletableFuture<JsonElement?> {
@@ -150,23 +183,13 @@ class EmberProbeHostService(private val project: Project) : Disposable {
     }
 
     fun executeCommand(command: String, args: List<Any?> = emptyList()): CompletableFuture<JsonElement?> {
-        val (ready, error) = synchronized(lifecycleLock) {
-            ensureStarted()
-            startup to lastError
-        }
-        val result = if (error != null) CompletableFuture.failedFuture<JsonElement?>(IllegalStateException(error))
-        else ready.copy().orTimeout(30, TimeUnit.SECONDS).thenComposeAsync {
+        return ensureStarted().thenComposeAsync { info ->
             synchronized(lifecycleLock) {
-                check(ready === startup && isRunning() && TrustedProjects.isProjectTrusted(project)) { "Sidecar session changed" }
+                check(info === readyInfo && isRunning() && TrustedProjects.isProjectTrusted(project)) { "Sidecar session changed" }
                 sendRequest("host.executeCommand", mapOf("command" to command, "args" to args), 900)
             }
-        }
-        return result.whenComplete { _, failure ->
-            if (failure != null && !project.isDisposed) {
-                NotificationGroupManager.getInstance().getNotificationGroup("EmberProbe")
-                    .createNotification("EmberProbe", failure.message ?: "Command failed", NotificationType.ERROR)
-                    .notify(project)
-            }
+        }.whenComplete { _, failure ->
+            if (failure != null) notifyFailure(failure)
         }
     }
 
@@ -183,7 +206,9 @@ class EmberProbeHostService(private val project: Project) : Disposable {
         synchronized(lifecycleLock) {
             stopInternal()
         }
+        lifecycleExecutor.shutdown()
         uiBridge.dispose()
+        stoppedListeners.clear()
         readyListeners.clear()
         requestHandlers.clear()
         notificationHandlers.clear()
@@ -271,6 +296,7 @@ class EmberProbeHostService(private val project: Project) : Disposable {
             process = null
             readyInfo = null
             failAllPending("EmberProbe Sidecar stopped")
+            notifyStopped()
         }
     }
 
@@ -287,8 +313,10 @@ class EmberProbeHostService(private val project: Project) : Disposable {
             synchronized(lifecycleLock) {
                 if (process === proc) {
                     readyInfo = null
-                    startup.completeExceptionally(IllegalStateException("Sidecar exited"))
+                    lastError = "EmberProbe stopped unexpectedly. Restart the Sidecar to reconnect."
+                    startup.completeExceptionally(IllegalStateException(lastError))
                     failAllPending("EmberProbe Sidecar exited")
+                    notifyStopped()
                 }
             }
         }
@@ -319,8 +347,11 @@ class EmberProbeHostService(private val project: Project) : Disposable {
                 if (msg.method == "host.ready") {
                     val info = SidecarProtocol.parseReadyInfo(msg.params)
                     if (info != null) {
-                        readyInfo = info
-                        startup.complete(info)
+                        synchronized(lifecycleLock) {
+                            if (process !== proc || disposed.get()) return
+                            readyInfo = info
+                            startup.complete(info)
+                        }
                         for (listener in readyListeners) {
                             try {
                                 listener(info)

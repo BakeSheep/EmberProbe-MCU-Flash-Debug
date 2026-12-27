@@ -10,47 +10,30 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.wm.ToolWindow
 import com.intellij.openapi.wm.ToolWindowFactory
 import com.intellij.ui.content.ContentFactory
+import javax.swing.Icon
 
 class EmberProbeRttToolWindowFactory : ToolWindowFactory, DumbAware {
 
     override fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
         val host = EmberProbeHostService.getInstance(project)
         val browserView = EmberProbeBrowserView("Waiting for EmberProbe Sidecar...")
-
-        val ready = host.onReady { info ->
-            browserView.loadUrl(info.rttUrl)
-        }
-        val reload = host.onNotification("ui.reloadView") { params ->
-            if (params?.get("viewId")?.asString == "emberprobe.rttTerminal") {
-                browserView.reload()
+        val content = ContentFactory.getInstance().createContent(browserView.component, "", false)
+        content.setDisposer(browserView.connect(host, "emberprobe.rttTerminal"))
+        toolWindow.contentManager.addContent(content)
+        fun command(text: String, icon: Icon, id: String) = object : AnAction(text, text, icon), DumbAware {
+            override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
+            override fun actionPerformed(e: AnActionEvent) {
+                host.executeCommand("mcu-vscode.$id")
             }
         }
-
-        val content = ContentFactory.getInstance().createContent(browserView.component, "", false)
-        content.setDisposer {
-            ready.dispose()
-            reload.dispose()
-            browserView.dispose()
-        }
-        toolWindow.contentManager.addContent(content)
         toolWindow.setTitleActions(
             listOf(
-                object : AnAction("Find in RTT", "Search RTT terminal output", AllIcons.Actions.Find) {
-                    override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.EDT
-                    override fun actionPerformed(e: AnActionEvent) {
-                        host.executeCommand("mcu-vscode.rttFind")
-                    }
-                },
-                object : AnAction("Clear RTT", "Clear RTT terminal output", AllIcons.Actions.GC) {
-                    override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.EDT
-                    override fun actionPerformed(e: AnActionEvent) {
-                        host.executeCommand("mcu-vscode.rttClearTerminal")
-                    }
-                }
+                command("Select RTT Channels", AllIcons.Actions.ListFiles, "rttSelectChannels"),
+                command("Toggle RTT Timestamps", AllIcons.Actions.StopWatch, "rttToggleTimestamps"),
+                command("Toggle RTT Log Recording", AllIcons.Actions.MenuSaveall, "rttSaveLog"),
+                command("Find in RTT", AllIcons.Actions.Find, "rttFind"),
+                command("Clear RTT", AllIcons.Actions.GC, "rttClearTerminal")
             )
         )
-
-        host.ensureStarted()
-        host.lastError?.let { browserView.showStatus(it) }
     }
 }

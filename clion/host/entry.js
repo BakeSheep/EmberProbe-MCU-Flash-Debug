@@ -175,6 +175,9 @@ async function main() {
         const commandArgs = Array.isArray(params?.args) ? params.args : [];
         return vscode.commands.executeCommand(command, ...commandArgs);
     });
+    rpc.onNotification("host.viewVisibility", (params) => {
+        webviewHost.setVisibility(params?.viewId, params?.visible);
+    });
     rpc.onRequest("host.closePanel", async (params) => ({
         closed: webviewHost.closePanel(String(params?.viewId || ""))
     }));

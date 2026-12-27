@@ -526,6 +526,11 @@ class WebviewHostManager {
         return entry.handle;
     }
 
+    setVisibility(viewId, visible) {
+        if (typeof visible !== "boolean") return;
+        this._views.get(viewId)?.setVisibility(visible);
+    }
+
     closePanel(viewId) {
         const entry = this._views.get(viewId);
         if (!entry) return false;
@@ -605,8 +610,8 @@ class WebviewHostManager {
             viewId,
             viewType,
             webview,
-            active: true,
-            visible: true,
+            active: kind === "panel",
+            visible: kind === "panel",
             get title() {
                 return title;
             },
@@ -661,6 +666,13 @@ class WebviewHostManager {
             getState: () => state,
             setState: (next) => {
                 state = next && typeof next === "object" ? next : {};
+            },
+            setVisibility: (visible) => {
+                if (disposed || handle.visible === visible) return;
+                handle.visible = visible;
+                handle.active = visible;
+                if (kind === "panel") onDidChangeViewState.fire({ webviewPanel: handle });
+                else onDidChangeVisibility.fire();
             },
             emitMessage: (msg) => {
                 if (!disposed) onDidReceiveMessage.fire(msg);

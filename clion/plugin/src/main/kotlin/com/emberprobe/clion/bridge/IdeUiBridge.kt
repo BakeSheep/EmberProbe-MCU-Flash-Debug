@@ -25,6 +25,7 @@ import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.ui.DocumentAdapter
 import com.intellij.ui.SearchTextField
+import com.intellij.ui.components.JBCheckBox
 import com.intellij.ui.components.JBList
 import com.intellij.ui.components.JBScrollPane
 import java.awt.BorderLayout
@@ -52,6 +53,7 @@ class IdeUiBridge(
     private val disposables = mutableListOf<Disposable>()
 
     fun install() {
+        disposables += ProgressBridge(project, host).install()
         host.registerRequestHandler("ui.showMessage") { params -> handleShowMessage(params) }
         host.registerRequestHandler("ui.showInputBox") { params -> handleShowInputBox(params) }
         host.registerRequestHandler("ui.showQuickPick") { params -> handleShowQuickPick(params) }
@@ -64,6 +66,9 @@ class IdeUiBridge(
         host.registerRequestHandler("ui.saveAll") { handleSaveAll() }
         host.registerRequestHandler("ui.executeCommand") { params -> handleExecuteCommand(params) }
 
+        disposables += host.onStopped {
+            if (!project.isDisposed) project.getServiceIfCreated(LiveWatchEditorManager::class.java)?.closeAll()
+        }
         disposables += host.onNotification("ui.openPanel") { params ->
             val viewId = params?.get("viewId")?.asString ?: return@onNotification
             val title = params.get("title")?.asString ?: "Live Watch"
@@ -125,7 +130,9 @@ class IdeUiBridge(
                         "warning" -> Messages.getWarningIcon()
                         else -> Messages.getInformationIcon()
                     }
-                    val picked = Messages.showDialog(project, fullText, "EmberProbe", options, 0, icon)
+                    // Enter must not implicitly authorize a modal write or driver change.
+                    val defaultIndex = if (modal && items.isNotEmpty()) options.lastIndex else 0
+                    val picked = Messages.showDialog(project, fullText, "EmberProbe", options, defaultIndex, icon)
                     if (picked in items.indices) future.complete(items[picked])
                     else future.complete(null)
                 } else {
@@ -150,7 +157,10 @@ class IdeUiBridge(
     private fun handleShowInputBox(params: JsonObject?): CompletableFuture<Any?> {
         val future = CompletableFuture<Any?>()
         val title = params?.get("title")?.asString?.ifBlank { "EmberProbe" } ?: "EmberProbe"
-        val prompt = params?.get("prompt")?.asString?.ifBlank { params.get("placeHolder")?.asString } ?: ""
+        val prompt = listOf(
+            params?.get("validation")?.asString.orEmpty(),
+            params?.get("prompt")?.asString.orEmpty().ifBlank { params?.get("placeHolder")?.asString.orEmpty() }
+        ).filter { it.isNotBlank() }.joinToString("\n\n")
         val initial = params?.get("value")?.asString.orEmpty()
         val password = params?.get("password")?.asBoolean ?: false
 
@@ -169,43 +179,13 @@ class IdeUiBridge(
         return future
     }
 
-    private data class QuickPickEntry(
-        val index: Int,
-        val label: String,
-        val description: String,
-        val detail: String,
-        val display: String,
-        val searchText: String
-    ) {
-        override fun toString(): String = display
-    }
-
     private fun handleShowQuickPick(params: JsonObject?): CompletableFuture<Any?> {
         val future = CompletableFuture<Any?>()
         val title = params?.get("title")?.asString?.ifBlank { "EmberProbe" } ?: "EmberProbe"
         val placeHolder = params?.get("placeHolder")?.asString.orEmpty()
         val canPickMany = params?.get("canPickMany")?.asBoolean ?: false
-        val items = params?.getAsJsonArray("items")?.map { el ->
-            val obj = el.asJsonObject
-            val index = obj.get("index").asInt
-            val label = obj.get("label")?.asString.orEmpty()
-            val desc = obj.get("description")?.asString.orEmpty()
-            val detail = obj.get("detail")?.asString.orEmpty()
-            val parts = buildList {
-                add(label)
-                if (desc.isNotBlank()) add(desc)
-                if (detail.isNotBlank()) add(detail)
-            }
-            val display = parts.joinToString("  —  ")
-            QuickPickEntry(
-                index = index,
-                label = label,
-                description = desc,
-                detail = detail,
-                display = display,
-                searchText = "$label $desc $detail".lowercase()
-            )
-        } ?: emptyList()
+        val items = params?.getAsJsonArray("items")?.map { QuickPickEntry(it.asJsonObject) }.orEmpty()
+        val activeIndex = params?.get("activeIndex")?.asInt ?: -1
 
         ApplicationManager.getApplication().invokeLater {
             try {
@@ -214,14 +194,32 @@ class IdeUiBridge(
                     return@invokeLater
                 }
                 val listModel = DefaultListModel<QuickPickEntry>()
-                items.forEach { listModel.addElement(it) }
                 val list = JBList(listModel)
-                list.selectionMode = if (canPickMany) {
-                    ListSelectionModel.MULTIPLE_INTERVAL_SELECTION
-                } else {
-                    ListSelectionModel.SINGLE_SELECTION
+                list.selectionMode = ListSelectionModel.SINGLE_SELECTION
+                fun toggleSelection() {
+                    val item = list.selectedValue ?: return
+                    item.checked = !item.checked
+                    list.repaint()
                 }
-                list.selectedIndex = 0
+                if (canPickMany) {
+                    val checkbox = JBCheckBox().apply { isOpaque = true }
+                    list.setCellRenderer { source, item, _, selected, _ ->
+                        checkbox.apply {
+                            text = item.display
+                            isSelected = item.checked
+                            background = if (selected) source.selectionBackground else source.background
+                            foreground = if (selected) source.selectionForeground else source.foreground
+                        }
+                    }
+                    list.addKeyListener(object : KeyAdapter() {
+                        override fun keyPressed(e: KeyEvent) {
+                            if (e.keyCode == KeyEvent.VK_SPACE) {
+                                toggleSelection()
+                                e.consume()
+                            }
+                        }
+                    })
+                }
 
                 val searchField = SearchTextField(false)
                 if (placeHolder.isNotBlank()) {
@@ -231,14 +229,17 @@ class IdeUiBridge(
                 fun applyFilter() {
                     val query = searchField.text.trim().lowercase()
                     listModel.clear()
-                    val filtered = if (query.isEmpty()) items else items.filter { it.searchText.contains(query) }
+                    val filtered = items.filter { it.matches(query) }
                     filtered.forEach { listModel.addElement(it) }
                     if (!listModel.isEmpty) {
-                        list.selectedIndex = 0
-                        list.ensureIndexIsVisible(0)
+                        list.selectedIndex = if (query.isEmpty()) {
+                            filtered.indexOfFirst { it.index == activeIndex }.coerceAtLeast(0)
+                        } else 0
+                        list.ensureIndexIsVisible(list.selectedIndex)
                     }
                 }
 
+                applyFilter()
                 searchField.addDocumentListener(object : DocumentAdapter() {
                     override fun textChanged(e: DocumentEvent) {
                         applyFilter()
@@ -271,9 +272,11 @@ class IdeUiBridge(
                         this.title = title
                         list.addMouseListener(object : MouseAdapter() {
                             override fun mouseClicked(e: MouseEvent) {
-                                if (e.clickCount == 2 && list.selectedIndex >= 0) {
-                                    doOKAction()
-                                }
+                                val row = list.locationToIndex(e.point)
+                                if (row < 0 || !list.getCellBounds(row, row).contains(e.point) ||
+                                    e.button != MouseEvent.BUTTON1) return
+                                if (canPickMany && e.clickCount == 1) toggleSelection()
+                                if (!canPickMany && e.clickCount == 2) doOKAction()
                             }
                         })
                         init()
@@ -293,7 +296,7 @@ class IdeUiBridge(
                     return@invokeLater
                 }
                 if (canPickMany) {
-                    val selectedIndices = list.selectedValuesList.map { it.index }
+                    val selectedIndices = items.filter { it.checked }.map { it.index }
                     future.complete(selectedIndices)
                 } else {
                     future.complete(list.selectedValue?.index)
@@ -363,11 +366,15 @@ class IdeUiBridge(
 
         ApplicationManager.getApplication().invokeLater {
             try {
+                val extensions = params?.getAsJsonObject("filters")?.entrySet().orEmpty()
+                    .flatMap { it.value.asJsonArray.map { ext -> ext.asString.removePrefix("*.") } }
+                    .filter { it.matches(Regex("[a-zA-Z0-9]+")) }.distinct()
                 val descriptor = FileSaverDescriptor(title, "Choose destination file")
+                if (extensions.isNotEmpty()) descriptor.withExtensionFilter(title, *extensions.toTypedArray())
                 val wrapper = FileChooserFactory.getInstance().createSaveFileDialog(descriptor, project)
                 val baseFile = if (defaultPath.isNotBlank()) File(defaultPath) else null
                 val baseDir = baseFile?.parentFile?.let { LocalFileSystem.getInstance().findFileByIoFile(it) }
-                val result = wrapper.save(baseDir, baseFile?.name ?: "export.csv")
+                val result = wrapper.save(baseDir, baseFile?.name ?: "export." + (extensions.firstOrNull() ?: "csv"))
                 future.complete(result?.file?.absolutePath)
             } catch (ex: Exception) {
                 future.completeExceptionally(ex)

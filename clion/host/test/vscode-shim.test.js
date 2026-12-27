@@ -416,7 +416,89 @@ async function testDeploymentGlobalTrustAndController() {
     }
 }
 
+async function testIdeInteractions() {
+    await scenario("Validation retries preserve ordinary input, never echo passwords and respect cancel", async () => {
+        const attempts = [];
+        const answers = ["300", "2", "secret", null];
+        const rpc = {
+            request(method, params, timeout) {
+                assert.strictEqual(method, "ui.showInputBox");
+                assert.strictEqual(timeout, 0);
+                attempts.push(params);
+                return answers.shift();
+            }
+        };
+        const vscode = createVscodeShim({ rpc });
+        const validateInput = async (text) => (text === "2" ? null : "Invalid channel");
+        assert.strictEqual(await vscode.window.showInputBox({ validateInput }), "2");
+        assert.strictEqual(attempts[1].validation, "Invalid channel");
+        assert.strictEqual(attempts[1].value, "300");
+        assert.strictEqual(await vscode.window.showInputBox({ password: true, validateInput }), undefined);
+        assert.strictEqual(attempts[3].value, "");
+        vscode.__clion.dispose();
+    });
+
+    await scenario("RTT channel selections retain picked flags, custom entry and item identity", async () => {
+        const items = [{ label: "0" }, { label: "3", picked: true }, { label: "Other", alwaysShow: true }];
+        let request;
+        const rpc = {
+            request(method, params) {
+                request = params;
+                return [1, 2];
+            }
+        };
+        const vscode = createVscodeShim({ rpc });
+        const result = await vscode.window.showQuickPick(items, { canPickMany: true, activeItem: items[1] });
+        assert.strictEqual(request.items[1].picked, true);
+        assert.strictEqual(request.items[2].alwaysShow, true);
+        assert.strictEqual(request.activeIndex, 1);
+        assert.strictEqual(result[0], items[1]);
+        assert.strictEqual(result[1], items[2]);
+        vscode.__clion.dispose();
+    });
+
+    await scenario("Progress cancellation is scoped, idempotent and cleaned up on failure", async () => {
+        const input = new PassThrough();
+        const output = new PassThrough();
+        const rpc = new RpcConnection(input, output);
+        const ide = new RpcConnection(output, input);
+        const vscode = createVscodeShim({ rpc });
+        const updates = [];
+        const ended = [];
+        ide.onNotification("ui.progressStart", (params) => updates.push(params));
+        ide.onNotification("ui.progressReport", (params) => updates.push(params));
+        ide.onNotification("ui.progressEnd", ({ id }) => ended.push(id));
+        const cancel = (id) => ide.notify("ui.cancelProgress", { id });
+        let fired = 0;
+        await vscode.window.withProgress({ cancellable: true }, async (progress, first) => {
+            first.onCancellationRequested(() => fired++);
+            const id = updates[0].id;
+            progress.report({ id: "wrong", increment: 10, message: "Loading" });
+            assert.deepStrictEqual(updates[1], { id, increment: 10, message: "Loading" });
+            await assert.rejects(
+                vscode.window.withProgress({ cancellable: false }, (_, second) => {
+                    cancel(updates[2].id);
+                    assert.strictEqual(first.isCancellationRequested, false);
+                    cancel(id);
+                    cancel(id);
+                    assert.strictEqual(first.isCancellationRequested, true);
+                    assert.strictEqual(second.isCancellationRequested, false);
+                    throw new Error("test failure");
+                }),
+                /test failure/
+            );
+        });
+        cancel(updates[0].id);
+        assert.strictEqual(fired, 1);
+        assert.deepStrictEqual(ended, [updates[2].id, updates[0].id]);
+        vscode.__clion.dispose();
+        ide.close();
+        rpc.close();
+    });
+}
+
 async function run() {
+    await testIdeInteractions();
     await testFileMemento();
     await testRpcBidirectional();
     await testThemeDefaults();

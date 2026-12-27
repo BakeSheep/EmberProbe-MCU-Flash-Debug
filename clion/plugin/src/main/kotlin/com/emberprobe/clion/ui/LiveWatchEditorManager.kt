@@ -13,12 +13,10 @@ import com.intellij.openapi.fileEditor.FileEditorState
 import com.intellij.openapi.fileTypes.FileType
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.util.Key
 import com.intellij.openapi.util.UserDataHolderBase
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.testFramework.LightVirtualFile
 import java.beans.PropertyChangeListener
-import java.util.concurrent.ConcurrentHashMap
 import javax.swing.Icon
 import javax.swing.JComponent
 
@@ -44,7 +42,6 @@ class LiveWatchVirtualFile(
 }
 
 class LiveWatchFileEditor(
-    private val project: Project,
     private val virtualFile: LiveWatchVirtualFile
 ) : UserDataHolderBase(), FileEditor {
 
@@ -70,14 +67,13 @@ class LiveWatchFileEditor(
 
     override fun dispose() {
         browserView.dispose()
-        LiveWatchEditorManager.getInstance(project).onEditorDisposed(virtualFile.viewId)
     }
 }
 
 class LiveWatchFileEditorProvider : FileEditorProvider, DumbAware {
     override fun accept(project: Project, file: VirtualFile): Boolean = file is LiveWatchVirtualFile
     override fun createEditor(project: Project, file: VirtualFile): FileEditor =
-        LiveWatchFileEditor(project, file as LiveWatchVirtualFile)
+        LiveWatchFileEditor(file as LiveWatchVirtualFile)
     override fun getEditorTypeId(): String = "emberprobe-live-watch"
     override fun getPolicy(): FileEditorPolicy = FileEditorPolicy.HIDE_DEFAULT_EDITOR
 }
@@ -85,15 +81,24 @@ class LiveWatchFileEditorProvider : FileEditorProvider, DumbAware {
 @Service(Service.Level.PROJECT)
 class LiveWatchEditorManager(private val project: Project) : Disposable {
 
-    private val files = ConcurrentHashMap<String, LiveWatchVirtualFile>()
+    // Serialize all panel events on the EDT. The Sidecar can send title, close
+    // and reveal immediately after open, before CLion has created the editor.
+    private val files = mutableMapOf<String, LiveWatchVirtualFile>()
+
+    private fun onEdt(action: (FileEditorManager) -> Unit) {
+        ApplicationManager.getApplication().invokeLater {
+            if (!project.isDisposed) action(FileEditorManager.getInstance(project))
+        }
+    }
 
     init {
         project.messageBus.connect(this).subscribe(
             FileEditorManagerListener.FILE_EDITOR_MANAGER,
             object : FileEditorManagerListener {
                 override fun fileClosed(source: FileEditorManager, file: VirtualFile) {
-                    if (file is LiveWatchVirtualFile) {
-                        files.remove(file.viewId)
+                    if (file !is LiveWatchVirtualFile || project.isDisposed) return
+                    // A split editor or an IDE-initiated close must not tear down a replacement panel.
+                    if (!source.isFileOpen(file) && files.remove(file.viewId, file)) {
                         EmberProbeHostService.getInstance(project).closePanel(file.viewId)
                     }
                 }
@@ -101,49 +106,35 @@ class LiveWatchEditorManager(private val project: Project) : Disposable {
         )
     }
 
-    fun openPanel(viewId: String, title: String, url: String) {
-        ApplicationManager.getApplication().invokeLater {
-            val file = files.computeIfAbsent(viewId) { LiveWatchVirtualFile(viewId, title, url) }
-            file.panelTitle = title
-            FileEditorManager.getInstance(project).openFile(file, true)
-        }
-    }
-
-    fun updateTitle(viewId: String, title: String) {
-        val file = files[viewId] ?: return
+    fun openPanel(viewId: String, title: String, url: String) = onEdt { manager ->
+        val file = files.getOrPut(viewId) { LiveWatchVirtualFile(viewId, title, url) }
         file.panelTitle = title
-        ApplicationManager.getApplication().invokeLater {
-            val mgr = FileEditorManager.getInstance(project)
-            mgr.updateFilePresentation(file)
-        }
+        manager.openFile(file, true)
     }
 
-    fun closePanel(viewId: String) {
-        val file = files.remove(viewId) ?: return
-        ApplicationManager.getApplication().invokeLater {
-            FileEditorManager.getInstance(project).closeFile(file)
-        }
+    fun updateTitle(viewId: String, title: String) = onEdt { manager ->
+        val file = files[viewId] ?: return@onEdt
+        file.panelTitle = title
+        manager.updateFilePresentation(file)
     }
 
-    fun revealPanel(viewId: String) {
-        val file = files[viewId] ?: return
-        ApplicationManager.getApplication().invokeLater {
-            FileEditorManager.getInstance(project).openFile(file, true)
-        }
+    fun closePanel(viewId: String) = onEdt { manager ->
+        files.remove(viewId)?.let { manager.closeFile(it) }
     }
 
-    fun reloadPanel(viewId: String) {
-        val file = files[viewId] ?: return
-        ApplicationManager.getApplication().invokeLater {
-            val editors = FileEditorManager.getInstance(project).getEditors(file)
-            for (editor in editors) {
-                (editor as? LiveWatchFileEditor)?.reload()
-            }
-        }
+    fun closeAll() = onEdt { manager ->
+        val closing = files.values.toList()
+        files.clear()
+        for (file in closing) manager.closeFile(file)
     }
 
-    internal fun onEditorDisposed(viewId: String) {
-        files.remove(viewId)
+    fun revealPanel(viewId: String) = onEdt { manager ->
+        files[viewId]?.let { manager.openFile(it, true) }
+    }
+
+    fun reloadPanel(viewId: String) = onEdt { manager ->
+        val file = files[viewId] ?: return@onEdt
+        for (editor in manager.getEditors(file)) (editor as? LiveWatchFileEditor)?.reload()
     }
 
     override fun dispose() {
@@ -151,7 +142,6 @@ class LiveWatchEditorManager(private val project: Project) : Disposable {
     }
 
     companion object {
-        val PANEL_KEY: Key<String> = Key.create("emberprobe.liveWatch.panelId")
         fun getInstance(project: Project): LiveWatchEditorManager =
             project.getService(LiveWatchEditorManager::class.java)
     }

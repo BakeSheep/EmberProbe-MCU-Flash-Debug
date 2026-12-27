@@ -2,6 +2,7 @@
 
 const { EventEmitter } = require("events");
 const { scenario } = require("../../../test/helpers/scenario");
+const { FakeClock } = require("../../../test/helpers/fake-clock");
 const { waitFor } = require("../../../test/helpers/wait");
 const assert = require("assert");
 const crypto = require("crypto");
@@ -189,6 +190,19 @@ async function run() {
         ext = require(path.join(REPO_ROOT, "src", "extension.js"));
         await ext.activate(context);
 
+        await scenario("Hidden tool windows do not start visible and only emit actual transitions", () => {
+            const id = "test.visibility";
+            webviewHost.registerViewProvider(id, { resolveWebviewView() {} });
+            const view = webviewHost.resolveView(id);
+            const seen = [];
+            view.onDidChangeVisibility(() => seen.push(view.visible));
+            assert.strictEqual(view.visible, false);
+            for (const value of ["true", true, true, false]) webviewHost.setVisibility(id, value);
+            view.dispose();
+            webviewHost.setVisibility(id, true);
+            assert.deepStrictEqual(seen, [true, false]);
+        });
+
         // Auth & 404 guards.
         const badToken = await httpGet(`${webviewHost.origin}/views/mcu-vscode.mainView?token=wrong`);
         assert.strictEqual(badToken.status, 403);
@@ -335,6 +349,57 @@ async function run() {
         assert.strictEqual(flushed.kind, "message");
         assert.strictEqual(flushed.data.type, "svdStatus");
         assert.strictEqual(flushed.data.state, "configured");
+
+        await scenario("Reconnect keeps UI state and initialization but never replays user commands", async () => {
+            const clock = new FakeClock();
+            const sent = [];
+            let socket;
+            let offline = false;
+            const sandbox = {
+                setTimeout: clock.schedule,
+                clearTimeout: clock.cancel,
+                window: { __EMBERPROBE_CLION__: { wsUrl: "ws://example.invalid" }, addEventListener() {} },
+                document: {
+                    readyState: "complete",
+                    documentElement: { lang: "zh-CN" },
+                    body: { appendChild() {} },
+                    createElement: () => ({
+                        addEventListener() {},
+                        setAttribute() {},
+                        showModal() { offline = true; },
+                        close() { offline = false; },
+                        remove() {}
+                    })
+                },
+                WebSocket: class extends EventEmitter {
+                    static OPEN = 1;
+                    constructor() {
+                        super();
+                        this.readyState = 0;
+                        socket = this;
+                    }
+                    addEventListener(type, fn) { this.on(type, fn); }
+                    send(text) { sent.push(JSON.parse(text)); }
+                }
+            };
+            vm.runInNewContext(fs.readFileSync(path.join(__dirname, "..", "prelude.js"), "utf8"), sandbox);
+            const api = sandbox.window.acquireVsCodeApi();
+            api.postMessage({ type: "ready" });
+            socket.readyState = 1;
+            socket.emit("open");
+            assert.deepStrictEqual(sent.shift(), { kind: "message", data: { type: "ready" } });
+            socket.readyState = 3;
+            socket.emit("close");
+            assert.ok(offline);
+            api.setState({ zoom: 1 });
+            api.postMessage({ type: "command", command: "mcu-vscode.download" });
+            api.setState({ zoom: 2 });
+            await clock.advance(500);
+            socket.readyState = 1;
+            socket.emit("open");
+            assert.ok(!offline);
+            assert.deepStrictEqual(sent, [{ kind: "state", data: { zoom: 2 } }]);
+        });
 
         // Verify binary WebSocket framing preserves packed chart viewport TypedArrays end-to-end through prelude.js.
         await new Promise((resolve, reject) => {

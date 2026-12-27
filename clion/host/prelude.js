@@ -3,7 +3,10 @@
 
     var cfg = window.__EMBERPROBE_CLION__ || {};
     var persisted = cfg.state && typeof cfg.state === "object" ? cfg.state : {};
-    var outgoingQueue = [];
+    // Only replay initialization and the most recent UI state. A command issued
+    // without a connection must never execute later against a different target.
+    var outgoingQueue = new Map();
+    var offlineDialog = null;
     var pendingDomMessages = [];
     var ws = null;
     var closed = false;
@@ -49,15 +52,37 @@
         if (ws && ws.readyState === WebSocket.OPEN) {
             ws.send(payload);
         } else if (!closed) {
-            if (outgoingQueue.length > 512) outgoingQueue.shift();
-            outgoingQueue.push(payload);
+            if (envelope.kind === "state") outgoingQueue.set("state", payload);
+            else if (["ready", "initCheck", "samplingArchiveInfo"].includes(envelope.data?.type)) {
+                outgoingQueue.set(envelope.data.type, payload);
+            }
         }
     }
 
     function flushQueue() {
-        while (ws && ws.readyState === WebSocket.OPEN && outgoingQueue.length) {
-            ws.send(outgoingQueue.shift());
+        for (var [key, payload] of outgoingQueue) {
+            if (!ws || ws.readyState !== WebSocket.OPEN) break;
+            ws.send(payload);
+            outgoingQueue.delete(key);
         }
+    }
+
+    function showOffline() {
+        if (closed || offlineDialog || ws?.readyState === WebSocket.OPEN) return;
+        if (!document.body) {
+            document.addEventListener("DOMContentLoaded", showOffline, { once: true });
+            return;
+        }
+        offlineDialog = document.createElement("dialog");
+        offlineDialog.setAttribute("role", "alertdialog");
+        offlineDialog.textContent = document.documentElement.lang?.startsWith("zh")
+            ? "连接已断开，正在重新连接。断开期间的操作不会自动执行。"
+            : "Reconnecting to EmberProbe… Commands issued while disconnected will not run.";
+        offlineDialog.addEventListener("cancel", function (event) {
+            event.preventDefault();
+        });
+        document.body.appendChild(offlineDialog);
+        offlineDialog.showModal();
     }
 
     var BINARY_CTORS = {
@@ -147,6 +172,11 @@
             return;
         }
         ws.addEventListener("open", function () {
+            if (offlineDialog) {
+                offlineDialog.close();
+                offlineDialog.remove();
+                offlineDialog = null;
+            }
             flushQueue();
         });
         ws.addEventListener("message", function (event) {
@@ -184,6 +214,7 @@
 
     function scheduleReconnect() {
         if (reconnectTimer || closed) return;
+        showOffline();
         reconnectTimer = setTimeout(function () {
             reconnectTimer = null;
             connect();

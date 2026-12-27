@@ -1,5 +1,6 @@
 package com.emberprobe.clion.ui
 
+import com.emberprobe.clion.host.EmberProbeHostService
 import com.intellij.ide.BrowserUtil
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
@@ -11,6 +12,8 @@ import org.cef.browser.CefFrame
 import org.cef.handler.CefRequestHandlerAdapter
 import org.cef.network.CefRequest
 import java.awt.BorderLayout
+import java.awt.event.HierarchyEvent
+import java.awt.event.HierarchyListener
 import javax.swing.JComponent
 import javax.swing.JPanel
 import javax.swing.SwingConstants
@@ -43,6 +46,7 @@ class EmberProbeBrowserView(initialMessage: String = "Starting EmberProbe...") :
             }, jbCef.cefBrowser)
             browser = jbCef
             container.add(jbCef.component, BorderLayout.CENTER)
+            displayStatus(initialMessage)
         } else {
             statusLabel.text = "JCEF is not available in this IDE runtime. EmberProbe views require JCEF."
             container.add(statusLabel, BorderLayout.CENTER)
@@ -53,34 +57,66 @@ class EmberProbeBrowserView(initialMessage: String = "Starting EmberProbe...") :
         get() = container
 
     fun loadUrl(url: String) {
+        if (currentUrl == url) return
         currentUrl = url
-        ApplicationManager.getApplication().invokeLater {
-            browser?.loadURL(url)
-        }
+        browser?.loadURL(url)
     }
 
     fun reload() {
-        val url = currentUrl ?: return
         ApplicationManager.getApplication().invokeLater {
-            val b = browser
-            if (b != null) {
-                b.cefBrowser.reloadIgnoreCache()
-            } else {
-                statusLabel.text = "Reload requested: $url"
-            }
+            if (currentUrl != null) browser?.cefBrowser?.reloadIgnoreCache()
         }
     }
 
-    fun showStatus(message: String) {
-        ApplicationManager.getApplication().invokeLater {
-            if (browser == null) {
-                statusLabel.text = message
-            } else {
-                browser?.loadHTML(
-                    """<!doctype html><html><body style="font-family:sans-serif;padding:16px;color:#888;">${escapeHtml(message)}</body></html>"""
-                )
+    fun connect(host: EmberProbeHostService, viewId: String): Disposable {
+        fun reportVisibility() {
+            if (host.isRunning()) {
+                host.sendNotification("host.viewVisibility", mapOf("viewId" to viewId, "visible" to container.isShowing))
             }
         }
+        val visibility = HierarchyListener { event ->
+            if (event.changeFlags and HierarchyEvent.SHOWING_CHANGED.toLong() != 0L) reportVisibility()
+        }
+        container.addHierarchyListener(visibility)
+        val ready = host.onReady { info ->
+            ApplicationManager.getApplication().invokeLater {
+                if (info === host.readyInfo && browser != null) {
+                    reportVisibility()
+                    loadUrl(if (viewId == "emberprobe.rttTerminal") info.rttUrl else info.sidebarUrl)
+                }
+            }
+        }
+        val reload = host.onNotification("ui.reloadView") { params ->
+            if (params?.get("viewId")?.asString == viewId) reload()
+        }
+        val stopped = host.onStopped {
+            ApplicationManager.getApplication().invokeLater {
+                if (host.readyInfo == null) displayStatus(host.lastError ?: "Restarting EmberProbe…")
+            }
+        }
+        host.ensureStarted().whenComplete { _, error ->
+            if (error != null) ApplicationManager.getApplication().invokeLater {
+                if (host.readyInfo == null) {
+                    displayStatus(error.cause?.message ?: error.message ?: "EmberProbe did not start. Restart the Sidecar.")
+                }
+            }
+        }
+        return Disposable {
+            container.removeHierarchyListener(visibility)
+            if (host.isRunning()) host.sendNotification("host.viewVisibility", mapOf("viewId" to viewId, "visible" to false))
+            ready.dispose()
+            reload.dispose()
+            stopped.dispose()
+            dispose()
+        }
+    }
+
+    private fun displayStatus(message: String) {
+        currentUrl = null
+        browser?.loadHTML(
+            """<!doctype html><html><head><meta name="color-scheme" content="light dark"></head>
+                <body style="font-family:sans-serif;padding:16px;overflow-wrap:anywhere;">${escapeHtml(message)}</body></html>"""
+        )
     }
 
     override fun dispose() {

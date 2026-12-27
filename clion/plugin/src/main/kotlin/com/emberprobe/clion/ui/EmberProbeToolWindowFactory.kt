@@ -16,20 +16,8 @@ class EmberProbeToolWindowFactory : ToolWindowFactory, DumbAware {
     override fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
         val host = EmberProbeHostService.getInstance(project)
         val browserView = EmberProbeBrowserView("Starting EmberProbe Sidecar...")
-
-        val reload = host.onNotification("ui.reloadView") { params ->
-            if (params?.get("viewId")?.asString == "mcu-vscode.mainView") browserView.reload()
-        }
-        val ready = host.onReady { info ->
-            browserView.loadUrl(info.sidebarUrl)
-        }
-
         val content = ContentFactory.getInstance().createContent(browserView.component, "", false)
-        content.setDisposer {
-            ready.dispose()
-            reload.dispose()
-            browserView.dispose()
-        }
+        content.setDisposer(browserView.connect(host, "mcu-vscode.mainView"))
         toolWindow.contentManager.addContent(content)
         toolWindow.setTitleActions(
             listOf(
@@ -47,8 +35,5 @@ class EmberProbeToolWindowFactory : ToolWindowFactory, DumbAware {
                 }
             )
         )
-
-        host.ensureStarted()
-        host.lastError?.let { browserView.showStatus(it) }
     }
 }
