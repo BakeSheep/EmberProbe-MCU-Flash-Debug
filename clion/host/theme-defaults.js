@@ -193,7 +193,23 @@ function buildThemeCss(kind = "dark", overrides = {}, extensionRoot = undefined)
     for (const [name, value] of merged.entries()) {
         lines.push(`--vscode-${name}: ${value};`);
     }
-    return `:root {\n${lines.map((line) => "  " + line).join("\n")}\n}\nbody {\n  color: var(--vscode-foreground);\n  background: var(--vscode-sideBar-background);\n  font-family: var(--vscode-font-family);\n  font-size: var(--vscode-font-size);\n}`;
+    return `:root {\n${lines.map((line) => "  " + line).join("\n")}\n}\nbody {\n  color: var(--vscode-foreground);\n  background: var(--vscode-sideBar-background);\n  font-family: var(--vscode-font-family);\n  font-size: var(--vscode-font-size);\n}
+dialog.emberprobe-clion-offline {
+  box-sizing: border-box;
+  width: min(340px, calc(100% - 32px));
+  padding: 14px 18px;
+  border: 1px solid var(--vscode-widget-border);
+  border-radius: 8px;
+  box-shadow: 0 6px 24px var(--vscode-widget-shadow);
+  background: var(--vscode-editorWidget-background);
+  color: var(--vscode-foreground);
+  font: inherit;
+  line-height: 1.5;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+dialog.emberprobe-clion-offline::first-line { font-weight: 600; line-height: 2; }
+dialog.emberprobe-clion-offline::backdrop { background: rgba(0, 0, 0, 0.42); }`;
 }
 
 module.exports = { buildThemeCss, normalizeVarName, BASE_DARK_VARS, BASE_LIGHT_VARS };

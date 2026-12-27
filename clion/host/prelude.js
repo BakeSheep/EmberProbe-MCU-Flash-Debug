@@ -75,9 +75,13 @@
         }
         offlineDialog = document.createElement("dialog");
         offlineDialog.setAttribute("role", "alertdialog");
-        offlineDialog.textContent = document.documentElement.lang?.startsWith("zh")
-            ? "连接已断开，正在重新连接。断开期间的操作不会自动执行。"
-            : "Reconnecting to EmberProbe… Commands issued while disconnected will not run.";
+        var chinese = document.documentElement.lang?.startsWith("zh");
+        var title = chinese ? "正在重新连接 EmberProbe…" : "Reconnecting to EmberProbe…";
+        offlineDialog.className = "emberprobe-clion-offline";
+        offlineDialog.setAttribute("aria-label", title);
+        offlineDialog.textContent = title + "\n" + (chinese
+            ? "断开期间的操作不会在重连后自动执行。"
+            : "Commands issued while disconnected will not run.");
         offlineDialog.addEventListener("cancel", function (event) {
             event.preventDefault();
         });
