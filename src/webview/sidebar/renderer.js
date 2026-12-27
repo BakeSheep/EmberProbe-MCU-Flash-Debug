@@ -729,7 +729,7 @@ function sbCompositeRow(sym, arrow, on) {
     );
     const ty = document.createElement("span");
     ty.className = "available-type";
-    ty.textContent = sym.typeName || t("lw.unknownType");
+    ty.textContent = ty.title = sym.typeName || t("lw.unknownType");
     row.append(wrap, ty);
     nm.onclick = () => {
         if (!sym.compositeLayout && !sym.runtimeLayout) return arrow.click();
@@ -763,7 +763,7 @@ function sbLeafRow(lf) {
     cell.appendChild(ln);
     const lty = document.createElement("span");
     lty.className = "available-type";
-    lty.textContent =
+    lty.textContent = lty.title =
         (lf.isPointer || lf.isReference ? lf.typeName : lf.type) || (lf.isComposite ? t("lw.compositeType") : "");
     lb.append(cell, lty);
     lb.onclick = () => sbToggle(leafEntry);
@@ -800,7 +800,7 @@ function sbScalarRow(sym, already) {
     cell.appendChild(n);
     const ty = document.createElement("span");
     ty.className = "available-type";
-    ty.textContent = sym.typeName || sym.watchType || t("sb.composite");
+    ty.textContent = ty.title = sym.typeName || sym.watchType || t("sb.composite");
     b.append(cell, ty);
     if (!noLayout) b.onclick = () => sbToggleAvailable(sym);
     return b;
@@ -943,9 +943,7 @@ function sbRenderComposite(item, box) {
     EmberProbeRuntime.renderVariableName(nm, valueTree.compositeTitle(item), item.name);
     const ty = document.createElement("span");
     ty.className = "sb-comp-type";
-    ty.textContent = valueTree.compositeType(item);
-    const sp = document.createElement("span");
-    sp.className = "sb-comp-sp";
+    ty.textContent = ty.title = valueTree.compositeType(item);
     const rm = document.createElement("button");
     rm.className = "watch-remove";
     rm.textContent = "\u2715";
@@ -958,7 +956,7 @@ function sbRenderComposite(item, box) {
         saveSideWatch();
         saveSbUi();
     };
-    head.append(arrow, nm, ty, sp, rm);
+    head.append(arrow, nm, ty, rm);
     const body = document.createElement("div");
     body.className = "sb-body";
     head.onclick = () => {

@@ -10,8 +10,6 @@ body {
     overflow: hidden;
     background: var(--vscode-panel-background, var(--vscode-editor-background));
     color: var(--vscode-foreground);
-    font-family: var(--vscode-font-family);
-    font-size: var(--vscode-font-size);
 }
 [hidden] {
     display: none !important;
@@ -27,6 +25,9 @@ body {
 }
 .tab {
     position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     padding: 3px 10px;
     border: 0;
     border-bottom: 1px solid transparent;
@@ -62,6 +63,7 @@ body {
 }
 
 .output-shell {
+    container: rtt-output / inline-size;
     position: relative;
     display: flex;
     flex: 1 1 auto;
@@ -71,6 +73,9 @@ body {
 }
 
 .search-bar {
+    --search-height: 22px;
+    box-sizing: border-box;
+    max-width: calc(100% - 24px);
     position: absolute;
     top: 4px;
     right: 16px;
@@ -86,9 +91,11 @@ body {
     box-shadow: 0 2px 8px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.36));
 }
 .search-bar input {
+    box-sizing: border-box;
+    height: var(--search-height);
     width: 170px;
-    min-width: 80px;
-    padding: 2px 6px;
+    min-width: 0;
+    padding: 0 6px;
     border: 1px solid var(--vscode-input-border, transparent);
     border-radius: 2px;
     background: var(--vscode-input-background, transparent);
@@ -106,7 +113,7 @@ body {
     min-width: 36px;
     padding: 0 4px;
     text-align: center;
-    font-size: 11px;
+    font-size: var(--ep-small);
     color: var(--vscode-descriptionForeground);
     white-space: nowrap;
 }
@@ -115,19 +122,34 @@ body {
 }
 .search-opt,
 .search-nav {
+    box-sizing: border-box;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     min-width: 22px;
-    height: 22px;
+    height: var(--search-height);
+    line-height: 1;
     padding: 0 4px;
     border: 1px solid transparent;
     border-radius: 3px;
     background: transparent;
     color: var(--vscode-foreground);
-    font-family: var(--vscode-editor-font-family, monospace);
-    font-size: 11px;
+    font-family: var(--ep-mono);
+    font-size: var(--ep-small);
     cursor: pointer;
+}
+@container rtt-output (max-width: 340px) {
+    .search-bar {
+        display: grid;
+        grid-template-columns: repeat(6, minmax(22px, 1fr));
+    }
+    .search-bar input {
+        grid-column: span 4;
+        width: 100%;
+    }
+    .search-count {
+        grid-column: span 2;
+    }
 }
 .search-opt:hover,
 .search-nav:hover {
@@ -163,7 +185,7 @@ body {
 .empty {
     padding: 2px 2px;
     color: var(--vscode-descriptionForeground);
-    font-family: var(--vscode-font-family);
+    font-family: var(--ep-ui);
 }
 .terminal-host {
     flex: 1 1 auto;
@@ -188,7 +210,7 @@ body {
     flex: none;
     padding: 2px 12px;
     color: var(--vscode-errorForeground);
-    font-size: 12px;
+    font-size: var(--ep-control);
 }
 .input-row {
     display: flex;
@@ -196,10 +218,10 @@ body {
     align-items: center;
     gap: 6px;
     margin: 0;
-    padding: 2px 12px 4px;
+    padding: 3px 12px;
     border-top: 1px solid var(--vscode-panel-border, transparent);
-    font-family: var(--vscode-editor-font-family, monospace);
-    font-size: calc(var(--vscode-editor-font-size, 13px) * var(--rtt-zoom, 1));
+    font-family: var(--ep-mono);
+    font-size: calc(var(--ep-body) * var(--rtt-zoom, 1));
 }
 .prompt {
     color: var(--vscode-descriptionForeground);
@@ -225,5 +247,5 @@ body {
     padding: 3px 12px 4px;
     border-top: 1px solid var(--vscode-panel-border, transparent);
     color: var(--vscode-descriptionForeground);
-    font-size: 12px;
+    font-size: var(--ep-control);
 }

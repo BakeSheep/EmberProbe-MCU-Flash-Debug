@@ -62,6 +62,12 @@
             page.add(symbol);
             done();
         }
+        // The input can wrap to the left edge while its wider suggestions are aligned to the right.
+        function positionSuggestions() {
+            if (drop.classList.contains("open")) EmberProbePageZoom.constrainPopup(drop, 14);
+        }
+        window.addEventListener("resize", positionSuggestions);
+        new ResizeObserver(positionSuggestions).observe(input);
         function render(candidates) {
             if (!drop) return;
             const q = (input.value || "").trim().toLowerCase();
@@ -108,6 +114,7 @@
                 results.appendChild(item);
             });
             drop.classList.add("open");
+            positionSuggestions();
             input.setAttribute("aria-expanded", "true");
         }
         function resolve(name) {

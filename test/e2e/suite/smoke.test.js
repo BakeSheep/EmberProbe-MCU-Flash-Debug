@@ -6,6 +6,8 @@ const vscode = require("vscode");
 const { scenario } = require("../../helpers/scenario");
 const { checkMcpConnection } = require("../../../src/services/mcpConnectivity");
 const { createLivePanelHandler } = require("../../../src/controllers/livePanelRoutes");
+const { getLiveWatchContent } = require("../../../src/liveWatchView");
+const { getModernWebviewContent } = require("../../../src/modernView");
 const { Client } = require("@modelcontextprotocol/sdk/client/index.js");
 const { StdioClientTransport } = require("@modelcontextprotocol/sdk/client/stdio.js");
 
@@ -14,6 +16,102 @@ async function waitFor(ready, label) {
     while (!ready()) {
         assert.ok(Date.now() < deadline, `Timed out waiting for ${label}`);
         await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+}
+
+// Run inside the actual Webview layout engine. jsdom has no glyph or overflow measurements.
+async function measureWatchCard(sidebar) {
+    const item = { name: "uwTick", type: "u32", address: 536870912 };
+    const type = sidebar ? "sidebarWatchList" : "watchList";
+    const pointer = { ...item, name: "p", address: item.address + 4, isPointer: true, typeName: "volatile uint32_t *" };
+    const composite = {
+        name: "imu",
+        typeName: "MotorEncoderConfiguration_t",
+        address: item.address + 8,
+        isComposite: true,
+        size: 4,
+        compositeLayout: { kind: "struct", members: [{ name: "gain", offset: 0, byteSize: 4, watchType: "u32" }] }
+    };
+    const items = [item, pointer, composite, { ...composite, name: "configuration_sample_ticks", typeName: "Cfg" }];
+    window.dispatchEvent(new MessageEvent("message", { data: { type, items } }));
+    if (sidebar) document.getElementById("liveValuesSection").open = true;
+    await document.fonts.load('650 19.8px "EmberProbe Source Code Pro"');
+    await document.fonts.ready;
+    // Set the actual list width after the panel has restored its own geometry.
+    const pane = document.querySelector(sidebar ? "#liveValues" : ".var-list");
+    pane.style.width = "310px";
+    const cell = pane.querySelector(sidebar ? ".value-number" : ".var-value");
+    const name = pane.querySelector(sidebar ? ".value-name" : ".var-name");
+    const remove = cell.parentElement.querySelector(sidebar ? ".watch-remove" : ".remove");
+    const rows = ["999", "1000", "1542977123", "-2147483648", "0"].map((text) => {
+        cell.textContent = text;
+        const label = name.getBoundingClientRect();
+        const value = cell.getBoundingClientRect();
+        const button = remove.getBoundingClientRect();
+        return {
+            text,
+            visible: value.width > 0 && cell.scrollWidth <= cell.clientWidth && name.scrollWidth <= name.clientWidth,
+            separate: label.right <= value.left && value.right <= button.left,
+            anchors: [label.left, value.right, value.top, button.left]
+        };
+    });
+    const labels = [];
+    function measureLabel(label, badge) {
+        const left = label.getBoundingClientRect();
+        const right = badge.getBoundingClientRect();
+        labels.push({
+            name: label.textContent,
+            type: badge.textContent,
+            fits: [label, badge].every((el) => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth),
+            separate: left.right <= right.left
+        });
+    }
+    const pointerRow = pane.querySelectorAll(sidebar ? ".value-row" : ".var-card")[1];
+    pointerRow.querySelector(sidebar ? ".value-number" : ".var-value").textContent = "0";
+    measureLabel(
+        pointerRow.querySelector(sidebar ? ".value-name" : ".var-name"),
+        pointerRow.querySelector(sidebar ? ".value-type" : ".member-type")
+    );
+    pane.style.width = "410px";
+    for (const head of pane.querySelectorAll(sidebar ? ".sb-comp-head" : ".comp-head")) {
+        measureLabel(
+            head.querySelector(sidebar ? ".sb-comp-name" : ".comp-name"),
+            head.querySelector(sidebar ? ".sb-comp-type" : ".comp-type")
+        );
+    }
+    return { rows, labels };
+}
+
+async function checkWatchCard(sidebar) {
+    const panel = vscode.window.createWebviewPanel("emberprobe.layoutTest", "Watch layout", vscode.ViewColumn.Active, {
+        enableScripts: true
+    });
+    try {
+        let result;
+        panel.webview.onDidReceiveMessage((message) => {
+            if (message.type === "layoutResult") result = message;
+        });
+        const html = sidebar ? getModernWebviewContent({}, "en") : getLiveWatchContent({}, "en");
+        const script = `<script>(${measureWatchCard})(${sidebar}).then(
+            layout => api.postMessage({type: "layoutResult", ...layout}),
+            error => api.postMessage({type: "layoutResult", error: String(error)})
+        )</script>`;
+        panel.webview.html = html.replace("</body>", () => script + "</body>");
+        await waitFor(() => result, "Watch card layout");
+        assert.ifError(result.error);
+        assert.strictEqual(result.labels.length, 3);
+        for (const label of result.labels) {
+            assert.ok(label.fits && label.separate, `name and type must share space: ${JSON.stringify(label)}`);
+        }
+        for (const row of result.rows) {
+            assert.ok(
+                row.visible && row.separate,
+                `uwTick must fit without overlap or ellipsis: ${JSON.stringify(row)}`
+            );
+            assert.deepStrictEqual(row.anchors, result.rows[0].anchors, `unstable alignment for ${row.text}`);
+        }
+    } finally {
+        panel.dispose();
     }
 }
 
@@ -594,6 +692,9 @@ async function run() {
     );
     await vscode.commands.executeCommand("workbench.action.closeActiveEditor");
     console.log("✓ renders secured sidebar and live-watch Webviews");
+    await scenario("Sidebar uses spare space for long readings", () => checkWatchCard(true));
+    await scenario("Live Watch uses spare space for long readings", () => checkWatchCard(false));
+    console.log("✓ long watch values fit and remain right-aligned in both Webviews");
 }
 
 module.exports = { run };

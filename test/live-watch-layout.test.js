@@ -5,6 +5,52 @@ const { scenario } = require("./helpers/scenario");
 const { getLiveWatchContent } = require("../src/liveWatchView");
 const runtime = require("../src/webview/runtime");
 
+scenario("Waveform toolbar wraps in complete rows and import headings keep their column alignment", () => {
+    const view = render(getLiveWatchContent({}, "en"), {}, { keepStyles: true });
+    try {
+        const { document, window } = view;
+        const style = (selector) => window.getComputedStyle(document.querySelector(selector));
+        assert.strictEqual(style(".sampling-tools").display, "contents");
+        assert(document.querySelector(".history-tools > #chartSettings"));
+        assert.strictEqual(style(".history-tools").flexShrink, "0");
+        for (const selector of ["#run", "#fftToggle", "#freeze", "#clear", "#import"]) {
+            assert.strictEqual(style(selector).height, style("#addName").height, selector);
+            assert.strictEqual(style(selector).alignItems, "center", selector);
+            assert.strictEqual(style(selector).justifyContent, "center", selector);
+        }
+        assert.strictEqual(style("#fftExport").height, style("#fftSettingsToggle").height);
+        assert.strictEqual(style("#impFilter").height, style("#impUserOnly").height);
+        assert.strictEqual(style(".imp-head").flexShrink, "0");
+        assert.strictEqual(style(".imp-head").scrollbarGutter, style(".imp-list").scrollbarGutter);
+    } finally {
+        view.close();
+    }
+});
+
+scenario("Variable suggestions stay on screen after the input wraps to the left edge", () => {
+    const view = render(getLiveWatchContent({}, "en"));
+    try {
+        const { document, window } = view;
+        const input = document.getElementById("addName");
+        const drop = document.getElementById("acDrop");
+        const symbols = [{ name: "counter", typeName: "volatile uint32_t *", address: 0x20000000, size: 4 }];
+        view.send({ type: "variablesListReset", version: "elf" });
+        view.send({ type: "variablesListChunk", version: "elf", symbols });
+        let left = -128;
+        drop.getBoundingClientRect = () => ({ left, right: left + 280 });
+        input.value = "count";
+        input.dispatchEvent(new window.Event("input"));
+        assert.strictEqual(drop.querySelector(".ac-type").title, symbols[0].typeName);
+        assert.strictEqual(drop.style.transform, "translateX(142px)");
+        left = 200;
+        window.dispatchEvent(new window.Event("resize"));
+        assert.strictEqual(drop.style.transform, "");
+        view.assertHealthy();
+    } finally {
+        view.close();
+    }
+});
+
 scenario("The waveform workspace fills the space below the toolbar", () => {
     const view = render(getLiveWatchContent({}, "en"), {}, { keepStyles: true });
     try {
@@ -103,8 +149,8 @@ scenario("FFT controls wrap as groups and marker readings stay outside the canva
         const reading = document.createElement("span");
         reading.className = "fft-marker-value";
         document.getElementById("fftMarkerHud").appendChild(reading);
-        assert.equal(style(".fft-stat b").width, "12ch");
-        assert.equal(style(".fft-marker-value").width, "17ch");
+        assert.equal(style(".fft-stat b").minWidth, "12ch");
+        assert.equal(style(".fft-marker-value").minWidth, "17ch");
         const height = style(".fft-telemetry").flexBasis;
         assert.notEqual(height, "auto");
         document.getElementById("fftMarkerHud").hidden = false;

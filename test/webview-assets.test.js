@@ -4,6 +4,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { JSDOM } = require("jsdom");
+const { scenario } = require("./helpers/scenario");
 const modernView = require("../src/modernView");
 const liveWatchView = require("../src/liveWatchView");
 const rttPanelView = require("../src/rttPanelView");
@@ -74,6 +75,16 @@ for (const file of [
                         .map(([key, ...values]) => [key, values])
                 );
                 assert.deepStrictEqual(policy.get("default-src"), ["'none'"]);
+                scenario(`${scope} embeds both WOFF2 faces in the external stylesheet without network access`, () => {
+                    assert.deepStrictEqual(policy.get("font-src"), ["data:"]);
+                    const file = path.basename(doc.querySelector('link[rel="stylesheet"]').href);
+                    const css = fs.readFileSync(path.join(temp, file), "utf8");
+                    for (const font of ["inter", "source-code-pro"]) {
+                        const bytes = fs.readFileSync(path.resolve(__dirname, "../src/webview/fonts", font + ".woff2"));
+                        assert.strictEqual(bytes.toString("ascii", 0, 4), "wOF2");
+                        assert.ok(css.includes("url(data:font/woff2;base64," + bytes.toString("base64") + ")"));
+                    }
+                });
                 assert.ok(![...policy.values()].flat().includes("'unsafe-inline'"));
                 assert.ok(policy.get("script-src").includes(`'nonce-${result.nonce}'`));
                 assert.ok(policy.get("style-src").includes(`'nonce-${result.nonce}'`));

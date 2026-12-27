@@ -353,6 +353,9 @@ function scheduleThemeSync() {
     });
 }
 
+const monoFamily = window.getComputedStyle(document.documentElement).getPropertyValue("--ep-mono").trim();
+if (monoFamily && document.fonts) document.fonts.load("13px " + monoFamily).then(scheduleThemeSync, scheduleThemeSync);
+
 if (typeof window.ResizeObserver === "function") {
     const resizeObserver = new window.ResizeObserver(() => scheduleFit());
     resizeObserver.observe(output);

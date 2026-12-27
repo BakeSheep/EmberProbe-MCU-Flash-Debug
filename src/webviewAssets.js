@@ -119,6 +119,7 @@ async function externalizeWebviewHtml(options) {
     const csp =
         [
             "default-src 'none'",
+            "font-src data:",
             `img-src ${webview.cspSource} data:`,
             `script-src ${webview.cspSource} 'nonce-${nonce}'`,
             `style-src ${webview.cspSource} 'nonce-${nonce}'`

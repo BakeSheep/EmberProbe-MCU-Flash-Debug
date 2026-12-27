@@ -44,6 +44,36 @@ function sendXtermKey(view, channelIndex, init) {
 }
 
 (async () => {
+    await scenario("RTT uses the bundled monospace family for the terminal and its input", () => {
+        const view = render(getRttPanelContent("en"), {}, { keepStyles: true });
+        try {
+            view.send(runningStatus());
+            const options = panelState(view).channels.get(0).terminal.terminal.options;
+            assert.match(options.fontFamily, /^"EmberProbe Source Code Pro",/);
+            assert.strictEqual(options.fontSize, 13);
+            assert.strictEqual(options.lineHeight, 1.4);
+            const style = view.window.getComputedStyle(view.document.querySelector(".input-row"));
+            assert.strictEqual(style.fontFamily, "var(--ep-mono)");
+        } finally {
+            view.close();
+        }
+    });
+    await scenario("RTT search input and option buttons share a centred control row", () => {
+        const view = render(getRttPanelContent("en"), {}, { keepStyles: true });
+        try {
+            const style = (selector) => view.window.getComputedStyle(view.document.querySelector(selector));
+            const input = style("#searchInput");
+            assert.strictEqual(input.boxSizing, "border-box");
+            for (const button of ["#searchCase", "#searchRegex", "#searchNext", "#searchClose"]) {
+                assert.strictEqual(style(button).height, input.height, button);
+                assert.strictEqual(style(button).alignItems, "center", button);
+                assert.strictEqual(style(button).justifyContent, "center", button);
+            }
+        } finally {
+            view.close();
+        }
+    });
+
     await scenario(
         "source link matcher finds GCC, Windows and Keil file locations while skipping timestamps and URLs",
         () => {

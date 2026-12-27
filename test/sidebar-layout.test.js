@@ -9,6 +9,31 @@ const { ICONS: MCP_CLIENT_ICONS } = require("../src/webview/sidebar/mcpClientIco
 
 const configured = { elf: "app.elf", debugger: "interface/stlink.cfg", mcu: "stm32f4x.cfg" };
 
+scenario("Sidebar badges and controls stay centred without nudging titles or clipping wrapped actions", () => {
+    const view = render(getModernWebviewContent(configured, "en"), {}, { keepStyles: true });
+    try {
+        const style = (selector) => view.window.getComputedStyle(view.document.querySelector(selector));
+        for (const label of [".config-title", ".build-version", ".config-card > summary > .tag"]) {
+            assert.strictEqual(style(label).transform, "none", label);
+        }
+        for (const button of [".action", "#langToggle", "#chipRead", ".config-card > summary > .tag"]) {
+            assert.strictEqual(style(button).alignItems, "center", button);
+            assert.strictEqual(style(button).justifyContent, "center", button);
+        }
+        assert.strictEqual(style(".attach-debug").height, "auto");
+        assert.strictEqual(style(".svd-config-row").flexWrap, "wrap");
+        for (const [input, action] of [
+            ["#varSearch", "#varUserOnly"],
+            ["#peripheralFilter", "#peripheralFormat"],
+            ["#rtosFilter", "#rtosRefresh"]
+        ]) {
+            assert.strictEqual(style(input).height, style(action).height, input);
+        }
+    } finally {
+        view.close();
+    }
+});
+
 scenario("Show installed CubeMX versions inline and mismatched requirements in the configuration notice", () => {
     for (const [state, versions] of [
         ["version-mismatch", ["1.11.0"]],

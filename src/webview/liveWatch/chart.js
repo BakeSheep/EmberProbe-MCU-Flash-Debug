@@ -367,23 +367,31 @@
             ctx.lineWidth = 1;
             ctx.font = "10px " + fontFam;
             ctx.textBaseline = "middle";
-            for (var gy = 0; gy <= 5; gy++) {
-                var y = padT + (ph * gy) / 5;
+            // The FFT split can leave only a few lines of text in the time plot.
+            const yDivisions = Math.max(1, Math.min(5, Math.floor(ph / 16)));
+            for (var gy = 0; gy <= yDivisions; gy++) {
+                var y = padT + (ph * gy) / yDivisions;
                 ctx.strokeStyle = "rgba(128,128,128,.16)";
                 ctx.beginPath();
                 ctx.moveTo(padL, y);
                 ctx.lineTo(padL + pw, y);
                 ctx.stroke();
-                if (!norm) {
-                    var val = chartState.y.max - (VP.span(chartState.y) * gy) / 5;
+                if (!norm && (gy === 0 || ph >= 14)) {
+                    var val = chartState.y.max - (VP.span(chartState.y) * gy) / yDivisions;
                     ctx.fillStyle = descColor;
                     ctx.textAlign = "right";
                     ctx.fillText(axisText(val), padL - 7, y);
                 }
             }
-            for (var gx = 0; gx <= 4; gx++) {
-                var x = padL + (pw * gx) / 4,
-                    tt = chartState.x.min + (VP.span(chartState.x) * gx) / 4;
+            const firstTick = VP.timeTick(chartState.x.min, xSpan);
+            const tickWidth = ctx.measureText(firstTick).width;
+            // Leave room for the last timestamp to move in from the canvas edge.
+            const rightLimit = w - tickWidth / 2 - 2;
+            const tickSpacing = tickWidth + 8 + Math.max(0, padL + pw - rightLimit);
+            const xDivisions = Math.max(1, Math.min(4, Math.floor(pw / tickSpacing)));
+            for (var gx = 0; gx <= xDivisions; gx++) {
+                var x = padL + (pw * gx) / xDivisions,
+                    tt = chartState.x.min + (xSpan * gx) / xDivisions;
                 ctx.strokeStyle = "rgba(128,128,128,.11)";
                 ctx.beginPath();
                 ctx.moveTo(x, padT);
@@ -391,7 +399,10 @@
                 ctx.stroke();
                 ctx.textAlign = "center";
                 ctx.fillStyle = descColor;
-                ctx.fillText(VP.timeTick(tt, xSpan), x, padT + ph + 18);
+                const labelX = Math.min(x, rightLimit);
+                if (gx === 0 || pw >= tickSpacing) {
+                    ctx.fillText(gx === 0 ? firstTick : VP.timeTick(tt, xSpan), labelX, padT + ph + 18);
+                }
             }
             // Fills the noise band, strokes the trend line with the current dash, returns the last visible sample.
             function paintBanded(s, color, left, right) {

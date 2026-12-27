@@ -494,7 +494,9 @@
                 plus = button("step-btn", "+"),
                 bottom = element("div", "write-bottom");
             input.value = wide ? String(item.value ?? "0") : fmtNum(item.value);
-            nmWrap.appendChild(element("span", "value-type", item.isBoolean ? "bool" : item.type || "u32"));
+            const type = element("span", "value-type", item.isBoolean ? "bool" : item.type || "u32");
+            type.title = type.textContent;
+            nmWrap.appendChild(type);
             ctl.append(minus, input, plus);
             top.append(nmWrap, ctl);
             const minL = element("span", "bound"),
@@ -569,8 +571,8 @@
                 slider.max = String(item.max);
                 slider.step = isFloat(item.type) ? "any" : "1";
                 slider.value = String(Math.min(Number(item.max), Math.max(Number(item.min), Number(item.value) || 0)));
-                minL.textContent = fmtNum(item.min);
-                maxL.textContent = fmtNum(item.max);
+                minL.textContent = minL.title = fmtNum(item.min);
+                maxL.textContent = maxL.title = fmtNum(item.max);
             });
             syncSlider();
             const typed = (v) =>

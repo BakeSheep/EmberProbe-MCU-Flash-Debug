@@ -1625,6 +1625,28 @@ async function smoothRender() {
         assert.strictEqual(options.elements.range.textContent, `${base + 109n} ～ ${base + 211n}`);
     });
 
+    scenario("Short split charts keep axis labels separated and time labels inside the canvas", () => {
+        geometryScenario(({ options, calls, draw }) => {
+            options.canvas.clientWidth = 300;
+            options.canvas.clientHeight = 106;
+            draw();
+            const labels = calls.filter(([op]) => op === "fillText");
+            const values = labels.filter(([, label]) => !label.includes(":"));
+            assert.strictEqual(values[0][1], "20");
+            assert.strictEqual(values.at(-1)[1], "0");
+            for (let i = 1; i < values.length; i++) assert.ok(values[i][3] - values[i - 1][3] >= 14);
+            const times = labels.filter(([, label]) => label.includes(":"));
+            assert.ok(times.length >= 2);
+            let right = 0;
+            for (const [, label, x] of times) {
+                const half = options.ctx.measureText(label).width / 2;
+                assert.ok(x - half > right);
+                right = x + half;
+                assert.ok(right <= options.canvas.clientWidth);
+            }
+        });
+    });
+
     scenario("automatic Y motion reuses fitted geometry and hit coordinates", () => {
         geometryScenario(({ state, series, options, calls, draw }) => {
             state.autoY = true;

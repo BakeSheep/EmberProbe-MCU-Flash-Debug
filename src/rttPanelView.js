@@ -1,8 +1,8 @@
 "use strict";
 const { STRINGS, t, normalizeLang, jsonForScript } = require("./i18n");
-const { loadWebviewAsset } = require("./webviewTemplate");
+const { loadWebviewAsset, loadWebviewStyles } = require("./webviewTemplate");
 const { loadRttXtermAssets } = require("./rttPanelXtermBundle");
-const rttPanelCss = loadWebviewAsset("rttPanel", "app.css");
+const rttPanelCss = loadWebviewStyles("rttPanel");
 const rttPanelRenderer = loadWebviewAsset("rttPanel", "renderer.js");
 const rttPanelI18nJson = jsonForScript(STRINGS);
 
@@ -13,7 +13,7 @@ function getRttPanelContent(lang) {
     const xterm = loadRttXtermAssets();
     return `<!doctype html><html lang="${L === "zh" ? "zh-CN" : "en"}"><head><meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'unsafe-inline';style-src 'unsafe-inline';">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';font-src data:;script-src 'unsafe-inline';style-src 'unsafe-inline';">
 <title>${tr("rtt.panel.title")}</title><style>
 ${xterm.css}
 ${rttPanelCss}

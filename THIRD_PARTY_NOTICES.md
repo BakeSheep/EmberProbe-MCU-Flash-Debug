@@ -1,5 +1,12 @@
 # Third-Party Notices
 
+The Webviews include two variable WOFF2 fonts under the SIL Open Font License 1.1:
+
+- Inter 4.001, Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter).
+  See [Inter license](src/webview/fonts/OFL-inter.txt).
+- Source Code Pro 1.026 (Latin subset from Fontsource), © 2023 Adobe (http://www.adobe.com/), with Reserved Font Name ‘Source’.
+  See [Source Code Pro license](src/webview/fonts/OFL-source-code-pro.txt).
+
 The extension includes a zero-import WebAssembly parser (`resources/elf-wasm/emberprobe_elf_wasm.wasm`) built from the
 EmberProbe Rust crates in `native/elf-core/` and `native/elf-wasm/` (MIT), linking `object`, `gimli`, `ihex`,
 `cpp_demangle`, `rustc-demangle`, `flate2` (`miniz_oxide`), `ruzstd`, `serde`, and `serde_json` under their respective

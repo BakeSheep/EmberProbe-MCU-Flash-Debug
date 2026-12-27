@@ -44,6 +44,10 @@
             if (cachedTheme?.key !== key) cachedTheme = primitives.readThemeStyle(doc, view, key);
             return cachedTheme;
         }
+        // A frozen chart may have painted once with fallback glyph metrics.
+        doc?.fonts?.ready?.then(() => {
+            state.dirty = true;
+        });
         if (view.ResizeObserver) {
             const resizeObserver = new view.ResizeObserver(() => {
                 invalidateCanvas();

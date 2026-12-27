@@ -178,9 +178,10 @@
             if (color) theme[key] = color;
         }
 
-        const fontFamily =
-            cssVar("--vscode-terminal-font-family") || cssVar("--vscode-editor-font-family") || DEFAULT_FONT_FAMILY;
-        const rawSize = parseFloat(cssVar("--vscode-terminal-font-size") || cssVar("--vscode-editor-font-size") || "");
+        const mono = cssVar("--ep-mono");
+        // xterm measures the cell grid on a font change. Keep the fallback until the face is ready.
+        const fontFamily = mono && (!doc.fonts || doc.fonts.check("13px " + mono)) ? mono : DEFAULT_FONT_FAMILY;
+        const rawSize = parseFloat(cssVar("--ep-body"));
         const fontSize = Number.isFinite(rawSize) ? Math.max(8, Math.min(32, Math.round(rawSize))) : DEFAULT_FONT_SIZE;
 
         const bgHex = toHexColor(background, FALLBACK_BG, FALLBACK_BG);
@@ -380,7 +381,7 @@
                 disableStdin: cursor.disableStdin,
                 fontFamily: currentAppearance.fontFamily,
                 fontSize: currentAppearance.fontSize,
-                lineHeight: 1.35,
+                lineHeight: 1.4,
                 theme: currentAppearance.theme,
                 linkHandler: {
                     activate: handleExternalActivate,

@@ -17,7 +17,7 @@
     --notice-button-gap: 4px;
     min-width: 0;
     padding: 6px 8px;
-    font-size: 11px;
+    font-size: var(--ep-small);
     line-height: 16px;
     color: var(--vscode-foreground);
     border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, transparent));
@@ -83,7 +83,7 @@
     min-width: min(8em, 100% - 20px);
 }
 .notice-title {
-    font-weight: 600;
+    font-weight: var(--ep-strong);
 }
 .notice-text {
     white-space: pre-wrap;
@@ -103,28 +103,29 @@
 .notice-items > li + li {
     margin-top: 1px;
 }
-/* Buttons share the title row; negative margins keep the 20px buttons inside its 16px line. */
 .notice-buttons {
     display: flex;
     flex: none;
+    max-width: 100%;
+    align-items: center;
     gap: var(--notice-button-gap);
-    margin: -2px -3px 0 auto;
+    margin-left: auto;
 }
-/* A title row with buttons is as tall as the buttons: the icon and title sit on their centre line, which
-   pushes the body text clear of the buttons. */
+/* Align the icon and first line of a multi-line title with the button centres. */
 .notice-head--buttons > .notice-icon {
-    margin-top: calc((var(--notice-button-height) - 14px) / 2 - 2px);
+    margin-top: calc((var(--notice-button-height) - 14px) / 2);
 }
 .notice-head--buttons > .notice-title,
 .notice-head--buttons > .notice-text {
-    padding-top: calc((var(--notice-button-height) - 16px) / 2 - 2px);
-}
-.notice-head--buttons + .notice-content > .notice-text:first-child {
-    margin-top: 4px;
+    padding-top: calc((var(--notice-button-height) - 16px) / 2);
 }
 .notice .notice-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
     box-sizing: border-box;
-    height: var(--notice-button-height);
+    min-height: var(--notice-button-height);
     min-width: var(--notice-button-height);
     padding: 0 var(--notice-button-padding-x);
     font: inherit;
@@ -147,6 +148,7 @@
 }
 /* Close is a quiet icon button: no fill or border until hovered, and a focus ring only for the keyboard. */
 .notice .notice-close {
+    flex: none;
     width: var(--notice-button-height);
     padding: 0;
     font-size: 14px;
@@ -221,7 +223,7 @@
     margin: 0;
     padding: 6px 8px;
     overflow: auto;
-    font: 10px/1.45 var(--vscode-editor-font-family, monospace);
+    font: var(--ep-caption)/1.45 var(--ep-mono);
     white-space: pre-wrap;
     color: var(--vscode-descriptionForeground);
     background: var(--vscode-textCodeBlock-background, transparent);
@@ -244,15 +246,13 @@
 .notice--compact > .notice-head--buttons > .notice-text {
     padding-top: 0;
 }
-.notice--compact .notice-buttons {
-    margin: 0 -2px 0 auto;
-}
 /* A group shows its shared text once; each member below is just its path and its own buttons. */
 .notice-group .notice-count {
     flex: none;
+    text-align: center;
     padding: 0 5px;
     border-radius: 3px;
-    line-height: 16px;
+    line-height: var(--notice-button-height);
     color: var(--vscode-badge-foreground);
     background: var(--vscode-badge-background);
 }

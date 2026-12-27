@@ -148,6 +148,7 @@
             var cell = document.createElement("span");
             cell.className = className;
             cell.textContent = text;
+            if (text) cell.title = text;
             return cell;
         }
         function importCheckbox(symbol, checked) {
@@ -188,7 +189,6 @@
             checkbox.setAttribute("aria-label", checkbox.title);
             EmberProbeSymbolPicker.updateBranchCheckbox(checkbox, checked);
             const type = importCell("ty", typeName);
-            type.title = typeName;
             return {
                 selection: checkbox,
                 columns: [type, importCell("address", composite ? fmtAddr(composite.address) : "")]

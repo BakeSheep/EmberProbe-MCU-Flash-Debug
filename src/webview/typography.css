@@ -1,0 +1,79 @@
+@font-face {
+    font-family: "EmberProbe Inter";
+    src: url(fonts/inter.woff2) format("woff2");
+    font-weight: 400 600;
+    font-display: swap;
+}
+@font-face {
+    font-family: "EmberProbe Source Code Pro";
+    src: url(fonts/source-code-pro.woff2) format("woff2");
+    font-weight: 200 900;
+    font-display: swap;
+}
+
+/* Keep the host's theme variables intact. The bundled fonts cover Latin text and numbers. */
+:root {
+    --ep-ui: "EmberProbe Inter", "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif;
+    --ep-mono: "EmberProbe Source Code Pro", Consolas, "Liberation Mono", monospace;
+    --ep-caption: 10px;
+    --ep-small: 11px;
+    --ep-control: 12px;
+    --ep-body: 13px;
+    --ep-medium: 500;
+    --ep-strong: 600;
+    --ep-body-font: 400 var(--ep-body)/1.4 var(--ep-ui);
+    --ep-name-font: var(--ep-strong) 15px/20px var(--ep-mono);
+    /* Protect a short label even for oversized values. Only the name track absorbs spare space. */
+    --ep-watch-columns: minmax(min(5ch, 35%), 1fr) minmax(0, max-content);
+    /* The name and type share the label area up to their actual text widths. */
+    --ep-label-columns: minmax(0, max-content) minmax(0, max-content);
+    --ep-member-font: var(--ep-strong) var(--ep-control)/16px var(--ep-mono);
+}
+body {
+    font: var(--ep-body-font);
+}
+button,
+input,
+select,
+textarea {
+    font: inherit;
+}
+code,
+pre,
+kbd,
+samp {
+    font-family: var(--ep-mono);
+}
+
+/* Keep the last digit anchored. The tracks, not a fixed digit count, determine what fits. */
+.value-row > .value-number,
+.var-card > .var-value {
+    font-family: var(--ep-mono);
+    font-size: 19.8px;
+    font-weight: 650;
+    line-height: 24px;
+    letter-spacing: 0.02px;
+}
+.sb-mrow > .sb-mval,
+.member-row > .member-value {
+    font: var(--ep-member-font);
+}
+.value-number,
+.var-value,
+.sb-mval,
+.member-value {
+    font-variant-numeric: tabular-nums;
+    font-variant-ligatures: none;
+    font-kerning: none;
+    text-align: right;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    overflow: hidden;
+}
+.value-name-wrap > .value-name:not(.qualified-name),
+.value-name-wrap .variable-name-leaf,
+.var-main > .var-name:not(.qualified-name),
+.var-main .variable-name-leaf {
+    font: var(--ep-name-font);
+    letter-spacing: 0.1px;
+}

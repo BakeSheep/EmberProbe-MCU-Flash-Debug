@@ -911,7 +911,7 @@ async function identity() {
 async function restore() {
     const fs = require("fs");
     // Charts reopened after a VS Code restart show the curves the user left on, and narrow sidebar
-    // member rows keep their values right-aligned once the type badge is hidden.
+    // member rows keep their values right-aligned beside the type badge.
 
     const items = [
         { name: "speed", type: "f32" },
@@ -982,18 +982,14 @@ async function restore() {
         assert.deepStrictEqual(posted.filter((message) => message.type === "watchList").at(-1).items, items);
     }
 
-    // The member name, not the type badge, absorbs the free space, so hiding the badge in narrow
-    // sidebars cannot move the value to the left.
+    // The right-aligned reading absorbs free space, keeping the type beside its name.
     {
         const css = fs.readFileSync(path.resolve(__dirname, "../src/webview/sidebar/app.css"), "utf8");
         const block = (selector) => css.match(new RegExp(selector.replace(/[.>]/g, "\\$&") + "\\s*\\{([^}]*)\\}"))?.[1];
-        assert.match(block(".sb-mrow > .sb-mname"), /margin-right:\s*auto/);
+        assert.match(block(".sb-mrow > .sb-mval"), /flex:\s*1 1 auto/);
+        assert.match(block(".sb-mrow > .sb-mval"), /text-align:\s*right/);
         assert.doesNotMatch(block(".sb-mrow > .sb-mtype"), /margin-left:\s*auto/);
-        assert.match(
-            css,
-            /@media\(max-width:260px\)\{[^}]*#liveValues \.sb-mtype/,
-            "narrow sidebars hide the type badge"
-        );
+        assert.match(block(".sb-mrow > .sb-mtype"), /flex:\s*0 1 auto/);
     }
 
     console.log("Chart restore curve visibility and narrow sidebar alignment tests passed");

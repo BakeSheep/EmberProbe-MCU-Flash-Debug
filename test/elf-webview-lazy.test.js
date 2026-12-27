@@ -31,6 +31,34 @@ for (const listType of ["availableVariables", "variablesList"]) {
     );
 }
 
+scenario("Both symbol pickers keep long declared types available at narrow widths", () => {
+    for (const sidebar of [true, false]) {
+        const page = render(
+            sidebar ? getModernWebviewContent({}, "en") : getLiveWatchContent({}, "en"),
+            {},
+            {
+                keepStyles: true
+            }
+        );
+        try {
+            const prefix = sidebar ? "availableVariables" : "variablesList";
+            const typeName = "const volatile MotorEncoderConfiguration_t *";
+            const symbols = [{ name: "p", address: 0x20000000, size: 4, typeName, isPointer: true }];
+            page.send({ type: prefix + "Reset", version: "elf" });
+            page.send({ type: prefix + "Chunk", version: "elf", symbols });
+            if (!sidebar) page.document.getElementById("import").click();
+            page.send({ type: prefix + "Done", version: "elf" });
+            const badge = page.document.querySelector(sidebar ? ".available-type" : ".imp-row .ty");
+            assert.strictEqual(badge.textContent, typeName);
+            assert.strictEqual(badge.title, typeName);
+            assert.ok(["", "none"].includes(page.window.getComputedStyle(badge).maxWidth));
+            page.assertHealthy();
+        } finally {
+            page.close();
+        }
+    }
+});
+
 scenario("Keep a disclosure focused through unrelated replies and expand with one activation", () => {
     for (const sidebar of [true, false]) {
         const page = render(sidebar ? getModernWebviewContent({}, "en") : getLiveWatchContent({}, "en"));
