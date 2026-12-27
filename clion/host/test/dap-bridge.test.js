@@ -100,6 +100,7 @@ async function testDapBridgeLifecycleAndIsolation() {
         await bridge.stopById(startedSession.id);
         assert.ok(terminatedSession);
         await stopping;
+        assert.strictEqual(trace.filter((entry) => entry === "in:disconnect").length, 1);
     });
     assert.ok(terminatedSession);
     assert.strictEqual(terminatedSession.id, startedSession.id);

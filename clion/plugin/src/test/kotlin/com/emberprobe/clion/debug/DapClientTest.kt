@@ -1,19 +1,76 @@
 package com.emberprobe.clion.debug
 
 import com.google.gson.JsonParser
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
-import java.util.concurrent.ExecutionException
 
 class DapClientTest {
+
+    private fun recording(sent: MutableList<Map<String, Any?>>): DapTransportSender = { _, msg ->
+        sent.add(msg)
+        CompletableFuture.completedFuture(JsonParser.parseString("""{"ok":true}"""))
+    }
+
+    @Test
+    fun passesFrameOffsetAndConditionalBreakpointArguments() {
+        val sent = mutableListOf<Map<String, Any?>>()
+        val client = DapClient("session", recording(sent))
+        client.stackTrace(4, 50, 50)
+        assertEquals(mapOf("threadId" to 4, "startFrame" to 50, "levels" to 50), sent.first()["arguments"])
+        client.setBreakpoints("main.c", listOf(LineBreakpoint("main.c", 3, "i > 0")))
+        assertEquals(
+            mapOf("source" to mapOf("path" to "main.c"), "breakpoints" to listOf(mapOf("line" to 3, "condition" to "i > 0"))),
+            sent.last()["arguments"]
+        )
+        client.close()
+    }
+
+    @Test
+    fun staleSnapshotsAndClosedSessionsCannotBeUsed() {
+        val sent = mutableListOf<Map<String, Any?>>()
+        val client = DapClient("session", recording(sent))
+        fun event(name: String) =
+            client.handleIncoming(JsonParser.parseString("""{"type":"event","event":"$name"}""").asJsonObject)
+        event("stopped")
+        val before = client.snapshot()
+        event("output")
+        assertTrue(client.isCurrent(before))
+        event("continued")
+        assertFalse(client.isCurrent(before))
+        event("stopped")
+        val after = client.snapshot()
+        event("stopped")
+        assertFalse(client.isCurrent(after))
+        val request = client.threads()
+        client.close()
+        assertTrue(request.isCompletedExceptionally)
+        assertTrue(client.threads().isCompletedExceptionally)
+        assertEquals(1, sent.size)
+    }
+
+    @Test
+    fun failedTransportFailsImmediately() {
+        val rejected = DapClient("gone", { _, _ ->
+            CompletableFuture.completedFuture(JsonParser.parseString("""{"ok":false,"error":"Session lost"}"""))
+        })
+        val result = rejected.threads()
+        assertTrue(result.isCompletedExceptionally)
+        assertEquals("Session lost", assertThrows(ExecutionException::class.java) { result.get() }.cause?.message)
+        val stopped = DapClient("closed", { _, _ -> CompletableFuture.failedFuture(IllegalStateException()) })
+        assertTrue(stopped.threads().isCompletedExceptionally)
+    }
 
     @Test
     fun matchesResponsesBySequenceAndDispatchesEvents() {
         val sent = mutableListOf<Map<String, Any?>>()
         lateinit var client: DapClient
-        client = DapClient("sess-1", sendToAdapter = { _, msg -> sent.add(msg) })
+        client = DapClient("sess-1", sendToAdapter = recording(sent))
 
         val events = mutableListOf<String>()
         client.onEvent { event, _ -> events.add(event) }
@@ -42,7 +99,7 @@ class DapClientTest {
     @Test
     fun rejectsFailedDapResponsesAndParsesStackAndVariables() {
         val sent = mutableListOf<Map<String, Any?>>()
-        val client = DapClient("sess-2", sendToAdapter = { _, msg -> sent.add(msg) })
+        val client = DapClient("sess-2", sendToAdapter = recording(sent))
 
         val evalFuture = client.evaluate("g_counter", frameId = 3)
         val seq = sent[0]["seq"] as Int

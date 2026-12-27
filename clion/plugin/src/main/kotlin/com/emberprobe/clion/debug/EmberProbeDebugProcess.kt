@@ -5,16 +5,18 @@ import com.google.gson.JsonObject
 import com.google.gson.reflect.TypeToken
 import com.intellij.execution.ui.ConsoleViewContentType
 import com.intellij.openapi.application.ApplicationManager
-import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.ui.ColoredTextContainer
+import com.intellij.ui.SimpleTextAttributes
 import com.intellij.xdebugger.XDebugProcess
 import com.intellij.xdebugger.XDebugSession
+import com.intellij.xdebugger.XDebugSessionListener
 import com.intellij.xdebugger.XDebuggerUtil
 import com.intellij.xdebugger.XSourcePosition
+import com.intellij.xdebugger.breakpoints.SuspendPolicy
 import com.intellij.xdebugger.breakpoints.XBreakpoint
 import com.intellij.xdebugger.breakpoints.XBreakpointHandler
 import com.intellij.xdebugger.breakpoints.XLineBreakpoint
-import com.intellij.xdebugger.breakpoints.XLineBreakpointType
 import com.intellij.xdebugger.evaluation.XDebuggerEditorsProvider
 import com.intellij.xdebugger.evaluation.XDebuggerEvaluator
 import com.intellij.xdebugger.frame.XCompositeNode
@@ -26,7 +28,7 @@ import com.intellij.xdebugger.frame.XValueChildrenList
 import com.intellij.xdebugger.frame.XValueNode
 import com.intellij.xdebugger.frame.XValuePlace
 import java.io.File
-import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -37,12 +39,21 @@ class EmberProbeDebugProcess(
     private val onStopRequested: (String) -> Unit
 ) : XDebugProcess(session) {
 
-    private val log = Logger.getInstance(EmberProbeDebugProcess::class.java)
     private val gson = Gson()
     private val lastThreadId = AtomicInteger(1)
     private val terminated = AtomicBoolean(false)
-    private val breakpointsByFile = ConcurrentHashMap<String, MutableSet<Int>>()
-    private val initialized = AtomicBoolean(false)
+    private val breakpoints = LineBreakpoints { path, points ->
+        dapClient.setBreakpoints(path, points).whenComplete { result, error ->
+            val rejected = result?.takeIf { it.isJsonObject }?.asJsonObject?.getAsJsonArray("breakpoints")
+                ?.firstOrNull { it.asJsonObject.get("verified")?.asBoolean == false }?.asJsonObject
+            if (error != null || rejected != null) {
+                val detail = error?.message ?: rejected?.get("message")?.asString ?: "Breakpoint not verified"
+                ApplicationManager.getApplication().invokeLater {
+                    if (!terminated.get()) session.reportError("${File(path).name} — $detail")
+                }
+            }
+        }
+    }
     private val connectionDisposable = com.intellij.openapi.util.Disposer.newDisposable("EmberProbeDebugProcess")
 
     private val editorsProvider = object : XDebuggerEditorsProvider() {
@@ -55,7 +66,8 @@ class EmberProbeDebugProcess(
         ) = com.intellij.openapi.editor.EditorFactory.getInstance().createDocument(expression.expression)
     }
 
-    init {
+    override fun sessionInitialized() {
+        if (terminated.get()) return
         session.setPauseActionSupported(true)
         dapClient.onEvent { event, body -> handleDapEvent(event, body) }
         installBreakpointSync()
@@ -65,72 +77,49 @@ class EmberProbeDebugProcess(
     private fun installBreakpointSync() {
         val project = session.project
         val connection = project.messageBus.connect(connectionDisposable)
-        val breakpointManager = com.intellij.xdebugger.XDebuggerManager.getInstance(project).breakpointManager
-        for (bp in breakpointManager.allBreakpoints) {
-            if (bp is XLineBreakpoint<*>) {
-                addTrackedBreakpoint(bp, syncNow = false)
-            }
-        }
+        val manager = com.intellij.xdebugger.XDebuggerManager.getInstance(project).breakpointManager
+        breakpoints.mute(session.areBreakpointsMuted())
+        session.addSessionListener(object : XDebugSessionListener {
+            override fun breakpointsMuted(muted: Boolean) = breakpoints.mute(muted)
+        }, connectionDisposable)
+        for (bp in manager.allBreakpoints) updateBreakpoint(bp)
         connection.subscribe(
             com.intellij.xdebugger.breakpoints.XBreakpointListener.TOPIC,
             object : com.intellij.xdebugger.breakpoints.XBreakpointListener<XBreakpoint<*>> {
-                override fun breakpointAdded(breakpoint: XBreakpoint<*>) {
-                    if (breakpoint is XLineBreakpoint<*>) addTrackedBreakpoint(breakpoint, syncNow = true)
-                }
-
-                override fun breakpointRemoved(breakpoint: XBreakpoint<*>) {
-                    if (breakpoint is XLineBreakpoint<*>) {
-                        val file = normalizeBreakpointFile(breakpoint.fileUrl)
-                        val line = breakpoint.line + 1
-                        breakpointsByFile[file]?.remove(line)
-                        syncBreakpoints(file)
-                    }
-                }
-
-                override fun breakpointChanged(breakpoint: XBreakpoint<*>) {
-                    if (breakpoint is XLineBreakpoint<*>) {
-                        val file = normalizeBreakpointFile(breakpoint.fileUrl)
-                        val line = breakpoint.line + 1
-                        val set = breakpointsByFile.computeIfAbsent(file) { ConcurrentHashMap.newKeySet() }
-                        if (breakpoint.isEnabled) set.add(line) else set.remove(line)
-                        syncBreakpoints(file)
-                    }
-                }
+                override fun breakpointAdded(breakpoint: XBreakpoint<*>) = updateBreakpoint(breakpoint)
+                override fun breakpointChanged(breakpoint: XBreakpoint<*>) = updateBreakpoint(breakpoint)
+                override fun breakpointRemoved(breakpoint: XBreakpoint<*>) = breakpoints.update(breakpoint, null)
             }
         )
     }
 
-    private fun addTrackedBreakpoint(breakpoint: XLineBreakpoint<*>, syncNow: Boolean) {
-        if (!breakpoint.isEnabled) return
-        val file = normalizeBreakpointFile(breakpoint.fileUrl)
-        val line = breakpoint.line + 1
-        breakpointsByFile.computeIfAbsent(file) { ConcurrentHashMap.newKeySet() }.add(line)
-        if (syncNow) syncBreakpoints(file)
-    }
-
-    private fun normalizeBreakpointFile(fileUrl: String): String {
-        val raw = fileUrl.removePrefix("file://")
-        return if (raw.length >= 3 && raw[0] == '/' && raw[2] == ':') raw.substring(1) else raw
+    private fun updateBreakpoint(bp: XBreakpoint<*>) {
+        if (bp !is XLineBreakpoint<*>) return
+        // The adapter has no logpoint support. Never turn a non-suspending point into a halt.
+        val path = localSourcePath(bp.fileUrl)
+        val point = if (path != null && bp.isEnabled && bp.suspendPolicy != SuspendPolicy.NONE && bp.line >= 0) {
+            LineBreakpoint(path, bp.line + 1, bp.conditionExpression?.expression)
+        } else null
+        breakpoints.update(bp, point)
     }
 
     private fun startHandshake() {
-        dapClient.initialize().whenComplete { _, err ->
-            if (err != null) {
-                log.warn("DAP initialize failed", err)
-                session.reportError("EmberProbe DAP initialize failed: ${err.message}")
-                return@whenComplete
-            }
-            val configMap = jsonToMap(configuration)
-            val requestType = configuration.get("request")?.asString ?: "launch"
-            val launchOrAttach = if (requestType == "attach") {
-                dapClient.attach(configMap)
-            } else {
-                dapClient.launch(configMap)
-            }
-            launchOrAttach.whenComplete { _, launchErr ->
-                if (launchErr != null) {
-                    log.warn("DAP $requestType failed", launchErr)
-                    session.reportError("EmberProbe $requestType failed: ${launchErr.message}")
+        val request = configuration.get("request")?.asString ?: "launch"
+        val startup = dapClient.initialize().thenCompose {
+            val args = jsonToMap(configuration)
+            if (request == "attach") dapClient.attach(args) else dapClient.launch(args)
+        }
+        observe(request, startup, fatal = true)
+    }
+
+    private fun observe(command: String, result: CompletableFuture<*>, fatal: Boolean = false) {
+        result.whenComplete { _, failure ->
+            if (failure == null || terminated.get()) return@whenComplete
+            val detail = failure.cause?.message ?: failure.message ?: "No response from the debugger"
+            ApplicationManager.getApplication().invokeLater {
+                if (!session.project.isDisposed) {
+                    session.reportError("EmberProbe $command failed: $detail")
+                    if (fatal && !terminated.get()) session.stop()
                 }
             }
         }
@@ -140,39 +129,32 @@ class EmberProbeDebugProcess(
 
     override fun getBreakpointHandlers(): Array<XBreakpointHandler<*>> = emptyArray()
 
-    private fun syncBreakpoints(file: String) {
-        if (!initialized.get()) return
-        val lines = breakpointsByFile[file]?.sorted() ?: emptyList()
-        dapClient.setBreakpoints(file, lines)
-    }
-
     override fun startStepOver(context: XSuspendContext?) {
-        dapClient.next(currentThreadId(context))
+        observe("step over", dapClient.next(currentThreadId(context)))
     }
 
     override fun startStepInto(context: XSuspendContext?) {
-        dapClient.stepIn(currentThreadId(context))
+        observe("step into", dapClient.stepIn(currentThreadId(context)))
     }
 
     override fun startStepOut(context: XSuspendContext?) {
-        dapClient.stepOut(currentThreadId(context))
+        observe("step out", dapClient.stepOut(currentThreadId(context)))
     }
 
     override fun resume(context: XSuspendContext?) {
-        dapClient.continueExec(currentThreadId(context))
+        observe("resume", dapClient.continueExec(currentThreadId(context)))
     }
 
     override fun startPausing() {
-        dapClient.pause(lastThreadId.get())
+        observe("pause", dapClient.pause(lastThreadId.get()))
     }
 
     override fun stop() {
         if (!terminated.compareAndSet(false, true)) return
         com.intellij.openapi.util.Disposer.dispose(connectionDisposable)
-        dapClient.disconnect(true).whenComplete { _, _ ->
-            dapClient.close()
-            onStopRequested(dapClient.sessionId)
-        }
+        // debug.stopSession already sends disconnect and owns the process timeout.
+        dapClient.close()
+        onStopRequested(dapClient.sessionId)
     }
 
     fun markTerminated() {
@@ -191,15 +173,13 @@ class EmberProbeDebugProcess(
     private fun handleDapEvent(event: String, body: JsonObject?) {
         when (event) {
             "initialized" -> {
-                initialized.set(true)
-                for (file in breakpointsByFile.keys) {
-                    syncBreakpoints(file)
-                }
-                dapClient.configurationDone()
+                breakpoints.initialize()
+                observe("configuration", dapClient.configurationDone(), fatal = true)
             }
             "stopped" -> {
                 val threadId = body?.get("threadId")?.asInt ?: lastThreadId.get()
                 lastThreadId.set(threadId)
+                val snapshot = dapClient.snapshot()
                 dapClient.threads().whenComplete { threads, err ->
                     val resolvedThreads = if (err == null && threads.isNotEmpty()) {
                         threads
@@ -207,13 +187,15 @@ class EmberProbeDebugProcess(
                         listOf(DapProtocol.ThreadInfo(threadId, "Thread #$threadId"))
                     }
                     ApplicationManager.getApplication().invokeLater {
-                        session.positionReached(EmberProbeSuspendContext(dapClient, threadId, resolvedThreads))
+                        if (!terminated.get() && dapClient.isCurrent(snapshot)) {
+                            session.positionReached(EmberProbeSuspendContext(dapClient, threadId, resolvedThreads, snapshot))
+                        }
                     }
                 }
             }
             "continued" -> {
                 ApplicationManager.getApplication().invokeLater {
-                    session.sessionResumed()
+                    if (!terminated.get()) session.sessionResumed()
                 }
             }
             "output" -> {
@@ -243,13 +225,14 @@ class EmberProbeDebugProcess(
 private class EmberProbeSuspendContext(
     private val dapClient: DapClient,
     val activeThreadId: Int,
-    threads: List<DapProtocol.ThreadInfo>
+    threads: List<DapProtocol.ThreadInfo>,
+    snapshot: Int
 ) : XSuspendContext() {
 
-    private val stacks: Array<XExecutionStack> = threads.map { EmberProbeExecutionStack(dapClient, it) }.toTypedArray()
+    private val stacks: Array<XExecutionStack> = threads.map { EmberProbeExecutionStack(dapClient, it, snapshot) }.toTypedArray()
     private val active: XExecutionStack = stacks.firstOrNull { (it as EmberProbeExecutionStack).thread.id == activeThreadId }
         ?: stacks.firstOrNull()
-        ?: EmberProbeExecutionStack(dapClient, DapProtocol.ThreadInfo(activeThreadId, "Thread #$activeThreadId"))
+        ?: EmberProbeExecutionStack(dapClient, DapProtocol.ThreadInfo(activeThreadId, "Thread #$activeThreadId"), snapshot)
 
     override fun getActiveExecutionStack(): XExecutionStack = active
     override fun getExecutionStacks(): Array<XExecutionStack> = stacks
@@ -257,21 +240,29 @@ private class EmberProbeSuspendContext(
 
 private class EmberProbeExecutionStack(
     private val dapClient: DapClient,
-    val thread: DapProtocol.ThreadInfo
+    val thread: DapProtocol.ThreadInfo,
+    private val snapshot: Int
 ) : XExecutionStack(thread.name) {
 
     override fun getTopFrame(): XStackFrame? = null
 
     override fun computeStackFrames(firstFrameIndex: Int, container: XStackFrameContainer) {
-        if (firstFrameIndex > 0) {
+        if (container.isObsolete || !dapClient.isCurrent(snapshot)) return
+        // Read in bounded chunks so stepping away stops traversal of a deep stack.
+        val levels = minOf(50, 1000 - firstFrameIndex)
+        if (levels <= 0) {
             container.addStackFrames(emptyList(), true)
             return
         }
-        dapClient.stackTrace(thread.id).whenComplete { frames, err ->
+        dapClient.stackTrace(thread.id, firstFrameIndex, levels).whenComplete { frames, err ->
+            if (container.isObsolete || !dapClient.isCurrent(snapshot)) return@whenComplete
             if (err != null) {
                 container.errorOccurred(err.message ?: "Unable to read stack trace")
             } else {
-                container.addStackFrames(frames.map { EmberProbeStackFrame(dapClient, it) }, true)
+                val next = firstFrameIndex + frames.size
+                val last = frames.size < levels || next >= 1000
+                container.addStackFrames(frames.map { EmberProbeStackFrame(dapClient, it, snapshot) }, last)
+                if (!last) computeStackFrames(next, container)
             }
         }
     }
@@ -279,8 +270,16 @@ private class EmberProbeExecutionStack(
 
 private class EmberProbeStackFrame(
     private val dapClient: DapClient,
-    private val frame: DapProtocol.StackFrameInfo
+    private val frame: DapProtocol.StackFrameInfo,
+    private val snapshot: Int
 ) : XStackFrame() {
+
+    override fun customizePresentation(component: ColoredTextContainer) {
+        component.append(frame.name, SimpleTextAttributes.REGULAR_ATTRIBUTES)
+        val source = frame.source?.name ?: return
+        val line = if (frame.line > 0) ":${frame.line}" else ""
+        component.append("  $source$line", SimpleTextAttributes.GRAYED_ATTRIBUTES)
+    }
 
     override fun getSourcePosition(): XSourcePosition? {
         val path = frame.source?.path ?: return null
@@ -290,14 +289,16 @@ private class EmberProbeStackFrame(
 
     override fun getEvaluator(): XDebuggerEvaluator = object : XDebuggerEvaluator() {
         override fun evaluate(expression: String, callback: XEvaluationCallback, expressionPosition: XSourcePosition?) {
+            if (!dapClient.isCurrent(snapshot)) return callback.errorOccurred("Frame is no longer active")
             dapClient.evaluate(expression, frame.id, "watch").whenComplete { res, err ->
+                if (!dapClient.isCurrent(snapshot)) return@whenComplete
                 if (err != null || res == null) {
                     callback.errorOccurred(err?.message ?: "Evaluation failed")
                 } else {
                     callback.evaluated(
                         EmberProbeValue(
                             dapClient,
-                            DapProtocol.VariableInfo(expression, res.result, res.type, res.variablesReference)
+                            DapProtocol.VariableInfo(expression, res.result, res.type, res.variablesReference), snapshot
                         )
                     )
                 }
@@ -306,7 +307,9 @@ private class EmberProbeStackFrame(
     }
 
     override fun computeChildren(node: XCompositeNode) {
+        if (node.isObsolete || !dapClient.isCurrent(snapshot)) return
         dapClient.scopes(frame.id).whenComplete { scopes, err ->
+            if (node.isObsolete || !dapClient.isCurrent(snapshot)) return@whenComplete
             if (err != null) {
                 node.setErrorMessage(err.message ?: "Unable to load scopes")
                 return@whenComplete
@@ -315,7 +318,7 @@ private class EmberProbeStackFrame(
             for (scope in scopes) {
                 list.add(
                     scope.name,
-                    EmberProbeValue(dapClient, DapProtocol.VariableInfo(scope.name, "", null, scope.variablesReference))
+                    EmberProbeValue(dapClient, DapProtocol.VariableInfo(scope.name, "", null, scope.variablesReference), snapshot)
                 )
             }
             node.addChildren(list, true)
@@ -325,7 +328,8 @@ private class EmberProbeStackFrame(
 
 private class EmberProbeValue(
     private val dapClient: DapClient,
-    private val variable: DapProtocol.VariableInfo
+    private val variable: DapProtocol.VariableInfo,
+    private val snapshot: Int
 ) : XNamedValue(variable.name) {
 
     override fun computePresentation(node: XValueNode, place: XValuePlace) {
@@ -333,18 +337,20 @@ private class EmberProbeValue(
     }
 
     override fun computeChildren(node: XCompositeNode) {
+        if (node.isObsolete || !dapClient.isCurrent(snapshot)) return
         if (variable.variablesReference <= 0) {
             node.addChildren(XValueChildrenList.EMPTY, true)
             return
         }
         dapClient.variables(variable.variablesReference).whenComplete { vars, err ->
+            if (node.isObsolete || !dapClient.isCurrent(snapshot)) return@whenComplete
             if (err != null) {
                 node.setErrorMessage(err.message ?: "Unable to load variables")
                 return@whenComplete
             }
             val list = XValueChildrenList()
             for (child in vars) {
-                list.add(child.name, EmberProbeValue(dapClient, child))
+                list.add(child.name, EmberProbeValue(dapClient, child, snapshot))
             }
             node.addChildren(list, true)
         }

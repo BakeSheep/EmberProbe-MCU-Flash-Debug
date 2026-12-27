@@ -8,7 +8,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
-typealias DapTransportSender = (sessionId: String, message: Map<String, Any?>) -> Unit
+typealias DapTransportSender = (sessionId: String, message: Map<String, Any?>) -> CompletableFuture<JsonElement?>
 typealias DapEventListener = (event: String, body: JsonObject?) -> Unit
 
 class DapClient(
@@ -16,6 +16,13 @@ class DapClient(
     private val sendToAdapter: DapTransportSender,
     private val defaultTimeoutSeconds: Long = 30
 ) {
+    @Volatile private var closed = false
+    // Each suspension owns its frames and variable references. Ignore late replies
+    // even when CLion has not yet marked the previous tree obsolete.
+    private val generation = AtomicInteger()
+    fun snapshot(): Int = generation.get()
+    fun isCurrent(snapshot: Int): Boolean = !closed && snapshot == generation.get()
+
     private val nextSeq = AtomicInteger(1)
     private val pending = ConcurrentHashMap<Int, CompletableFuture<JsonElement?>>()
     private val listeners = CopyOnWriteArrayList<DapEventListener>()
@@ -26,6 +33,7 @@ class DapClient(
     }
 
     fun handleIncoming(message: JsonObject) {
+        if (closed) return
         val type = message.get("type")?.asString ?: return
         when (type) {
             "response" -> {
@@ -41,6 +49,9 @@ class DapClient(
             }
             "event" -> {
                 val event = message.get("event")?.asString ?: return
+                when (event) {
+                    "stopped", "continued", "terminated", "exited" -> generation.incrementAndGet()
+                }
                 val body = message.get("body")?.takeIf { it.isJsonObject }?.asJsonObject
                 for (listener in listeners) {
                     listener(event, body)
@@ -60,7 +71,14 @@ class DapClient(
         )
         if (arguments != null) payload["arguments"] = arguments
         try {
-            sendToAdapter(sessionId, payload)
+            check(!closed) { "Debug session ended" }
+            sendToAdapter(sessionId, payload).whenComplete { reply, failure ->
+                val ack = reply?.takeIf { it.isJsonObject }?.asJsonObject
+                if (failure != null || ack?.get("ok")?.asBoolean != true) {
+                    val reason = ack?.get("error")?.asString ?: "Unable to send $command"
+                    pending.remove(seq)?.completeExceptionally(failure ?: IllegalStateException(reason))
+                }
+            }
         } catch (ex: Exception) {
             pending.remove(seq)
             future.completeExceptionally(ex)
@@ -90,19 +108,19 @@ class DapClient(
 
     fun configurationDone(): CompletableFuture<JsonElement?> = request("configurationDone")
 
-    fun setBreakpoints(path: String, lines: List<Int>): CompletableFuture<JsonElement?> = request(
+    internal fun setBreakpoints(path: String, points: List<LineBreakpoint>): CompletableFuture<JsonElement?> = request(
         "setBreakpoints",
         mapOf(
             "source" to mapOf("path" to path),
-            "breakpoints" to lines.map { mapOf("line" to it) }
+            "breakpoints" to points.map { it.arguments() }
         )
     )
 
     fun threads(): CompletableFuture<List<DapProtocol.ThreadInfo>> =
         request("threads").thenApply { DapProtocol.parseThreads(it) }
 
-    fun stackTrace(threadId: Int, levels: Int = 50): CompletableFuture<List<DapProtocol.StackFrameInfo>> =
-        request("stackTrace", mapOf("threadId" to threadId, "startFrame" to 0, "levels" to levels))
+    fun stackTrace(threadId: Int, start: Int, levels: Int): CompletableFuture<List<DapProtocol.StackFrameInfo>> =
+        request("stackTrace", mapOf("threadId" to threadId, "startFrame" to start, "levels" to levels))
             .thenApply { DapProtocol.parseStackFrames(it) }
 
     fun scopes(frameId: Int): CompletableFuture<List<DapProtocol.ScopeInfo>> =
@@ -133,10 +151,8 @@ class DapClient(
     fun stepOut(threadId: Int): CompletableFuture<JsonElement?> =
         request("stepOut", mapOf("threadId" to threadId))
 
-    fun disconnect(terminateDebuggee: Boolean = true): CompletableFuture<JsonElement?> =
-        request("disconnect", mapOf("terminateDebuggee" to terminateDebuggee))
-
     fun close(reason: String = "Debug session ended") {
+        closed = true
         val ex = IllegalStateException(reason)
         val keys = pending.keys.toList()
         for (key in keys) {

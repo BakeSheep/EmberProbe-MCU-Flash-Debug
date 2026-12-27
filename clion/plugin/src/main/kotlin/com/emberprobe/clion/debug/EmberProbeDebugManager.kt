@@ -20,6 +20,7 @@ class EmberProbeDebugManager(private val project: Project) : Disposable {
     private val log = Logger.getInstance(EmberProbeDebugManager::class.java)
     private val installed = AtomicBoolean(false)
     private val disposables = mutableListOf<Disposable>()
+    private val opening = ConcurrentHashMap.newKeySet<String>()
     private val processes = ConcurrentHashMap<String, EmberProbeDebugProcess>()
 
     fun install() {
@@ -30,7 +31,7 @@ class EmberProbeDebugManager(private val project: Project) : Disposable {
             val sessionId = params?.get("sessionId")?.asString ?: return@onNotification
             val name = params.get("name")?.asString ?: "EmberProbe"
             val config = params.get("configuration")?.takeIf { it.isJsonObject }?.asJsonObject ?: JsonObject()
-            startXDebuggerSession(host, sessionId, name, config)
+            if (opening.add(sessionId)) startXDebuggerSession(host, sessionId, name, config)
         }
         disposables += host.onNotification("debug.dapMessage") { params ->
             val sessionId = params?.get("sessionId")?.asString ?: return@onNotification
@@ -39,9 +40,11 @@ class EmberProbeDebugManager(private val project: Project) : Disposable {
         }
         disposables += host.onNotification("debug.sessionTerminated") { params ->
             val sessionId = params?.get("sessionId")?.asString ?: return@onNotification
+            opening.remove(sessionId)
             val proc = processes.remove(sessionId) ?: return@onNotification
             proc.markTerminated()
         }
+        disposables += host.onStopped { terminateAll() }
     }
 
     private fun startXDebuggerSession(
@@ -57,6 +60,7 @@ class EmberProbeDebugManager(private val project: Project) : Disposable {
             }
         )
         ApplicationManager.getApplication().invokeLater {
+            if (project.isDisposed || sessionId !in opening) return@invokeLater
             try {
                 XDebuggerManager.getInstance(project).startSessionAndShowTab(
                     name,
@@ -68,13 +72,20 @@ class EmberProbeDebugManager(private val project: Project) : Disposable {
                                 host.sendRequest("debug.stopSession", mapOf("sessionId" to stoppedId))
                             }
                             processes[sessionId] = process
+                            if (!opening.remove(sessionId)) {
+                                processes.remove(sessionId, process)
+                                process.markTerminated()
+                            }
                             return process
                         }
                     }
                 )
             } catch (ex: Exception) {
                 log.warn("Failed to start XDebugger session for $sessionId", ex)
+                opening.remove(sessionId)
+                processes.remove(sessionId)?.markTerminated()
                 dapClient.close("Failed to open XDebugger session")
+                host.sendRequest("debug.stopSession", mapOf("sessionId" to sessionId))
             }
         }
     }
@@ -82,8 +93,14 @@ class EmberProbeDebugManager(private val project: Project) : Disposable {
     override fun dispose() {
         for (d in disposables) d.dispose()
         disposables.clear()
-        for (proc in processes.values) proc.markTerminated()
-        processes.clear()
+        terminateAll()
+    }
+
+    private fun terminateAll() {
+        opening.clear()
+        for ((id, proc) in processes) {
+            if (processes.remove(id, proc)) proc.markTerminated()
+        }
     }
 
     companion object {
