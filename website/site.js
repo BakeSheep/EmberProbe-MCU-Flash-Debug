@@ -24,6 +24,18 @@
         const progress = bars.map(() => 0);
         const media = (element, key) => (narrow.matches && element.dataset[key + "Narrow"]) || element.dataset[key];
         let firstFrame = null;
+        let failed = false;
+        const errorMessage = figure.querySelector(".clip-description strong");
+
+        function onError(error) {
+            if (error.name === "AbortError") return;
+            failed = true;
+            clip.userPaused = true;
+            if (manual === clip) manual = null;
+            if (active === clip) active = null;
+            video.pause();
+            showState();
+        }
 
         function showFrame() {
             firstFrame = null;
@@ -44,13 +56,15 @@
             play() {
                 clip.loadPoster();
                 const source = media(video, "src");
-                if (video.getAttribute("src") !== source) {
+                if (failed || video.getAttribute("src") !== source) {
+                    failed = false;
+                    showState();
                     screen.classList.remove("frame-ready");
                     if (firstFrame !== null) video.cancelVideoFrameCallback(firstFrame);
                     video.src = source;
                     if (video.requestVideoFrameCallback) firstFrame = video.requestVideoFrameCallback(showFrame);
                 }
-                if (video.paused) video.play().catch(() => {});
+                if (video.paused) video.play().catch(onError);
             }
         };
 
@@ -65,11 +79,22 @@
             });
         }
         function showState() {
-            toggle.textContent = video.paused ? toggle.dataset.play : toggle.dataset.pause;
+            figure.classList.toggle("clip-failed", failed);
+            errorMessage.hidden = !failed;
+            toggle.textContent = failed
+                ? toggle.dataset.retry
+                : video.paused
+                  ? toggle.dataset.play
+                  : toggle.dataset.pause;
+            enlarge.textContent = document.fullscreenElement ? enlarge.dataset.exit : enlarge.dataset.enter;
+            for (const button of [toggle, enlarge]) {
+                button.setAttribute("aria-label", button.textContent + " · " + figure.dataset.label);
+            }
         }
 
         // Keep the cover above the video until a decoded frame reaches the compositor.
         if (!video.requestVideoFrameCallback) video.addEventListener("playing", showFrame);
+        video.addEventListener("error", onError);
         video.addEventListener("timeupdate", showTime);
         video.addEventListener("play", showState);
         video.addEventListener("pause", showState);
@@ -88,9 +113,12 @@
             else if (video.webkitEnterFullscreen) video.webkitEnterFullscreen();
         });
         figure.addEventListener("fullscreenchange", () => {
-            enlarge.textContent = document.fullscreenElement ? enlarge.dataset.exit : enlarge.dataset.enter;
+            showState();
             updatePlayback();
         });
+        showState();
+        figure.classList.add("clip-ready");
+        figure.querySelector(".controls").hidden = false;
         return clip;
     }
 
@@ -201,6 +229,15 @@
         active?.play();
     });
 
+    const menu = document.querySelector(".contents");
+    document.addEventListener("click", (event) => {
+        if (menu.open && (!menu.contains(event.target) || event.target.closest("a"))) menu.open = false;
+    });
+    document.addEventListener("keydown", (event) => {
+        if (event.key !== "Escape" || !menu.open) return;
+        menu.open = false;
+        menu.querySelector("summary").focus();
+    });
     const language = document.querySelector("[data-language]");
     language.addEventListener("click", () => {
         const destination = new URL(language.href);

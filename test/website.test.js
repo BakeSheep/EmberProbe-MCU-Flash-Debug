@@ -91,7 +91,19 @@ function testPages() {
         assert.equal(doc.querySelectorAll("h1").length, 1);
         assert.equal(doc.querySelectorAll(".points li").length, pointCount(content[lang]));
         assert.equal(doc.querySelectorAll(".pills li:not([aria-hidden])").length, supportCount(content[lang]));
-        assert.ok(doc.querySelector(".hero-card img").getAttribute("alt"), "the first image is described");
+        const hero = doc.querySelector(".hero-card img");
+        assert.ok(hero.getAttribute("alt"), "the first image is described");
+        const preload = doc.querySelector('link[rel="preload"][as="image"]');
+        assert.ok(hero.src.endsWith(`hero-${lang}.webp`));
+        assert.equal(hero.parentElement.parentElement.href, hero.src);
+        assert.equal(preload.href, hero.src);
+        assert.equal(preload.getAttribute("imagesrcset"), hero.srcset);
+        assert.equal(preload.getAttribute("imagesizes"), hero.sizes);
+        assert.equal(hero.width, timeline.hero.width * 2);
+        assert.equal(hero.height, timeline.hero.height * 2);
+        assert.equal(doc.querySelector(".tour-link").getAttribute("href"), "./demo/");
+        assert.equal(doc.querySelector(".deck-dots").getAttribute("role"), "group");
+        for (const link of doc.querySelectorAll(".contents a[href^='#']")) assert.ok(doc.querySelector(link.hash));
         const [install, marketplace] = doc.querySelectorAll(".hero-actions a:not([hidden])");
         const extensionId = `${publisher}.${name}`;
         assert.equal(install.getAttribute("href"), "./install/");
@@ -109,6 +121,13 @@ function testPages() {
             assert.equal(video.querySelector("source"), null);
             assert.equal(video.hasAttribute("src") || video.hasAttribute("poster"), false);
             assert.ok(video.hasAttribute("aria-label"));
+            const stage = video.closest("figure");
+            assert.ok(stage.dataset.label);
+            assert.ok(stage.querySelector(".controls").hidden);
+            assert.equal(
+                stage.querySelector(".clip-description").lastChild.textContent,
+                video.getAttribute("aria-label")
+            );
         }
         for (const pattern of RETIRED) assert.doesNotMatch(doc.body.textContent, pattern);
         const pageUrl = new URL(lang === "en" ? "en/" : "", origin);

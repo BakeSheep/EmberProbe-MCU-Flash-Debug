@@ -2,11 +2,7 @@
     "hero": {
         "still": true,
         "width": 1200,
-        "height": 660,
-        "narrow": [
-            548,
-            426
-        ]
+        "height": 660
     },
     "flash": {
         "duration": 9,
@@ -88,7 +84,7 @@
         "height": 560,
         "narrow": [
             440,
-            460
+            490
         ],
         "steps": [
             0,
@@ -294,7 +290,7 @@
         }
     },
     "rtt": {
-        "duration": 10,
+        "duration": 11,
         "width": 588,
         "height": 408,
         "narrow": [

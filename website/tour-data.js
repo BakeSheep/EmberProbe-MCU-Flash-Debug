@@ -254,6 +254,9 @@
             query: "&unlimited=1",
             async setup(env) {
                 openSections(env, ["liveValuesSection"]);
+                // Leave room for the complete export dialog on short displays.
+                if (!env.shell.getElementById("panel").classList.contains("collapsed"))
+                    env.shell.getElementById("panelClose").click();
                 setChartWindow(env, "10");
                 env.chart.getElementById("run").click();
                 normalize(env);
@@ -263,11 +266,6 @@
                 {
                     frame: "chart",
                     target: "#frequencyToggle",
-                    // The next step needs an open picker even when this explanation is skipped.
-                    skip(env) {
-                        if (env.chart.getElementById("frequencyPopup").hidden)
-                            env.chart.getElementById("frequencyToggle").click();
-                    },
                     done: "click",
                     zh: [
                         "打开采样率设置",
@@ -281,6 +279,7 @@
                 {
                     frame: "chart",
                     target: "#frequencyPreset",
+                    requires: [0],
                     skip(env) {
                         return this.after(env);
                     },

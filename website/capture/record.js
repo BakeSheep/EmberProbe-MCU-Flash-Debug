@@ -224,8 +224,34 @@ function encode(directory, output, crf, crop) {
 }
 
 function poster(frame, output, crop) {
-    const filters = crop ? ["-vf", cropFilter(crop)] : [];
+    const filters = crop === "half" ? ["-vf", "scale=iw/2:ih/2:flags=lanczos"] : crop ? ["-vf", cropFilter(crop)] : [];
     run(ffmpeg, ["-y", "-loglevel", "error", "-i", frame, ...filters, "-frames:v", "1", "-quality", "82", output]);
+}
+
+// xterm flushes writes on timers in the paused page. Advance only after the last frame,
+// with separate budgets for simulated time and a stalled browser.
+async function verifyScene(session, scene, label) {
+    let timer;
+    let finished = false;
+    const verify = scene.verify(session).finally(() => {
+        finished = true;
+    });
+    const advance = async () => {
+        for (let i = 0; i < 40 && !finished; i++) await session.page.clock.runFor(25);
+        if (!finished) throw new Error(`${label}: verification exceeded 1 s of simulated time`);
+        return verify;
+    };
+    try {
+        await Promise.race([
+            verify,
+            advance(),
+            new Promise((_, reject) => {
+                timer = setTimeout(() => reject(new Error(`${label}: verification stalled`)), 10000);
+            })
+        ]);
+    } finally {
+        clearTimeout(timer);
+    }
 }
 
 // One pass through the scene in the given window.
@@ -237,7 +263,7 @@ async function capture(browser, url, name, lang, windowSize, label, every) {
     const session = await openWindow(browser, url, scene, windowSize, lang);
     await scene.prepare(session, { pump, openSections });
     const frames = await take(session, scene, directory, every);
-    if (scene.verify) await scene.verify(session);
+    if (scene.verify) await verifyScene(session, scene, label);
     const crop = scene.cropTo ? await boxOf(session, scene.cropTo, windowSize) : scene.crop;
     await session.context.close();
     if (session.failures.length) throw new Error(`${name}: ${session.failures.join("; ")}`);
@@ -263,6 +289,7 @@ async function record(browser, url, name, lang, preview) {
     const crop = main.crop;
     if (!scene.still) encode(main.directory, path.join(media, `${name}-${lang}.mp4`), crf, crop);
     poster(framePath(main.directory), path.join(media, `${name}-${lang}.webp`), crop);
+    if (scene.responsive) poster(framePath(main.directory), path.join(media, `${name}-${lang}-narrow.webp`), "half");
     const narrowSource = second || (scene.narrow && main);
     const narrowCrop = scene.compact ? scene.compact.crop : scene.narrow;
     if (narrowSource) {
@@ -304,13 +331,17 @@ async function main() {
     const server = createMockServer();
     await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
     const url = `http://127.0.0.1:${server.address().port}/index.html`;
-    const browser = await playwright().chromium.launch({ executablePath: process.env.CHROMIUM || undefined });
+    let browser;
     try {
+        browser = await playwright().chromium.launch({
+            executablePath: process.env.CHROMIUM || undefined,
+            args: ["--disable-webgl"]
+        });
         for (const name of names.length ? names : Object.keys(scenes)) {
             for (const lang of langs.length ? langs : ["zh", "en"]) await record(browser, url, name, lang, preview);
         }
     } finally {
-        await browser.close();
+        await browser?.close();
         server.close();
     }
 }

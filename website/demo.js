@@ -59,6 +59,7 @@
     element("mobile-link").href = home + "#config";
     element("demo-editor").title = c.demoTitle;
     element("demo-editor").parentElement.setAttribute("aria-label", c.simulation);
+    document.body.classList.remove("tour-static");
     element("load-editor").hidden = false;
     if (!chapters.length) {
         document.body.classList.add("tour-unavailable");
@@ -448,6 +449,7 @@
         if (!event.matches) return startChapter(state.chapter);
         stopTour();
         frame().removeAttribute("src");
+        document.body.classList.remove("tour-static");
         element("load-editor").hidden = false;
     });
 })();

@@ -42,3 +42,13 @@ body[data-mock-page="sidebar"] button:focus:not(:focus-visible) {
 :root[data-mock-theme="light"] body[data-mock-page="livewatch"] #run {
     border-color: var(--vscode-button-background);
 }
+
+/* Keep simulated RTT hints and log labels readable on the light panel. */
+:root[data-mock-theme="light"]:has(body[data-mock-page="rttpanel"]) {
+    --vscode-input-placeholderForeground: #595959;
+    --vscode-descriptionForeground: #595959;
+    --vscode-terminal-ansiGreen: #197141;
+    --vscode-terminal-ansiCyan: #006b77;
+    --vscode-terminal-ansiBrightCyan: #006b77;
+    --vscode-terminal-ansiYellow: #865806;
+}

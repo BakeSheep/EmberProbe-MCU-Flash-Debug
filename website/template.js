@@ -5,7 +5,12 @@ const path = require("path");
 const { content, links, extensionId, chipVendors, agentClients, mcpTools } = require("./content");
 
 const origin = "https://bakesheep.github.io/EmberProbe-MCU-Flash-Debug/";
-const heroImage = { file: "hero.png", width: 2559, height: 1527 };
+const heroSizes = "(max-width: 900px) 100vw, min(76vw, 930px)";
+function heroSources(prefix, lang) {
+    const file = `${prefix}assets/media/hero-${lang}`;
+    const width = timeline.hero.width;
+    return { src: file + ".webp", srcset: `${file}-narrow.webp ${width}w, ${file}.webp ${width * 2}w` };
+}
 const timeline = JSON.parse(fs.readFileSync(path.join(__dirname, "assets/media/timeline.json"), "utf8"));
 const escape = (value) =>
     String(value).replace(
@@ -19,8 +24,10 @@ const MOTION_FLAG = `<script>if(!matchMedia("(prefers-reduced-motion: reduce)").
 function head(lang, prefix, demo = false) {
     const c = content[lang];
     const canonical = origin + (lang === "en" ? "en/" : "") + (demo ? "demo/" : "");
-    const hero = `${prefix}assets/media/${heroImage.file}`;
-    const preload = demo ? "" : `<link rel="preload" as="image" href="${hero}" fetchpriority="high">`;
+    const hero = heroSources(prefix, lang);
+    const preload = demo
+        ? ""
+        : `<link rel="preload" as="image" href="${hero.src}" imagesrcset="${hero.srcset}" imagesizes="${heroSizes}" fetchpriority="high">`;
     // Without motion.js nothing would reveal what the flag hides.
     const motion = demo
         ? ""
@@ -31,7 +38,7 @@ function head(lang, prefix, demo = false) {
 <meta name="theme-color" content="#ffffff"><link rel="icon" href="${prefix}assets/icon.png">
 <link rel="canonical" href="${canonical}">
 ${demo ? '<meta name="robots" content="noindex">' : `<link rel="alternate" hreflang="zh-CN" href="${origin}"><link rel="alternate" hreflang="en" href="${origin}en/"><link rel="alternate" hreflang="x-default" href="${origin}">`}
-<meta property="og:type" content="website"><meta property="og:title" content="${escape(demo ? c.demoTitle : c.title)}"><meta property="og:description" content="${escape(c.description)}"><meta property="og:url" content="${canonical}"><meta property="og:image" content="${origin}assets/media/og-${lang}.jpg"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name="twitter:card" content="summary_large_image">
+<meta property="og:type" content="website"><meta property="og:title" content="${escape(demo ? c.demoTitle : c.title)}"><meta property="og:description" content="${escape(c.description)}"><meta property="og:url" content="${canonical}"><meta property="og:image" content="${origin}assets/media/og-${lang}.jpg"><meta property="og:image:alt" content="${escape(c.heroAlt)}"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name="twitter:card" content="summary_large_image">
 <link rel="preload" as="font" type="font/woff2" href="${prefix}assets/fonts/inter.woff2" crossorigin>${preload}
 <link rel="stylesheet" href="${prefix}assets/site.css">${demo ? "" : MOTION_FLAG}${demo ? `<script src="${prefix}assets/tour-data.js" defer></script>` : ""}<script src="${prefix}assets/${demo ? "demo" : "site"}.js" defer></script>${motion}</head>`;
 }
@@ -39,13 +46,18 @@ ${demo ? '<meta name="robots" content="noindex">' : `<link rel="alternate" hrefl
 // site.js loads a poster near the viewport and attaches a video source when the clip is selected to play.
 function clip(c, prefix, lang, scene, alt) {
     const data = timeline[scene];
+    const zone = c.chapters.find((chapter) => chapter.zone).zone;
+    const section = [...c.chapters, ...c.tools.items, zone.chart, ...zone.states.items].find(
+        (item) => (item.clip || item.id) === scene
+    );
+    const label = escape(section.title || section.name);
     const file = `${prefix}assets/media/${scene}-${lang}`;
     const narrowVideo = data.narrow ? ` data-src-narrow="${file}-narrow.mp4"` : "";
     const narrowPoster = data.narrow ? ` data-poster-narrow="${file}-narrow.webp"` : "";
     const size = data.narrow || [data.width, data.height];
-    return `<div class="clip-frame"><div class="clip-flight"><div class="float-shadow" aria-hidden="true"></div><figure class="stage" data-clip data-steps="${data.steps.join(",")}" data-duration="${data.duration}" style="--clip-narrow: ${size[0]} / ${size[1]}; --clip: ${data.width} / ${data.height}">
-<div class="screen"><video muted loop playsinline preload="none" data-src="${file}.mp4"${narrowVideo} width="${data.width}" height="${data.height}" aria-label="${escape(alt)}"></video><img class="clip-poster" alt="" decoding="async" data-poster="${file}.webp"${narrowPoster}></div>
-<div class="controls"><button type="button" class="toggle" data-toggle data-play="${c.player.play}" data-pause="${c.player.pause}">${c.player.play}</button><div class="progress" aria-hidden="true">${data.steps.map((start, i) => `<span style="flex-grow:${(data.steps[i + 1] ?? data.duration) - start}"><i></i></span>`).join("")}</div><button type="button" class="enlarge" data-enlarge data-enter="${c.player.enlarge}" data-exit="${c.player.exit}">${c.player.enlarge}</button></div><span class="clip-rim" aria-hidden="true"><i class="clip-rim-glow"></i></span></figure></div></div>`;
+    return `<div class="clip-frame"><div class="clip-flight"><div class="float-shadow" aria-hidden="true"></div><figure class="stage" data-clip data-label="${label}" data-steps="${data.steps.join(",")}" data-duration="${data.duration}" style="--clip-narrow: ${size[0]} / ${size[1]}; --clip: ${data.width} / ${data.height}">
+<figcaption class="clip-description"><strong role="status" hidden>${c.videoError} </strong>${escape(alt)}</figcaption><div class="screen"><video muted loop playsinline preload="none" data-src="${file}.mp4"${narrowVideo} width="${data.width}" height="${data.height}" aria-label="${escape(alt)}"></video><img class="clip-poster" alt="" decoding="async" data-poster="${file}.webp"${narrowPoster}></div>
+<div class="controls" hidden><button type="button" class="toggle" data-toggle data-retry="${c.retry}" data-play="${c.player.play}" data-pause="${c.player.pause}">${c.player.play}</button><div class="progress" aria-hidden="true">${data.steps.map((start, i) => `<span style="flex-grow:${(data.steps[i + 1] ?? data.duration) - start}"><i></i></span>`).join("")}</div><button type="button" class="enlarge" data-enlarge data-enter="${c.player.enlarge}" data-exit="${c.player.exit}">${c.player.enlarge}</button></div><span class="clip-rim" aria-hidden="true"><i class="clip-rim-glow"></i></span></figure></div></div>`;
 }
 
 const pills = (items, more = false) =>
@@ -247,20 +259,21 @@ function toolsChapter(c, prefix, lang) {
     const cards = tools.items
         .map(
             (tool, i) =>
-                `<article class="tool" data-card style="--i:${i}"><div class="tool-copy"><h3>${escape(tool.title)}</h3><p class="tool-lead">${escape(tool.lead)} ${guide(lang, tool.id === "peripheral" ? "peripherals" : "flash-debug")}</p></div>${clip(c, prefix, lang, tool.id, tool.alt)}</article>`
+                `<article class="tool" id="${tool.id}" data-card style="--i:${i}"><div class="tool-copy"><h3>${escape(tool.title)}</h3><p class="tool-lead">${escape(tool.lead)} ${guide(lang, tool.id === "peripheral" ? "peripherals" : "flash-debug")}</p></div>${clip(c, prefix, lang, tool.id, tool.alt)}</article>`
         )
         .join("");
     const dots = tools.items
         .map((tool, i) => `<button type="button" data-dot="${i}" aria-label="${escape(tool.title)}"><i></i></button>`)
         .join("");
     return `<section class="chapter tools" id="${tools.id}"><div class="wrap"><header class="chapter-head" data-reveal><h2>${escape(tools.title)}</h2><p>${escape(tools.lead)}</p></header></div>
-<div class="tool-track" data-deck style="--count:${tools.items.length}"><div class="tool-deck"><div class="wrap"><div class="tool-grid">${cards}</div><div class="deck-dots" aria-hidden="true">${dots}</div></div></div></div></section>`;
+<div class="tool-track" data-deck style="--count:${tools.items.length}"><div class="tool-deck"><div class="wrap"><div class="tool-grid">${cards}</div><div class="deck-dots" role="group" aria-label="${escape(tools.title)}">${dots}</div></div></div></div></section>`;
 }
 
 // The first image is a single still of the real UI.
-function heroVisual(c, prefix) {
-    const { file, width, height } = heroImage;
-    return `<figure class="hero-visual"><div class="hero-scene" data-hero-scene><div class="hero-glow" aria-hidden="true"></div><div class="hero-card" data-hero-card style="--shot:${width} / ${height}; --shot-narrow:${width} / ${height}"><picture><img src="${prefix}assets/media/${file}" width="${width}" height="${height}" alt="${escape(c.heroAlt)}" fetchpriority="high"></picture></div></div></figure>`;
+function heroVisual(c, prefix, lang) {
+    const { width, height } = timeline.hero;
+    const { src, srcset } = heroSources(prefix, lang);
+    return `<figure class="hero-visual"><div class="hero-scene" data-hero-scene><div class="hero-glow" aria-hidden="true"></div><div class="hero-card" data-hero-card style="--shot:${width} / ${height}; --shot-narrow:${width} / ${height}"><a href="${src}"><picture><img src="${src}" srcset="${srcset}" sizes="${heroSizes}" width="${width * 2}" height="${height * 2}" alt="${escape(c.heroAlt)}" fetchpriority="high"></picture></a></div></div></figure>`;
 }
 
 function heroCopy(c, links, demo) {
@@ -273,13 +286,18 @@ function home(lang, version) {
     const c = content[lang];
     const prefix = lang === "en" ? "../" : "./";
     const demo = "./demo/";
+    const contents = [...c.chapters, c.tools].flatMap((item) => {
+        const itemLink = `<a href="#${item.id}">${escape(item.nav)}</a>`;
+        if (item.zone) return [itemLink, `<a href="#waveform">${escape(item.zone.chart.title)} · FFT</a>`];
+        return [itemLink];
+    });
     return `${head(lang, prefix)}<body>
 <a class="skip" href="#main">${c.skip}</a>
 <header class="header"><div class="wrap header-row"><a class="brand" href="${lang === "en" ? "./" : prefix}"><img src="${prefix}assets/icon.png" width="24" height="24" alt="">EmberProbe</a>
 <nav aria-label="${c.navLabel}"><i class="nav-marker" aria-hidden="true"></i>${[...c.chapters, c.tools].map((s) => `<a href="#${s.id}">${s.nav}</a>`).join("")}</nav>
-<div class="header-links"><a data-language href="${lang === "en" ? "../" : "./en/"}" lang="${lang === "en" ? "zh-CN" : "en"}">${c.language}</a><a href="${links.github}">GitHub</a></div></div><i class="scroll-progress" aria-hidden="true"></i></header>
+<div class="header-links"><details class="contents"><summary>${c.menu}</summary><div>${contents.join("")}<a href="#rtt">RTT</a><a href="${lang === "en" ? links.docsEn : links.docs}">${lang === "en" ? "Documentation" : "用户指南"}</a></div></details><a data-language href="${lang === "en" ? "../" : "./en/"}" lang="${lang === "en" ? "zh-CN" : "en"}">${c.language}</a><a href="${links.github}">GitHub</a></div></div><i class="scroll-progress" aria-hidden="true"></i></header>
 <main id="main">
-<section class="hero" data-hero><div class="hero-grid" aria-hidden="true"><i class="hero-grid-light"></i></div><div class="wrap hero-row">${heroCopy(c, links, demo)}${heroVisual(c, prefix)}</div></section>
+<section class="hero" data-hero><div class="hero-grid" aria-hidden="true"><i class="hero-grid-light"></i></div><div class="wrap hero-row">${heroCopy(c, links, demo)}${heroVisual(c, prefix, lang)}</div></section>
 ${c.chapters.map((section) => (section.zone ? samplingZone(c, prefix, lang, section) : chapter(c, prefix, lang, section))).join("\n")}
 ${toolsChapter(c, prefix, lang)}
 </main>
@@ -323,7 +341,7 @@ function demoPage(lang = "zh") {
     );
     const prefix = lang === "en" ? "../../" : "../";
     const alternate = lang === "en" ? "../../demo/" : "../en/demo/";
-    return `${head(lang, prefix, true)}<body class="demo-page" data-lang="${lang}"><header class="demo-header"><a class="brand" id="demo-back" href="../"><img src="${prefix}assets/icon.png" width="24" height="24" alt="">EmberProbe<span id="back-label">${c.back}</span></a><span id="simulation-label">${c.simulation}</span><div><button type="button" id="tour-resume">${c.tourResume}</button><a id="demo-language" href="${alternate}">${c.language}</a><button type="button" id="reset-demo">${c.reset}</button></div></header><main><aside class="tour" aria-labelledby="tour-heading"><div class="tour-head"><h1 id="tour-heading">${c.tourTitle}</h1><button type="button" id="tour-exit">${c.tourExit}</button></div><p class="visually-hidden" role="status" id="tour-status"></p><ol id="tour-chapters"></ol></aside><div class="mobile-note"><p id="mobile-hint">${c.mobileHint}</p><a id="mobile-link" href="../#config">${c.mobileLink}</a> <button id="load-editor" class="tour-button" hidden>${c.loadEditor}</button></div><div class="editor-stage" id="editor-stage"><div class="editor-scroll" role="region" aria-label="${c.simulation}" tabindex="0"><iframe id="demo-editor" title="${c.demoTitle}" allow="clipboard-write"></iframe></div><div class="tour-layer" aria-hidden="true"><i id="tour-spot" hidden></i></div><p class="tour-wait" id="tour-preparing">${c.tourPreparing}</p></div><noscript><style>.editor-stage,.demo-header button,.mobile-note{display:none!important}</style><p>${c.noScript} <a href="../#config">${c.mobileLink}</a> · <a href="${alternate}">${c.language}</a></p></noscript></main><script type="application/json" id="demo-translations">${JSON.stringify(translations)}</script></body></html>`;
+    return `${head(lang, prefix, true)}<body class="demo-page tour-static" data-lang="${lang}"><header class="demo-header"><a class="brand" id="demo-back" href="../"><img src="${prefix}assets/icon.png" width="24" height="24" alt="">EmberProbe<span id="back-label">${c.back}</span></a><span id="simulation-label">${c.simulation}</span><div><button type="button" id="tour-resume">${c.tourResume}</button><a id="demo-language" href="${alternate}">${c.language}</a><button type="button" id="reset-demo">${c.reset}</button></div></header><main><aside class="tour" aria-labelledby="tour-heading"><div class="tour-head"><h1 id="tour-heading">${c.tourTitle}</h1><button type="button" id="tour-exit">${c.tourExit}</button></div><p class="visually-hidden" role="status" id="tour-status"></p><ol id="tour-chapters"></ol></aside><div class="mobile-note"><p id="mobile-hint">${c.mobileHint}</p><a id="mobile-link" href="../#config">${c.mobileLink}</a> <button id="load-editor" class="tour-button" hidden>${c.loadEditor}</button></div><div class="editor-stage" id="editor-stage"><div class="editor-scroll" role="region" aria-label="${c.simulation}" tabindex="0"><iframe id="demo-editor" title="${c.demoTitle}" allow="clipboard-write"></iframe></div><div class="tour-layer" aria-hidden="true"><i id="tour-spot" hidden></i></div><p class="tour-wait" id="tour-preparing">${c.tourPreparing}</p></div><p class="tour-fallback">${c.noScript} <a href="../#config">${c.mobileLink}</a> · <a href="${alternate}">${c.language}</a></p></main><script type="application/json" id="demo-translations">${JSON.stringify(translations)}</script></body></html>`;
 }
 
 function installPage(lang = "zh") {

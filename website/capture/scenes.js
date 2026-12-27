@@ -149,7 +149,7 @@ const scenes = {
         window: { width: 1200, height: 660, sidebar: 320 },
         poster: 10,
         cursor: [760, 560],
-        narrow: [652, 142, 548, 426],
+        responsive: true,
         async prepare(session, { pump, openSections }) {
             await openSections(session, ["liveValuesSection"]);
             await session.lw.evaluate(() => {
@@ -158,9 +158,13 @@ const scenes = {
                 span.dispatchEvent(new Event("change", { bubbles: true }));
                 document.getElementById("run").click();
                 document.getElementById("norm").click();
+                document.getElementById("fftToggle").click();
             });
             await session.sb.evaluate(() => document.getElementById("watchFold").click());
             await pump(session, 11000);
+        },
+        async verify({ lw }) {
+            await lw.locator("#fftExport:enabled").waitFor();
         },
         operations: [
             { at: 2.4, to: "#liveValuesSection input[type=range]", move: 0.7, press: true },
@@ -277,7 +281,7 @@ const scenes = {
         window: { width: 1200, height: 640, sidebar: 300 },
         query: "&unlimited=1",
         // Moving curves across the whole frame: the default quality exceeds the size limit.
-        crf: 32,
+        crf: 34,
         duration: 16,
         poster: 5,
         cursor: [900, 520],
@@ -292,6 +296,9 @@ const scenes = {
             });
             await pump(session, 11000);
         },
+        async verify({ lw }) {
+            await lw.locator("#fftExport:enabled").waitFor();
+        },
         operations: [
             { at: 1, on: "lw", to: "#frequencyToggle", move: 0.8, click: true },
             { at: 2.2, on: "lw", to: "#frequencyPreset", point: [0.1, 0.5], move: 0.7, press: true },
@@ -301,7 +308,9 @@ const scenes = {
             { at: 7, on: "lw", to: "#chartFromRange", point: [0.37, 0.5], move: 0.8, press: true },
             { at: 8, on: "lw", to: "#chartFromRange", point: [0.12, 0.5], move: 0.9, release: true },
             { at: 9.6, on: "lw", to: "#export", move: 0.8, click: true },
-            { at: 12.6, on: "lw", to: "#exportApply", move: 1, click: true }
+            { at: 12.0, on: "lw", to: "#exportApply", move: 1, click: true },
+            { at: 13.0, on: "page", to: "#quickInputOk", move: 0.7, click: true },
+            { at: 14.2, on: "lw", to: "#fftToggle", move: 0.8, click: true }
         ]
     },
     // The three sampling states of the homepage's sampling zone, one clip each. All start with ten seconds of
@@ -406,11 +415,17 @@ const scenes = {
         duration: 10,
         poster: 9,
         cursor: [640, 420],
-        narrow: [48, 36, 440, 460],
+        narrow: [48, 36, 440, 490],
         steps: [0, 3, 6.4],
         async prepare(session, { openSections }) {
             await openSections(session, ["agentConfigSection", "mcpClientsSection"]);
             await showFile(session, "main.c");
+        },
+        async verify({ sb }) {
+            await sb.locator('#agentFullAccess[aria-checked="false"]').waitFor();
+            for (const client of ["gemini", "codex"]) {
+                await sb.locator(`[data-client="${client}"] [data-action="uninstall"]`).waitFor();
+            }
         },
         operations: [
             { at: 1.2, to: '[data-client="gemini"] .agent-install', move: 0.9, click: true },
@@ -580,8 +595,8 @@ const scenes = {
             window: { width: 468, height: 470, sidebar: 420 },
             crop: [48, 36, 420, 408]
         },
-        duration: 10,
-        poster: 9,
+        duration: 11,
+        poster: 10,
         cursor: [200, 380],
         steps: [0],
         async prepare(session, { openSections }) {
@@ -603,13 +618,14 @@ const scenes = {
         operations: [
             { at: 1.2, to: "#rttToggle", move: 0.9, click: true },
             { at: 4.2, to: "#rttSaveLog", move: 0.8, click: true },
+            { at: 5.2, on: "page", to: "#quickInputOk", move: 0.7, click: true },
             {
-                at: 4.6,
+                at: 5.6,
                 run: (session) => session.page.evaluate(() => document.getElementById("toggleSidebar").click())
             },
-            { at: 5.8, on: "rtt", to: "#input", point: [0.3, 0.5], move: 0.9, click: true },
-            { at: 6.1, type: "status" },
-            { at: 7.0, key: "Enter" }
+            { at: 6.8, on: "rtt", to: "#input", point: [0.3, 0.5], move: 0.9, click: true },
+            { at: 7.1, type: "status" },
+            { at: 8.0, key: "Enter" }
         ]
     },
     chip: {

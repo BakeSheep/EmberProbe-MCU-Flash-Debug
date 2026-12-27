@@ -2,8 +2,6 @@
 
 // The hero and recordings respond to the pointer with spring physics, and the tools deck follows scrolling.
 (() => {
-    if (!document.documentElement.classList.contains("motion")) return;
-
     const MAX_TILT = 4.5; // degrees, with the pointer at a stage's edge
     const ENTRY_TILT = 12; // degrees, before a stage has scrolled in
     const ENTRY_LIFT = 56; // pixels
@@ -54,6 +52,7 @@
         });
         surface.addEventListener("pointerleave", leave);
         surface.addEventListener("pointercancel", leave);
+        reduced.addEventListener?.("change", leave);
         return leave;
     }
 
@@ -329,9 +328,17 @@
     }
 
     function updateDeckMode() {
-        if (!deck || wide.matches === deck.on) return;
-        deck.on = wide.matches;
-        deck.track.classList.toggle("deck-on", deck.on);
+        if (!deck) return;
+        const linked = deck.cards.find((item) => "#" + item.id === location.hash);
+        const eligible = wide.matches && !reduced.matches && window.innerHeight >= 720 && !linked;
+        deck.metrics = null;
+        deck.progress = null;
+        deck.track.classList.toggle("deck-on", eligible);
+        // Measure localized text at the actual card width, including zoom and font fallback.
+        const fits = eligible && deck.cards.every((item) => item.offsetHeight <= deck.grid.clientHeight);
+        deck.track.classList.toggle("deck-on", fits);
+        if (fits === deck.on) return;
+        deck.on = fits;
         if (deck.on) {
             for (const item of floats) {
                 if (item.deckIndex < 0) continue;
@@ -384,6 +391,7 @@
     function notifyFront(front) {
         deck.front = front;
         deck.cards.forEach((item, index) => {
+            item.inert = front !== -2 && index !== front;
             item.querySelector("[data-clip]")?.dispatchEvent(
                 new CustomEvent("deck:front", { detail: front === -2 || index === front })
             );
@@ -487,10 +495,6 @@
     window.addEventListener("scroll", schedule, { passive: true });
     window.addEventListener("resize", () => {
         updateDeckMode();
-        if (deck) {
-            deck.metrics = null;
-            deck.progress = null;
-        }
         schedule();
     });
     document.addEventListener("fullscreenchange", () => {
@@ -516,6 +520,19 @@
         }
     });
     reduced.addEventListener?.("change", () => {
+        const current = deck?.on
+            ? deck.cards[deck.front]
+            : deck?.cards.find((item) => {
+                  const box = item.getBoundingClientRect();
+                  return box.top <= window.innerHeight / 2 && box.bottom >= window.innerHeight / 2;
+              });
+        const rect = current?.getBoundingClientRect();
+        document.documentElement.classList.toggle("motion", !reduced.matches);
+        updateDeckMode();
+        if (rect && rect.bottom > 0 && rect.top < window.innerHeight) {
+            if (deck.on) scrollToCard(deck.cards.indexOf(current), false);
+            else current.scrollIntoView({ block: "center", behavior: "instant" });
+        }
         if (reduced.matches) {
             if (frame) cancelAnimationFrame(frame);
             frame = 0;
@@ -533,16 +550,31 @@
         }
     });
 
+    function scrollToCard(index, smooth) {
+        const box = deck.track.getBoundingClientRect();
+        const range = box.height - window.innerHeight;
+        const share = (index + DECK_MARGIN) / (deck.cards.length - 1 + 2 * DECK_MARGIN);
+        window.scrollTo({ top: window.scrollY + box.top + range * share, behavior: smooth ? "smooth" : "instant" });
+        if (!smooth) notifyFront(index);
+    }
+
     if (deck) {
-        // A dot scrolls to the point where its card sits in the middle.
         deck.dots.forEach((dot, index) =>
-            dot.addEventListener("click", () => {
-                const box = deck.track.getBoundingClientRect();
-                const range = box.height - window.innerHeight;
-                const share = (index + DECK_MARGIN) / (deck.cards.length - 1 + 2 * DECK_MARGIN);
-                window.scrollTo({ top: window.scrollY + box.top + range * share, behavior: "smooth" });
+            dot.addEventListener("click", (event) => {
+                const keyboard = !event.detail;
+                scrollToCard(index, !keyboard && !reduced.matches);
+                if (keyboard) deck.cards[index].querySelector("[data-toggle]").focus({ preventScroll: true });
             })
         );
+        window.addEventListener("hashchange", () => {
+            updateDeckMode();
+            deck.cards.find((card) => "#" + card.id === location.hash)?.scrollIntoView({ behavior: "instant" });
+            schedule();
+        });
+        document.fonts?.ready.then(() => {
+            updateDeckMode();
+            schedule();
+        });
         updateDeckMode();
         if ("IntersectionObserver" in window) {
             const deckNearby = new IntersectionObserver(
