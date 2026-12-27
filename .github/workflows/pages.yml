@@ -9,6 +9,14 @@ on:
         "mockup/**",
         "src/**",
         "media/icon.png",
+        "scripts/rtt-xterm-entry.js",
+        "test/website.test.js",
+        "test/mockup.test.js",
+        "test/helpers/**",
+        "resources/openocd-*.tar.gz",
+        "docs/guide/**",
+        "docs/development/website.md",
+        "README*.md",
         "CHANGELOG.md",
         "package.json",
         "package-lock.json",
@@ -21,6 +29,14 @@ on:
         "mockup/**",
         "src/**",
         "media/icon.png",
+        "scripts/rtt-xterm-entry.js",
+        "test/website.test.js",
+        "test/mockup.test.js",
+        "test/helpers/**",
+        "resources/openocd-*.tar.gz",
+        "docs/guide/**",
+        "docs/development/website.md",
+        "README*.md",
         "CHANGELOG.md",
         "package.json",
         "package-lock.json",
@@ -38,6 +54,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -48,7 +65,32 @@ jobs:
       - run: npm run site:check
       - run: node test/website.test.js
       - run: node test/mockup.test.js
+      - name: Install website verification tools
+        run: |
+          npm install --prefix "$RUNNER_TEMP/website" --ignore-scripts playwright-core@1.62.1 axe-core@4.14.1
+          node "$RUNNER_TEMP/website/node_modules/playwright-core/cli.js" install --with-deps chromium
+          python3 -m venv "$RUNNER_TEMP/fonts"
+          "$RUNNER_TEMP/fonts/bin/python" -m pip install fonttools==4.61.1 brotli==1.2.1
+          sudo apt-get install -y ffmpeg
+      - name: Verify fonts, posters and video streams
+        run: '"$RUNNER_TEMP/fonts/bin/python" website/capture/check-assets.py'
+      - name: Walk the built site in both languages
+        env:
+          LIB: ${{ runner.temp }}/website
+          TOUR_SHOTS: ${{ runner.temp }}/tour-shots
+        run: |
+          node website/capture/check-browser.js
+          node website/capture/check-tour.js
+          TOUR_WIDTH=901 TOUR_HEIGHT=700 node website/capture/check-tour.js waveform
+          TOUR_WIDTH=1024 TOUR_HEIGHT=768 node website/capture/check-tour.js waveform
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: website-tour-failures
+          path: ${{ runner.temp }}/tour-shots
+          if-no-files-found: ignore
       - uses: actions/upload-pages-artifact@v5
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
         with:
           path: website/dist
   deploy:
