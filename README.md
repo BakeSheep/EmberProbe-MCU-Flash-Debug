@@ -43,7 +43,7 @@ EmberProbe 是一款 Agent 友好的 Cortex-M 与 RISC-V 调试插件，在 VS C
 2. **自动检测配置**：展开“MCU 配置”，按需选择 **硬件后端**（默认 OpenOCD），点击 **自动检测配置**，确认以下结果：
    - **ELF 固件**：工作区内最新的 `*.elf`；
    - **MCU 目标**：根据工程中的芯片型号匹配目标配置；
-   - **调试器**：识别 ST-Link、CMSIS-DAP/DAPLink、J-Link等探针；连接了多台或多种探针时，在“已连接调试器”列表中点选。
+   - **调试器**：识别 ST-Link、CMSIS-DAP/DAPLink、J-Link 等探针；连接了多台或多种探针时，在“已连接调试器”列表中点选。
 3. 检测结果有误时，在“手动配置”中调整。
 
 ![一键配置：自动检测、刷新内核与 J-Link WinUSB 切换](docs/images/tutorial/01-config.gif)
@@ -56,7 +56,7 @@ EmberProbe 是一款 Agent 友好的 Cortex-M 与 RISC-V 调试插件，在 VS C
 
 | 配置项 | 说明 |
 | --- | --- |
-| 硬件后端 | 选择 OpenOCD（默认）|
+| 硬件后端 | 选择 OpenOCD（默认）、probe-rs 或 Near-DAP |
 | ELF 固件 | 要烧录或观测的 `*.elf` |
 | 调试器 | 与探针对应的配置，如 `stlink.cfg`、`cmsis-dap.cfg`、`jlink.cfg` |
 | MCU 目标 / 芯片型号 | OpenOCD 下选目标配置；probe-rs 下直接搜索具体芯片型号 |
@@ -140,7 +140,7 @@ Windows 上，OpenOCD 与 probe-rs 使用 J-Link 需要 **WinUSB** 驱动。
 
 **写入列表**：
 
-在查看列表中右键可写变量，选择 **加入写入列表**。连接支持写入后，可调整数值，写入后自动回读校验：
+在查看列表中右键可写变量，选择 **加入写入列表**。连接支持写入后，可通过输入框、步进按钮或滑块调整数值，写入后自动回读校验。
 
 **ELF 全部变量**：
 

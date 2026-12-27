@@ -11,6 +11,35 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 - VS Code 扩展市场有适用于当前环境的新正式版时，EmberProbe 侧栏会持续显示版本号和「查看更新」按钮。
 - The EmberProbe sidebar shows a persistent **View update** button and version number when a newer compatible stable release is available on the VS Code Marketplace.
 
+### Bootloader 与多镜像部署（实验性） / Bootloader and multi-image deployment (experimental)
+
+- 在烧录区 **其他** 中提供通用的片内 Bootloader 防误擦保护与片外 Flash（`.stldr`）多镜像部署，支持 ELF/HEX/BIN 暂存、存储占用条、物理分区与已知擦除扇区校验、本地 `.stldr` 导入、向导配置、本机信任存储，以及卡片底部的调试启动方式切换（部署复位 / RAM 直载 / 仅附着）。配置不完整时不会静默回退到单 ELF 烧录。
+- Add generic internal Bootloader write protection and external Flash (`.stldr`) multi-image deployment under Flash → **Other**, with ELF/HEX/BIN staging, storage usage bars, physical partition and known erase-sector validation, local `.stldr` import, a setup wizard, machine-scoped trust storage, and debug handoff modes (deploy then reset / RAM direct load / attach only). Incomplete profiles never fall back to single-ELF flashing.
+
+- 新增只读 MCP 工具 `deployment_plan` 预览部署计划、镜像哈希、加载区间与 Bootloader 保护范围；OpenOCD 在擦除前核验暂存 ELF/BIN 区间，并在托管调试会话停止时比对运行中固件的只读段。
+- Add the read-only `deployment_plan` MCP tool to preview deployment plans, image hashes, load ranges, and Bootloader protection. OpenOCD verifies staged ELF and BIN ranges before erasing and compares immutable sections when managed debug sessions stop.
+
+### FFT 频谱分析与导出 / FFT spectrum analysis and export
+
+- 波形窗口新增 FFT 频谱 CSV 导出，优化频谱读数稳定性、控件换行与测量光标读数位置。
+- Add FFT spectrum CSV export in Live Watch, stabilize spectrum readouts, wrap spectrum controls, and move marker readings below the plot.
+
+- 升级 FFT 计算与渲染管线：引入独立计算 Worker、归档解码与二进制传输、Hermite 重采样、可选的静态 Welch 分段平均（显示实际分段数）以及 `dBc` / `PSD` 幅值模式；Worker 失败时保留输入样本以便内联回退。
+- Upgrade the FFT compute and rendering pipeline with a dedicated compute Worker, archive decode and binary transport, Hermite resampling, opt-in static Welch averaging (showing the actual segment count), and `dBc`/`PSD` amplitude modes; retain input samples for inline fallback on worker failures.
+
+### 界面与品牌 / UI and branding
+
+- 统一 Webview 字体（随附 Inter 与 Source Code Pro，见 `THIRD_PARTY_NOTICES.md`），优化侧栏、波形窗口与 RTT 终端排版，避免标签和数值过早截断。
+- Unify Webview typography (bundling Inter and Source Code Pro; see `THIRD_PARTY_NOTICES.md`) and refine sidebar, Live Watch, and RTT panel layouts to prevent premature label and value truncation.
+
+- 更新 EmberProbe 品牌、活动栏与侧栏顶部透明主题色图标（VS Code、CLion、mockup 与官网），精简中英文 README，并更新主截图与全部教程 GIF（新增 RTT 终端演示）。
+- Refresh EmberProbe brand, activity-bar, and transparent theme-colored sidebar header icons across VS Code, CLion, mockup, and website; streamline the Chinese and English READMEs; and update the hero screenshot and tutorial GIFs (adding an RTT terminal walkthrough).
+
+### 修复 / Fixed
+
+- 修复 CubeMX 生成日志中 `WindowsPrefs` 与 `ServerAccessManage` 行被误分类的问题。（Fixes #82）
+- Fix CubeMX log classification for `WindowsPrefs` and `ServerAccessManage` entries. (Fixes #82)
+
 ## [0.9.7-beta.1] - 2026-12-25
 
 ### 波形、采样与频谱分析 / Waveforms, sampling, and FFT spectrum analysis

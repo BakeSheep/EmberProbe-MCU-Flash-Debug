@@ -1062,4 +1062,25 @@ scenario("Bootloader multi-image controls live under Flash -> Other and drive th
     }
 });
 
+scenario("Sidebar toolbar renders a transparent theme-colored SVG logo", () => {
+    const page = render(getModernWebviewContent(configured, "zh"), {}, { keepStyles: true });
+    try {
+        const mark = page.document.querySelector(".toolbar .mark");
+        assert.ok(mark, "toolbar mark exists");
+        assert.strictEqual(mark.textContent.trim(), "");
+        const svg = mark.querySelector("svg");
+        assert.ok(svg, "toolbar mark renders inline SVG");
+        assert.strictEqual(svg.getAttribute("aria-hidden"), "true");
+        assert.match(svg.outerHTML, /currentColor/);
+        assert.doesNotMatch(svg.outerHTML, /#[0-9a-fA-F]{3,6}|rgb\(/);
+        const styles = page.document.querySelector("style")?.textContent || "";
+        const markRule = styles.match(/\.mark\{[^}]+\}/)?.[0] || "";
+        assert.ok(markRule.includes("background:transparent"), `mark uses transparent background: ${markRule}`);
+        assert.ok(markRule.includes("color:inherit"), `mark inherits theme color: ${markRule}`);
+        page.assertHealthy();
+    } finally {
+        page.close();
+    }
+});
+
 console.log("Sidebar layout: peer MCU/Agent cards, confirmed permissions and shared flash notices");
