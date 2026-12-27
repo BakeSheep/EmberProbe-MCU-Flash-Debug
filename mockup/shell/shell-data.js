@@ -660,6 +660,8 @@
         转到: "Go",
         运行: "Run",
         帮助: "Help",
+        主菜单: "Main menu",
+        活动栏: "Activity bar",
         后退: "Back",
         前进: "Forward",
         搜索或运行命令: "Search or run a command",

@@ -2645,6 +2645,9 @@ body:not(.tour-on) .tour {
 }
 
 @media (prefers-reduced-motion: reduce) {
+    .hero-visual {
+        width: 100%;
+    }
     .hero-card,
     .button:hover {
         transform: none;

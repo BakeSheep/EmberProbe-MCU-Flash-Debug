@@ -2231,8 +2231,9 @@
 
     // Icon-only controls keep descriptive accessible names rather than font glyphs.
     document.querySelectorAll("button[title]").forEach(function (button) {
+        const badge = button.querySelector(".badge");
         if (!button.textContent.trim() || button.classList.contains("activity-item"))
-            button.setAttribute("aria-label", button.title);
+            button.setAttribute("aria-label", button.title + (badge ? " " + badge.textContent : ""));
     });
 
     var debugDrag = document.querySelector(".debug-drag");

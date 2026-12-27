@@ -1,6 +1,6 @@
 # 官网开发与发布
 
-官网源码在 `website/`，使用静态 HTML/CSS/JavaScript。中文在站点根路径，英文在 `en/`，安装跳转页在 `install/` 和 `en/install/`（供 GitHub README 等外部链接跳转到 `vscode:extension/...` 并提供网页兜底），引导教程在 `demo/`。默认项目地址是 https://bakesheep.github.io/EmberProbe-MCU-Flash-Debug/。
+官网源码在 `website/`，使用静态 HTML/CSS/JavaScript。项目地址为 https://bakesheep.github.io/EmberProbe-MCU-Flash-Debug/。中文首页在根路径，英文在 `en/`。首页和 README 共用 `install/` 与 `en/install/`。桌面请求打开 VS Code，无法从网页确认安装结果。触屏移动设备优先显示网页商店。两种路径均保留手动安装入口。引导教程在 `demo/` 与 `en/demo/`，旧的 `demo/?lang=en` 链接仍可用。
 
 ## 本地预览与校验
 
@@ -17,7 +17,7 @@ node test/mockup.test.js
 
 打开终端给出的地址（默认端口 8086）。预览故意使用 GitHub 项目子路径，以便发现根路径资源引用。`site:serve` 只监听本机；可用 `npm run site:serve -- 8090` 改端口。
 
-`site:build` 先执行 mockup 构建，然后复制到 `website/dist/demo/editor/`。它只替换 `website/dist/`，不改扩展的 `dist/`。网站产物被忽略，不提交，也不加入 VSIX。`site:check` 会重新构建并检查页面、资源、海报、锚点及图片替代文本。
+`site:build` 先执行 mockup 构建，再复制到 `website/dist/demo/editor/`，并仅给网站中的模拟器页面加上 noindex。它只替换 `website/dist/`，不改扩展的 `dist/`。网站产物被忽略，不提交，也不加入 VSIX。`site:check` 重新构建并检查所有 HTML、语言互链、站点图、CSS 资源、海报、锚点、仓库内链接、共享图片清单和录屏大小。项目子路径中的 robots.txt 不能替代域名根路径的 robots.txt。站点图只列双语首页。
 
 ## 内容
 
@@ -34,11 +34,11 @@ node test/mockup.test.js
 - `types`（`#variables`）：把各类型的 EmberProbe 侧栏截图（`type-*`）按高度平铺成两列。`type-pointer` 在同一卡片中展示数据指针解引用与 C++ 引用的直接读取。`type-stl` 展示查看列表中展开的 STL 容器成员。
 - `chart`（`#waveform`）：挂 `waveform` 录屏，另有功能网格和右键菜单、CSV 导出两张截图；截图保留替代文本，不显示图下注释。
 
-文案只写卖点。采样率不写具体档位：波形窗口的采样率可自定义，也可选不限速。
+首页区分侧栏目标刷新率与波形窗口请求频率。不限速仅适用于独立采样。各后端的精确请求范围放在教程和指南中。提醒读者在退出前导出本次会话的数据。
 
 变量写入是独立章节（`#write`）。`variables` 录屏展示调整目标转速，`write-member` 截图同时显示指针所指成员及写入后的回读值。
 
-专题区沿用全站的白底、灰色边框、中性截图背景和阴影，不另设绿色章节边界。开场只保留局部淡青绿光晕，标题略大于普通章节；其他小节沿用全站字号与间距。独立的 `--sampling-accent`（`#0b8a7e`）与 `--sampling-dark` 用于波形、采样率、功能图标和标记，不覆盖全站品牌色变量；导航和播放控件沿用橙色。区内的小动画都只在 `.motion` 下生效，减少动画模式下直接显示完整的静态页面：
+专题区沿用全站的白底、灰色边框、中性截图背景和阴影，不另设绿色章节边界。开场只保留局部淡青绿光晕，标题略大于普通章节；其他小节沿用全站字号与间距。独立的 `--sampling-accent`（`#087267`）与 `--sampling-dark` 用于波形、采样率、功能图标和标记，不覆盖全站品牌色变量；导航和播放控件沿用橙色。区内的小动画都只在 `.motion` 下生效，减少动画模式下直接显示完整的静态页面：
 
 - 开头的波形入场后循环扫描，光标后面的一段曲线加亮（SVG 遮罩 `#scope-sweep` 和 `.scope-cursor` 用同一套时序）。背景光晕保持静态。
 - 数字卖点进入视口时扫过一次高光。静默采样的圆点在视口内循环扩散。
@@ -46,10 +46,10 @@ node test/mockup.test.js
 - 循环动效离开视口、进入全屏或切到后台标签页时暂停。
 - 支持悬停的设备上，卡片悬停时轻微上浮，方形标记转成菱形。上浮用 `translate`，不影响入场动画的 `transform`。
 
-新增文案出现新汉字时要重新生成字体子集，否则 `test/website.test.js` 会失败。源字体不在仓库中：
+新增汉字后重建字体子集。`test/website.test.js` 将文案、模板和教程与字符清单对照，`check-assets.py` 还会读取 WOFF2 的字符映射。使用 Python、fonttools 4.61.1 和 brotli 1.2.1。源字体不随仓库分发。仅更新中文时，将 [Noto Sans SC 2.004](https://raw.githubusercontent.com/google/fonts/main/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf) 存为 `NotoSansSC-VF.ttf` 并核对 SHA-256 `a3041811a78c361b1de50f953c805e0244951c21c5bd412f7232ef0d899af0da`。上游 main 可能变化，更新字体版本时重新记录哈希。保留现有 Inter 4.001 和 JetBrains Mono 2.211 子集。
 
 ```sh
-FONTS=<源字体目录> node website/capture/fonts.js
+FONTS=<源字体目录> node website/capture/fonts.js --cjk-only
 ```
 
 ### Agent 客户端与 MCP 能力
@@ -66,14 +66,20 @@ Logo 在 `website/assets/clients/`，来源版本、品牌说明与 MIT 许可�
 
 录屏卡片只在视口附近时参与弹簧动画：入场和离场时跟随滚动倾斜，指针靠近或悬停时磁吸倾斜、上浮并联动独立浮影，靠近边框时点亮基于合成层位移的橙色光边；悬停控制栏或指针停稳 1.8 秒后画面自动摆正，收敛、离屏或后台时停止动画循环。桌面工具卡片只在滚动接近工具区时计算位置，且只有中间的当前卡片响应指针倾斜与光边。
 
-首页首图使用 `website/assets/media/hero.png`，与 README 的 `docs/images/live-watch-waveform.png` 是同一张原始截图。中英文页面与窄屏布局共用这张图，保留完整画面和原始比例；录制脚本生成的 `hero-<lang>.webp` 不替换当前首图。
+首页使用 `hero-<lang>.webp` 与同一画面半分辨率的 `hero-<lang>-narrow.webp`，按实际显示尺寸和像素密度选择，点击可查看原图。画面来自模拟器，展示完整编辑器、波形和 FFT。更新图标、首图或分享文案后先核对 `media/icon.png` 和紧凑版 `website/assets/icon.png`，再构建、执行 `website/capture/og.js` 并目检两张 1200×630 分享图。脚本检查标题与截图的间距，并同步 `artwork.json`。
 
-录制依赖 ffmpeg 和 `playwright-core`，后者不是本仓库的依赖，用 `LIB` 指向含有它的目录：
+录制依赖 ffmpeg，制品检查还需要 ffprobe。Playwright 和 axe-core 安装到独立目录，不加入扩展依赖。以下命令用于 POSIX 终端。
 
 ```sh
-LIB=<目录> node website/capture/record.js --preview waveform
-LIB=<目录> node website/capture/record.js --lang=zh waveform
-LIB=<目录> node website/capture/record.js
+export LIB="$PWD/test-results/website-tools"
+npm install --prefix "$LIB" --ignore-scripts playwright-core@1.62.1 axe-core@4.14.1
+node "$LIB/node_modules/playwright-core/cli.js" install chromium
+node website/capture/record.js --preview waveform rtt
+node website/capture/record.js hero waveform agent rtt
+npm run site:build
+node website/capture/og.js
+python website/capture/check-assets.py
+npm run site:check
 ```
 
 需要指定已安装的 Chromium 时，可设置 `CHROMIUM=<可执行文件路径>`；未设置时使用 Playwright 默认浏览器。ffmpeg 不在 PATH 时，可设置 `FFMPEG=<可执行文件路径>`。
@@ -90,18 +96,20 @@ LIB=<目录> node website/capture/record.js
 
 ## 引导教程
 
-`website/tour-data.js` 定义章节和步骤，`website/demo.js` 负责运行。每章使用全新的 mockup iframe，章节之间不共享状态。步骤高亮真实控件，等访客实际操作后才前进；控件禁用时不显示高亮。窗口窄于 900 像素时不启动教程，保留可横向滚动的编辑器。
+`website/tour-data.js` 定义章节和步骤，`website/demo.js` 负责运行。每章重新创建模拟器 iframe，切换语言保留当前章节并从该章第一步开始。高亮框需要可操作的真实控件。跳过前置操作会同时跳过依赖步骤，加载失败可重试。宽度不超过 900 像素时默认展示录屏链接，可手动加载模拟器。短视口和开启减少动画时，首页工具卡以网格展示。播放器按需下载视频，无脚本或播放失败时展示文字说明。
 
 修改 mock、前端选择器或教程步骤后，用真实鼠标键盘走完全部章节：
 
 ```sh
 npm run site:build
-LIB=<目录> node website/capture/check-tour.js
+node website/capture/check-browser.js
+TOUR_SHOTS=test-results/tour node website/capture/check-tour.js
+TOUR_WIDTH=1024 TOUR_HEIGHT=768 node website/capture/check-tour.js waveform
 ```
 
-重新开始和切换章节都通过重建 iframe 实现，不清空其他标签页的 localStorage。
+`check-tour.js` 从双语首页进入，使用真实鼠标和键盘验证每种语言 11 章、39 步，失败时不自动跳过。变更布局后还应按 901、1280、1366、1920 等宽度复查波形步骤。`check-browser.js` 覆盖移动设备、无脚本、视频重试、末章先做、切换语言、连续切章、模拟器失效恢复、键盘和减少动画。安装检查拦截 `vscode:` 请求，未调用外部应用。浏览器需支持 H.264 才能验证成功播放。顶层 axe 扫描不代表共享 Webview 的无障碍状态，变更模拟器后应分别检查各层。
 
-mockup 支持可选参数 `lang=zh|en` 和 `theme=light|dark`。非法语言回退中文；非法主题沿用原存储值或深色默认值。显式主题不修改已保存偏好。语言参数选择两页真实 Webview 的语言，VS Code 外壳的部分固定说明仍沿用原演示文本。
+mockup 支持可选参数 `lang=zh|en` 和 `theme=light|dark`。非法语言回退中文，非法主题沿用原存储值或深色默认值。显式主题不修改已保存偏好。模拟外壳按语言渲染菜单、主要操作与提示。练习数据和示例文件保留原内容。
 
 ## GitHub Pages
 
@@ -109,6 +117,6 @@ mockup 支持可选参数 `lang=zh|en` 和 `theme=light|dark`。非法语言回�
 
 独立的 Website workflow 在 PR 中构建和检查，相关文件推送到 `master` 后自动部署，也可手动触发。GitHub `github-pages` environment 仅允许 `master` 部署。站点不调用 Agent Bridge、不连接探针、不需要服务端密钥。
 
-首次部署后检查根首页、`en/`、`install/`、`en/install/`、`demo/?lang=en` 的直接访问与刷新，确认无资源 404，检查安装、文档、GitHub 链接，以及手机布局和减少动画设置。
+首次部署后检查根首页、`en/`、`install/`、`en/install/`、`demo/`、`en/demo/`、`demo/?lang=en` 的直接访问与刷新，确认无资源 404，检查安装、文档、GitHub 链接，以及手机布局和减少动画设置。
 
 回滚网站时，撤销造成问题的网站提交并推送，让 Pages 发布新产物；不要重定向已发布的扩展版本标签。官网发布与扩展 Release workflow 独立。

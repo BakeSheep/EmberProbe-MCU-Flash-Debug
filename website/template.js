@@ -2,7 +2,7 @@
 
 const fs = require("fs");
 const path = require("path");
-const { content, links, extensionId, chipVendors, agentClients, mcpTools } = require("./content");
+const { content, guides, links, extensionId, chipVendors, agentClients, mcpTools } = require("./content");
 
 const origin = "https://bakesheep.github.io/EmberProbe-MCU-Flash-Debug/";
 const heroSizes = "(max-width: 900px) 100vw, min(76vw, 930px)";
@@ -84,14 +84,14 @@ function chapterSide(section, prefix, lang) {
     return `<div class="chapter-side"><ul class="points" style="--count:${section.points.length}">${listItems(section.points)}</ul>${shot}</div>`;
 }
 
-function guide(lang, page) {
+function guide(lang, id) {
     const label = lang === "en" ? "Guide (Chinese)" : "查看指南";
-    return `<a class="guide" href="${links.github}/blob/master/docs/guide/${page}.md">${label}</a>`;
+    return `<a class="guide" href="${links.github}/blob/master/docs/guide/${guides[id]}">${label}</a>`;
 }
 
 function chapter(c, prefix, lang, section) {
     const side = chapterSide(section, prefix, lang);
-    return `<section class="chapter${section.wide ? " wide" : ""}" id="${section.id}"><div class="wrap"><header class="chapter-head" data-reveal><h2>${escape(section.title)}</h2><p>${escape(section.lead)} ${guide(lang, { config: "getting-started", write: "variables", agent: "agent" }[section.id] || "flash-debug")}</p></header>
+    return `<section class="chapter${section.wide ? " wide" : ""}" id="${section.id}"><div class="wrap"><header class="chapter-head" data-reveal><h2>${escape(section.title)}</h2><p>${escape(section.lead)} ${guide(lang, section.id)}</p></header>
 <div class="chapter-body${side ? "" : " solo"}">${clip(c, prefix, lang, section.clip || section.id, section.alt)}
 ${side}</div>${section.support ? chipSupport(section.support.chips) : ""}${section.id === "agent" ? agentDetail(c.agent, prefix) : ""}</div></section>`;
 }
@@ -206,7 +206,7 @@ function samplingZone(c, prefix, lang, section) {
     const { zone } = section;
     const { modes, states, types, chart } = zone;
     const partHead = (part) =>
-        `<header class="part-head" data-reveal><h3>${escape(part.title)}</h3><p>${escape(part.lead)} ${guide(lang, part.id === "waveform" ? "waveform" : "variables")}</p></header>`;
+        `<header class="part-head" data-reveal><h3>${escape(part.title)}</h3><p>${escape(part.lead)} ${guide(lang, part.id)}</p></header>`;
     const stats = zone.stats
         .map(
             ([value, label], i) =>
@@ -259,7 +259,7 @@ function toolsChapter(c, prefix, lang) {
     const cards = tools.items
         .map(
             (tool, i) =>
-                `<article class="tool" id="${tool.id}" data-card style="--i:${i}"><div class="tool-copy"><h3>${escape(tool.title)}</h3><p class="tool-lead">${escape(tool.lead)} ${guide(lang, tool.id === "peripheral" ? "peripherals" : "flash-debug")}</p></div>${clip(c, prefix, lang, tool.id, tool.alt)}</article>`
+                `<article class="tool" id="${tool.id}" data-card style="--i:${i}"><div class="tool-copy"><h3>${escape(tool.title)}</h3><p class="tool-lead">${escape(tool.lead)} ${guide(lang, tool.id)}</p></div>${clip(c, prefix, lang, tool.id, tool.alt)}</article>`
         )
         .join("");
     const dots = tools.items

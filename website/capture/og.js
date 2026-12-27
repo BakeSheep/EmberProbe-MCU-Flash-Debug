@@ -1,7 +1,9 @@
 "use strict";
 
 // Build the site before rendering so the card uses the same fonts, icon and localized screenshot.
+const fs = require("fs");
 const path = require("path");
+const { manifest, artwork } = require("./artwork");
 const assert = require("assert");
 const { withSite } = require("./browser");
 const { content } = require("../content");
@@ -37,4 +39,5 @@ withSite(async (browser, url) => {
         await page.screenshot({ path: path.join(media, `og-${lang}.jpg`), type: "jpeg", quality: 90 });
         await page.unroute(`${url}card.html`);
     }
+    fs.writeFileSync(manifest, JSON.stringify(artwork(), null, 4) + "\n");
 });

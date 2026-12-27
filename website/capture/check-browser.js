@@ -72,6 +72,12 @@ async function install(page, url, lang, mobile) {
     }
 }
 
+async function assertHeroLayout(page) {
+    const copy = await page.locator(".hero-copy").boundingBox();
+    const image = await page.locator(".hero-card").boundingBox();
+    assert(image.x + image.width <= copy.x || copy.y + copy.height <= image.y, "Hero image obscures the copy");
+}
+
 async function initial(page, url, lang) {
     const movies = [];
     page.on("request", (req) => {
@@ -81,6 +87,7 @@ async function initial(page, url, lang) {
     await page.evaluate(() => document.fonts.ready);
     await page.waitForFunction(() => document.querySelector(".hero-card img").naturalWidth > 0);
     assert.deepEqual(movies, []);
+    await assertHeroLayout(page);
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     assert.match(
         await page.locator(".hero-card img").evaluate((img) => img.currentSrc),
@@ -154,6 +161,7 @@ async function desktop(browser, url, lang) {
     await page.waitForSelector(".motion, .deck-on, [inert]", { state: "detached" });
     await page.waitForFunction(() => Array.from(document.querySelectorAll("video")).every((video) => video.paused));
     assert(await selected.isVisible());
+    await assertHeroLayout(page);
     await page.waitForFunction(() => document.querySelector("#rtt").getBoundingClientRect().top < window.innerHeight);
     await page.emulateMedia({ reducedMotion: "no-preference" });
     await track.waitFor();

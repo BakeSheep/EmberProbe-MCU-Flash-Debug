@@ -13,6 +13,23 @@ const memory = settings["emberprobe.chartHistoryMaxMiB"].default;
 const archive = settings["emberprobe.samplingArchiveMaxMiB"].default;
 const platforms = ["Windows x64", "Linux x64", "macOS ARM64"];
 
+const guides = {
+    config: "getting-started.md#openocd-与目标配置",
+    flash: "flash-debug.md#烧录与下载",
+    debug: "flash-debug.md#调试方式",
+    "sampling-modes": "variables.md#采样频率",
+    "sampling-states": "variables.md#实时采样与历史",
+    variables: "variables.md#添加嵌套变量",
+    waveform: "waveform.md",
+    write: "variables.md#从查看列表写入",
+    agent: "agent.md",
+    peripheral: "peripherals.md",
+    rtos: "flash-debug.md#freertos-任务面板",
+    memory: "flash-debug.md",
+    chip: "getting-started.md#探针连接",
+    rtt: "flash-debug.md#rtt-日志"
+};
+
 const links = {
     github: repository,
     vsx: `https://open-vsx.org/extension/${publisher}/${name}`,
@@ -978,4 +995,4 @@ const content = {
     }
 };
 
-module.exports = { content, links, extensionId, chipVendors, agentClients, clientNames, mcpTools };
+module.exports = { content, guides, links, extensionId, chipVendors, agentClients, clientNames, mcpTools };

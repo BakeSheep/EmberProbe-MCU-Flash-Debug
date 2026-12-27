@@ -14,11 +14,12 @@
     <body>
         <div id="workbench">
             <header id="titlebar">
+                <h1 class="shell-heading">EmberProbeDemo</h1>
                 <div class="titlebar-left">
                     <div class="app-icon" title="Visual Studio Code">
                         <img src="vscode-logo.svg" alt="Visual Studio Code" />
                     </div>
-                    <nav class="menubar" id="menubar">
+                    <nav class="menubar" id="menubar" aria-label="主菜单">
                         <button type="button">文件</button>
                         <button type="button">编辑</button>
                         <button type="button">选择</button>
@@ -100,7 +101,7 @@
             </header>
 
             <div id="workbench-body">
-                <nav id="activitybar">
+                <nav id="activitybar" aria-label="活动栏">
                     <div class="activity-top">
                         <button
                             type="button"
