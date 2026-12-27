@@ -1,7 +1,7 @@
 {
   "name": "emberprobe",
   "displayName": "EmberProbe - MCU Flash & Debug",
-  "description": "Modern MCU flashing and debugging with OpenOCD, probe-rs, XR-DAP, automatic target detection, live variables, and MCP.",
+  "description": "Agent友好的现代化Cortex-M与Risc-V调试插件",
   "version": "0.9.7",
   "publisher": "BakeSheep",
   "repository": {
