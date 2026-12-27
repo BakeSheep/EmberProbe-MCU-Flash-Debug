@@ -76,10 +76,10 @@
                 {
                     target: "#connectedProbeList .probe-card:nth-child(2) .probe-card-main",
                     done: "click",
-                    zh: ["选择探针", "选择按工作区保存。只连一台探针时不需要选择。"],
+                    zh: ["选择探针", "本例使用 OpenOCD，只有一台探针时可自动选择。probe-rs 下载需手选带序列号的探针。"],
                     en: [
                         "Select a probe",
-                        "The choice is saved for the workspace. With one probe connected, no selection is needed."
+                        "This OpenOCD example can auto-select a single probe. For probe-rs downloads, select a probe with a serial number manually."
                     ]
                 },
                 {
@@ -174,8 +174,8 @@
                 {
                     target: command("attachDebug"),
                     done: "click",
-                    zh: ["点击“不复位调试”", "附加到运行中的目标，不写入 Flash。"],
-                    en: ["Click Debug Without Reset", "Attaches to the running target and does not write Flash."]
+                    zh: ["点击“不复位调试”", "核对 ELF。附加会暂停目标，不复位、不写入 Flash。"],
+                    en: ["Click Debug Without Reset", "Check the ELF. Attaching halts the target without resetting it or writing Flash."]
                 }
             ]
         },
@@ -221,8 +221,8 @@
                 {
                     target: "#liveToggle",
                     done: "click",
-                    zh: ["开始采样", "侧栏以固定 20 Hz 刷新数值。"],
-                    en: ["Start sampling", "The sidebar refreshes values at a fixed 20 Hz."]
+                    zh: ["开始采样", "侧栏目标刷新率为 20 Hz，繁忙时会降低。"],
+                    en: ["Start sampling", "The sidebar targets 20 Hz and slows under load."]
                 },
                 {
                     target: '.write-row[data-reorder-key="g_target_rpm"] .write-input',
@@ -250,17 +250,26 @@
                     frame: "chart",
                     target: "#frequencyToggle",
                     done: "click",
-                    zh: ["打开采样率设置", "范围 0.1 到 200 Hz，默认 30 Hz。"],
-                    en: ["Open the sample rate", "The range is 0.1 to 200 Hz, and the default is 30 Hz."]
+                    zh: [
+                        "打开采样率设置",
+                        "波形窗口默认 30 Hz。OpenOCD、XR-DAP 和 Near-DAP 可请求 0.1 Hz 至 100 kHz，probe-rs 可请求 0.1 至 200 Hz。"
+                    ],
+                    en: [
+                        "Open the sample rate",
+                        "Waveform requests default to 30 Hz. OpenOCD, XR-DAP and Near-DAP accept 0.1 Hz to 100 kHz. For probe-rs, request 0.1 to 200 Hz."
+                    ]
                 },
                 {
                     frame: "chart",
                     target: "#frequencyPreset",
                     done: "input",
-                    zh: ["拖动滑块", "滑到最右为不限速。实际频率取决于探针吞吐和变量数量。"],
+                    zh: [
+                        "拖动滑块",
+                        "最右为不限速，仅独立采样生效。实际速率还取决于探针、变量数、地址分布和运行环境。"
+                    ],
                     en: [
                         "Drag the slider",
-                        "The far right is Unlimited. Actual rate depends on probe throughput and variable count."
+                        "Unlimited at the far right applies only to standalone sampling. The probe, variable count, address layout and host load affect throughput."
                     ]
                 },
                 {
@@ -291,10 +300,10 @@
                     frame: "chart",
                     target: "#exportApply",
                     done: "click",
-                    zh: ["导出 CSV", "下载所选范围的模拟采样点，包括已移出内存的历史。"],
+                    zh: ["导出 CSV", "退出前请导出本次会话的采样点。退出时会删除临时归档。"],
                     en: [
                         "Export the CSV",
-                        "Downloads the simulated samples in the range, including history no longer in memory."
+                        "Export this session’s samples before exiting. Temporary archives are deleted on exit."
                     ]
                 }
             ]
@@ -319,8 +328,11 @@
                 {
                     target: command("attachDebug"),
                     done: "click",
-                    zh: ["启动调试", "点击“不复位调试”。启动调试时采样暂停。"],
-                    en: ["Start debugging", "Click Debug Without Reset. Sampling pauses while the session starts."]
+                    zh: ["启动调试", "点击“不复位调试”。附加会暂停目标和采样，请先核对 ELF。"],
+                    en: [
+                        "Start debugging",
+                        "Check the ELF before Debug Without Reset. Attaching halts the target and pauses sampling."
+                    ]
                 },
                 {
                     frame: "shell",
@@ -444,10 +456,10 @@
                 {
                     target: "#chipRead",
                     done: "click",
-                    zh: ["读取芯片信息", "读取内核、器件 ID、Flash 容量和唯一 ID。采样、调试或烧录进行时不能读取。"],
+                    zh: ["读取芯片信息", "可读字段（如唯一 ID）取决于目标。采样、调试或烧录进行时不能读取。"],
                     en: [
                         "Read the chip",
-                        "Reads the core, device ID, Flash size, and unique ID. Not available during sampling, debugging, or flashing."
+                        "Available fields, including unique ID, depend on the target. Not available during sampling, debugging, or flashing."
                     ]
                 },
                 {
@@ -483,10 +495,13 @@
                 {
                     target: "#agentFullAccess",
                     done: "read",
-                    zh: ["查看权限开关", "烧录、写入和 CubeMX 生成默认在 Agent 对话中确认。开启此项后不再确认。"],
+                    zh: [
+                        "查看权限开关",
+                        "仅可信工作区可从界面开启完全允许。探针身份和固件匹配检查仍生效，客户端也可能要求审批。安装 MCP 不授权硬件访问。"
+                    ],
                     en: [
                         "Review the permission switch",
-                        "Flashing, writes, and CubeMX generation are confirmed in the Agent conversation by default. This switch removes the confirmation."
+                        "Only enable Allow all in a trusted workspace. Probe identity and firmware checks remain. Clients may still ask for approval. MCP setup grants no hardware access."
                     ]
                 }
             ]

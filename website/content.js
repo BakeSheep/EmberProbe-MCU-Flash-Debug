@@ -5,6 +5,14 @@ const { publisher, name } = require("../package.json");
 const repository = "https://github.com/BakeSheep/EmberProbe-MCU-Flash-Debug";
 const extensionId = `${publisher}.${name}`;
 
+const settings = Object.assign(
+    {},
+    ...require("../package.json").contributes.configuration.map((group) => group.properties)
+);
+const memory = settings["emberprobe.chartHistoryMaxMiB"].default;
+const archive = settings["emberprobe.samplingArchiveMaxMiB"].default;
+const platforms = ["Windows x64", "Linux x64", "macOS ARM64"];
+
 const links = {
     github: repository,
     install: `vscode:extension/${extensionId}`,
@@ -19,10 +27,11 @@ const chipVendors = [
         "STMicroelectronics",
         "STM32",
         [
-            "STM32C0/C5",
+            "STM32C0",
             "STM32F0/F1/F2/F3/F4/F7",
             "STM32G0/G4",
-            "STM32H7",
+            "STM32H5/H7",
+            "STM32N6",
             "STM32L0/L1/L4/L5",
             "STM32U0/U3/U5",
             "STM32WB/WBA/WL",
@@ -39,7 +48,8 @@ const chipVendors = [
     ["WCH", "CH32", ["CH32F103"]],
     ["Raspberry Pi", "RP", ["RP2040", "RP2350"]],
     ["Nordic Semiconductor", "nRF", ["nRF51", "nRF52"]],
-    ["Nuvoton", "NuMicro", ["NuMicro M0", "NuMicro M4"]]
+    ["Nuvoton", "NuMicro", ["NuMicro M0", "NuMicro M4"]],
+    ["HPMicro", "HPM", ["HPM5100", "HPM5300", "HPM6360"]]
 ];
 
 const agentClients = [
@@ -53,6 +63,30 @@ const agentClients = [
     ["deepseek", "DeepSeek Harness"],
     ["workbuddy", "WorkBuddy"]
 ];
+
+// VS Code Copilot is built in. Other named clients and generic JSON follow mcpClientConfig.
+const clientNames = {
+    claude: "Claude Code",
+    codex: "Codex",
+    gemini: "Gemini CLI",
+    grokbuild: "Grok Build",
+    opencode: "OpenCode",
+    cursor: "Cursor",
+    antigravity: "Antigravity",
+    copilotCli: "GitHub Copilot CLI",
+    dsh: "DeepSeek Harness",
+    kimi: "Kimi Code",
+    mcode: "MiniMax Code",
+    workbuddy: "WorkBuddy",
+    codebuddy: "CodeBuddy CLI",
+    hermes: "Hermes Agent",
+    pi: "Pi",
+    omp: "Oh My Pi",
+    zcode: "ZCode",
+    qoder: "Qoder CLI",
+    json: "JSON"
+};
+const otherClients = Object.values(clientNames).filter((name) => !agentClients.some(([, label]) => label === name));
 
 const mcpTools = {
     config: [
@@ -103,14 +137,14 @@ const mcpTools = {
 const content = {
     zh: {
         htmlLang: "zh-CN",
-        title: "EmberProbe：Agent 友好的现代化 STM32 调试插件",
+        title: "EmberProbe · VS Code 中的 MCU 烧录、调试与波形分析",
         description:
-            "在 VS Code 中一键烧录和调试 STM32，非侵入地实时读写变量、绘制波形，并通过 MCP 让 Agent 直接操作硬件。",
+            "在 VS Code 中烧录和调试 STM32 等 Cortex-M 芯片及部分 RISC-V 目标。运行时观测变量、调整可写参数并回读，分析波形和 FFT，按授权接入 MCP Agent。",
         skip: "跳到正文",
         language: "English",
         navLabel: "主导航",
         projectLabel: "项目链接",
-        subtitle: "Agent 友好的现代化 STM32 调试插件",
+        subtitle: "在 VS Code 中烧录、调试 MCU，实时查看变量和波形",
         install: "安装到 VS Code",
         marketplace: "在网页中查看",
         installTitle: "安装到 VS Code · EmberProbe",
@@ -125,11 +159,11 @@ const content = {
             {
                 id: "config",
                 nav: "配置",
-                title: "一键配置，何须 launch.json",
-                lead: "插上 Link、打开工程，自动识别固件，完成调试器和芯片配置。",
+                title: "从工程识别固件和芯片",
+                lead: "在 VS Code 1.85+ 调试 STM32 等 Cortex-M 芯片及部分 RISC-V 目标。按硬件选择 OpenOCD、probe-rs 或 Near-DAP，符合条件时自动接入 XR-DAP。",
                 alt: "点击自动检测配置后填入固件和脚本，刷新探针列表显示内核型号，再选择探针",
                 support: {
-                    title: "基于OpenOCD的强大兼容能力",
+                    title: "OpenOCD 接口与安装包",
                     probes: {
                         label: "调试器",
                         items: [
@@ -141,19 +175,21 @@ const content = {
                             "Nu-Link",
                             "TI-ICDI",
                             "FTDI",
-                            "KitProg"
+                            "KitProg",
+                            "CH347",
+                            "CK-Link"
                         ]
                     },
-                    chips: "支持的芯片系列",
-                    systems: { label: "操作系统", items: ["Windows", "Linux", "macOS"] },
-                    note: "还可使用其他 OpenOCD 接口脚本。"
+                    chips: "部分内置 OpenOCD 目标配置示例",
+                    systems: { label: "操作系统", items: platforms },
+                    note: "脚本不保证实板兼容，请核对具体型号和探针。三个平台均含 probe-rs，macOS 需另装 OpenOCD。"
                 }
             },
             {
                 id: "flash",
                 nav: "烧录",
-                title: "一键烧录，自动提速",
-                lead: "编译烧录一气呵成",
+                title: "一键烧录所选固件",
+                lead: "可开启烧录前 CMake 编译，默认关闭。通过 SWD 连接 Cortex-M 时，OpenOCD 可自动提速。",
                 alt: "点击烧录后，侧栏显示当前阶段，终端输出烧录日志和摘要"
             },
             {
@@ -163,9 +199,9 @@ const content = {
                 lead: "内置调试器，断点、单步、调用栈、变量和寄存器一应俱全。",
                 alt: "设置断点后复位调试，停在 main，继续运行命中断点并单步，停止后用不复位调试附加到目标",
                 points: [
-                    ["工具链自动寻找", "自动找到本机的 ARM GDB 工具链，装过 STM32CubeIDE 或 CubeCLT 即可直接调试。"],
-                    ["复位调试", "下载最新固件，从头运行并停在 main。"],
-                    ["不复位调试", "直接接入正在运行的板子，保留现场，不改动 Flash。"],
+                    ["工具链自动寻找", "调试通常需要本机有匹配的工具链。可自动查找 ARM GDB，也可指定路径。"],
+                    ["复位调试", "下载所选固件，从头运行并停在 main。"],
+                    ["不复位调试", "附加会暂停目标，不复位、不下载。请确认 ELF 与板上固件匹配。"],
                     ["原生 VS Code 调试体验", "熟悉的调试工具栏、变量与调用栈视图，调试控制台直接输入 GDB 命令。"]
                 ]
             },
@@ -176,10 +212,10 @@ const content = {
                     title: "实时采样与波形",
 
                     stats: [
-                        ["不限速", "至高达2000+Hz"],
-                        ["C / C++", "全类型解析"],
+                        ["不限速", "仅独立采样可选"],
+                        ["C / C++", "常见类型与部分 STL"],
                         ["非侵入", "运行时读取变量"],
-                        ["零代码", "不改固件，不打断程序"]
+                        ["零代码", "无需在固件中埋点"]
                     ],
                     modes: {
                         id: "sampling-modes",
@@ -191,7 +227,7 @@ const content = {
                                 name: "侧栏观测",
                                 fit: "时效要求低 · 无需导出",
                                 rate: "20 Hz",
-                                rateNote: "固定频率，只显示当前值",
+                                rateNote: "目标刷新率，繁忙时会降低",
                                 shot: "mode-sidebar",
                                 alt: "侧栏实时读写：查看列表显示 g_sensor_temp、g_motor_rpm、g_bus_voltage 的当前值，写入列表可调 g_target_rpm 和 g_pid_kp",
                                 facts: [
@@ -205,12 +241,12 @@ const content = {
                                 name: "波形图采样",
                                 fit: "时效要求高 · 需要导出",
                                 rate: "不限速",
-                                rateNote: "采样率自定义，整段历史保留",
+                                rateNote: "自定义频率，独立采样可不限速",
                                 shot: "mode-chart",
                                 alt: "波形窗口：左侧是三个变量的当前值，右侧是归一化后的历史曲线和时间轴",
                                 facts: [
                                     ["数据", "实时曲线", "当前值与历史波形同时看"],
-                                    ["记录", "完整历史", "任选变量和时间段导出 CSV"],
+                                    ["记录", "本次会话", "退出前按变量和时间段导出 CSV"],
                                     ["窗口", "独立波形窗口", "多个窗口，各自独立"]
                                 ]
                             }
@@ -231,14 +267,14 @@ const content = {
                                 id: "sampling-standalone",
                                 name: "独立运行",
                                 tag: "不限速",
-                                text: "不开调试也能持续采样，可选不限速，速度只取决于探针。",
+                                text: "仅独立采样可选不限速。实际速率取决于探针、变量数、地址分布和运行环境。",
                                 alt: "在波形窗口把采样率拖到不限速，开始采样后曲线持续绘制"
                             },
                             {
                                 id: "sampling-debug",
                                 name: "调试运行中",
-                                tag: "按设定频率",
-                                text: "边调试边看曲线。调试启动时采样暂停，程序继续运行后按设定频率接着采。",
+                                tag: "按请求频率",
+                                text: "边调试边看曲线。调试启动时采样暂停，程序继续运行后按请求频率接着采。",
                                 alt: "采样中用不复位调试附加到目标，采样暂停；点继续运行后曲线恢复绘制"
                             },
                             {
@@ -296,15 +332,18 @@ const content = {
                     chart: {
                         id: "waveform",
                         title: "完整的绘图工具",
-                        lead: "把变量画成实时曲线，看、比、存一应俱全。",
+                        lead: "冻结显示时后台继续采样。可回看本次会话的历史，退出前请导出 CSV。",
                         alt: "把采样率调到不限速，冻结图表，拖动历史时间轴，再选择曲线和范围导出 CSV",
                         features: [
                             ["缩放与归一化", "切换时间窗口，一键归一化，量级不同的曲线放在一起比较。"],
-                            ["多个波形窗口", "每个窗口有独立的变量列表和历史，重启后自动恢复。"],
+                            ["多个波形窗口", "每个窗口有独立的变量列表。退出时删除临时归档，重启不会恢复原始采样点。"],
                             ["DEC / HEX / BIN", "按变量切换显示进制，不影响采样和导出。"],
-                            ["临时增益", "给曲线乘上倍数，小信号也能看清。"],
-                            ["大容量历史", "默认 512 MiB 内存加 1 GiB 磁盘归档，长时间采样不丢数据。"],
-                            ["自由导出 CSV", "任选变量和时间段导出原始采样点，包括早已移出内存的历史。"]
+                            ["实时 FFT", "用频谱光标检查峰值，导出频谱数据。"],
+                            [
+                                "大容量历史",
+                                `默认内存预算 ${memory} MiB，临时磁盘上限 ${archive} MiB。达到上限可能暂停，写入失败可能留下缺口。`
+                            ],
+                            ["自由导出 CSV", "按窗口选择变量和时间段，导出仍可用的原始采样点。"]
                         ],
                         shots: [
                             {
@@ -325,12 +364,12 @@ const content = {
                 id: "write",
                 clip: "variables",
                 nav: "写入",
-                title: "实时写入变量，自动回读",
-                lead: "实时写入变量，支持静态变量与动态成员。无需任何代码，更不用反复烧录",
+                title: "调整可写变量，自动回读",
+                lead: "OpenOCD 独立采样时，对齐的 32 位写入可不停核，其他写入可能短暂停核。调试运行中另有限制。",
                 alt: "侧栏搜索 g_target_rpm 并加入查看和写入列表，把目标转速改为 2400，观察实际转速上升",
                 points: [
                     ["变量与对象成员", "输入新值或拖动滑块，调整全局变量和可写成员。"],
-                    ["运行时定位", "可写入指针所指对象、链表节点和部分容器的标量成员。"],
+                    ["运行时定位", "可调整指针所指对象的可写标量成员。写入堆对象前需设置有效堆边界。"],
                     ["回读确认", "写入前复核目标，写入后回读。动态目标的地址或类型变化时，对应的写入项会停用。"]
                 ],
                 shot: {
@@ -341,18 +380,22 @@ const content = {
             {
                 id: "agent",
                 nav: "Agent",
-                title: "赋予 Agent 强大能力",
+                title: "用 MCP 接入 Agent",
                 lead: "内置 MCP 服务器，Agent 可以帮你烧录、读写变量、调试、查看外设和生成 CubeMX 代码。",
                 alt: "在侧栏为 Gemini CLI 安装 MCP 服务器，升级 Codex 配置，再查看完全允许 Agent 操作开关",
                 points: [
-                    ["MCP 一键接入", "在侧栏为常用 Agent 客户端安装 MCP，检测连接并查看工具数量。"],
-                    ["敏感操作请求", "烧录、写入等操作先给出计划，你在对话中确认后才执行。"],
-                    ["MCP 工作流提示", "内置烧录、变量调试和故障排查等工作流。"]
+                    ["MCP 一键接入", "安装 MCP 配置不会自动授权连接硬件。VS Code 内置提供 Copilot 集成。"],
+                    [
+                        "敏感操作默认确认",
+                        "烧录、写入等默认需确认。按明确要求可记住部分授权 24 小时。可信工作区可在界面开启完全允许，仍有安全检查。"
+                    ],
+                    ["MCP 工作流提示", "内置烧录、变量调试和故障排查等六个工作流。"]
                 ]
             }
         ],
         agent: {
-            clientsTitle: "支持的 Agent 客户端",
+            clientsTitle: "部分 Agent 客户端",
+            clientList: `其他配置选项包括 ${otherClients.join("、")}。`,
             capabilitiesTitle: "MCP 能力",
             capabilities: [
                 ["config", "工程配置", "读取与更新工程配置，列出并选择已连接的调试器。"],
@@ -365,7 +408,7 @@ const content = {
                 ["inspect", "断点与现场查看", "管理断点与数据断点，暂停时查看线程、调用栈、变量与原始内存。"],
                 ["rtos", "FreeRTOS 任务", "查看 RTOS 支持状态，暂停时读取任务状态、优先级与栈使用。"],
                 ["peripherals", "外设寄存器", "按 SVD 搜索外设、寄存器与位域，读取或写入数值。"],
-                ["rtt", "RTT 日志", "启停 RTT，选择采集来源并将固件日志保存到工作区。向固件输入需先确认。"],
+                ["rtt", "RTT 日志", "启停 RTT，选择采集来源并将固件日志保存到工作区。向固件输入默认需确认。"],
                 ["elf", "内存占用", "分析 ELF 的 Flash、RAM、内存区域、段与大符号占用。"],
                 [
                     "cubemx",
@@ -381,7 +424,7 @@ const content = {
                     "从识别调试器到检查芯片和内存，为操作做好准备。",
                     ["config", "target", "elf", "permission"]
                 ],
-                ["flash", "烧录与校验", "不连接芯片也可查看烧录地址。支持烧录、校验和复位。", ["flash"]],
+                ["flash", "烧录与校验", "可离线预览实验性多镜像方案。预览不授权烧录。", ["flash"]],
                 ["watch", "变量与波形", "读写变量、持续采样，回看波形并导出记录。", ["variables", "watch", "sampling"]],
                 ["debug", "断点与调试", "控制程序执行，查看断点现场与 FreeRTOS 任务。", ["debug", "inspect", "rtos"]],
                 ["peripherals", "外设与日志", "查看和修改外设寄存器，通过 RTT 读取固件输出。", ["peripherals", "rtt"]],
@@ -399,13 +442,13 @@ const content = {
                 {
                     id: "peripheral",
                     title: "外设寄存器",
-                    lead: "按 SVD 查看和修改外设寄存器与位域，数值实时刷新。",
+                    lead: "借助 SVD 查看和修改寄存器与位域。采样时展开外设可持续刷新。",
                     alt: "展开 TIM2 外设，寄存器值持续刷新，再展开 CR1 查看位域"
                 },
                 {
                     id: "rtos",
                     title: "FreeRTOS 任务",
-                    lead: "一眼看清每个任务的状态、优先级和栈使用。",
+                    lead: "暂停单核小端 ARM32 目标后查看任务和优先级。栈统计取决于固件。",
                     alt: "调试暂停时刷新任务表，再展开 ControlTask 查看详情"
                 },
                 {
@@ -417,13 +460,13 @@ const content = {
                 {
                     id: "chip",
                     title: "芯片信息",
-                    lead: "内核、器件 ID、Flash 容量和唯一 ID，一键读取。",
+                    lead: "探针空闲时读取内核、器件 ID 和容量等信息。唯一 ID 取决于目标。",
                     alt: "读取芯片信息，展开详情查看器件 ID、唯一 ID 和调试连接"
                 },
                 {
                     id: "rtt",
                     title: "RTT 日志",
-                    lead: "固件日志实时显示在 VS Code 面板，可向固件发送命令，也能一键保存到文件。",
+                    lead: "固件接入 RTT 后，可搜索日志、跳转源码、保存和发送命令。Rust defmt 需匹配的 ELF 和支持的后端。",
                     alt: "在侧栏启动 RTT，底部的 RTT 终端持续显示固件日志；开启保存日志后，在输入框发送 status 命令并收到固件回应"
                 }
             ]
@@ -451,14 +494,14 @@ const content = {
     },
     en: {
         htmlLang: "en",
-        title: "EmberProbe: the modern, Agent-friendly STM32 debugger",
+        title: "EmberProbe · MCU flashing, debugging and waveforms in VS Code",
         description:
-            "Flash and debug STM32 in VS Code with one click, read and write variables live without stopping the target, plot waveforms, and let Agents work with your hardware through MCP.",
+            "Flash and debug STM32 and other Cortex-M chips plus select RISC-V targets in VS Code. Watch live variables, tune writable values with readback, explore FFT spectra and authorize MCP agents.",
         skip: "Skip to content",
         language: "中文",
         navLabel: "Main navigation",
         projectLabel: "Project links",
-        subtitle: "The modern, Agent-friendly STM32 debugging extension",
+        subtitle: "Flash and debug MCUs in VS Code. Watch live variables and waveforms.",
         install: "Install in VS Code",
         marketplace: "View in Marketplace",
         installTitle: "Install in VS Code · EmberProbe",
@@ -475,10 +518,10 @@ const content = {
                 id: "config",
                 nav: "Setup",
                 title: "One-click setup. No launch.json.",
-                lead: "Plug in your probe and open the project. EmberProbe finds the firmware and sets up the debugger and chip for you.",
+                lead: "Use VS Code 1.85+ for STM32 and other Cortex-M chips or select RISC-V targets. Choose OpenOCD, probe-rs or Near-DAP for your hardware. XR-DAP connects automatically on eligible setups.",
                 alt: "Auto-detect fills in the firmware and scripts, a refresh shows each probe's core, then a probe is selected",
                 support: {
-                    title: "Broad compatibility powered by OpenOCD",
+                    title: "OpenOCD interfaces and extension packages",
                     probes: {
                         label: "Debug probes",
                         items: [
@@ -490,19 +533,21 @@ const content = {
                             "Nu-Link",
                             "TI-ICDI",
                             "FTDI",
-                            "KitProg"
+                            "KitProg",
+                            "CH347",
+                            "CK-Link"
                         ]
                     },
-                    chips: "Supported chip families",
-                    systems: { label: "Operating systems", items: ["Windows", "Linux", "macOS"] },
-                    note: "Additional OpenOCD interface scripts can be used."
+                    chips: "Sample targets in bundled OpenOCD scripts",
+                    systems: { label: "Operating systems", items: platforms },
+                    note: "Check the exact device and probe. A script alone does not guarantee board support. All three packages include probe-rs. Install OpenOCD separately on macOS."
                 }
             },
             {
                 id: "flash",
                 nav: "Flash",
-                title: "One-click flashing, automatically faster",
-                lead: "Build and flash in one smooth flow.",
+                title: "Flash the selected firmware",
+                lead: "Optional CMake builds before flashing are off by default. OpenOCD can raise the SWD speed automatically on Cortex-M.",
                 alt: "After Flash is clicked, the sidebar shows the current stage and the terminal shows the log and a summary"
             },
             {
@@ -514,12 +559,12 @@ const content = {
                 points: [
                     [
                         "Finds your toolchain",
-                        "Locates the ARM GDB toolchain on your machine. With STM32CubeIDE or CubeCLT installed, just start debugging."
+                        "Most setups need a matching local toolchain. EmberProbe can find ARM GDB or use a path you provide."
                     ],
-                    ["Debug with reset", "Downloads the latest firmware, runs from the start, and stops at main."],
+                    ["Debug with reset", "Downloads the selected firmware, runs from the start, and stops at main."],
                     [
                         "Debug without reset",
-                        "Attaches to the running board and keeps its state, without touching Flash."
+                        "Attaching halts the target without resetting or flashing it. Match the ELF to the running firmware."
                     ],
                     [
                         "Native VS Code debugging",
@@ -534,10 +579,10 @@ const content = {
                     title: "Live sampling and waveforms",
 
                     stats: [
-                        ["Unlimited", "Up to 2000+ Hz"],
-                        ["C / C++", "Every type parsed"],
+                        ["Unlimited", "Standalone option"],
+                        ["C / C++", "Common types and select STL"],
                         ["Non-intrusive", "Read variables while running"],
-                        ["Zero code", "No firmware changes, no pauses"]
+                        ["Zero code", "No instrumentation"]
                     ],
                     modes: {
                         id: "sampling-modes",
@@ -549,7 +594,7 @@ const content = {
                                 name: "Sidebar watch",
                                 fit: "Low time resolution · No export",
                                 rate: "20 Hz",
-                                rateNote: "Fixed rate, current values only",
+                                rateNote: "Target refresh rate, lower under load",
                                 shot: "mode-sidebar",
                                 alt: "Sidebar live read and write: the watch list shows current values of g_sensor_temp, g_motor_rpm and g_bus_voltage, and the write list adjusts g_target_rpm and g_pid_kp",
                                 facts: [
@@ -563,12 +608,12 @@ const content = {
                                 name: "Waveform sampling",
                                 fit: "High time resolution · Export needed",
                                 rate: "Unlimited",
-                                rateNote: "Any sample rate you set, full history kept",
+                                rateNote: "Custom rate, uncapped in standalone mode",
                                 shot: "mode-chart",
                                 alt: "Waveform window: current values of three variables on the left, normalized history curves and a timeline on the right",
                                 facts: [
                                     ["Data", "Live curves", "Current values and history together"],
-                                    ["History", "Full recording", "Export any variables and time range as CSV"],
+                                    ["History", "Current session", "Export a range to CSV before exiting"],
                                     ["Window", "Separate charts", "Several windows, each independent"]
                                 ]
                             }
@@ -589,14 +634,14 @@ const content = {
                                 id: "sampling-standalone",
                                 name: "Standalone",
                                 tag: "Unlimited",
-                                text: "Sample continuously without a debug session, unlimited if you like, as fast as the probe allows.",
+                                text: "Only standalone sampling can run uncapped. Throughput depends on the probe, variable count, address layout and host load.",
                                 alt: "The waveform window's sample rate is dragged to unlimited, sampling starts and the curves keep drawing"
                             },
                             {
                                 id: "sampling-debug",
                                 name: "While debugging",
-                                tag: "At your set rate",
-                                text: "Watch curves as you debug. Sampling pauses as debugging starts and resumes at your set rate once the program runs.",
+                                tag: "Requested rate",
+                                text: "Watch curves as you debug. Sampling pauses as debugging starts and resumes at the requested rate once the program runs.",
                                 alt: "During sampling the debugger attaches without reset and sampling pauses; after Continue the curves draw again"
                             },
                             {
@@ -654,7 +699,7 @@ const content = {
                     chart: {
                         id: "waveform",
                         title: "A complete plotting toolkit",
-                        lead: "Plot variables as live curves, with everything you need to read, compare and keep them.",
+                        lead: "Freeze the view while sampling continues. Review this session’s history and export CSV before exiting.",
                         alt: "The sample rate is set to unlimited, the chart is frozen, the history timeline is dragged, and curves and a range are chosen for CSV export",
                         features: [
                             [
@@ -663,20 +708,20 @@ const content = {
                             ],
                             [
                                 "Multiple windows",
-                                "Each waveform window keeps its own variables and history, restored after a restart."
+                                "Each window has its own variables. Temporary archives are deleted on exit. Restarting does not restore raw samples."
                             ],
                             [
                                 "DEC / HEX / BIN",
                                 "Change a variable's display base without touching sampling or export."
                             ],
-                            ["Temporary gain", "Scale a curve so small signals stay readable."],
+                            ["Live FFT", "Inspect peaks with spectrum cursors and export the spectrum."],
                             [
                                 "Large history",
-                                "512 MiB in memory plus a 1 GiB disk archive by default, so long runs lose nothing."
+                                `Defaults are ${memory} MiB of memory and ${archive} MiB of temporary disk space. Limits can pause sampling. Failed writes can leave gaps.`
                             ],
                             [
                                 "Export CSV freely",
-                                "Export raw samples for any variables and time range, including history long gone from memory."
+                                "Choose variables and a time range in each window to export available raw samples."
                             ]
                         ],
                         shots: [
@@ -698,8 +743,8 @@ const content = {
                 id: "write",
                 clip: "variables",
                 nav: "Write",
-                title: "Write live values and verify by reading back",
-                lead: "Write static variables and dynamic members live, without changing code or reflashing firmware.",
+                title: "Tune writable values with readback",
+                lead: "Standalone OpenOCD sampling supports aligned 32-bit writes without halting. Other writes may briefly halt the core. Debug sessions have additional limits.",
                 alt: "The sidebar adds g_target_rpm to the watch and write lists, sets it to 2400 and shows the measured speed rising",
                 points: [
                     [
@@ -708,7 +753,7 @@ const content = {
                     ],
                     [
                         "Find members at runtime",
-                        "Write to mutable scalars reached through pointers, linked lists and supported containers."
+                        "Tune writable scalars reached through pointers. Heap writes require valid heap bounds."
                     ],
                     [
                         "Read-back verification",
@@ -723,17 +768,17 @@ const content = {
             {
                 id: "agent",
                 nav: "Agent",
-                title: "Give your Agent real power",
+                title: "Connect your Agent with MCP",
                 lead: "A built-in MCP server lets Agents flash, read and write variables, debug, inspect peripherals, and generate CubeMX code for you.",
                 alt: "The MCP server is installed for Gemini CLI in the sidebar, the Codex configuration is upgraded, and the Allow all Agent operations switch is shown",
                 points: [
                     [
                         "One-click MCP setup",
-                        "Install MCP for popular Agent clients from the sidebar, then check the connection and tool count."
+                        "VS Code provides Copilot integration. Installing an MCP configuration does not grant hardware access."
                     ],
                     [
-                        "Sensitive operations ask first",
-                        "Flashing and writes come with a plan you confirm in the conversation before anything runs."
+                        "Confirmation by default",
+                        "Flashing and writes normally require confirmation. On explicit request, some approvals last 24 hours. Allow all in a trusted workspace still enforces safeguards."
                     ],
                     [
                         "MCP workflow prompts",
@@ -743,7 +788,8 @@ const content = {
             }
         ],
         agent: {
-            clientsTitle: "Supported Agent clients",
+            clientsTitle: "Selected Agent clients",
+            clientList: `Additional configuration options include ${otherClients.join(", ")}.`,
             capabilitiesTitle: "MCP capabilities",
             capabilities: [
                 [
@@ -795,7 +841,7 @@ const content = {
                 [
                     "rtt",
                     "RTT logs",
-                    "Start or stop RTT, choose channels, and record firmware output to the workspace. Firmware input requires your approval."
+                    "Start or stop RTT, choose channels, and record firmware output to the workspace. Firmware input asks for approval by default."
                 ],
                 ["elf", "Memory usage", "Analyze ELF Flash, RAM, memory regions, sections, and largest symbols."],
                 [
@@ -819,7 +865,7 @@ const content = {
                 [
                     "flash",
                     "Flash and verify",
-                    "Preview deployment profiles offline, program ELF firmware, verify, then reset and run.",
+                    "Preview experimental multi-image deployments offline. A preview grants no permission to flash.",
                     ["flash"]
                 ],
                 [
@@ -859,13 +905,13 @@ const content = {
                 {
                     id: "peripheral",
                     title: "Peripheral registers",
-                    lead: "View and change peripheral registers and bit fields from SVD, refreshed live.",
+                    lead: "Inspect and edit registers and bit fields with SVD. Expanded peripherals can refresh during sampling.",
                     alt: "The TIM2 peripheral is expanded, register values keep refreshing, and CR1 is expanded to show its bit fields"
                 },
                 {
                     id: "rtos",
                     title: "FreeRTOS tasks",
-                    lead: "See every task's state, priority, and stack use at a glance.",
+                    lead: "Halt a single-core little-endian ARM32 target to see tasks and priorities. Stack statistics depend on firmware.",
                     alt: "The task table is refreshed during a debug pause, and ControlTask is expanded to show details"
                 },
                 {
@@ -877,13 +923,13 @@ const content = {
                 {
                     id: "chip",
                     title: "Chip information",
-                    lead: "Core, device ID, Flash size, and unique ID in one click.",
+                    lead: "Use an idle probe to read core and device details. Available fields, including the unique ID, depend on the target.",
                     alt: "Chip information is read, and the details show device ID, unique ID, and the debug connection"
                 },
                 {
                     id: "rtt",
                     title: "RTT logs",
-                    lead: "Firmware logs stream live into a VS Code panel. Send commands back, or save the log to a file in one click.",
+                    lead: "With RTT in firmware, search logs, jump to source, save output and send commands. Rust defmt needs a matching ELF and a compatible backend.",
                     alt: "RTT is started from the sidebar and the RTT terminal in the bottom panel streams the firmware log; log saving is turned on, then a status command is sent from the input box and the firmware answers"
                 }
             ]
@@ -911,4 +957,4 @@ const content = {
     }
 };
 
-module.exports = { content, links, extensionId, chipVendors, agentClients, mcpTools };
+module.exports = { content, links, extensionId, chipVendors, agentClients, clientNames, mcpTools };

@@ -27,7 +27,10 @@ function strings(value) {
 
 // Everything outside ASCII that the Chinese page shows.
 function cjkText() {
-    const text = [content.zh, content.en, chapters].flatMap(strings).join("");
+    const template = fs.readFileSync(path.join(__dirname, "../template.js"), "utf8");
+    const text =
+        [content.zh, content.en, chapters].flatMap(strings).join("") +
+        (template.match(/[\p{Script=Han}]/gu) || []).join("");
     return [...new Set(text)].filter((character) => character.codePointAt(0) > 0x7e).join("");
 }
 
@@ -58,6 +61,7 @@ function main() {
     fs.mkdirSync(output, { recursive: true });
     fs.writeFileSync(covered, cjkText());
     build(path.join(fonts, "NotoSansSC-VF.ttf"), "noto-sans-sc", "400:600", [`--text-file=${covered}`]);
+    if (process.argv.includes("--cjk-only")) return;
     build(path.join(fonts, "Inter.ttf"), "inter", "400:600", [`--unicodes=${LATIN}`]);
     build(path.join(fonts, "JetBrainsMono.ttf"), "jetbrains-mono", "400:600", [`--unicodes=${LATIN}`]);
 }

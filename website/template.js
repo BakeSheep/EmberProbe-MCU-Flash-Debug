@@ -72,9 +72,14 @@ function chapterSide(section, prefix, lang) {
     return `<div class="chapter-side"><ul class="points" style="--count:${section.points.length}">${listItems(section.points)}</ul>${shot}</div>`;
 }
 
+function guide(lang, page) {
+    const label = lang === "en" ? "Guide (Chinese)" : "查看指南";
+    return `<a class="guide" href="${links.github}/blob/master/docs/guide/${page}.md">${label}</a>`;
+}
+
 function chapter(c, prefix, lang, section) {
     const side = chapterSide(section, prefix, lang);
-    return `<section class="chapter${section.wide ? " wide" : ""}" id="${section.id}"><div class="wrap"><header class="chapter-head" data-reveal><h2>${escape(section.title)}</h2><p>${escape(section.lead)}</p></header>
+    return `<section class="chapter${section.wide ? " wide" : ""}" id="${section.id}"><div class="wrap"><header class="chapter-head" data-reveal><h2>${escape(section.title)}</h2><p>${escape(section.lead)} ${guide(lang, { config: "getting-started", write: "variables", agent: "agent" }[section.id] || "flash-debug")}</p></header>
 <div class="chapter-body${side ? "" : " solo"}">${clip(c, prefix, lang, section.clip || section.id, section.alt)}
 ${side}</div>${section.support ? chipSupport(section.support.chips) : ""}${section.id === "agent" ? agentDetail(c.agent, prefix) : ""}</div></section>`;
 }
@@ -189,7 +194,7 @@ function samplingZone(c, prefix, lang, section) {
     const { zone } = section;
     const { modes, states, types, chart } = zone;
     const partHead = (part) =>
-        `<header class="part-head" data-reveal><h3>${escape(part.title)}</h3><p>${escape(part.lead)}</p></header>`;
+        `<header class="part-head" data-reveal><h3>${escape(part.title)}</h3><p>${escape(part.lead)} ${guide(lang, part.id === "waveform" ? "waveform" : "variables")}</p></header>`;
     const stats = zone.stats
         .map(
             ([value, label], i) =>
@@ -231,7 +236,7 @@ function agentDetail(agent, prefix) {
             return `<article class="capability-card capability-${id}"><header><span class="capability-icon">${featureIcon(id)}</span><span class="capability-count">${tools.length} ${escape(agent.toolsLabel)}</span></header><h4>${escape(title)}</h4><p>${escape(text)}</p><ul class="capability-tags">${capabilities.map(([, name]) => `<li>${escape(name)}</li>`).join("")}</ul><details class="capability-tools"><summary>${escape(agent.detailsLabel)}<span aria-hidden="true">+</span></summary>${capabilities.map(([key, name, description]) => `<div class="capability-tool-group"><h5>${escape(name)}</h5><p>${escape(description)}</p><ul>${mcpTools[key].map((tool) => `<li><code>${escape(tool)}</code></li>`).join("")}</ul></div>`).join("")}</details></article>`;
         })
         .join("");
-    return `<div class="agent-detail"><section class="agent-clients" aria-labelledby="agent-clients-title"><h3 id="agent-clients-title">${escape(agent.clientsTitle)}</h3><ul class="client-logos">${clients}</ul></section>
+    return `<div class="agent-detail"><section class="agent-clients" aria-labelledby="agent-clients-title"><h3 id="agent-clients-title">${escape(agent.clientsTitle)}</h3><ul class="client-logos">${clients}</ul><p class="support-note">${escape(agent.clientList)}</p></section>
 <section class="agent-capabilities" aria-labelledby="agent-capabilities-title"><h3 id="agent-capabilities-title">${escape(agent.capabilitiesTitle)}</h3><div class="capability-grid">${cards}</div></section></div>`;
 }
 
@@ -242,7 +247,7 @@ function toolsChapter(c, prefix, lang) {
     const cards = tools.items
         .map(
             (tool, i) =>
-                `<article class="tool" data-card style="--i:${i}"><div class="tool-copy"><h3>${escape(tool.title)}</h3><p class="tool-lead">${escape(tool.lead)}</p></div>${clip(c, prefix, lang, tool.id, tool.alt)}</article>`
+                `<article class="tool" data-card style="--i:${i}"><div class="tool-copy"><h3>${escape(tool.title)}</h3><p class="tool-lead">${escape(tool.lead)} ${guide(lang, tool.id === "peripheral" ? "peripherals" : "flash-debug")}</p></div>${clip(c, prefix, lang, tool.id, tool.alt)}</article>`
         )
         .join("");
     const dots = tools.items
@@ -279,7 +284,7 @@ ${c.chapters.map((section) => (section.zone ? samplingZone(c, prefix, lang, sect
 ${toolsChapter(c, prefix, lang)}
 </main>
 <footer class="footer"><div class="wrap footer-row"><p>EmberProbe v${escape(version)}</p>
-<nav aria-label="${c.projectLabel}"><a href="${links.github}">${c.source}</a><a href="${links.github}/releases">${c.releases}</a><a href="${links.github}/issues">${c.issues}</a><a href="${links.github}/blob/master/LICENSE">${c.license}</a><a href="${prefix}credits.txt">Credits</a></nav></div></footer>
+<nav aria-label="${c.projectLabel}"><a href="${lang === "en" ? links.docsEn : links.docs}">${lang === "en" ? "Documentation" : "用户指南"}</a><a href="${links.github}">${c.source}</a><a href="${links.github}/releases">${c.releases}</a><a href="${links.github}/issues">${c.issues}</a><a href="${links.github}/blob/master/LICENSE">${c.license}</a><a href="${prefix}credits.txt">Credits</a></nav></div></footer>
 </body></html>`;
 }
 

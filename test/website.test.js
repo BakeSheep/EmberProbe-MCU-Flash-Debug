@@ -23,6 +23,61 @@ const { publisher, name, version } = require("../package.json");
 // Claims the product no longer makes.
 const RETIRED = [/跳过擦写|一致时跳过|skips? (the )?(erase|write)|仅暂停时|only while paused\. Peripheral/i];
 
+function testProductClaims() {
+    const settings = Object.assign(
+        {},
+        ...require("../package.json").contributes.configuration.map((group) => group.properties)
+    );
+    const { clientNames } = require("../website/content");
+    assert.deepStrictEqual(
+        Object.keys(clientNames).sort(),
+        [...require("../src/services/mcpClientConfig").CLIENTS].sort()
+    );
+    const rates = require("../src/samplingFrequency");
+    for (const lang of ["zh", "en"]) {
+        const page = home(lang, version);
+        const hints = chapters.flatMap((chapter) => chapter.steps.map((step) => step[lang][1])).join(" ");
+        for (const setting of ["chartHistoryMaxMiB", "samplingArchiveMaxMiB"])
+            assert.ok(page.includes(`${settings["emberprobe." + setting].default} MiB`));
+        for (const name of Object.values(clientNames)) assert.ok(page.includes(name), name);
+        for (const text of ["Cortex-M", "RISC-V", "FFT", "defmt", "24 ", "32 ", "probe-rs"])
+            assert.ok(page.includes(text), text);
+        for (const hz of [rates.DEFAULT_FREQUENCY_HZ, rates.MAX_FREQUENCY_HZ]) assert.ok(hints.includes(hz + " Hz"));
+        assert.ok(hints.includes(rates.OPENOCD_MAX_FREQUENCY_HZ / 1000 + " kHz"));
+        assert.match(page, /退出前请导出 CSV|export CSV before exiting/);
+        assert.match(hints, /退出时会删除临时归档|deleted on exit/);
+        assert.doesNotMatch(
+            page + hints,
+            /2000\+|1 GiB|不丢数据|全类型解析|重启后自动恢复|固定 20 Hz|开启此项后不再确认|lose nothing|restored after a restart|every type parsed|fixed 20 Hz|removes the confirmation|without stopping the target/i
+        );
+    }
+    const examples = {
+        STM32: "stm32h5x",
+        GD32: "gd32vf103",
+        APM32: "apm32e030",
+        AT32: "at32f4x",
+        CH32: "ch32f103",
+        RP: "rp2040",
+        nRF: "nrf52",
+        NuMicro: "numicroM4",
+        HPM: "hpm5100"
+    };
+    for (const platform of ["linux-x64", "win32-x64"]) {
+        const archive = path.join(__dirname, "../resources", `openocd-${platform}.tar.gz`);
+        const files = require("child_process").execFileSync("tar", ["-tzf", archive], { encoding: "utf8" });
+        for (const [, family, series] of chipVendors) {
+            const script = examples[family];
+            assert.ok(files.includes("/" + script + ".cfg"), script);
+            assert.ok(
+                series.some((name) =>
+                    name.toLowerCase().replaceAll(" ", "").startsWith(script.toLowerCase().replace(/x$/, ""))
+                ),
+                family
+            );
+        }
+    }
+}
+
 function testPages() {
     for (const lang of ["zh", "en"]) {
         const dom = new JSDOM(home(lang, "1.2.3-test"));
@@ -93,7 +148,7 @@ function testChapterPresentation() {
             const systems = doc.querySelector("#config .support-group:last-of-type .pills");
             assert.deepStrictEqual(
                 [...systems.children].map((item) => item.textContent),
-                ["Windows", "Linux", "macOS"]
+                ["Windows x64", "Linux x64", "macOS ARM64"]
             );
             const flash = doc.querySelector("#flash");
             assert.equal(flash.querySelector(".chapter-side"), null);
@@ -835,6 +890,7 @@ async function testServer() {
 }
 
 (async () => {
+    scenario("claims match extension settings, clients and bundled targets", testProductClaims);
     scenario("both languages render complete static pages under the project base", testPages);
     scenario("the website labels the next development version as beta", () => {
         const changelog = ["## [Unreleased]", "## [1.3.0-rc.1] - 2026-11-29", "## [1.2.1] - 2026-11-22"];

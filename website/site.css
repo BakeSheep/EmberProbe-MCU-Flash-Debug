@@ -2495,3 +2495,4 @@ body:not(.tour-on) .tour {
         padding: 12px;
     }
 }
+.guide { color: #a73508; text-decoration: underline; text-underline-offset: .2em; white-space: nowrap; }
