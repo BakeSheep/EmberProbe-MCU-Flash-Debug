@@ -221,7 +221,11 @@ class EmberProbeHostService(private val project: Project) : Disposable {
         val settings = EmberProbeSettings.getInstance()
         val node = NodeRuntimeLocator.findNodeExecutable(settings.nodePath)
         if (node == null) {
-            lastError = "Node.js >= 18 not found. Configure the path in Settings | Tools | EmberProbe."
+            lastError = if (settings.nodePath.isBlank()) {
+                "Node.js 18 or later was not found. Set the path in Settings | Tools | EmberProbe."
+            } else {
+                "The selected Node.js executable is unavailable or too old. Choose Node.js 18 or later or clear the path in Settings | Tools | EmberProbe."
+            }
             log.warn(lastError)
             return
         }

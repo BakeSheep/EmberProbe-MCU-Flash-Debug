@@ -2,6 +2,7 @@ package com.emberprobe.clion.ui
 
 import com.emberprobe.clion.host.EmberProbeHostService
 import com.intellij.icons.AllIcons
+import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
@@ -27,12 +28,8 @@ class EmberProbeToolWindowFactory : ToolWindowFactory, DumbAware {
                         browserView.reload()
                     }
                 },
-                object : AnAction("Restart Sidecar", "Restart the EmberProbe Node.js Sidecar host", AllIcons.Actions.Restart) {
-                    override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.EDT
-                    override fun actionPerformed(e: AnActionEvent) {
-                        host.restart()
-                    }
-                }
+                ActionManager.getInstance().getAction("EmberProbe.Settings"),
+                ActionManager.getInstance().getAction("EmberProbe.RestartSidecar")
             )
         )
     }

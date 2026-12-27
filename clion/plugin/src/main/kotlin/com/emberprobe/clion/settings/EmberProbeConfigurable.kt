@@ -19,15 +19,16 @@ class EmberProbeConfigurable : Configurable {
 
     override fun createComponent(): JComponent {
         nodePathField = TextFieldWithBrowseButton().apply {
-            addBrowseFolderListener(null, FileChooserDescriptorFactory.createSingleLocalFileDescriptor())
+            addBrowseFolderListener(null, FileChooserDescriptorFactory.singleFile())
         }
         runtimeDirField = TextFieldWithBrowseButton().apply {
-            addBrowseFolderListener(null, FileChooserDescriptorFactory.createSingleFolderDescriptor())
+            addBrowseFolderListener(null, FileChooserDescriptorFactory.singleDir())
         }
         languageField = ComboBox(arrayOf("System default", "简体中文", "English"))
         reset()
         return FormBuilder.createFormBuilder()
             .addLabeledComponent(JBLabel("Node.js executable (optional, >= 18):"), nodePathField!!, 1, false)
+            .addComponent(JBLabel("Leave the Node.js path blank to search PATH and common install locations."))
             .addLabeledComponent(JBLabel("EmberProbe runtime directory (optional):"), runtimeDirField!!, 1, false)
             .addLabeledComponent(JBLabel("Default view language:"), languageField!!, 1, false)
             .addComponent(JBLabel("The language selected in the EmberProbe sidebar takes precedence."))

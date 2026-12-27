@@ -962,7 +962,9 @@ function createVscodeShim(options = {}) {
                 clear() {
                     if (rpc) rpc.notify("ui.outputClear", { channel: name });
                 },
-                show() {},
+                show(preserveFocus = false) {
+                    rpc?.notify("ui.outputShow", { channel: name, preserveFocus: !!preserveFocus });
+                },
                 hide() {},
                 dispose() {}
             };
@@ -970,19 +972,24 @@ function createVscodeShim(options = {}) {
         createTerminal(terminalOptions = {}) {
             const name = terminalOptions.name || "EmberProbe";
             const pty = terminalOptions.pty;
-            if (pty && typeof pty.open === "function") pty.open();
             const writeSub = pty?.onDidWrite?.((data) => {
                 if (rpc) rpc.notify("ui.outputAppend", { channel: name, text: String(data || "") });
             });
+            pty?.open?.();
+            let disposed = false;
             return {
                 name,
                 exitStatus: undefined,
                 sendText(text, addNewLine = true) {
                     pty?.handleInput?.(text + (addNewLine ? "\r" : ""));
                 },
-                show() {},
+                show(preserveFocus = false) {
+                    rpc?.notify("ui.outputShow", { channel: name, preserveFocus: !!preserveFocus });
+                },
                 hide() {},
                 dispose() {
+                    if (disposed) return;
+                    disposed = true;
                     writeSub?.dispose?.();
                     pty?.close?.();
                 }

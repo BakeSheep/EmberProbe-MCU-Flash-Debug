@@ -31,6 +31,11 @@
                     icon="/icons/emberprobe.svg"
                     factoryClass="com.emberprobe.clion.ui.EmberProbeRttToolWindowFactory"/>
 
+        <toolWindow id="EmberProbe Output"
+                    anchor="bottom"
+                    icon="/icons/emberprobe.svg"
+                    factoryClass="com.emberprobe.clion.ui.EmberProbeOutputFactory"/>
+
         <fileEditorProvider implementation="com.emberprobe.clion.ui.LiveWatchFileEditorProvider"/>
     </extensions>
 
@@ -44,8 +49,16 @@
             <action id="EmberProbe.OpenLiveWatch" class="com.emberprobe.clion.actions.OpenLiveWatchAction" text="Open Live Watch Waveforms"/>
             <action id="EmberProbe.StartRtt" class="com.emberprobe.clion.actions.StartRttAction" text="Start RTT Logging"/>
             <action id="EmberProbe.StopRtt" class="com.emberprobe.clion.actions.StopRttAction" text="Stop RTT Logging"/>
+            <group id="EmberProbe.RttTools" text="RTT Tools" popup="true">
+                <action id="EmberProbe.RttChannels" class="com.emberprobe.clion.actions.RttChannelsAction" text="Select RTT Channels" icon="AllIcons.Actions.ListFiles"/>
+                <action id="EmberProbe.RttTimestamps" class="com.emberprobe.clion.actions.RttTimestampsAction" text="Toggle RTT Timestamps" icon="AllIcons.Actions.StopWatch"/>
+                <action id="EmberProbe.RttRecord" class="com.emberprobe.clion.actions.RttRecordAction" text="Toggle RTT Log Recording" icon="AllIcons.Actions.MenuSaveall"/>
+                <action id="EmberProbe.RttFind" class="com.emberprobe.clion.actions.RttFindAction" text="Find in RTT" icon="AllIcons.Actions.Find"/>
+                <action id="EmberProbe.RttClear" class="com.emberprobe.clion.actions.RttClearAction" text="Clear RTT" icon="AllIcons.Actions.GC"/>
+            </group>
             <separator/>
-            <action id="EmberProbe.RestartSidecar" class="com.emberprobe.clion.actions.RestartSidecarAction" text="Restart EmberProbe Sidecar"/>
+            <action id="EmberProbe.Settings" class="com.emberprobe.clion.actions.OpenSettingsAction" text="EmberProbe Settings…" icon="AllIcons.General.Settings"/>
+            <action id="EmberProbe.RestartSidecar" icon="AllIcons.Actions.Restart" class="com.emberprobe.clion.actions.RestartSidecarAction" text="Restart EmberProbe Sidecar"/>
         </group>
     </actions>
 </idea-plugin>

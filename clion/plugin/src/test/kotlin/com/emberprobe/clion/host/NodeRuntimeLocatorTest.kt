@@ -35,6 +35,19 @@ class NodeRuntimeLocatorTest {
     }
 
     @Test
+    fun neverSubstitutesAnotherInterpreterForAnExplicitOverride(@TempDir dir: Path) {
+        val node = dir.resolve("node").toFile().apply { createNewFile() }
+        val attempts = mutableListOf<String>()
+        val probe: (String) -> String? = { path ->
+            attempts += path
+            if (path == node.absolutePath) "v22.1.0" else null
+        }
+        assertNull(NodeRuntimeLocator.findNodeExecutable(" missing ", dir.toString(), probe))
+        assertEquals(listOf("missing"), attempts)
+        assertEquals(node.absolutePath, NodeRuntimeLocator.findNodeExecutable(" ", dir.toString(), probe)?.executable)
+    }
+
+    @Test
     fun findsRuntimeRootWithExpectedMarkers(@TempDir tempDir: Path) {
         val pluginDir = tempDir.resolve("plugin").toFile()
         val runtime = File(pluginDir, "emberprobe-runtime")

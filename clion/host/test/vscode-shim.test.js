@@ -417,6 +417,35 @@ async function testDeploymentGlobalTrustAndController() {
 }
 
 async function testIdeInteractions() {
+    await scenario("Output preserves terminal startup writes, channel isolation and focus", () => {
+        const messages = [];
+        const vscode = createVscodeShim({ rpc: { notify: (method, params) => messages.push([method, params]) } });
+        const writes = new vscode.EventEmitter();
+        let closed = 0;
+        const terminal = vscode.window.createTerminal({
+            pty: { onDidWrite: writes.event, open: () => writes.fire("开始"), close: () => closed++ }
+        });
+        terminal.show(true);
+        const output = vscode.window.createOutputChannel("Diagnostics");
+        output.clear();
+        output.appendLine("ready");
+        output.show();
+        terminal.hide();
+        assert.strictEqual(closed, 0);
+        terminal.dispose();
+        terminal.dispose();
+        writes.fire("later");
+        assert.strictEqual(closed, 1);
+        assert.deepStrictEqual(messages, [
+            ["ui.outputAppend", { channel: "EmberProbe", text: "开始" }],
+            ["ui.outputShow", { channel: "EmberProbe", preserveFocus: true }],
+            ["ui.outputClear", { channel: "Diagnostics" }],
+            ["ui.outputAppend", { channel: "Diagnostics", text: "ready\n" }],
+            ["ui.outputShow", { channel: "Diagnostics", preserveFocus: false }]
+        ]);
+        vscode.__clion.dispose();
+    });
+
     await scenario("Validation retries preserve ordinary input, never echo passwords and respect cancel", async () => {
         const attempts = [];
         const answers = ["300", "2", "secret", null];

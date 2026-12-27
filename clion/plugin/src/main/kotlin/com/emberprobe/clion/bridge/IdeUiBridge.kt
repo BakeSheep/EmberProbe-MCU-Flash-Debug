@@ -1,6 +1,7 @@
 package com.emberprobe.clion.bridge
 
 import com.emberprobe.clion.host.EmberProbeHostService
+import com.emberprobe.clion.ui.EmberProbeOutput
 import com.emberprobe.clion.ui.LiveWatchEditorManager
 import com.google.gson.JsonObject
 import com.intellij.ide.BrowserUtil
@@ -9,7 +10,6 @@ import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
-import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.fileChooser.FileChooser
 import com.intellij.openapi.fileChooser.FileChooserDescriptor
 import com.intellij.openapi.fileChooser.FileChooserFactory
@@ -49,7 +49,6 @@ class IdeUiBridge(
     private val host: EmberProbeHostService
 ) {
 
-    private val log = Logger.getInstance(IdeUiBridge::class.java)
     private val disposables = mutableListOf<Disposable>()
 
     fun install() {
@@ -66,7 +65,13 @@ class IdeUiBridge(
         host.registerRequestHandler("ui.saveAll") { handleSaveAll() }
         host.registerRequestHandler("ui.executeCommand") { params -> handleExecuteCommand(params) }
 
+        fun output(action: EmberProbeOutput.() -> Unit) {
+            ApplicationManager.getApplication().invokeLater {
+                if (!project.isDisposed) project.getService(EmberProbeOutput::class.java).action()
+            }
+        }
         disposables += host.onStopped {
+            output { reset() }
             if (!project.isDisposed) project.getServiceIfCreated(LiveWatchEditorManager::class.java)?.closeAll()
         }
         disposables += host.onNotification("ui.openPanel") { params ->
@@ -103,7 +108,16 @@ class IdeUiBridge(
         disposables += host.onNotification("ui.outputAppend") { params ->
             val channel = params?.get("channel")?.asString ?: "EmberProbe"
             val text = params?.get("text")?.asString ?: return@onNotification
-            if (text.isNotBlank()) log.info("[$channel] ${text.trimEnd()}")
+            output { append(channel, text) }
+        }
+        disposables += host.onNotification("ui.outputClear") { params ->
+            val channel = params?.get("channel")?.asString ?: return@onNotification
+            output { clear(channel) }
+        }
+        disposables += host.onNotification("ui.outputShow") { params ->
+            val channel = params?.get("channel")?.asString ?: return@onNotification
+            val preserveFocus = params.get("preserveFocus")?.asBoolean == true
+            output { show(channel, preserveFocus) }
         }
     }
 
