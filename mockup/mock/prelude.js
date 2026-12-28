@@ -45,6 +45,64 @@
         }
     });
 
+    // These frames are standalone browser documents in the simulation. Keep the shared VS Code
+    // renderers untouched and retain their controls, listeners, titles and dynamic ARIA state.
+    function includeCaption(button) {
+        const label = document.createElement("span");
+        label.id = button.id + "Caption";
+        label.hidden = true;
+        const sync = () => {
+            label.textContent = button.textContent.replace(/^[‹›]\s*/, "");
+        };
+        sync();
+        new MutationObserver(sync).observe(button, { childList: true });
+        button.after(label);
+        button.setAttribute("aria-labelledby", label.id + " " + button.id);
+    }
+
+    document.addEventListener("DOMContentLoaded", function () {
+        const page = readMeta("data-mock-page");
+        if (page === "sidebar") {
+            includeCaption(document.getElementById("langToggle"));
+            const title = document.querySelector(".toolbar strong");
+            title.setAttribute("role", "heading");
+            title.setAttribute("aria-level", "1");
+            const main = document.createElement("main");
+            const header = document.querySelector(".toolbar");
+            header.after(main);
+            while (main.nextElementSibling && main.nextElementSibling.tagName !== "SCRIPT")
+                main.append(main.nextElementSibling);
+
+            // Keep the action buttons available even while the disclosure is collapsed.
+            const probes = document.getElementById("probeConfig");
+            probes.after(probes.querySelector(".probe-more-actions"));
+
+            // On first entry into the nested sidebar Firefox can focus the document instead
+            // of the clicked search field. Leave existing focus and text selections intact.
+            const search = document.getElementById("varSearch");
+            search.addEventListener("click", () => {
+                if (document.activeElement === document.body) search.focus({ preventScroll: true });
+            });
+        }
+        if (page === "livewatch") {
+            const bar = document.querySelector(".top");
+            bar.setAttribute("role", "banner");
+            const title = document.createElement("h1");
+            title.className = "sr-only";
+            title.textContent = document.title;
+            bar.prepend(title);
+            const search = document.getElementById("addName");
+            search.setAttribute("aria-label", search.placeholder);
+
+            // Include the visible captions alongside the localized actions. The renderer updates
+            // the time label and the buttons' own aria-labels when their state changes.
+            includeCaption(document.getElementById("sideToggle"));
+            const windowLabel = document.querySelector("#timeWindowTrigger .time-window-label");
+            windowLabel.id = "mockWindowLabel";
+            windowLabel.parentElement.setAttribute("aria-labelledby", "timeWindowTrigger mockWindowLabel");
+        }
+    });
+
     function readMeta(name) {
         var value = document.body && document.body.getAttribute(name);
         return value || "";

@@ -190,7 +190,12 @@ async function perform(page, step) {
         return drag(page, box, frame, step);
     }
     await page.mouse.click(x, y);
-    if (step.target === "#varSearch") return page.keyboard.type("target", { delay: 20 });
+    if (step.target === "#varSearch") {
+        const sidebar = frameOf(page, step);
+        await sidebar.locator("#varSearch:focus").waitFor();
+        await page.keyboard.type("target", { delay: 20 });
+        assert.equal(await sidebar.locator("#varSearch").inputValue(), "target");
+    }
     if (String(step.target).endsWith(".write-input")) {
         const sidebar = frameOf(page, step);
         await write(page, sidebar.locator(step.target), sidebar);

@@ -56,7 +56,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -70,19 +70,21 @@ jobs:
       - name: Install website verification tools
         run: |
           npm install --prefix "$RUNNER_TEMP/website" --ignore-scripts playwright-core@1.62.1 axe-core@4.14.1
-          node "$RUNNER_TEMP/website/node_modules/playwright-core/cli.js" install --with-deps chromium firefox
+          node "$RUNNER_TEMP/website/node_modules/playwright-core/cli.js" install --with-deps --only-shell chromium firefox
           python3 -m venv "$RUNNER_TEMP/fonts"
           "$RUNNER_TEMP/fonts/bin/python" -m pip install fonttools==4.61.1 brotli==1.2.1
-          sudo apt-get install -y ffmpeg
+          sudo apt-get install -y --no-install-recommends ffmpeg
       - name: Verify fonts, posters and video streams
         run: '"$RUNNER_TEMP/fonts/bin/python" website/capture/check-assets.py'
       - name: Walk the built site in both languages
+        timeout-minutes: 10
         env:
           LIB: ${{ runner.temp }}/website
           TOUR_SHOTS: ${{ runner.temp }}/tour-shots
         run: |
           node website/capture/check-browser.js
           node website/capture/check-tour.js
+          node website/capture/check-tour.js --firefox
           TOUR_WIDTH=901 TOUR_HEIGHT=700 node website/capture/check-tour.js waveform
           TOUR_WIDTH=1024 TOUR_HEIGHT=768 node website/capture/check-tour.js waveform
           TOUR_WIDTH=1024 TOUR_HEIGHT=400 node website/capture/check-tour.js waveform

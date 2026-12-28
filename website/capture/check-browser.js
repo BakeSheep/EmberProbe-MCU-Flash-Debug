@@ -35,18 +35,20 @@ async function open(browser, width, height, options = {}) {
     };
 }
 
-async function accessible(page, name) {
+async function accessible(page, name, nested = false) {
     await page.addScriptTag({ path: require.resolve(dependency("axe-core") + "/axe.min.js") });
-    const failures = await page.evaluate(async () => {
+    const failures = await page.evaluate(async (nested) => {
+        const values = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"];
+        if (nested) values.push("wcag22aa", "best-practice");
         const result = await window.axe.run(document, {
-            runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"] },
+            runOnly: { type: "tag", values },
             iframes: false
         });
         return result.violations.map(({ id, nodes }) => [
             id,
             nodes.slice(0, 4).map((node) => [node.target, node.failureSummary])
         ]);
-    });
+    }, nested);
     if (failures.length) console.error(name, JSON.stringify(failures));
     return failures.length;
 }
@@ -286,6 +288,32 @@ async function fallback(browser, url, lang) {
     await check.finish();
 }
 
+async function editorFrames(browser, url, lang) {
+    const { page, finish } = await open(browser, 1440, 900);
+    await page.goto(url);
+    await page.locator(".tour-link").click();
+    const spot = page.locator("#tour-spot:not([hidden])");
+    await spot.waitFor();
+    const frame = (pattern) => page.frames().find((child) => pattern.test(child.url()));
+    const shell = frame(/\/editor\/\?/);
+    let issues = await accessible(shell, lang + " shell", true);
+    issues += await accessible(frame(/\/sidebar\./), lang + " sidebar", true);
+    await shell.locator("#menubar button").first().press("Control+Shift+P");
+    const palette = shell.locator("#paletteList");
+    await palette.waitFor();
+    if (lang === "en") {
+        assert.doesNotMatch(await palette.textContent(), /\p{Script=Han}/u);
+        for (const title of ["Show Explorer", "Toggle Terminal", "Check OpenOCD Environment"])
+            assert((await palette.textContent()).includes(title));
+    } else assert.match(await palette.textContent(), /检查 OpenOCD 环境/);
+    await page.keyboard.press("Escape");
+    await page.locator(".tour-chapter > button").nth(4).click();
+    await spot.waitFor();
+    issues += await accessible(frame(/\/livewatch\./), lang + " waveform", true);
+    await finish();
+    return issues;
+}
+
 async function skipPrerequisites(browser, base) {
     const { page, finish } = await open(browser, 1024, 400);
     await page.goto(base + "en/");
@@ -325,6 +353,22 @@ async function skipPrerequisites(browser, base) {
     await page.locator(".tour-actions .primary").click();
     await page.locator("#tour-spot:not([hidden])").waitFor();
     assert.equal(await chapter.nth(4).getAttribute("aria-current"), "step");
+    // Navigate away with the filename prompt still open. A pending request must not earn a checkmark.
+    const downloads = [];
+    page.on("download", (file) => downloads.push(file));
+    await skip.click();
+    await skip.click();
+    const chart = shell.frameLocator("#livewatchFrame");
+    await chart.locator("#export").click();
+    await current.filter({ hasText: "Export the CSV" }).waitFor();
+    await chart.locator("#exportApply").click();
+    await current.filter({ hasText: "Confirm the file name" }).waitFor();
+    await shell.locator("#quickInputOk").waitFor();
+    assert.equal(await page.locator(".tour-actions .primary").count(), 0);
+    await chapter.nth(5).click();
+    await page.locator("#tour-spot:not([hidden])").waitFor();
+    assert.equal(await chapter.nth(4).locator(".number").innerText(), "5");
+    assert.deepEqual(downloads, []);
     await finish();
 }
 
@@ -434,7 +478,7 @@ withSite(async (browser, base) => {
     let issues = 0;
     for (const lang of ["zh", "en"]) {
         const url = base + (lang === "en" ? "en/" : "");
-        for (const check of [mobile, languageAnchors, desktop, fallback]) {
+        for (const check of [mobile, languageAnchors, desktop, fallback, editorFrames]) {
             console.log(lang, check.name);
             issues += (await check(browser, url, lang)) || 0;
         }

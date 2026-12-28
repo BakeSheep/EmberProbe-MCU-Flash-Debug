@@ -732,6 +732,17 @@
         "浅色现代 · Light Modern": "Light Modern",
         首选项: "Preferences",
         下载程序: "Flash firmware",
+        "检查 OpenOCD 环境": "Check OpenOCD Environment",
+        "下载/配置官方 SVD": "Download or Configure Official SVD",
+        "显示 EmberProbe (Flash & Debug)": "Show EmberProbe (Flash & Debug)",
+        显示资源管理器: "Show Explorer",
+        切换终端: "Toggle Terminal",
+        重新加载窗口: "Reload Window",
+        开发者: "Developer",
+        视图: "View",
+        调试: "Debug",
+        "OpenOCD 0.12.0 可用（J-Link · SWD 4000 kHz）": "OpenOCD 0.12.0 available (J-Link · SWD 4000 kHz)",
+        "SVD 已配置：STM32F407.svd": "SVD configured for STM32F407.svd",
         工作区设置: "Workspace Settings",
         芯片诊断: "Chip Diagnostics",
         "该文件未包含在复刻演示中：": "File unavailable in this simulation: ",
@@ -791,6 +802,7 @@
         for (const command of COMMANDS) {
             command.title = translate(command.title);
             command.category = translate(command.category || "");
+            if (command.action.startsWith("toast:")) command.action = translate(command.action);
         }
         Object.keys(FILES).forEach(function (name) {
             FILES[name].content = translate(FILES[name].content);

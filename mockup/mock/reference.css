@@ -71,3 +71,25 @@ body[data-mock-page="livewatch"] .range-timeline input[type="range"]:focus-visib
     outline: 2px solid var(--vscode-contrastActiveBorder, var(--vscode-focusBorder));
     outline-offset: 2px;
 }
+
+/* Give the browser simulation's small controls a 24px target without nesting buttons in summary. */
+body[data-mock-page="sidebar"] .config-more-wrap {
+    position: relative;
+}
+body[data-mock-page="sidebar"] #probeConfig > summary {
+    padding-right: 100px;
+}
+body[data-mock-page="sidebar"] #probeConfig + .probe-more-actions {
+    position: absolute;
+    top: 2px;
+    right: 14px;
+}
+body[data-mock-page="sidebar"] .probe-more-actions button,
+body[data-mock-page="livewatch"] #frequencyToggle,
+body[data-mock-page="livewatch"] #chartFitToggle {
+    min-width: 24px;
+    min-height: 24px;
+}
+:root[data-mock-theme="light"] body[data-mock-page="livewatch"] {
+    --vscode-symbolIcon-numberForeground: #08744d;
+}

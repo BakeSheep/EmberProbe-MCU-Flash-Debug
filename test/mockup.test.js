@@ -2038,6 +2038,8 @@ async function testServer() {
                 assert.equal(view.document.documentElement.dataset.mockTheme, theme);
                 if (lang === "en") {
                     assert.equal(view.document.querySelector("#menubar button").textContent, "File");
+                    for (const { title, category, action } of view.window.EmberProbeShellData.COMMANDS)
+                        assert.doesNotMatch(title + category + action, /\p{Script=Han}/u);
                     assert.equal(view.document.getElementById("rttFrame").getAttribute("title"), "RTT Terminal");
                     assert.ok(view.document.getElementById("sidebarFrame").src.endsWith("sidebar.en.html"));
                     assert.ok(view.document.getElementById("livewatchFrame").src.endsWith("livewatch.en.html"));

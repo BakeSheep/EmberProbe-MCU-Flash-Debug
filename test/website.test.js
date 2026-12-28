@@ -34,52 +34,120 @@ function testProductClaims() {
         [...require("../src/services/mcpClientConfig").CLIENTS].sort()
     );
     const rates = require("../src/samplingFrequency");
+    const { NEAR_DAP_SAMPLING_LIMITS } = require("../src/nearDapSession");
+    const { DEFAULT_SAMPLING_LIMITS } = require("../src/backends/contract");
+    const { DEFAULT_TRUST_TTL_MS } = require("../src/writeAuthorization");
+    const hours = DEFAULT_TRUST_TTL_MS / 3600000;
+    const memory = settings["emberprobe.chartHistoryMaxMiB"].default;
+    const archive = settings["emberprobe.samplingArchiveMaxMiB"].default;
+    const { MIN_FREQUENCY_HZ: min, DEFAULT_FREQUENCY_HZ: initial, MAX_FREQUENCY_HZ: max } = rates;
+    const fast = rates.OPENOCD_MAX_FREQUENCY_HZ / 1000;
+    assert.equal(DEFAULT_SAMPLING_LIMITS.maxFrequencyHz, max);
+    assert.equal(rates.XRDAP_MAX_FREQUENCY_HZ, rates.OPENOCD_MAX_FREQUENCY_HZ);
+    assert.equal(NEAR_DAP_SAMPLING_LIMITS.maxFrequencyHz, rates.OPENOCD_MAX_FREQUENCY_HZ);
     for (const lang of ["zh", "en"]) {
         const page = home(lang, version);
+        const doc = JSDOM.fragment(page);
+        const text = (selector) => doc.querySelector(selector).textContent;
         const hints = chapters.flatMap((chapter) => chapter.steps.map((step) => step[lang][1])).join(" ");
-        for (const setting of ["chartHistoryMaxMiB", "samplingArchiveMaxMiB"])
-            assert.ok(page.includes(`${settings["emberprobe." + setting].default} MiB`));
-        for (const name of Object.values(clientNames)) assert.ok(page.includes(name), name);
-        for (const text of ["Cortex-M", "RISC-V", "FFT", "defmt", "24 ", "32 ", "probe-rs"])
-            assert.ok(page.includes(text), text);
-        for (const hz of [rates.DEFAULT_FREQUENCY_HZ, rates.MAX_FREQUENCY_HZ]) assert.ok(hints.includes(hz + " Hz"));
-        assert.ok(hints.includes(rates.OPENOCD_MAX_FREQUENCY_HZ / 1000 + " kHz"));
-        assert.match(page, /退出前请导出 CSV|export CSV before exiting/);
-        assert.match(hints, /退出时会删除临时归档|deleted on exit/);
+        const hint = (id, target) =>
+            chapters.find((chapter) => chapter.id === id).steps.find((step) => step.target === target)[lang][1];
+        const rate = hint("waveform", "#frequencyToggle");
+        const access = hint("agent", "#agentFullAccess");
+        for (const name of Object.values(clientNames)) assert.ok(text("#agent").includes(name), name);
+        for (const term of ["Cortex-M", "RISC-V", "FFT", "defmt", "probe-rs"]) assert.ok(page.includes(term), term);
+        if (lang === "zh") {
+            assert.match(
+                text("#write .chapter-head"),
+                /OpenOCD 独立采样时，对齐的 32 位写入可不停核，其他写入可能短暂停核/
+            );
+            assert.match(text("#write .points"), /写入堆对象前需设置有效堆边界/);
+            assert.match(text("#agent .points"), /安装 MCP 配置不会自动授权连接硬件/);
+            assert.ok(text("#agent .points").includes(`默认需确认。按明确要求可记住部分授权 ${hours} 小时`));
+            assert.match(access, /仅可信工作区.*完全允许.*探针身份和固件匹配检查仍生效.*安装 MCP 不授权硬件访问/);
+            assert.match(text(".mode-sidebar .mode-rate"), /20 Hz.*目标刷新率，繁忙时会降低/);
+            assert.ok(rate.includes(`默认 ${initial} Hz`));
+            assert.ok(rate.includes(`OpenOCD、XR-DAP 和 Near-DAP 可请求 ${min} Hz 至 ${fast} kHz`));
+            assert.ok(rate.includes(`probe-rs 可请求 ${min} 至 ${max} Hz`));
+            assert.ok(text("#waveform").includes(`内存预算 ${memory} MiB，临时磁盘上限 ${archive} MiB`));
+            assert.match(text("#waveform"), /退出前请导出 CSV/);
+            assert.match(hint("waveform", "#exportApply"), /退出时会删除临时归档/);
+        } else {
+            assert.match(
+                text("#write .chapter-head"),
+                /Standalone OpenOCD sampling supports aligned 32-bit writes without halting.*Other writes may briefly halt/
+            );
+            assert.match(text("#write .points"), /Heap writes require valid heap bounds/);
+            assert.match(text("#agent .points"), /MCP configuration does not grant hardware access/);
+            assert.ok(
+                text("#agent .points").includes(
+                    `normally require confirmation. On explicit request, some approvals last ${hours} hours`
+                )
+            );
+            assert.match(
+                access,
+                /Allow all in a trusted workspace.*Probe identity and firmware checks remain.*MCP setup grants no hardware access/
+            );
+            assert.match(text(".mode-sidebar .mode-rate"), /20 Hz.*Target refresh rate, lower under load/);
+            assert.ok(rate.includes(`default to ${initial} Hz`));
+            assert.ok(rate.includes(`OpenOCD, XR-DAP and Near-DAP accept ${min} Hz to ${fast} kHz`));
+            assert.ok(rate.includes(`probe-rs, request ${min} to ${max} Hz`));
+            assert.ok(text("#waveform").includes(`${memory} MiB of memory and ${archive} MiB of temporary disk space`));
+            assert.match(text("#waveform"), /export CSV before exiting/);
+            assert.match(hint("waveform", "#exportApply"), /deleted on exit/);
+        }
         assert.doesNotMatch(
             page + hints,
             /2000\+|1 GiB|不丢数据|全类型解析|重启后自动恢复|固定 20 Hz|开启此项后不再确认|lose nothing|restored after a restart|every type parsed|fixed 20 Hz|removes the confirmation|without stopping the target/i
         );
     }
-    const examples = {
-        STM32: "stm32h5x",
-        GD32: "gd32vf103",
-        APM32: "apm32e030",
-        AT32: "at32f4x",
-        CH32: "ch32f103",
-        RP: "rp2040",
-        nRF: "nrf52",
-        NuMicro: "numicroM4",
-        HPM: "hpm5100"
+    // Expand labels like STM32F0/F1/F2 and check every example against both archives.
+    // Some families share a generic script across several advertised series.
+    const shared = {
+        GD32F101: "gd32f10x",
+        GD32F103: "gd32f10x",
+        GD32F130: "gd32f1x0",
+        GD32F150: "gd32f1x0",
+        GD32F303: "gd32f30x",
+        GD32F310: "gd32f3x0",
+        GD32F330: "gd32f3x0",
+        GD32F350: "gd32f3x0",
+        AT32F403A: "at32f4x",
+        AT32F407: "at32f4x",
+        AT32F407A: "at32f4x",
+        AT32F413: "at32f4x",
+        AT32F415: "at32f4x",
+        AT32F421: "at32f4x",
+        AT32F423: "at32f4x",
+        AT32F425: "at32f4x",
+        AT32F435: "at32f43x-1024",
+        AT32F437: "at32f43x-1024",
+        AT32WB415: "at32f4x"
     };
+    const targets = new Set();
+    for (const [, family, series] of chipVendors) {
+        for (const group of series) {
+            assert.ok(group.startsWith(family), group);
+            for (const suffix of group.slice(family.length).trim().split("/")) targets.add(family + suffix);
+        }
+    }
     for (const platform of ["linux-x64", "win32-x64"]) {
         const archive = path.join(__dirname, "../resources", `openocd-${platform}.tar.gz`);
         const files = new Set();
         require("tar").list({
             file: archive,
             sync: true,
-            onReadEntry: (entry) => files.add(path.basename(entry.path))
+            onReadEntry: (entry) => {
+                const dir = entry.path.match(/scripts\/(target|interface)\//)?.[1];
+                if (dir) files.add(dir + "/" + path.posix.basename(entry.path).toLowerCase());
+            }
         });
-        for (const [, family, series] of chipVendors) {
-            const script = examples[family];
-            assert.ok(files.has(script + ".cfg"), script);
-            assert.ok(
-                series.some((name) =>
-                    name.toLowerCase().replaceAll(" ", "").startsWith(script.toLowerCase().replace(/x$/, ""))
-                ),
-                family
-            );
+        for (const example of targets) {
+            const name = shared[example] || example.toLowerCase();
+            assert.ok(files.has(`target/${name}.cfg`) || files.has(`target/${name}x.cfg`), `${platform}: ${example}`);
         }
+        for (const probe of ["cklink", "ch347"])
+            assert.ok(files.has(`interface/${probe}.cfg`), `${platform}: ${probe}`);
     }
 }
 
@@ -753,6 +821,42 @@ async function testClipPlayback() {
     }
 }
 
+function testTourResults() {
+    const waveform = chapters.find(({ id }) => id === "waveform");
+    const save = waveform.steps.at(-1);
+    const result = { type: "exportCsvResult", ok: true, rowCount: 12 };
+    const env = {};
+    waveform.reply(env, "chart", result);
+    assert.ok(!save.done(env), "no active download request");
+    waveform.request(env, "chart", { type: "exportCsv" });
+    waveform.reply(env, "chart", { ...result, rowCount: 0 });
+    assert.ok(!save.done(env), "no samples");
+    assert.equal(waveform.steps[save.retry(env)].target, "#export");
+    waveform.request(env, "chart", { type: "exportCsv" });
+    waveform.reply(env, "chart", result);
+    assert.ok(save.done(env));
+    waveform.request(env, "chart", { type: "samplingArchiveInfo", openExport: true });
+    assert.ok(!save.done(env), "a previous export cannot complete the next one");
+
+    const variables = chapters.find(({ id }) => id === "variables");
+    const write = variables.steps.at(-1);
+    env.sidebar = JSDOM.fragment('<span class="value-number" data-value-name="g_target_rpm">2400</span>');
+    const request = { type: "writeVariable", name: "g_target_rpm", seq: 2, value: 2400 };
+    const reply = { ...request, type: "writeResult", ok: true };
+    variables.request(env, "sidebar", request);
+    variables.reply(env, "sidebar", { ...reply, seq: 1 });
+    assert.ok(!write.done(env), "old write result");
+    variables.reply(env, "sidebar", { ...reply, ok: false });
+    assert.ok(!write.done(env), "failed write");
+    variables.request(env, "sidebar", { ...request, seq: 3 });
+    variables.reply(env, "sidebar", { ...reply, seq: 3 });
+    const value = env.sidebar.querySelector(".value-number");
+    value.textContent = "1500";
+    assert.ok(!write.done(env), "readback has not caught up");
+    value.textContent = "2400";
+    assert.ok(write.done(env));
+}
+
 function testTourTargetsExist() {
     const sources = [
         "src/modernView.js",
@@ -960,6 +1064,7 @@ async function testServer() {
     scenario("sampling loops pause outside the viewport and in background tabs", testAmbientMotion);
     await scenario("clip posters and video are lazy, with one active recording", testClipPlayback);
     scenario("guided tour targets exist in the real pages", testTourTargetsExist);
+    scenario("tutorial results must match the current request and observed data", testTourResults);
     scenario("the font subset covers both pages and the tour", testFontsCoverPages);
     scenario("demo validates language and resets without changing stored preferences", testDemoReset);
     scenario("install redirect pages launch VS Code on desktop and keep fallbacks", testInstallRedirect);
