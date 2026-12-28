@@ -366,7 +366,7 @@ async function run() {
                     createElement: () => ({
                         addEventListener() {},
                         setAttribute() {},
-                        showModal() { offline = true; },
+                        showModal() { offline = this.textContent; },
                         close() { offline = false; },
                         remove() {}
                     })
@@ -390,7 +390,7 @@ async function run() {
             assert.deepStrictEqual(sent.shift(), { kind: "message", data: { type: "ready" } });
             socket.readyState = 3;
             socket.emit("close");
-            assert.ok(offline);
+            assert.strictEqual(offline, "正在重新连接 EmberProbe…");
             api.setState({ zoom: 1 });
             api.postMessage({ type: "command", command: "mcu-vscode.download" });
             api.setState({ zoom: 2 });

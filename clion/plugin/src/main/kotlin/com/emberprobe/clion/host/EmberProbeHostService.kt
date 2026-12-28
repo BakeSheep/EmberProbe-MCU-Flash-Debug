@@ -222,9 +222,9 @@ class EmberProbeHostService(private val project: Project) : Disposable {
         val node = NodeRuntimeLocator.findNodeExecutable(settings.nodePath)
         if (node == null) {
             lastError = if (settings.nodePath.isBlank()) {
-                "Node.js 18 or later was not found. Set the path in Settings | Tools | EmberProbe."
+                "Node.js 18+ not found. Set the path in Settings | Tools | EmberProbe."
             } else {
-                "The selected Node.js executable is unavailable or too old. Choose Node.js 18 or later or clear the path in Settings | Tools | EmberProbe."
+                "Select Node.js 18+ or clear the path in Settings | Tools | EmberProbe."
             }
             log.warn(lastError)
             return
@@ -317,7 +317,7 @@ class EmberProbeHostService(private val project: Project) : Disposable {
             synchronized(lifecycleLock) {
                 if (process === proc) {
                     readyInfo = null
-                    lastError = "EmberProbe stopped unexpectedly. Restart the Sidecar to reconnect."
+                    lastError = "EmberProbe stopped unexpectedly. Restart the Sidecar."
                     startup.completeExceptionally(IllegalStateException(lastError))
                     failAllPending("EmberProbe Sidecar exited")
                     notifyStopped()

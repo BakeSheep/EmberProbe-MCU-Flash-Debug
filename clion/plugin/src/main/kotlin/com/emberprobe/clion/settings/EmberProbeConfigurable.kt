@@ -5,6 +5,7 @@ import com.intellij.openapi.options.Configurable
 import com.intellij.openapi.ui.ComboBox
 import com.intellij.openapi.ui.TextFieldWithBrowseButton
 import com.intellij.ui.components.JBLabel
+import com.intellij.ui.components.JBTextField
 import com.intellij.util.ui.FormBuilder
 import javax.swing.JComponent
 import javax.swing.JPanel
@@ -18,21 +19,20 @@ class EmberProbeConfigurable : Configurable {
     override fun getDisplayName(): String = "EmberProbe"
 
     override fun createComponent(): JComponent {
-        nodePathField = TextFieldWithBrowseButton().apply {
+        nodePathField = TextFieldWithBrowseButton(JBTextField().apply { emptyText.text = "Auto-detect" }).apply {
             addBrowseFolderListener(null, FileChooserDescriptorFactory.singleFile())
         }
-        runtimeDirField = TextFieldWithBrowseButton().apply {
+        runtimeDirField = TextFieldWithBrowseButton(JBTextField().apply { emptyText.text = "Bundled runtime" }).apply {
             addBrowseFolderListener(null, FileChooserDescriptorFactory.singleDir())
         }
         languageField = ComboBox(arrayOf("System default", "简体中文", "English"))
         reset()
         return FormBuilder.createFormBuilder()
-            .addLabeledComponent(JBLabel("Node.js executable (optional, >= 18):"), nodePathField!!, 1, false)
-            .addComponent(JBLabel("Leave the Node.js path blank to search PATH and common install locations."))
-            .addLabeledComponent(JBLabel("EmberProbe runtime directory (optional):"), runtimeDirField!!, 1, false)
-            .addLabeledComponent(JBLabel("Default view language:"), languageField!!, 1, false)
-            .addComponent(JBLabel("The language selected in the EmberProbe sidebar takes precedence."))
-            .addComponent(JBLabel("Apply changes, then choose Tools → EmberProbe → Restart EmberProbe Sidecar."))
+            .addLabeledComponent(JBLabel("Node.js executable (18+):"), nodePathField!!, 1, false)
+            .addLabeledComponent(JBLabel("Runtime directory:"), runtimeDirField!!, 1, false)
+            .addLabeledComponent(JBLabel("Default language:"), languageField!!, 1, false)
+            .addComponent(JBLabel("The sidebar language overrides this default."))
+            .addComponent(JBLabel("Restart the Sidecar to apply changes."))
             .addComponentFillVertically(JPanel(), 0)
             .panel
     }

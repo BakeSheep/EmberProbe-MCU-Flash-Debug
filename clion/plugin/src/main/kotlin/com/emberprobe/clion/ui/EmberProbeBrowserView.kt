@@ -48,7 +48,7 @@ class EmberProbeBrowserView(initialMessage: String = "Starting EmberProbe...") :
             container.add(jbCef.component, BorderLayout.CENTER)
             displayStatus(initialMessage)
         } else {
-            statusLabel.text = "JCEF is not available in this IDE runtime. EmberProbe views require JCEF."
+            statusLabel.text = "EmberProbe requires an IDE runtime with JCEF."
             container.add(statusLabel, BorderLayout.CENTER)
         }
     }
