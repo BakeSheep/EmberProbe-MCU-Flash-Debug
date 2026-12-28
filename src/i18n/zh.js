@@ -1215,6 +1215,10 @@ module.exports = Object.freeze({
     "elfDiag.budget.enum_member": "DWARF 枚举成员超出安全预算。",
     "elfDiag.budget.diagnostic": "DWARF 诊断条目超出安全预算。",
     "elfDiag.budget.layout_response": "DWARF 布局响应数据超出安全预算。",
+    "elfDiag.budget.memory":
+        "DWARF 调试信息超出内存预算，已仅加载部分编译单元；可改用 -g2 或 -femit-struct-debug-detailed=ord:any,gen:base 减小调试体积。",
+    "elfDiag.budget.parser_memory":
+        "DWARF 解析超出 WASM 内存上限；大型 C++ 模板固件建议改用 -g2 或 -femit-struct-debug-detailed=ord:any,gen:base 后重新编译。",
     "elfDiag.budget.time": "DWARF 解析时间超出安全预算。",
     "elfDiag.zstd": "Zstandard 压缩的调试信息无效或不完整。",
     "elfDiag.elfStringTable": "缺少 ELF 符号字符串表。",

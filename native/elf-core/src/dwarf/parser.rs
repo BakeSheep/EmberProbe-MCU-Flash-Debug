@@ -1,8 +1,8 @@
-//! Pull-based DWARF v2–v5 parser backed by `gimli`, with whole-parse safety budgets,
-//! atomic CU rollback (`DWARF_PARTIAL`), two-pass local DIE skipping, and split-DWARF
-//! companion coordination.
+//! Pull-based DWARF v2–v5 parser backed by `gimli`, with whole-parse safety budgets
+//! (including soft WASM memory ceiling), atomic CU rollback (`DWARF_PARTIAL`),
+//! targeted CU hydration for referenced locals, and split-DWARF companion coordination.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use gimli::{
     Abbreviations, AttributeValue, DebugInfo, DebugInfoOffset, DebugTypes, DwAt, DwForm, DwTag,
@@ -10,8 +10,11 @@ use gimli::{
 };
 
 use super::model::{
-    CompanionRequest, ConstantValue, Diagnostic, DieRecord, DwarfBudgets, DwarfError, DwarfGraph,
-    LoadedCompanion, PartialSummary, SubprogramRecord, UnitInfo, VariableRecord, append_diagnostic,
+    CompactDie, CompanionRequest, ConstantValue, DEFAULT_MAX_MEMORY_BYTES, Diagnostic,
+    DwarfBudgets, DwarfError, DwarfGraph, FLAG_ENUM_CLASS, FLAG_HAS_ADDR_PRESENT,
+    FLAG_HAS_ADDR_TRUE, FLAG_IS_ARTIFICIAL, FLAG_IS_DECL, FLAG_MEMBER_LOC_UNSUPPORTED,
+    LoadedCompanion, MemberBitExpr, PartialSummary, StrId, StringInterner, SubprogramEntry,
+    SubrangeExtra, UnitInfo, VariableRecord, append_diagnostic,
 };
 use super::sections::{
     AbbrevBudget, DebugSection, SectionBudget, parse_abbreviations_bounded, read_debug_sections,
@@ -19,21 +22,39 @@ use super::sections::{
 use super::type_identity::normalize_type_declarations;
 
 const MAX_ABBREV_CACHE_ENTRIES: usize = 8;
+const MAX_HYDRATION_ROUNDS: usize = 16;
 
 const DW_TAG_STRUCTURE_TYPE: u16 = 0x13;
 const DW_TAG_UNION_TYPE: u16 = 0x17;
 const DW_TAG_ENUMERATION_TYPE: u16 = 0x04;
-const DW_TAG_ENUMERATOR: u16 = 0x28;
 const DW_TAG_TYPEDEF: u16 = 0x16;
 const DW_TAG_VARIABLE: u16 = 0x34;
 const DW_TAG_CLASS_TYPE: u16 = 0x02;
-const DW_TAG_NAMESPACE: u16 = 0x39;
 const DW_TAG_SUBPROGRAM: u16 = 0x2e;
+
+const SEC_DEBUG_STR: u8 = 0;
+const SEC_DEBUG_LINE_STR: u8 = 1;
 
 fn is_local_tag(tag: u16) -> bool {
     matches!(
         tag,
-        0x05 | 0x0a | 0x0b | 0x18 | 0x1d | 0x48 | 0x49 | 0x4109 | 0x410a | DW_TAG_VARIABLE
+        0x05 // DW_TAG_formal_parameter
+            | 0x08 // DW_TAG_imported_declaration
+            | 0x0a // DW_TAG_label
+            | 0x0b // DW_TAG_lexical_block
+            | 0x18 // DW_TAG_unspecified_parameters
+            | 0x1d // DW_TAG_inlined_subroutine
+            | 0x2f // DW_TAG_template_type_parameter (only inside subprograms/local scopes)
+            | 0x30 // DW_TAG_template_value_parameter
+            | 0x3a // DW_TAG_imported_module
+            | 0x3d // DW_TAG_imported_unit
+            | 0x48 // DW_TAG_call_site
+            | 0x49 // DW_TAG_call_site_parameter
+            | 0x4107 // DW_TAG_GNU_template_parameter_pack
+            | 0x4108 // DW_TAG_GNU_formal_parameter_pack
+            | 0x4109 // DW_TAG_GNU_call_site
+            | 0x410a // DW_TAG_GNU_call_site_parameter
+            | DW_TAG_VARIABLE
     )
 }
 
@@ -49,11 +70,16 @@ fn is_unit_attribute(at: u16) -> bool {
     matches!(at, 0x1b | 0x76 | 0x2130 | 0x2131 | 0x73 | 0x2133 | 0x72)
 }
 
-fn is_scope_tag(tag: u16) -> bool {
-    matches!(
-        tag,
-        DW_TAG_NAMESPACE | DW_TAG_CLASS_TYPE | DW_TAG_STRUCTURE_TYPE | DW_TAG_UNION_TYPE
-    )
+#[inline]
+fn wasm_linear_memory_bytes() -> usize {
+    #[cfg(target_arch = "wasm32")]
+    {
+        core::arch::wasm32::memory_size(0).saturating_mul(65_536)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        0
+    }
 }
 
 fn read_cstr_lossy(data: &[u8], offset: usize) -> String {
@@ -65,32 +91,22 @@ fn read_cstr_lossy(data: &[u8], offset: usize) -> String {
     String::from_utf8_lossy(&slice[..end]).into_owned()
 }
 
-fn resolve_strx(
+fn resolve_strx_offset(
     index: u64,
     base: u64,
     width: u8,
-    str_sec: Option<&DebugSection>,
-    str_offsets_sec: Option<&DebugSection>,
-) -> String {
-    let (Some(str_s), Some(off_s)) = (str_sec, str_offsets_sec) else {
-        return String::new();
-    };
+    str_offsets_sec: Option<&DebugSection<'_>>,
+) -> Option<usize> {
+    let off_s = str_offsets_sec?;
     let w = u64::from(width);
-    let Some(entry_off) = index
-        .checked_mul(w)
-        .and_then(|delta| base.checked_add(delta))
-    else {
-        return String::new();
-    };
-    let Ok(entry_off_usize) = usize::try_from(entry_off) else {
-        return String::new();
-    };
+    let entry_off = index.checked_mul(w).and_then(|d| base.checked_add(d))?;
+    let entry_off_usize = usize::try_from(entry_off).ok()?;
     let w_usize = usize::from(width);
     if entry_off_usize
         .checked_add(w_usize)
         .is_none_or(|e| e > off_s.data.len())
     {
-        return String::new();
+        return None;
     }
     let val = if width == 8 {
         u64::from_le_bytes(
@@ -105,10 +121,41 @@ fn resolve_strx(
                 .unwrap(),
         ))
     };
-    let Ok(str_off) = usize::try_from(val) else {
+    usize::try_from(val).ok()
+}
+
+fn resolve_strx(
+    index: u64,
+    base: u64,
+    width: u8,
+    str_sec: Option<&DebugSection<'_>>,
+    str_offsets_sec: Option<&DebugSection<'_>>,
+) -> String {
+    let Some(str_s) = str_sec else {
+        return String::new();
+    };
+    let Some(str_off) = resolve_strx_offset(index, base, width, str_offsets_sec) else {
         return String::new();
     };
     read_cstr_lossy(&str_s.data, str_off)
+}
+
+fn resolve_strx_intern(
+    input_idx: usize,
+    index: u64,
+    base: u64,
+    width: u8,
+    str_sec: Option<&DebugSection<'_>>,
+    str_offsets_sec: Option<&DebugSection<'_>>,
+    interner: &mut StringInterner,
+) -> StrId {
+    let Some(str_s) = str_sec else {
+        return StrId::NONE;
+    };
+    let Some(str_off) = resolve_strx_offset(index, base, width, str_offsets_sec) else {
+        return StrId::NONE;
+    };
+    interner.intern_section_cstr(input_idx, SEC_DEBUG_STR, &str_s.data, str_off)
 }
 
 fn format_sig8_le(sig: u64) -> String {
@@ -296,22 +343,22 @@ impl AbbrevCache {
     }
 }
 
-struct InputSource {
-    sections: HashMap<String, DebugSection>,
+struct InputSource<'a> {
+    sections: HashMap<String, DebugSection<'a>>,
     parent_unit_id: Option<usize>,
-    parent_key: Option<(usize, u64, u64)>, // (parent_input_idx, section_base, cu_start)
     valid: bool,
 }
 
 #[derive(Default)]
 struct UnitJournal {
     units: usize,
+    dies: usize,
+    edges: usize,
     variables: usize,
     subprograms: usize,
     skipped: usize,
-    keys: Vec<u64>,
+    spans: usize,
     signature: Option<String>,
-    parent_updates: Vec<(usize, Option<usize>)>,
 }
 
 struct ParentFrame {
@@ -320,6 +367,7 @@ struct ParentFrame {
     tag: u16,
     base: u64,
     in_subprogram: bool,
+    materialized: bool,
 }
 
 struct UnitDraft {
@@ -329,13 +377,263 @@ struct UnitDraft {
     has_dwo_ref: bool,
 }
 
+/// Recorded span of a parsed CU so referenced skipped local DIEs can be hydrated on demand
+/// without re-parsing the entire ELF or retaining all locals globally.
+#[derive(Clone, Copy)]
+struct CuSpan {
+    input_idx: usize,
+    section_name: &'static str,
+    section_base: u64,
+    cu_start: usize,
+    cu_end: usize,
+    abbrev_off: usize,
+    unit_id: usize,
+    addr_size: u8,
+    initial_str_offsets_base: u64,
+    die_start_off: u64,
+    die_end_off: u64,
+}
+
+/// Stack-allocated decoded DIE record returned by `read_record_from_entries` (zero `Box` per DIE).
+struct ParsedDie {
+    compact: CompactDie,
+    large_byte_size: Option<u64>,
+    encoding: Option<u16>,
+    virtuality: Option<u64>,
+    linkage_name: Option<StrId>,
+    member_offset: Option<i64>,
+    member_expression: Option<Vec<u8>>,
+    bit_size: Option<i64>,
+    bit_offset: Option<i64>,
+    data_bit_offset: Option<i64>,
+    subrange_count: Option<i64>,
+    subrange_upper_bound: Option<f64>,
+    constant_value: Option<ConstantValue>,
+    address: Option<u64>,
+    origin_ref: Option<u64>,
+    spec_ref: Option<u64>,
+    // Parse-only deferred fields:
+    type_signature: Option<String>,
+    definition_signature: Option<String>,
+    address_index: Option<u64>,
+    strx: Option<u64>,
+    linkage_strx: Option<u64>,
+}
+
+/// Compact builder accumulating DIEs and sparse side-tables during parsing.
+#[derive(Default)]
+struct GraphBuilder {
+    interner: StringInterner,
+    dies: Vec<(u64, CompactDie)>,
+    edges: Vec<(u64, u64)>,
+    large_byte_sizes: HashMap<u64, u64>,
+    encodings: HashMap<u64, u16>,
+    virtualities: HashMap<u64, u64>,
+    linkage_names: HashMap<u64, StrId>,
+    member_offsets: HashMap<u64, i64>,
+    member_bit_exprs: HashMap<u64, MemberBitExpr>,
+    subrange_extras: HashMap<u64, SubrangeExtra>,
+    constant_values: HashMap<u64, ConstantValue>,
+    addresses: HashMap<u64, u64>,
+    origin_refs: HashMap<u64, u64>,
+    spec_refs: HashMap<u64, u64>,
+    // Parse-only deferred tables (dropped when finalizing DwarfGraph):
+    type_sigs: HashMap<u64, String>,
+    def_sigs: HashMap<u64, String>,
+    addr_indices: HashMap<u64, u64>,
+    strx_names: HashMap<u64, (u64, u64)>,
+    strx_linkages: HashMap<u64, (u64, u64)>,
+    variable_offsets: Vec<u64>,
+    subprogram_offsets: Vec<u64>,
+}
+
+impl GraphBuilder {
+    fn new() -> Self {
+        Self {
+            interner: StringInterner::new(),
+            ..Self::default()
+        }
+    }
+
+    fn store_die(
+        &mut self,
+        die_off: u64,
+        mut parsed: ParsedDie,
+        parent_off: Option<u64>,
+        str_offsets_base: u64,
+    ) {
+        let tag = parsed.compact.tag;
+        if let Some(poff) = parent_off {
+            parsed.compact.parent = poff;
+            self.edges.push((poff, die_off));
+        }
+        if let Some(bs) = parsed.large_byte_size {
+            self.large_byte_sizes.insert(die_off, bs);
+        }
+        if let Some(enc) = parsed.encoding {
+            self.encodings.insert(die_off, enc);
+        }
+        if let Some(v) = parsed.virtuality {
+            self.virtualities.insert(die_off, v);
+        }
+        if let Some(ln) = parsed.linkage_name {
+            self.linkage_names.insert(die_off, ln);
+        }
+        if let Some(mo) = parsed.member_offset {
+            self.member_offsets.insert(die_off, mo);
+        }
+        if parsed.member_expression.is_some()
+            || parsed.bit_size.is_some()
+            || parsed.bit_offset.is_some()
+            || parsed.data_bit_offset.is_some()
+        {
+            self.member_bit_exprs.insert(
+                die_off,
+                MemberBitExpr {
+                    member_expression: parsed.member_expression,
+                    bit_size: parsed.bit_size,
+                    bit_offset: parsed.bit_offset,
+                    data_bit_offset: parsed.data_bit_offset,
+                },
+            );
+        }
+        if parsed.subrange_count.is_some() || parsed.subrange_upper_bound.is_some() {
+            self.subrange_extras.insert(
+                die_off,
+                SubrangeExtra {
+                    subrange_count: parsed.subrange_count,
+                    subrange_upper_bound: parsed.subrange_upper_bound,
+                },
+            );
+        }
+        if let Some(cv) = parsed.constant_value {
+            self.constant_values.insert(die_off, cv);
+        }
+        if let Some(addr) = parsed.address {
+            self.addresses.insert(die_off, addr);
+        }
+        if let Some(ao) = parsed.origin_ref {
+            self.origin_refs.insert(die_off, ao);
+        }
+        if let Some(sr) = parsed.spec_ref {
+            self.spec_refs.insert(die_off, sr);
+        }
+        if let Some(sig) = parsed.type_signature {
+            self.type_sigs.insert(die_off, sig);
+        }
+        if let Some(sig) = parsed.definition_signature {
+            self.def_sigs.insert(die_off, sig);
+        }
+        if let Some(idx) = parsed.address_index {
+            self.addr_indices.insert(die_off, idx);
+        }
+        if let Some(idx) = parsed.strx {
+            self.strx_names.insert(die_off, (idx, str_offsets_base));
+        }
+        if let Some(idx) = parsed.linkage_strx {
+            self.strx_linkages.insert(die_off, (idx, str_offsets_base));
+        }
+        self.dies.push((die_off, parsed.compact));
+        if tag == DW_TAG_VARIABLE {
+            self.variable_offsets.push(die_off);
+        }
+        if tag == DW_TAG_SUBPROGRAM {
+            self.subprogram_offsets.push(die_off);
+        }
+    }
+
+    fn rollback_unit(&mut self, j: &UnitJournal) {
+        for &(key, _) in &self.dies[j.dies..] {
+            if !self.large_byte_sizes.is_empty() {
+                self.large_byte_sizes.remove(&key);
+            }
+            if !self.encodings.is_empty() {
+                self.encodings.remove(&key);
+            }
+            if !self.virtualities.is_empty() {
+                self.virtualities.remove(&key);
+            }
+            if !self.linkage_names.is_empty() {
+                self.linkage_names.remove(&key);
+            }
+            if !self.member_offsets.is_empty() {
+                self.member_offsets.remove(&key);
+            }
+            if !self.member_bit_exprs.is_empty() {
+                self.member_bit_exprs.remove(&key);
+            }
+            if !self.subrange_extras.is_empty() {
+                self.subrange_extras.remove(&key);
+            }
+            if !self.constant_values.is_empty() {
+                self.constant_values.remove(&key);
+            }
+            if !self.addresses.is_empty() {
+                self.addresses.remove(&key);
+            }
+            if !self.origin_refs.is_empty() {
+                self.origin_refs.remove(&key);
+            }
+            if !self.spec_refs.is_empty() {
+                self.spec_refs.remove(&key);
+            }
+            if !self.type_sigs.is_empty() {
+                self.type_sigs.remove(&key);
+            }
+            if !self.def_sigs.is_empty() {
+                self.def_sigs.remove(&key);
+            }
+            if !self.addr_indices.is_empty() {
+                self.addr_indices.remove(&key);
+            }
+            if !self.strx_names.is_empty() {
+                self.strx_names.remove(&key);
+            }
+            if !self.strx_linkages.is_empty() {
+                self.strx_linkages.remove(&key);
+            }
+        }
+        self.dies.truncate(j.dies);
+        self.edges.truncate(j.edges);
+        self.variable_offsets.truncate(j.variables);
+        self.subprogram_offsets.truncate(j.subprograms);
+    }
+
+    /// O(1) memory footprint estimate for soft-budget enforcement across both native & wasm32.
+    fn estimated_bytes(&self) -> usize {
+        self.dies.capacity() * std::mem::size_of::<(u64, CompactDie)>()
+            + self.edges.capacity() * std::mem::size_of::<(u64, u64)>()
+            + self.interner.estimated_bytes()
+            + self.variable_offsets.capacity() * 8
+            + self.subprogram_offsets.capacity() * 8
+            + (self.large_byte_sizes.capacity()
+                + self.encodings.capacity()
+                + self.virtualities.capacity()
+                + self.linkage_names.capacity()
+                + self.member_offsets.capacity()
+                + self.addresses.capacity()
+                + self.origin_refs.capacity()
+                + self.spec_refs.capacity()
+                + self.addr_indices.capacity())
+                * 24
+            + (self.member_bit_exprs.capacity()
+                + self.subrange_extras.capacity()
+                + self.constant_values.capacity()
+                + self.type_sigs.capacity()
+                + self.def_sigs.capacity()
+                + self.strx_names.capacity()
+                + self.strx_linkages.capacity())
+                * 48
+    }
+}
+
 /// Options controlling `parse_dwarf_internal`.
 #[derive(Debug, Clone, Default)]
-pub struct ParseOptions {
+pub struct ParseOptions<'a> {
     pub has_file_path: bool,
     pub budgets: DwarfBudgets,
     /// Preloaded companion `.dwo` buffers provided by the host (after an initial discovery call).
-    pub companions: Vec<LoadedCompanion>,
+    pub companions: Vec<LoadedCompanion<'a>>,
     /// Non-fatal diagnostics collected by the host while reading companion `.dwo` files.
     pub companion_diagnostics: Vec<Diagnostic>,
     /// If the host hit `DWARF_BUDGET_EXCEEDED` while reading companions, record the reason here.
@@ -344,21 +642,225 @@ pub struct ParseOptions {
     pub companions_resolved: bool,
 }
 
+#[inline]
+fn check_memory_budget(
+    builder: &GraphBuilder,
+    wasm_start_bytes: usize,
+    memory_budget: usize,
+) -> Result<(), DwarfError> {
+    let live_wasm = wasm_linear_memory_bytes();
+    let wasm_growth = live_wasm.saturating_sub(wasm_start_bytes);
+    let used = builder.estimated_bytes().max(wasm_growth);
+    if used > memory_budget
+        || (live_wasm > 0 && live_wasm > memory_budget.max(DEFAULT_MAX_MEMORY_BYTES))
+    {
+        return Err(DwarfError::budget("DWARF memory budget exceeded"));
+    }
+    Ok(())
+}
+
+/// Fast header + CU-root-DIE pre-scan used when `has_file_path && !companions_resolved`.
+/// Avoids parsing & discarding all non-skeleton DIEs of a large primary ELF when `.dwo`
+/// companions need to be fetched by the host.
+fn discover_companion_requests(
+    primary_sections: &HashMap<String, DebugSection<'_>>,
+    budgets: &DwarfBudgets,
+) -> Vec<CompanionRequest> {
+    let (Some(info_sec), Some(abbrev_sec)) = (
+        primary_sections.get(".debug_info"),
+        primary_sections.get(".debug_abbrev"),
+    ) else {
+        return Vec::new();
+    };
+    let str_sec = primary_sections.get(".debug_str");
+    let line_str_sec = primary_sections.get(".debug_line_str");
+    let str_off_sec = primary_sections.get(".debug_str_offsets");
+    let buf: &[u8] = info_sec.data.as_ref();
+    let info_end = buf.len();
+
+    let mut abbrev_cache = AbbrevCache::new();
+    let mut abbrev_budget = AbbrevBudget {
+        abbrevs: 0,
+        attrs: 0,
+        max_abbrevs: budgets.abbrevs,
+        max_attrs: budgets.attrs,
+    };
+    let mut temp_interner = StringInterner::new();
+    let mut requests = Vec::new();
+    let mut total_units = 0usize;
+    let mut valid_unit_id = 0usize;
+    let mut p = 0usize;
+
+    while p + 4 <= info_end {
+        total_units += 1;
+        if total_units > budgets.units {
+            return Vec::new();
+        }
+        let cu_start = p;
+        let raw_len = u32::from_le_bytes(buf[p..p + 4].try_into().unwrap());
+        let (header_size, unit_length, offset_size): (usize, u64, u8) = if raw_len == 0xffff_ffff {
+            if p + 12 > info_end {
+                break;
+            }
+            let len64 = u64::from_le_bytes(buf[p + 4..p + 12].try_into().unwrap());
+            if len64 > ((1u64 << 53) - 1) {
+                break;
+            }
+            (12usize, len64, 8u8)
+        } else {
+            (4usize, u64::from(raw_len), 4u8)
+        };
+        if unit_length == 0 {
+            break;
+        }
+        let unit_end_u64 = (cu_start as u64)
+            .saturating_add(header_size as u64)
+            .saturating_add(unit_length);
+        if unit_end_u64 > info_end as u64 {
+            p = info_end;
+            continue;
+        }
+        let cu_end = usize::try_from(unit_end_u64).unwrap_or(info_end);
+        let unit_slice = &buf[cu_start..cu_end];
+        let Ok(unit_header) =
+            DebugInfo::new(unit_slice, GimliLE).header_from_offset(DebugInfoOffset(0))
+        else {
+            p = cu_end;
+            continue;
+        };
+        let version = unit_header.version();
+        let addr_size = unit_header.address_size();
+        if !(2..=5).contains(&version) || addr_size != 4 {
+            p = cu_end;
+            continue;
+        }
+        let abbrev_off = unit_header.debug_abbrev_offset().0;
+        if abbrev_cache.get(abbrev_off).is_none() {
+            match parse_abbreviations_bounded(
+                &abbrev_sec.data,
+                abbrev_off,
+                Some(&mut abbrev_budget),
+            ) {
+                Ok(ab) => abbrev_cache.insert(abbrev_off, ab),
+                Err(err) if err.code == "DWARF_BUDGET_EXCEEDED" => return Vec::new(),
+                Err(_) => {
+                    p = cu_end;
+                    continue;
+                }
+            }
+        }
+        let abbrevs = abbrev_cache.get(abbrev_off).unwrap();
+        let Ok(mut entries) = unit_header.entries_raw(abbrevs, None) else {
+            p = cu_end;
+            continue;
+        };
+
+        let unit_id = valid_unit_id;
+        valid_unit_id += 1;
+
+        let dwo_id = match unit_header.type_() {
+            UnitType::Skeleton(id) | UnitType::SplitCompilation(id) => Some(id.0.to_string()),
+            _ => None,
+        };
+        let mut str_offsets_base: u64 = if offset_size == 8 { 16 } else { 8 };
+        let mut unit_draft = UnitDraft {
+            info: UnitInfo {
+                id: unit_id,
+                input_index: 0,
+                parent_unit_id: None,
+                section_base: 0,
+                cu_start: cu_start as u64,
+                version,
+                offset_size,
+                addr_size,
+                is_type: false,
+                dwo_id,
+                dwo_name: None,
+                source_name: None,
+                comp_dir: None,
+                addr_base: 0,
+                str_base: str_offsets_base,
+            },
+            dwo_name_index: None,
+            comp_dir_index: None,
+            has_dwo_ref: false,
+        };
+
+        // Read ONLY the root CU DIE (first entry) and skip the rest of the CU!
+        if !entries.is_empty()
+            && let Ok(Some(abbrev)) = entries.read_abbreviation()
+        {
+            let _ = read_record_from_entries(
+                &mut entries,
+                abbrev.attributes(),
+                abbrev.tag(),
+                0,
+                0,
+                cu_start as u64,
+                unit_id,
+                addr_size,
+                str_sec,
+                line_str_sec,
+                &mut unit_draft,
+                &mut str_offsets_base,
+                &mut temp_interner,
+            );
+            unit_draft.info.str_base = str_offsets_base;
+        }
+
+        if unit_draft.has_dwo_ref {
+            if unit_draft.info.dwo_name.as_deref().unwrap_or("").is_empty()
+                && let Some(idx) = unit_draft.dwo_name_index
+            {
+                unit_draft.info.dwo_name = Some(resolve_strx(
+                    idx,
+                    unit_draft.info.str_base,
+                    unit_draft.info.offset_size,
+                    str_sec,
+                    str_off_sec,
+                ));
+            }
+            if unit_draft.info.comp_dir.as_deref().unwrap_or("").is_empty()
+                && let Some(idx) = unit_draft.comp_dir_index
+            {
+                unit_draft.info.comp_dir = Some(resolve_strx(
+                    idx,
+                    unit_draft.info.str_base,
+                    unit_draft.info.offset_size,
+                    str_sec,
+                    str_off_sec,
+                ));
+            }
+            requests.push(CompanionRequest {
+                parent_unit_id: unit_id,
+                dwo_name: unit_draft.info.dwo_name.unwrap_or_default(),
+                comp_dir: unit_draft.info.comp_dir.unwrap_or_default(),
+                dwo_id: unit_draft.info.dwo_id,
+            });
+        }
+        p = cu_end;
+    }
+
+    requests
+}
+
 #[allow(clippy::too_many_arguments)]
 fn read_unit_attributes(
     unit_header: &UnitHeader<EndianSlice<'_, GimliLE>>,
     abbrevs: &Abbreviations,
     attr_offset: UnitOffset<usize>,
     tag: DwTag,
+    input_idx: usize,
     section_base: u64,
     cu_start: u64,
     unit_id: usize,
     addr_size: u8,
-    str_sec: Option<&DebugSection>,
-    line_str_sec: Option<&DebugSection>,
+    str_sec: Option<&DebugSection<'_>>,
+    line_str_sec: Option<&DebugSection<'_>>,
     unit_draft: &mut UnitDraft,
     str_offsets_base: &mut u64,
-) -> Result<DieRecord, (bool, String)> {
+    interner: &mut StringInterner,
+) -> Result<ParsedDie, (bool, String)> {
     let mut entries = unit_header
         .entries_raw(abbrevs, Some(attr_offset))
         .map_err(|e| (matches!(e, gimli::Error::UnknownForm(_)), e.to_string()))?;
@@ -370,6 +872,7 @@ fn read_unit_attributes(
         &mut entries,
         abbrev.attributes(),
         tag,
+        input_idx,
         section_base,
         cu_start,
         unit_id,
@@ -378,12 +881,17 @@ fn read_unit_attributes(
         line_str_sec,
         unit_draft,
         str_offsets_base,
+        interner,
     )
 }
 
 /// Parses DWARF debug information from an ELF32 LE buffer using `gimli`.
-pub fn parse_dwarf_internal(elf: &[u8], options: &ParseOptions) -> Result<DwarfGraph, DwarfError> {
+pub fn parse_dwarf_internal<'a>(
+    elf: &'a [u8],
+    options: &ParseOptions<'a>,
+) -> Result<DwarfGraph, DwarfError> {
     let budgets = options.budgets;
+    let wasm_start_bytes = wasm_linear_memory_bytes();
     let mut diagnostics: Vec<Diagnostic> = Vec::new();
     let mut section_budget = SectionBudget {
         decoded: 0,
@@ -405,15 +913,25 @@ pub fn parse_dwarf_internal(elf: &[u8], options: &ParseOptions) -> Result<DwarfG
         });
     }
 
-    let mut inputs: Vec<InputSource> = vec![InputSource {
+    // Fast skeleton pre-scan for split DWARF before allocating any full DIE graph.
+    if options.has_file_path && !options.companions_resolved {
+        let requests = discover_companion_requests(&primary_sections, &budgets);
+        if !requests.is_empty() {
+            return Ok(DwarfGraph {
+                companion_requests: requests,
+                diagnostics,
+                ..DwarfGraph::default()
+            });
+        }
+    }
+
+    let mut inputs: Vec<InputSource<'a>> = vec![InputSource {
         sections: primary_sections,
         parent_unit_id: None,
-        parent_key: None,
         valid: true,
     }];
 
-    // Preload any companions provided by the host (recording section decompression errors / budgets).
-    let mut companion_map: HashMap<usize, Vec<&LoadedCompanion>> = HashMap::new();
+    let mut companion_map: HashMap<usize, Vec<&LoadedCompanion<'a>>> = HashMap::new();
     for comp in &options.companions {
         companion_map
             .entry(comp.parent_unit_id)
@@ -421,14 +939,11 @@ pub fn parse_dwarf_internal(elf: &[u8], options: &ParseOptions) -> Result<DwarfG
             .push(comp);
     }
 
-    let mut dies: BTreeMap<u64, DieRecord> = BTreeMap::new();
-    let mut children_map: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
-    let mut parent_of: BTreeMap<u64, u64> = BTreeMap::new();
-    let mut variable_offsets: Vec<u64> = Vec::new();
-    let mut subprogram_offsets: Vec<u64> = Vec::new();
+    let mut builder = GraphBuilder::new();
     let mut signatures: HashMap<String, u64> = HashMap::new();
     let mut units: Vec<UnitDraft> = Vec::new();
     let mut skipped_offsets: Vec<u64> = Vec::new();
+    let mut cu_spans: Vec<CuSpan> = Vec::new();
 
     let mut abbrev_cache = AbbrevCache::new();
     let mut abbrev_budget = AbbrevBudget {
@@ -439,79 +954,68 @@ pub fn parse_dwarf_internal(elf: &[u8], options: &ParseOptions) -> Result<DwarfG
     };
     let mut total_units: usize = 0;
     let mut total_dies: usize = 0;
-    let mut retain_locals = false;
     let mut partial_stop: Option<(String, usize, Option<&'static str>, usize)> = None;
     let mut companion_requests: Vec<CompanionRequest> = Vec::new();
     let mut loaded_companion_paths: HashSet<String> = HashSet::new();
 
-    let mut persistent_diagnostics: Vec<Diagnostic> = std::mem::take(&mut diagnostics);
-    let mut companion_section_budget_err: Option<String> = None;
+    let mut section_base: u64 = 0;
+    let mut pos_input: usize = 0;
+    let mut pos_section: Option<&'static str> = None;
+    let mut pos_offset: usize = 0;
+    let mut journal: Option<UnitJournal> = None;
 
-    for pass in 0..2 {
-        let mut pass_diagnostics: Vec<Diagnostic> = persistent_diagnostics.clone();
-        let mut section_base: u64 = 0;
-        let mut pos_input: usize = 0;
-        let mut pos_section: Option<&'static str> = None;
-        let mut pos_offset: usize = 0;
-        let mut journal: Option<UnitJournal> = None;
+    let parse_res: Result<(), DwarfError> = (|| {
+        let mut input_idx = 0usize;
+        while input_idx < inputs.len() {
+            for section_name in [".debug_info", ".debug_types"] {
+                let has_both = inputs[input_idx].sections.contains_key(section_name)
+                    && inputs[input_idx].sections.contains_key(".debug_abbrev");
+                if !has_both {
+                    continue;
+                }
+                let input_ref = &inputs[input_idx];
+                let section = input_ref.sections.get(section_name).unwrap();
+                let abbrev_sec = input_ref.sections.get(".debug_abbrev").unwrap();
+                let str_sec = input_ref.sections.get(".debug_str");
+                let line_str_sec = input_ref.sections.get(".debug_line_str");
+                let buf: &[u8] = section.data.as_ref();
+                let info_end = buf.len();
+                let parent_unit_id = input_ref.parent_unit_id;
+                let parent_addr_base = parent_unit_id
+                    .and_then(|pid| units.get(pid))
+                    .map_or(0, |u| u.info.addr_base);
 
-        let parse_res: Result<(), DwarfError> = (|| {
-            let mut input_idx = 0usize;
-            while input_idx < inputs.len() {
-                for section_name in [".debug_info", ".debug_types"] {
-                    let has_both = inputs[input_idx].sections.contains_key(section_name)
-                        && inputs[input_idx].sections.contains_key(".debug_abbrev");
-                    if !has_both {
-                        continue;
+                abbrev_cache.clear();
+                let mut p: usize = 0;
+                while p + 4 <= info_end {
+                    pos_input = input_idx;
+                    pos_section = Some(section_name);
+                    pos_offset = p;
+
+                    total_units += 1;
+                    if total_units > budgets.units {
+                        return Err(DwarfError::budget("DWARF compilation unit budget exceeded"));
                     }
-                    // Clone Arc-like slices by taking references safely via split borrows:
-                    // Since inputs[input_idx].sections is immutable during this section loop,
-                    // borrow it directly!
-                    let mut deferred_parent_rebinds: Vec<(usize, usize)> = Vec::new();
-                    let input_ref = &inputs[input_idx];
-                    let section = input_ref.sections.get(section_name).unwrap();
-                    let abbrev_sec = input_ref.sections.get(".debug_abbrev").unwrap();
-                    let str_sec = input_ref.sections.get(".debug_str");
-                    let line_str_sec = input_ref.sections.get(".debug_line_str");
-                    let buf = section.data.as_slice();
-                    let info_end = buf.len();
-                    let parent_unit_id = input_ref.parent_unit_id;
-                    let parent_addr_base = parent_unit_id
-                        .and_then(|pid| units.get(pid))
-                        .map_or(0, |u| u.info.addr_base);
+                    check_memory_budget(&builder, wasm_start_bytes, budgets.memory_bytes)?;
 
-                    abbrev_cache.clear();
-                    let mut p: usize = 0;
-                    while p + 4 <= info_end {
-                        pos_input = input_idx;
-                        pos_section = Some(section_name);
-                        pos_offset = p;
+                    let cu_start = p;
+                    journal = Some(UnitJournal {
+                        units: units.len(),
+                        dies: builder.dies.len(),
+                        edges: builder.edges.len(),
+                        variables: builder.variable_offsets.len(),
+                        subprograms: builder.subprogram_offsets.len(),
+                        skipped: skipped_offsets.len(),
+                        spans: cu_spans.len(),
+                        signature: None,
+                    });
 
-                        total_units += 1;
-                        if total_units > budgets.units {
-                            return Err(DwarfError::budget(
-                                "DWARF compilation unit budget exceeded",
-                            ));
-                        }
-
-                        let cu_start = p;
-                        journal = Some(UnitJournal {
-                            units: units.len(),
-                            variables: variable_offsets.len(),
-                            subprograms: subprogram_offsets.len(),
-                            skipped: skipped_offsets.len(),
-                            keys: Vec::new(),
-                            signature: None,
-                            parent_updates: Vec::new(),
-                        });
-
-                        let raw_len = u32::from_le_bytes(buf[p..p + 4].try_into().unwrap());
-                        let (header_size, unit_length, offset_size): (usize, u64, u8) = if raw_len
-                            == 0xffff_ffff
-                        {
+                    let raw_len = u32::from_le_bytes(buf[p..p + 4].try_into().unwrap());
+                    let (header_size, unit_length, offset_size): (usize, u64, u8) =
+                        if raw_len == 0xffff_ffff {
                             if p + 12 > info_end {
                                 append_diagnostic(
-                                    &mut pass_diagnostics,
+                                    &mut diagnostics,
                                     Diagnostic::simple(
                                         "DWARF_CU_INVALID",
                                         "header",
@@ -524,7 +1028,7 @@ pub fn parse_dwarf_internal(elf: &[u8], options: &ParseOptions) -> Result<DwarfG
                             let len64 = u64::from_le_bytes(buf[p + 4..p + 12].try_into().unwrap());
                             if len64 > ((1u64 << 53) - 1) {
                                 append_diagnostic(
-                                    &mut pass_diagnostics,
+                                    &mut diagnostics,
                                     Diagnostic::simple(
                                         "DWARF_CU_INVALID",
                                         "header",
@@ -539,335 +1043,289 @@ pub fn parse_dwarf_internal(elf: &[u8], options: &ParseOptions) -> Result<DwarfG
                             (4usize, u64::from(raw_len), 4u8)
                         };
 
-                        if unit_length == 0 {
-                            append_diagnostic(
-                                &mut pass_diagnostics,
-                                Diagnostic::simple(
-                                    "DWARF_UNSUPPORTED",
-                                    "header",
-                                    "Unsupported DWARF unit length",
-                                )
-                                .with_offset(cu_start as u64),
-                            )?;
-                            break;
-                        }
+                    if unit_length == 0 {
+                        append_diagnostic(
+                            &mut diagnostics,
+                            Diagnostic::simple(
+                                "DWARF_UNSUPPORTED",
+                                "header",
+                                "Unsupported DWARF unit length",
+                            )
+                            .with_offset(cu_start as u64),
+                        )?;
+                        break;
+                    }
 
-                        let unit_end_u64 = (cu_start as u64)
-                            .saturating_add(header_size as u64)
-                            .saturating_add(unit_length);
-                        let is_truncated_unit = unit_end_u64 > info_end as u64;
-                        let cu_end =
-                            usize::try_from(unit_end_u64.min(info_end as u64)).unwrap_or(info_end);
+                    let unit_end_u64 = (cu_start as u64)
+                        .saturating_add(header_size as u64)
+                        .saturating_add(unit_length);
+                    let is_truncated_unit = unit_end_u64 > info_end as u64;
+                    let cu_end =
+                        usize::try_from(unit_end_u64.min(info_end as u64)).unwrap_or(info_end);
 
-                        if is_truncated_unit {
+                    if is_truncated_unit {
+                        append_diagnostic(
+                            &mut diagnostics,
+                            Diagnostic::simple(
+                                "DWARF_CU_INVALID",
+                                "header",
+                                "Truncated DWARF unit",
+                            )
+                            .with_offset((cu_start + header_size) as u64),
+                        )?;
+                        p = cu_end;
+                        journal = None;
+                        continue;
+                    }
+
+                    let unit_slice = &buf[cu_start..cu_end];
+                    let header_res = if section_name == ".debug_types" {
+                        DebugTypes::new(unit_slice, GimliLE)
+                            .units()
+                            .next()
+                            .and_then(|opt| {
+                                opt.ok_or(gimli::Error::UnexpectedEof(gimli::ReaderOffsetId(0)))
+                            })
+                    } else {
+                        DebugInfo::new(unit_slice, GimliLE).header_from_offset(DebugInfoOffset(0))
+                    };
+
+                    let unit_header = match header_res {
+                        Ok(hdr) => hdr,
+                        Err(e) => {
                             append_diagnostic(
-                                &mut pass_diagnostics,
-                                Diagnostic::simple(
-                                    "DWARF_CU_INVALID",
-                                    "header",
-                                    "Truncated DWARF unit",
-                                )
-                                .with_offset((cu_start + header_size) as u64),
+                                &mut diagnostics,
+                                Diagnostic::simple("DWARF_CU_INVALID", "header", e.to_string())
+                                    .with_offset((cu_start + header_size) as u64),
                             )?;
                             p = cu_end;
                             journal = None;
                             continue;
                         }
+                    };
 
-                        let unit_slice = &buf[cu_start..cu_end];
-                        let header_res = if section_name == ".debug_types" {
-                            DebugTypes::new(unit_slice, GimliLE)
-                                .units()
-                                .next()
-                                .and_then(|opt| {
-                                    opt.ok_or(gimli::Error::UnexpectedEof(gimli::ReaderOffsetId(0)))
-                                })
-                        } else {
-                            DebugInfo::new(unit_slice, GimliLE)
-                                .header_from_offset(DebugInfoOffset(0))
-                        };
+                    let version = unit_header.version();
+                    if !(2..=5).contains(&version) {
+                        append_diagnostic(
+                            &mut diagnostics,
+                            Diagnostic::simple(
+                                "DWARF_CU_INVALID",
+                                "header",
+                                format!("Unsupported DWARF version {version}"),
+                            )
+                            .with_offset((cu_start + header_size) as u64),
+                        )?;
+                        p = cu_end;
+                        journal = None;
+                        continue;
+                    }
 
-                        let unit_header = match header_res {
-                            Ok(hdr) => hdr,
-                            Err(e) => {
+                    let addr_size = unit_header.address_size();
+                    if addr_size != 4 {
+                        append_diagnostic(
+                            &mut diagnostics,
+                            Diagnostic::simple(
+                                "DWARF_CU_INVALID",
+                                "header",
+                                format!("ELF32 DWARF address size must be 4, got {addr_size}"),
+                            )
+                            .with_offset((cu_start + header_size) as u64),
+                        )?;
+                        p = cu_end;
+                        journal = None;
+                        continue;
+                    }
+                    let abbrev_off = unit_header.debug_abbrev_offset().0;
+                    if abbrev_cache.get(abbrev_off).is_none() {
+                        match parse_abbreviations_bounded(
+                            &abbrev_sec.data,
+                            abbrev_off,
+                            Some(&mut abbrev_budget),
+                        ) {
+                            Ok(ab) => abbrev_cache.insert(abbrev_off, ab),
+                            Err(err) if err.code == "DWARF_BUDGET_EXCEEDED" => return Err(err),
+                            Err(err) => {
                                 append_diagnostic(
-                                    &mut pass_diagnostics,
-                                    Diagnostic::simple("DWARF_CU_INVALID", "header", e.to_string())
+                                    &mut diagnostics,
+                                    Diagnostic::simple("DWARF_CU_INVALID", "header", err.message)
                                         .with_offset((cu_start + header_size) as u64),
                                 )?;
                                 p = cu_end;
                                 journal = None;
                                 continue;
                             }
-                        };
+                        }
+                    }
+                    let abbrevs = abbrev_cache.get(abbrev_off).unwrap();
 
-                        let version = unit_header.version();
-                        if !(2..=5).contains(&version) {
+                    let mut entries = match unit_header.entries_raw(abbrevs, None) {
+                        Ok(entries) => entries,
+                        Err(e) => {
                             append_diagnostic(
-                                &mut pass_diagnostics,
-                                Diagnostic::simple(
-                                    "DWARF_CU_INVALID",
-                                    "header",
-                                    format!("Unsupported DWARF version {version}"),
-                                )
-                                .with_offset((cu_start + header_size) as u64),
+                                &mut diagnostics,
+                                Diagnostic::simple("DWARF_CU_INVALID", "header", e.to_string())
+                                    .with_offset((cu_start + header_size) as u64),
                             )?;
                             p = cu_end;
                             journal = None;
                             continue;
                         }
+                    };
 
-                        let addr_size = unit_header.address_size();
-                        if addr_size != 4 {
-                            append_diagnostic(
-                                &mut pass_diagnostics,
-                                Diagnostic::simple(
-                                    "DWARF_CU_INVALID",
-                                    "header",
-                                    format!("ELF32 DWARF address size must be 4, got {addr_size}"),
-                                )
-                                .with_offset((cu_start + header_size) as u64),
-                            )?;
-                            p = cu_end;
-                            journal = None;
-                            continue;
+                    let unit_id = units.len();
+                    let mut is_type = false;
+                    let mut dwo_id: Option<String> = None;
+
+                    match unit_header.type_() {
+                        UnitType::Compilation | UnitType::Partial => {}
+                        UnitType::Type {
+                            type_signature,
+                            type_offset,
                         }
-                        let abbrev_off = unit_header.debug_abbrev_offset().0;
-                        if abbrev_cache.get(abbrev_off).is_none() {
-                            match parse_abbreviations_bounded(
-                                &abbrev_sec.data,
-                                abbrev_off,
-                                Some(&mut abbrev_budget),
-                            ) {
-                                Ok(ab) => abbrev_cache.insert(abbrev_off, ab),
-                                Err(err) if err.code == "DWARF_BUDGET_EXCEEDED" => return Err(err),
-                                Err(err) => {
-                                    append_diagnostic(
-                                        &mut pass_diagnostics,
-                                        Diagnostic::simple(
-                                            "DWARF_CU_INVALID",
-                                            "header",
-                                            err.message,
-                                        )
-                                        .with_offset((cu_start + header_size) as u64),
-                                    )?;
-                                    p = cu_end;
-                                    journal = None;
-                                    continue;
+                        | UnitType::SplitType {
+                            type_signature,
+                            type_offset,
+                        } => {
+                            is_type = true;
+                            let sig = format_sig8_le(type_signature.0);
+                            let target = section_base + cu_start as u64 + type_offset.0 as u64;
+                            if !signatures.contains_key(&sig) {
+                                if let Some(ref mut j) = journal {
+                                    j.signature = Some(sig.clone());
                                 }
+                                signatures.insert(sig, target);
                             }
                         }
-                        let abbrevs = abbrev_cache.get(abbrev_off).unwrap();
+                        UnitType::Skeleton(id) | UnitType::SplitCompilation(id) => {
+                            dwo_id = Some(id.0.to_string());
+                        }
+                    }
 
-                        // Walk DIEs using `gimli::EntriesRaw`.
-                        let mut entries = match unit_header.entries_raw(abbrevs, None) {
-                            Ok(entries) => entries,
+                    let initial_str_offsets_base: u64 = if parent_unit_id.is_some() && version < 5 {
+                        0
+                    } else if offset_size == 8 {
+                        16
+                    } else {
+                        8
+                    };
+                    let mut str_offsets_base = initial_str_offsets_base;
+
+                    units.push(UnitDraft {
+                        info: UnitInfo {
+                            id: unit_id,
+                            input_index: input_idx,
+                            parent_unit_id,
+                            section_base,
+                            cu_start: cu_start as u64,
+                            version,
+                            offset_size,
+                            addr_size,
+                            is_type,
+                            dwo_id,
+                            dwo_name: None,
+                            source_name: None,
+                            comp_dir: None,
+                            addr_base: parent_addr_base,
+                            str_base: str_offsets_base,
+                        },
+                        dwo_name_index: None,
+                        comp_dir_index: None,
+                        has_dwo_ref: false,
+                    });
+
+                    let cu_skipped_start = skipped_offsets.len();
+                    let mut parent_stack: Vec<ParentFrame> = Vec::new();
+                    let mut attr_error: Option<(bool, String, u64)> = None;
+
+                    while !entries.is_empty() {
+                        total_dies += 1;
+                        if total_dies > budgets.dies {
+                            return Err(DwarfError::budget("DWARF DIE budget exceeded"));
+                        }
+                        if (total_dies & 1023) == 0 {
+                            check_memory_budget(&builder, wasm_start_bytes, budgets.memory_bytes)?;
+                        }
+                        let die_unit_offset = entries.next_offset();
+                        let die_off = section_base + cu_start as u64 + die_unit_offset.0 as u64;
+
+                        let abbrev_opt = match entries.read_abbreviation() {
+                            Ok(a) => a,
                             Err(e) => {
-                                append_diagnostic(
-                                    &mut pass_diagnostics,
-                                    Diagnostic::simple("DWARF_CU_INVALID", "header", e.to_string())
-                                        .with_offset((cu_start + header_size) as u64),
-                                )?;
-                                p = cu_end;
-                                journal = None;
-                                continue;
+                                attr_error = Some((
+                                    false,
+                                    format!("unknown abbrev code: {e}"),
+                                    (cu_start + die_unit_offset.0) as u64,
+                                ));
+                                break;
                             }
                         };
-
-                        let unit_id = units.len();
-                        let mut is_type = false;
-                        let mut dwo_id: Option<String> = None;
-
-                        match unit_header.type_() {
-                            UnitType::Compilation | UnitType::Partial => {}
-                            UnitType::Type {
-                                type_signature,
-                                type_offset,
-                            }
-                            | UnitType::SplitType {
-                                type_signature,
-                                type_offset,
-                            } => {
-                                is_type = true;
-                                let sig = format_sig8_le(type_signature.0);
-                                let target = section_base + cu_start as u64 + type_offset.0 as u64;
-                                if let Some(&existing) = signatures.get(&sig) {
-                                    let _ = existing;
-                                } else {
-                                    if let Some(ref mut j) = journal {
-                                        j.signature = Some(sig.clone());
-                                    }
-                                    signatures.insert(sig, target);
-                                }
-                            }
-                            UnitType::Skeleton(id) | UnitType::SplitCompilation(id) => {
-                                dwo_id = Some(id.0.to_string());
-                            }
-                        }
-
-                        let mut str_offsets_base: u64 = if parent_unit_id.is_some() && version < 5 {
-                            0
-                        } else if offset_size == 8 {
-                            16
-                        } else {
-                            8
+                        let Some(abbrev) = abbrev_opt else {
+                            parent_stack.pop();
+                            continue;
                         };
 
-                        units.push(UnitDraft {
-                            info: UnitInfo {
-                                id: unit_id,
-                                input_index: input_idx,
-                                parent_unit_id,
-                                section_base,
-                                cu_start: cu_start as u64,
-                                version,
-                                offset_size,
-                                addr_size,
-                                is_type,
-                                dwo_id,
-                                dwo_name: None,
-                                source_name: None,
-                                comp_dir: None,
-                                addr_base: parent_addr_base,
-                                str_base: str_offsets_base,
-                            },
-                            dwo_name_index: None,
-                            comp_dir_index: None,
-                            has_dwo_ref: false,
-                        });
+                        let tag = abbrev.tag();
+                        let has_children = abbrev.has_children();
+                        let parent_info = parent_stack.last();
+                        let skip_local = parent_info
+                            .is_some_and(|pf| pf.in_subprogram && is_local_scope(pf.tag))
+                            && is_local_tag(tag.0)
+                            && !abbrev
+                                .attributes()
+                                .iter()
+                                .any(|a| is_unit_attribute(a.name().0));
 
-                        // On Pass 1 retry, rebind any companion input whose parent matched this unit.
-                        if retain_locals {
-                            for (ci, comp_in) in inputs.iter().enumerate() {
-                                if comp_in.parent_key
-                                    == Some((input_idx, section_base, cu_start as u64))
-                                    && let Some(ref mut j) = journal
-                                {
-                                    j.parent_updates.push((ci, comp_in.parent_unit_id));
-                                }
-                            }
-                        }
-                        let mut parent_stack: Vec<ParentFrame> = Vec::new();
-                        let mut attr_error: Option<(bool, String, u64)> = None;
-
-                        while !entries.is_empty() {
-                            total_dies += 1;
-                            if total_dies > budgets.dies {
-                                return Err(DwarfError::budget("DWARF DIE budget exceeded"));
-                            }
-                            let die_unit_offset = entries.next_offset();
-                            let die_off = section_base + cu_start as u64 + die_unit_offset.0 as u64;
-
-                            let abbrev_opt = match entries.read_abbreviation() {
-                                Ok(a) => a,
-                                Err(e) => {
-                                    attr_error = Some((
-                                        false,
-                                        format!("unknown abbrev code: {e}"),
-                                        (cu_start + die_unit_offset.0) as u64,
-                                    ));
-                                    break;
-                                }
-                            };
-                            let Some(abbrev) = abbrev_opt else {
-                                parent_stack.pop();
-                                continue;
-                            };
-
-                            let tag = abbrev.tag();
-                            let has_children = abbrev.has_children();
-                            let parent_info = parent_stack.last();
-                            let skip_local = !retain_locals
-                                && parent_info
-                                    .is_some_and(|pf| pf.in_subprogram && is_local_scope(pf.tag))
-                                && is_local_tag(tag.0)
-                                && !abbrev
-                                    .attributes()
-                                    .iter()
-                                    .any(|a| is_unit_attribute(a.name().0));
-
-                            let mut kept_rec: Option<DieRecord> = None;
-                            if skip_local {
-                                let mut keep = false;
-                                let mut failed: Option<(bool, String)> = None;
-                                for spec in abbrev.attributes() {
-                                    match entries.read_attribute(*spec) {
-                                        Ok(attr) => {
-                                            if matches!(
-                                                attr.value(),
-                                                AttributeValue::DebugTypesRef(_)
-                                            ) {
+                        let mut kept_rec: Option<ParsedDie> = None;
+                        if skip_local {
+                            let mut keep = false;
+                            let mut failed: Option<(bool, String)> = None;
+                            for spec in abbrev.attributes() {
+                                match entries.read_attribute(*spec) {
+                                    Ok(attr) => {
+                                        if matches!(attr.value(), AttributeValue::DebugTypesRef(_))
+                                        {
+                                            keep = true;
+                                        }
+                                        if attr.name() == DwAt(0x02) {
+                                            let blk = match attr.value() {
+                                                AttributeValue::Exprloc(e) => Some(e.0.slice()),
+                                                AttributeValue::Block(b) => Some(b.slice()),
+                                                _ => None,
+                                            };
+                                            if blk
+                                                .is_some_and(|b| has_static_location(b, addr_size))
+                                            {
                                                 keep = true;
                                             }
-                                            if attr.name() == DwAt(0x02) {
-                                                let blk = match attr.value() {
-                                                    AttributeValue::Exprloc(e) => Some(e.0.slice()),
-                                                    AttributeValue::Block(b) => Some(b.slice()),
-                                                    _ => None,
-                                                };
-                                                if blk.is_some_and(|b| {
-                                                    has_static_location(b, addr_size)
-                                                }) {
-                                                    keep = true;
-                                                }
-                                            }
-                                        }
-                                        Err(e) => {
-                                            let unsup = matches!(e, gimli::Error::UnknownForm(_));
-                                            failed = Some((
-                                                unsup,
-                                                if unsup {
-                                                    format!("unknown DWARF form: {e}")
-                                                } else {
-                                                    e.to_string()
-                                                },
-                                            ));
-                                            break;
                                         }
                                     }
-                                }
-                                if let Some((unsup, msg)) = failed {
-                                    attr_error =
-                                        Some((unsup, msg, (cu_start + die_unit_offset.0) as u64));
-                                    break;
-                                }
-                                if keep {
-                                    let unit_draft = &mut units[unit_id];
-                                    match read_unit_attributes(
-                                        &unit_header,
-                                        abbrevs,
-                                        die_unit_offset,
-                                        tag,
-                                        section_base,
-                                        cu_start as u64,
-                                        unit_id,
-                                        addr_size,
-                                        str_sec,
-                                        line_str_sec,
-                                        unit_draft,
-                                        &mut str_offsets_base,
-                                    ) {
-                                        Ok(rec) => kept_rec = Some(rec),
-                                        Err((unsup, msg)) => {
-                                            attr_error = Some((
-                                                unsup,
-                                                msg,
-                                                (cu_start + die_unit_offset.0) as u64,
-                                            ));
-                                            break;
-                                        }
+                                    Err(e) => {
+                                        let unsup = matches!(e, gimli::Error::UnknownForm(_));
+                                        failed = Some((
+                                            unsup,
+                                            if unsup {
+                                                format!("unknown DWARF form: {e}")
+                                            } else {
+                                                e.to_string()
+                                            },
+                                        ));
+                                        break;
                                     }
                                 }
-                            } else {
-                                // Advance `entries` past attributes while decoding via `read_unit_attributes`
-                                // or decode directly from `entries`! To avoid reading twice, decode right here
-                                // by delegating to `read_unit_attributes`? Better: decode directly in-place on `entries`
-                                // by calling a helper taking `&mut EntriesRaw` so each DIE is read ONCE!
+                            }
+                            if let Some((unsup, msg)) = failed {
+                                attr_error =
+                                    Some((unsup, msg, (cu_start + die_unit_offset.0) as u64));
+                                break;
+                            }
+                            if keep {
                                 let unit_draft = &mut units[unit_id];
-                                match read_record_from_entries(
-                                    &mut entries,
-                                    abbrev.attributes(),
+                                match read_unit_attributes(
+                                    &unit_header,
+                                    abbrevs,
+                                    die_unit_offset,
                                     tag,
+                                    input_idx,
                                     section_base,
                                     cu_start as u64,
                                     unit_id,
@@ -876,22 +1334,10 @@ pub fn parse_dwarf_internal(elf: &[u8], options: &ParseOptions) -> Result<DwarfG
                                     line_str_sec,
                                     unit_draft,
                                     &mut str_offsets_base,
+                                    &mut builder.interner,
                                 ) {
                                     Ok(rec) => kept_rec = Some(rec),
                                     Err((unsup, msg)) => {
-                                        // Preserve malformed retained child row in childrenMap/parentOf
-                                        // for conservative layout budgets (matches test/dwarf-parse.test.js).
-                                        if let Some(pf) = parent_stack.last() {
-                                            children_map
-                                                .entry(pf.die_off)
-                                                .or_default()
-                                                .push(die_off);
-                                            parent_of.insert(die_off, pf.die_off);
-                                            if let Some(ref mut j) = journal {
-                                                j.keys.push(pf.die_off);
-                                                j.keys.push(die_off);
-                                            }
-                                        }
                                         attr_error = Some((
                                             unsup,
                                             msg,
@@ -901,344 +1347,551 @@ pub fn parse_dwarf_internal(elf: &[u8], options: &ParseOptions) -> Result<DwarfG
                                     }
                                 }
                             }
-
-                            units[unit_id].info.str_base = str_offsets_base;
-
-                            if let Some(mut rec) = kept_rec {
-                                // Materialize any deferred skipped ancestors on parent_stack.
-                                let mut first = parent_stack.len();
-                                while first > 0
-                                    && !dies.contains_key(&parent_stack[first - 1].die_off)
-                                {
-                                    first -= 1;
-                                }
-                                for idx in first..parent_stack.len() {
-                                    let frame = &parent_stack[idx];
-                                    let mut dummy_base = frame.base;
-                                    let unit_draft = &mut units[unit_id];
-                                    if let Ok(mut anc) = read_unit_attributes(
-                                        &unit_header,
-                                        abbrevs,
-                                        frame.unit_offset,
-                                        DwTag(frame.tag),
-                                        section_base,
-                                        cu_start as u64,
-                                        unit_id,
-                                        addr_size,
-                                        str_sec,
-                                        line_str_sec,
-                                        unit_draft,
-                                        &mut dummy_base,
-                                    ) {
-                                        if anc.strx.is_some() || anc.linkage_strx.is_some() {
-                                            anc.extra_mut().base = Some(frame.base);
-                                        }
-                                        let anc_parent = if idx > 0 {
-                                            Some(parent_stack[idx - 1].die_off)
-                                        } else {
-                                            None
-                                        };
-                                        store_record(
-                                            frame.die_off,
-                                            anc,
-                                            anc_parent,
-                                            &mut dies,
-                                            &mut children_map,
-                                            &mut parent_of,
-                                            &mut variable_offsets,
-                                            &mut subprogram_offsets,
-                                            journal.as_mut(),
-                                        );
+                        } else {
+                            let unit_draft = &mut units[unit_id];
+                            match read_record_from_entries(
+                                &mut entries,
+                                abbrev.attributes(),
+                                tag,
+                                input_idx,
+                                section_base,
+                                cu_start as u64,
+                                unit_id,
+                                addr_size,
+                                str_sec,
+                                line_str_sec,
+                                unit_draft,
+                                &mut str_offsets_base,
+                                &mut builder.interner,
+                            ) {
+                                Ok(rec) => kept_rec = Some(rec),
+                                Err((unsup, msg)) => {
+                                    // Preserve malformed retained child row in children/parentOf
+                                    // for conservative layout budgets (matches test/dwarf-parse.test.js).
+                                    if let Some(pf) = parent_stack.last() {
+                                        builder.edges.push((pf.die_off, die_off));
                                     }
+                                    attr_error =
+                                        Some((unsup, msg, (cu_start + die_unit_offset.0) as u64));
+                                    break;
                                 }
-                                if rec.strx.is_some() || rec.linkage_strx.is_some() {
-                                    rec.extra_mut().base = Some(str_offsets_base);
-                                }
-                                let parent_off = parent_stack.last().map(|pf| pf.die_off);
-                                store_record(
-                                    die_off,
-                                    rec,
-                                    parent_off,
-                                    &mut dies,
-                                    &mut children_map,
-                                    &mut parent_of,
-                                    &mut variable_offsets,
-                                    &mut subprogram_offsets,
-                                    journal.as_mut(),
-                                );
-                            } else {
-                                skipped_offsets.push(die_off);
-                            }
-
-                            if has_children {
-                                let in_subprogram =
-                                    parent_stack.last().is_some_and(|pf| pf.in_subprogram)
-                                        || tag.0 == DW_TAG_SUBPROGRAM;
-                                parent_stack.push(ParentFrame {
-                                    die_off,
-                                    unit_offset: die_unit_offset,
-                                    tag: tag.0,
-                                    base: str_offsets_base,
-                                    in_subprogram,
-                                });
                             }
                         }
 
-                        if let Some((is_unsup, msg, err_off)) = attr_error {
-                            append_diagnostic(
-                                &mut pass_diagnostics,
-                                Diagnostic::simple(
-                                    if is_unsup {
-                                        "DWARF_UNSUPPORTED"
+                        units[unit_id].info.str_base = str_offsets_base;
+
+                        let materialized = if let Some(rec) = kept_rec {
+                            // Materialize any deferred skipped ancestors on parent_stack.
+                            let mut first = parent_stack.len();
+                            while first > 0 && !parent_stack[first - 1].materialized {
+                                first -= 1;
+                            }
+                            for idx in first..parent_stack.len() {
+                                let frame_die_off = parent_stack[idx].die_off;
+                                let frame_unit_offset = parent_stack[idx].unit_offset;
+                                let frame_tag = parent_stack[idx].tag;
+                                let frame_base = parent_stack[idx].base;
+                                let mut dummy_base = frame_base;
+                                let unit_draft = &mut units[unit_id];
+                                if let Ok(anc) = read_unit_attributes(
+                                    &unit_header,
+                                    abbrevs,
+                                    frame_unit_offset,
+                                    DwTag(frame_tag),
+                                    input_idx,
+                                    section_base,
+                                    cu_start as u64,
+                                    unit_id,
+                                    addr_size,
+                                    str_sec,
+                                    line_str_sec,
+                                    unit_draft,
+                                    &mut dummy_base,
+                                    &mut builder.interner,
+                                ) {
+                                    let anc_parent = if idx > 0 {
+                                        Some(parent_stack[idx - 1].die_off)
                                     } else {
-                                        "DWARF_CU_INVALID"
-                                    },
-                                    "attributes",
-                                    msg,
-                                )
-                                .with_offset(err_off),
-                            )?;
-                        }
-
-                        // Commit parent_updates after the section borrow drops.
-                        if retain_locals && let Some(ref j) = journal {
-                            for &(ci, _) in &j.parent_updates {
-                                deferred_parent_rebinds.push((ci, unit_id));
+                                        None
+                                    };
+                                    builder.store_die(frame_die_off, anc, anc_parent, frame_base);
+                                    parent_stack[idx].materialized = true;
+                                }
                             }
-                        }
+                            let parent_off = parent_stack.last().map(|pf| pf.die_off);
+                            builder.store_die(die_off, rec, parent_off, str_offsets_base);
+                            true
+                        } else {
+                            skipped_offsets.push(die_off);
+                            false
+                        };
 
-                        p = cu_end;
-                        journal = None;
+                        if has_children {
+                            let in_subprogram =
+                                parent_stack.last().is_some_and(|pf| pf.in_subprogram)
+                                    || tag.0 == DW_TAG_SUBPROGRAM;
+                            parent_stack.push(ParentFrame {
+                                die_off,
+                                unit_offset: die_unit_offset,
+                                tag: tag.0,
+                                base: str_offsets_base,
+                                in_subprogram,
+                                materialized,
+                            });
+                        }
                     }
+
+                    if let Some((is_unsup, msg, err_off)) = attr_error {
+                        append_diagnostic(
+                            &mut diagnostics,
+                            Diagnostic::simple(
+                                if is_unsup {
+                                    "DWARF_UNSUPPORTED"
+                                } else {
+                                    "DWARF_CU_INVALID"
+                                },
+                                "attributes",
+                                msg,
+                            )
+                            .with_offset(err_off),
+                        )?;
+                    }
+
+                    // Only record CuSpan if this CU actually skipped at least one local DIE.
+                    if skipped_offsets.len() > cu_skipped_start {
+                        cu_spans.push(CuSpan {
+                            input_idx,
+                            section_name,
+                            section_base,
+                            cu_start,
+                            cu_end,
+                            abbrev_off,
+                            unit_id,
+                            addr_size,
+                            initial_str_offsets_base,
+                            die_start_off: section_base + cu_start as u64,
+                            die_end_off: section_base + cu_end as u64,
+                        });
+                    }
+
+                    check_memory_budget(&builder, wasm_start_bytes, budgets.memory_bytes)?;
+                    p = cu_end;
                     journal = None;
-                    section_base += info_end as u64 + 1;
-                    for (ci, new_parent_uid) in deferred_parent_rebinds {
-                        inputs[ci].parent_unit_id = Some(new_parent_uid);
-                    }
                 }
+                journal = None;
+                section_base += info_end as u64 + 1;
+            }
 
-                pos_section = None;
+            pos_section = None;
 
-                // Handle split-DWARF skeleton units belonging to `input_idx`.
-                let str_sec = inputs[input_idx].sections.get(".debug_str");
-                let str_off_sec = inputs[input_idx].sections.get(".debug_str_offsets");
-                let mut dwo_units: Vec<usize> = Vec::new();
-                for (uid, u) in units.iter_mut().enumerate() {
-                    if u.info.input_index != input_idx || !u.has_dwo_ref {
-                        continue;
-                    }
-                    if u.info.dwo_name.as_deref().unwrap_or("").is_empty()
-                        && let Some(idx) = u.dwo_name_index
-                    {
-                        u.info.dwo_name = Some(resolve_strx(
-                            idx,
-                            u.info.str_base,
-                            u.info.offset_size,
-                            str_sec,
-                            str_off_sec,
-                        ));
-                    }
-                    if u.info.comp_dir.as_deref().unwrap_or("").is_empty()
-                        && let Some(idx) = u.comp_dir_index
-                    {
-                        u.info.comp_dir = Some(resolve_strx(
-                            idx,
-                            u.info.str_base,
-                            u.info.offset_size,
-                            str_sec,
-                            str_off_sec,
-                        ));
-                    }
-                    dwo_units.push(uid);
+            // Handle split-DWARF skeleton units belonging to `input_idx`.
+            let str_sec = inputs[input_idx].sections.get(".debug_str");
+            let str_off_sec = inputs[input_idx].sections.get(".debug_str_offsets");
+            let mut dwo_units: Vec<usize> = Vec::new();
+            for (uid, u) in units.iter_mut().enumerate() {
+                if u.info.input_index != input_idx || !u.has_dwo_ref {
+                    continue;
                 }
+                if u.info.dwo_name.as_deref().unwrap_or("").is_empty()
+                    && let Some(idx) = u.dwo_name_index
+                {
+                    u.info.dwo_name = Some(resolve_strx(
+                        idx,
+                        u.info.str_base,
+                        u.info.offset_size,
+                        str_sec,
+                        str_off_sec,
+                    ));
+                }
+                if u.info.comp_dir.as_deref().unwrap_or("").is_empty()
+                    && let Some(idx) = u.comp_dir_index
+                {
+                    u.info.comp_dir = Some(resolve_strx(
+                        idx,
+                        u.info.str_base,
+                        u.info.offset_size,
+                        str_sec,
+                        str_off_sec,
+                    ));
+                }
+                dwo_units.push(uid);
+            }
 
-                if !dwo_units.is_empty() {
-                    if retain_locals {
-                        if input_idx == 0 && options.companions_resolved {
-                            if let Some(ref reason) = options.companion_budget_error {
-                                return Err(DwarfError::budget(reason.clone()));
-                            }
-                            if let Some(ref reason) = companion_section_budget_err {
-                                return Err(DwarfError::budget(reason.clone()));
-                            }
-                        }
-                    } else if !options.has_file_path {
-                        for _ in dwo_units {
-                            let diag = Diagnostic::simple(
+            if !dwo_units.is_empty() {
+                if !options.has_file_path {
+                    for _ in dwo_units {
+                        append_diagnostic(
+                            &mut diagnostics,
+                            Diagnostic::simple(
                                 "DWARF_COMPANION_MISSING",
                                 "sections",
                                 "Split DWARF requires the ELF path and its matching .dwo file",
-                            );
-                            append_diagnostic(&mut pass_diagnostics, diag.clone())?;
-                            let _ = append_diagnostic(&mut persistent_diagnostics, diag);
-                        }
-                    } else if !options.companions_resolved {
-                        for uid in dwo_units {
-                            let u = &units[uid].info;
-                            companion_requests.push(CompanionRequest {
-                                parent_unit_id: uid,
-                                dwo_name: u.dwo_name.clone().unwrap_or_default(),
-                                comp_dir: u.comp_dir.clone().unwrap_or_default(),
-                                dwo_id: u.dwo_id.clone(),
-                            });
-                        }
-                    } else if input_idx == 0 {
-                        // Attach preloaded companions (or propagate companion budget stop).
-                        for diag in &options.companion_diagnostics {
-                            append_diagnostic(&mut pass_diagnostics, diag.clone())?;
-                            let _ = append_diagnostic(&mut persistent_diagnostics, diag.clone());
-                        }
-                        if let Some(ref reason) = options.companion_budget_error {
-                            return Err(DwarfError::budget(reason.clone()));
-                        }
-                        for uid in dwo_units {
-                            if let Some(loaded_list) = companion_map.get(&uid) {
-                                for comp in loaded_list {
-                                    if !loaded_companion_paths.insert(comp.path.clone()) {
-                                        continue;
-                                    }
-                                    if inputs.len() >= 33 {
-                                        let diag = Diagnostic::simple(
+                            ),
+                        )?;
+                    }
+                } else if !options.companions_resolved {
+                    for uid in dwo_units {
+                        let u = &units[uid].info;
+                        companion_requests.push(CompanionRequest {
+                            parent_unit_id: uid,
+                            dwo_name: u.dwo_name.clone().unwrap_or_default(),
+                            comp_dir: u.comp_dir.clone().unwrap_or_default(),
+                            dwo_id: u.dwo_id.clone(),
+                        });
+                    }
+                } else if input_idx == 0 {
+                    for diag in &options.companion_diagnostics {
+                        append_diagnostic(&mut diagnostics, diag.clone())?;
+                    }
+                    if let Some(ref reason) = options.companion_budget_error {
+                        return Err(DwarfError::budget(reason.clone()));
+                    }
+                    for uid in dwo_units {
+                        if let Some(loaded_list) = companion_map.get(&uid) {
+                            for comp in loaded_list {
+                                if !loaded_companion_paths.insert(comp.path.clone()) {
+                                    continue;
+                                }
+                                if inputs.len() >= 33 {
+                                    append_diagnostic(
+                                        &mut diagnostics,
+                                        Diagnostic::simple(
                                             "DWARF_COMPANION_MISSING",
                                             "sections",
                                             "Split DWARF companion count exceeds 32",
-                                        );
-                                        append_diagnostic(&mut pass_diagnostics, diag.clone())?;
-                                        let _ =
-                                            append_diagnostic(&mut persistent_diagnostics, diag);
-                                        continue;
-                                    }
-                                    let diag_start = pass_diagnostics.len();
-                                    let comp_sections = match read_debug_sections(
-                                        &comp.bytes,
-                                        &mut pass_diagnostics,
-                                        &mut section_budget,
-                                    ) {
-                                        Ok(s) => s,
-                                        Err(err) => {
-                                            for d in &pass_diagnostics[diag_start..] {
-                                                let _ = append_diagnostic(
-                                                    &mut persistent_diagnostics,
-                                                    d.clone(),
-                                                );
-                                            }
-                                            if err.code == "DWARF_BUDGET_EXCEEDED" {
-                                                companion_section_budget_err =
-                                                    Some(err.message.clone());
-                                            }
-                                            return Err(err);
-                                        }
-                                    };
-                                    for d in &pass_diagnostics[diag_start..] {
-                                        let _ = append_diagnostic(
-                                            &mut persistent_diagnostics,
-                                            d.clone(),
-                                        );
-                                    }
-                                    let parent_key = (
-                                        units[uid].info.input_index,
-                                        units[uid].info.section_base,
-                                        units[uid].info.cu_start,
-                                    );
-                                    inputs.push(InputSource {
-                                        sections: comp_sections,
-                                        parent_unit_id: Some(uid),
-                                        parent_key: Some(parent_key),
-                                        valid: false,
-                                    });
+                                        ),
+                                    )?;
+                                    continue;
                                 }
+                                let comp_sections = read_debug_sections(
+                                    comp.bytes,
+                                    &mut diagnostics,
+                                    &mut section_budget,
+                                )?;
+                                inputs.push(InputSource {
+                                    sections: comp_sections,
+                                    parent_unit_id: Some(uid),
+                                    valid: false,
+                                });
                             }
                         }
                     }
                 }
-
-                input_idx += 1;
             }
-            Ok(())
-        })();
 
-        // If we are in discovery mode and found split-DWARF companions to load on the host,
-        // return early with `companion_requests`.
-        if !companion_requests.is_empty() && !options.companions_resolved {
-            return Ok(DwarfGraph {
-                companion_requests,
-                diagnostics: pass_diagnostics,
-                ..DwarfGraph::default()
-            });
+            input_idx += 1;
+        }
+        Ok(())
+    })();
+
+    if !companion_requests.is_empty() && !options.companions_resolved {
+        return Ok(DwarfGraph {
+            companion_requests,
+            diagnostics,
+            ..DwarfGraph::default()
+        });
+    }
+
+    if let Err(err) = parse_res {
+        if err.code != "DWARF_BUDGET_EXCEEDED" {
+            return Err(err);
+        }
+        // Atomic rollback of the in-progress unit.
+        if let Some(j) = journal.take() {
+            builder.rollback_unit(&j);
+            units.truncate(j.units);
+            skipped_offsets.truncate(j.skipped);
+            cu_spans.truncate(j.spans);
+            if let Some(sig) = j.signature {
+                signatures.remove(&sig);
+            }
+        }
+        partial_stop = Some((err.message, pos_input, pos_section, pos_offset));
+    }
+
+    // Targeted CU hydration: if any retained DIE references a skipped local offset
+    // (including cross-CU DW_FORM_ref_addr, split DWARF, or transitive/cyclic chains),
+    // re-walk ONLY the affected CU(s) to materialize the needed targets + ancestor chains
+    // instead of re-parsing the entire binary with `retain_locals = true`.
+    if !skipped_offsets.is_empty() && !cu_spans.is_empty() {
+        skipped_offsets.sort_unstable();
+        let mut candidate_needed: Vec<u64> = Vec::new();
+        let mut check_ref = |r: u64| {
+            if skipped_offsets.binary_search(&r).is_ok() {
+                candidate_needed.push(r);
+            }
+        };
+        for &(_, ref d) in &builder.dies {
+            if let Some(tr) = d.type_ref_opt() {
+                check_ref(tr);
+            }
+        }
+        for &r in builder.origin_refs.values() {
+            check_ref(r);
+        }
+        for &r in builder.spec_refs.values() {
+            check_ref(r);
+        }
+        for sig in builder.type_sigs.values() {
+            if let Some(&r) = signatures.get(sig) {
+                check_ref(r);
+            }
+        }
+        for sig in builder.def_sigs.values() {
+            if let Some(&r) = signatures.get(sig) {
+                check_ref(r);
+            }
         }
 
-        if let Err(err) = parse_res {
-            if err.code != "DWARF_BUDGET_EXCEEDED" {
-                return Err(err);
-            }
-            // Atomic rollback of the in-progress unit.
-            if let Some(j) = journal.take() {
-                for key in j.keys {
-                    dies.remove(&key);
-                    children_map.remove(&key);
-                    parent_of.remove(&key);
-                }
-                units.truncate(j.units);
-                variable_offsets.truncate(j.variables);
-                subprogram_offsets.truncate(j.subprograms);
-                skipped_offsets.truncate(j.skipped);
-                if let Some(sig) = j.signature {
-                    signatures.remove(&sig);
-                }
-                for (ci, old_parent) in j.parent_updates {
-                    inputs[ci].parent_unit_id = old_parent;
-                }
-            }
-            partial_stop = Some((err.message, pos_input, pos_section, pos_offset));
-        }
+        if !candidate_needed.is_empty() {
+            let mut present: HashSet<u64> = builder.dies.iter().map(|&(k, _)| k).collect();
+            let mut needed: HashSet<u64> = candidate_needed
+                .into_iter()
+                .filter(|r| !present.contains(r))
+                .collect();
 
-        diagnostics = pass_diagnostics;
+            abbrev_cache.clear();
+            let mut cached_input_idx: Option<usize> = None;
 
-        // Check whether any retained DIE references a skipped local offset.
-        let mut needs_locals = false;
-        if !skipped_offsets.is_empty() {
-            for die in dies.values() {
-                let refs = [
-                    die.type_ref,
-                    die.abstract_origin_ref,
-                    die.specification_ref,
-                    die.type_signature
-                        .as_deref()
-                        .and_then(|s| signatures.get(s).copied()),
-                    die.definition_signature
-                        .as_deref()
-                        .and_then(|s| signatures.get(s).copied()),
-                ];
-                if refs
-                    .into_iter()
-                    .flatten()
-                    .any(|r| !dies.contains_key(&r) && skipped_offsets.binary_search(&r).is_ok())
-                {
-                    needs_locals = true;
+            for _round in 0..MAX_HYDRATION_ROUNDS {
+                if needed.is_empty() {
                     break;
                 }
+                let mut by_span: HashMap<usize, HashSet<u64>> = HashMap::new();
+                for r in needed.drain() {
+                    let pos = cu_spans.partition_point(|s| s.die_start_off <= r);
+                    if pos > 0 {
+                        let span_idx = pos - 1;
+                        if r < cu_spans[span_idx].die_end_off {
+                            by_span.entry(span_idx).or_default().insert(r);
+                        }
+                    }
+                }
+                if by_span.is_empty() {
+                    break;
+                }
+
+                let mut span_indices: Vec<usize> = by_span.keys().copied().collect();
+                span_indices.sort_unstable();
+                let mut next_needed: HashSet<u64> = HashSet::new();
+
+                for span_idx in span_indices {
+                    if check_memory_budget(&builder, wasm_start_bytes, budgets.memory_bytes)
+                        .is_err()
+                    {
+                        next_needed.clear();
+                        break;
+                    }
+                    let span = cu_spans[span_idx];
+                    let target_set = &by_span[&span_idx];
+                    if cached_input_idx != Some(span.input_idx) {
+                        abbrev_cache.clear();
+                        cached_input_idx = Some(span.input_idx);
+                    }
+                    let input_ref = &inputs[span.input_idx];
+                    let Some(section) = input_ref.sections.get(span.section_name) else {
+                        continue;
+                    };
+                    let Some(abbrev_sec) = input_ref.sections.get(".debug_abbrev") else {
+                        continue;
+                    };
+                    let str_sec = input_ref.sections.get(".debug_str");
+                    let line_str_sec = input_ref.sections.get(".debug_line_str");
+                    if abbrev_cache.get(span.abbrev_off).is_none() {
+                        match parse_abbreviations_bounded(&abbrev_sec.data, span.abbrev_off, None) {
+                            Ok(ab) => abbrev_cache.insert(span.abbrev_off, ab),
+                            Err(_) => continue,
+                        }
+                    }
+                    let abbrevs = abbrev_cache.get(span.abbrev_off).unwrap();
+                    let unit_slice = &section.data[span.cu_start..span.cu_end];
+                    let header_res = if span.section_name == ".debug_types" {
+                        DebugTypes::new(unit_slice, GimliLE)
+                            .units()
+                            .next()
+                            .and_then(|opt| {
+                                opt.ok_or(gimli::Error::UnexpectedEof(gimli::ReaderOffsetId(0)))
+                            })
+                    } else {
+                        DebugInfo::new(unit_slice, GimliLE).header_from_offset(DebugInfoOffset(0))
+                    };
+                    let Ok(unit_header) = header_res else {
+                        continue;
+                    };
+                    let Ok(mut entries) = unit_header.entries_raw(abbrevs, None) else {
+                        continue;
+                    };
+
+                    let mut str_offsets_base = span.initial_str_offsets_base;
+                    let mut parent_stack: Vec<ParentFrame> = Vec::new();
+                    let mut remaining = target_set.len();
+
+                    let collect_new_refs =
+                        |rec: &ParsedDie,
+                         present: &HashSet<u64>,
+                         skipped: &[u64],
+                         sigs: &HashMap<String, u64>,
+                         out: &mut HashSet<u64>| {
+                            let refs = [
+                                rec.compact.type_ref_opt(),
+                                rec.origin_ref,
+                                rec.spec_ref,
+                                rec.type_signature
+                                    .as_deref()
+                                    .and_then(|s| sigs.get(s).copied()),
+                                rec.definition_signature
+                                    .as_deref()
+                                    .and_then(|s| sigs.get(s).copied()),
+                            ];
+                            for r in refs.into_iter().flatten() {
+                                if !present.contains(&r) && skipped.binary_search(&r).is_ok() {
+                                    out.insert(r);
+                                }
+                            }
+                        };
+
+                    while !entries.is_empty() && remaining > 0 {
+                        let die_unit_offset = entries.next_offset();
+                        let die_off =
+                            span.section_base + span.cu_start as u64 + die_unit_offset.0 as u64;
+                        let Ok(abbrev_opt) = entries.read_abbreviation() else {
+                            break;
+                        };
+                        let Some(abbrev) = abbrev_opt else {
+                            parent_stack.pop();
+                            continue;
+                        };
+                        let tag = abbrev.tag();
+                        let has_children = abbrev.has_children();
+
+                        let want = target_set.contains(&die_off) && !present.contains(&die_off);
+                        let is_root_unit = parent_stack.is_empty() && is_unit_tag(tag.0);
+
+                        if want {
+                            remaining -= 1;
+                            let unit_draft = &mut units[span.unit_id];
+                            let Ok(rec) = read_record_from_entries(
+                                &mut entries,
+                                abbrev.attributes(),
+                                tag,
+                                span.input_idx,
+                                span.section_base,
+                                span.cu_start as u64,
+                                span.unit_id,
+                                span.addr_size,
+                                str_sec,
+                                line_str_sec,
+                                unit_draft,
+                                &mut str_offsets_base,
+                                &mut builder.interner,
+                            ) else {
+                                break;
+                            };
+
+                            // Materialize any unmaterialized ancestors on parent_stack.
+                            let mut first = parent_stack.len();
+                            while first > 0 && !parent_stack[first - 1].materialized {
+                                first -= 1;
+                            }
+                            for idx in first..parent_stack.len() {
+                                let frame_die_off = parent_stack[idx].die_off;
+                                if present.contains(&frame_die_off) {
+                                    parent_stack[idx].materialized = true;
+                                    continue;
+                                }
+                                let frame_unit_offset = parent_stack[idx].unit_offset;
+                                let frame_tag = parent_stack[idx].tag;
+                                let frame_base = parent_stack[idx].base;
+                                let mut dummy_base = frame_base;
+                                let unit_draft = &mut units[span.unit_id];
+                                if let Ok(anc) = read_unit_attributes(
+                                    &unit_header,
+                                    abbrevs,
+                                    frame_unit_offset,
+                                    DwTag(frame_tag),
+                                    span.input_idx,
+                                    span.section_base,
+                                    span.cu_start as u64,
+                                    span.unit_id,
+                                    span.addr_size,
+                                    str_sec,
+                                    line_str_sec,
+                                    unit_draft,
+                                    &mut dummy_base,
+                                    &mut builder.interner,
+                                ) {
+                                    present.insert(frame_die_off);
+                                    collect_new_refs(
+                                        &anc,
+                                        &present,
+                                        &skipped_offsets,
+                                        &signatures,
+                                        &mut next_needed,
+                                    );
+                                    let anc_parent = if idx > 0 {
+                                        Some(parent_stack[idx - 1].die_off)
+                                    } else {
+                                        None
+                                    };
+                                    builder.store_die(frame_die_off, anc, anc_parent, frame_base);
+                                    parent_stack[idx].materialized = true;
+                                }
+                            }
+
+                            present.insert(die_off);
+                            collect_new_refs(
+                                &rec,
+                                &present,
+                                &skipped_offsets,
+                                &signatures,
+                                &mut next_needed,
+                            );
+                            let parent_off = parent_stack.last().map(|pf| pf.die_off);
+                            builder.store_die(die_off, rec, parent_off, str_offsets_base);
+                        } else {
+                            // Fast skip attributes (capturing DW_AT_str_offsets_base on CU root).
+                            let mut ok = true;
+                            for spec in abbrev.attributes() {
+                                match entries.read_attribute(*spec) {
+                                    Ok(attr) => {
+                                        if is_root_unit && attr.name() == DwAt(0x72) {
+                                            if let Some(v) = attr_as_u64(&attr.value()) {
+                                                str_offsets_base = v;
+                                            }
+                                        }
+                                    }
+                                    Err(_) => {
+                                        ok = false;
+                                        break;
+                                    }
+                                }
+                            }
+                            if !ok {
+                                break;
+                            }
+                        }
+
+                        if has_children {
+                            let in_subprogram =
+                                parent_stack.last().is_some_and(|pf| pf.in_subprogram)
+                                    || tag.0 == DW_TAG_SUBPROGRAM;
+                            parent_stack.push(ParentFrame {
+                                die_off,
+                                unit_offset: die_unit_offset,
+                                tag: tag.0,
+                                base: str_offsets_base,
+                                in_subprogram,
+                                materialized: present.contains(&die_off),
+                            });
+                        }
+                    }
+                }
+                needed = next_needed;
             }
         }
-        if !needs_locals || pass == 1 {
-            break;
-        }
-        // Reset state for Pass 1 full retention (reusing decoded sections & companion inputs).
-        retain_locals = true;
-        partial_stop = None;
-        dies.clear();
-        children_map.clear();
-        parent_of.clear();
-        variable_offsets.clear();
-        subprogram_offsets.clear();
-        skipped_offsets.clear();
-        signatures.clear();
-        units.clear();
-        total_units = 0;
-        total_dies = 0;
-        abbrev_budget.abbrevs = 0;
-        abbrev_budget.attrs = 0;
-        abbrev_cache.clear();
     }
+    drop(skipped_offsets);
+    drop(cu_spans);
 
     // Build DWARF_PARTIAL summary if parsing stopped at a budget.
     let partial = if let Some((reason, stop_input, stop_section, stop_offset)) = partial_stop {
@@ -1321,8 +1974,8 @@ pub fn parse_dwarf_internal(elf: &[u8], options: &ParseOptions) -> Result<DwarfG
         .iter()
         .any(|inp| inp.parent_unit_id.is_some() && !inp.valid)
     {
-        dies.retain(|_, d| {
-            let Some(uid) = d.unit_id else {
+        builder.dies.retain(|(_, d)| {
+            let Some(uid) = d.unit_id_opt() else {
                 return true;
             };
             let Some(u) = units.get(uid) else {
@@ -1333,36 +1986,47 @@ pub fn parse_dwarf_internal(elf: &[u8], options: &ParseOptions) -> Result<DwarfG
         });
     }
 
-    // Post-parse resolution: signatures, indexed addresses, strx names (only DIEs with extras).
-    let deferred_keys: Vec<u64> = dies
-        .iter()
-        .filter_map(|(&k, d)| {
-            let ex = d.extra.as_deref()?;
-            (ex.type_signature.is_some()
-                || ex.definition_signature.is_some()
-                || ex.address_index.is_some()
-                || ex.strx.is_some()
-                || ex.linkage_strx.is_some())
-            .then_some(k)
-        })
-        .collect();
-    for key in &deferred_keys {
-        let (type_sig, def_sig, addr_idx, strx, linkage_strx, unit_id, base) = {
-            let d = &dies[key];
-            (
-                d.type_signature.clone(),
-                d.definition_signature.clone(),
-                d.address_index,
-                d.strx,
-                d.linkage_strx,
-                d.unit_id,
-                d.base.unwrap_or(0),
-            )
+    // Sort `dies` by offset for O(log n) binary-search lookup and build CSR `children`.
+    builder.dies.sort_unstable_by_key(|&(k, _)| k);
+    builder.dies.dedup_by_key(|(k, _)| *k);
+
+    // Post-parse resolution: signatures, indexed addresses, strx names (only DIEs with deferred data).
+    let mut deferred_keys: Vec<u64> = Vec::new();
+    if !builder.type_sigs.is_empty()
+        || !builder.def_sigs.is_empty()
+        || !builder.addr_indices.is_empty()
+        || !builder.strx_names.is_empty()
+        || !builder.strx_linkages.is_empty()
+    {
+        let mut set: HashSet<u64> = HashSet::new();
+        for &k in builder.type_sigs.keys() {
+            set.insert(k);
+        }
+        for &k in builder.def_sigs.keys() {
+            set.insert(k);
+        }
+        for &k in builder.addr_indices.keys() {
+            set.insert(k);
+        }
+        for &k in builder.strx_names.keys() {
+            set.insert(k);
+        }
+        for &k in builder.strx_linkages.keys() {
+            set.insert(k);
+        }
+        deferred_keys.extend(set);
+        deferred_keys.sort_unstable();
+    }
+
+    for key in deferred_keys {
+        let Ok(idx) = builder.dies.binary_search_by_key(&key, |&(k, _)| k) else {
+            continue;
         };
+        let unit_id = builder.dies[idx].1.unit_id_opt();
 
-        if let Some(sig) = type_sig {
+        if let Some(sig) = builder.type_sigs.remove(&key) {
             if let Some(&target) = signatures.get(&sig) {
-                dies.get_mut(key).unwrap().extra_mut().type_ref = Some(target);
+                builder.dies[idx].1.type_ref = target;
             } else {
                 let _ = append_diagnostic(
                     &mut diagnostics,
@@ -1374,15 +2038,17 @@ pub fn parse_dwarf_internal(elf: &[u8], options: &ParseOptions) -> Result<DwarfG
                 );
             }
         }
-        if let Some(sig) = def_sig {
+        if let Some(sig) = builder.def_sigs.remove(&key) {
             if let Some(&def_ref) = signatures.get(&sig)
-                && dies.contains_key(&def_ref)
+                && builder
+                    .dies
+                    .binary_search_by_key(&def_ref, |&(k, _)| k)
+                    .is_ok()
             {
-                let d = dies.get_mut(key).unwrap();
+                let d = &mut builder.dies[idx].1;
                 d.tag = DW_TAG_TYPEDEF;
-                let ex = d.extra_mut();
-                ex.type_ref = Some(def_ref);
-                ex.is_decl = false;
+                d.type_ref = def_ref;
+                d.flags &= !FLAG_IS_DECL;
             } else {
                 let _ = append_diagnostic(
                     &mut diagnostics,
@@ -1395,7 +2061,7 @@ pub fn parse_dwarf_internal(elf: &[u8], options: &ParseOptions) -> Result<DwarfG
             }
         }
 
-        if let Some(aidx) = addr_idx
+        if let Some(aidx) = builder.addr_indices.remove(&key)
             && let Some(uid) = unit_id
             && let Some(u) = units.get(uid)
         {
@@ -1421,7 +2087,7 @@ pub fn parse_dwarf_internal(elf: &[u8], options: &ParseOptions) -> Result<DwarfG
                 None
             };
             if let Some(addr) = resolved {
-                dies.get_mut(key).unwrap().extra_mut().address = Some(addr);
+                builder.addresses.insert(key, addr);
             } else {
                 let _ = append_diagnostic(
                     &mut diagnostics,
@@ -1440,188 +2106,115 @@ pub fn parse_dwarf_internal(elf: &[u8], options: &ParseOptions) -> Result<DwarfG
             let inp = &inputs[u.info.input_index];
             let str_sec = inp.sections.get(".debug_str");
             let str_off_sec = inp.sections.get(".debug_str_offsets");
-            if dies[key].name.is_none()
-                && let Some(idx) = strx
+            if let Some((sidx, base)) = builder.strx_names.remove(&key)
+                && builder.dies[idx].1.name.is_none()
             {
-                let resolved = resolve_strx(idx, base, u.info.offset_size, str_sec, str_off_sec);
-                dies.get_mut(key).unwrap().extra_mut().name = Some(resolved);
+                let id = resolve_strx_intern(
+                    u.info.input_index,
+                    sidx,
+                    base,
+                    u.info.offset_size,
+                    str_sec,
+                    str_off_sec,
+                    &mut builder.interner,
+                );
+                builder.dies[idx].1.set_name(id);
             }
-            if dies[key].linkage_name.is_none()
-                && let Some(idx) = linkage_strx
+            if let Some((lidx, base)) = builder.strx_linkages.remove(&key)
+                && !builder.linkage_names.contains_key(&key)
             {
-                let resolved = resolve_strx(idx, base, u.info.offset_size, str_sec, str_off_sec);
-                dies.get_mut(key).unwrap().extra_mut().linkage_name = Some(resolved);
+                let id = resolve_strx_intern(
+                    u.info.input_index,
+                    lidx,
+                    base,
+                    u.info.offset_size,
+                    str_sec,
+                    str_off_sec,
+                    &mut builder.interner,
+                );
+                if !id.is_none() {
+                    builder.linkage_names.insert(key, id);
+                }
             }
         }
     }
 
     // Capture unit root sourceName and compDir.
-    for d in dies.values() {
+    for &(_, ref d) in &builder.dies {
         if is_unit_tag(d.tag)
-            && d.extra.is_some()
-            && let Some(ref name) = d.name
-            && !has_control_chars(name)
-            && let Some(uid) = d.unit_id
+            && !d.name.is_none()
+            && let Some(uid) = d.unit_id_opt()
             && let Some(u) = units.get_mut(uid)
         {
-            if u.info.source_name.as_deref().unwrap_or("").is_empty() {
-                u.info.source_name = Some(name.clone());
-            }
-            if u.info.comp_dir.as_deref().unwrap_or("").is_empty()
-                && let Some(idx) = u.comp_dir_index
-            {
-                let inp = &inputs[u.info.input_index];
-                u.info.comp_dir = Some(resolve_strx(
-                    idx,
-                    u.info.str_base,
-                    u.info.offset_size,
-                    inp.sections.get(".debug_str"),
-                    inp.sections.get(".debug_str_offsets"),
-                ));
-            }
-        }
-    }
-
-    // Out-of-line nested definitions inherit name from DW_AT_specification.
-    let spec_keys: Vec<u64> = dies
-        .iter()
-        .filter_map(|(&k, d)| {
-            let ex = d.extra.as_deref()?;
-            (matches!(
-                d.tag,
-                DW_TAG_STRUCTURE_TYPE
-                    | DW_TAG_CLASS_TYPE
-                    | DW_TAG_UNION_TYPE
-                    | DW_TAG_ENUMERATION_TYPE
-            ) && ex.specification_ref.is_some()
-                && !ex.name.as_deref().is_some_and(|s| !s.is_empty()))
-            .then_some(k)
-        })
-        .collect();
-    for key in &spec_keys {
-        let Some(d) = dies.get(key) else {
-            continue;
-        };
-        let mut cur_spec = d.specification_ref;
-        let mut seen = HashSet::new();
-        let mut inherited_name: Option<String> = None;
-        while let Some(sref) = cur_spec {
-            if seen.len() >= 16 || !seen.insert(sref) {
-                break;
-            }
-            let Some(target) = dies.get(&sref) else {
-                break;
-            };
-            if let Some(ref nm) = target.name
-                && !nm.is_empty()
-            {
-                inherited_name = Some(nm.clone());
-                break;
-            }
-            cur_spec = target.specification_ref;
-        }
-        if let Some(nm) = inherited_name {
-            dies.get_mut(key).unwrap().extra_mut().name = Some(nm);
-        }
-    }
-
-    // Build C++ qualified names from scope chains.
-    let scope_prefix = |die_off: u64, dies: &BTreeMap<u64, DieRecord>| -> Vec<String> {
-        let mut parts = Vec::new();
-        let mut cur = parent_of.get(&die_off).copied();
-        let mut guard = 0usize;
-        while let Some(off) = cur {
-            if guard >= 64 {
-                break;
-            }
-            guard += 1;
-            let Some(d) = dies.get(&off) else {
-                break;
-            };
-            if is_scope_tag(d.tag)
-                && let Some(ref nm) = d.name
-                && !nm.is_empty()
-            {
-                parts.push(nm.clone());
-            }
-            cur = parent_of.get(&off).copied();
-        }
-        parts.reverse();
-        parts
-    };
-
-    let build_qualified_name =
-        |scope_off: u64, name: &str, dies: &BTreeMap<u64, DieRecord>| -> String {
-            let mut parts = scope_prefix(scope_off, dies);
-            if parts.is_empty()
-                && let Some(d) = dies.get(&scope_off)
-            {
-                for alt_ref in [d.specification_ref, d.abstract_origin_ref]
-                    .into_iter()
-                    .flatten()
+            let name = builder.interner.pool.get(d.name);
+            if !has_control_chars(name) {
+                if u.info.source_name.as_deref().unwrap_or("").is_empty() {
+                    u.info.source_name = Some(name.to_string());
+                }
+                if u.info.comp_dir.as_deref().unwrap_or("").is_empty()
+                    && let Some(idx) = u.comp_dir_index
                 {
-                    let alt = scope_prefix(alt_ref, dies);
-                    if !alt.is_empty() {
-                        parts = alt;
-                        break;
-                    }
+                    let inp = &inputs[u.info.input_index];
+                    u.info.comp_dir = Some(resolve_strx(
+                        idx,
+                        u.info.str_base,
+                        u.info.offset_size,
+                        inp.sections.get(".debug_str"),
+                        inp.sections.get(".debug_str_offsets"),
+                    ));
                 }
             }
-            if parts.is_empty() {
-                name.to_string()
-            } else {
-                format!("{}::{name}", parts.join("::"))
+        }
+    }
+
+    // Build flat CSR `children` array from sorted `(parent_off, child_off)` edges.
+    builder.edges.sort_unstable();
+    builder.edges.dedup();
+    let mut children: Vec<u64> = Vec::with_capacity(builder.edges.len());
+    let mut edge_idx = 0usize;
+    while edge_idx < builder.edges.len() {
+        let parent_off = builder.edges[edge_idx].0;
+        let run_start = edge_idx;
+        while edge_idx < builder.edges.len() && builder.edges[edge_idx].0 == parent_off {
+            edge_idx += 1;
+        }
+        if let Ok(pidx) = builder.dies.binary_search_by_key(&parent_off, |&(k, _)| k) {
+            let start = children.len();
+            for &(_, ch) in &builder.edges[run_start..edge_idx] {
+                children.push(ch);
             }
-        };
-
-    let mut qtype_updates: Vec<(u64, String)> = Vec::new();
-    for (&off, d) in &dies {
-        if (is_scope_tag(d.tag) || d.tag == DW_TAG_ENUMERATION_TYPE)
-            && d.extra.is_some()
-            && let Some(ref nm) = d.name
-            && !nm.is_empty()
-        {
-            let target_scope = d.specification_ref.unwrap_or(off);
-            qtype_updates.push((off, build_qualified_name(target_scope, nm, &dies)));
+            if let (Ok(s), Ok(l)) = (u32::try_from(start), u32::try_from(edge_idx - run_start)) {
+                builder.dies[pidx].1.child_start = s;
+                builder.dies[pidx].1.child_len = l;
+            }
         }
     }
-    for (off, qname) in qtype_updates {
-        dies.get_mut(&off).unwrap().extra_mut().qualified_type_name = Some(qname);
-    }
+    drop(builder.edges);
 
-    let mut enum_qname_updates: Vec<(u64, String)> = Vec::new();
-    for (&off, d) in &dies {
-        if d.tag != DW_TAG_ENUMERATOR || d.extra.is_none() {
-            continue;
-        }
-        let Some(ref nm) = d.name else {
-            continue;
-        };
-        if nm.is_empty() {
-            continue;
-        }
-        let parent = parent_of.get(&off).and_then(|p| dies.get(p));
-        let qn = if let Some(p) = parent
-            && p.enum_class
-            && let Some(ref pqn) = p.qualified_type_name
-            && !pqn.is_empty()
-        {
-            format!("{pqn}::{nm}")
-        } else {
-            build_qualified_name(off, nm, &dies)
-        };
-        enum_qname_updates.push((off, qn));
-    }
-    for (off, qn) in enum_qname_updates {
-        dies.get_mut(&off).unwrap().extra_mut().qualified_name = Some(qn);
-    }
-
+    // Drop parse-only interner hash maps and finalize `StringPool`.
+    let strings = builder.interner.into_pool();
+    let variable_offsets = builder.variable_offsets;
+    let subprogram_offsets = builder.subprogram_offsets;
     let unit_infos: Vec<UnitInfo> = units.into_iter().map(|u| u.info).collect();
 
     let mut graph = DwarfGraph {
-        dies,
-        children_map,
-        parent_of,
+        strings,
+        dies: builder.dies,
+        children,
+        large_byte_sizes: builder.large_byte_sizes,
+        encodings: builder.encodings,
+        virtualities: builder.virtualities,
+        linkage_names: builder.linkage_names,
+        qualified_type_names: HashMap::new(),
+        qualified_names: HashMap::new(),
+        local_type_scopes: HashMap::new(),
+        member_offsets: builder.member_offsets,
+        member_bit_exprs: builder.member_bit_exprs,
+        subrange_extras: builder.subrange_extras,
+        constant_values: builder.constant_values,
+        addresses: builder.addresses,
+        origin_refs: builder.origin_refs,
+        spec_refs: builder.spec_refs,
         units: unit_infos,
         variables: Vec::new(),
         subprograms: Vec::new(),
@@ -1630,109 +2223,108 @@ pub fn parse_dwarf_internal(elf: &[u8], options: &ParseOptions) -> Result<DwarfG
         companion_requests: Vec::new(),
     };
 
+    // Out-of-line nested definitions inherit name from DW_AT_specification (copies StrId only).
+    if !graph.spec_refs.is_empty() {
+        let mut spec_name_updates: Vec<(usize, StrId)> = Vec::new();
+        for (idx, &(off, ref d)) in graph.dies.iter().enumerate() {
+            if !matches!(
+                d.tag,
+                DW_TAG_STRUCTURE_TYPE
+                    | DW_TAG_CLASS_TYPE
+                    | DW_TAG_UNION_TYPE
+                    | DW_TAG_ENUMERATION_TYPE
+            ) || !d.name.is_none()
+            {
+                continue;
+            }
+            let Some(mut cur_spec) = graph.die_spec_ref(off) else {
+                continue;
+            };
+            let mut seen = HashSet::new();
+            while seen.len() < 16 && seen.insert(cur_spec) {
+                let Some(target) = graph.get_die(cur_spec) else {
+                    break;
+                };
+                if !target.name.is_none() {
+                    spec_name_updates.push((idx, target.name));
+                    break;
+                }
+                let Some(next) = graph.die_spec_ref(cur_spec) else {
+                    break;
+                };
+                cur_spec = next;
+            }
+        }
+        for (idx, name_id) in spec_name_updates {
+            graph.dies[idx].1.set_name(name_id);
+        }
+    }
+
+    // `qualified_type_name` and `enumerator.qualified_name` are computed lazily on demand via
+    // `DwarfGraph::die_qualified_type_name` and `DwarfGraph::die_enumerator_qualified_name`,
+    // saving tens of megabytes of duplicated C++ template strings.
     normalize_type_declarations(&mut graph);
 
-    // Resolve variable & subprogram identities across abstract_origin / specification.
+    // Resolve variable & subprogram identities across abstract_origin / specification using StrIds.
     fn resolve_identity(
         die_off: u64,
-        dies: &BTreeMap<u64, DieRecord>,
+        graph: &DwarfGraph,
         seen: &mut HashSet<u64>,
-    ) -> (String, Option<u64>, String, u64) {
+    ) -> (StrId, Option<u64>, StrId, u64) {
         if seen.len() >= 16 || !seen.insert(die_off) {
-            return (String::new(), None, String::new(), die_off);
+            return (StrId::NONE, None, StrId::NONE, die_off);
         }
-        let Some(die) = dies.get(&die_off) else {
-            return (String::new(), None, String::new(), die_off);
+        let Some(die) = graph.get_die(die_off) else {
+            return (StrId::NONE, None, StrId::NONE, die_off);
         };
-        let mut name = die.name.clone().unwrap_or_default();
-        let mut type_ref = die.type_ref;
-        let mut linkage_name = die.linkage_name.clone().unwrap_or_default();
+        let mut name = die.name;
+        let mut type_ref = die.type_ref_opt();
+        let mut linkage_name = graph
+            .linkage_names
+            .get(&die_off)
+            .copied()
+            .unwrap_or(StrId::NONE);
         let mut scope_off = die_off;
-        for parent_ref in [die.abstract_origin_ref, die.specification_ref]
+        for parent_ref in [graph.die_origin_ref(die_off), graph.die_spec_ref(die_off)]
             .into_iter()
             .flatten()
         {
             let mut branch_seen = seen.clone();
             let (in_name, in_type, in_link, in_scope) =
-                resolve_identity(parent_ref, dies, &mut branch_seen);
-            if name.is_empty() && !in_name.is_empty() {
+                resolve_identity(parent_ref, graph, &mut branch_seen);
+            if name.is_none() && !in_name.is_none() {
                 name = in_name;
                 scope_off = in_scope;
             }
             if type_ref.is_none() {
                 type_ref = in_type;
             }
-            if linkage_name.is_empty() && !in_link.is_empty() {
+            if linkage_name.is_none() && !in_link.is_none() {
                 linkage_name = in_link;
             }
         }
         (name, type_ref, linkage_name, scope_off)
     }
 
-    let scope_prefix_final = |die_off: u64, g: &DwarfGraph| -> Vec<String> {
-        let mut parts = Vec::new();
-        let mut cur = g.parent_of.get(&die_off).copied();
-        let mut guard = 0usize;
-        while let Some(off) = cur {
-            if guard >= 64 {
-                break;
-            }
-            guard += 1;
-            let Some(d) = g.dies.get(&off) else {
-                break;
-            };
-            if is_scope_tag(d.tag)
-                && let Some(ref nm) = d.name
-                && !nm.is_empty()
-            {
-                parts.push(nm.clone());
-            }
-            cur = g.parent_of.get(&off).copied();
-        }
-        parts.reverse();
-        parts
-    };
-
-    let qualified_final = |scope_off: u64, name: &str, g: &DwarfGraph| -> String {
-        let mut parts = scope_prefix_final(scope_off, g);
-        if parts.is_empty()
-            && let Some(d) = g.dies.get(&scope_off)
-        {
-            for alt_ref in [d.specification_ref, d.abstract_origin_ref]
-                .into_iter()
-                .flatten()
-            {
-                let alt = scope_prefix_final(alt_ref, g);
-                if !alt.is_empty() {
-                    parts = alt;
-                    break;
-                }
-            }
-        }
-        if parts.is_empty() {
-            name.to_string()
-        } else {
-            format!("{}::{name}", parts.join("::"))
-        }
-    };
-
     let mut variables = Vec::new();
     for die_off in variable_offsets {
-        let Some(concrete) = graph.dies.get(&die_off) else {
+        let Some(concrete) = graph.get_die(die_off) else {
             continue;
         };
-        if concrete.has_addr != Some(true) || concrete.invalid_unit {
+        if concrete.has_addr() != Some(true) || concrete.invalid_unit() {
             continue;
         }
         let mut seen = HashSet::new();
-        let (name, type_ref, linkage_name, scope_off) =
-            resolve_identity(die_off, &graph.dies, &mut seen);
-        if name.is_empty() {
+        let (name_id, type_ref, linkage_id, scope_off) =
+            resolve_identity(die_off, &graph, &mut seen);
+        if name_id.is_none() {
             continue;
         }
-        let qualified_name = qualified_final(scope_off, &name, &graph);
-        let source_file = concrete
-            .unit_id
+        let name = graph.str_of(name_id).to_string();
+        let linkage_name = graph.str_of(linkage_id).to_string();
+        let qualified_name = graph.build_qualified_name(scope_off, &name).into_owned();
+        let unit_id = concrete.unit_id_opt();
+        let source_file = unit_id
             .and_then(|uid| graph.units.get(uid))
             .map(|u| unit_source_file(u, &graph.units))
             .unwrap_or_default();
@@ -1742,33 +2334,63 @@ pub fn parse_dwarf_internal(elf: &[u8], options: &ParseOptions) -> Result<DwarfG
             linkage_name,
             qualified_name,
             source_file,
-            address: concrete.address,
-            unit_id: concrete.unit_id,
+            address: graph.die_address(die_off),
+            unit_id,
             die_offset: Some(die_off),
         });
     }
 
-    let mut subprograms = Vec::new();
+    let mut subprograms = Vec::with_capacity(subprogram_offsets.len());
     for die_off in subprogram_offsets {
-        if !graph.dies.contains_key(&die_off) {
+        if !graph.contains_die(die_off) {
             continue;
         }
         let mut seen = HashSet::new();
-        let (name, _, linkage_name, scope_off) = resolve_identity(die_off, &graph.dies, &mut seen);
-        if name.is_empty() {
+        let (name_id, _, linkage_id, scope_off) = resolve_identity(die_off, &graph, &mut seen);
+        if name_id.is_none() {
             continue;
         }
-        let qualified_name = qualified_final(scope_off, &name, &graph);
-        subprograms.push(SubprogramRecord {
-            name,
-            linkage_name,
-            qualified_name,
+        subprograms.push(SubprogramEntry {
+            name: name_id,
+            linkage_name: linkage_id,
+            qualified_name: StrId::NONE,
+            scope_off,
         });
     }
 
     graph.variables = variables;
     graph.subprograms = subprograms;
+    graph.shrink_to_fit();
     Ok(graph)
+}
+
+#[inline]
+fn attr_as_u64(v: &AttributeValue<EndianSlice<'_, GimliLE>>) -> Option<u64> {
+    match v {
+        AttributeValue::Data1(x) => Some(u64::from(*x)),
+        AttributeValue::Data2(x) => Some(u64::from(*x)),
+        AttributeValue::Data4(x) => Some(u64::from(*x)),
+        AttributeValue::Data8(x) => Some(*x),
+        AttributeValue::Udata(x) => Some(*x),
+        AttributeValue::Sdata(x) if *x >= 0 => Some(*x as u64),
+        AttributeValue::SecOffset(x) => Some(*x as u64),
+        AttributeValue::DebugStrOffsetsBase(x) => Some(x.0 as u64),
+        AttributeValue::DebugAddrBase(x) => Some(x.0 as u64),
+        AttributeValue::Encoding(e) => Some(u64::from(e.0)),
+        AttributeValue::Virtuality(virt) => Some(u64::from(virt.0)),
+        AttributeValue::DwoId(id) => Some(id.0),
+        _ => None,
+    }
+}
+
+#[inline]
+fn attr_as_flag(v: &AttributeValue<EndianSlice<'_, GimliLE>>) -> bool {
+    match v {
+        AttributeValue::Flag(b) => *b,
+        AttributeValue::Data1(x) => *x != 0,
+        AttributeValue::Udata(x) => *x != 0,
+        _ => false,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1776,19 +2398,43 @@ fn read_record_from_entries(
     entries: &mut gimli::EntriesRaw<'_, '_, EndianSlice<'_, GimliLE>>,
     specs: &[gimli::AttributeSpecification],
     tag: DwTag,
+    input_idx: usize,
     section_base: u64,
     cu_start: u64,
     unit_id: usize,
     addr_size: u8,
-    str_sec: Option<&DebugSection>,
-    line_str_sec: Option<&DebugSection>,
+    str_sec: Option<&DebugSection<'_>>,
+    line_str_sec: Option<&DebugSection<'_>>,
     unit_draft: &mut UnitDraft,
     str_offsets_base: &mut u64,
-) -> Result<DieRecord, (bool, String)> {
-    let mut rec = DieRecord {
-        tag: tag.0,
-        unit_id: Some(unit_id),
-        ..DieRecord::default()
+    interner: &mut StringInterner,
+) -> Result<ParsedDie, (bool, String)> {
+    let mut rec = ParsedDie {
+        compact: CompactDie {
+            tag: tag.0,
+            unit_id: u32::try_from(unit_id).unwrap_or(u32::MAX),
+            ..CompactDie::default()
+        },
+        large_byte_size: None,
+        encoding: None,
+        virtuality: None,
+        linkage_name: None,
+        member_offset: None,
+        member_expression: None,
+        bit_size: None,
+        bit_offset: None,
+        data_bit_offset: None,
+        subrange_count: None,
+        subrange_upper_bound: None,
+        constant_value: None,
+        address: None,
+        origin_ref: None,
+        spec_ref: None,
+        type_signature: None,
+        definition_signature: None,
+        address_index: None,
+        strx: None,
+        linkage_strx: None,
     };
 
     for spec in specs {
@@ -1817,6 +2463,24 @@ fn read_record_from_entries(
                 _ => None,
             }
         };
+        let as_interned = |v: &AttributeValue<EndianSlice<'_, GimliLE>>,
+                           interner: &mut StringInterner|
+         -> Option<StrId> {
+            match v {
+                AttributeValue::String(s) => {
+                    let text = String::from_utf8_lossy(s.slice());
+                    Some(interner.intern(&text))
+                }
+                AttributeValue::DebugStrRef(off) => str_sec.map(|sec| {
+                    interner.intern_section_cstr(input_idx, SEC_DEBUG_STR, &sec.data, off.0)
+                }),
+                AttributeValue::DebugLineStrRef(off) => line_str_sec.map(|sec| {
+                    interner.intern_section_cstr(input_idx, SEC_DEBUG_LINE_STR, &sec.data, off.0)
+                }),
+                AttributeValue::DebugStrRefSup(_) => Some(StrId::NONE),
+                _ => None,
+            }
+        };
         let as_strx = |v: &AttributeValue<EndianSlice<'_, GimliLE>>| -> Option<u64> {
             match v {
                 AttributeValue::DebugStrOffsetsIndex(idx) => Some(idx.0 as u64),
@@ -1834,31 +2498,6 @@ fn read_record_from_entries(
             match v {
                 AttributeValue::DebugTypesRef(sig) => Some(format_sig8_le(sig.0)),
                 _ => None,
-            }
-        };
-        let as_u64 = |v: &AttributeValue<EndianSlice<'_, GimliLE>>| -> Option<u64> {
-            match v {
-                AttributeValue::Data1(x) => Some(u64::from(*x)),
-                AttributeValue::Data2(x) => Some(u64::from(*x)),
-                AttributeValue::Data4(x) => Some(u64::from(*x)),
-                AttributeValue::Data8(x) => Some(*x),
-                AttributeValue::Udata(x) => Some(*x),
-                AttributeValue::Sdata(x) if *x >= 0 => Some(*x as u64),
-                AttributeValue::SecOffset(x) => Some(*x as u64),
-                AttributeValue::DebugStrOffsetsBase(x) => Some(x.0 as u64),
-                AttributeValue::DebugAddrBase(x) => Some(x.0 as u64),
-                AttributeValue::Encoding(e) => Some(u64::from(e.0)),
-                AttributeValue::Virtuality(virt) => Some(u64::from(virt.0)),
-                AttributeValue::DwoId(id) => Some(id.0),
-                _ => None,
-            }
-        };
-        let as_flag = |v: &AttributeValue<EndianSlice<'_, GimliLE>>| -> bool {
-            match v {
-                AttributeValue::Flag(b) => *b,
-                AttributeValue::Data1(x) => *x != 0,
-                AttributeValue::Udata(x) => *x != 0,
-                _ => false,
             }
         };
 
@@ -1884,17 +2523,17 @@ fn read_record_from_entries(
                     unit_draft.info.dwo_id = Some(id.0.to_string());
                 } else if let AttributeValue::Data8(v) = val {
                     unit_draft.info.dwo_id = Some(v.to_string());
-                } else if let Some(v) = as_u64(&val) {
+                } else if let Some(v) = attr_as_u64(&val) {
                     unit_draft.info.dwo_id = Some(v.to_string());
                 }
             }
             DwAt(0x73) | DwAt(0x2133) => {
-                if let Some(v) = as_u64(&val) {
+                if let Some(v) = attr_as_u64(&val) {
                     unit_draft.info.addr_base = v;
                 }
             }
             DwAt(0x72) => {
-                if let Some(v) = as_u64(&val) {
+                if let Some(v) = attr_as_u64(&val) {
                     *str_offsets_base = v;
                 }
             }
@@ -1910,79 +2549,86 @@ fn read_record_from_entries(
                     _ => None,
                 };
                 if cv.is_some() {
-                    rec.extra_mut().constant_value = cv;
+                    rec.constant_value = cv;
                 }
             }
             DwAt(0x03) => {
-                if let Some(s) = as_string(&val) {
-                    rec.extra_mut().name = Some(s);
+                if let Some(id) = as_interned(&val, interner) {
+                    rec.compact.set_name(id);
                 } else if let Some(idx) = as_strx(&val) {
-                    rec.extra_mut().strx = Some(idx);
+                    rec.strx = Some(idx);
                 }
             }
             DwAt(0x6e) => {
-                if let Some(s) = as_string(&val) {
-                    rec.extra_mut().linkage_name = Some(s);
+                if let Some(id) = as_interned(&val, interner) {
+                    rec.linkage_name = (!id.is_none()).then_some(id);
                 } else if let Some(idx) = as_strx(&val) {
-                    rec.extra_mut().linkage_strx = Some(idx);
+                    rec.linkage_strx = Some(idx);
                 }
             }
             DwAt(0x2007) => {
                 // DW_AT_MIPS_linkage_name (DWARF v2/v3 GCC, e.g. older WCH RISC-V / ESP-IDF toolchains).
                 // Standard DW_AT_linkage_name (0x6e) takes precedence when both are present.
                 if rec.linkage_name.is_none() && rec.linkage_strx.is_none() {
-                    if let Some(s) = as_string(&val) {
-                        rec.extra_mut().linkage_name = Some(s);
+                    if let Some(id) = as_interned(&val, interner) {
+                        rec.linkage_name = (!id.is_none()).then_some(id);
                     } else if let Some(idx) = as_strx(&val) {
-                        rec.extra_mut().linkage_strx = Some(idx);
+                        rec.linkage_strx = Some(idx);
                     }
                 }
             }
             DwAt(0x4c) => {
-                if let Some(v) = as_u64(&val) {
-                    rec.extra_mut().virtuality = Some(v);
+                if let Some(v) = attr_as_u64(&val) {
+                    rec.virtuality = Some(v);
                 }
             }
             DwAt(0x34) => {
-                if as_flag(&val) {
-                    rec.extra_mut().is_artificial = true;
+                if attr_as_flag(&val) {
+                    rec.compact.flags |= FLAG_IS_ARTIFICIAL;
                 }
             }
             DwAt(0x49) => {
                 if let Some(r) = as_ref(&val) {
-                    rec.extra_mut().type_ref = Some(r);
+                    rec.compact.type_ref = r;
                 } else if let Some(sig) = as_sig(&val) {
-                    rec.extra_mut().type_signature = Some(sig);
+                    rec.type_signature = Some(sig);
                 }
             }
             DwAt(0x69) => {
                 if let Some(sig) = as_sig(&val) {
-                    rec.extra_mut().definition_signature = Some(sig);
+                    rec.definition_signature = Some(sig);
                 }
             }
             DwAt(0x31) => {
                 if let Some(r) = as_ref(&val) {
-                    rec.extra_mut().abstract_origin_ref = Some(r);
+                    rec.origin_ref = Some(r);
                 }
             }
             DwAt(0x47) => {
                 if let Some(r) = as_ref(&val) {
-                    rec.extra_mut().specification_ref = Some(r);
+                    rec.spec_ref = Some(r);
                 }
             }
             DwAt(0x0b) => {
-                if let Some(v) = as_u64(&val) {
-                    rec.extra_mut().byte_size = Some(v);
+                if let Some(v) = attr_as_u64(&val) {
+                    rec.compact.flags |= super::model::FLAG_HAS_BYTE_SIZE;
+                    if v < u64::from(u32::MAX) {
+                        rec.compact.byte_size = v as u32;
+                        rec.large_byte_size = None;
+                    } else {
+                        rec.compact.byte_size = u32::MAX;
+                        rec.large_byte_size = Some(v);
+                    }
                 }
             }
             DwAt(0x3e) => {
-                if let Some(v) = as_u64(&val) {
-                    rec.extra_mut().encoding = u16::try_from(v).ok();
+                if let Some(v) = attr_as_u64(&val) {
+                    rec.encoding = u16::try_from(v).ok();
                 }
             }
             DwAt(0x6d) => {
-                if as_flag(&val) {
-                    rec.extra_mut().enum_class = true;
+                if attr_as_flag(&val) {
+                    rec.compact.flags |= FLAG_ENUM_CLASS;
                 }
             }
             DwAt(0x02) => {
@@ -1994,78 +2640,77 @@ fn read_record_from_entries(
                 if let Some(slice) = block
                     && !slice.is_empty()
                 {
-                    let ex = rec.extra_mut();
-                    ex.has_addr = Some(false);
+                    rec.compact.flags |= FLAG_HAS_ADDR_PRESENT;
+                    rec.compact.flags &= !FLAG_HAS_ADDR_TRUE;
                     if addr_size == 4 && slice[0] == 0x03 && slice.len() == 5 {
                         let addr = u32::from_le_bytes(slice[1..5].try_into().unwrap());
-                        ex.address = Some(u64::from(addr));
-                        ex.has_addr = Some(true);
+                        rec.address = Some(u64::from(addr));
+                        rec.compact.flags |= FLAG_HAS_ADDR_TRUE;
                     } else if slice[0] == 0xa1 || slice[0] == 0xfb {
                         let mut r = EndianSlice::new(&slice[1..], GimliLE);
                         if let Ok(idx) = r.read_uleb128()
                             && r.is_empty()
                         {
-                            ex.address_index = Some(idx);
-                            ex.has_addr = Some(true);
+                            rec.address_index = Some(idx);
+                            rec.compact.flags |= FLAG_HAS_ADDR_TRUE;
                         }
                     }
                 }
             }
             DwAt(0x3c) => {
-                if as_flag(&val) {
-                    rec.extra_mut().is_decl = true;
+                if attr_as_flag(&val) {
+                    rec.compact.flags |= FLAG_IS_DECL;
                 }
             }
             DwAt(0x38) => {
-                let ex = rec.extra_mut();
                 let block = match val {
                     AttributeValue::Exprloc(expr) => Some(expr.0.slice()),
                     AttributeValue::Block(b) => Some(b.slice()),
                     _ => None,
                 };
                 if let Some(slice) = block {
-                    ex.member_expression = Some(slice.to_vec());
+                    rec.member_expression = Some(slice.to_vec());
                     if slice.len() > 1 && slice[0] == 0x23 {
                         let mut r = EndianSlice::new(&slice[1..], GimliLE);
                         if let Ok(v) = r.read_uleb128()
                             && r.is_empty()
                             && v <= ((1u64 << 53) - 1)
                         {
-                            ex.member_offset = Some(v as i64);
+                            rec.member_offset = Some(v as i64);
                         }
                     }
-                } else if let Some(v) = as_u64(&val)
+                } else if let Some(v) = attr_as_u64(&val)
                     && v <= ((1u64 << 53) - 1)
                 {
-                    ex.member_offset = Some(v as i64);
+                    rec.member_offset = Some(v as i64);
                 }
-                if ex.member_offset.is_none_or(|v| v < 0) {
-                    ex.member_offset = None;
-                    ex.member_location_unsupported = true;
+                if rec.member_offset.is_none_or(|v| v < 0) {
+                    rec.member_offset = None;
+                    rec.compact.flags |= FLAG_MEMBER_LOC_UNSUPPORTED;
                 }
             }
             DwAt(0x0d) => {
-                if let Some(v) = as_u64(&val) {
-                    rec.extra_mut().bit_size = i64::try_from(v).ok();
+                if let Some(v) = attr_as_u64(&val) {
+                    rec.bit_size = i64::try_from(v).ok();
                 }
             }
             DwAt(0x0c) => {
-                if let Some(v) = as_u64(&val) {
-                    rec.extra_mut().bit_offset = i64::try_from(v).ok();
+                if let Some(v) = attr_as_u64(&val) {
+                    rec.bit_offset = i64::try_from(v).ok();
                 } else if let AttributeValue::Sdata(v) = val {
-                    rec.extra_mut().bit_offset = Some(v);
+                    rec.bit_offset = Some(v);
                 }
             }
             DwAt(0x6b) => {
-                if let Some(v) = as_u64(&val) {
-                    rec.extra_mut().data_bit_offset = i64::try_from(v).ok();
+                if let Some(v) = attr_as_u64(&val) {
+                    rec.data_bit_offset = i64::try_from(v).ok();
                 }
             }
             DwAt(0x37) => {
-                if let Some(v) = as_u64(&val) {
-                    rec.extra_mut().subrange_count = i64::try_from(v).ok();
+                if let Some(v) = attr_as_u64(&val) {
+                    rec.subrange_count = i64::try_from(v).ok();
                 } else if let AttributeValue::Sdata(v) = val {
-                    rec.extra_mut().subrange_count = Some(v);
+                    rec.subrange_count = Some(v);
                 }
             }
             DwAt(0x2f) => {
@@ -2077,31 +2722,25 @@ fn read_record_from_entries(
                 );
                 if is_empty {
                     if rec.subrange_count.is_none() {
-                        rec.extra_mut().subrange_count = Some(0);
+                        rec.subrange_count = Some(0);
                     }
                 } else {
                     match val {
-                        AttributeValue::Data1(v) => {
-                            rec.extra_mut().subrange_upper_bound = Some(f64::from(v))
-                        }
-                        AttributeValue::Data2(v) => {
-                            rec.extra_mut().subrange_upper_bound = Some(f64::from(v))
-                        }
-                        AttributeValue::Data4(v) => {
-                            rec.extra_mut().subrange_upper_bound = Some(f64::from(v))
-                        }
+                        AttributeValue::Data1(v) => rec.subrange_upper_bound = Some(f64::from(v)),
+                        AttributeValue::Data2(v) => rec.subrange_upper_bound = Some(f64::from(v)),
+                        AttributeValue::Data4(v) => rec.subrange_upper_bound = Some(f64::from(v)),
                         AttributeValue::Data8(v) | AttributeValue::Udata(v) => {
                             if v <= ((1u64 << 53) - 1) {
-                                rec.extra_mut().subrange_upper_bound = Some(v as f64);
+                                rec.subrange_upper_bound = Some(v as f64);
                             } else {
-                                rec.extra_mut().subrange_upper_bound = Some(f64::INFINITY);
+                                rec.subrange_upper_bound = Some(f64::INFINITY);
                             }
                         }
                         AttributeValue::Sdata(v) => {
                             if v >= -((1i64 << 53) - 1) && v <= ((1i64 << 53) - 1) {
-                                rec.extra_mut().subrange_upper_bound = Some(v as f64);
+                                rec.subrange_upper_bound = Some(v as f64);
                             } else {
-                                rec.extra_mut().subrange_upper_bound = Some(f64::INFINITY);
+                                rec.subrange_upper_bound = Some(f64::INFINITY);
                             }
                         }
                         _ => {}
@@ -2114,41 +2753,6 @@ fn read_record_from_entries(
 
     let _ = DwForm(0);
     Ok(rec)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn store_record(
-    die_off: u64,
-    rec: DieRecord,
-    parent_off: Option<u64>,
-    dies: &mut BTreeMap<u64, DieRecord>,
-    children_map: &mut BTreeMap<u64, Vec<u64>>,
-    parent_of: &mut BTreeMap<u64, u64>,
-    variable_offsets: &mut Vec<u64>,
-    subprogram_offsets: &mut Vec<u64>,
-    journal: Option<&mut UnitJournal>,
-) {
-    let tag = rec.tag;
-    dies.insert(die_off, rec);
-    let mut journal_mut = journal;
-    if let Some(ref mut j) = journal_mut {
-        j.keys.push(die_off);
-    }
-    if tag == DW_TAG_VARIABLE {
-        variable_offsets.push(die_off);
-    }
-    if tag == DW_TAG_SUBPROGRAM {
-        subprogram_offsets.push(die_off);
-    }
-    if let Some(poff) = parent_off {
-        let entry = children_map.entry(poff);
-        let is_new = matches!(entry, std::collections::btree_map::Entry::Vacant(_));
-        entry.or_default().push(die_off);
-        if is_new && let Some(ref mut j) = journal_mut {
-            j.keys.push(poff);
-        }
-        parent_of.insert(die_off, poff);
-    }
 }
 
 #[cfg(test)]
@@ -2248,9 +2852,56 @@ mod tests {
         assert_eq!(graph.variables[0].linkage_name, "_ZN3app3valE");
         assert_eq!(graph.variables[1].linkage_name, "_ZN3app4bothE");
         assert_eq!(graph.subprograms.len(), 1);
-        assert_eq!(graph.subprograms[0].linkage_name, "_ZN3app4tickEv");
+        assert_eq!(
+            graph.str_of(graph.subprograms[0].linkage_name),
+            "_ZN3app4tickEv"
+        );
         assert!(graph.diagnostics.iter().any(|d| {
             d.code == "DWARF_CU_INVALID" && d.message == "ELF32 DWARF address size must be 4, got 8"
         }));
+    }
+
+    #[test]
+    fn soft_memory_budget_rolls_back_cu_and_reports_partial_memory() {
+        let abbrev: Vec<u8> = vec![
+            1, 0x11, 1, 0, 0, // CU
+            2, 0x24, 0, 0x03, 0x08, 0x0b, 0x0b, 0x3e, 0x0b, 0, 0, // base type
+            0,
+        ];
+        let make_cu = |count: usize, prefix: &str| -> Vec<u8> {
+            let mut body = Vec::new();
+            body.push(1);
+            for i in 0..count {
+                body.push(2);
+                body.extend_from_slice(format!("{prefix}_type_{i}_padding_name\0").as_bytes());
+                body.push(4);
+                body.push(5);
+            }
+            body.push(0);
+            let mut cu = Vec::with_capacity(11 + body.len());
+            cu.extend_from_slice(&((7 + body.len()) as u32).to_le_bytes());
+            cu.extend_from_slice(&4u16.to_le_bytes());
+            cu.extend_from_slice(&0u32.to_le_bytes());
+            cu.push(4);
+            cu.extend_from_slice(&body);
+            cu
+        };
+        let mut info = Vec::new();
+        info.extend_from_slice(&make_cu(20, "cu0"));
+        info.extend_from_slice(&make_cu(400, "cu1"));
+        let elf = build_dwarf_elf_with_machine(EM_RISCV, &info, &abbrev);
+        let opts = ParseOptions {
+            budgets: DwarfBudgets {
+                memory_bytes: 16 * 1024,
+                ..DwarfBudgets::default()
+            },
+            ..ParseOptions::default()
+        };
+        let graph = parse_dwarf_internal(&elf, &opts).unwrap();
+        let partial = graph.partial.expect("expected partial summary");
+        assert_eq!(partial.budget, "memory");
+        assert_eq!(partial.loaded_units, 1);
+        assert_eq!(partial.dropped_units, 1);
+        assert!(graph.diagnostics.iter().any(|d| d.code == "DWARF_PARTIAL"));
     }
 }

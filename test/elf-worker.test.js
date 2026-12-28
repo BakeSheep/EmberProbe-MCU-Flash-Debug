@@ -218,6 +218,67 @@ const { createWorkerElfService } = require("./helpers/elf-service");
         }
     });
 
+    await scenario("Recover cleanly from post-dwarfReady WASM trap and stalled layout request", async () => {
+        const { FakeClock } = require("./helpers/fake-clock");
+        const temp = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-elf-trap-"));
+        const file = path.join(temp, "firmware.elf");
+        fs.writeFileSync(file, buildElf({ cus: 1, vars: 16, structs: 1, members: 2 }).buf);
+        const clock = new FakeClock();
+        const service = createWorkerElfService(file, { clock, layoutTimeoutMs: 5000 });
+        try {
+            const ready = await service.ready();
+            assert.ok(ready.workerWasmMemoryBytes > 0, "dwarfReady reports live worker WASM linear memory size");
+            const worker1 = service.worker;
+            const sent = [];
+            worker1.postMessage = (msg) => sent.push(msg);
+
+            // 1. Stalled layout hits the host layout watchdog and tears down the worker cleanly.
+            const stalled = service.layout("v0_2", { generation: service.generation });
+            assert.strictEqual(sent.length, 1);
+            const stalledReject = assert.rejects(stalled, { code: "DWARF_BUDGET_EXCEEDED" });
+            await clock.advance(4999);
+            assert.strictEqual(service.worker, worker1);
+            await clock.advance(1);
+            await stalledReject;
+            assert.strictEqual(service.worker, null);
+            assert.strictEqual(service.loadIdentity, null);
+            assert.strictEqual(clock.tasks.size, 0);
+
+            // 2. Service recovers cleanly on retry, then handles a post-dwarfReady dwarfTrapped event without poisoning layoutErrors.
+            await service.ready();
+            const worker2 = service.worker;
+            const sent2 = [];
+            worker2.postMessage = (msg) => sent2.push(msg);
+            const trappedReq = service.layout("v0_2", { generation: service.generation });
+            assert.strictEqual(sent2.length, 1);
+            worker2.emit("message", {
+                type: "layoutResult",
+                id: sent2[0].id,
+                name: "v0_2",
+                trapped: true,
+                error: { code: "DWARF_BUDGET_EXCEEDED", message: "DWARF parser memory budget exceeded" }
+            });
+            worker2.emit("message", {
+                type: "dwarfTrapped",
+                diagnostic: {
+                    code: "DWARF_BUDGET_EXCEEDED",
+                    stage: "layouts",
+                    message: "DWARF parser memory budget exceeded"
+                }
+            });
+            await assert.rejects(trappedReq, { code: "DWARF_BUDGET_EXCEEDED" });
+            assert.strictEqual(service.worker, null);
+            assert.strictEqual(service.layoutErrors.has("v0_2"), false, "trapped worker must not poison layoutErrors");
+
+            // 3. Subsequent retry loads a fresh worker and resolves layout normally.
+            const recovered = await service.layout("v0_2");
+            assert.strictEqual(recovered.members.length, 2);
+        } finally {
+            service.invalidate();
+            fs.rmSync(temp, { recursive: true, force: true });
+        }
+    });
+
     console.log("ELF worker progressive parsing and lazy layout tests passed");
 })().catch((error) => {
     console.error(error);

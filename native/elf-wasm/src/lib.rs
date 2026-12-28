@@ -6,7 +6,7 @@
 
 use std::alloc::{Layout, alloc, dealloc};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::slice;
 
 use emberprobe_elf_core::demangle::{demangle_symbol, demangle_vtable};
@@ -14,9 +14,9 @@ use emberprobe_elf_core::dwarf::type_identity::Omissions;
 use emberprobe_elf_core::dwarf::{
     CompositeLayout, CompositeLayoutResolver, Diagnostic, DwarfBudgetOverrides, DwarfBudgets,
     DwarfError, DwarfGraph, LoadedCompanion, ParseOptions, RuntimeLayout, RuntimeLayoutResolver,
-    SectionBudget, SymbolRef, bind_variable_symbols, build_composite_layouts, build_display_names,
-    build_variable_types, build_variable_types_dedup, debug_section_data, equivalent_types,
-    parse_abbreviations_summary, parse_dwarf_internal,
+    SectionBudget, SymbolRef, bind_variable_symbols, build_composite_layouts,
+    build_display_names_filtered, build_variable_types, build_variable_types_dedup,
+    debug_section_data, equivalent_types, parse_abbreviations_summary, parse_dwarf_internal,
 };
 use emberprobe_elf_core::elf::{
     Elf32HeaderInfo, ElfLoadMode, SegmentElfSpec, build_segment_elf_tables,
@@ -288,7 +288,9 @@ fn read_u32_le(slice: &[u8], cursor: &mut usize) -> Result<u32, ErrorPayload> {
     Ok(val)
 }
 
-fn unpack_elf_and_companions(bin: &[u8]) -> Result<(&[u8], Vec<LoadedCompanion>), ErrorPayload> {
+fn unpack_elf_and_companions<'a>(
+    bin: &'a [u8],
+) -> Result<(&'a [u8], Vec<LoadedCompanion<'a>>), ErrorPayload> {
     let mut cursor = 0usize;
     let elf_len = read_u32_le(bin, &mut cursor)? as usize;
     if cursor.saturating_add(elf_len) > bin.len() {
@@ -323,7 +325,7 @@ fn unpack_elf_and_companions(bin: &[u8]) -> Result<(&[u8], Vec<LoadedCompanion>)
                 "Truncated companion bytes",
             ));
         }
-        let bytes = bin[cursor..cursor + data_len].to_vec();
+        let bytes = &bin[cursor..cursor + data_len];
         cursor += data_len;
         companions.push(LoadedCompanion {
             parent_unit_id,
@@ -347,35 +349,65 @@ fn dispatch(op: u32, req: &[u8], bin: &[u8]) -> Result<OpResult, ErrorPayload> {
                 shoff: u32,
                 shentsize: u32,
                 shnum: u32,
+                #[serde(default)]
+                table_only: bool,
             }
-            let hdr = if req.is_empty() {
-                read_elf32_header(bin).map_err(|e| ErrorPayload::new(e.code, e.message))?
-            } else {
-                let r: Req = parse_req(req)?;
-                if r.shoff == 0 || r.shnum == 0 {
-                    return Err(ErrorPayload::new(
-                        None,
-                        "缺少节头表，可能已被 strip（请用 Debug 构建）",
-                    ));
+            if req.is_empty() {
+                let hdr =
+                    read_elf32_header(bin).map_err(|e| ErrorPayload::new(e.code, e.message))?;
+                let entries = read_section_entries(bin, &hdr)
+                    .map_err(|e| ErrorPayload::new(e.code, e.message))?;
+                return ok_json(&entries);
+            }
+            let r: Req = parse_req(req)?;
+            if r.shoff == 0 || r.shnum == 0 {
+                return Err(ErrorPayload::new(
+                    None,
+                    "缺少节头表，可能已被 strip（请用 Debug 构建）",
+                ));
+            }
+            let Ok(shentsize) = u16::try_from(r.shentsize) else {
+                return Err(ErrorPayload::new(None, "ELF 节头表越界或条目大小无效"));
+            };
+            let Ok(shnum) = u16::try_from(r.shnum) else {
+                return Err(ErrorPayload::new(None, "ELF 节头表越界或条目大小无效"));
+            };
+            let effective_shoff = if r.table_only { 1 } else { r.shoff };
+            if r.table_only {
+                let table_bytes = (shnum as u64).saturating_mul(shentsize as u64);
+                if shentsize < 40 || table_bytes > bin.len() as u64 {
+                    return Err(ErrorPayload::new(None, "ELF 节头表越界或条目大小无效"));
                 }
-                let Ok(shentsize) = u16::try_from(r.shentsize) else {
-                    return Err(ErrorPayload::new(None, "ELF 节头表越界或条目大小无效"));
-                };
-                let Ok(shnum) = u16::try_from(r.shnum) else {
-                    return Err(ErrorPayload::new(None, "ELF 节头表越界或条目大小无效"));
-                };
-                Elf32HeaderInfo {
+                let mut padded = Vec::with_capacity(1 + bin.len());
+                padded.push(0);
+                padded.extend_from_slice(bin);
+                let hdr = Elf32HeaderInfo {
                     machine: 0,
                     entry: 0,
                     flags: 0,
                     phoff: 0,
-                    shoff: r.shoff,
+                    shoff: effective_shoff,
                     phentsize: 32,
                     shentsize,
                     phnum: 0,
                     shnum,
                     shstrndx: 0,
-                }
+                };
+                let entries = read_section_entries(&padded, &hdr)
+                    .map_err(|e| ErrorPayload::new(e.code, e.message))?;
+                return ok_json(&entries);
+            }
+            let hdr = Elf32HeaderInfo {
+                machine: 0,
+                entry: 0,
+                flags: 0,
+                phoff: 0,
+                shoff: r.shoff,
+                phentsize: 32,
+                shentsize,
+                phnum: 0,
+                shnum,
+                shstrndx: 0,
             };
             let entries = read_section_entries(bin, &hdr)
                 .map_err(|e| ErrorPayload::new(e.code, e.message))?;
@@ -404,21 +436,8 @@ fn dispatch(op: u32, req: &[u8], bin: &[u8]) -> Result<OpResult, ErrorPayload> {
                     sym_objs.push(u32::MAX);
                 }
             }
-            let mut pool: Vec<u8> = Vec::with_capacity(parsed.symbols.len() * 20 + 256);
-            for sym in &parsed.symbols {
-                push_len_str(&mut pool, &sym.name);
-            }
-            for func in &parsed.functions {
-                push_len_str(&mut pool, &func.name);
-            }
-            for obj in &obj_table {
-                push_len_str(&mut pool, obj);
-            }
-            for warn in &parsed.warnings {
-                push_len_str(&mut pool, warn);
-            }
             let mut out = Vec::with_capacity(
-                16 + parsed.symbols.len() * 12 + parsed.functions.len() * 8 + pool.len(),
+                16 + parsed.symbols.len() * 32 + parsed.functions.len() * 24 + 256,
             );
             push_u32(&mut out, parsed.symbols.len() as u32);
             push_u32(&mut out, parsed.functions.len() as u32);
@@ -433,7 +452,18 @@ fn dispatch(op: u32, req: &[u8], bin: &[u8]) -> Result<OpResult, ErrorPayload> {
                 push_u32(&mut out, func.address);
                 push_u32(&mut out, func.size);
             }
-            out.extend_from_slice(&pool);
+            for sym in &parsed.symbols {
+                push_len_str(&mut out, &sym.name);
+            }
+            for func in &parsed.functions {
+                push_len_str(&mut out, &func.name);
+            }
+            for obj in &obj_table {
+                push_len_str(&mut out, obj);
+            }
+            for warn in &parsed.warnings {
+                push_len_str(&mut out, warn);
+            }
             Ok(OpResult::Bytes(out))
         }
         OP_ELF_SECTIONS => {
@@ -568,9 +598,17 @@ fn dispatch(op: u32, req: &[u8], bin: &[u8]) -> Result<OpResult, ErrorPayload> {
                 include_graph: bool,
                 #[serde(default = "default_true")]
                 include_variables: bool,
+                #[serde(default)]
+                compact_variables: bool,
+                #[serde(default)]
+                raw_elf: bool,
             }
             let r: Req = parse_req(req)?;
-            let (elf, companions) = unpack_elf_and_companions(bin)?;
+            let (elf, companions) = if r.raw_elf {
+                (bin, Vec::new())
+            } else {
+                unpack_elf_and_companions(bin)?
+            };
             let options = ParseOptions {
                 has_file_path: r.has_file_path,
                 budgets: DwarfBudgets::with_overrides(r.budgets.as_ref()),
@@ -621,6 +659,44 @@ fn dispatch(op: u32, req: &[u8], bin: &[u8]) -> Result<OpResult, ErrorPayload> {
                         session_id,
                         graph: g,
                     })
+                } else if r.compact_variables && r.include_variables {
+                    #[derive(Serialize)]
+                    #[serde(rename_all = "camelCase")]
+                    struct CompactVar<'a> {
+                        address: u64,
+                        source_file: &'a str,
+                    }
+                    #[derive(Serialize)]
+                    #[serde(rename_all = "camelCase")]
+                    struct CompactLiteResp<'a> {
+                        session_id: u32,
+                        variables: Vec<CompactVar<'a>>,
+                        subprograms: &'a [emberprobe_elf_core::dwarf::SubprogramRecord],
+                        diagnostics: &'a [Diagnostic],
+                        partial: Option<&'a emberprobe_elf_core::dwarf::PartialSummary>,
+                    }
+                    let vars: Vec<CompactVar<'_>> = g
+                        .variables
+                        .iter()
+                        .filter_map(|v| {
+                            let address = v.address?;
+                            if v.source_file.is_empty() {
+                                None
+                            } else {
+                                Some(CompactVar {
+                                    address,
+                                    source_file: &v.source_file,
+                                })
+                            }
+                        })
+                        .collect();
+                    ok_json(&CompactLiteResp {
+                        session_id,
+                        variables: vars,
+                        subprograms: &[],
+                        diagnostics: &g.diagnostics,
+                        partial: g.partial.as_ref(),
+                    })
                 } else {
                     #[derive(Serialize)]
                     #[serde(rename_all = "camelCase")]
@@ -637,16 +713,12 @@ fn dispatch(op: u32, req: &[u8], bin: &[u8]) -> Result<OpResult, ErrorPayload> {
                     } else {
                         &[]
                     };
-                    let subs: &[emberprobe_elf_core::dwarf::SubprogramRecord] =
-                        if r.include_variables {
-                            &g.subprograms
-                        } else {
-                            &[]
-                        };
+                    // `LiteResp` never serializes all subprograms (display names are emitted
+                    // selectively in `OP_SESSION_BIND_SUMMARIZE`).
                     ok_json(&LiteResp {
                         session_id,
                         variables: vars,
-                        subprograms: subs,
+                        subprograms: &[],
                         diagnostics: &g.diagnostics,
                         partial: g.partial.as_ref(),
                     })
@@ -662,6 +734,8 @@ fn dispatch(op: u32, req: &[u8], bin: &[u8]) -> Result<OpResult, ErrorPayload> {
                 symbols: Vec<SymbolRef>,
                 #[serde(default)]
                 init_resolvers: bool,
+                #[serde(default)]
+                function_names: Option<Vec<String>>,
             }
             let r: Req = parse_req(req)?;
             let bin_syms = if !bin.is_empty() {
@@ -687,43 +761,44 @@ fn dispatch(op: u32, req: &[u8], bin: &[u8]) -> Result<OpResult, ErrorPayload> {
                 let (unique_types, type_bindings, type_index) =
                     build_variable_types_dedup(&sess.graph)
                         .map_err(|e| ErrorPayload::new(Some(&e.code), e.message))?;
-                let display_names = build_display_names(&sess.graph);
+                let allowed_funcs: Option<HashSet<String>> =
+                    r.function_names.map(|list| list.into_iter().collect());
+                let display_names =
+                    build_display_names_filtered(&sess.graph, allowed_funcs.as_ref());
                 // Reuse the already-computed VariableTypeIndex for CompositeLayoutResolver at zero cost.
                 sess.composite = Some(CompositeLayoutResolver::from_index(type_index));
                 if r.init_resolvers && sess.runtime.is_none() {
                     sess.runtime = Some(RuntimeLayoutResolver::new_shared(&sess.symbols));
                 }
 
-                // Compact binary wire:
+                // Single-buffer binary wire (avoids allocating `types_json` + `pool` + `out` simultaneously):
                 // [u32 types_json_len][u32 types_count][u32 display_count]
                 // [types_json bytes]
                 // [types_count * u32 type_idx]
                 // [length-prefixed UTF-8 strings: type_keys | display_keys | display_vals ("" means == key)]
-                let types_json = serde_json::to_vec(&unique_types)
-                    .map_err(|e| ErrorPayload::new(Some("WASM_SERIALIZE_ERROR"), e.to_string()))?;
-                let mut pool =
-                    Vec::with_capacity(type_bindings.len() * 18 + display_names.len() * 18 + 64);
-                for (k, _) in &type_bindings {
-                    push_len_str(&mut pool, k);
-                }
-                for (k, _) in &display_names {
-                    push_len_str(&mut pool, k);
-                }
-                for (k, v) in &display_names {
-                    let encoded = if v == k { "" } else { v.as_str() };
-                    push_len_str(&mut pool, encoded);
-                }
                 let mut out = Vec::with_capacity(
-                    12 + types_json.len() + type_bindings.len() * 4 + pool.len(),
+                    12 + type_bindings.len() * 24 + display_names.len() * 24 + 256,
                 );
-                push_u32(&mut out, types_json.len() as u32);
-                push_u32(&mut out, type_bindings.len() as u32);
-                push_u32(&mut out, display_names.len() as u32);
-                out.extend_from_slice(&types_json);
+                out.extend_from_slice(&[0u8; 12]);
+                serde_json::to_writer(&mut out, &unique_types)
+                    .map_err(|e| ErrorPayload::new(Some("WASM_SERIALIZE_ERROR"), e.to_string()))?;
+                let types_json_len = (out.len() - 12) as u32;
+                out[0..4].copy_from_slice(&types_json_len.to_le_bytes());
+                out[4..8].copy_from_slice(&(type_bindings.len() as u32).to_le_bytes());
+                out[8..12].copy_from_slice(&(display_names.len() as u32).to_le_bytes());
                 for (_, idx) in &type_bindings {
                     push_u32(&mut out, *idx as u32);
                 }
-                out.extend_from_slice(&pool);
+                for (k, _) in &type_bindings {
+                    push_len_str(&mut out, k);
+                }
+                for (k, _) in &display_names {
+                    push_len_str(&mut out, k);
+                }
+                for (k, v) in &display_names {
+                    let encoded = if v == k { "" } else { v.as_str() };
+                    push_len_str(&mut out, encoded);
+                }
                 Ok(OpResult::Bytes(out))
             })
         }
@@ -1000,29 +1075,30 @@ fn dispatch(op: u32, req: &[u8], bin: &[u8]) -> Result<OpResult, ErrorPayload> {
                     }
                 }
 
-                // Compact binary wire:
+                // Single-buffer binary wire (avoids double-buffering meta_json + pool + out):
                 // [u32 meta_json_len][u32 binding_count]
                 // [meta_json bytes]
                 // [binding_count * u32 layout_idx]
                 // [length-prefixed UTF-8 variable names]
-                let meta_json = serde_json::to_vec(&MetaResp {
-                    layouts: &unique_layouts,
-                    diagnostics: &diagnostics,
-                })
+                let mut out = Vec::with_capacity(8 + bindings.len() * 20 + 256);
+                out.extend_from_slice(&[0u8; 8]);
+                serde_json::to_writer(
+                    &mut out,
+                    &MetaResp {
+                        layouts: &unique_layouts,
+                        diagnostics: &diagnostics,
+                    },
+                )
                 .map_err(|e| ErrorPayload::new(Some("WASM_SERIALIZE_ERROR"), e.to_string()))?;
-                let mut pool = Vec::with_capacity(bindings.len() * 16 + 64);
-                for (k, _) in &bindings {
-                    push_len_str(&mut pool, k);
-                }
-                let mut out =
-                    Vec::with_capacity(8 + meta_json.len() + bindings.len() * 4 + pool.len());
-                push_u32(&mut out, meta_json.len() as u32);
-                push_u32(&mut out, bindings.len() as u32);
-                out.extend_from_slice(&meta_json);
+                let meta_json_len = (out.len() - 8) as u32;
+                out[0..4].copy_from_slice(&meta_json_len.to_le_bytes());
+                out[4..8].copy_from_slice(&(bindings.len() as u32).to_le_bytes());
                 for (_, idx) in &bindings {
                     push_u32(&mut out, *idx as u32);
                 }
-                out.extend_from_slice(&pool);
+                for (k, _) in &bindings {
+                    push_len_str(&mut out, k);
+                }
                 Ok(OpResult::Bytes(out))
             })
         }

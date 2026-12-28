@@ -66,20 +66,43 @@
         ["Truncated zstd frame magic", "elfDiag.zstd"],
         ["Truncated zstd skippable header", "elfDiag.zstd"],
         ["Truncated zstd skippable frame", "elfDiag.zstd"],
-        ["Invalid or truncated zstd frame header", "elfDiag.zstd"]
+        ["Invalid or truncated zstd frame header", "elfDiag.zstd"],
+        ["Truncated zstd DWARF frame header", "elfDiag.zstd"],
+        ["Invalid zstd DWARF frame magic", "elfDiag.zstd"],
+        ["Invalid zstd DWARF frame descriptor", "elfDiag.zstd"],
+        ["Truncated zstd DWARF window descriptor", "elfDiag.zstd"],
+        ["Truncated zstd DWARF block header", "elfDiag.zstd"],
+        ["Invalid zstd DWARF block type", "elfDiag.zstd"],
+        ["Truncated zstd DWARF block payload", "elfDiag.zstd"],
+        ["Truncated zstd DWARF frame checksum", "elfDiag.zstd"],
+        ["Truncated zstd DWARF skippable frame", "elfDiag.zstd"]
     ]);
     /** @type {Array<[RegExp, string, string]>} */
     const patterns = [
         [/^Matching split DWARF companion is missing: (.+)$/, "elfDiag.companionMissing", "name"],
         [/^Unsupported DWARF version (.+)$/, "elfDiag.version", "value"],
         [/^Unsupported DWARF unit type (.+)$/, "elfDiag.unitType", "value"],
-        [/^unknown DWARF form (0x[0-9a-f]+)$/, "elfDiag.form", "value"],
+        [/^unknown abbrev code: (.+)$/, "elfDiag.abbrev", "value"],
+        [/^unknown DWARF form:? (.+)$/, "elfDiag.form", "value"],
         [/^ELF32 DWARF address size must be 4, got (.+)$/, "elfDiag.addrSize", "value"],
-        [/^DWARF section is outside the ELF: (.+)$/, "elfDiag.sectionBounds", "section"],
-        [/^Compressed DWARF section header is truncated: (.+)$/, "elfDiag.compressedHeader", "section"],
+        [/^(?:DWARF section is outside the ELF|Truncated DWARF section): (.+)$/, "elfDiag.sectionBounds", "section"],
+        [
+            /^(?:Compressed DWARF section header is truncated|Truncated compressed DWARF header): (.+)$/,
+            "elfDiag.compressedHeader",
+            "section"
+        ],
         [/^Compressed DWARF section is too large: (.+)$/, "elfDiag.compressedLarge", "section"],
-        [/^(?:Legacy compressed|Compressed) DWARF section size mismatch: (.+)$/, "elfDiag.compressedSize", "section"],
-        [/^Legacy compressed DWARF section is truncated: (.+)$/, "elfDiag.legacySection", "section"],
+        [
+            /^(?:Legacy compressed|Compressed|Decompressed) DWARF section size mismatch: (.+)$/,
+            "elfDiag.compressedSize",
+            "section"
+        ],
+        [
+            /^(?:Legacy compressed DWARF section is truncated|Truncated legacy compressed DWARF header): (.+)$/,
+            "elfDiag.legacySection",
+            "section"
+        ],
+        [/^(?:Invalid|Truncated) zstd DWARF (.+)$/, "elfDiag.zstd", "value"],
         [
             /^e_machine=(0x[0-9a-f]+) (?:非 ARM|不是受支持的 32 位目标架构)，解析结果可能不准确$/,
             "elfDiag.machine",
@@ -120,7 +143,11 @@
         ["enum member", "elfDiag.budget.enum_member"],
         ["diagnostic", "elfDiag.budget.diagnostic"],
         ["layout response", "elfDiag.budget.layout_response"],
-        ["time", "elfDiag.budget.time"]
+        ["memory", "elfDiag.budget.memory"],
+        ["parser memory", "elfDiag.budget.parser_memory"],
+        ["time", "elfDiag.budget.time"],
+        ["parsing time", "elfDiag.budget.time"],
+        ["layout time", "elfDiag.budget.time"]
     ]);
     function translateMessage(message, t) {
         const readFailure = /^(?:Cannot read ELF: |无法读取 ELF：)(.+)$/.exec(message);

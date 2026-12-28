@@ -1302,6 +1302,10 @@ module.exports = Object.freeze({
     "elfDiag.budget.enum_member": "DWARF enum member budget exceeded.",
     "elfDiag.budget.diagnostic": "DWARF diagnostic budget exceeded.",
     "elfDiag.budget.layout_response": "DWARF layout response budget exceeded.",
+    "elfDiag.budget.memory":
+        "DWARF debug information exceeded the memory budget and was loaded partially. Consider building with -g2 or -femit-struct-debug-detailed=ord:any,gen:base.",
+    "elfDiag.budget.parser_memory":
+        "DWARF parsing exceeded the WASM memory limit. For large C++ template firmware, consider building with -g2 or -femit-struct-debug-detailed=ord:any,gen:base.",
     "elfDiag.budget.time": "DWARF time budget exceeded.",
     "elfDiag.zstd": "The Zstandard-compressed debug information is invalid or incomplete.",
     "elfDiag.elfStringTable": "The ELF symbol string table is missing.",

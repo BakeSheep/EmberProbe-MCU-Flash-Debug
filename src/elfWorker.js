@@ -4,7 +4,7 @@ const fs = require("fs");
 const crypto = require("crypto");
 const { parentPort, workerData, isMainThread } = require("worker_threads");
 const { parseElfSymbols, parseElfSections, refineSameNameSymbols } = require("./elfSymbols");
-const { OP, invoke, packSymbolsBinary, decodeSessionSummaryBinary } = require("./elfWasm");
+const { OP, invoke, packSymbolsBinary, decodeSessionSummaryBinary, memoryByteLength } = require("./elfWasm");
 const { parseDwarfSession } = require("./dwarf/parser");
 const { attachExpansionSymbols } = require("./dwarf/types");
 const { createLayoutExpansion } = require("./dwarf/layoutExpansion");
@@ -80,12 +80,23 @@ async function run(port, filePath, generation = 0) {
             }
             port.postMessage({ type: "layoutResult", id: message.id, name: message.name, layout, diagnostics });
         } catch (error) {
+            const trapped = !!error.wasmTrapped;
+            const errPayload = { code: error.code || "DWARF_PARSE_FAILED", message: error.message };
             port.postMessage({
                 type: replyType,
                 id: message.id,
                 name: message.type === "layout" ? message.name : undefined,
-                error: { code: error.code || "DWARF_PARSE_FAILED", message: error.message }
+                error: errPayload,
+                ...(trapped ? { trapped: true } : {})
             });
+            if (trapped) {
+                sessionHandle = null;
+                expansion = null;
+                port.postMessage({
+                    type: "dwarfTrapped",
+                    diagnostic: { code: errPayload.code, stage: "layouts", message: errPayload.message }
+                });
+            }
         }
     });
     try {
@@ -123,7 +134,8 @@ async function run(port, filePath, generation = 0) {
             const { response, handle, companions } = parseDwarfSession(buffer, {
                 filePath,
                 includeGraph: false,
-                includeVariables: hasSameName
+                includeVariables: hasSameName,
+                compactVariables: hasSameName
             });
             try {
                 // Same-named statics were published under STT_FILE identities so symbols never wait for
@@ -141,7 +153,8 @@ async function run(port, filePath, generation = 0) {
                         OP.SESSION_BIND_SUMMARIZE,
                         {
                             sessionId: handle.sessionId,
-                            initResolvers: false
+                            initResolvers: false,
+                            functionNames: result.functions.map((fn) => fn.name)
                         },
                         packSymbolsBinary(result.symbols)
                     )
@@ -167,7 +180,8 @@ async function run(port, filePath, generation = 0) {
                 type: "dwarfReady",
                 diagnostics: response.diagnostics || [],
                 companions,
-                heapUsed: process.memoryUsage().heapUsed
+                heapUsed: process.memoryUsage().heapUsed,
+                wasmMemoryBytes: memoryByteLength()
             });
         } catch (error) {
             port.postMessage({

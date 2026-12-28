@@ -10,6 +10,7 @@ const { validateComposite } = require("../compositeValidation");
 const { classifyVariableOrigin } = require("../variableOrigin");
 const MAX_LAYOUT_EXPANSIONS = 32;
 const MAX_LAYOUT_EXPANSION_BYTES = 8 * 1024 * 1024;
+const LAYOUT_TIMEOUT_MS = 15000;
 
 // Hard ELF size limit before parsing. 64 MiB is generous for MCU firmware; autoDetect picks the newest .elf in the
 // workspace, and without a limit a multi-GB file would be read whole with readFileSync and passed to the DWARF parser,
@@ -36,7 +37,9 @@ class ElfService {
         this.t = options.t;
         this.workerPath = options.workerPath || null;
         this.clock = options.clock || SYSTEM_CLOCK;
+        this.layoutTimeoutMs = options.layoutTimeoutMs || LAYOUT_TIMEOUT_MS;
         this.parseTimer = null;
+        this.layoutTimer = null;
         this.onChange = options.onChange || (() => {});
         this.cache = null;
         this.loadIdentity = null;
@@ -57,8 +60,28 @@ class ElfService {
         this.parseTimer = null;
     }
 
+    _cancelLayoutTimer() {
+        if (this.layoutTimer !== null) this.clock.cancel(this.layoutTimer);
+        this.layoutTimer = null;
+    }
+
+    _armLayoutTimer(generation) {
+        this._cancelLayoutTimer();
+        if (!this.pendingLayouts.size) return;
+        this.layoutTimer = this.clock.schedule(() => {
+            this.layoutTimer = null;
+            if (generation !== this.generation || !this.pendingLayouts.size) return;
+            this._failActiveWorker?.({
+                code: "DWARF_BUDGET_EXCEEDED",
+                message: "DWARF layout time budget exceeded"
+            });
+        }, this.layoutTimeoutMs);
+    }
+
     invalidate() {
         this._cancelParseTimer();
+        this._cancelLayoutTimer();
+        this._failActiveWorker = null;
         this.generation++;
         this.loadIdentity = null;
         if (this.worker) {
@@ -289,6 +312,8 @@ class ElfService {
             if (generation !== this.generation || failed) return;
             failed = true;
             this._cancelParseTimer();
+            this._cancelLayoutTimer();
+            if (this._failActiveWorker === fail) this._failActiveWorker = null;
             this.resolveSymbols = null;
             this.resolveDwarf = null;
             this.loadIdentity = null;
@@ -309,6 +334,7 @@ class ElfService {
             result.warnings.push(`${failure.code}: ${failure.message}`);
             this.onChange("failed", result);
         };
+        this._failActiveWorker = fail;
         // An in-Worker timer cannot interrupt a synchronous WASM call. The host owns the
         // deadline and terminates the entire instance, including its linear memory.
         this.parseTimer = this.clock.schedule(
@@ -408,6 +434,8 @@ class ElfService {
                         this.onChange("types", result, originChanged.slice(i, i + 1000));
                     this._recordCppDiagnostics(result, types);
                     result.workerHeapUsed = message.heapUsed;
+                    if (Number.isFinite(message.wasmMemoryBytes))
+                        result.workerWasmMemoryBytes = message.wasmMemoryBytes;
                     result.warnings.push(...message.diagnostics.map((d) => `${d.code}: ${d.message}`));
                     result.dwarfReady = true;
                     this.resolveDwarf?.(result);
@@ -419,17 +447,32 @@ class ElfService {
                     result.diagnostics.push(message.diagnostic);
                     fail(message.diagnostic);
                     break;
+                case "dwarfTrapped":
+                    if (message.diagnostic) result.diagnostics.push(message.diagnostic);
+                    fail(
+                        message.diagnostic || {
+                            code: "DWARF_PARSE_FAILED",
+                            message: "DWARF worker trapped"
+                        }
+                    );
+                    break;
                 case "layoutExpansionResult":
                 case "layoutResult": {
                     const pending = this.pendingLayouts.get(message.id);
                     if (!pending) break;
                     this.pendingLayouts.delete(message.id);
+                    this._armLayoutTimer(generation);
                     for (const diagnostic of message.diagnostics || []) {
                         result.diagnostics.push(diagnostic);
                         result.warnings.push(`${diagnostic.code}: ${diagnostic.message}`);
                     }
                     if (message.error) {
-                        if (message.type === "layoutResult") this.layoutErrors.set(message.name, message.error);
+                        if (
+                            message.type === "layoutResult" &&
+                            !message.trapped &&
+                            message.error.code !== "INVALID_SESSION"
+                        )
+                            this.layoutErrors.set(message.name, message.error);
                         pending.reject(Object.assign(new Error(message.error.message), { code: message.error.code }));
                     } else pending.resolve(message.layout);
                     break;
@@ -523,10 +566,12 @@ class ElfService {
             },
             reject
         });
+        this._armLayoutTimer(generation);
         try {
             this.worker.postMessage({ type: "layout", id, name });
         } catch (error) {
             this.pendingLayouts.delete(id);
+            this._armLayoutTimer(generation);
             reject(error);
         }
     }
@@ -564,10 +609,12 @@ class ElfService {
                 },
                 reject
             });
+            this._armLayoutTimer(generation);
             try {
                 this.worker.postMessage({ type: "expandLayout", id, handle, generation });
             } catch (error) {
                 this.pendingLayouts.delete(id);
+                this._armLayoutTimer(generation);
                 reject(error);
             }
         });

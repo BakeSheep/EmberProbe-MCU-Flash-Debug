@@ -13,7 +13,8 @@ const DEFAULT_BUDGETS = Object.freeze({
     abbrevs: 20000,
     attrs: 200000,
     sectionBytes: 32 * 1024 * 1024,
-    companionBytes: 64 * 1024 * 1024
+    companionBytes: 64 * 1024 * 1024,
+    memoryBytes: 384 * 1024 * 1024
 });
 
 function parseBudgets(overrides) {
@@ -79,24 +80,28 @@ function parseDwarfSession(buffer, options = {}) {
         hasFilePath: !!options.filePath,
         budgets,
         includeGraph,
-        includeVariables: options.includeVariables !== false
+        includeVariables: options.includeVariables !== false,
+        compactVariables: !!options.compactVariables
     };
 
-    let response = invoke(OP.SESSION_OPEN, { ...baseReq, companionsResolved: false }, packElfAndCompanions(elf));
+    // Pass raw ELF bytes directly on the initial call to avoid a full Buffer.concat copy.
+    let response = invoke(OP.SESSION_OPEN, { ...baseReq, companionsResolved: false, rawElf: true }, elf);
     let companions = [];
 
     if (response.needsCompanions) {
         const loaded = loadCompanions(response.companionRequests || [], options.filePath, budgets.companionBytes);
         companions = loaded.companions;
+        const hasBuffers = loaded.loadedBuffers.length > 0;
         response = invoke(
             OP.SESSION_OPEN,
             {
                 ...baseReq,
                 companionsResolved: true,
+                rawElf: !hasBuffers,
                 companionDiagnostics: loaded.companionDiagnostics,
                 companionBudgetError: loaded.companionBudgetError
             },
-            packElfAndCompanions(elf, loaded.loadedBuffers)
+            hasBuffers ? packElfAndCompanions(elf, loaded.loadedBuffers) : elf
         );
     }
 
