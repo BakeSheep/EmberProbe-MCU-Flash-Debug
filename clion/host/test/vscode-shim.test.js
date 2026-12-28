@@ -17,6 +17,73 @@ const REPO_ROOT = path.resolve(__dirname, "..", "..", "..");
 async function testFileMemento() {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-memento-"));
     try {
+        await scenario("Independent projects merge shared keys and observe other hosts' updates", async () => {
+            const project = (id) =>
+                createExtensionContext({
+                    extensionPath: REPO_ROOT,
+                    storageDir: path.join(dir, id),
+                    globalStorageDir: dir
+                });
+            const a = project("a");
+            const b = project("b");
+            await a.workspaceState.update("local", "a");
+            await b.workspaceState.update("local", "b");
+            assert.strictEqual(project("a").workspaceState.get("local"), "a");
+            assert.strictEqual(b.workspaceState.get("local"), "b");
+            assert.strictEqual(a.globalState.get("local"), undefined);
+            await a.globalState.update("emberprobe.svd.bindings.v1", { a: "hash" });
+            await b.globalState.update("background", false);
+            assert.deepEqual(b.globalState.get("emberprobe.svd.bindings.v1"), { a: "hash" });
+            assert.equal(a.globalState.get("background"), false);
+            const file = path.join(dir, "globalState.json");
+            const { execFile } = require("child_process");
+            const run = require("util").promisify(execFile);
+            await Promise.all(
+                ["x", "y", "z"].map((id) =>
+                    run(process.execPath, [
+                        "-e",
+                        `
+                const store = new (require(process.argv[1]).FileMemento)(process.argv[2], true);
+                (async () => {
+                    for (let i = 0; i < 20; i++) await store.update(process.argv[3] + i, i);
+                })().catch((error) => { console.error(error); process.exitCode = 1; });
+            `,
+                        require.resolve("../state-store"),
+                        file,
+                        id
+                    ])
+                )
+            );
+            assert.equal(project("a").globalState.keys().length, 62);
+            fs.mkdirSync(file + ".lock");
+            fs.writeFileSync(path.join(file + ".lock", "2147483647-dead"), "");
+            await b.globalState.update("background", undefined);
+            assert.equal(fs.existsSync(file + ".lock"), false);
+            assert.equal(a.globalState.get("background"), undefined);
+            await scenario("Waiting for a writer cannot reverse two language changes in one project", async () => {
+                const lock = file + ".lock";
+                const marker = path.join(lock, process.pid + "-abc");
+                fs.mkdirSync(lock);
+                fs.writeFileSync(marker, "");
+                const writer = project("a").globalState;
+                const earlier = writer.update("emberprobe.lang", "en");
+                assert.ok(fs.existsSync(marker));
+                fs.unlinkSync(marker);
+                fs.rmdirSync(lock);
+                const later = writer.update("emberprobe.lang", "zh");
+                await writer.flush();
+                assert.strictEqual(b.globalState.get("emberprobe.lang"), "zh");
+                await Promise.all([earlier, later]);
+            });
+            fs.writeFileSync(file, "broken");
+            await assert.rejects(a.globalState.update("new", 1));
+            assert.equal(fs.readFileSync(file, "utf8"), "broken");
+            fs.unlinkSync(file);
+            await a.globalState.update("recovered", 2);
+            assert.deepStrictEqual(b.globalState.toJSON(), { recovered: 2 });
+            fs.unlinkSync(file);
+            for (const id of ["a", "b"]) fs.rmSync(path.join(dir, id), { recursive: true, force: true });
+        });
         const stateFile = path.join(dir, "state.json");
         const m1 = new FileMemento(stateFile);
         await m1.update("alpha", { nested: [1, 2, 3] });

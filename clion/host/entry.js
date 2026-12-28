@@ -157,6 +157,7 @@ async function main() {
         }
         await webviewHost.stop();
         await vscode.__clion.dispose();
+        await context.globalState.flush();
         uninstallHook();
         rpc.close();
     }

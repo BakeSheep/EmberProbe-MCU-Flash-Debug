@@ -1168,7 +1168,7 @@ function createExtensionContext({ extensionPath, storageDir, globalStorageDir, w
         logUri: Uri.file(path.join(resolvedStorage, "logs")),
         extensionMode: 1,
         workspaceState: new FileMemento(workspaceStateFile || path.join(resolvedStorage, "workspaceState.json")),
-        globalState: new FileMemento(globalStateFile || path.join(resolvedGlobalStorage, "globalState.json")),
+        globalState: new FileMemento(globalStateFile || path.join(resolvedGlobalStorage, "globalState.json"), true),
         extension: {
             id: extensionId,
             extensionPath: resolvedExtensionPath,
