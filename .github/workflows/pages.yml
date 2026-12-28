@@ -17,6 +17,7 @@ on:
         "docs/guide/**",
         "docs/development/website.md",
         "README*.md",
+        "LICENSE",
         "CHANGELOG.md",
         "package.json",
         "package-lock.json",
@@ -37,6 +38,7 @@ on:
         "docs/guide/**",
         "docs/development/website.md",
         "README*.md",
+        "LICENSE",
         "CHANGELOG.md",
         "package.json",
         "package-lock.json",
@@ -68,7 +70,7 @@ jobs:
       - name: Install website verification tools
         run: |
           npm install --prefix "$RUNNER_TEMP/website" --ignore-scripts playwright-core@1.62.1 axe-core@4.14.1
-          node "$RUNNER_TEMP/website/node_modules/playwright-core/cli.js" install --with-deps chromium
+          node "$RUNNER_TEMP/website/node_modules/playwright-core/cli.js" install --with-deps chromium firefox
           python3 -m venv "$RUNNER_TEMP/fonts"
           "$RUNNER_TEMP/fonts/bin/python" -m pip install fonttools==4.61.1 brotli==1.2.1
           sudo apt-get install -y ffmpeg
@@ -83,6 +85,8 @@ jobs:
           node website/capture/check-tour.js
           TOUR_WIDTH=901 TOUR_HEIGHT=700 node website/capture/check-tour.js waveform
           TOUR_WIDTH=1024 TOUR_HEIGHT=768 node website/capture/check-tour.js waveform
+          TOUR_WIDTH=1024 TOUR_HEIGHT=400 node website/capture/check-tour.js waveform
+          TOUR_WIDTH=1024 TOUR_HEIGHT=720 node website/capture/check-tour.js --firefox waveform
       - uses: actions/upload-artifact@v7
         if: failure()
         with:

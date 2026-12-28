@@ -157,7 +157,8 @@ function modeCard(prefix, lang, card, index) {
                 `<div><dt>${featureIcon(["data", "history", "window"][i])}${escape(label)}</dt><dd><strong>${escape(value)}</strong><span>${escape(text)}</span></dd></div>`
         )
         .join("");
-    return `<article class="mode-card mode-${card.kind}" data-reveal style="--i:${index}"><div class="mode-shot shot-frame">${still(prefix, lang, card.shot, card.alt)}</div>
+    const { width, height } = timeline[card.shot][lang];
+    return `<article class="mode-card mode-${card.kind}" data-reveal style="--i:${index};--shot-ratio:${width} / ${height}"><div class="mode-shot shot-frame">${still(prefix, lang, card.shot, card.alt)}</div>
 <div class="mode-copy"><header><h4>${escape(card.name)}</h4><p class="mode-fit">${escape(card.fit)}</p></header><p class="mode-rate"><strong>${escape(card.rate)}</strong><span>${escape(card.rateNote)}</span></p><dl class="mode-facts">${facts}</dl></div></article>`;
 }
 
@@ -321,6 +322,9 @@ function demoPage(lang = "zh") {
         "tourResume",
         "tourPreparing",
         "tourSkip",
+        "tourLocate",
+        "tourBlocked",
+        "tourMissing",
         "tourNext",
         "tourNextChapter",
         "tourChapterDone",

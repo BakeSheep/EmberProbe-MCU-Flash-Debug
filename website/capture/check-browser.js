@@ -88,7 +88,7 @@ async function initial(page, url, lang) {
     await page.waitForFunction(() => document.querySelector(".hero-card img").naturalWidth > 0);
     assert.deepEqual(movies, []);
     await assertHeroLayout(page);
-    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth));
     assert.match(
         await page.locator(".hero-card img").evaluate((img) => img.currentSrc),
         new RegExp("hero-" + lang + "(-narrow)?\\.webp$")
@@ -101,6 +101,72 @@ async function initial(page, url, lang) {
     );
 }
 
+async function rttVisible(page) {
+    await page.evaluate(() => document.fonts.ready);
+    await page.waitForFunction(() => {
+        const header = document.querySelector(".header").getBoundingClientRect();
+        const title = document.querySelector("#rtt h3").getBoundingClientRect();
+        const lead = document.querySelector("#rtt .tool-lead").getBoundingClientRect();
+        return location.hash === "#rtt" && title.top >= header.bottom && lead.bottom <= innerHeight;
+    });
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth));
+}
+
+async function languageAnchors(browser, url, lang) {
+    for (const [width, height] of [
+        [768, 480],
+        [390, 844],
+        [320, 640]
+    ]) {
+        for (const reducedMotion of ["no-preference", "reduce"]) {
+            console.log("RTT", lang, width, height, reducedMotion);
+            const { page, finish } = await open(browser, width, height, {
+                isMobile: true,
+                hasTouch: true,
+                reducedMotion
+            });
+            await page.goto(url);
+            assert(
+                await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)
+            );
+            await page.locator(".contents summary").tap();
+            await page.locator('.contents a[href="#rtt"]').tap();
+            await rttVisible(page);
+            // Hold the two lazy screenshots above RTT until navigation has finished scrolling.
+            const delayed = Promise.withResolvers();
+            await page.route("**/mode-*.webp", async (route) => {
+                await delayed.promise;
+                await route.continue();
+            });
+            await page.locator("[data-language]").tap();
+            await page.waitForURL("**/#rtt", { waitUntil: "domcontentloaded" });
+            assert.notEqual(await page.locator("html").getAttribute("lang"), content[lang].htmlLang);
+            await rttVisible(page);
+            const images = page.locator(".mode-shot img");
+            const reserved = await images.evaluateAll((items) => items.map((image) => image.clientHeight));
+            delayed.resolve();
+            assert.equal(reserved.length, 2);
+            assert(
+                reserved.every((height) => height > 0 && height <= 360),
+                JSON.stringify(reserved)
+            );
+            // Some engines never request lazy images skipped by an instant anchor jump. Force a late decode too.
+            const decoded = await images.evaluateAll((items) =>
+                Promise.all(
+                    items.map(async (image) => {
+                        image.loading = "eager";
+                        await image.decode();
+                        return image.clientHeight;
+                    })
+                )
+            );
+            assert.deepEqual(decoded, reserved);
+            await rttVisible(page);
+            await finish();
+        }
+    }
+}
+
 async function mobile(browser, url, lang) {
     const { page, finish } = await open(browser, 390, 844, { isMobile: true, hasTouch: true, reducedMotion: "reduce" });
     await initial(page, url, lang);
@@ -109,16 +175,8 @@ async function mobile(browser, url, lang) {
     await page.locator(".contents summary").focus();
     await page.keyboard.press("Enter");
     await page.locator('.contents a[href="#rtt"]').click();
-    await page.waitForFunction(
-        () =>
-            location.hash === "#rtt" &&
-            document.querySelector("#rtt").getBoundingClientRect().top >= 56 &&
-            document.querySelector("#rtt").getBoundingClientRect().top < innerHeight
-    );
+    await rttVisible(page);
     assert(!(await page.locator(".contents").evaluate((el) => el.open)));
-    await page.locator("[data-language]").click();
-    await page.waitForURL("**/#rtt");
-    assert.notEqual(await page.locator("html").getAttribute("lang"), content[lang].htmlLang);
     await page.goto(url);
     await install(page, url, lang, true);
     issues += await accessible(page, lang + " mobile install");
@@ -129,7 +187,7 @@ async function mobile(browser, url, lang) {
         assert.equal(page.frames().filter((frame) => frame.url().includes("/editor/")).length, 0);
         assert(await page.locator("#simulation-label").isVisible());
         assert(await page.locator("#mobile-link").isVisible());
-        assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        assert(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth));
     }
     await page.locator("#load-editor").click();
     await page.frameLocator("#demo-editor").locator("#menubar").waitFor({ state: "attached" });
@@ -181,11 +239,18 @@ async function desktop(browser, url, lang) {
 }
 
 async function fallback(browser, url, lang) {
-    const nojs = await open(browser, 390, 844, { javaScriptEnabled: false });
+    const nojs = await open(browser, 390, 844, { javaScriptEnabled: false, reducedMotion: "reduce" });
     const { page } = nojs;
     await page.goto(url);
     assert.equal(await page.locator(".controls:visible").count(), 0);
     assert.equal(await page.locator(".clip-description:visible").count(), 14);
+    await page.locator(".contents summary").click();
+    await page.locator('.contents a[href="#rtt"]').click();
+    await page.waitForURL("**/#rtt");
+    assert((await page.locator(".header").boundingBox()).y < 0);
+    const lead = await page.locator("#rtt .tool-lead").boundingBox();
+    assert(lead.y >= 0 && lead.y + lead.height <= page.viewportSize().height);
+    await page.goto(url);
     await page.locator(".hero-actions .primary").click();
     assert.equal(await page.locator("h1").textContent(), content[lang].installHeading);
     await page.goto(url + "demo/");
@@ -263,6 +328,40 @@ async function skipPrerequisites(browser, base) {
     await finish();
 }
 
+async function tourRecovery(browser, base) {
+    const { page, finish } = await open(browser, 1024, 400);
+    await page.route("**/tour-data.js", (route) => route.abort());
+    await page.goto(base + "en/");
+    await page.locator(".tour-link").click();
+    await page.locator(".tour-unavailable").waitFor();
+    assert.equal(await page.locator(".demo-header button:visible").count(), 0);
+    assert.equal(await page.locator("#mobile-link").evaluate((link) => link.href), base + "en/#config");
+    await page.unroute("**/tour-data.js");
+    await page.getByRole("button", { name: content.en.retry }).click();
+    const buttons = page.locator(".tour-chapter > button");
+    await page.locator("#tour-spot:not([hidden])").waitFor();
+    assert.equal(await buttons.count(), 11);
+    await buttons.nth(4).click();
+    const spot = page.locator("#tour-spot:not([hidden])");
+    await spot.waitFor();
+    const area = page.locator(".editor-scroll");
+    await area.hover();
+    await page.mouse.wheel(0, 650);
+    await page.waitForFunction(() => document.querySelector(".editor-scroll").scrollTop > 200);
+    await spot.waitFor({ state: "hidden" });
+    // Stay away past the old 12 s timeout. The tour must neither steal scroll nor report failure.
+    await page.waitForTimeout(13000);
+    assert(await area.evaluate((el) => el.scrollTop > 200));
+    assert.equal(await page.locator(".tour-actions p:visible").count(), 0);
+    await page.getByRole("button", { name: content.en.tourLocate }).click();
+    await spot.waitFor();
+    const box = await spot.boundingBox();
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await page.frameLocator("#demo-editor").frameLocator("#livewatchFrame").locator("#frequencyPopup").waitFor();
+    await page.locator(".tour-step.done").waitFor();
+    await finish();
+}
+
 async function tour(browser, base) {
     const { page, finish } = await open(browser, 1440, 900);
     await page.addInitScript(() => {
@@ -335,13 +434,14 @@ withSite(async (browser, base) => {
     let issues = 0;
     for (const lang of ["zh", "en"]) {
         const url = base + (lang === "en" ? "en/" : "");
-        for (const check of [mobile, desktop, fallback]) {
+        for (const check of [mobile, languageAnchors, desktop, fallback]) {
             console.log(lang, check.name);
             issues += (await check(browser, url, lang)) || 0;
         }
     }
     console.log("Tour interruption and recovery");
     await skipPrerequisites(browser, base);
+    await tourRecovery(browser, base);
     issues += await tour(browser, base);
     assert.equal(issues, 0, "Accessibility checks failed");
     console.log("Browser paths passed");

@@ -1505,6 +1505,12 @@ body:not(.tour-on) .tour {
 .contents summary {
     cursor: pointer;
 }
+@media (scripting: none) {
+    /* Let the open menu scroll away with the header when no script can close it. */
+    .header {
+        position: relative;
+    }
+}
 .contents > div {
     position: absolute;
     top: 100%;
@@ -2296,7 +2302,7 @@ body:not(.tour-on) .tour {
 }
 .motion .state-index {
     opacity: 0;
-    transform: translateX(18px);
+    transform: translateX(min(18px, var(--gutter)));
     transition:
         opacity 1s var(--ease) 0.45s,
         transform 1s var(--ease) 0.45s;
@@ -2464,7 +2470,10 @@ body:not(.tour-on) .tour {
     .mode-shot {
         height: auto;
     }
+    /* Size the lazy image from the capture dimensions before it decodes. */
     .mode-shot img {
+        width: min(100%, 360px * var(--shot-ratio));
+        aspect-ratio: var(--shot-ratio);
         max-height: 360px;
     }
     .chart-shot .shot-frame {
@@ -2582,8 +2591,17 @@ body:not(.tour-on) .tour {
     padding: 20px;
 }
 .demo-page.tour-unavailable .editor-stage,
-.demo-page.tour-unavailable button {
-    display: none;
+.demo-page.tour-unavailable .demo-header button {
+    display: none !important;
+}
+.tour-unavailable #mobile-link {
+    color: var(--accent-dark);
+    text-decoration: underline;
+    margin-right: 12px;
+}
+.tour-button:disabled {
+    cursor: default;
+    opacity: 0.6;
 }
 .tour-step.skipped {
     color: var(--muted);

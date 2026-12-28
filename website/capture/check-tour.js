@@ -37,6 +37,9 @@ async function spotCenter(page) {
 // Only the thumbs of the history range take input.
 async function drag(page, box, frame, step) {
     const y = box.y + box.height / 2;
+    const timeline = typeof step.target !== "string";
+    const range = frame.locator("#chartFromRange");
+    const before = timeline && (await range.inputValue());
     const from = await frame.evaluate(
         (selector) => {
             const range = document.querySelector(selector);
@@ -48,6 +51,12 @@ async function drag(page, box, frame, step) {
     await page.mouse.down();
     await page.mouse.move(box.x + box.width * (from < 0.5 ? from + 0.5 : from * 0.3), y, { steps: 8 });
     await page.mouse.up();
+    if (timeline) {
+        const dragged = await range.inputValue();
+        assert.notEqual(dragged, before, "Dragging the history thumb did not change the selected time");
+        await range.press("ArrowLeft");
+        assert.notEqual(await range.inputValue(), dragged, "Keyboard history adjustment failed");
+    }
 }
 
 async function unfinished(page) {
@@ -240,15 +249,19 @@ async function walk(browser, url, lang, wanted) {
     return failures;
 }
 
-withSite(async (browser, url) => {
-    const options = process.argv.slice(2);
-    const lang = options.find((option) => option.startsWith("--lang="))?.slice(7);
-    const wanted = options.filter((option) => !option.startsWith("--"));
-    if (wanted.some((id) => !chapters.some((chapter) => chapter.id === id))) throw new Error("Unknown chapter");
-    const failures = [];
-    for (const language of lang ? [lang] : ["zh", "en"]) failures.push(...(await walk(browser, url, language, wanted)));
-    if (failures.length) {
-        console.error(failures.join("\n"));
-        process.exitCode = 1;
-    } else console.log("Tour walked without failures");
-});
+withSite(
+    async (browser, url) => {
+        const options = process.argv.slice(2);
+        const lang = options.find((option) => option.startsWith("--lang="))?.slice(7);
+        const wanted = options.filter((option) => !option.startsWith("--"));
+        if (wanted.some((id) => !chapters.some((chapter) => chapter.id === id))) throw new Error("Unknown chapter");
+        const failures = [];
+        for (const language of lang ? [lang] : ["zh", "en"])
+            failures.push(...(await walk(browser, url, language, wanted)));
+        if (failures.length) {
+            console.error(failures.join("\n"));
+            process.exitCode = 1;
+        } else console.log("Tour walked without failures");
+    },
+    process.argv.includes("--firefox") ? "firefox" : "chromium"
+);

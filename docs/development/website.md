@@ -73,7 +73,7 @@ Logo 在 `website/assets/clients/`，来源版本、品牌说明与 MIT 许可�
 ```sh
 export LIB="$PWD/test-results/website-tools"
 npm install --prefix "$LIB" --ignore-scripts playwright-core@1.62.1 axe-core@4.14.1
-node "$LIB/node_modules/playwright-core/cli.js" install chromium
+node "$LIB/node_modules/playwright-core/cli.js" install chromium firefox
 node website/capture/record.js --preview waveform rtt
 node website/capture/record.js hero waveform agent rtt
 npm run site:build
@@ -105,9 +105,11 @@ npm run site:build
 node website/capture/check-browser.js
 TOUR_SHOTS=test-results/tour node website/capture/check-tour.js
 TOUR_WIDTH=1024 TOUR_HEIGHT=768 node website/capture/check-tour.js waveform
+TOUR_WIDTH=1024 TOUR_HEIGHT=400 node website/capture/check-tour.js waveform
+TOUR_WIDTH=1024 TOUR_HEIGHT=720 node website/capture/check-tour.js --firefox waveform
 ```
 
-`check-tour.js` 从双语首页进入，使用真实鼠标和键盘验证每种语言 11 章、40 步，连续点击下一章，失败时不自动跳过。验证模拟烧录的最终校验结果、无效输入后的变量回读，以及取消、失败、重试后的 CSV 下载事件、表头和样本。模拟器只确认已发起下载，无法确认用户最终保存到磁盘。变更布局后还应按 901、1280、1366、1920 等宽度复查波形步骤。`check-browser.js` 覆盖移动设备、无脚本、视频重试、末章先做、切换语言、连续切章、模拟器失效恢复、键盘和减少动画。安装检查拦截 `vscode:` 请求，未调用外部应用。浏览器需支持 H.264 才能验证成功播放。顶层 axe 扫描不代表共享 Webview 的无障碍状态，变更模拟器后应分别检查各层。
+`check-tour.js` 从双语首页进入，使用真实鼠标和键盘验证每种语言 11 章、40 步，连续点击下一章，失败时不自动跳过。验证模拟烧录的最终校验结果、无效输入后的变量回读，以及取消、失败、重试后的 CSV 下载事件、表头和样本。模拟器只确认已发起下载，无法确认用户最终保存到磁盘。Firefox 也检查时间轴手柄的鼠标拖动和方向键是否改变选中范围。变更布局后还应按 901、1280、1366、1920 等宽度复查波形步骤。`check-browser.js` 覆盖移动设备、无脚本、视频重试、末章先做、切换语言、连续切章、跳步依赖、滚动后重新定位、教程脚本与模拟器加载失败后重试、键盘和减少动画。触屏测试在截图延迟加载前后核对双向切换语言时的 RTT 标题和正文落点。安装检查拦截 `vscode:` 请求，未调用外部应用。浏览器需支持 H.264 才能验证成功播放。顶层 axe 扫描不代表共享 Webview 的无障碍状态，变更模拟器后应分别检查各层。
 
 mockup 支持可选参数 `lang=zh|en` 和 `theme=light|dark`。非法语言回退中文，非法主题沿用原存储值或深色默认值。显式主题不修改已保存偏好。模拟外壳按语言渲染菜单、主要操作与提示。练习数据和示例文件保留原内容。
 

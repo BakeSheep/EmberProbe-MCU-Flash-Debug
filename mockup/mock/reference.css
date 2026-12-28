@@ -52,3 +52,22 @@ body[data-mock-page="sidebar"] button:focus:not(:focus-visible) {
     --vscode-terminal-ansiBrightCyan: #006b77;
     --vscode-terminal-ansiYellow: #865806;
 }
+
+/* Firefox also needs pointer events on the two thumbs above the draggable range fill. */
+body[data-mock-page="livewatch"] .range-timeline input[type="range"]::-moz-range-track {
+    background: transparent;
+}
+body[data-mock-page="livewatch"] .range-timeline input[type="range"]::-moz-range-thumb {
+    box-sizing: border-box;
+    width: 10px;
+    height: 28px;
+    border: 2px solid var(--vscode-editor-background);
+    border-radius: 2px;
+    background: var(--vscode-focusBorder);
+    pointer-events: auto;
+    cursor: ew-resize;
+}
+body[data-mock-page="livewatch"] .range-timeline input[type="range"]:focus-visible::-moz-range-thumb {
+    outline: 2px solid var(--vscode-contrastActiveBorder, var(--vscode-focusBorder));
+    outline-offset: 2px;
+}

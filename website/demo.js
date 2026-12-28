@@ -63,8 +63,9 @@
     element("load-editor").hidden = false;
     if (!chapters.length) {
         document.body.classList.add("tour-unavailable");
-        element("mobile-hint").textContent = c.tourError;
-        element("load-editor").hidden = true;
+        element("mobile-hint").textContent = c.tourMissing;
+        element("load-editor").textContent = c.retry;
+        element("load-editor").addEventListener("click", () => location.reload());
         return;
     }
 
@@ -273,7 +274,6 @@
         const box = target?.isConnected && !target.disabled ? boxOf(target, step) : null;
         spot.hidden = !box || !canHit(target, box, step);
         if (!spot.hidden) {
-            pendingSince = Date.now();
             const width = box.right - box.left + SPOT_PADDING * 2;
             const height = box.bottom - box.top + SPOT_PADDING * 2;
             spot.style.width = `${width}px`;
@@ -306,10 +306,15 @@
     function poll() {
         const step = currentStep();
         if (!step) return;
-        if (Date.now() - pendingSince > 12000 && !document.hidden) return failed(run);
         listen();
         const target = targetOf(step);
-        if (target && spotted !== step) {
+        // Loading has its own deadline in startChapter. Scrolling away or changing a prerequisite
+        // after setup is a local interaction, not a failed simulator.
+        const available = target?.getClientRects().length && !target.disabled;
+        if (available) pendingSince = Date.now();
+        element("tour-blocked").hidden = Date.now() - pendingSince < 2000;
+        element("tour-locate").disabled = !available;
+        if (available && spotted !== step) {
             spotted = step;
             locate(target, step);
         }
@@ -349,6 +354,7 @@
             control.className = primary ? "tour-button primary" : "tour-button";
             control.addEventListener("click", action);
             row.append(control);
+            return control;
         };
         if (state.error) {
             row.append(Object.assign(document.createElement("p"), { textContent: c.tourError }));
@@ -373,6 +379,20 @@
         const step = chapter.steps[state.step];
         if (step.done === "read") button(c.tourNext, true, () => completeStep(step));
         else button(c.tourSkip, false, () => completeStep(step, true));
+        const find = button(c.tourLocate, false, () => {
+            const target = targetOf(step);
+            if (!target || target.disabled) return;
+            locate(target, step);
+            target.focus({ preventScroll: true });
+        });
+        find.id = "tour-locate";
+        find.disabled = true;
+        const hint = document.createElement("p");
+        hint.id = "tour-blocked";
+        hint.setAttribute("role", "status");
+        hint.hidden = true;
+        hint.textContent = c.tourBlocked;
+        row.append(hint);
         return row;
     }
 
