@@ -36,6 +36,7 @@
                     icon="/icons/emberprobe.svg"
                     factoryClass="com.emberprobe.clion.ui.EmberProbeOutputFactory"/>
 
+        <editorTabTitleProvider implementation="com.emberprobe.clion.ui.LiveWatchTabTitleProvider"/>
         <fileEditorProvider implementation="com.emberprobe.clion.ui.LiveWatchFileEditorProvider"/>
     </extensions>
 

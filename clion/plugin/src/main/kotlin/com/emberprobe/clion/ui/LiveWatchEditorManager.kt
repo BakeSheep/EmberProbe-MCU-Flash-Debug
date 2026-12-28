@@ -10,6 +10,7 @@ import com.intellij.openapi.fileEditor.FileEditorManagerListener
 import com.intellij.openapi.fileEditor.FileEditorPolicy
 import com.intellij.openapi.fileEditor.FileEditorProvider
 import com.intellij.openapi.fileEditor.FileEditorState
+import com.intellij.openapi.fileEditor.impl.EditorTabTitleProvider
 import com.intellij.openapi.fileTypes.FileType
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
@@ -38,7 +39,13 @@ class LiveWatchVirtualFile(
         isWritable = false
     }
 
-    var panelTitle: String = initialTitle
+    @Volatile var panelTitle: String = initialTitle
+}
+
+// CLion reads tab labels independently of FileEditor.getName().
+class LiveWatchTabTitleProvider : EditorTabTitleProvider {
+    override fun getEditorTabTitle(project: Project, file: VirtualFile): String? =
+        (file as? LiveWatchVirtualFile)?.panelTitle
 }
 
 class LiveWatchFileEditor(
