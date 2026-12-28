@@ -5,11 +5,16 @@
 //
 // A step highlights `target` (a selector, or a function of the frame's document) inside `frame`: "sidebar" by
 // default, "chart" for the waveform panel or "shell" for the editor around them. `done` says what completes it:
-// "click", "input", "enter", "hover", "read" (the visitor presses Next) or a function polled with the environment
-// from website/demo.js. `after` runs once the step is complete.
+// "click", "input", "hover", "read" (the visitor presses Next) or a function polled with the environment
+// from website/demo.js. `after` runs once the step is complete. `retry` can return the step to resume after
+// a cancellation. Chapter request/reply handlers observe only this editor's mock host messages.
 // Selectors match the ones in website/capture/scenes.js and website/capture/check-tour.js walks them all.
 (() => {
     const command = (name) => `[data-command="mcu-vscode.${name}"]`;
+    const rpmValue = (env) => env.sidebar.querySelector('.value-number[data-value-name="g_target_rpm"]');
+    const flashSummary = (env) => env.shell.querySelector("#terminalBody .ok ~ .ok");
+    const exportOpen = (env) => !env.chart.getElementById("exportOverlay").classList.contains("hidden");
+    const exported = (env) => env.csv?.result?.ok && env.csv.result.rowCount > 0;
     const BREAKPOINT_LINE = 103;
     const gutterLine = `#gutter .gutter-line[data-line="${BREAKPOINT_LINE}"]`;
 
@@ -98,6 +103,14 @@
         {
             id: "flash",
             title: { zh: "烧录", en: "Flash" },
+            request(env, frame, message) {
+                if (frame === "sidebar" && message.type === "executeCommand" && message.cmd === "mcu-vscode.download")
+                    env.flash = "pending";
+            },
+            reply(env, frame, message) {
+                if (frame !== "sidebar" || env.flash !== "pending" || message.cmd !== "mcu-vscode.download") return;
+                if (message.type === "commandSuccess" || message.type === "commandError") env.flash = message.type;
+            },
             setup(env) {
                 openSections(env, ["flashDebugSection"]);
             },
@@ -112,10 +125,12 @@
                     frame: "shell",
                     requires: [0],
                     target: "#terminalBody",
-                    done: (env) =>
-                        /(Flash 容量|Flash size) 1024 kbytes/.test(
-                            env.shell.getElementById("terminalBody").textContent
-                        ),
+                    retry: (env) => (env.flash === "commandError" ? 0 : undefined),
+                    done: (env) => env.flash === "commandSuccess" && flashSummary(env),
+                    after(env) {
+                        // The final summary can scroll the verified line out of a short terminal.
+                        flashSummary(env).scrollIntoView({ block: "center", inline: "nearest" });
+                    },
                     zh: ["查看终端输出", "终端依次输出连接信息、写入和校验结果。校验通过后复位目标。"],
                     en: [
                         "Follow the terminal",
@@ -148,7 +163,7 @@
                 },
                 {
                     frame: "shell",
-                    requires: [1],
+                    requires: [0, 1],
                     target: "#dbgContinue:has(.codicon-debug-continue)",
                     done: "click",
                     zh: ["继续运行", "目标运行到刚才设置的断点。"],
@@ -192,6 +207,17 @@
         {
             id: "variables",
             title: { zh: "变量读写", en: "Read and write variables" },
+            request(env, frame, message) {
+                if (frame === "sidebar" && message.type === "writeVariable" && message.name === "g_target_rpm") {
+                    env.writeSeq = message.seq;
+                    env.written = false;
+                }
+            },
+            reply(env, frame, message) {
+                if (frame !== "sidebar" || message.type !== "writeResult" || message.name !== "g_target_rpm") return;
+                if (env.writeSeq != null && message.seq === env.writeSeq)
+                    env.written = message.ok && message.value === 2400;
+            },
             setup(env) {
                 openSections(env, ["liveValuesSection", "variableBrowser"]);
                 reveal(env, "liveValuesSection");
@@ -237,9 +263,12 @@
                     en: ["Start sampling", "The sidebar targets 20 Hz and slows under load."]
                 },
                 {
-                    requires: [2],
+                    requires: [1, 2, 3],
                     target: '.write-row[data-reorder-key="g_target_rpm"] .write-input',
-                    done: "enter",
+                    done: (env) => env.written && rpmValue(env)?.textContent === "2400",
+                    after(env) {
+                        rpmValue(env).scrollIntoView({ block: "center", inline: "nearest" });
+                    },
                     zh: ["写入新值", "输入 2400 后按 Enter，写入后自动回读校验。"],
                     en: [
                         "Write a new value",
@@ -252,6 +281,14 @@
             id: "waveform",
             title: { zh: "波形与历史", en: "Waveforms and history" },
             query: "&unlimited=1",
+            request(env, frame, message) {
+                if (frame !== "chart") return;
+                if (message.type === "samplingArchiveInfo" && message.openExport) env.csv = null;
+                if (message.type === "exportCsv" && !message.spectrum) env.csv = {};
+            },
+            reply(env, frame, message) {
+                if (frame === "chart" && message.type === "exportCsvResult" && env.csv) env.csv.result = message;
+            },
             async setup(env) {
                 openSections(env, ["liveValuesSection"]);
                 // Leave room for the complete export dialog on short displays.
@@ -323,7 +360,7 @@
                 {
                     frame: "chart",
                     target: "#export",
-                    done: "click",
+                    done: (env) => env.csv || exportOpen(env),
                     zh: ["打开导出", "选择变量和时间范围。"],
                     en: ["Open the export", "Choose the variables and the time range."]
                 },
@@ -331,11 +368,29 @@
                     frame: "chart",
                     requires: [4],
                     target: "#exportApply",
-                    done: "click",
+                    retry: (env) => (!env.csv && !exportOpen(env) ? 4 : undefined),
+                    done: (env) => Boolean(env.csv),
                     zh: ["导出 CSV", "退出前请导出本次会话的采样点。退出时会删除临时归档。"],
                     en: [
                         "Export the CSV",
                         "Export this session’s samples before exiting. Temporary archives are deleted on exit."
+                    ]
+                },
+                {
+                    frame: "shell",
+                    requires: [5],
+                    target: "#quickInputOk",
+                    retry(env) {
+                        if (env.csv?.result && !exported(env)) {
+                            env.csv = null;
+                            return 4;
+                        }
+                    },
+                    done: exported,
+                    zh: ["确认文件名", "点击“确定”发起 CSV 下载。取消或失败后可重新导出。"],
+                    en: [
+                        "Confirm the file name",
+                        "Click OK to request a CSV download. If cancelled or unsuccessful, export again."
                     ]
                 }
             ]

@@ -4,6 +4,8 @@
 // Needs `node website/build.js` first and the same LIB as record.js:
 //   LIB=<dir with node_modules/playwright-core> node website/capture/check-tour.js [--lang=zh|en] [chapter...]
 const path = require("path");
+const assert = require("node:assert/strict");
+const fs = require("node:fs/promises");
 const { withSite } = require("./browser");
 const { chapters } = require("../tour-data");
 
@@ -48,8 +50,124 @@ async function drag(page, box, frame, step) {
     await page.mouse.up();
 }
 
+async function unfinished(page) {
+    assert.equal(await page.locator(".tour-chapter.current.done, .tour-actions .primary").count(), 0);
+}
+
+async function inView(page, locator) {
+    const box = await locator.boundingBox();
+    const stage = await page.locator("#editor-stage").boundingBox();
+    assert(box && box.y >= stage.y && box.y + box.height <= stage.y + stage.height, JSON.stringify(box));
+    assert(box.x >= stage.x && box.x + box.width <= stage.x + stage.width, JSON.stringify(box));
+    await locator.click({ trial: true });
+}
+
+async function flash(page, shell) {
+    const output = shell.locator("#terminalBody");
+    await output.getByText(/开始写入固件|Writing firmware/).waitFor();
+    await unfinished(page);
+    await output.getByText(/开始校验固件|Verifying firmware/).waitFor();
+    await unfinished(page);
+    await page.locator(".tour-chapter.current.done").waitFor();
+    assert.match(
+        await output.innerText(),
+        /固件校验通过[\s\S]*正在复位目标芯片|Firmware verified[\s\S]*Resetting target/
+    );
+    await inView(page, output.getByText(/固件下载并校验成功|Firmware downloaded and verified/));
+}
+
+async function write(page, input, sidebar) {
+    const readback = sidebar.locator('.value-number[data-value-name="g_target_rpm"]');
+    for (const [text, value] of [
+        ["abc", "1500"],
+        ["", "1500"],
+        ["1800", "1800"],
+        ["2400", "2400"]
+    ]) {
+        await input.fill(text);
+        await input.press("Enter");
+        await sidebar.waitForFunction(
+            ([selector, expected]) =>
+                document.querySelector(selector).value === expected &&
+                document.querySelector('.value-number[data-value-name="g_target_rpm"]').textContent === expected,
+            ['.write-row[data-reorder-key="g_target_rpm"] .write-input', value]
+        );
+        if (value !== "2400") {
+            // Give the polling tour a chance to (incorrectly) advance after each invalid attempt.
+            await page.waitForTimeout(350);
+            await unfinished(page);
+        }
+    }
+    await page.locator(".tour-chapter.current.done").waitFor();
+    assert.equal(await readback.innerText(), "2400");
+    await inView(page, readback);
+}
+
+async function exportSamples(page, shell) {
+    const downloads = [];
+    page.on("download", (file) => downloads.push(file));
+    const confirm = shell.locator("#quickInputOk");
+    const chart = frameOf(page, { frame: "chart" });
+    const clickSpot = async () => {
+        const { x, y } = await spotCenter(page);
+        await page.mouse.click(x, y);
+    };
+    for (const attempt of ["cancel", "failure", "download"]) {
+        await confirm.waitFor();
+        await spotCenter(page);
+        await inView(page, confirm);
+        await unfinished(page);
+        assert.equal(downloads.length, 0);
+        if (attempt === "download") break;
+        if (attempt === "cancel") await page.keyboard.press("Escape");
+        else {
+            // Fail one CSV Blob URL creation at the browser boundary. No simulated success event.
+            await shell.evaluate(() => {
+                const create = URL.createObjectURL;
+                URL.createObjectURL = function (blob) {
+                    if (!blob.type.startsWith("text/csv")) return create.call(URL, blob);
+                    URL.createObjectURL = create;
+                    throw new Error("CSV unavailable");
+                };
+            });
+            await clickSpot();
+        }
+        await confirm.waitFor({ state: "hidden" });
+        await page.waitForFunction(() => document.querySelectorAll(".tour-step.done").length === 4);
+        await unfinished(page);
+        await clickSpot();
+        await chart.locator("#exportApply").waitFor();
+        await page.waitForFunction(() => document.querySelectorAll(".tour-step.done").length === 5);
+        await clickSpot();
+    }
+    await shell.locator("#quickInputText").fill("samples");
+    const [download] = await Promise.all([page.waitForEvent("download"), clickSpot()]);
+    assert.equal(download.suggestedFilename(), "samples.csv");
+    const csv = await fs.readFile(await download.path(), "utf8");
+    const [header, ...samples] = csv
+        .replace(/^\uFEFF/, "")
+        .trim()
+        .split(/\r?\n/);
+    assert.equal(header, "time,g_sensor_temp,g_motor_rpm,g_bus_voltage");
+    assert(
+        samples.length > 0 &&
+            samples.some((line) => {
+                const cells = line.split(",");
+                return (
+                    cells.length === 4 &&
+                    cells[0] &&
+                    cells.slice(1).every((cell) => cell && Number.isFinite(Number(cell)))
+                );
+            }),
+        samples[0]
+    );
+    assert.equal(downloads.length, 1);
+    console.log("CSV download verified:", samples.length, "samples");
+}
+
 async function perform(page, step) {
-    if (typeof step.done === "function" && String(step.target) !== "#varSearch") return;
+    if (step.target === "#terminalBody") return flash(page, frameOf(page, step));
+    if (step.target === "#quickInputOk") return exportSamples(page, frameOf(page, step));
     const { x, y, box } = await spotCenter(page);
     if (step.done === "read") return page.locator(".tour-button.primary").click();
     if (step.done === "hover") {
@@ -63,17 +181,17 @@ async function perform(page, step) {
         return drag(page, box, frame, step);
     }
     await page.mouse.click(x, y);
-    if (typeof step.done === "function") return page.keyboard.type("target", { delay: 20 });
-    if (step.done === "enter") {
-        await page.keyboard.press("Control+a");
-        await page.keyboard.type("2400");
-        await page.keyboard.press("Enter");
+    if (step.target === "#varSearch") return page.keyboard.type("target", { delay: 20 });
+    if (String(step.target).endsWith(".write-input")) {
+        const sidebar = frameOf(page, step);
+        await write(page, sidebar.locator(step.target), sidebar);
     }
 }
 
 async function walk(browser, url, lang, wanted) {
     const context = await browser.newContext({ viewport: { width, height }, acceptDownloads: true });
     const page = await context.newPage();
+    page.setDefaultTimeout(STEP_TIMEOUT);
     const failures = [];
     page.on("pageerror", (error) => failures.push(error.message));
     page.on("console", (message) => {
@@ -85,7 +203,11 @@ async function walk(browser, url, lang, wanted) {
     let completed = 0;
     for (const [index, chapter] of chapters.entries()) {
         if (wanted.length && !wanted.includes(chapter.id)) continue;
-        if (index > 0) await page.locator(".tour-chapter").nth(index).locator("button").first().click();
+        if (index > 0) {
+            if (wanted.length || failures.length) await page.locator(".tour-chapter > button").nth(index).click();
+            else await page.locator(".tour-actions .primary").click();
+        }
+        await page.locator(".tour-chapter").nth(index).locator('[aria-current="step"]').waitFor();
         await page.waitForFunction(() => !document.body.classList.contains("tour-preparing"), null, { timeout: 30000 });
         await page.waitForSelector(".tour-actions", { timeout: 30000 });
         for (const [position, step] of chapter.steps.entries()) {
@@ -112,8 +234,8 @@ async function walk(browser, url, lang, wanted) {
         if (await page.locator(".tour-step.skipped").count()) failures.push(`${lang} ${chapter.id}: skipped a step`);
         console.log(`${lang} ${chapter.id}: ${completed} steps completed so far`);
     }
-    if (!wanted.length && (chapters.length !== 11 || completed !== 39))
-        failures.push(`${lang}: expected 11 chapters with 39 steps`);
+    if (!wanted.length && (chapters.length !== 11 || completed !== 40))
+        failures.push(`${lang}: expected 11 chapters with 40 steps`);
     await context.close();
     return failures;
 }

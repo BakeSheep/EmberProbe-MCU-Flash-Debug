@@ -221,6 +221,48 @@ async function fallback(browser, url, lang) {
     await check.finish();
 }
 
+async function skipPrerequisites(browser, base) {
+    const { page, finish } = await open(browser, 1024, 400);
+    await page.goto(base + "en/");
+    await page.locator(".tour-link").click();
+    const chapter = page.locator(".tour-chapter > button");
+    const shell = page.frameLocator("#demo-editor");
+    const sidebar = shell.frameLocator("#sidebarFrame");
+    const skip = page.getByRole("button", { name: content.en.tourSkip });
+    const current = page.locator(".tour-step.current strong");
+    await chapter.nth(2).click();
+    await skip.click();
+    await sidebar.locator('[data-command="mcu-vscode.debug"]').click();
+    await shell.locator("#dbgStop:enabled").waitFor();
+    assert.equal(await current.innerText(), "Stop");
+    assert.equal(await page.locator(".tour-step.skipped").count(), 3);
+    await shell.locator("#dbgStop").click();
+    await current.filter({ hasText: "Debug Without Reset" }).waitFor();
+    await sidebar.locator('[data-command="mcu-vscode.attachDebug"]').click();
+    await page.locator(".tour-chapter.current.done").waitFor();
+    assert.equal(await page.locator(".tour-chapter.current .number").innerText(), "–");
+    await page.locator(".tour-actions .primary").click();
+    await page.locator("#tour-spot:not([hidden])").waitFor();
+    await sidebar.locator("#varSearch").fill("target");
+    await page.locator(".tour-step.done").waitFor();
+    for (const kind of ["watch", "write"]) {
+        await sidebar.locator(`.av-${kind}[data-selection-name="g_target_rpm"]`).click();
+        await page
+            .locator(".tour-step.done")
+            .nth(kind === "watch" ? 1 : 2)
+            .waitFor();
+    }
+    await skip.click();
+    await page.locator(".tour-chapter.current.done").waitFor();
+    assert.equal(await page.locator(".tour-step.skipped").count(), 2);
+    assert.equal(await page.locator(".tour-chapter.current .number").innerText(), "–");
+    assert(await sidebar.locator('.write-row[data-reorder-key="g_target_rpm"] .write-input').isDisabled());
+    await page.locator(".tour-actions .primary").click();
+    await page.locator("#tour-spot:not([hidden])").waitFor();
+    assert.equal(await chapter.nth(4).getAttribute("aria-current"), "step");
+    await finish();
+}
+
 async function tour(browser, base) {
     const { page, finish } = await open(browser, 1440, 900);
     await page.addInitScript(() => {
@@ -299,6 +341,7 @@ withSite(async (browser, base) => {
         }
     }
     console.log("Tour interruption and recovery");
+    await skipPrerequisites(browser, base);
     issues += await tour(browser, base);
     assert.equal(issues, 0, "Accessibility checks failed");
     console.log("Browser paths passed");

@@ -182,13 +182,12 @@
     function handleInput(event) {
         const step = currentStep();
         if (!step || typeof step.done !== "string") return;
-        const wanted = { click: ["click"], input: ["input", "change"], enter: ["keydown"], hover: ["mouseover"] };
+        const wanted = { click: ["click"], input: ["input", "change"], hover: ["mouseover"] };
         const sliderKey =
             step.target === "#frequencyPreset" &&
             event.type === "keydown" &&
             /^(Arrow(Left|Right|Up|Down)|Home|End|PageUp|PageDown)$/.test(event.key);
         if (!sliderKey && !wanted[step.done]?.includes(event.type)) return;
-        if (step.done === "enter" && event.key !== "Enter") return;
         const target = targetOf(step);
         if (!target || event.target.ownerDocument !== target.ownerDocument || !target.contains(event.target)) return;
         // After the page's own handlers: a click may replace the very element the step was highlighting.
@@ -196,6 +195,23 @@
         setTimeout(() => {
             if (token === run && currentStep() === step) completeStep(step);
         });
+    }
+
+    // Observe the mock's existing requests and replies only in the current editor. An old chapter's
+    // pending writes, flash and downloads must never count towards a new attempt.
+    function observeHost(current, chapter) {
+        const shell = current.shell.defaultView;
+        for (const name of ["sidebar", "chart"]) {
+            const child = current[name].defaultView;
+            shell.addEventListener("message", ({ source, data }) => {
+                if (env !== current || source !== child || !data?.__emberprobeMock || !data.message) return;
+                chapter.request?.(current, name, data.message);
+            });
+            child.addEventListener("message", ({ source, data }) => {
+                if (env !== current || source !== shell || !data) return;
+                chapter.reply?.(current, name, data);
+            });
+        }
     }
 
     function listen() {
@@ -267,6 +283,26 @@
         if (state.active && !state.error) animation = requestAnimationFrame(placeSpot);
     }
 
+    function locate(target, step) {
+        target.scrollIntoView({ block: "center", inline: "nearest" });
+        // A fixed overlay (notably the file name prompt) doesn't scroll its outer iframe into view.
+        const scroll = frame().parentElement;
+        const view = scroll.getBoundingClientRect();
+        const outer = frame().getBoundingClientRect();
+        const box = target.getBoundingClientRect();
+        let x = outer.left + box.left + box.width / 2;
+        let y = outer.top + box.top + box.height / 2;
+        if (step.frame !== "shell") {
+            const inner = target.ownerDocument.defaultView.frameElement.getBoundingClientRect();
+            x += inner.left;
+            y += inner.top;
+        }
+        if (x - box.width / 2 < view.left || x + box.width / 2 > view.right)
+            scroll.scrollLeft += x - view.left - view.width / 2;
+        if (y - box.height / 2 < view.top || y + box.height / 2 > view.bottom)
+            scroll.scrollTop += y - view.top - view.height / 2;
+    }
+
     function poll() {
         const step = currentStep();
         if (!step) return;
@@ -275,9 +311,16 @@
         const target = targetOf(step);
         if (target && spotted !== step) {
             spotted = step;
-            target.scrollIntoView({ block: "center", inline: "nearest" });
+            locate(target, step);
         }
-        if (typeof step.done === "function" && step.done(env)) completeStep(step);
+        const retry = step.retry?.(env);
+        if (retry !== undefined) {
+            state.step = retry;
+            spotted = null;
+            pendingSince = Date.now();
+            element("tour-spot").hidden = true;
+            draw(true);
+        } else if (typeof step.done === "function" && step.done(env)) completeStep(step);
     }
 
     function stepRow(step, index) {
@@ -390,6 +433,8 @@
         const chapter = chapters[index];
         Object.assign(state, { chapter: index, step: 0, active: true, error: false, preparing: true, settling: false });
         state.skipped.clear();
+        state.done.delete(index);
+        state.partial.delete(index);
         draw();
         replaceFrame(source(chapter));
         env = environment(token);
@@ -409,6 +454,7 @@
                 await current.sleep(POLL);
             });
             if (token !== run) return;
+            if (chapter.request || chapter.reply) observeHost(env, chapter);
             state.preparing = false;
             pendingSince = Date.now();
             draw(true);
