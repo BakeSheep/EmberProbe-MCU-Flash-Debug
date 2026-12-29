@@ -543,6 +543,283 @@ async function run() {
         rtResolver.close();
     });
 
+    await scenario(
+        "Enforce soft memory budget rollback, targeted local hydration, functionNames filtering, and structured OOM errors",
+        () => {
+            const { loadModule } = require("./helpers/load-module");
+            const { decodeSessionSummaryBinary } = require("../src/elfWasm");
+
+            // 1. Soft memory_bytes budget rolls back the offending CU atomically to DWARF_PARTIAL(budget: "memory").
+            const baseAbbrev = Buffer.from([
+                1,
+                0x11,
+                1,
+                0,
+                0, // CU
+                2,
+                0x24,
+                0,
+                0x03,
+                0x08,
+                0x0b,
+                0x0b,
+                0x3e,
+                0x0b,
+                0,
+                0, // base type
+                0
+            ]);
+            const makeBaseCu = (count, prefix) => {
+                const chunks = [Buffer.from([1])];
+                for (let i = 0; i < count; i++) {
+                    chunks.push(
+                        Buffer.from([2]),
+                        Buffer.from(`${prefix}_type_${i}_padding_name\0`),
+                        Buffer.from([4, 5])
+                    );
+                }
+                chunks.push(Buffer.from([0]));
+                const body = Buffer.concat(chunks);
+                const cu = Buffer.alloc(11 + body.length);
+                cu.writeUInt32LE(7 + body.length, 0);
+                cu.writeUInt16LE(4, 4);
+                cu.writeUInt32LE(0, 6);
+                cu[10] = 4;
+                body.copy(cu, 11);
+                return cu;
+            };
+            const memElf = buildDwarfElf(Buffer.concat([makeBaseCu(16, "cu0"), makeBaseCu(450, "cu1")]), baseAbbrev);
+            const memParsed = parseDwarfInternal(memElf, { budgets: { memoryBytes: 16 * 1024 } });
+            assert.strictEqual(memParsed.partial?.budget, "memory");
+            assert.strictEqual(memParsed.partial?.loadedUnits, 1);
+            assert.strictEqual(memParsed.partial?.droppedUnits, 1);
+            assert.ok(memParsed.diagnostics.some((d) => d.code === "DWARF_PARTIAL"));
+
+            // 2. Targeted CU hydration keeps referenced locals without retaining unreferenced locals or subprogram template params.
+            const hydAbbrev = Buffer.from([
+                1,
+                0x11,
+                1,
+                0,
+                0, // CU
+                2,
+                0x2e,
+                1,
+                0x03,
+                0x08,
+                0x6e,
+                0x08,
+                0,
+                0, // subprogram (name, linkage_name)
+                3,
+                0x34,
+                0,
+                0x03,
+                0x08,
+                0,
+                0, // local var (no static location)
+                4,
+                0x2f,
+                0,
+                0x03,
+                0x08,
+                0,
+                0, // template_type_parameter under subprogram
+                5,
+                0x34,
+                0,
+                0x31,
+                0x13,
+                0x02,
+                0x18,
+                0,
+                0, // static var with DW_AT_abstract_origin (ref4)
+                0
+            ]);
+            const hydChunks = [Buffer.from([1])];
+            hydChunks.push(Buffer.from([2]), Buffer.from("fn0\0"), Buffer.from("_Z3fn0v\0"));
+            const refOriginOffset = 11 + Buffer.concat(hydChunks).length;
+            hydChunks.push(Buffer.from([3]), Buffer.from("needed_local\0"));
+            for (let i = 0; i < 15; i++) {
+                hydChunks.push(Buffer.from([3]), Buffer.from(`unused_local_${i}\0`));
+                hydChunks.push(Buffer.from([4]), Buffer.from(`T${i}\0`));
+            }
+            hydChunks.push(Buffer.from([0])); // end fn0
+            hydChunks.push(Buffer.from([2]), Buffer.from("fn1\0"), Buffer.from("_Z3fn1v\0"));
+            for (let i = 0; i < 15; i++) {
+                hydChunks.push(Buffer.from([3]), Buffer.from(`other_local_${i}\0`));
+            }
+            hydChunks.push(Buffer.from([0])); // end fn1
+            const ref4 = Buffer.alloc(4);
+            ref4.writeUInt32LE(refOriginOffset, 0);
+            hydChunks.push(Buffer.from([5]), ref4, Buffer.from([5, 0x03, 0x00, 0x00, 0x00, 0x20]));
+            hydChunks.push(Buffer.from([0])); // end CU
+            const hydBody = Buffer.concat(hydChunks);
+            const hydCu = Buffer.alloc(11 + hydBody.length);
+            hydCu.writeUInt32LE(7 + hydBody.length, 0);
+            hydCu.writeUInt16LE(4, 4);
+            hydCu.writeUInt32LE(0, 6);
+            hydCu[10] = 4;
+            hydBody.copy(hydCu, 11);
+            const hydElf = buildDwarfElf(hydCu, hydAbbrev);
+            const hydParsed = parseDwarfInternal(hydElf);
+            assert.deepStrictEqual(
+                hydParsed.variables.map((v) => v.name),
+                ["needed_local"]
+            );
+            const dieNames = [...hydParsed.dies.values()].map((d) => d.name).filter(Boolean);
+            assert.ok(dieNames.includes("needed_local"));
+            assert.ok(!dieNames.includes("unused_local_0"), "unreferenced locals must stay pruned");
+            assert.ok(!dieNames.includes("other_local_0"), "locals in other subprograms must stay pruned");
+            assert.ok(!dieNames.includes("T0"), "template type params inside subprograms must stay pruned");
+
+            // 3. OP.SESSION_BIND_SUMMARIZE filters subprogram displayNames when functionNames is supplied.
+            const openResp = invoke(OP.SESSION_OPEN, { rawElf: true, includeVariables: false }, hydElf);
+            try {
+                assert.deepStrictEqual(openResp.subprograms, [], "LiteResp never dumps subprograms");
+                const filtered = decodeSessionSummaryBinary(
+                    invoke(OP.SESSION_BIND_SUMMARIZE, {
+                        sessionId: openResp.sessionId,
+                        initResolvers: false,
+                        functionNames: ["_Z3fn0v"]
+                    })
+                );
+                const dispMap = new Map(filtered.displayNames);
+                assert.strictEqual(dispMap.get("_Z3fn0v"), "fn0");
+                assert.strictEqual(dispMap.has("_Z3fn1v"), false);
+            } finally {
+                invoke(OP.SESSION_CLOSE, { sessionId: openResp.sessionId });
+            }
+
+            // 4. Structured DWARF_BUDGET_EXCEEDED on ep_alloc OOM and high-memory WebAssembly.RuntimeError trap,
+            // while non-OOM low-memory traps (e.g. memory access out of bounds) keep their RuntimeError identity.
+            const origInstance = WebAssembly.Instance;
+            try {
+                let trapMode = "alloc";
+                let memBytes = 400 * 1024 * 1024;
+                WebAssembly.Instance = function MockInstance(mod, imports) {
+                    const real = new origInstance(mod, imports);
+                    return {
+                        exports: {
+                            ...real.exports,
+                            memory: {
+                                get buffer() {
+                                    return { byteLength: memBytes };
+                                }
+                            },
+                            ep_alloc: (len) => (trapMode === "alloc" ? 0 : real.exports.ep_alloc(len)),
+                            ep_invoke: () => {
+                                if (trapMode === "oob") {
+                                    throw new WebAssembly.RuntimeError("memory access out of bounds");
+                                }
+                                if (trapMode === "oom_msg") {
+                                    throw new WebAssembly.RuntimeError("out of memory");
+                                }
+                                if (trapMode === "hex_timeout") {
+                                    throw Object.assign(new Error("Script execution timed out."), {
+                                        code: "ERR_SCRIPT_EXECUTION_TIMEOUT"
+                                    });
+                                }
+                                throw new WebAssembly.RuntimeError("unreachable");
+                            }
+                        }
+                    };
+                };
+                const oomBridge = loadModule("src/elfWasm.js");
+                assert.throws(() => oomBridge.invoke(OP.ELF_HEADER, null, Buffer.alloc(52)), {
+                    code: "DWARF_BUDGET_EXCEEDED",
+                    wasmOom: true
+                });
+                trapMode = "trap";
+                assert.throws(() => oomBridge.invoke(OP.ELF_HEADER, null, Buffer.alloc(0)), {
+                    code: "DWARF_BUDGET_EXCEEDED",
+                    wasmOom: true,
+                    wasmTrapped: true
+                });
+                memBytes = 2 * 1024 * 1024;
+                trapMode = "oob";
+                assert.throws(
+                    () => oomBridge.invoke(OP.ELF_HEADER, null, Buffer.alloc(0)),
+                    (err) =>
+                        err instanceof WebAssembly.RuntimeError &&
+                        err.message === "memory access out of bounds" &&
+                        err.wasmTrapped === true &&
+                        !err.wasmOom &&
+                        err.code !== "DWARF_BUDGET_EXCEEDED"
+                );
+                trapMode = "oom_msg";
+                assert.throws(() => oomBridge.invoke(OP.ELF_HEADER, null, Buffer.alloc(0)), {
+                    code: "DWARF_BUDGET_EXCEEDED",
+                    wasmOom: true,
+                    wasmTrapped: true
+                });
+                trapMode = "hex_timeout";
+                assert.throws(() => oomBridge.invoke(OP.HEX_RANGES, null, Buffer.alloc(0)), {
+                    code: "HEX_BUDGET_EXCEEDED",
+                    wasmTrapped: true
+                });
+            } finally {
+                WebAssembly.Instance = origInstance;
+            }
+        }
+    );
+
+    await scenario("Release idle memory after failed opens without closing unrelated sessions", () => {
+        const { loadModule } = require("./helpers/load-module");
+        const bridge = loadModule("src/elfWasm.js");
+        const elf = buildDwarfElf(Buffer.alloc(1024), Buffer.alloc(12), { compress: true });
+        const padded = Buffer.alloc(34 * 1024 * 1024);
+        elf.copy(padded);
+        const failOpen = () => bridge.invoke(OP.SESSION_OPEN, { rawElf: true, budgets: { sectionBytes: 512 } }, padded);
+        assert.throws(failOpen, { code: "DWARF_BUDGET_EXCEEDED" });
+        assert.strictEqual(bridge.currentMemoryByteLength(), 0);
+        const { sessionId } = bridge.invoke(OP.SESSION_OPEN, { rawElf: true }, elf);
+        try {
+            assert.throws(failOpen, { code: "DWARF_BUDGET_EXCEEDED" });
+            bridge.invoke(OP.SESSION_CLOSE, { sessionId: sessionId + 1 });
+            assert.ok(bridge.currentMemoryByteLength() > 32 * 1024 * 1024);
+            bridge.invoke(OP.SESSION_BIND_SUMMARIZE, { sessionId });
+        } finally {
+            bridge.invoke(OP.SESSION_CLOSE, { sessionId });
+        }
+        assert.strictEqual(bridge.currentMemoryByteLength(), 0);
+    });
+
+    await scenario("Share same-root runtime layouts while isolating different roots and mutable members", () => {
+        const { fixture, base, pointer, member, composite, variable } = require("./helpers/dwarf-tree");
+        const { decodeAllLayoutsBinary } = require("../src/elfWasm");
+        const { buffer } = fixture([
+            [
+                base("int"),
+                pointer("ptr", "int"),
+                composite("foo", "Foo", 4, [member("field", "p", "ptr", 0)]),
+                composite("bar", "Bar", 4, [member("other", "q", "ptr", 0)]),
+                ...Array.from({ length: 800 }, (_, i) => variable("foo" + i, "foo", 0x20000000 + i * 4)),
+                variable("bar", "bar", 0x20010000),
+                variable("p1", "ptr", 0x20010004),
+                variable("p2", "ptr", 0x20010008)
+            ]
+        ]);
+        const { sessionId } = invoke(OP.SESSION_OPEN, { rawElf: true, includeVariables: false }, buffer);
+        try {
+            const wire = invoke(OP.SESSION_ALL_LAYOUTS, { sessionId, includeRuntime: true });
+            const meta = JSON.parse(wire.toString("utf8", 8, 8 + wire.readUInt32LE(0)));
+            assert.strictEqual(meta.layouts.length, 3);
+            const { layouts } = decodeAllLayoutsBinary(wire);
+            assert.strictEqual(layouts.size, 803);
+            const first = layouts.get("foo0"),
+                last = layouts.get("foo799");
+            assert.strictEqual(first.runtimeLayout, last.runtimeLayout);
+            assert.ok(Object.isFrozen(first.runtimeLayout.types[0]));
+            assert.notStrictEqual(first.runtimeLayout, layouts.get("bar").runtimeLayout);
+            assert.strictEqual(layouts.get("p1").runtimeLayout, layouts.get("p2").runtimeLayout);
+            first.members[0].name = "changed";
+            assert.strictEqual(last.members[0].name, "p");
+        } finally {
+            invoke(OP.SESSION_CLOSE, { sessionId });
+        }
+    });
+
     console.log("ELF WASM build, verification and bridge tests passed");
 }
 

@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::model::{
-    DieRecord, DwarfError, DwarfGraph, DynamicTypeEntry, MAX_COMPOSITE_BYTES, MAX_COMPOSITE_NODES,
+    CompactDie, DwarfError, DwarfGraph, DynamicTypeEntry, MAX_COMPOSITE_BYTES, MAX_COMPOSITE_NODES,
     MAX_RUNTIME_DEPTH, MAX_RUNTIME_TYPES, MAX_TYPE_ALIASES, RuntimeField, RuntimeLayout,
     RuntimeTypeNode, SymbolRef,
 };
@@ -74,18 +74,14 @@ fn is_storage_node_stl(stl: &str) -> bool {
 }
 
 fn is_internal_stl_storage_node(qname: &str) -> bool {
-    const PREFIXES: [&str; 4] = [
-        "_List_node<",
-        "_Fwd_list_node<",
-        "_Rb_tree_node<",
-        "_Hash_node<",
+    const PREFIXES: [(&str, &str); 4] = [
+        ("_List_node<", "::_List_node<"),
+        ("_Fwd_list_node<", "::_Fwd_list_node<"),
+        ("_Rb_tree_node<", "::_Rb_tree_node<"),
+        ("_Hash_node<", "::_Hash_node<"),
     ];
-    for p in PREFIXES {
-        if qname.starts_with(p) {
-            return true;
-        }
-        let needle = format!("::{p}");
-        if qname.contains(&needle) {
+    for (prefix, nested) in PREFIXES {
+        if qname.starts_with(prefix) || qname.contains(nested) {
             return true;
         }
     }
@@ -289,25 +285,25 @@ fn indirect_type_name(types: &[RuntimeTypeNode], node: &RuntimeTypeNode, tag: u1
     with_declarator(&base, decl)
 }
 
-fn runtime_pointer_target(dies: &BTreeMap<u64, DieRecord>, r: Option<u64>) -> &'static str {
+fn runtime_pointer_target(graph: &DwarfGraph, r: Option<u64>) -> &'static str {
     let Some(r) = r else {
         return "void";
     };
     let empty_active = HashSet::new();
-    let pointee = unwrap_aliases(Some(r), dies, &empty_active);
+    let pointee = unwrap_aliases(Some(r), graph, &empty_active);
     if pointee.unobservable.is_some() {
         return "data";
     }
     let Some(target_ref) = pointee.target_ref else {
         return "void";
     };
-    let Some(target) = dies.get(&target_ref) else {
+    let Some(target) = graph.get_die(target_ref) else {
         return "data";
     };
     if target.tag == DW_TAG_SUBROUTINE_TYPE {
         return "function";
     }
-    if is_composite_tag(target.tag) && target.is_decl {
+    if is_composite_tag(target.tag) && target.is_decl() {
         "incomplete"
     } else {
         "data"
@@ -410,25 +406,34 @@ impl RuntimeLayoutResolver {
 
     fn indexed_vtables(&mut self, graph: &DwarfGraph) -> Option<&[VtableCandidate]> {
         if self.vtable_types.is_none() {
+            if self.vtables.is_empty() {
+                self.vtable_types = Some(Some(Vec::new()));
+                return self.vtable_types.as_ref().and_then(|o| o.as_deref());
+            }
+            let valid_ident = |p: &str| {
+                let b = p.as_bytes();
+                !b.is_empty()
+                    && (b[0].is_ascii_alphabetic() || b[0] == b'_')
+                    && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_')
+            };
             let mut list = Vec::new();
             let mut overflowed = false;
-            for (&r, die) in &graph.dies {
-                if !is_composite_tag(die.tag) || die.is_decl {
+            for &(r, ref die) in &graph.dies {
+                if !is_composite_tag(die.tag) || die.is_decl() || die.name.is_none() {
                     continue;
                 }
-                let Some(ref qname) = die.qualified_type_name else {
+                // Fast pre-filter: if the leaf name is not a simple identifier (e.g. contains `<`),
+                // `parts.iter().all(valid_ident)` cannot succeed, so skip walking parent scopes.
+                if !valid_ident(graph.str_of(die.name)) {
+                    continue;
+                }
+                let Some(qname) = graph.die_qualified_type_name(r) else {
                     continue;
                 };
                 if qname.is_empty() {
                     continue;
                 }
                 let parts: Vec<&str> = qname.split("::").collect();
-                let valid_ident = |p: &str| {
-                    let b = p.as_bytes();
-                    !b.is_empty()
-                        && (b[0].is_ascii_alphabetic() || b[0] == b'_')
-                        && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_')
-                };
                 if !parts.iter().all(|p| valid_ident(p)) {
                     continue;
                 }
@@ -521,11 +526,12 @@ impl RuntimeLayoutResolver {
             .iter()
             .any(|t| t.stl.as_deref().is_some_and(is_storage_node_stl))
         {
-            for (&r, die) in &graph.dies {
+            for &(r, ref die) in &graph.dies {
                 if is_composite_tag(die.tag)
-                    && !die.is_decl
-                    && die
-                        .qualified_type_name
+                    && !die.is_decl()
+                    && !die.name.is_none()
+                    && graph
+                        .die_qualified_type_name(r)
                         .as_deref()
                         .is_some_and(is_internal_stl_storage_node)
                 {
@@ -703,7 +709,7 @@ impl<'a, 'cb> VisitCtx<'a, 'cb> {
         by_value: bool,
         budget: BranchBudget,
     ) -> Result<usize, DwarfError> {
-        let die_opt = ref_opt.and_then(|r| self.graph.dies.get(&r));
+        let die_opt = ref_opt.and_then(|r| self.graph.get_die(r));
         if by_value
             && let Some(r) = ref_opt
             && self.active.contains(&r)
@@ -729,16 +735,14 @@ impl<'a, 'cb> VisitCtx<'a, 'cb> {
         let id = self.types.len();
         self.ids.insert(ref_opt, id);
 
-        let initial_name = die_opt
-            .and_then(|d| {
-                d.qualified_type_name
-                    .as_deref()
-                    .filter(|s| !s.is_empty())
-                    .or(d.name.as_deref())
-            })
-            .unwrap_or("")
-            .to_string();
-        let initial_size = die_opt.and_then(|d| d.byte_size).unwrap_or(0);
+        let initial_name = ref_opt
+            .zip(die_opt)
+            .map(|(r, d)| self.graph.die_display_name(r, d).into_owned())
+            .unwrap_or_default();
+        let initial_size = ref_opt
+            .zip(die_opt)
+            .and_then(|(r, d)| self.graph.die_byte_size(r, d))
+            .unwrap_or(0);
         self.types
             .push(unavailable_node(initial_name, initial_size));
 
@@ -760,7 +764,7 @@ impl<'a, 'cb> VisitCtx<'a, 'cb> {
         &mut self,
         id: usize,
         ref_key: u64,
-        die: &DieRecord,
+        die: &CompactDie,
         depth: usize,
         by_value: bool,
         budget: BranchBudget,
@@ -772,7 +776,7 @@ impl<'a, 'cb> VisitCtx<'a, 'cb> {
 
         if is_wrapper_tag(die.tag) {
             let empty_active = HashSet::new();
-            let unwrapped = unwrap_aliases(Some(ref_key), &self.graph.dies, &empty_active);
+            let unwrapped = unwrap_aliases(Some(ref_key), self.graph, &empty_active);
             if let Some(unobs) = unwrapped.unobservable {
                 self.types[id].unobservable = Some(unobs.to_string());
                 self.limit(unobs)?;
@@ -782,7 +786,7 @@ impl<'a, 'cb> VisitCtx<'a, 'cb> {
             let is_const = unwrapped
                 .aliases
                 .iter()
-                .filter_map(|r| self.graph.dies.get(r))
+                .filter_map(|&r| self.graph.get_die(r))
                 .any(|a| a.tag == DW_TAG_CONST_TYPE);
             let target_bs = self.types[target].byte_size;
             let target_partial = self.is_partial(target);
@@ -805,18 +809,21 @@ impl<'a, 'cb> VisitCtx<'a, 'cb> {
         ) {
             let is_ptr = die.tag == DW_TAG_POINTER_TYPE;
             let addr_size = die
-                .unit_id
+                .unit_id_opt()
                 .and_then(|uid| self.graph.units.get(uid))
                 .map_or(4u64, |u| u64::from(u.addr_size));
             let bs = if is_ptr {
                 4
             } else {
-                die.byte_size.filter(|&b| b > 0).unwrap_or(addr_size)
+                self.graph
+                    .die_byte_size(ref_key, die)
+                    .filter(|&b| b > 0)
+                    .unwrap_or(addr_size)
             };
             self.types[id].kind = if is_ptr { "pointer" } else { "reference" }.to_string();
             self.types[id].byte_size = bs;
-            let target = self.visit(die.type_ref, depth + 1, false, budget)?;
-            let pt = runtime_pointer_target(&self.graph.dies, die.type_ref).to_string();
+            let target = self.visit(die.type_ref_opt(), depth + 1, false, budget)?;
+            let pt = runtime_pointer_target(self.graph, die.type_ref_opt()).to_string();
             let target_partial = self.is_partial(target);
             self.types[id].target = Some(target);
             self.types[id].pointer_target = Some(pt);
@@ -839,7 +846,7 @@ impl<'a, 'cb> VisitCtx<'a, 'cb> {
             if die.tag == DW_TAG_PTR_TO_MEMBER_TYPE {
                 if self.types[id].byte_size == 0 {
                     self.types[id].byte_size =
-                        if runtime_pointer_target(&self.graph.dies, die.type_ref) == "function" {
+                        if runtime_pointer_target(self.graph, die.type_ref_opt()) == "function" {
                             8
                         } else {
                             4
@@ -847,24 +854,19 @@ impl<'a, 'cb> VisitCtx<'a, 'cb> {
                 }
                 self.types[id].is_member_pointer = Some(true);
             }
-            self.types[id].is_boolean = Some(die.encoding == Some(DW_ATE_BOOLEAN));
+            let die_enc = self.graph.die_encoding(ref_key);
+            self.types[id].is_boolean = Some(die_enc == Some(DW_ATE_BOOLEAN));
             let enc = if die.tag == DW_TAG_PTR_TO_MEMBER_TYPE {
                 Some(DW_ATE_UNSIGNED)
             } else {
-                die.encoding
+                die_enc
             };
             self.types[id].watch_type =
                 Some(encoding_to_watch_type(enc, self.types[id].byte_size).to_string());
             if die.tag == DW_TAG_ENUMERATION_TYPE {
                 let mut act = HashSet::new();
-                let info = resolve_type_info(
-                    Some(ref_key),
-                    &self.graph.dies,
-                    &self.graph.children_map,
-                    self.scalar_cache,
-                    0,
-                    &mut act,
-                )?;
+                let info =
+                    resolve_type_info(Some(ref_key), self.graph, self.scalar_cache, 0, &mut act)?;
                 self.types[id].byte_size = info.byte_size;
                 self.types[id].watch_type = Some(info.watch_type);
                 self.types[id].enum_encoding_inferred = Some(info.enum_encoding_inferred);
@@ -880,8 +882,7 @@ impl<'a, 'cb> VisitCtx<'a, 'cb> {
         }
 
         if die.tag == DW_TAG_ARRAY_TYPE {
-            let mut dims =
-                array_dimensions(ref_key, &self.graph.dies, &self.graph.children_map, "DWARF")?;
+            let mut dims = array_dimensions(ref_key, self.graph, "DWARF")?;
             if dims.is_empty() {
                 dims.push(0);
             }
@@ -890,7 +891,7 @@ impl<'a, 'cb> VisitCtx<'a, 'cb> {
                 self.limit("depth-limit")?;
                 return Ok(());
             }
-            let element = self.visit(die.type_ref, depth + dims.len(), true, budget)?;
+            let element = self.visit(die.type_ref_opt(), depth + dims.len(), true, budget)?;
             let elem_name = indirect_target_name(&self.types, element, true);
             let elem_bs = self.types[element].byte_size;
             let elem_trunc = self.is_partial(element);
@@ -962,13 +963,8 @@ impl<'a, 'cb> VisitCtx<'a, 'cb> {
             return Ok(());
         }
 
-        if is_composite_tag(die.tag) && !die.is_decl {
-            let offsets = self
-                .graph
-                .children_map
-                .get(&ref_key)
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
+        if is_composite_tag(die.tag) && !die.is_decl() {
+            let offsets = self.graph.children_of(ref_key);
             if self.work + offsets.len() > budget.max_work {
                 self.types[id].unobservable = Some("expansion-budget".to_string());
                 self.limit("expansion-budget")?;
@@ -979,18 +975,23 @@ impl<'a, 'cb> VisitCtx<'a, 'cb> {
             let field_offs: Vec<u64> = offsets
                 .iter()
                 .copied()
-                .filter(|off| {
-                    self.graph.dies.get(off).is_some_and(|ch| {
-                        (ch.tag == DW_TAG_MEMBER || ch.tag == DW_TAG_INHERITANCE) && !ch.is_decl
+                .filter(|&off| {
+                    self.graph.get_die(off).is_some_and(|ch| {
+                        (ch.tag == DW_TAG_MEMBER || ch.tag == DW_TAG_INHERITANCE) && !ch.is_decl()
                     })
                 })
                 .collect();
 
             // Reserve field metadata bytes before visiting any child.
             for &off in &field_offs {
-                let ch = &self.graph.dies[&off];
-                let est = ch.name.as_deref().unwrap_or("?").len()
-                    + ch.member_expression.as_ref().map_or(0, |e| e.len() * 4)
+                let Some(ch) = self.graph.get_die(off) else {
+                    continue;
+                };
+                let est = self.graph.die_name(ch).unwrap_or("?").len()
+                    + self
+                        .graph
+                        .die_member_expression(off)
+                        .map_or(0, |e| e.len() * 4)
                     + 64
                     + 128;
                 if !self.charge_bytes(id, est, budget.max_bytes)? {
@@ -1019,18 +1020,13 @@ impl<'a, 'cb> VisitCtx<'a, 'cb> {
                 if !seen_args.insert(off) {
                     continue;
                 }
-                if let Some(ch) = self.graph.dies.get(&off) {
+                if let Some(ch) = self.graph.get_die(off) {
                     if ch.tag == DW_TAG_TEMPLATE_TYPE_PARAMETER
-                        && let Some(tr) = ch.type_ref
+                        && let Some(tr) = ch.type_ref_opt()
                     {
                         arg_refs.push(tr);
                     } else if ch.tag == DW_TAG_GNU_TEMPLATE_PARAMETER_PACK {
-                        let nested = self
-                            .graph
-                            .children_map
-                            .get(&off)
-                            .map(Vec::as_slice)
-                            .unwrap_or(&[]);
+                        let nested = self.graph.children_of(off);
                         if self.work + nested.len() > budget.max_work {
                             self.types[id].kind = "unavailable".to_string();
                             self.types[id].unobservable = Some("expansion-budget".to_string());
@@ -1076,43 +1072,50 @@ impl<'a, 'cb> VisitCtx<'a, 'cb> {
             let mut built_fields = Vec::with_capacity(field_offs.len());
             let mut any_partial = false;
             for &off in &field_offs {
-                let ch = &self.graph.dies[&off];
+                let Some(ch) = self.graph.get_die(off) else {
+                    continue;
+                };
                 let cb = make_child_budget(
                     &mut branches,
                     self.types.len(),
                     self.work,
                     self.metadata_bytes,
                 );
-                let target = self.visit(ch.type_ref, depth + 1, true, cb)?;
+                let target = self.visit(ch.type_ref_opt(), depth + 1, true, cb)?;
                 let is_base = ch.tag == DW_TAG_INHERITANCE;
+                let ch_name = self.graph.die_name(ch);
                 let fname = if is_base {
                     let n = format!("@base{base_idx}");
                     base_idx += 1;
                     n
                 } else {
-                    ch.name
-                        .as_deref()
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or("?")
-                        .to_string()
+                    ch_name.filter(|s| !s.is_empty()).unwrap_or("?").to_string()
                 };
                 let role = member_role(
                     &parent_tn,
-                    ch.name.as_deref().unwrap_or(""),
+                    ch_name.unwrap_or(""),
                     is_base,
-                    ch.is_artificial,
+                    ch.is_artificial(),
                 )
                 .map(str::to_string);
                 let target_bs = self.types[target].byte_size;
-                let bit_offset = if let Some(dbo) = ch.data_bit_offset {
+                let ch_data_bit_offset = self.graph.die_data_bit_offset(off);
+                let ch_bit_offset = self.graph.die_bit_offset(off);
+                let ch_bit_size = self.graph.die_bit_size(off);
+                let ch_member_offset = self.graph.die_member_offset(off);
+                let bit_offset = if let Some(dbo) = ch_data_bit_offset {
                     Some(dbo.rem_euclid(8))
-                } else if let Some(bo) = ch.bit_offset {
-                    let storage = ch.byte_size.filter(|&b| b > 0).unwrap_or(target_bs);
+                } else if let Some(bo) = ch_bit_offset {
+                    let storage = self
+                        .graph
+                        .die_byte_size(off, ch)
+                        .filter(|&b| b > 0)
+                        .unwrap_or(target_bs);
                     i64::try_from(storage)
                         .ok()
                         .and_then(|sz| sz.checked_mul(8))
                         .and_then(|bits| bits.checked_sub(bo))
-                        .and_then(|bits| bits.checked_sub(ch.bit_size.unwrap_or(0)))
+                        .and_then(|bits| bits.checked_sub(ch_bit_size.unwrap_or(0)))
                 } else {
                     None
                 };
@@ -1124,17 +1127,17 @@ impl<'a, 'cb> VisitCtx<'a, 'cb> {
                     name: fname,
                     member_role: role,
                     type_id: target,
-                    offset: ch.member_offset,
-                    expression: if ch.member_offset.is_none() {
-                        ch.member_expression.clone()
+                    offset: ch_member_offset,
+                    expression: if ch_member_offset.is_none() {
+                        self.graph.die_member_expression(off).map(|s| s.to_vec())
                     } else {
                         None
                     },
                     is_base,
-                    is_virtual: ch.virtuality.unwrap_or(0) != 0,
-                    bit_size: ch.bit_size,
+                    is_virtual: self.graph.die_virtuality(off).unwrap_or(0) != 0,
+                    bit_size: ch_bit_size,
                     bit_offset,
-                    data_bit_offset: ch.data_bit_offset,
+                    data_bit_offset: ch_data_bit_offset,
                     unobservable: target_unobs,
                 });
             }
@@ -1162,7 +1165,7 @@ impl<'a, 'cb> VisitCtx<'a, 'cb> {
             }
 
             if let Some(stl_tag) = match_stl_tag(&parent_tn) {
-                let die_name = die.name.as_deref().unwrap_or("");
+                let die_name = self.graph.die_name(die).unwrap_or("");
                 if die_name == parent_tn
                     || (die_name.starts_with(stl_tag)
                         && die_name.as_bytes().get(stl_tag.len()) == Some(&b'<'))

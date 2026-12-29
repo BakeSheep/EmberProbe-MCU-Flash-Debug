@@ -1,6 +1,7 @@
 //! ELF debug section extraction, bounded zlib/zstd decompression, and bounded
 //! DWARF abbreviation scanning backed by `object`, `flate2`, `ruzstd`, and `gimli`.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::Read;
 
@@ -57,8 +58,8 @@ pub struct AbbrevBudget {
 }
 
 #[derive(Debug, Clone)]
-pub struct DebugSection {
-    pub data: Vec<u8>,
+pub struct DebugSection<'a> {
+    pub data: Cow<'a, [u8]>,
 }
 
 /// Validates RFC 8878 standard zstd frame header and returns `(header_end, window_size, content_size, checksum_size)`.
@@ -322,16 +323,16 @@ fn inflate_zlib_bounded(payload: &[u8], limit: usize) -> Result<Vec<u8>, DwarfEr
     Ok(out)
 }
 
-/// Extracts and optionally decompresses one ELF debug section, enforcing per-section and
-/// shared decompression budgets. Matches `src/dwarf/binary.js::debugSectionData`.
-pub fn debug_section_data(
-    buf: &[u8],
+/// Extracts and optionally decompresses one ELF debug section, borrowing uncompressed
+/// slices directly from `buf` (`Cow::Borrowed`) and allocating only for compressed sections.
+pub fn debug_section_data_cow<'a>(
+    buf: &'a [u8],
     offset: usize,
     size: usize,
     flags: u32,
     name: &str,
     shared: &mut SectionBudget,
-) -> Result<Vec<u8>, DwarfError> {
+) -> Result<Cow<'a, [u8]>, DwarfError> {
     if offset > buf.len() || size > buf.len() - offset {
         return Err(DwarfError::other(
             "DWARF_SECTION_INVALID",
@@ -417,18 +418,31 @@ pub fn debug_section_data(
                 "DWARF decompressed section budget exceeded",
             ));
         }
-        Ok(decoded)
+        Ok(Cow::Owned(decoded))
     } else {
-        Ok(raw.to_vec())
+        Ok(Cow::Borrowed(raw))
     }
 }
 
+/// Extracts and optionally decompresses one ELF debug section, enforcing per-section and
+/// shared decompression budgets. Matches `src/dwarf/binary.js::debugSectionData`.
+pub fn debug_section_data(
+    buf: &[u8],
+    offset: usize,
+    size: usize,
+    flags: u32,
+    name: &str,
+    shared: &mut SectionBudget,
+) -> Result<Vec<u8>, DwarfError> {
+    debug_section_data_cow(buf, offset, size, flags, name, shared).map(Cow::into_owned)
+}
+
 /// Reads and normalizes required DWARF sections from an ELF32 LE buffer.
-pub fn read_debug_sections(
-    elf: &[u8],
+pub fn read_debug_sections<'a>(
+    elf: &'a [u8],
     diagnostics: &mut Vec<Diagnostic>,
     shared: &mut SectionBudget,
-) -> Result<HashMap<String, DebugSection>, DwarfError> {
+) -> Result<HashMap<String, DebugSection<'a>>, DwarfError> {
     let header = match read_elf32_header(elf) {
         Ok(h) => h,
         Err(e) => {
@@ -450,7 +464,7 @@ pub fn read_debug_sections(
         }
     };
     let names = read_section_names(elf, &entries, header.shstrndx);
-    let mut sections: HashMap<String, DebugSection> = HashMap::new();
+    let mut sections: HashMap<String, DebugSection<'a>> = HashMap::new();
 
     for (entry, original_name) in entries.iter().zip(names.into_iter()) {
         if !original_name.starts_with(".debug_") && !original_name.starts_with(".zdebug_") {
@@ -468,7 +482,7 @@ pub fn read_debug_sections(
         if !REQUIRED_DWARF_SECTIONS.contains(&normalized.as_str()) {
             continue;
         }
-        match debug_section_data(
+        match debug_section_data_cow(
             elf,
             entry.offset as usize,
             entry.size as usize,
@@ -480,7 +494,7 @@ pub fn read_debug_sections(
                 if (normalized == ".debug_info" || normalized == ".debug_types")
                     && let Some(prev) = sections.get_mut(&normalized)
                 {
-                    prev.data.extend_from_slice(&data);
+                    prev.data.to_mut().extend_from_slice(&data);
                 } else {
                     sections.insert(normalized, DebugSection { data });
                 }

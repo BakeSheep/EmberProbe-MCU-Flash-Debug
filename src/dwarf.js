@@ -1,10 +1,19 @@
 "use strict";
 
-const { OP, invoke, packSymbolsBinary, decodeSessionSummaryBinary, decodeAllLayoutsBinary } = require("./elfWasm");
+const {
+    OP,
+    invoke,
+    packSymbolsBinary,
+    decodeSessionSummaryBinary,
+    decodeAllLayoutsBinary,
+    currentMemoryByteLength
+} = require("./elfWasm");
 const { parseDwarfSession } = require("./dwarf/parser");
 const { readULEB, readSLEB, debugSectionData } = require("./dwarf/binary");
 const { encodingToWatchType, attachExpansionSymbols } = require("./dwarf/types");
 const { parseElfSymbols, qualifySameNameSymbols } = require("./elfSymbols");
+
+const LARGE_SESSION_RELEASE_BYTES = 32 * 1024 * 1024;
 
 // Module-level parse cache: one Buffer object is parsed once in WASM linear memory, and the variable type and
 // composite layout views share the result without keeping unbounded WASM sessions alive across unrelated buffers.
@@ -23,14 +32,15 @@ function _openEntry(buf, options = {}) {
     try {
         symbols = parseElfSymbols(buf).symbols;
     } catch (error) {
-        if (error.code === "ELF_SYMBOL_BUDGET_EXCEEDED") throw error;
+        if (error.code === "ELF_SYMBOL_BUDGET_EXCEEDED" || error.wasmOom || error.wasmTrapped) throw error;
         // Synthetic or stripped DWARF can still be inspected without a symbol table.
     }
     const hasSameName = symbols.some((symbol) => !!symbol.elfName);
     const { response, handle, companions } = parseDwarfSession(buf, {
         ...options,
         includeGraph: false,
-        includeVariables: hasSameName
+        includeVariables: hasSameName,
+        compactVariables: hasSameName
     });
     try {
         if (hasSameName) {
@@ -93,7 +103,11 @@ function _parseDwarfCached(buffer, options = {}, needSession = false) {
 function parseDwarfVariableTypes(buffer) {
     try {
         const entry = _parseDwarfCached(buffer, {}, false);
-        return entry ? new Map(entry.types) : new Map();
+        const result = entry ? new Map(entry.types) : new Map();
+        if (entry?.handle && currentMemoryByteLength() > LARGE_SESSION_RELEASE_BYTES) {
+            releaseSession(entry);
+        }
+        return result;
     } catch {
         return new Map();
     }

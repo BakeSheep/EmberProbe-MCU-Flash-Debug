@@ -58,7 +58,9 @@ function fixture(units, { version = 4, symbols = [], sections = [], machine = 0x
         if ([0x13, 0x10].includes(form)) {
             references.push({ offset: info.length, label: input, cuStart: form === 0x13 ? cuStart : 0 });
             info.push(0, 0, 0, 0);
-        } else if ([0x0b, 5, 6, 7].includes(form)) info.push(...fixed(input, { 0x0b: 1, 5: 2, 6: 4, 7: 8 }[form]));
+        } else if (form === 0x25)
+            info.push(input); // DW_FORM_strx1
+        else if ([0x0b, 5, 6, 7].includes(form)) info.push(...fixed(input, { 0x0b: 1, 5: 2, 6: 4, 7: 8 }[form]));
         else if (form === 8) info.push(...Buffer.from(input + "\0"));
         else if (form === 0x18) info.push(...leb(input.length), ...input);
         else if ([0x0f, 0x0d].includes(form)) info.push(...leb(input, form === 0x0d));

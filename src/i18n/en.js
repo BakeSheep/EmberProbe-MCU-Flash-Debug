@@ -1258,6 +1258,8 @@ module.exports = Object.freeze({
     "elfDiag.elfSymbols": "No symbol table was found. Use an unstripped Debug build.",
     "elfDiag.code.DWARF_BUDGET_EXCEEDED": "DWARF parsing exceeded a safety budget.",
     "elfDiag.code.DWARF_PARTIAL": "DWARF types were loaded for only part of the firmware.",
+    "elfDiag.partialMemory": "Loaded {loaded} of {total} units. Missing types prevent watching and writing.",
+    "elfDiag.hydration": "local reference resolution",
     "elfDiag.partial":
         "Types were loaded for {loaded} of {total} compilation units; parsing stopped at the {budget} safety budget. Variables from the remaining units have no type information and cannot be watched or written.",
     "elfDiag.code.DWARF_TYPE_CYCLE": "The type layout contains a cycle that cannot be expanded safely.",
@@ -1302,6 +1304,9 @@ module.exports = Object.freeze({
     "elfDiag.budget.enum_member": "DWARF enum member budget exceeded.",
     "elfDiag.budget.diagnostic": "DWARF diagnostic budget exceeded.",
     "elfDiag.budget.layout_response": "DWARF layout response budget exceeded.",
+    "elfDiag.budget.memory": "DWARF memory limit reached. Try -g2 or -femit-struct-debug-detailed=ord:any,gen:base.",
+    "elfDiag.budget.parser_memory":
+        "DWARF parsing exceeded the WASM memory limit. For large C++ template firmware, consider building with -g2 or -femit-struct-debug-detailed=ord:any,gen:base.",
     "elfDiag.budget.time": "DWARF time budget exceeded.",
     "elfDiag.zstd": "The Zstandard-compressed debug information is invalid or incomplete.",
     "elfDiag.elfStringTable": "The ELF symbol string table is missing.",

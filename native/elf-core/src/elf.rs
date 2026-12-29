@@ -558,18 +558,18 @@ pub fn parse_elf_symbols(bytes: &[u8]) -> Result<ParsedElfSymbols, ElfError> {
     }
 
     let str_limit = str_off + str_size;
-    let mut name_cache: HashMap<u32, String> = HashMap::new();
+    let mut name_spans: HashMap<u32, (usize, usize)> = HashMap::new();
     let mut scanned_bytes: usize = 0;
 
-    let mut read_cstr = |rel: u32| -> Result<String, ElfError> {
-        if let Some(cached) = name_cache.get(&rel) {
-            return Ok(cached.clone());
+    let mut read_cstr = |rel: u32| -> Result<std::borrow::Cow<'_, str>, ElfError> {
+        if let Some(&(s, e)) = name_spans.get(&rel) {
+            return Ok(String::from_utf8_lossy(&bytes[s..e]));
         }
         let Some(start) = str_off.checked_add(rel as usize) else {
-            return Ok(String::new());
+            return Ok(std::borrow::Cow::Borrowed(""));
         };
         if start < str_off || start >= str_limit {
-            return Ok(String::new());
+            return Ok(std::borrow::Cow::Borrowed(""));
         }
         let mut end = start;
         while end < str_limit && bytes[end] != 0 {
@@ -589,20 +589,20 @@ pub fn parse_elf_symbols(bytes: &[u8]) -> Result<ParsedElfSymbols, ElfError> {
             ));
         }
         if end == str_limit {
-            return Ok(String::new());
+            return Ok(std::borrow::Cow::Borrowed(""));
         }
-        let text = String::from_utf8_lossy(&bytes[start..end]).into_owned();
-        name_cache.insert(rel, text.clone());
-        Ok(text)
+        name_spans.insert(rel, (start, end));
+        Ok(String::from_utf8_lossy(&bytes[start..end]))
     };
 
-    let mut seen_vars: HashMap<String, usize> = HashMap::new();
+    let mut seen_vars: HashMap<std::borrow::Cow<'_, str>, usize> = HashMap::new();
     let mut groups: Vec<Vec<RawElfSymbol>> = Vec::new();
     // Use the group index instead of copying each name into the deduplication set.
     let mut locations = HashSet::new();
-    let mut seen_funcs: HashMap<(String, u32), (usize, ElfFunctionSymbol)> = HashMap::new();
+    let mut seen_funcs: HashSet<(std::borrow::Cow<'_, str>, u32)> = HashSet::new();
+    let mut ordered_funcs: Vec<(usize, ElfFunctionSymbol)> = Vec::new();
     let mut next_func_order: usize = 0;
-    let mut object_file = String::new();
+    let mut object_file: Option<String> = None;
 
     for i in 0..count {
         let off = sym_off + i * entsize;
@@ -621,9 +621,10 @@ pub fn parse_elf_symbols(bytes: &[u8]) -> Result<ParsedElfSymbols, ElfError> {
 
         if st_type == STT_FILE {
             object_file = if st_bind == STB_LOCAL {
-                read_cstr(st_name)?
+                let s = read_cstr(st_name)?;
+                (!s.is_empty()).then(|| s.into_owned())
             } else {
-                String::new()
+                None
             };
             continue;
         }
@@ -643,20 +644,20 @@ pub fn parse_elf_symbols(bytes: &[u8]) -> Result<ParsedElfSymbols, ElfError> {
             } else {
                 st_value
             };
-            seen_funcs
-                .entry((name.clone(), address))
-                .or_insert_with(|| {
-                    let order = next_func_order;
-                    next_func_order += 1;
-                    (
+            if seen_funcs.insert((name.clone(), address)) {
+                let order = next_func_order;
+                next_func_order += 1;
+                if address != 0 {
+                    ordered_funcs.push((
                         order,
                         ElfFunctionSymbol {
-                            name,
+                            name: name.into_owned(),
                             address,
                             size: st_size,
                         },
-                    )
-                });
+                    ));
+                }
+            }
             continue;
         }
 
@@ -681,29 +682,32 @@ pub fn parse_elf_symbols(bytes: &[u8]) -> Result<ParsedElfSymbols, ElfError> {
             continue;
         }
 
-        let group = *seen_vars.entry(name.clone()).or_insert_with(|| {
+        let group = if let Some(&idx) = seen_vars.get(&name) {
+            idx
+        } else {
+            let idx = groups.len();
             groups.push(Vec::new());
-            groups.len() - 1
-        });
+            seen_vars.insert(name.clone(), idx);
+            idx
+        };
         if locations.insert((group, st_value, st_size)) {
             groups[group].push(RawElfSymbol {
-                name,
+                name: name.into_owned(),
                 address: st_value,
                 size: st_size,
-                object_file: if st_bind == STB_LOCAL && !object_file.is_empty() {
-                    Some(object_file.clone())
+                object_file: if st_bind == STB_LOCAL {
+                    object_file.clone()
                 } else {
                     None
                 },
             });
         }
     }
+    drop(seen_vars);
+    drop(seen_funcs);
+    drop(name_spans);
     let symbols = groups.into_iter().flatten().collect();
 
-    let mut ordered_funcs: Vec<(usize, ElfFunctionSymbol)> = seen_funcs
-        .into_values()
-        .filter(|(_, f)| f.address != 0)
-        .collect();
     ordered_funcs.sort_by_key(|(order, f)| (f.address, *order));
     let functions: Vec<ElfFunctionSymbol> = ordered_funcs.into_iter().map(|(_, f)| f).collect();
 

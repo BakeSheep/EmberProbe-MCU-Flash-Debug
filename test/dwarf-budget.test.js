@@ -646,6 +646,123 @@ async function partialParse() {
     await scenario("Parse, layout and zstd budgets", limits);
     await scenario("Abbreviation and DIE budgets span the whole parse", globalBudget);
     await scenario("Partial-parse degradation keeps complete units", partialParse);
+    await scenario("Budget failures during local hydration never silently drop static variables", () => {
+        const { fixture, node, attr, nameAttr } = require("./helpers/dwarf-tree");
+        const { t } = require("../src/i18n");
+        const unit = (id) => {
+            const locals = Array.from({ length: 64 }, (_, i) =>
+                node(id + "-" + i, c.DW_TAG_variable, [nameAttr("sensor_calibration_reference_" + id + "_" + i)])
+            );
+            return [
+                node("fn" + id, c.DW_TAG_subprogram, [], locals),
+                ...locals.map(({ id: label }, i) =>
+                    node("static" + label, c.DW_TAG_variable, [
+                        attr(c.DW_AT_abstract_origin, 0x13, label),
+                        attr(c.DW_AT_location, 0x18, [3, ...u32(0x20000000 + id * 1024 + i * 4)])
+                    ])
+                )
+            ];
+        };
+        const { buffer } = fixture([unit(0), unit(1)]);
+        assert.strictEqual(parseDwarfInternal(buffer).variables.length, 128);
+        for (const kb of [16, 28, 32, 36, 64, 128]) {
+            const graph = parseDwarfInternal(buffer, { budgets: { memoryBytes: kb * 1024 } });
+            if (!graph.partial) {
+                assert.strictEqual(graph.variables.length, 128);
+                continue;
+            }
+            assert.strictEqual(graph.partial.budget, "memory");
+            assert.strictEqual(graph.partial.loadedUnits + graph.partial.droppedUnits, 2);
+            assert.strictEqual(graph.variables.length, graph.partial.loadedUnits * 64);
+            const [diag] = graph.diagnostics;
+            assert.strictEqual(diag.code, "DWARF_PARTIAL");
+            for (const lang of ["zh", "en"]) {
+                for (const value of [diag, diag.code + ": " + diag.message]) {
+                    const text = formatDiagnostic(value, (key, params) => t(lang, key, params));
+                    assert.ok(text.includes("-g2"));
+                    assert.ok(
+                        text.includes(
+                            lang === "zh" ? graph.partial.loadedUnits + " / 2" : graph.partial.loadedUnits + " of 2"
+                        )
+                    );
+                }
+            }
+        }
+    });
+
+    await scenario("Resolve transitive cross-unit local references, including cycles and the round limit", () => {
+        const { fixture, node, attr, nameAttr } = require("./helpers/dwarf-tree");
+        const chain = (count, cycle = false) =>
+            fixture([
+                [
+                    node("root", c.DW_TAG_variable, [
+                        attr(c.DW_AT_abstract_origin, 0x10, "local0"),
+                        attr(c.DW_AT_location, 0x18, [3, ...u32(0x20000000)])
+                    ])
+                ],
+                [
+                    node(
+                        "fn",
+                        c.DW_TAG_subprogram,
+                        [],
+                        Array.from({ length: count }, (_, i) =>
+                            node("local" + i, c.DW_TAG_variable, [
+                                ...(i === count - 1 ? [nameAttr("sensor")] : []),
+                                ...(i < count - 1 || cycle
+                                    ? [attr(c.DW_AT_abstract_origin, 0x13, "local" + ((i + 1) % count))]
+                                    : [])
+                            ])
+                        )
+                    )
+                ]
+            ]).buffer;
+        for (const cycle of [true, false]) {
+            const graph = parseDwarfInternal(chain(3, cycle));
+            assert.strictEqual(graph.partial, null);
+            assert.strictEqual(graph.variables[0].name, "sensor");
+        }
+        const limited = parseDwarfInternal(chain(17));
+        assert.strictEqual(limited.partial?.budget, "hydration");
+        assert.strictEqual(limited.diagnostics[0].code, "DWARF_PARTIAL");
+        assert.strictEqual(limited.dies.size, 0);
+    });
+
+    await scenario(
+        "Account for deferred indexed strings and repeated variable source paths during finalization",
+        () => {
+            const { fixture, node, attr, base, nameAttr, variable } = require("./helpers/dwarf-tree");
+            const longName = "x".repeat(24000);
+            const indexed = fixture([[node("indexed", c.DW_TAG_base_type, [attr(c.DW_AT_name, 0x25, 0)])]], {
+                version: 5,
+                sections: [
+                    { name: ".debug_str", data: Buffer.from(longName + "\0") },
+                    { name: ".debug_str_offsets", data: Buffer.alloc(12) }
+                ]
+            });
+            assert.strictEqual(
+                parseDwarfInternal(indexed.buffer).dies.get(indexed.offsets.get("indexed")).name,
+                longName
+            );
+            const paths = fixture([
+                node(
+                    "cu",
+                    0x11,
+                    [nameAttr("a".repeat(2048) + ".cpp")],
+                    [
+                        base("int"),
+                        ...Array.from({ length: 16 }, (_, i) => variable("var" + i, "int", 0x20000000 + i * 4))
+                    ]
+                )
+            ]);
+            assert.strictEqual(parseDwarfInternal(paths.buffer).variables.length, 16);
+            for (const { buffer } of [indexed, paths]) {
+                const limited = parseDwarfInternal(buffer, { budgets: { memoryBytes: 16384 } });
+                assert.strictEqual(limited.partial?.budget, "memory");
+                assert.strictEqual(limited.partial.loadedUnits, 0);
+                assert.strictEqual(limited.dies.size, 0);
+            }
+        }
+    );
     console.log("DWARF budget, global budget and partial-parse tests passed");
 })().catch((error) => {
     console.error(error);

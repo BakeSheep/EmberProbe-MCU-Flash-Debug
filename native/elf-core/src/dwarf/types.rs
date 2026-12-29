@@ -2,12 +2,13 @@
 //! static composite layout resolution. Mirrors `src/dwarf/types.js`,
 //! `src/dwarf/memberRoles.js`, and `src/dwarf/subranges.js`.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 
 use super::model::{
-    ArrayElementNode, CompositeLayout, DieRecord, DwarfError, DwarfGraph, EnumEntry, EnumInfo,
+    ArrayElementNode, CompactDie, CompositeLayout, DwarfError, DwarfGraph, EnumEntry, EnumInfo,
     MAX_COMPOSITE_BYTES, MAX_COMPOSITE_DEPTH, MAX_COMPOSITE_NODES, MAX_TYPE_ALIASES,
-    MAX_TYPE_INFO_DEPTH, MemberNode, StdSummary, SymbolRef, VariableRecord, VariableTypeInfo,
+    MAX_TYPE_INFO_DEPTH, MemberNode, StdSummary, SymbolRef, VariableTypeInfo,
 };
 use super::type_identity::{
     TypeComparer, choose_equivalent_type, declaration_matches_definition, is_type_declaration,
@@ -183,24 +184,24 @@ pub fn encoding_to_watch_type(encoding: Option<u16>, size: u64) -> &'static str 
 
 pub fn array_dimensions(
     type_ref: u64,
-    dies: &BTreeMap<u64, DieRecord>,
-    children_map: &BTreeMap<u64, Vec<u64>>,
+    graph: &DwarfGraph,
     error_prefix: &str,
 ) -> Result<Vec<u64>, DwarfError> {
     let mut dims = Vec::new();
-    let Some(children) = children_map.get(&type_ref) else {
+    let children = graph.children_of(type_ref);
+    if children.is_empty() {
         return Ok(dims);
-    };
+    }
     for &off in children {
-        let Some(die) = dies.get(&off) else {
+        let Some(die) = graph.get_die(off) else {
             continue;
         };
         if die.tag != DW_TAG_SUBRANGE_TYPE {
             continue;
         }
-        let count_i64: Option<i64> = if let Some(c) = die.subrange_count {
+        let count_i64: Option<i64> = if let Some(c) = graph.die_subrange_count(off) {
             Some(c)
-        } else if let Some(ub) = die.subrange_upper_bound {
+        } else if let Some(ub) = graph.die_subrange_upper_bound(off) {
             if !ub.is_finite() || ub.fract() != 0.0 {
                 None
             } else {
@@ -238,14 +239,14 @@ pub struct UnwrappedAliases {
 
 pub fn unwrap_aliases(
     start_ref: Option<u64>,
-    dies: &BTreeMap<u64, DieRecord>,
+    graph: &DwarfGraph,
     active: &HashSet<u64>,
 ) -> UnwrappedAliases {
     let mut current = start_ref;
     let mut aliases = Vec::new();
     let mut seen = HashSet::new();
     while let Some(r) = current {
-        let Some(die) = dies.get(&r) else {
+        let Some(die) = graph.get_die(r) else {
             break;
         };
         if !is_wrapper_tag(die.tag) {
@@ -267,7 +268,7 @@ pub fn unwrap_aliases(
         }
         seen.insert(r);
         aliases.push(r);
-        current = die.type_ref;
+        current = die.type_ref_opt();
     }
     UnwrappedAliases {
         target_ref: current,
@@ -318,29 +319,29 @@ impl ResolvedTypeInfo {
 
 fn enum_members(
     ref_key: u64,
-    die: &DieRecord,
-    dies: &BTreeMap<u64, DieRecord>,
-    children_map: &BTreeMap<u64, Vec<u64>>,
+    die: &CompactDie,
+    graph: &DwarfGraph,
 ) -> Result<Option<EnumInfo>, DwarfError> {
     let mut entries = Vec::new();
     let mut bytes = 0usize;
-    let Some(children) = children_map.get(&ref_key) else {
+    let children = graph.children_of(ref_key);
+    if children.is_empty() {
         return Ok(None);
-    };
+    }
     for &off in children {
-        let Some(child) = dies.get(&off) else {
+        let Some(child) = graph.get_die(off) else {
             continue;
         };
         if child.tag != DW_TAG_ENUMERATOR {
             continue;
         }
-        let Some(ref raw_name) = child.name else {
+        let Some(raw_name) = graph.die_name(child) else {
             return Ok(None);
         };
         if raw_name.is_empty() {
             return Ok(None);
         }
-        let Some(ref cv) = child.constant_value else {
+        let Some(cv) = graph.die_constant_value(off) else {
             return Ok(None);
         };
         let value = cv.as_decimal_string();
@@ -351,12 +352,11 @@ fn enum_members(
         if !valid_digits {
             return Ok(None);
         }
-        let name = child
-            .qualified_name
-            .as_deref()
+        let name = graph
+            .die_enumerator_qualified_name(off)
             .filter(|s| !s.is_empty())
-            .unwrap_or(raw_name.as_str())
-            .to_string();
+            .map(|c| c.into_owned())
+            .unwrap_or_else(|| raw_name.to_string());
         bytes += name.len() + value.len();
         if entries.len() >= 1024 || bytes > 65_536 {
             return Err(DwarfError::budget("DWARF enum member budget exceeded"));
@@ -366,19 +366,13 @@ fn enum_members(
     if entries.is_empty() {
         return Ok(None);
     }
-    let type_name = die
-        .qualified_type_name
-        .as_deref()
-        .or(die.name.as_deref())
-        .unwrap_or("")
-        .to_string();
+    let type_name = graph.die_display_name(ref_key, die).into_owned();
     Ok(Some(EnumInfo { type_name, entries }))
 }
 
 pub fn resolve_type_info(
     ref_opt: Option<u64>,
-    dies: &BTreeMap<u64, DieRecord>,
-    children_map: &BTreeMap<u64, Vec<u64>>,
+    graph: &DwarfGraph,
     cache: &mut HashMap<u64, ResolvedTypeInfo>,
     depth: usize,
     active: &mut HashSet<u64>,
@@ -387,34 +381,26 @@ pub fn resolve_type_info(
         return Ok(ResolvedTypeInfo::unknown());
     };
 
-    if dies.get(&ref_key).is_some_and(|d| is_wrapper_tag(d.tag)) {
-        let unwrapped = unwrap_aliases(Some(ref_key), dies, active);
+    if graph
+        .get_die(ref_key)
+        .is_some_and(|d| is_wrapper_tag(d.tag))
+    {
+        let unwrapped = unwrap_aliases(Some(ref_key), graph, active);
         if let Some(unobs) = unwrapped.unobservable {
             let mut res = ResolvedTypeInfo::unknown();
             res.unobservable = Some(unobs.to_string());
             return Ok(res);
         }
-        let mut info = resolve_type_info(
-            unwrapped.target_ref,
-            dies,
-            children_map,
-            cache,
-            depth,
-            active,
-        )?;
+        let mut info = resolve_type_info(unwrapped.target_ref, graph, cache, depth, active)?;
         let height = info.height;
         for &alias_ref in unwrapped.aliases.iter().rev() {
-            if let Some(alias) = dies.get(&alias_ref) {
+            if let Some(alias) = graph.get_die(alias_ref) {
                 if alias.tag == DW_TAG_TYPEDEF {
-                    if let Some(nm) = alias
-                        .qualified_type_name
-                        .as_deref()
-                        .filter(|s| !s.is_empty())
-                        .or_else(|| alias.name.as_deref().filter(|s| !s.is_empty()))
-                    {
-                        info.type_name = nm.to_string();
+                    let nm = graph.die_display_name(alias_ref, alias);
+                    if !nm.is_empty() {
+                        info.type_name = nm.into_owned();
                     }
-                    if let Some(bs) = alias.byte_size
+                    if let Some(bs) = graph.die_byte_size(alias_ref, alias)
                         && bs > 0
                     {
                         info.byte_size = bs;
@@ -446,15 +432,10 @@ pub fn resolve_type_info(
     {
         return Ok(cached.clone());
     }
-    let Some(d) = dies.get(&ref_key) else {
+    let Some(d) = graph.get_die(ref_key) else {
         return Ok(ResolvedTypeInfo::unknown());
     };
-    let nm = d
-        .qualified_type_name
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .or_else(|| d.name.as_deref().filter(|s| !s.is_empty()))
-        .unwrap_or("");
+    let nm = graph.die_display_name(ref_key, d);
 
     let mut height = 0usize;
     let mut unobservable: Option<String> = None;
@@ -465,7 +446,7 @@ pub fn resolve_type_info(
                                  height: &mut usize,
                                  unobs: &mut Option<String>|
          -> Result<ResolvedTypeInfo, DwarfError> {
-            let info = resolve_type_info(r, dies, children_map, cache, depth + 1, active)?;
+            let info = resolve_type_info(r, graph, cache, depth + 1, active)?;
             *height = (*height).max(1 + info.height);
             if unobs.is_none() && info.unobservable.is_some() {
                 *unobs = info.unobservable.clone();
@@ -476,20 +457,22 @@ pub fn resolve_type_info(
         let mut result = ResolvedTypeInfo::unknown();
         match d.tag {
             DW_TAG_BASE_TYPE => {
-                let bs = d.byte_size.unwrap_or(0);
+                let bs = graph.die_byte_size(ref_key, d).unwrap_or(0);
+                let enc = graph.die_encoding(ref_key);
                 result.kind = "scalar".to_string();
                 result.type_name = if nm.is_empty() {
                     "base".to_string()
                 } else {
-                    nm.to_string()
+                    nm.into_owned()
                 };
-                result.watch_type = encoding_to_watch_type(d.encoding, bs).to_string();
+                result.watch_type = encoding_to_watch_type(enc, bs).to_string();
                 result.byte_size = bs;
-                result.is_boolean = d.encoding == Some(DW_ATE_BOOLEAN);
+                result.is_boolean = enc == Some(DW_ATE_BOOLEAN);
             }
             DW_TAG_POINTER_TYPE => {
-                let inner = if d.type_ref.is_some() {
-                    resolve_inner(d.type_ref, &mut height, &mut unobservable)?
+                let tr = d.type_ref_opt();
+                let inner = if tr.is_some() {
+                    resolve_inner(tr, &mut height, &mut unobservable)?
                 } else {
                     ResolvedTypeInfo {
                         type_name: "void".to_string(),
@@ -498,9 +481,7 @@ pub fn resolve_type_info(
                 };
                 let target = if inner.kind == "function" {
                     "function"
-                } else if d.type_ref.is_none()
-                    || (inner.kind == "unknown" && inner.type_name.is_empty())
-                {
+                } else if tr.is_none() || (inner.kind == "unknown" && inner.type_name.is_empty()) {
                     "void"
                 } else {
                     "data"
@@ -518,8 +499,9 @@ pub fn resolve_type_info(
                 result.pointer_target = Some(target.to_string());
             }
             DW_TAG_REFERENCE_TYPE | DW_TAG_RVALUE_REFERENCE_TYPE => {
-                let inner = if d.type_ref.is_some() {
-                    resolve_inner(d.type_ref, &mut height, &mut unobservable)?
+                let tr = d.type_ref_opt();
+                let inner = if tr.is_some() {
+                    resolve_inner(tr, &mut height, &mut unobservable)?
                 } else {
                     ResolvedTypeInfo {
                         type_name: "void".to_string(),
@@ -539,20 +521,24 @@ pub fn resolve_type_info(
                 result.kind = "scalar".to_string();
                 result.type_name = format!("{tn}{suffix}");
                 result.watch_type = "u32".to_string();
-                result.byte_size = d.byte_size.filter(|&b| b > 0).unwrap_or(4);
+                result.byte_size = graph
+                    .die_byte_size(ref_key, d)
+                    .filter(|&b| b > 0)
+                    .unwrap_or(4);
                 result.is_reference = true;
             }
             DW_TAG_PTR_TO_MEMBER_TYPE => {
-                let inner = if d.type_ref.is_some() {
-                    resolve_inner(d.type_ref, &mut height, &mut unobservable)?
+                let tr = d.type_ref_opt();
+                let inner = if tr.is_some() {
+                    resolve_inner(tr, &mut height, &mut unobservable)?
                 } else {
                     ResolvedTypeInfo {
                         type_name: "void".to_string(),
                         ..ResolvedTypeInfo::unknown()
                     }
                 };
-                let bs = d
-                    .byte_size
+                let bs = graph
+                    .die_byte_size(ref_key, d)
                     .filter(|&b| b > 0)
                     .unwrap_or(if inner.kind == "function" { 8 } else { 4 });
                 let tn = if inner.type_name.is_empty() {
@@ -571,13 +557,14 @@ pub fn resolve_type_info(
                 result.type_name = "function".to_string();
             }
             DW_TAG_ENUMERATION_TYPE => {
-                let underlying = if d.type_ref.is_some() {
-                    Some(resolve_inner(d.type_ref, &mut height, &mut unobservable)?)
+                let tr = d.type_ref_opt();
+                let underlying = if tr.is_some() {
+                    Some(resolve_inner(tr, &mut height, &mut unobservable)?)
                 } else {
                     None
                 };
-                let bs = d
-                    .byte_size
+                let bs = graph
+                    .die_byte_size(ref_key, d)
                     .filter(|&b| b > 0)
                     .or_else(|| underlying.as_ref().map(|u| u.byte_size).filter(|&b| b > 0))
                     .unwrap_or(4);
@@ -590,8 +577,8 @@ pub fn resolve_type_info(
                         None
                     }
                 });
-                let mut enum_info = enum_members(ref_key, d, dies, children_map)?;
-                let declared_enc = d.encoding.or(underlying_enc);
+                let mut enum_info = enum_members(ref_key, d, graph)?;
+                let declared_enc = graph.die_encoding(ref_key).or(underlying_enc);
                 let enc = declared_enc.or_else(|| {
                     enum_info.as_ref().map(|info| {
                         if info
@@ -625,7 +612,7 @@ pub fn resolve_type_info(
                 result.type_name = if nm.is_empty() {
                     "enum".to_string()
                 } else {
-                    format!("enum {}", d.qualified_type_name.as_deref().unwrap_or(nm))
+                    format!("enum {nm}")
                 };
                 result.watch_type = watch_type.clone();
                 result.byte_size = bs;
@@ -640,7 +627,7 @@ pub fn resolve_type_info(
                 } else {
                     format!("struct {nm}")
                 };
-                result.byte_size = d.byte_size.unwrap_or(0);
+                result.byte_size = graph.die_byte_size(ref_key, d).unwrap_or(0);
             }
             DW_TAG_CLASS_TYPE => {
                 result.kind = "class".to_string();
@@ -649,7 +636,7 @@ pub fn resolve_type_info(
                 } else {
                     format!("class {nm}")
                 };
-                result.byte_size = d.byte_size.unwrap_or(0);
+                result.byte_size = graph.die_byte_size(ref_key, d).unwrap_or(0);
             }
             DW_TAG_UNION_TYPE => {
                 result.kind = "union".to_string();
@@ -658,32 +645,36 @@ pub fn resolve_type_info(
                 } else {
                     format!("union {nm}")
                 };
-                result.byte_size = d.byte_size.unwrap_or(0);
+                result.byte_size = graph.die_byte_size(ref_key, d).unwrap_or(0);
             }
             DW_TAG_ARRAY_TYPE => {
-                let inner = if d.type_ref.is_some() {
-                    resolve_inner(d.type_ref, &mut height, &mut unobservable)?
+                let tr = d.type_ref_opt();
+                let inner = if tr.is_some() {
+                    resolve_inner(tr, &mut height, &mut unobservable)?
                 } else {
                     ResolvedTypeInfo::unknown()
                 };
-                let dims = array_dimensions(ref_key, dies, children_map, "DWARF")?;
+                let dims = array_dimensions(ref_key, graph, "DWARF")?;
                 let dims_product: u64 = dims.iter().copied().fold(1u64, u64::saturating_mul);
                 let brackets = "[]".repeat(dims.len().max(1));
                 result.kind = "array".to_string();
                 result.type_name = format!("{}{brackets}", inner.type_name);
-                result.byte_size = d.byte_size.filter(|&b| b > 0).unwrap_or_else(|| {
-                    if dims.is_empty() {
-                        0
-                    } else {
-                        dims_product.saturating_mul(inner.byte_size)
-                    }
-                });
+                result.byte_size = graph
+                    .die_byte_size(ref_key, d)
+                    .filter(|&b| b > 0)
+                    .unwrap_or_else(|| {
+                        if dims.is_empty() {
+                            0
+                        } else {
+                            dims_product.saturating_mul(inner.byte_size)
+                        }
+                    });
                 result.is_const = inner.is_const;
             }
             _ => {
                 result.kind = "unknown".to_string();
-                result.type_name = nm.to_string();
-                result.byte_size = d.byte_size.unwrap_or(0);
+                result.type_name = nm.into_owned();
+                result.byte_size = graph.die_byte_size(ref_key, d).unwrap_or(0);
             }
         }
         Ok(result)
@@ -762,9 +753,15 @@ pub fn bind_variable_symbols(graph: &mut DwarfGraph, symbols: &[SymbolRef]) {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct IndexedVariable {
+    pub var_idx: usize,
+    pub type_ref: Option<u64>,
+}
+
 pub struct VariableTypeIndex {
     pub order: Vec<String>,
-    pub by_name: HashMap<String, VariableRecord>,
+    pub by_name: HashMap<String, IndexedVariable>,
     pub candidates: HashMap<String, Vec<Option<u64>>>,
     pub ambiguous_names: HashSet<String>,
     pub type_cache: HashMap<u64, ResolvedTypeInfo>,
@@ -779,13 +776,13 @@ fn strip_class_struct(s: &str) -> &str {
 pub fn create_variable_type_index(graph: &DwarfGraph) -> Result<VariableTypeIndex, DwarfError> {
     let mut type_cache: HashMap<u64, ResolvedTypeInfo> = HashMap::new();
     let mut order: Vec<String> = Vec::new();
-    let mut by_name: HashMap<String, VariableRecord> = HashMap::new();
+    let mut by_name: HashMap<String, IndexedVariable> = HashMap::new();
     let mut candidates: HashMap<String, Vec<Option<u64>>> = HashMap::new();
     let mut ambiguous_names: HashSet<String> = HashSet::new();
     let mut comparer = TypeComparer::new();
     let mut active = HashSet::new();
 
-    for var in &graph.variables {
+    for (var_idx, var) in graph.variables.iter().enumerate() {
         let key = if !var.linkage_name.is_empty() {
             var.linkage_name.clone()
         } else {
@@ -796,7 +793,13 @@ pub fn create_variable_type_index(graph: &DwarfGraph) -> Result<VariableTypeInde
         }
         if !by_name.contains_key(&key) {
             order.push(key.clone());
-            by_name.insert(key.clone(), var.clone());
+            by_name.insert(
+                key.clone(),
+                IndexedVariable {
+                    var_idx,
+                    type_ref: var.type_ref,
+                },
+            );
             candidates.insert(key, vec![var.type_ref]);
             continue;
         }
@@ -809,30 +812,22 @@ pub fn create_variable_type_index(graph: &DwarfGraph) -> Result<VariableTypeInde
         }
 
         let prev_ref = by_name[&key].type_ref;
-        let prev_info = resolve_type_info(
-            prev_ref,
-            &graph.dies,
-            &graph.children_map,
-            &mut type_cache,
-            0,
-            &mut active,
-        )?;
-        let cur_info = resolve_type_info(
-            var.type_ref,
-            &graph.dies,
-            &graph.children_map,
-            &mut type_cache,
-            0,
-            &mut active,
-        )?;
+        let prev_info = resolve_type_info(prev_ref, graph, &mut type_cache, 0, &mut active)?;
+        let cur_info = resolve_type_info(var.type_ref, graph, &mut type_cache, 0, &mut active)?;
         let same_flags = prev_info.same_flags(&cur_info);
 
         if same_flags
-            && declaration_matches_definition(prev_ref, var.type_ref, &graph.dies)
+            && declaration_matches_definition(prev_ref, var.type_ref, graph)
             && strip_class_struct(&prev_info.type_name) == strip_class_struct(&cur_info.type_name)
         {
-            if is_type_declaration(prev_ref, &graph.dies) {
-                by_name.insert(key.clone(), var.clone());
+            if is_type_declaration(prev_ref, graph) {
+                by_name.insert(
+                    key.clone(),
+                    IndexedVariable {
+                        var_idx,
+                        type_ref: var.type_ref,
+                    },
+                );
                 *group = vec![var.type_ref];
             }
             continue;
@@ -915,7 +910,8 @@ pub fn build_variable_types_dedup(
     let mut ambig_by_source: HashMap<Option<String>, usize> = HashMap::new();
 
     for key in &index.order {
-        let var = &index.by_name[key];
+        let entry = index.by_name[key];
+        let var = &graph.variables[entry.var_idx];
         let source_file = if var.source_file.is_empty() {
             None
         } else {
@@ -947,19 +943,12 @@ pub fn build_variable_types_dedup(
             bindings.push((key.clone(), idx));
             continue;
         }
-        let ref_key = (var.type_ref, source_file.clone());
+        let ref_key = (entry.type_ref, source_file.clone());
         if let Some(&idx) = by_ref.get(&ref_key) {
             bindings.push((key.clone(), idx));
             continue;
         }
-        let t = resolve_type_info(
-            var.type_ref,
-            &graph.dies,
-            &graph.children_map,
-            &mut index.type_cache,
-            0,
-            &mut active,
-        )?;
+        let t = resolve_type_info(entry.type_ref, graph, &mut index.type_cache, 0, &mut active)?;
         let info = VariableTypeInfo {
             ambiguous: None,
             kind: Some(t.kind),
@@ -1021,6 +1010,16 @@ pub fn build_variable_types(
 }
 
 pub fn build_display_names(graph: &DwarfGraph) -> Vec<(String, String)> {
+    build_display_names_filtered(graph, None)
+}
+
+/// Builds display name mappings for variables and subprograms. When `allowed_subprogram_keys`
+/// is provided, only subprograms matching an ELF function symbol are emitted, avoiding
+/// serializing tens of thousands of inlined/template subprograms that never appear in the UI.
+pub fn build_display_names_filtered(
+    graph: &DwarfGraph,
+    allowed_subprogram_keys: Option<&HashSet<String>>,
+) -> Vec<(String, String)> {
     let mut seen: HashSet<String> = HashSet::new();
     let mut out: Vec<(String, String)> = Vec::new();
     for v in &graph.variables {
@@ -1042,22 +1041,33 @@ pub fn build_display_names(graph: &DwarfGraph) -> Vec<(String, String)> {
         out.push((key.clone(), display.clone()));
     }
     for s in &graph.subprograms {
-        let key = if !s.linkage_name.is_empty() {
-            &s.linkage_name
-        } else {
-            &s.name
-        };
-        if key.is_empty() || !seen.insert(key.clone()) {
+        let linkage = graph.str_of(s.linkage_name);
+        let name = graph.str_of(s.name);
+        let key = if !linkage.is_empty() { linkage } else { name };
+        if key.is_empty() {
             continue;
         }
-        let display = if !s.qualified_name.is_empty() {
-            &s.qualified_name
-        } else if !s.name.is_empty() {
-            &s.name
+        if let Some(allowed) = allowed_subprogram_keys
+            && !allowed.contains(key)
+        {
+            continue;
+        }
+        if !seen.insert(key.to_string()) {
+            continue;
+        }
+        let explicit_q = graph.str_of(s.qualified_name);
+        let display = if !explicit_q.is_empty() {
+            explicit_q.to_string()
+        } else if !name.is_empty() {
+            if s.scope_off != u64::MAX {
+                graph.build_qualified_name(s.scope_off, name).into_owned()
+            } else {
+                name.to_string()
+            }
         } else {
-            key
+            key.to_string()
         };
-        out.push((key.clone(), display.clone()));
+        out.push((key.to_string(), display));
     }
     out
 }
@@ -1196,22 +1206,17 @@ fn json_byte_len<T: serde::Serialize>(val: &T) -> usize {
 
 fn collect_members(
     type_die_off: u64,
-    dies: &BTreeMap<u64, DieRecord>,
-    children_map: &BTreeMap<u64, Vec<u64>>,
+    graph: &DwarfGraph,
     type_cache: &mut HashMap<u64, ResolvedTypeInfo>,
 ) -> Result<Vec<MemberNode>, DwarfError> {
-    let Some(child_offsets) = children_map.get(&type_die_off) else {
+    let child_offsets = graph.children_of(type_die_off);
+    if child_offsets.is_empty() {
         return Ok(Vec::new());
-    };
-    let parent_die = dies.get(&type_die_off);
+    }
+    let parent_die = graph.get_die(type_die_off);
     let parent_name = parent_die
-        .and_then(|d| {
-            d.qualified_type_name
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .or(d.name.as_deref())
-        })
-        .unwrap_or("");
+        .map(|d| graph.die_display_name(type_die_off, d))
+        .unwrap_or(Cow::Borrowed(""));
     let parent_is_union = parent_die.is_some_and(|d| d.tag == DW_TAG_UNION_TYPE);
     let mut members = Vec::new();
     let mut active = HashSet::new();
@@ -1219,7 +1224,7 @@ fn collect_members(
     // Base classes first (@base0, @base1, ...)
     let mut base_index = 0usize;
     for &child_off in child_offsets {
-        let Some(child) = dies.get(&child_off) else {
+        let Some(child) = graph.get_die(child_off) else {
             continue;
         };
         if child.tag != DW_TAG_INHERITANCE {
@@ -1227,21 +1232,17 @@ fn collect_members(
         }
         let idx = base_index;
         base_index += 1;
-        let base_type = if child.type_ref.is_some() {
-            resolve_type_info(
-                child.type_ref,
-                dies,
-                children_map,
-                type_cache,
-                0,
-                &mut active,
-            )?
+        let child_type_ref = child.type_ref_opt();
+        let base_type = if child_type_ref.is_some() {
+            resolve_type_info(child_type_ref, graph, type_cache, 0, &mut active)?
         } else {
             ResolvedTypeInfo::unknown()
         };
-        let role = member_role(parent_name, "", true, false).map(str::to_string);
-        if child.virtuality.unwrap_or(0) != 0 || child.member_offset.is_none() {
-            let is_virt = child.virtuality.unwrap_or(0) != 0;
+        let role = member_role(&parent_name, "", true, false).map(str::to_string);
+        let child_virt = graph.die_virtuality(child_off).unwrap_or(0);
+        let child_member_offset = graph.die_member_offset(child_off);
+        if child_virt != 0 || child_member_offset.is_none() {
+            let is_virt = child_virt != 0;
             members.push(MemberNode {
                 name: format!("@base{idx}"),
                 offset: 0,
@@ -1279,13 +1280,13 @@ fn collect_members(
             continue;
         }
         let m_type_ref = if matches!(base_type.kind.as_str(), "struct" | "class" | "union") {
-            child.type_ref
+            child_type_ref
         } else {
             None
         };
         members.push(MemberNode {
             name: format!("@base{idx}"),
-            offset: child.member_offset.unwrap_or(0),
+            offset: child_member_offset.unwrap_or(0),
             byte_size: base_type.byte_size,
             type_name: Some(base_type.type_name),
             watch_type: Some(String::new()),
@@ -1314,19 +1315,21 @@ fn collect_members(
 
     // Own non-decl DW_TAG_member children
     for &child_off in child_offsets {
-        let Some(child) = dies.get(&child_off) else {
+        let Some(child) = graph.get_die(child_off) else {
             continue;
         };
-        if child.tag != DW_TAG_MEMBER || child.is_decl {
+        if child.tag != DW_TAG_MEMBER || child.is_decl() {
             continue;
         }
-        let child_name = child.name.as_deref().unwrap_or("");
+        let child_name = graph.die_name(child).unwrap_or("");
         let role =
-            member_role(parent_name, child_name, false, child.is_artificial).map(str::to_string);
-        if child.member_location_unsupported
+            member_role(&parent_name, child_name, false, child.is_artificial()).map(str::to_string);
+        let child_member_offset = graph.die_member_offset(child_off);
+        let child_data_bit_offset = graph.die_data_bit_offset(child_off);
+        if child.member_location_unsupported()
             || (!parent_is_union
-                && child.member_offset.is_none()
-                && child.data_bit_offset.is_none())
+                && child_member_offset.is_none()
+                && child_data_bit_offset.is_none())
         {
             members.push(MemberNode {
                 name: child_name.to_string(),
@@ -1357,28 +1360,24 @@ fn collect_members(
             });
             continue;
         }
-        let member_type = if child.type_ref.is_some() {
-            resolve_type_info(
-                child.type_ref,
-                dies,
-                children_map,
-                type_cache,
-                0,
-                &mut active,
-            )?
+        let child_type_ref = child.type_ref_opt();
+        let member_type = if child_type_ref.is_some() {
+            resolve_type_info(child_type_ref, graph, type_cache, 0, &mut active)?
         } else {
             ResolvedTypeInfo::unknown()
         };
-        let mut byte_size = child
-            .byte_size
+        let mut byte_size = graph
+            .die_byte_size(child_off, child)
             .filter(|&b| b > 0)
             .unwrap_or(member_type.byte_size);
-        let mut offset = child.member_offset.unwrap_or(0);
+        let mut offset = child_member_offset.unwrap_or(0);
         let mut bit_offset: Option<i64> = None;
-        if let Some(dbo) = child.data_bit_offset {
+        let child_bit_size = graph.die_bit_size(child_off);
+        let child_bit_offset = graph.die_bit_offset(child_off);
+        if let Some(dbo) = child_data_bit_offset {
             offset = dbo.div_euclid(8);
             bit_offset = Some(dbo.rem_euclid(8));
-        } else if let (Some(bo), Some(bs)) = (child.bit_offset, child.bit_size)
+        } else if let (Some(bo), Some(bs)) = (child_bit_offset, child_bit_size)
             && byte_size > 0
             && let Some(mut computed) = i64::try_from(byte_size)
                 .ok()
@@ -1396,24 +1395,24 @@ fn collect_members(
                 bit_offset = Some(computed);
             }
         }
-        let has_bitfield = child.bit_size.is_some_and(|bs| bs > 0)
+        let has_bitfield = child_bit_size.is_some_and(|bs| bs > 0)
             && bit_offset.is_some_and(|bo| {
                 bo >= 0
                     && bo
-                        .checked_add(child.bit_size.unwrap_or(0))
+                        .checked_add(child_bit_size.unwrap_or(0))
                         .and_then(|sum| sum.checked_add(7))
                         .is_some()
             });
         if has_bitfield {
             let bo = bit_offset.unwrap();
-            let bs = child.bit_size.unwrap();
+            let bs = child_bit_size.unwrap();
             byte_size = ((bo + bs + 7) / 8) as u64;
         }
         let m_type_ref = if matches!(
             member_type.kind.as_str(),
             "struct" | "class" | "union" | "array"
         ) {
-            child.type_ref
+            child_type_ref
         } else {
             None
         };
@@ -1437,7 +1436,7 @@ fn collect_members(
             enum_encoding_inferred: member_type.enum_encoding_inferred.then_some(true),
             enum_info: member_type.enum_info,
             member_role: role,
-            bit_size: if has_bitfield { child.bit_size } else { None },
+            bit_size: if has_bitfield { child_bit_size } else { None },
             bit_offset: if has_bitfield { bit_offset } else { None },
             composite_layout: None,
             unobservable: member_type.unobservable,
@@ -1451,28 +1450,23 @@ fn collect_members(
 
 fn build_array_layout(
     type_die_off: u64,
-    dies: &BTreeMap<u64, DieRecord>,
-    children_map: &BTreeMap<u64, Vec<u64>>,
+    graph: &DwarfGraph,
     type_cache: &mut HashMap<u64, ResolvedTypeInfo>,
     depth: usize,
     budget: &mut LayoutBudget,
     state: &mut LayoutBuildState,
 ) -> Result<BuildOutcome, DwarfError> {
-    let type_die = &dies[&type_die_off];
+    let Some(type_die) = graph.get_die(type_die_off) else {
+        return Ok(BuildOutcome::None);
+    };
     let mut active = HashSet::new();
-    let elem_type = if type_die.type_ref.is_some() {
-        resolve_type_info(
-            type_die.type_ref,
-            dies,
-            children_map,
-            type_cache,
-            0,
-            &mut active,
-        )?
+    let elem_type_ref = type_die.type_ref_opt();
+    let elem_type = if elem_type_ref.is_some() {
+        resolve_type_info(elem_type_ref, graph, type_cache, 0, &mut active)?
     } else {
         ResolvedTypeInfo::unknown()
     };
-    let dimensions = array_dimensions(type_die_off, dies, children_map, "DWARF")?;
+    let dimensions = array_dimensions(type_die_off, graph, "DWARF")?;
     let mut total_elements: u128 = if dimensions.is_empty() { 0 } else { 1 };
     for &d in &dimensions {
         total_elements = total_elements.saturating_mul(u128::from(d));
@@ -1545,12 +1539,11 @@ fn build_array_layout(
     if matches!(
         elem_type.kind.as_str(),
         "struct" | "class" | "union" | "array"
-    ) && let Some(elem_ref) = type_die.type_ref
+    ) && let Some(elem_ref) = elem_type_ref
     {
         match build_composite_layout(
             elem_ref,
-            dies,
-            children_map,
+            graph,
             type_cache,
             depth + shell_count,
             budget,
@@ -1631,7 +1624,7 @@ fn build_array_layout(
         cur_layout.unwrap()
     };
 
-    if let Some(bs) = type_die.byte_size
+    if let Some(bs) = graph.die_byte_size(type_die_off, type_die)
         && bs > 0
     {
         layout.byte_size = bs;
@@ -1642,14 +1635,13 @@ fn build_array_layout(
 
 fn build_composite_layout(
     original_ref: u64,
-    dies: &BTreeMap<u64, DieRecord>,
-    children_map: &BTreeMap<u64, Vec<u64>>,
+    graph: &DwarfGraph,
     type_cache: &mut HashMap<u64, ResolvedTypeInfo>,
     depth: usize,
     budget: &mut LayoutBudget,
     state: &mut LayoutBuildState,
 ) -> Result<BuildOutcome, DwarfError> {
-    let unwrapped = unwrap_aliases(Some(original_ref), dies, &state.active);
+    let unwrapped = unwrap_aliases(Some(original_ref), graph, &state.active);
     if let Some(unobs) = unwrapped.unobservable {
         return Ok(BuildOutcome::Limited {
             type_ref: original_ref,
@@ -1677,7 +1669,7 @@ fn build_composite_layout(
             unobservable: "expansion-budget",
         });
     }
-    let Some(type_die) = dies.get(&type_ref) else {
+    let Some(type_die) = graph.get_die(type_ref) else {
         return Ok(BuildOutcome::None);
     };
 
@@ -1708,46 +1700,39 @@ fn build_composite_layout(
         state.active.insert(type_ref);
         let built: Result<BuildOutcome, DwarfError> = (|| {
             if is_composite_tag(type_die.tag) {
-                if type_die.is_decl || type_die.byte_size.unwrap_or(0) == 0 {
+                let type_byte_size = graph.die_byte_size(type_ref, type_die).unwrap_or(0);
+                if type_die.is_decl() || type_byte_size == 0 {
                     return Ok(BuildOutcome::None);
                 }
-                let rows = children_map
-                    .get(&type_ref)
-                    .map(|offs| {
-                        offs.iter()
-                            .filter(|off| {
-                                dies.get(off).is_some_and(|ch| {
-                                    ch.tag == DW_TAG_INHERITANCE
-                                        || (ch.tag == DW_TAG_MEMBER && !ch.is_decl)
-                                })
-                            })
-                            .count()
+                let rows = graph
+                    .children_of(type_ref)
+                    .iter()
+                    .filter(|&&off| {
+                        graph.get_die(off).is_some_and(|ch| {
+                            ch.tag == DW_TAG_INHERITANCE
+                                || (ch.tag == DW_TAG_MEMBER && !ch.is_decl())
+                        })
                     })
-                    .unwrap_or(0);
+                    .count();
                 if !budget.consume(rows, 0) {
                     return Ok(BuildOutcome::Limited {
                         type_ref: original_ref,
                         unobservable: "expansion-budget",
                     });
                 }
-                let mut members = collect_members(type_ref, dies, children_map, type_cache)?;
+                let mut members = collect_members(type_ref, graph, type_cache)?;
                 let kind = match type_die.tag {
                     DW_TAG_STRUCTURE_TYPE => "struct",
                     DW_TAG_UNION_TYPE => "union",
                     _ => "class",
                 };
-                let nm = type_die
-                    .qualified_type_name
-                    .as_deref()
-                    .filter(|s| !s.is_empty())
-                    .or(type_die.name.as_deref())
-                    .unwrap_or("");
+                let nm = graph.die_display_name(type_ref, type_die);
                 let type_name = if nm.is_empty() {
                     kind.to_string()
                 } else {
                     format!("{kind} {nm}")
                 };
-                let summary = std_summary(nm);
+                let summary = std_summary(&nm);
                 let mut bytes =
                     64 + type_name.len() + summary.as_ref().map_or(0, json_byte_len) + 32;
                 for m in &members {
@@ -1786,8 +1771,7 @@ fn build_composite_layout(
                     branches -= 1;
                     match build_composite_layout(
                         m_ref,
-                        dies,
-                        children_map,
+                        graph,
                         type_cache,
                         depth + 1,
                         &mut branch_budget,
@@ -1814,7 +1798,7 @@ fn build_composite_layout(
                     kind: kind.to_string(),
                     type_name,
                     watch_type: None,
-                    byte_size: type_die.byte_size.unwrap_or(0),
+                    byte_size: type_byte_size,
                     is_const: None,
                     std_summary: summary,
                     members: Some(members),
@@ -1825,15 +1809,7 @@ fn build_composite_layout(
                     runtime_layout: None,
                 }))
             } else if type_die.tag == DW_TAG_ARRAY_TYPE {
-                build_array_layout(
-                    type_ref,
-                    dies,
-                    children_map,
-                    type_cache,
-                    depth,
-                    budget,
-                    state,
-                )
+                build_array_layout(type_ref, graph, type_cache, depth, budget, state)
             } else {
                 Ok(BuildOutcome::None)
             }
@@ -1870,25 +1846,23 @@ fn build_composite_layout(
     if let BuildOutcome::Layout(ref mut layout) = outcome
         && !unwrapped.aliases.is_empty()
     {
-        let named = unwrapped
-            .aliases
-            .iter()
-            .filter_map(|r| dies.get(r))
-            .find(|a| a.tag == DW_TAG_TYPEDEF && a.name.as_deref().is_some_and(|s| !s.is_empty()));
+        let named = unwrapped.aliases.iter().find_map(|&r| {
+            let a = graph.get_die(r)?;
+            if a.tag == DW_TAG_TYPEDEF && graph.die_name(a).is_some_and(|s| !s.is_empty()) {
+                Some((r, a))
+            } else {
+                None
+            }
+        });
         let is_const = unwrapped
             .aliases
             .iter()
-            .filter_map(|r| dies.get(r))
+            .filter_map(|&r| graph.get_die(r))
             .any(|a| a.tag == DW_TAG_CONST_TYPE);
         let new_name = named
-            .and_then(|a| {
-                a.qualified_type_name
-                    .as_deref()
-                    .filter(|s| !s.is_empty())
-                    .or(a.name.as_deref())
-            })
-            .unwrap_or(&layout.type_name)
-            .to_string();
+            .map(|(r, a)| graph.die_display_name(r, a).into_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| layout.type_name.clone());
         let extra = new_name.len().saturating_sub(layout.type_name.len())
             + if is_const && layout.is_const != Some(true) {
                 32
@@ -1912,8 +1886,7 @@ fn build_composite_layout(
 
 fn build_root_layout(
     type_ref: u64,
-    dies: &BTreeMap<u64, DieRecord>,
-    children_map: &BTreeMap<u64, Vec<u64>>,
+    graph: &DwarfGraph,
     type_cache: &mut HashMap<u64, ResolvedTypeInfo>,
     state: &mut LayoutBuildState,
 ) -> Result<Option<CompositeLayout>, DwarfError> {
@@ -1923,15 +1896,7 @@ fn build_root_layout(
         bytes: 0,
         max_bytes: MAX_COMPOSITE_BYTES,
     };
-    match build_composite_layout(
-        type_ref,
-        dies,
-        children_map,
-        type_cache,
-        0,
-        &mut budget,
-        state,
-    )? {
+    match build_composite_layout(type_ref, graph, type_cache, 0, &mut budget, state)? {
         BuildOutcome::Limited { .. } => Err(DwarfError::budget(
             "DWARF root layout cannot fit its expansion budget",
         )),
@@ -2012,8 +1977,7 @@ impl CompositeLayoutResolver {
         let mut active = HashSet::new();
         let info = resolve_type_info(
             Some(var_type_ref),
-            &graph.dies,
-            &graph.children_map,
+            graph,
             &mut self.index.type_cache,
             0,
             &mut active,
@@ -2023,8 +1987,7 @@ impl CompositeLayoutResolver {
         }
         let layout = match build_root_layout(
             var_type_ref,
-            &graph.dies,
-            &graph.children_map,
+            graph,
             &mut self.index.type_cache,
             &mut self.state,
         ) {
@@ -2042,8 +2005,7 @@ impl CompositeLayoutResolver {
                 }
                 let mut other = match build_root_layout(
                     cand,
-                    &graph.dies,
-                    &graph.children_map,
+                    graph,
                     &mut self.index.type_cache,
                     &mut self.state,
                 ) {
@@ -2070,16 +2032,10 @@ impl CompositeLayoutResolver {
         graph: &DwarfGraph,
         type_ref: u64,
     ) -> Result<Option<CompositeLayout>, DwarfError> {
-        if !graph.dies.contains_key(&type_ref) {
+        if !graph.contains_die(type_ref) {
             return Err(DwarfError::invalid_handle("Unknown layout expansion type"));
         }
-        build_root_layout(
-            type_ref,
-            &graph.dies,
-            &graph.children_map,
-            &mut self.index.type_cache,
-            &mut self.state,
-        )
+        build_root_layout(type_ref, graph, &mut self.index.type_cache, &mut self.state)
     }
 
     /// Builds a deduplicated `CompositeLayout` table plus `(variable_name, layout_idx)` bindings

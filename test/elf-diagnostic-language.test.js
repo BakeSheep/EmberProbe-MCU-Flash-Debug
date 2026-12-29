@@ -39,6 +39,20 @@ const messages = [
     "ELF_READ_FAILED: 仅支持小端 ELF",
     "DWARF_CU_INVALID: ELF32 DWARF address size must be 4, got 8",
     "ELF_TOO_LARGE: ELF exceeds the 64 MiB limit",
+    "DWARF_BUDGET_EXCEEDED: DWARF memory budget exceeded",
+    "DWARF_BUDGET_EXCEEDED: DWARF parser memory budget exceeded",
+    "DWARF_BUDGET_EXCEEDED: DWARF parsing time budget exceeded",
+    "DWARF_BUDGET_EXCEEDED: DWARF layout time budget exceeded",
+    "DWARF_PARTIAL: DWARF types are partial: 2 of 5 units loaded; parsing stopped at the memory budget",
+    "DWARF_PARTIAL: DWARF types are partial: 0 of 2 units loaded; parsing stopped at the hydration budget",
+    "DWARF_SECTION_INVALID: Truncated zstd DWARF frame header",
+    "DWARF_SECTION_INVALID: Invalid zstd DWARF frame: corrupted stream",
+    "DWARF_SECTION_INVALID: Truncated DWARF section: .debug_info",
+    "DWARF_SECTION_INVALID: Truncated compressed DWARF header: .debug_info",
+    "DWARF_SECTION_INVALID: Decompressed DWARF section size mismatch: .debug_info",
+    "DWARF_SECTION_INVALID: Truncated legacy compressed DWARF header: .zdebug_info",
+    "DWARF_CU_INVALID: unknown abbrev code: 99",
+    "DWARF_UNSUPPORTED: unknown DWARF form: DwForm(255)",
     "e_machine=0x3e 非 ARM，解析结果可能不准确",
     "e_machine=0x3e 不是受支持的 32 位目标架构，解析结果可能不准确"
 ];
@@ -51,6 +65,28 @@ for (const raw of messages) {
     const code = raw.match(/^([A-Z_]+): /)?.[1];
     if (code) assert(zh.startsWith(code + ": ") && en.startsWith(code + ": "));
 }
+assert(formatDiagnostic("DWARF_BUDGET_EXCEEDED: DWARF parser memory budget exceeded", translate("zh")).includes("-g2"));
+assert(formatDiagnostic("DWARF_BUDGET_EXCEEDED: DWARF parser memory budget exceeded", translate("en")).includes("-g2"));
+const hydrationStructured = {
+    code: "DWARF_PARTIAL",
+    i18nKey: "elfDiag.partial",
+    i18nParams: { loaded: 0, total: 2, budget: "hydration" }
+};
+assert(formatDiagnostic(hydrationStructured, translate("zh")).includes("局部变量引用解析"));
+assert(formatDiagnostic(hydrationStructured, translate("en")).includes("local reference resolution"));
+assert.strictEqual(
+    formatDiagnostic(hydrationStructured, translate("zh")),
+    formatDiagnostic(
+        "DWARF_PARTIAL: DWARF types are partial: 0 of 2 units loaded; parsing stopped at the hydration budget",
+        translate("zh")
+    )
+);
+assert(
+    formatDiagnostic("DWARF_SECTION_INVALID: Truncated DWARF section: .debug_info", translate("zh")).includes(
+        ".debug_info"
+    )
+);
+assert(formatDiagnostic("DWARF_UNSUPPORTED: unknown DWARF form: DwForm(255)", translate("en")).includes("DwForm(255)"));
 assert(formatDiagnostic(depth, translate("zh")).includes("嵌套过深"));
 assert(formatDiagnostic(depth, translate("en")).includes("depth limit"));
 assert(formatDiagnostic(messages[3], translate("zh")).includes("4096"));

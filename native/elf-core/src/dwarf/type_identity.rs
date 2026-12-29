@@ -1,9 +1,10 @@
 //! Structural type equivalence and declaration-to-definition normalization.
-//! Mirrors `src/dwarf/typeIdentity.js` exactly.
+//! Mirrors `src/dwarf/typeIdentity.js` exactly while operating on compact `DwarfGraph`.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 
-use super::model::{ConstantValue, DieRecord, DwarfGraph};
+use super::model::{CompactDie, ConstantValue, DwarfGraph, StrId};
 
 const MAX_COMPARISON_NODES: usize = 16_384;
 const MAX_TOTAL_COMPARISON_NODES: usize = 1 << 20;
@@ -11,7 +12,6 @@ const MAX_TOTAL_COMPARISON_NODES: usize = 1 << 20;
 const DW_TAG_ARRAY_TYPE: u16 = 0x01;
 const DW_TAG_CLASS_TYPE: u16 = 0x02;
 const DW_TAG_ENUMERATION_TYPE: u16 = 0x04;
-const DW_TAG_LEXICAL_BLOCK: u16 = 0x0b;
 const DW_TAG_MEMBER: u16 = 0x0d;
 const DW_TAG_STRUCTURE_TYPE: u16 = 0x13;
 const DW_TAG_TYPEDEF: u16 = 0x16;
@@ -20,12 +20,10 @@ const DW_TAG_INHERITANCE: u16 = 0x1c;
 const DW_TAG_SUBRANGE_TYPE: u16 = 0x21;
 const DW_TAG_CONST_TYPE: u16 = 0x26;
 const DW_TAG_ENUMERATOR: u16 = 0x28;
-const DW_TAG_SUBPROGRAM: u16 = 0x2e;
 const DW_TAG_TEMPLATE_TYPE_PARAMETER: u16 = 0x2f;
 const DW_TAG_TEMPLATE_VALUE_PARAMETER: u16 = 0x30;
 const DW_TAG_VOLATILE_TYPE: u16 = 0x35;
 const DW_TAG_RESTRICT_TYPE: u16 = 0x37;
-const DW_TAG_NAMESPACE: u16 = 0x39;
 const DW_TAG_GNU_TEMPLATE_PARAMETER_PACK: u16 = 0x4107;
 
 fn is_type_tag(tag: u16) -> bool {
@@ -66,87 +64,89 @@ pub fn type_family(tag: u16) -> u16 {
     }
 }
 
-pub fn type_die<'a>(
-    mut r: Option<u64>,
-    dies: &'a BTreeMap<u64, DieRecord>,
-) -> Option<&'a DieRecord> {
+pub fn type_die(mut r: Option<u64>, graph: &DwarfGraph) -> Option<(u64, &CompactDie)> {
     for _ in 0..32 {
         let key = r?;
-        let die = dies.get(&key)?;
+        let die = graph.get_die(key)?;
         if !is_wrapper_tag(die.tag) {
-            return Some(die);
+            return Some((key, die));
         }
-        r = die.type_ref;
+        r = die.type_ref_opt();
     }
     None
 }
 
-pub fn is_type_declaration(r: Option<u64>, dies: &BTreeMap<u64, DieRecord>) -> bool {
-    type_die(r, dies).is_some_and(|d| d.is_decl)
+pub fn is_type_declaration(r: Option<u64>, graph: &DwarfGraph) -> bool {
+    type_die(r, graph).is_some_and(|(_, d)| d.is_decl())
 }
 
 pub fn declaration_matches_definition(
     left: Option<u64>,
     right: Option<u64>,
-    dies: &BTreeMap<u64, DieRecord>,
+    graph: &DwarfGraph,
 ) -> bool {
-    let (Some(a), Some(b)) = (type_die(left, dies), type_die(right, dies)) else {
+    let (Some((a_off, a)), Some((b_off, b))) = (type_die(left, graph), type_die(right, graph))
+    else {
         return false;
     };
-    if !is_type_tag(a.tag) || type_family(a.tag) != type_family(b.tag) || a.is_decl == b.is_decl {
+    if !is_type_tag(a.tag) || type_family(a.tag) != type_family(b.tag) || a.is_decl() == b.is_decl()
+    {
         return false;
     }
-    let def_size = if a.is_decl {
-        b.byte_size.unwrap_or(0)
+    let def_size = if a.is_decl() {
+        graph.die_byte_size(b_off, b).unwrap_or(0)
     } else {
-        a.byte_size.unwrap_or(0)
+        graph.die_byte_size(a_off, a).unwrap_or(0)
     };
     if def_size == 0 {
         return false;
     }
-    let a_name = a
-        .qualified_type_name
-        .as_deref()
-        .or(a.name.as_deref())
-        .unwrap_or("");
-    let b_name = b
-        .qualified_type_name
-        .as_deref()
-        .or(b.name.as_deref())
-        .unwrap_or("");
+    let a_name = graph.die_display_name(a_off, a);
+    let b_name = graph.die_display_name(b_off, b);
     if a_name.is_empty() || a_name != b_name {
         return false;
     }
-    !(a.cu_local_type || b.cu_local_type)
-        || (a.unit_id == b.unit_id && a.local_type_scope == b.local_type_scope)
+    let a_local = graph.die_cu_local_type(a_off, a);
+    let b_local = graph.die_cu_local_type(b_off, b);
+    !(a_local || b_local)
+        || (a.unit_id_opt() == b.unit_id_opt()
+            && graph.die_local_type_scope(a_off) == graph.die_local_type_scope(b_off))
 }
 
-fn may_omit_template_parameters(a: &DieRecord, b: &DieRecord) -> bool {
-    let a_name = a.name.as_deref().unwrap_or("");
-    let b_name = b.name.as_deref().unwrap_or("");
-    a.unit_id.is_some()
-        && b.unit_id.is_some()
-        && a.unit_id != b.unit_id
-        && !a.cu_local_type
-        && !b.cu_local_type
-        && !a.is_decl
-        && !b.is_decl
-        && is_type_tag(a.tag)
-        && a.tag != DW_TAG_ENUMERATION_TYPE
-        && a.byte_size.unwrap_or(0) > 0
-        && a.qualified_type_name
-            .as_deref()
-            .is_some_and(|s| !s.is_empty())
-        && a.qualified_type_name == b.qualified_type_name
-        && a_name.contains('<')
-        && a_name.ends_with('>')
-        && b_name.contains('<')
-        && b_name.ends_with('>')
+fn may_omit_template_parameters(
+    a_off: u64,
+    a: &CompactDie,
+    b_off: u64,
+    b: &CompactDie,
+    graph: &DwarfGraph,
+) -> bool {
+    let a_name = graph.die_name(a).unwrap_or("");
+    let b_name = graph.die_name(b).unwrap_or("");
+    if a.unit_id_opt().is_none()
+        || b.unit_id_opt().is_none()
+        || a.unit_id_opt() == b.unit_id_opt()
+        || a.is_decl()
+        || b.is_decl()
+        || !is_type_tag(a.tag)
+        || a.tag == DW_TAG_ENUMERATION_TYPE
+        || graph.die_byte_size(a_off, a).unwrap_or(0) == 0
+        || !a_name.contains('<')
+        || !a_name.ends_with('>')
+        || !b_name.contains('<')
+        || !b_name.ends_with('>')
+        || graph.die_cu_local_type(a_off, a)
+        || graph.die_cu_local_type(b_off, b)
+    {
+        return false;
+    }
+    let a_q = graph.die_qualified_type_name(a_off);
+    let b_q = graph.die_qualified_type_name(b_off);
+    a_q.as_deref().is_some_and(|s| !s.is_empty()) && a_q == b_q
 }
 
 #[derive(Debug, Clone, PartialEq)]
 struct MetadataKey<'a> {
-    name: &'a str,
+    name: Cow<'a, str>,
     byte_size: Option<u64>,
     encoding: Option<u16>,
     is_decl: bool,
@@ -163,41 +163,39 @@ struct MetadataKey<'a> {
     virtuality: u64,
 }
 
-fn die_metadata_key(die: &DieRecord) -> (MetadataKey<'_>, usize) {
-    let name = die
-        .qualified_type_name
-        .as_deref()
-        .or(die.name.as_deref())
-        .unwrap_or("");
-    let expr = if die.member_offset.is_none() {
-        die.member_expression.as_deref()
+fn die_metadata_key<'a>(
+    off: u64,
+    die: &'a CompactDie,
+    graph: &'a DwarfGraph,
+) -> (MetadataKey<'a>, usize) {
+    let name = graph.die_display_name(off, die);
+    let member_offset = graph.die_member_offset(off);
+    let expr = if member_offset.is_none() {
+        graph.die_member_expression(off)
     } else {
         None
     };
-    // Approximate JSON byte length guard (> 65536 rejected like JS).
+    let constant_value = graph.die_constant_value(off);
     let approx_len = name.len()
         + expr.map_or(0, |e| e.len() * 4)
-        + die
-            .constant_value
-            .as_ref()
-            .map_or(0, |c| c.as_decimal_string().len() + 16)
+        + constant_value.map_or(0, |c| c.as_decimal_string().len() + 16)
         + 64;
     let key = MetadataKey {
         name,
-        byte_size: die.byte_size,
-        encoding: die.encoding,
-        is_decl: die.is_decl,
-        enum_class: die.enum_class,
-        constant_value: die.constant_value.as_ref(),
-        subrange_count: die.subrange_count,
-        subrange_upper_bound: die.subrange_upper_bound.map(f64::to_bits),
-        member_offset: die.member_offset,
-        member_location_unsupported: die.member_location_unsupported,
+        byte_size: graph.die_byte_size(off, die),
+        encoding: graph.die_encoding(off),
+        is_decl: die.is_decl(),
+        enum_class: die.enum_class(),
+        constant_value,
+        subrange_count: graph.die_subrange_count(off),
+        subrange_upper_bound: graph.die_subrange_upper_bound(off).map(f64::to_bits),
+        member_offset,
+        member_location_unsupported: die.member_location_unsupported(),
         member_expression: expr,
-        bit_size: die.bit_size,
-        bit_offset: die.bit_offset,
-        data_bit_offset: die.data_bit_offset,
-        virtuality: die.virtuality.unwrap_or(0),
+        bit_size: graph.die_bit_size(off),
+        bit_offset: graph.die_bit_offset(off),
+        data_bit_offset: graph.die_data_bit_offset(off),
+        virtuality: graph.die_virtuality(off).unwrap_or(0),
     };
     (key, approx_len)
 }
@@ -229,14 +227,14 @@ pub fn equivalent_types(
         let (Some(a_ref), Some(b_ref)) = (a_opt, b_opt) else {
             return false;
         };
-        let (Some(a), Some(b)) = (graph.dies.get(&a_ref), graph.dies.get(&b_ref)) else {
+        let (Some(a), Some(b)) = (graph.get_die(a_ref), graph.get_die(b_ref)) else {
             return false;
         };
         if type_family(a.tag) != type_family(b.tag) {
             return false;
         }
-        let (a_meta, a_len) = die_metadata_key(a);
-        let (b_meta, b_len) = die_metadata_key(b);
+        let (a_meta, a_len) = die_metadata_key(a_ref, a, graph);
+        let (b_meta, b_len) = die_metadata_key(b_ref, b, graph);
         if a_len > 65_536 || b_len > 65_536 || a_meta != b_meta {
             return false;
         }
@@ -245,16 +243,8 @@ pub fn equivalent_types(
         }
         seen.entry(a_ref).or_default().insert(b_ref);
 
-        let a_children = graph
-            .children_map
-            .get(&a_ref)
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
-        let b_children = graph
-            .children_map
-            .get(&b_ref)
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
+        let a_children = graph.children_of(a_ref);
+        let b_children = graph.children_of(b_ref);
         *nodes_used += a_children.len() + b_children.len();
         if *nodes_used > MAX_COMPARISON_NODES {
             return false;
@@ -263,12 +253,12 @@ pub fn equivalent_types(
         let a_fields: Vec<u64> = a_children
             .iter()
             .copied()
-            .filter(|off| graph.dies.get(off).is_some_and(|d| is_child_tag(d.tag)))
+            .filter(|&off| graph.get_die(off).is_some_and(|d| is_child_tag(d.tag)))
             .collect();
         let b_fields: Vec<u64> = b_children
             .iter()
             .copied()
-            .filter(|off| graph.dies.get(off).is_some_and(|d| is_child_tag(d.tag)))
+            .filter(|&off| graph.get_die(off).is_some_and(|d| is_child_tag(d.tag)))
             .collect();
         if a_fields.len() != b_fields.len() {
             return false;
@@ -280,19 +270,20 @@ pub fn equivalent_types(
         let a_params: Vec<u64> = a_children
             .iter()
             .copied()
-            .filter(|off| graph.dies.get(off).is_some_and(|d| is_template_tag(d.tag)))
+            .filter(|&off| graph.get_die(off).is_some_and(|d| is_template_tag(d.tag)))
             .collect();
         let b_params: Vec<u64> = b_children
             .iter()
             .copied()
-            .filter(|off| graph.dies.get(off).is_some_and(|d| is_template_tag(d.tag)))
+            .filter(|&off| graph.get_die(off).is_some_and(|d| is_template_tag(d.tag)))
             .collect();
         if a_params.len() == b_params.len() {
             for (ap, bp) in a_params.into_iter().zip(b_params) {
                 pending.push((Some(ap), Some(bp), depth + 1));
             }
         } else {
-            if (!a_params.is_empty() && !b_params.is_empty()) || !may_omit_template_parameters(a, b)
+            if (!a_params.is_empty() && !b_params.is_empty())
+                || !may_omit_template_parameters(a_ref, a, b_ref, b, graph)
             {
                 return false;
             }
@@ -303,8 +294,10 @@ pub fn equivalent_types(
             }
         }
 
-        if a.type_ref.is_some() || b.type_ref.is_some() {
-            pending.push((a.type_ref, b.type_ref, depth + 1));
+        let a_tr = a.type_ref_opt();
+        let b_tr = b.type_ref_opt();
+        if a_tr.is_some() || b_tr.is_some() {
+            pending.push((a_tr, b_tr, depth + 1));
         }
     }
     let _ = DW_TAG_ARRAY_TYPE;
@@ -419,117 +412,139 @@ pub fn choose_equivalent_type(
     Some(refs[idx])
 }
 
-fn local_scope(
-    start_ref: u64,
-    dies: &BTreeMap<u64, DieRecord>,
-    parent_of: &BTreeMap<u64, u64>,
-) -> String {
-    let mut seen: HashSet<u64> = HashSet::new();
-    let mut scopes: Vec<u64> = Vec::new();
-    let mut pending: Vec<u64> = vec![start_ref];
-    while let Some(mut current) = pending.pop() {
-        loop {
-            if seen.contains(&current) {
-                break;
-            }
-            if seen.len() >= 64 {
-                return format!("unknown:{start_ref}");
-            }
-            seen.insert(current);
-            let Some(die) = dies.get(&current) else {
-                return format!("unknown:{start_ref}");
-            };
-            if (die.tag == DW_TAG_NAMESPACE && die.name.as_deref().unwrap_or("").is_empty())
-                || die.tag == DW_TAG_SUBPROGRAM
-                || die.tag == DW_TAG_LEXICAL_BLOCK
-            {
-                scopes.push(current);
-            }
-            if let Some(spec) = die.specification_ref {
-                pending.push(spec);
-            }
-            let Some(&parent) = parent_of.get(&current) else {
-                break;
-            };
-            current = parent;
-        }
-    }
-    scopes.sort_unstable();
-    scopes
-        .into_iter()
-        .map(|v| v.to_string())
-        .collect::<Vec<_>>()
-        .join(",")
+/// Normalizes declaration-only type references to structurally equivalent complete definitions.
+/// Only indexes complete definitions whose base name matches at least one declaration-only type,
+/// avoiding huge string/HashMap allocations for template classes that have no forward declarations.
+pub fn normalize_type_declarations(graph: &mut DwarfGraph) {
+    let _ = normalize_type_declarations_bounded(graph, &mut |_| true);
 }
 
-/// Normalizes declaration-only type references to structurally equivalent complete definitions.
-pub fn normalize_type_declarations(graph: &mut DwarfGraph) {
+/// Budget-checked variant of `normalize_type_declarations`. Returns `false` and leaves
+/// `graph.dies` untouched if temporary index allocations exceed the caller's budget callback.
+pub fn normalize_type_declarations_bounded(
+    graph: &mut DwarfGraph,
+    check_budget: &mut dyn FnMut(usize) -> bool,
+) -> bool {
     struct DefGroup {
         shared: Vec<u64>,
         units: HashMap<Option<usize>, HashMap<String, Vec<u64>>>,
     }
 
-    let mut definitions: HashMap<(u16, String), DefGroup> = HashMap::new();
-    let mut specifications: HashMap<u64, Vec<u64>> = HashMap::new();
-
-    // First compute local_type_scope & cu_local_type on all TYPE_TAGS DIEs.
-    let type_refs: Vec<u64> = graph
-        .dies
-        .iter()
-        .filter_map(|(&r, d)| is_type_tag(d.tag).then_some(r))
-        .collect();
-
-    let scopes: Vec<(u64, String)> = type_refs
-        .iter()
-        .map(|&r| (r, local_scope(r, &graph.dies, &graph.parent_of)))
-        .collect();
-    for (r, scope) in scopes {
-        if let Some(die) = graph.dies.get_mut(&r) {
-            if !scope.is_empty() || die.extra.is_some() {
-                let ex = die.extra_mut();
-                ex.cu_local_type = !scope.is_empty();
-                ex.local_type_scope = Some(scope);
+    // Collect declaration-only type DIEs and their base names first.
+    let mut decl_refs: Vec<u64> = Vec::new();
+    let mut decl_names: HashSet<StrId> = HashSet::new();
+    let mut has_unnamed_qualified_decl = false;
+    for &(r, ref die) in &graph.dies {
+        if is_type_tag(die.tag) && die.is_decl() {
+            if !die.name.is_none() {
+                decl_refs.push(r);
+                decl_names.insert(die.name);
+            } else if graph.qualified_type_names.contains_key(&r) {
+                decl_refs.push(r);
+                has_unnamed_qualified_decl = true;
             }
         }
     }
+    if decl_refs.is_empty() {
+        return true;
+    }
 
-    for &r in &type_refs {
-        let Some(die) = graph.dies.get(&r) else {
-            continue;
-        };
-        let Some(ref qname) = die.qualified_type_name else {
-            continue;
-        };
-        if die.is_decl || qname.is_empty() || die.byte_size.unwrap_or(0) == 0 {
+    let mut definitions: HashMap<(u16, String), DefGroup> = HashMap::new();
+    let mut specifications: HashMap<u64, Vec<u64>> = HashMap::new();
+    let mut temp_str_bytes: usize = 0;
+
+    let estimate = |decl_refs: &Vec<u64>,
+                    decl_names: &HashSet<StrId>,
+                    definitions: &HashMap<(u16, String), DefGroup>,
+                    specifications: &HashMap<u64, Vec<u64>>,
+                    temp_str_bytes: usize| {
+        decl_refs.capacity() * 8
+            + decl_names.capacity() * 8
+            + definitions.capacity() * 80
+            + specifications.capacity() * 32
+            + temp_str_bytes
+    };
+
+    if !check_budget(estimate(
+        &decl_refs,
+        &decl_names,
+        &definitions,
+        &specifications,
+        temp_str_bytes,
+    )) {
+        return false;
+    }
+
+    for &(r, ref die) in &graph.dies {
+        if !is_type_tag(die.tag) || die.is_decl() {
             continue;
         }
-        let key = (type_family(die.tag), qname.clone());
-        let group = definitions.entry(key).or_insert_with(|| DefGroup {
-            shared: Vec::new(),
-            units: HashMap::new(),
-        });
-        let scope_str = die.local_type_scope.clone().unwrap_or_default();
-        group
-            .units
-            .entry(die.unit_id)
-            .or_default()
-            .entry(scope_str)
-            .or_default()
-            .push(r);
-        if !die.cu_local_type {
-            group.shared.push(r);
+        let spec_ref = graph.die_spec_ref(r);
+        let name_matches =
+            has_unnamed_qualified_decl || (!die.name.is_none() && decl_names.contains(&die.name));
+        if !name_matches && spec_ref.is_none() {
+            continue;
         }
+        if graph.die_byte_size(r, die).unwrap_or(0) == 0 {
+            continue;
+        }
+        let Some(qname) = graph.die_qualified_type_name(r) else {
+            continue;
+        };
+        if qname.is_empty() {
+            continue;
+        }
+        let scope_str = graph.die_local_type_scope(r).into_owned();
+        let is_cu_local = !scope_str.is_empty();
+        let mut mutated = false;
 
-        if let Some(spec_ref) = die.specification_ref
-            && let Some(decl) = graph.dies.get(&spec_ref)
-        {
-            let spec_local = !local_scope(spec_ref, &graph.dies, &graph.parent_of).is_empty();
-            if decl.is_decl
-                && type_family(decl.tag) == type_family(die.tag)
-                && (!(spec_local || die.cu_local_type) || decl.unit_id == die.unit_id)
-            {
-                specifications.entry(spec_ref).or_default().push(r);
+        if name_matches {
+            mutated = true;
+            let key = (type_family(die.tag), qname.into_owned());
+            let inserted_key = !definitions.contains_key(&key);
+            if inserted_key {
+                temp_str_bytes = temp_str_bytes.saturating_add(key.1.capacity() + 64);
             }
+            let group = definitions.entry(key).or_insert_with(|| DefGroup {
+                shared: Vec::new(),
+                units: HashMap::new(),
+            });
+            let unit_map = group.units.entry(die.unit_id_opt()).or_default();
+            if !unit_map.contains_key(&scope_str) {
+                temp_str_bytes = temp_str_bytes.saturating_add(scope_str.capacity() + 48);
+            }
+            unit_map.entry(scope_str).or_default().push(r);
+            temp_str_bytes = temp_str_bytes.saturating_add(8);
+            if !is_cu_local {
+                group.shared.push(r);
+                temp_str_bytes = temp_str_bytes.saturating_add(8);
+            }
+        }
+
+        if let Some(sref) = spec_ref
+            && let Some(decl) = graph.get_die(sref)
+        {
+            let spec_local = !graph.die_local_type_scope(sref).is_empty();
+            if decl.is_decl()
+                && type_family(decl.tag) == type_family(die.tag)
+                && (!(spec_local || is_cu_local) || decl.unit_id_opt() == die.unit_id_opt())
+            {
+                mutated = true;
+                specifications.entry(sref).or_default().push(r);
+                temp_str_bytes = temp_str_bytes.saturating_add(8);
+            }
+        }
+
+        if mutated
+            && !check_budget(estimate(
+                &decl_refs,
+                &decl_names,
+                &definitions,
+                &specifications,
+                temp_str_bytes,
+            ))
+        {
+            return false;
         }
     }
 
@@ -537,28 +552,29 @@ pub fn normalize_type_declarations(graph: &mut DwarfGraph) {
     let mut comparer = TypeComparer::new();
     let mut choices: HashMap<Vec<u64>, Option<u64>> = HashMap::new();
 
-    for &r in &type_refs {
-        let Some(die) = graph.dies.get(&r) else {
+    for &r in &decl_refs {
+        let Some(die) = graph.get_die(r) else {
             continue;
         };
-        let Some(ref qname) = die.qualified_type_name else {
+        let Some(qname) = graph.die_qualified_type_name(r) else {
             continue;
         };
-        if !die.is_decl || qname.is_empty() {
+        if qname.is_empty() {
             continue;
         }
-        let key = (type_family(die.tag), qname.clone());
-        let scope_str = die.local_type_scope.as_deref().unwrap_or("");
+        let key = (type_family(die.tag), qname.into_owned());
+        let scope_str = graph.die_local_type_scope(r);
+        let is_cu_local = !scope_str.is_empty();
         let candidate_slice: Option<&Vec<u64>> = specifications
             .get(&r)
             .or_else(|| {
                 definitions
                     .get(&key)
-                    .and_then(|g| g.units.get(&die.unit_id))
-                    .and_then(|u| u.get(scope_str))
+                    .and_then(|g| g.units.get(&die.unit_id_opt()))
+                    .and_then(|u| u.get(scope_str.as_ref()))
             })
             .or_else(|| {
-                if !die.cu_local_type {
+                if !is_cu_local {
                     definitions.get(&key).map(|g| &g.shared)
                 } else {
                     None
@@ -575,21 +591,34 @@ pub fn normalize_type_declarations(graph: &mut DwarfGraph) {
         } else {
             let opt_refs: Vec<Option<u64>> = cands.iter().copied().map(Some).collect();
             let res = choose_equivalent_type(&opt_refs, graph, &mut comparer).flatten();
+            temp_str_bytes = temp_str_bytes.saturating_add(cands.len() * 8 + 48);
             choices.insert(cands.clone(), res);
             res
         };
         if let Some(def_ref) = chosen {
             redirects.insert(r, def_ref);
         }
+        let total = estimate(
+            &decl_refs,
+            &decl_names,
+            &definitions,
+            &specifications,
+            temp_str_bytes,
+        ) + redirects.capacity() * 24
+            + choices.capacity() * 48;
+        if !check_budget(total) {
+            return false;
+        }
     }
 
     if !redirects.is_empty() {
-        for die in graph.dies.values_mut() {
-            if let Some(tr) = die.type_ref
+        for (_, die) in &mut graph.dies {
+            if let Some(tr) = die.type_ref_opt()
                 && let Some(&target) = redirects.get(&tr)
             {
-                die.extra_mut().type_ref = Some(target);
+                die.type_ref = target;
             }
         }
     }
+    true
 }

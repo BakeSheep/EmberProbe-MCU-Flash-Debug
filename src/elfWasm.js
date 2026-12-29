@@ -5,6 +5,8 @@ const path = require("path");
 
 const { isMainThread } = require("worker_threads");
 const SYMBOL_TIMEOUT_MS = 10000;
+const IDLE_RELEASE_BYTES = 32 * 1024 * 1024;
+const WASM_OOM_THRESHOLD_BYTES = 384 * 1024 * 1024;
 const WASM_FILENAME = "emberprobe_elf_wasm.wasm";
 
 const STATUS_OK_JSON = 0;
@@ -36,6 +38,7 @@ const OP = Object.freeze({
 });
 
 let cachedInstance = null;
+const activeSessions = new Set();
 
 function resolveWasmPath() {
     const candidates = [
@@ -54,6 +57,7 @@ function getInstance() {
     const mod = new WebAssembly.Module(wasmBytes);
     const instance = new WebAssembly.Instance(mod, {});
     const exports = /** @type {any} */ (instance.exports);
+    activeSessions.clear();
     cachedInstance = {
         identity: Symbol(),
         memory: /** @type {WebAssembly.Memory} */ (exports.memory),
@@ -69,13 +73,36 @@ function getInstance() {
     return cachedInstance;
 }
 
+function maybeReleaseIdleInstance() {
+    if (
+        isMainThread &&
+        activeSessions.size === 0 &&
+        cachedInstance &&
+        cachedInstance.memory.buffer.byteLength > IDLE_RELEASE_BYTES
+    ) {
+        cachedInstance = null;
+    }
+}
+
 /** @param {Uint8Array | Buffer | null | undefined} data */
 function copyIntoWasm(wasm, data) {
     if (!data || !data.length) return { ptr: 0, len: 0 };
     const ptr = wasm.alloc(data.length) >>> 0;
-    if (!ptr) throw new Error("WASM memory allocation failed");
+    if (!ptr) {
+        throw Object.assign(new Error("DWARF parser memory budget exceeded"), {
+            code: "DWARF_BUDGET_EXCEEDED",
+            wasmOom: true,
+            wasmMemoryBytes: wasm.memory.buffer.byteLength
+        });
+    }
     new Uint8Array(wasm.memory.buffer, ptr, data.length).set(data);
     return { ptr, len: data.length };
+}
+
+function mainThreadTimeoutMs(op) {
+    if (!isMainThread) return 0;
+    if (op === OP.ELF_SYMBOLS || op === OP.HEX_RANGES) return SYMBOL_TIMEOUT_MS;
+    return 0;
 }
 
 /**
@@ -96,16 +123,23 @@ function invoke(op, request = null, binary = null) {
         const call = () => wasm.invoke(op, reqSlot.ptr, reqSlot.len, binSlot.ptr, binSlot.len) >>> 0;
         // Standalone synchronous readers have no parent Worker watchdog. V8 can interrupt
         // the call from outside the event loop. The fixed script never evaluates ELF data.
+        const timeoutMs = mainThreadTimeoutMs(op);
         const status =
-            op === OP.ELF_SYMBOLS && isMainThread
-                ? require("vm").runInNewContext("call()", { call }, { timeout: SYMBOL_TIMEOUT_MS })
-                : call();
+            timeoutMs > 0 ? require("vm").runInNewContext("call()", { call }, { timeout: timeoutMs }) : call();
         const outLen = wasm.resultLen() >>> 0;
         const outPtr = wasm.resultPtr() >>> 0;
         const copy = outLen > 0 ? Buffer.from(new Uint8Array(wasm.memory.buffer, outPtr, outLen)) : Buffer.alloc(0);
         wasm.resultClear();
         if (status === STATUS_OK_JSON) {
-            return JSON.parse(copy.toString("utf8"));
+            const parsed = JSON.parse(copy.toString("utf8"));
+            if (op === OP.SESSION_OPEN && parsed && !parsed.needsCompanions && parsed.sessionId) {
+                activeSessions.add(parsed.sessionId);
+            } else if (op === OP.GRAPH_SESSION_OPEN && typeof parsed === "number" && parsed > 0) {
+                activeSessions.add(parsed);
+            } else if (op === OP.SESSION_CLOSE) {
+                activeSessions.delete(request.sessionId);
+            }
+            return parsed;
         }
         if (status === STATUS_OK_BYTES) {
             return copy;
@@ -119,14 +153,45 @@ function invoke(op, request = null, binary = null) {
         throw new Error(`Unexpected WASM status: ${status}`);
     } catch (error) {
         const timedOut = error.code === "ERR_SCRIPT_EXECUTION_TIMEOUT";
-        if (timedOut || error instanceof WebAssembly.RuntimeError) {
+        const isRuntimeTrap = error instanceof WebAssembly.RuntimeError;
+        const memBytes = wasm.memory.buffer.byteLength;
+        if (timedOut || isRuntimeTrap) {
             trapped = true;
-            if (cachedInstance === wasm) cachedInstance = null;
+            if (cachedInstance === wasm) {
+                cachedInstance = null;
+                activeSessions.clear();
+            }
         }
-        if (timedOut)
+        if (timedOut) {
+            if (op === OP.HEX_RANGES) {
+                throw Object.assign(new Error("HEX processing budget exceeded"), {
+                    code: "HEX_BUDGET_EXCEEDED",
+                    wasmTrapped: true,
+                    wasmMemoryBytes: memBytes
+                });
+            }
             throw Object.assign(new Error("ELF symbol processing budget exceeded"), {
-                code: "ELF_SYMBOL_BUDGET_EXCEEDED"
+                code: "ELF_SYMBOL_BUDGET_EXCEEDED",
+                wasmTrapped: true,
+                wasmMemoryBytes: memBytes
             });
+        }
+        if (isRuntimeTrap) {
+            const isOom =
+                memBytes >= WASM_OOM_THRESHOLD_BYTES ||
+                /out of memory|memory allocation|cannot allocate|allocation failed/i.test(String(error.message || ""));
+            if (isOom) {
+                throw Object.assign(new Error("DWARF parser memory budget exceeded"), {
+                    code: "DWARF_BUDGET_EXCEEDED",
+                    wasmOom: true,
+                    wasmTrapped: true,
+                    wasmMemoryBytes: memBytes,
+                    cause: error
+                });
+            }
+            /** @type {any} */ (error).wasmTrapped = true;
+            /** @type {any} */ (error).wasmMemoryBytes = memBytes;
+        }
         throw error;
     } finally {
         if (!trapped) {
@@ -137,13 +202,17 @@ function invoke(op, request = null, binary = null) {
             }
             if (binSlot.len) wasm.dealloc(binSlot.ptr, binSlot.len);
             if (reqSlot.len) wasm.dealloc(reqSlot.ptr, reqSlot.len);
+            // Successful opens are already tracked. Failed opens have no handle to close later.
+            maybeReleaseIdleInstance();
         }
     }
 }
 
 const sessionRegistry = new FinalizationRegistry((held) => {
     try {
-        if (cachedInstance?.identity === held.identity) invoke(OP.SESSION_CLOSE, { sessionId: held.sessionId });
+        if (cachedInstance?.identity === held.identity) {
+            invoke(OP.SESSION_CLOSE, { sessionId: held.sessionId });
+        }
     } catch {
         // Ignore teardown failures during GC.
     }
@@ -165,7 +234,9 @@ function trackSession(sessionId) {
             if (closed) return;
             closed = true;
             sessionRegistry.unregister(token);
-            if (cachedInstance?.identity === identity) invoke(OP.SESSION_CLOSE, { sessionId });
+            if (cachedInstance?.identity === identity) {
+                invoke(OP.SESSION_CLOSE, { sessionId });
+            }
         }
     };
     sessionRegistry.register(handle, { identity, sessionId }, token);
@@ -201,6 +272,10 @@ function packElfAndCompanions(elfBuffer, companions = []) {
 
 function memoryByteLength() {
     return getInstance().memory.buffer.byteLength;
+}
+
+function currentMemoryByteLength() {
+    return cachedInstance ? cachedInstance.memory.buffer.byteLength : 0;
 }
 
 /**
@@ -346,12 +421,20 @@ function decodeSessionSummaryBinary(buf) {
     return { types, displayNames };
 }
 
+// Runtime graphs are read-only type metadata. Freeze once on the first
+// shared binding, while keeping variable-specific static layout nodes mutable.
+function shareRuntimeGraph(value) {
+    if (!value || typeof value !== "object" || Object.isFrozen(value)) return value;
+    for (const child of Object.values(value)) shareRuntimeGraph(child);
+    return Object.freeze(value);
+}
+
 function cloneWithSymbols(value) {
     if (!value || typeof value !== "object") return value;
     if (Array.isArray(value)) return value.map(cloneWithSymbols);
     const copy = {};
     for (const key of Object.keys(value)) {
-        copy[key] = cloneWithSymbols(value[key]);
+        copy[key] = key === "runtimeLayout" ? shareRuntimeGraph(value[key]) : cloneWithSymbols(value[key]);
     }
     for (const sym of Object.getOwnPropertySymbols(value)) {
         Object.defineProperty(copy, sym, { value: value[sym] });
@@ -401,5 +484,6 @@ module.exports = {
     decodeSessionSummaryBinary,
     decodeAllLayoutsBinary,
     memoryByteLength,
+    currentMemoryByteLength,
     resolveWasmPath
 };

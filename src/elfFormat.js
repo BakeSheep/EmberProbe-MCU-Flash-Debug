@@ -15,7 +15,7 @@ function isSupportedElf32Machine(machine) {
 // Validates and reads an ELF32 LE header; invalid files throw.
 function readElf32Header(buf) {
     const buffer = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
-    const header = invoke(OP.ELF_HEADER, null, buffer);
+    const header = invoke(OP.ELF_HEADER, null, buffer.subarray(0, 52));
     return {
         machine: header.machine,
         phoff: header.phoff,
@@ -31,15 +31,17 @@ function readElf32Header(buf) {
 // Reads every section header entry (names need shstrtab and are resolved on demand by readSectionNames).
 function readSectionEntries(buf, header) {
     const buffer = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
-    return invoke(
-        OP.ELF_SECTIONS_RAW,
-        {
-            shoff: header.shoff >>> 0,
-            shentsize: header.shentsize >>> 0,
-            shnum: header.shnum >>> 0
-        },
-        buffer
-    );
+    const shoff = header.shoff >>> 0;
+    const shentsize = header.shentsize >>> 0;
+    const shnum = header.shnum >>> 0;
+    if (shoff === 0 || shnum === 0) {
+        return invoke(OP.ELF_SECTIONS_RAW, { shoff, shentsize, shnum, tableOnly: true }, Buffer.alloc(0));
+    }
+    const tableEnd = shoff + shnum * shentsize;
+    if (shentsize < 40 || !Number.isSafeInteger(tableEnd) || tableEnd > buffer.length) {
+        return invoke(OP.ELF_SECTIONS_RAW, { shoff, shentsize, shnum, tableOnly: true }, Buffer.alloc(0));
+    }
+    return invoke(OP.ELF_SECTIONS_RAW, { shoff, shentsize, shnum, tableOnly: true }, buffer.subarray(shoff, tableEnd));
 }
 
 // Resolves section names through shstrtab; a missing shstrtab or out-of-range offset yields '' so a bad name is not

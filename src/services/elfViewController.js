@@ -28,6 +28,14 @@ class ElfViewController {
         this.host._latestSidebarSamples.clear();
         for (const entry of this.host._livePanels.values()) entry.latestSamples.clear();
     }
+    _currentBatch(result, generation) {
+        const service = this.host._elfService;
+        return (
+            service?.generation === generation &&
+            result.dwarfReady !== false &&
+            (service?.cache === undefined || service.cache === result)
+        );
+    }
     async refreshBindings() {
         this.invalidate();
         const memoryRefresh = this.host._memoryAnalysisController?.refresh();
@@ -39,6 +47,8 @@ class ElfViewController {
                 await this.hydrateSelectedLayouts(result, (name, layout) =>
                     this.postMemberLayout(name, layout, version, generation)
                 );
+                if (!this._currentBatch(result, generation))
+                    throw Object.assign(new Error("ELF changed"), { code: "ELF_CHANGED" });
                 await this.rebindWatchLists(result.symbols);
             }
         } finally {
@@ -79,7 +89,7 @@ class ElfViewController {
             let layout = symbol.compositeLayout;
             if (!layout) {
                 try {
-                    layout = await this.host._elfService.layout(symbol.name);
+                    layout = await this.host._elfService.layout(symbol.name, { generation });
                 } catch (error) {
                     if (!options.layoutErrors) throw error;
                     options.layoutErrors.set(symbol.name, error);
@@ -282,13 +292,19 @@ class ElfViewController {
             this.rebindPromise = this.hydrateSelectedLayouts(result, (name, layout) =>
                 this.postMemberLayout(name, layout, version, generation)
             )
-                .then(() => this.rebindWatchLists(result.symbols))
-                .then(() => {
+                .then(async () => {
+                    if (!this._currentBatch(result, generation)) return;
+                    await this.rebindWatchLists(result.symbols);
+                    if (!this._currentBatch(result, generation)) return;
                     this.host._syncSidebarTarget(sidebarPost, true);
                     for (const entry of this.host._livePanels.values()) this.host._syncGraphTarget(entry, true);
                 })
                 .catch((error) => console.error("ELF watch list rebind failed:", error));
-            this.rebindPromise.then(() => this.host._sampling.refreshSamplingPlan()).catch(() => {});
+            this.rebindPromise
+                .then(() => {
+                    if (this._currentBatch(result, generation)) return this.host._sampling.refreshSamplingPlan();
+                })
+                .catch(() => {});
         } else if (phase === "failed") {
             sidebarPost({
                 type: "availableVariablesDone",
@@ -306,6 +322,7 @@ class ElfViewController {
         }
     }
     async hydrateSelectedLayouts(result, onMemberLayout) {
+        const generation = this.host._elfService.generation;
         const names = new Set();
         const memberRoots = new Set();
         const keys = [CACHE_KEYS.sidebarWatchList, CACHE_KEYS.sidebarWriteList, CACHE_KEYS.watchList];
@@ -321,10 +338,12 @@ class ElfViewController {
         }
         const byName = new Map(result.symbols.map((symbol) => [symbol.name, symbol]));
         for (const name of names) {
+            if (!this._currentBatch(result, generation)) return;
             const symbol = byName.get(name);
             if (!symbol?.isComposite && !symbol?.hasRuntimeLayout) continue;
             try {
-                const layout = await this.host._elfService.layout(name);
+                const layout = await this.host._elfService.layout(name, { generation });
+                if (!this._currentBatch(result, generation)) return;
                 if (layout && memberRoots.has(name)) onMemberLayout?.(name, layout);
             } catch (error) {
                 result.warnings.push(`${symbol.displayName || name}: ${error.message}`);
@@ -338,9 +357,15 @@ class ElfViewController {
      */
     async resolveLayout(name, version, { generation, background } = {}) {
         const service = this.host._elfService;
+        const recovering =
+            !background &&
+            generation != null &&
+            generation === service.generation &&
+            service.cache?.dwarfReady === false &&
+            !service.worker;
         const result = await service.ready();
         const current = service.generation;
-        if (version !== this.version(result) || (generation != null && generation !== current))
+        if (version !== this.version(result) || (generation != null && generation !== current && !recovering))
             throw Object.assign(new Error("ELF changed while resolving layout"), { code: "ELF_CHANGED" });
         return service.layout(name, { generation: current, background });
     }

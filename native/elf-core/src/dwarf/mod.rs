@@ -12,7 +12,7 @@ pub use model::*;
 pub use parser::{ParseOptions, parse_dwarf_internal};
 pub use runtime_types::RuntimeLayoutResolver;
 pub use sections::{
-    AbbrevAttrInfo, AbbrevEntryInfo, SectionBudget, debug_section_data,
+    AbbrevAttrInfo, AbbrevEntryInfo, SectionBudget, debug_section_data, debug_section_data_cow,
     parse_abbreviations_bounded, parse_abbreviations_summary, read_debug_sections,
 };
 pub use type_identity::{
@@ -21,7 +21,8 @@ pub use type_identity::{
 };
 pub use types::{
     CompositeLayoutResolver, bind_variable_symbols, build_composite_layouts,
-    build_composite_layouts_dedup, build_display_names, build_variable_types,
-    build_variable_types_dedup, create_variable_type_index, encoding_to_watch_type, is_std_type,
-    member_role, resolve_type_info, std_summary, unwrap_aliases,
+    build_composite_layouts_dedup, build_display_names, build_display_names_filtered,
+    build_variable_types, build_variable_types_dedup, create_variable_type_index,
+    encoding_to_watch_type, is_std_type, member_role, resolve_type_info, std_summary,
+    unwrap_aliases,
 };

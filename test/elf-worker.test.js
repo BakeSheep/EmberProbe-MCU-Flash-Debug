@@ -218,6 +218,222 @@ const { createWorkerElfService } = require("./helpers/elf-service");
         }
     });
 
+    await scenario("Recover cleanly from post-dwarfReady WASM trap and stalled layout request", async () => {
+        const { FakeClock } = require("./helpers/fake-clock");
+        const temp = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-elf-trap-"));
+        const file = path.join(temp, "firmware.elf");
+        fs.writeFileSync(file, buildElf({ cus: 1, vars: 16, structs: 1, members: 2 }).buf);
+        const clock = new FakeClock();
+        const service = createWorkerElfService(file, { clock, layoutTimeoutMs: 5000 });
+        try {
+            const ready = await service.ready();
+            assert.ok(ready.workerWasmMemoryBytes > 0, "dwarfReady reports live worker WASM linear memory size");
+            const worker1 = service.worker;
+            const sent = [];
+            worker1.postMessage = (msg) => sent.push(msg);
+
+            // 1. Stalled layout hits the host layout watchdog and tears down the worker cleanly.
+            const stalled = service.layout("v0_2", { generation: service.generation });
+            assert.strictEqual(sent.length, 1);
+            const stalledReject = assert.rejects(stalled, { code: "DWARF_BUDGET_EXCEEDED" });
+            await clock.advance(4999);
+            const late = assert.rejects(service.layout("v0_5", { generation: service.generation }), {
+                code: "DWARF_BUDGET_EXCEEDED"
+            });
+            assert.strictEqual(service.worker, worker1);
+            await clock.advance(1);
+            await Promise.all([stalledReject, late]);
+            assert.strictEqual(service.worker, null);
+            assert.strictEqual(service.loadIdentity, null);
+            assert.strictEqual(clock.tasks.size, 0);
+            assert.ok(
+                ready.diagnostics.some(
+                    (d) => d.code === "DWARF_BUDGET_EXCEEDED" && d.stage === "layouts" && /layout time/.test(d.message)
+                ),
+                "layout watchdog timeout records a structured layouts diagnostic"
+            );
+
+            // 2. Service recovers cleanly on retry, then handles a post-dwarfReady dwarfTrapped event without poisoning layoutErrors.
+            await service.ready();
+            const worker2 = service.worker;
+            const sent2 = [];
+            worker2.postMessage = (msg) => sent2.push(msg);
+            const trappedReq = service.layout("v0_2", { generation: service.generation });
+            assert.strictEqual(sent2.length, 1);
+            worker2.emit("message", {
+                type: "layoutResult",
+                id: sent2[0].id,
+                name: "v0_2",
+                trapped: true,
+                error: { code: "DWARF_BUDGET_EXCEEDED", message: "DWARF parser memory budget exceeded" }
+            });
+            worker2.emit("message", {
+                type: "dwarfTrapped",
+                diagnostic: {
+                    code: "DWARF_BUDGET_EXCEEDED",
+                    stage: "layouts",
+                    message: "DWARF parser memory budget exceeded"
+                }
+            });
+            await assert.rejects(trappedReq, { code: "DWARF_BUDGET_EXCEEDED" });
+            assert.strictEqual(service.worker, null);
+            assert.strictEqual(service.layoutErrors.has("v0_2"), false, "trapped worker must not poison layoutErrors");
+
+            // 3. Explicit UI resolveCompositeLayout retry recovers on the first click for the same ELF version,
+            // while background prefetch requests from the dead worker still fail with ELF_CHANGED.
+            const { ElfViewController } = require("../src/services/elfViewController");
+            const { SHARED_ROUTES } = require("../src/controllers/webviewRoutes");
+            const viewHost = { _elfService: service };
+            viewHost._elfView = new ElfViewController(viewHost);
+            const preRecoveryVersion = viewHost._elfView.version(service.cache);
+            const preRecoveryGen = service.generation;
+            await assert.rejects(
+                viewHost._elfView.resolveLayout("v0_2", preRecoveryVersion, {
+                    generation: preRecoveryGen,
+                    background: true
+                }),
+                { code: "ELF_CHANGED" }
+            );
+            // Put the recovered worker back into the post-trap dead state and exercise foreground single-click retry.
+            const worker3 = service.worker;
+            const sent3 = [];
+            worker3.postMessage = (msg) => sent3.push(msg);
+            const trappedAgain = assert.rejects(service.layout("v0_2", { generation: service.generation }), {
+                code: "DWARF_BUDGET_EXCEEDED"
+            });
+            worker3.emit("message", {
+                type: "dwarfTrapped",
+                diagnostic: {
+                    code: "DWARF_BUDGET_EXCEEDED",
+                    stage: "layouts",
+                    message: "DWARF parser memory budget exceeded"
+                }
+            });
+            await trappedAgain;
+            const deadGen = service.generation;
+            const posted = [];
+            await SHARED_ROUTES.resolveCompositeLayout(
+                { host: viewHost, post: (msg) => posted.push(msg) },
+                { name: "v0_2", version: preRecoveryVersion, generation: deadGen }
+            );
+            assert.strictEqual(posted.length, 1);
+            assert.strictEqual(posted[0].error, undefined);
+            assert.strictEqual(posted[0].generation, service.generation);
+            assert.ok(posted[0].generation > deadGen);
+            assert.strictEqual(posted[0].layout.members.length, 2);
+        } finally {
+            service.invalidate();
+            fs.rmSync(temp, { recursive: true, force: true });
+        }
+    });
+
+    await scenario("Do not automatically retry or rebind a failed watch-list batch", async () => {
+        const { ElfViewController } = require("../src/services/elfViewController");
+        const temp = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-elf-rebind-"));
+        const file = path.join(temp, "firmware.elf");
+        fs.writeFileSync(file, buildElf({ cus: 1, vars: 16, structs: 1, members: 2 }).buf);
+        let ready = 0;
+        const effects = [];
+        const host = {
+            _context: { workspaceState: { get: () => [{ name: "v0_2" }, { name: "v0_5" }] } },
+            _livePanels: new Map(),
+            _sampling: { refreshSamplingPlan: () => effects.push("sample") },
+            _syncSidebarTarget: () => effects.push("sync")
+        };
+        const view = new ElfViewController(host);
+        view.rebindWatchLists = async () => {
+            effects.push("rebind");
+        };
+        const service = createWorkerElfService(file, {
+            onChange(phase, result) {
+                if (phase !== "dwarfReady") return;
+                if (++ready === 1) {
+                    const worker = service.worker;
+                    worker.postMessage = () =>
+                        setImmediate(() =>
+                            worker.emit("message", {
+                                type: "dwarfTrapped",
+                                diagnostic: {
+                                    code: "DWARF_BUDGET_EXCEEDED",
+                                    stage: "layouts",
+                                    message: "DWARF parser memory budget exceeded"
+                                }
+                            })
+                        );
+                }
+                view.onElfChange(phase, result);
+            }
+        });
+        host._elfService = service;
+        try {
+            await service.ready();
+            await view.rebindPromise;
+            assert.strictEqual(ready, 1);
+            assert.strictEqual(service.worker, null);
+            assert.deepStrictEqual(effects, []);
+            await service.ready();
+            await view.rebindPromise;
+            assert.strictEqual(ready, 2);
+            assert.deepStrictEqual(effects, ["rebind", "sync", "sample"]);
+        } finally {
+            service.invalidate();
+            fs.rmSync(temp, { recursive: true, force: true });
+        }
+    });
+
+    await scenario("Keep allocation failures retryable through the Worker protocol", async () => {
+        const { EventEmitter } = require("events");
+        const { loadModule } = require("./helpers/load-module");
+        const bridge = require("../src/elfWasm");
+        const temp = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-elf-alloc-"));
+        const file = path.join(temp, "firmware.elf");
+        fs.writeFileSync(file, buildElf({ cus: 1, vars: 16, structs: 1, members: 2 }).buf);
+        const service = createWorkerElfService(file);
+        try {
+            const result = await service.ready();
+            const port = new EventEmitter();
+            const oom = Object.assign(new Error("DWARF parser memory budget exceeded"), {
+                wasmOom: true,
+                code: "DWARF_BUDGET_EXCEEDED"
+            });
+            const { run } = loadModule("src/elfWorker.js", {
+                "./elfWasm": {
+                    ...bridge,
+                    invoke(op, ...args) {
+                        if (op === bridge.OP.SESSION_LAYOUT) throw oom;
+                        return bridge.invoke(op, ...args);
+                    }
+                }
+            });
+            port.postMessage = (message) => {
+                if (message.entries) port.emit("message", { type: "ack", kind: message.type });
+                if (message.type === "layoutResult") service.worker.emit("message", message);
+            };
+            await run(port, file, service.generation);
+            const send = service.worker.postMessage.bind(service.worker);
+            service.worker.postMessage = (message) => port.emit("message", message);
+            await assert.rejects(service.layout("v0_2"), { code: oom.code });
+            assert.strictEqual(service.layoutErrors.size, 0);
+            assert.strictEqual(result.dwarfReady, true);
+            service.worker.postMessage = send;
+            assert.strictEqual((await service.layout("v0_2")).members.length, 2);
+            const early = loadModule("src/elfWorker.js", {
+                "./elfSymbols": {
+                    parseElfSymbols() {
+                        throw oom;
+                    }
+                }
+            });
+            const errors = [];
+            port.postMessage = ({ error }) => errors.push(error.code);
+            await early.run(port, file);
+            assert.deepStrictEqual(errors, [oom.code]);
+        } finally {
+            service.invalidate();
+            fs.rmSync(temp, { recursive: true, force: true });
+        }
+    });
+
     console.log("ELF worker progressive parsing and lazy layout tests passed");
 })().catch((error) => {
     console.error(error);

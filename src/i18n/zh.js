@@ -1172,6 +1172,8 @@ module.exports = Object.freeze({
     "elfDiag.elfSymbols": "未找到符号表，请使用未剥离符号的 Debug 构建。",
     "elfDiag.code.DWARF_BUDGET_EXCEEDED": "DWARF 解析超过安全预算。",
     "elfDiag.code.DWARF_PARTIAL": "仅加载了固件的部分 DWARF 类型信息。",
+    "elfDiag.partialMemory": "已加载 {loaded} / {total} 个编译单元的类型信息。缺少类型信息的变量无法观察或写入。",
+    "elfDiag.hydration": "局部变量引用解析",
     "elfDiag.partial":
         "已加载 {loaded} / {total} 个编译单元的类型信息，解析在 {budget} 安全预算处停止；其余编译单元的变量没有类型信息，不能观察或写入。",
     "elfDiag.code.DWARF_TYPE_CYCLE": "类型布局包含无法安全展开的循环。",
@@ -1215,6 +1217,10 @@ module.exports = Object.freeze({
     "elfDiag.budget.enum_member": "DWARF 枚举成员超出安全预算。",
     "elfDiag.budget.diagnostic": "DWARF 诊断条目超出安全预算。",
     "elfDiag.budget.layout_response": "DWARF 布局响应数据超出安全预算。",
+    "elfDiag.budget.memory":
+        "已达到 DWARF 内存上限，建议使用 -g2 或 -femit-struct-debug-detailed=ord:any,gen:base 重新编译。",
+    "elfDiag.budget.parser_memory":
+        "DWARF 解析超出 WASM 内存上限；大型 C++ 模板固件建议改用 -g2 或 -femit-struct-debug-detailed=ord:any,gen:base 后重新编译。",
     "elfDiag.budget.time": "DWARF 解析时间超出安全预算。",
     "elfDiag.zstd": "Zstandard 压缩的调试信息无效或不完整。",
     "elfDiag.elfStringTable": "缺少 ELF 符号字符串表。",
