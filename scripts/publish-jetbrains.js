@@ -4,16 +4,15 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { execFileSync } = require("node:child_process");
 const { parseReleaseTag } = require("./validate-release");
-const { CLION_PLUGIN_ASSET } = require("./publish-release");
+const { CLION_VARIANTS } = require("./release-assets");
 
 const ROOT = path.resolve(__dirname, "..");
-const DEFAULT_CLION_ARCHIVE_PATH = CLION_PLUGIN_ASSET;
 
 function jetBrainsError(code, message) {
     return Object.assign(new Error(message), { code });
 }
 
-function buildJetBrainsCommand(archivePath = DEFAULT_CLION_ARCHIVE_PATH, platform = process.platform, root = ROOT) {
+function buildJetBrainsCommand(archivePath, platform = process.platform, root = ROOT) {
     const resolvedArchive = path.resolve(root, archivePath);
     const command = path.join(root, "clion", "plugin", platform === "win32" ? "gradlew.bat" : "gradlew");
     const args = ["-p", "clion/plugin", "publishPlugin", `-PpublishArchiveFile=${resolvedArchive}`, "--no-daemon"];
@@ -83,10 +82,8 @@ async function publishJetBrains(
         return { target: "jetbrains", published: false, reason: "prerelease" };
     }
     const root = options.root || ROOT;
-    const archivePath = options.archivePath || DEFAULT_CLION_ARCHIVE_PATH;
-    const resolvedArchive = path.resolve(root, archivePath);
     const checkArchive = options.assertArchive || assertArchiveReady;
-    checkArchive(resolvedArchive);
+    for (const { asset } of CLION_VARIANTS) checkArchive(path.resolve(root, asset));
 
     const env = buildChildEnv(options.env);
     if (!String(env.JETBRAINS_MARKETPLACE_TOKEN || "").trim()) {
@@ -96,19 +93,21 @@ async function publishJetBrains(
         );
     }
 
-    if (await hasSubmission(version, env.JETBRAINS_MARKETPLACE_TOKEN, options.fetch)) {
-        return { target: "jetbrains", published: false, reason: "already-submitted", version };
+    const uploaded = [];
+    for (const { suffix, asset } of CLION_VARIANTS) {
+        const variantVersion = `${version}-${suffix}`;
+        if (await hasSubmission(variantVersion, env.JETBRAINS_MARKETPLACE_TOKEN, options.fetch)) continue;
+        const { command, args } = buildJetBrainsCommand(asset, options.platform, root);
+        await run(command, args, { cwd: root, env });
+        uploaded.push(variantVersion);
     }
-
-    const { command, args } = buildJetBrainsCommand(archivePath, options.platform, root);
-    await run(command, args, { cwd: root, env });
-    return { target: "jetbrains", published: true, version, archivePath: resolvedArchive };
+    if (!uploaded.length) return { target: "jetbrains", published: false, reason: "already-submitted", version };
+    return { target: "jetbrains", published: true, version, uploaded };
 }
 
 if (require.main === module) {
     const tag = process.argv[2] || process.env.RELEASE_TAG;
     publishJetBrains(tag, undefined, {
-        archivePath: process.env.CLION_ARCHIVE_PATH || DEFAULT_CLION_ARCHIVE_PATH,
         rebuild: process.env.REBUILD_RELEASE === "true"
     })
         .then(console.log)
@@ -119,7 +118,6 @@ if (require.main === module) {
 }
 
 module.exports = {
-    DEFAULT_CLION_ARCHIVE_PATH,
     buildJetBrainsCommand,
     buildChildEnv,
     assertArchiveReady,
