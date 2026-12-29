@@ -150,7 +150,9 @@
             }
             const rows = slots.map((slot) => {
                 const ownedBySelf = status.connected === true && status.slot === slot.slot;
-                const otherBusy = slot.busy === true && !ownedBySelf;
+                const queuedBySelf = status.queued === true && status.queuedSlot === slot.slot;
+                const waitingElsewhere = status.queued === true && !queuedBySelf;
+                const otherBusy = slot.busy === true && !ownedBySelf && !queuedBySelf;
                 const pending = pendingSlot === slot.slot && !ownedBySelf;
                 const button = document.createElement("button");
                 button.type = "button";
@@ -158,17 +160,21 @@
                     "kittylink-slot-row" +
                     (ownedBySelf
                         ? " selected owned"
-                        : pending
-                          ? " connecting"
-                          : otherBusy
-                            ? " busy"
-                            : slot.online
-                              ? " online"
-                              : slot.scanVerified === false
-                                ? " unknown"
-                                : " offline");
+                        : queuedBySelf
+                          ? " selected queued"
+                          : pending
+                            ? " connecting"
+                            : otherBusy
+                              ? " busy"
+                              : slot.online
+                                ? " online"
+                                : slot.scanVerified === false
+                                  ? " unknown"
+                                  : " offline");
                 button.disabled =
-                    pending || otherBusy || (!ownedBySelf && slot.scanVerified !== false && slot.online !== true);
+                    pending ||
+                    waitingElsewhere ||
+                    (!ownedBySelf && !queuedBySelf && slot.scanVerified !== false && slot.online !== true);
                 const main = document.createElement("span");
                 main.className = "kittylink-slot-name";
                 main.textContent = `槽位 ${slot.slot} · ${slot.alias || `接收端 ${slot.slot}`}`;
@@ -178,19 +184,27 @@
                     ? t("kitty.connecting")
                     : ownedBySelf
                       ? t("kitty.connected")
-                      : otherBusy
-                        ? t("kitty.otherBusy")
-                        : slot.online
-                          ? t("kitty.online")
-                          : slot.scanVerified === false
-                            ? t("kitty.unknown")
-                            : t("kitty.offline");
+                      : queuedBySelf
+                        ? t("kitty.queuedPosition", {
+                              position: status.queuePosition || slot.waitingClients || 1
+                          })
+                        : otherBusy
+                          ? t("kitty.otherBusy")
+                          : slot.online
+                            ? t("kitty.online")
+                            : slot.scanVerified === false
+                              ? t("kitty.unknown")
+                              : t("kitty.offline");
                 const rssi = slot.online && Number.isFinite(slot.rssi) && slot.rssi > -128 ? ` · ${slot.rssi} dBm` : "";
-                meta.textContent = `${state}${rssi}`;
+                const waiting =
+                    otherBusy && Number(slot.waitingClients) > 0
+                        ? ` · ${t("kitty.waitingClients", { count: Number(slot.waitingClients) })}`
+                        : "";
+                meta.textContent = `${state}${waiting}${rssi}`;
                 button.append(main, meta);
                 button.onclick = () => {
                     if (button.disabled) return;
-                    if (ownedBySelf) {
+                    if (ownedBySelf || queuedBySelf) {
                         api?.postMessage({ type: "kittyLinkDisconnect" });
                         return;
                     }
@@ -210,9 +224,15 @@
             uiState.sidebarStatus ||= {};
             uiState.sidebarStatus.kittyLink = status;
             api?.setState?.(uiState);
-            if (status.connected && status.slot === pendingSlot) pendingSlot = null;
+            if (
+                (status.connected && status.slot === pendingSlot) ||
+                (status.queued && status.queuedSlot === pendingSlot)
+            ) {
+                pendingSlot = null;
+            }
 
             const connected = status.connected === true;
+            const queued = status.queued === true;
             const gatewayRunning = status.gatewayRunning === true;
             const pairingCode = status.gateway?.pairingCode || "";
             const text = connected
@@ -223,12 +243,18 @@
                     : status.bridgePort
                       ? t("kitty.connectedBridge", { slot: status.slot, port: status.bridgePort })
                       : t("kitty.connectedSlot", { slot: status.slot })
-                : gatewayRunning
-                  ? pairingCode
-                      ? t("kitty.gatewayCode", { code: pairingCode })
-                      : t("kitty.gatewayReady")
-                  : t("kitty.stopped");
-            if (statusDot) statusDot.className = `kittylink-dot${connected ? " ok" : gatewayRunning ? " busy" : ""}`;
+                : queued
+                  ? t("kitty.queuedStatus", {
+                        slot: status.queuedSlot,
+                        position: status.queuePosition || 1
+                    })
+                  : gatewayRunning
+                    ? pairingCode
+                        ? t("kitty.gatewayCode", { code: pairingCode })
+                        : t("kitty.gatewayReady")
+                    : t("kitty.stopped");
+            if (statusDot)
+                statusDot.className = `kittylink-dot${connected ? " ok" : gatewayRunning || queued ? " busy" : ""}`;
             if (statusText) statusText.textContent = text;
             if (summary) summary.textContent = text;
 
@@ -239,13 +265,14 @@
             }
 
             if (slotsTitle) {
-                slotsTitle.textContent = connected
-                    ? status.connectionMode === "local"
-                        ? t("kitty.slotsLocalTitle")
-                        : t("kitty.slotsRemoteTitle")
-                    : gatewayRunning
-                      ? t("kitty.slotsLocalTitle")
-                      : t("kitty.slotsIdleTitle");
+                slotsTitle.textContent =
+                    connected || queued
+                        ? status.connectionMode === "local"
+                            ? t("kitty.slotsLocalTitle")
+                            : t("kitty.slotsRemoteTitle")
+                        : gatewayRunning
+                          ? t("kitty.slotsLocalTitle")
+                          : t("kitty.slotsIdleTitle");
             }
 
             const addresses = Array.isArray(status.gatewayAddresses) ? status.gatewayAddresses : [];
@@ -269,9 +296,11 @@
             if (pairCode && document.activeElement !== pairCode) pairCode.value = status.fixedPairingCode || "";
             if (start) start.disabled = gatewayRunning;
             if (stop) stop.disabled = !gatewayRunning;
-            if (disconnect) disconnect.disabled = !connected;
+            if (disconnect) disconnect.disabled = !connected && !queued;
+            if (connectGateway) connectGateway.disabled = connected || queued;
+            if (loginGateway) loginGateway.disabled = connected || queued;
             if (remoteDetails) {
-                remoteDetails.open = !gatewayRunning || (connected && status.connectionMode === "remote");
+                remoteDetails.open = !gatewayRunning || ((connected || queued) && status.connectionMode === "remote");
             }
 
             const uart = status.uart || {};
@@ -326,7 +355,7 @@
         return {
             render: () => render(),
             onStatus(message) {
-                if (message?.connected) lastError = "";
+                if (message?.connected || message?.queued) lastError = "";
                 render(message || {});
             },
             onError(message) {
@@ -336,7 +365,7 @@
             },
             routes: {
                 kittyLinkStatus: (message) => {
-                    if (message?.connected) lastError = "";
+                    if (message?.connected || message?.queued) lastError = "";
                     render(message || {});
                 },
                 kittyLinkError: (message) => {

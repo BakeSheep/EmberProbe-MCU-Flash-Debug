@@ -57,6 +57,7 @@ async function withFakeGateway(run, options = {}) {
     metrics.helloRequests ||= [];
     metrics.slotsQueries = 0;
     metrics.pingQueries = 0;
+    metrics.leaseRequests ||= [];
     const listedSlots = options.slots || [{ slot: 2, valid: true, online: true, alias: "motor", busy: false }];
     const helloSlots = options.helloSlots || [];
     const server = net.createServer((socket) => {
@@ -85,8 +86,11 @@ async function withFakeGateway(run, options = {}) {
                         )
                     );
                 } else if (frame.type === FRAME.LEASE) {
+                    const request = JSON.parse(frame.payload.toString("utf8"));
+                    metrics.leaseRequests.push(request);
                     responseType = FRAME.LEASE_RESPONSE;
-                    payload = Buffer.from(JSON.stringify({ ok: true, slot: JSON.parse(frame.payload).slot }));
+                    const response = options.leaseResponses?.shift() || { ok: true, slot: request.slot };
+                    payload = Buffer.from(JSON.stringify(response));
                 } else if (frame.type === FRAME.RELEASE) {
                     responseType = FRAME.RELEASE_RESPONSE;
                     payload = Buffer.from(JSON.stringify({ ok: true, slot: JSON.parse(frame.payload).slot }));
@@ -196,6 +200,36 @@ async function main() {
         assert.strictEqual((await connection.release(2)).ok, true);
         connection.close();
     });
+
+    {
+        const metrics = {};
+        await withFakeGateway(
+            async (port) => {
+                const connection = await KittyLinkConnection.connect("127.0.0.1", port);
+                await connection.hello({ pairingCode: "123456" });
+                const queued = await connection.lease(3, { wait: true });
+                assert.strictEqual(queued.ok, true);
+                assert.strictEqual(queued.waiting, true);
+                assert.strictEqual(queued.queue_position, 2);
+                const granted = await connection.lease(3, { wait: true });
+                assert.strictEqual(granted.ok, true);
+                assert.strictEqual(granted.waiting, false);
+                assert.strictEqual((await connection.release(3)).ok, true);
+                connection.close();
+            },
+            {
+                metrics,
+                leaseResponses: [
+                    { ok: true, slot: 3, waiting: true, queue_position: 2 },
+                    { ok: true, slot: 3, waiting: false }
+                ]
+            }
+        );
+        assert.deepStrictEqual(metrics.leaseRequests, [
+            { slot: 3, wait: true },
+            { slot: 3, wait: true }
+        ]);
+    }
 
     {
         const actions = [];
@@ -354,6 +388,15 @@ async function main() {
                         scanVerified: false,
                         alias: "C",
                         busy: false
+                    },
+                    {
+                        slot: 4,
+                        valid: true,
+                        online: true,
+                        alias: "D",
+                        rssi: -45,
+                        busy: true,
+                        waitingClients: 1
                     }
                 ]
             });
@@ -370,10 +413,15 @@ async function main() {
             view.document.getElementById("kittyLinkCopyAddress").click();
             assert.ok(view.messages.some((message) => message.type === "kittyLinkCopyAddress"));
             const rows = [...view.document.querySelectorAll("#kittyLinkSlotList .kittylink-slot-row")];
-            assert.strictEqual(rows.length, 3);
+            assert.strictEqual(rows.length, 4);
             assert.strictEqual(rows[0].disabled, true);
             assert.strictEqual(rows[1].disabled, false);
             assert.strictEqual(rows[2].disabled, false);
+            assert.strictEqual(rows[3].disabled, false);
+            assert.ok(rows[3].textContent.includes("点击排队"));
+            assert.ok(rows[3].textContent.includes("排队 1"));
+            rows[3].click();
+            assert.ok(view.messages.some((message) => message.type === "kittyLinkConnectSlot" && message.slot === 4));
             rows[1].click();
             assert.ok(view.messages.some((message) => message.type === "kittyLinkConnectSlot" && message.slot === 1));
             view.send({
@@ -390,6 +438,37 @@ async function main() {
             const ownedSlot = view.document.querySelector("#kittyLinkSlotList .kittylink-slot-row.owned");
             assert.ok(ownedSlot);
             assert.strictEqual(ownedSlot.disabled, false);
+            view.send({
+                type: "kittyLinkStatus",
+                gatewayRunning: true,
+                connected: false,
+                queued: true,
+                queuedSlot: 4,
+                queuePosition: 2,
+                slots: [
+                    {
+                        slot: 4,
+                        valid: true,
+                        online: true,
+                        alias: "D",
+                        rssi: -45,
+                        busy: true,
+                        waitingClients: 1
+                    }
+                ]
+            });
+            assert.ok(view.document.getElementById("kittyLinkStatusText").textContent.includes("第 2 位"));
+            assert.strictEqual(view.document.getElementById("kittyLinkDisconnect").disabled, false);
+            const queuedSlot = view.document.querySelector("#kittyLinkSlotList .kittylink-slot-row.queued");
+            assert.ok(queuedSlot);
+            assert.strictEqual(queuedSlot.disabled, false);
+            assert.ok(queuedSlot.textContent.includes("第 2 位"));
+            const disconnectCount = view.messages.filter((message) => message.type === "kittyLinkDisconnect").length;
+            queuedSlot.click();
+            assert.strictEqual(
+                view.messages.filter((message) => message.type === "kittyLinkDisconnect").length,
+                disconnectCount + 1
+            );
             view.send({ type: "kittyLinkError", message: "槽位测试错误" });
             assert.strictEqual(view.document.getElementById("kittyLinkError").hidden, false);
             assert.ok(view.document.getElementById("kittyLinkError").textContent.includes("槽位测试错误"));
@@ -948,6 +1027,137 @@ async function main() {
             },
             { pairingCode: "654321", helloSlots: slots, metrics }
         );
+    }
+
+    {
+        const leaseCalls = [];
+        const released = [];
+        const notices = [];
+        const connection = {
+            async lease(slot, options) {
+                leaseCalls.push({ slot, wait: options?.wait });
+                return leaseCalls.length === 1
+                    ? { ok: true, slot, waiting: true, queue_position: 2 }
+                    : { ok: true, slot, waiting: false };
+            },
+            async release(slot) {
+                released.push(slot);
+                return { ok: true, slot };
+            },
+            close() {}
+        };
+        const service = Object.create(KittyLinkService.prototype);
+        service.connection = null;
+        service.bridge = null;
+        service.slot = null;
+        service.queuedSlot = null;
+        service.queuePosition = null;
+        service._queueWait = null;
+        service.queuePollIntervalMs = 2;
+        service.address = "";
+        service.connectionMode = "";
+        service.uartSupported = true;
+        service.slots = [];
+        service.output = { appendLine() {} };
+        service.vscode = { window: { showInformationMessage: (message) => notices.push(message) } };
+        service.status = () => ({ openOcdReady: true });
+        service._uartSession = {
+            reset() {},
+            async start() {},
+            async stop() {}
+        };
+        service._postStatus = () => {};
+        service.onConnectionChanged = () => {};
+        service._createDapBridge = () => ({
+            boundPort: 23456,
+            async start() {},
+            async stop() {}
+        });
+
+        const queued = service._enterQueue(
+            connection,
+            0,
+            { waiting: true, queue_position: 2 },
+            {
+                address: "192.168.1.20:8765",
+                mode: "remote",
+                uartSupported: true,
+                slots: [{ slot: 0, valid: true, online: true, alias: "底盘", busy: true, waitingClients: 2 }]
+            }
+        );
+        assert.deepStrictEqual(queued, { queued: true, slot: 0, queuePosition: 2 });
+        assert.strictEqual(service.queuedSlot, 0);
+        assert.strictEqual(service.slot, null);
+
+        for (let attempt = 0; attempt < 100 && !service.bridge; attempt += 1) {
+            await new Promise((resolve) => setTimeout(resolve, 2));
+        }
+        assert.ok(service.bridge);
+        assert.strictEqual(service.slot, 0);
+        assert.strictEqual(service.queuedSlot, null);
+        assert.deepStrictEqual(leaseCalls, [
+            { slot: 0, wait: true },
+            { slot: 0, wait: true }
+        ]);
+        assert.ok(notices.some((message) => message.includes("已轮到槽位 0")));
+
+        await service.disconnect({ quiet: true });
+        assert.deepStrictEqual(released, [0]);
+        assert.strictEqual(service.slots[0].busy, false);
+    }
+
+    {
+        let leaseCalls = 0;
+        const released = [];
+        let closed = false;
+        const connection = {
+            async lease() {
+                leaseCalls += 1;
+                return { ok: true, waiting: true, queue_position: 1 };
+            },
+            async release(slot) {
+                released.push(slot);
+                return { ok: true, slot };
+            },
+            close() {
+                closed = true;
+            }
+        };
+        const service = Object.create(KittyLinkService.prototype);
+        service.connection = null;
+        service.bridge = null;
+        service.slot = null;
+        service.queuedSlot = null;
+        service.queuePosition = null;
+        service._queueWait = null;
+        service.queuePollIntervalMs = 20;
+        service.address = "";
+        service.connectionMode = "";
+        service.uartSupported = false;
+        service.slots = [];
+        service.output = { appendLine() {} };
+        service.vscode = { window: { showInformationMessage() {} } };
+        service._uartSession = { reset() {}, async start() {}, async stop() {} };
+        service._postStatus = () => {};
+        service.onConnectionChanged = () => {};
+        service._enterQueue(
+            connection,
+            1,
+            { waiting: true, queue_position: 1 },
+            {
+                address: "192.168.1.20:8765",
+                mode: "remote",
+                uartSupported: false,
+                slots: [{ slot: 1, valid: true, online: true, alias: "", busy: true, waitingClients: 1 }]
+            }
+        );
+        await service.disconnect({ quiet: true });
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        assert.deepStrictEqual(released, [1]);
+        assert.strictEqual(closed, true);
+        assert.strictEqual(leaseCalls, 0);
+        assert.strictEqual(service.queuedSlot, null);
+        assert.strictEqual(service.bridge, null);
     }
 
     console.log("KittyLink gateway client, virtual probe and OpenOCD TCP tests passed");

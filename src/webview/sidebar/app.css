@@ -2027,3 +2027,14 @@ body.easter-egg-active > :not(#easterEggStage) {
         grid-template-columns: 1fr;
     }
 }
+.kittylink-slot-row.queued {
+    border-color: var(--vscode-editorWarning-foreground, #cca700);
+    background: color-mix(
+        in srgb,
+        var(--vscode-editorWarning-foreground, #cca700) 12%,
+        transparent
+    );
+}
+.kittylink-slot-row.queued .kittylink-slot-meta {
+    color: var(--vscode-editorWarning-foreground, #cca700);
+}

@@ -5,9 +5,9 @@
 | 项目 | 内容 |
 | --- | --- |
 | 原始工程 | EmberProbe `v0.9.8`，Git 提交 `9c85481` |
-| 修改后版本 | EmberProbe `v0.9.14` |
+| 修改后版本 | EmberProbe `v0.9.15` |
 | 修改目录 | `E:\EmberProbe-MCU-Flash-Debug` |
-| 安装包 | `C:\Users\Administrator\Desktop\KittyLink-EmberProbe-0.9.14-win32-x64.vsix` |
+| 安装包 | `C:\Users\Administrator\Desktop\KittyLink-EmberProbe-0.9.15-win32-x64.vsix` |
 | 配套固件/网关仓库 | `C:\Users\Administrator\Desktop\DAPLink\KittyLink`，GitHub `youyucat/KittyLink` |
 
 本次修改的核心目标：在不改动原版 EmberProbe 日常 USB 调试能力的前提下，新增
@@ -190,11 +190,11 @@ Agent MCP 新增工具：
 
 `package.json`：
 
-- 版本从 `0.9.8` 升至 `0.9.14`。
+- 版本从 `0.9.8` 升至 `0.9.15`。
 - 增加 KittyLink 命令和设置声明。
 - `files` 增加 `resources/kittylink/**/*`。
 
-### 3.6 后续性能与交互优化（0.9.14）
+### 3.6 后续性能与交互优化（0.9.14 - 0.9.15）
 
 - DAP_Info 包长链路统一钳制：固件发送端、主机网关和插件桥接三层都把
   CMSIS-DAP `DAP_Info(0xFF)` 包长限制到 1019 字节，避免 STM32F4 Flash
@@ -207,9 +207,11 @@ Agent MCP 新增工具：
 - 同网关槽位切换复用现有 TCP 连接：释放旧槽位、租用新槽位并更新 UART 会话，
   不再重复认证和重建客户端。
 - `hello` 响应中的槽位列表直接复用，减少启动网关和连接槽位时的重复无线扫描。
-- 侧栏槽位列表移到 KittyLink 卡片顶部；自身已连接槽位显示“已连接”而不是“忙碌”，
-  点击可释放；其他电脑占用的槽位显示“其他电脑占用”并禁用；连接中显示“连接中…”，
-  失败错误直接显示在卡片内。
+- 侧栏槽位列表移到 KittyLink 卡片顶部；自身已连接槽位显示“已连接 · 点击让出”；
+  其他电脑占用的槽位显示“其他电脑占用 · 点击排队”，点击后进入同槽位 FIFO 队列；
+  排队状态显示队列位置，也可再次点击取消排队；连接中显示“连接中…”，失败错误直接显示在卡片内。
+- 同一接收端同一时间仍只有一个活动租约。当前使用者断开或点击让出后，网关先清理旧远端
+  会话，再把租约交给队首，排队插件自动创建虚拟探针，不需要重新输入网关地址或配对码。
 - 远程连接（电脑 B/C）折叠为独立区域；网关局域网地址过滤 `198.18.0.0/15`
   和明显虚拟网卡，优先真实 Wi-Fi/以太网，并支持一键复制。
 - 启动本机网关时，物理 XR-DAP/CMSIS-DAP 卡片标记为“已由 KittyLink 网关托管”
@@ -220,7 +222,7 @@ Agent MCP 新增工具：
 
 ## 4. 配套 KittyLink 固件/网关修改
 
-插件不是单独工作的，配套的 KittyLink 仓库（`youyucat/KittyLink`，当前提交 `8aa1afe`）
+插件不是单独工作的，配套的 KittyLink 仓库（`youyucat/KittyLink`，当前提交 `e85efd9`）
 做了以下修改：
 
 ### 4.1 固件
@@ -243,7 +245,7 @@ Agent MCP 新增工具：
 ### 4.2 网关
 
 - `xrdap-gateway.exe` 独占发送端 USB，提供 KLY1 TCP 网关。
-- 配对码认证、持久令牌、每槽独占租约。
+- 配对码认证、持久令牌、每槽独占活动租约，以及同一槽位的 FIFO 等待队列和自动交接。
 - 新增 KLY1 `Uart` 帧（`0x08` / 响应 `0x88`）。
 - DAP 与 UART 按槽位活动门控：
   - 同一槽位 DAP 最近活跃时 UART 返回 `WAIT`；
