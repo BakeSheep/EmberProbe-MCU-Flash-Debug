@@ -11,6 +11,8 @@ import java.util.concurrent.atomic.AtomicInteger
 typealias DapTransportSender = (sessionId: String, message: Map<String, Any?>) -> CompletableFuture<JsonElement?>
 typealias DapEventListener = (event: String, body: JsonObject?) -> Unit
 
+private class DapRejection(message: String) : RuntimeException(message)
+
 class DapClient(
     val sessionId: String,
     private val sendToAdapter: DapTransportSender,
@@ -22,6 +24,22 @@ class DapClient(
     private val generation = AtomicInteger()
     fun snapshot(): Int = generation.get()
     fun isCurrent(snapshot: Int): Boolean = !closed && snapshot == generation.get()
+
+    // XDebugger already resumed its UI. Only a definite rejection of this stop's
+    // command can restore it. A timeout leaves execution state unknown.
+    internal fun control(
+        snapshot: Int,
+        send: () -> CompletableFuture<JsonElement?>,
+        restore: (Int) -> Unit
+    ): CompletableFuture<JsonElement?> {
+        if (!isCurrent(snapshot)) return CompletableFuture.failedFuture(IllegalStateException("Stale debug stop"))
+        return send().whenComplete { _, failure ->
+            if ((failure is DapRejection || failure?.cause is DapRejection) &&
+                !closed && generation.compareAndSet(snapshot, snapshot + 1)) {
+                restore(snapshot + 1)
+            }
+        }
+    }
 
     private val nextSeq = AtomicInteger(1)
     private val pending = ConcurrentHashMap<Int, CompletableFuture<JsonElement?>>()
@@ -44,7 +62,7 @@ class DapClient(
                     future.complete(message.get("body"))
                 } else {
                     val errorText = message.get("message")?.asString ?: "DAP request failed"
-                    future.completeExceptionally(RuntimeException(errorText))
+                    future.completeExceptionally(DapRejection(errorText))
                 }
             }
             "event" -> {

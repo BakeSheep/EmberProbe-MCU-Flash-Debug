@@ -594,6 +594,29 @@ function createVscodeShim(options = {}) {
                         workspaceFolderValue: undefined
                     };
                 },
+                async updateGlobalValue(key, transform) {
+                    const fullKey = prefix + key;
+                    let value;
+                    if (globalConfigStore) {
+                        let changed = false;
+                        await globalConfigStore.modify(fullKey, (current) => {
+                            value = transform(current);
+                            changed = !Object.is(value, current);
+                            return value;
+                        });
+                        if (!changed) return false;
+                        globalConfig.delete(fullKey);
+                    } else {
+                        const current = readGlobalConfigValue(fullKey);
+                        value = transform(current);
+                        if (Object.is(value, current)) return false;
+                        await this.update(key, value, ConfigurationTarget.Global);
+                        return true;
+                    }
+                    rpc?.notify("settings.updated", { key: fullKey, value: value ?? null, scope: "global" });
+                    fireConfigChange([fullKey]);
+                    return true;
+                },
                 async update(key, value, target = ConfigurationTarget.Workspace) {
                     const fullKey = prefix + key;
                     const isGlobal = target === ConfigurationTarget.Global;

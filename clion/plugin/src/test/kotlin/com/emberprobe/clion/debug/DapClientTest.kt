@@ -55,6 +55,40 @@ class DapClientTest {
     }
 
     @Test
+    fun rejectedExecutionRestoresOnlyTheOriginalStopWithFreshHandles() {
+        for (event in listOf(null, "continued", "stopped", "terminated", "exited")) {
+            val sent = mutableListOf<Map<String, Any?>>()
+            val client = DapClient("session", recording(sent))
+            fun emit(name: String) =
+                client.handleIncoming(JsonParser.parseString("""{"type":"event","event":"$name"}""").asJsonObject)
+            emit("stopped")
+            val before = client.snapshot()
+            val restored = mutableListOf<Int>()
+            val result = client.control(before, { client.stepOut(1) }) { restored.add(it) }
+            if (event != null) emit(event)
+            client.handleIncoming(JsonParser.parseString(
+                """{"type":"response","request_seq":1,"success":false,"message":"Outermost frame"}"""
+            ).asJsonObject)
+            assertTrue(result.isCompletedExceptionally)
+            assertFalse(client.isCurrent(before))
+            assertEquals(if (event == null) listOf(client.snapshot()) else emptyList<Int>(), restored)
+            assertTrue(client.control(before, { client.next(1) }) { error("Stale control") }.isCompletedExceptionally)
+            assertEquals(1, sent.size)
+            client.close()
+        }
+    }
+
+    @Test
+    fun uncertainTransportFailureDoesNotInventAStop() {
+        val client = DapClient("session", { _, _ -> CompletableFuture.failedFuture(java.util.concurrent.TimeoutException()) })
+        var restored = false
+        val result = client.control(client.snapshot(), { client.continueExec(1) }) { restored = true }
+        assertTrue(result.isCompletedExceptionally)
+        assertFalse(restored)
+        client.close()
+    }
+
+    @Test
     fun failedTransportFailsImmediately() {
         val rejected = DapClient("gone", { _, _ ->
             CompletableFuture.completedFuture(JsonParser.parseString("""{"ok":false,"error":"Session lost"}"""))

@@ -1,12 +1,14 @@
 package com.emberprobe.clion.ui
 
 import com.emberprobe.clion.host.EmberProbeHostService
+import com.emberprobe.clion.host.SidecarProtocol
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.fileEditor.FileEditor
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.FileEditorManagerListener
+import com.intellij.openapi.fileEditor.FileEditorOpenRequest
 import com.intellij.openapi.fileEditor.FileEditorPolicy
 import com.intellij.openapi.fileEditor.FileEditorProvider
 import com.intellij.openapi.fileEditor.FileEditorState
@@ -30,15 +32,27 @@ object LiveWatchFileType : FileType {
     override fun isReadOnly(): Boolean = true
 }
 
+// Each file owns the visibility of all its splits. All calls run on the EDT.
+internal class PanelVisibility {
+    private val visible = mutableSetOf<Any>()
+
+    fun update(editor: Any, showing: Boolean): Boolean {
+        if (showing) visible.add(editor) else visible.remove(editor)
+        return visible.isNotEmpty()
+    }
+}
+
 class LiveWatchVirtualFile(
     val viewId: String,
     initialTitle: String,
-    val panelUrl: String
+    val panelUrl: String,
+    internal val session: SidecarProtocol.ReadyInfo?
 ) : LightVirtualFile(initialTitle, LiveWatchFileType, "") {
     init {
         isWritable = false
     }
 
+    internal val visibility = PanelVisibility()
     @Volatile var panelTitle: String = initialTitle
 }
 
@@ -58,10 +72,13 @@ class LiveWatchFileEditor(
         windowlessFrameRate = EmberProbeBrowserView.LIVE_WATCH_OSR_FPS,
         initialUrl = virtualFile.panelUrl
     )
-    private val visibilityBinding = browserView.trackVisibility(
-        EmberProbeHostService.getInstance(project),
-        virtualFile.viewId
-    )
+    private val host = EmberProbeHostService.getInstance(project)
+    private val visibilityBinding = browserView.trackVisibility { showing ->
+        val visible = virtualFile.visibility.update(this, showing)
+        if (virtualFile.session === host.readyInfo && host.isRunning()) {
+            host.sendNotification("host.viewVisibility", mapOf("viewId" to virtualFile.viewId, "visible" to visible))
+        }
+    }
 
     override fun getComponent(): JComponent = browserView.component
     override fun getPreferredFocusedComponent(): JComponent = browserView.component
@@ -111,18 +128,37 @@ class LiveWatchEditorManager(private val project: Project) : Disposable {
                 override fun fileClosed(source: FileEditorManager, file: VirtualFile) {
                     if (file !is LiveWatchVirtualFile || project.isDisposed) return
                     // A split editor or an IDE-initiated close must not tear down a replacement panel.
-                    if (!source.isFileOpen(file) && files.remove(file.viewId, file)) {
-                        EmberProbeHostService.getInstance(project).closePanel(file.viewId)
-                    }
+                    if (!source.isFileOpen(file)) release(file)
                 }
             }
         )
     }
 
-    fun openPanel(viewId: String, title: String, url: String) = onEdt { manager ->
-        val file = files.getOrPut(viewId) { LiveWatchVirtualFile(viewId, title, url) }
-        file.panelTitle = title
-        manager.openFile(file, true)
+    private fun release(file: LiveWatchVirtualFile) {
+        if (!files.remove(file.viewId, file)) return
+        val host = EmberProbeHostService.getInstance(project)
+        if (file.session === host.readyInfo) host.closePanel(file.viewId)
+    }
+
+    private fun open(manager: FileEditorManager, file: LiveWatchVirtualFile) {
+        manager.requestOpenFile(file, FileEditorOpenRequest.withFocus(true)).whenComplete { _, failure ->
+            // A close or restart may win the race with the asynchronous open.
+            onEdt { current ->
+                if (files[file.viewId] !== file) current.closeFile(file)
+                else if (failure != null && !current.isFileOpen(file)) release(file)
+            }
+        }
+    }
+
+    fun openPanel(viewId: String, title: String, url: String) {
+        val host = EmberProbeHostService.getInstance(project)
+        val session = host.readyInfo
+        onEdt { manager ->
+            if (session !== host.readyInfo) return@onEdt
+            val file = files.getOrPut(viewId) { LiveWatchVirtualFile(viewId, title, url, session) }
+            file.panelTitle = title
+            open(manager, file)
+        }
     }
 
     fun updateTitle(viewId: String, title: String) = onEdt { manager ->
@@ -142,7 +178,7 @@ class LiveWatchEditorManager(private val project: Project) : Disposable {
     }
 
     fun revealPanel(viewId: String) = onEdt { manager ->
-        files[viewId]?.let { manager.openFile(it, true) }
+        files[viewId]?.let { open(manager, it) }
     }
 
     fun reloadPanel(viewId: String) = onEdt { manager ->

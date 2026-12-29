@@ -350,6 +350,13 @@ async function run() {
         assert.strictEqual(flushed.data.type, "svdStatus");
         assert.strictEqual(flushed.data.state, "configured");
 
+        scenario("An ArrayBuffer from another JS context keeps its binary bytes", () => {
+            const data = vm.runInNewContext("Uint8Array.from([1,2,3]).buffer");
+            const frame = encodeWsEnvelope({ data });
+            assert.equal(frame.opcode, 2);
+            assert.deepStrictEqual(frame.payload.subarray(-3), Buffer.from([1, 2, 3]));
+        });
+
         await scenario("Reconnect keeps UI state and initialization but never replays user commands", async () => {
             const clock = new FakeClock();
             const sent = [];
@@ -392,13 +399,17 @@ async function run() {
             };
             vm.runInNewContext(fs.readFileSync(path.join(__dirname, "..", "prelude.js"), "utf8"), sandbox);
             const api = sandbox.window.acquireVsCodeApi();
+            api.postMessage({ type: "samplingArchiveInfo", historyRevision: 1 });
+            api.postMessage({ type: "samplingArchiveInfo", openExport: true, historyRevision: 1 });
             api.postMessage({ type: "ready" });
             socket.readyState = 1;
             socket.emit("open");
+            assert.deepStrictEqual(sent.shift().data, { type: "samplingArchiveInfo", historyRevision: 1 });
             assert.deepStrictEqual(sent.shift(), { kind: "message", data: { type: "ready" } });
             socket.readyState = 3;
             socket.emit("close");
             assert.strictEqual(offline, "正在重新连接 EmberProbe…");
+            api.postMessage({ type: "samplingArchiveInfo", openExport: true });
             api.setState({ zoom: 1 });
             api.postMessage({ type: "command", command: "mcu-vscode.download" });
             api.setState({ zoom: 2 });

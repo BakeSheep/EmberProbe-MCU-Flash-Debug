@@ -46,7 +46,10 @@ function normalizeTrustEntry(raw) {
 // Always read ONLY machine/user globalValue — workspace settings can never authorize loader code.
 function listTrustedLoaders(vscode) {
     const config = emberprobeConfig(vscode);
-    const raw = config?.inspect?.(SETTING_KEY)?.globalValue;
+    return trustedEntries(config?.inspect?.(SETTING_KEY)?.globalValue);
+}
+
+function trustedEntries(raw) {
     if (!Array.isArray(raw)) return [];
     const normalized = [];
     for (const item of raw.slice(0, MAX_TRUSTED_ENTRIES)) {
@@ -81,36 +84,40 @@ function findTrustMatch(vscode, loaderInfo, sha256, chipUid = "") {
     return { trusted: false, entry: null, boundUid: null };
 }
 
-async function saveTrustEntry(vscode, entry) {
+async function changeTrust(vscode, change) {
     const config = emberprobeConfig(vscode);
     if (typeof config?.update !== "function") return false;
-    const normalized = normalizeTrustEntry(entry);
-    if (!normalized) return false;
-    const existing = listTrustedLoaders(vscode).filter(
-        (item) =>
-            !(
-                item.sha256 === normalized.sha256 &&
-                item.base === normalized.base &&
-                item.size === normalized.size &&
-                (item.uid || "") === (normalized.uid || "")
-            )
-    );
-    const next = [...existing.slice(-(MAX_TRUSTED_ENTRIES - 1)), normalized];
-    const target = vscode.ConfigurationTarget?.Global ?? true;
-    await config.update(SETTING_KEY, next, target);
+    // Hosts with shared file storage must compute the new list inside their transaction.
+    const transform = (raw) => change(trustedEntries(raw)) ?? raw;
+    if (typeof config.updateGlobalValue === "function") return config.updateGlobalValue(SETTING_KEY, transform);
+    const current = config.inspect?.(SETTING_KEY)?.globalValue;
+    const next = transform(current);
+    if (next === current) return false;
+    await config.update(SETTING_KEY, next, vscode.ConfigurationTarget?.Global ?? true);
     return true;
 }
 
+async function saveTrustEntry(vscode, entry) {
+    const normalized = normalizeTrustEntry(entry);
+    if (!normalized) return false;
+    return changeTrust(vscode, (entries) => {
+        const existing = entries.filter(
+            (item) =>
+                item.sha256 !== normalized.sha256 ||
+                item.base !== normalized.base ||
+                item.size !== normalized.size ||
+                (item.uid || "") !== (normalized.uid || "")
+        );
+        return [...existing.slice(-(MAX_TRUSTED_ENTRIES - 1)), normalized];
+    });
+}
+
 async function revokeTrustedLoader(vscode, sha256) {
-    const config = emberprobeConfig(vscode);
-    if (typeof config?.update !== "function") return false;
     const normalizedSha = normalizeSha256(sha256);
-    const existing = listTrustedLoaders(vscode);
-    const next = existing.filter((item) => item.sha256 !== normalizedSha);
-    if (next.length === existing.length) return false;
-    const target = vscode.ConfigurationTarget?.Global ?? true;
-    await config.update(SETTING_KEY, next, target);
-    return true;
+    return changeTrust(vscode, (entries) => {
+        const next = entries.filter((item) => item.sha256 !== normalizedSha);
+        return next.length === entries.length ? null : next;
+    });
 }
 
 // One-click native confirmation dialog that persists loader trust into User/Global settings.

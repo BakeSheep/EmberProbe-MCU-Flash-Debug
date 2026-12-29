@@ -121,13 +121,11 @@ class EmberProbeBrowserView(
         }, ModalityState.any())
     }
 
-    fun trackVisibility(host: EmberProbeHostService, viewId: String): Disposable {
+    internal fun trackVisibility(report: (Boolean) -> Unit): Disposable {
         fun reportVisibility() {
             val showing = container.isShowing
             browser?.cefBrowser?.setWindowVisibility(showing)
-            if (host.isRunning()) {
-                host.sendNotification("host.viewVisibility", mapOf("viewId" to viewId, "visible" to showing))
-            }
+            report(showing)
         }
         val visibility = HierarchyListener { event ->
             if (event.changeFlags and HierarchyEvent.SHOWING_CHANGED.toLong() != 0L) reportVisibility()
@@ -137,12 +135,14 @@ class EmberProbeBrowserView(
         return Disposable {
             container.removeHierarchyListener(visibility)
             browser?.cefBrowser?.setWindowVisibility(false)
-            if (host.isRunning()) host.sendNotification("host.viewVisibility", mapOf("viewId" to viewId, "visible" to false))
+            report(false)
         }
     }
 
     fun connect(host: EmberProbeHostService, viewId: String): Disposable {
-        val visibility = trackVisibility(host, viewId)
+        val visibility = trackVisibility { showing ->
+            if (host.isRunning()) host.sendNotification("host.viewVisibility", mapOf("viewId" to viewId, "visible" to showing))
+        }
         val ready = host.onReady { info ->
             ApplicationManager.getApplication().invokeLater({
                 if (info === host.readyInfo && browser != null) {

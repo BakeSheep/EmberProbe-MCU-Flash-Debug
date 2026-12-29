@@ -8,6 +8,7 @@ const { PassThrough } = require("stream");
 const { createVscodeShim, createExtensionContext, installVscodeHook } = require("../vscode-shim");
 const { scenario } = require("../../../test/helpers/scenario");
 const { AgentPermissions, FULL_ACCESS_KEY } = require("../../../src/services/agentPermissions");
+const { FakeClock } = require("../../../test/helpers/fake-clock");
 const { FileMemento } = require("../state-store");
 const { RpcConnection } = require("../rpc");
 const { buildThemeCss } = require("../theme-defaults");
@@ -65,15 +66,43 @@ async function testFileMemento() {
                 const marker = path.join(lock, process.pid + "-abc");
                 fs.mkdirSync(lock);
                 fs.writeFileSync(marker, "");
-                const writer = project("a").globalState;
+                const clock = new FakeClock();
+                const writer = new FileMemento(file, true, clock);
                 const earlier = writer.update("emberprobe.lang", "en");
                 assert.ok(fs.existsSync(marker));
                 fs.unlinkSync(marker);
                 fs.rmdirSync(lock);
+                await assert.rejects(
+                    writer.update("bad", () => {}),
+                    { name: "DataCloneError" }
+                );
                 const later = writer.update("emberprobe.lang", "zh");
-                await writer.flush();
+                let flushed = false;
+                const flush = writer.flush().then(() => (flushed = true));
+                await clock.advance(0);
+                assert.equal(flushed, false);
+                assert.equal(b.globalState.get("emberprobe.lang"), undefined);
+                await clock.advance(10);
+                await flush;
                 assert.strictEqual(b.globalState.get("emberprobe.lang"), "zh");
                 await Promise.all([earlier, later]);
+            });
+            await scenario("Exhausted lock retries leave the owner and other values intact", async () => {
+                const clock = new FakeClock();
+                const writer = new FileMemento(file, true, clock);
+                const lock = file + ".lock";
+                const marker = path.join(lock, process.pid + "-abc");
+                fs.mkdirSync(lock);
+                fs.writeFileSync(marker, "");
+                const failure = assert.rejects(writer.update("blocked", true), /Shared state is busy/);
+                await clock.advance(2000);
+                await failure;
+                assert.deepEqual(fs.readdirSync(lock), [path.basename(marker)]);
+                assert.equal(writer.get("blocked"), undefined);
+                fs.unlinkSync(marker);
+                fs.rmdirSync(lock);
+                await writer.update("recovered", 1);
+                assert.equal(b.globalState.get("recovered"), 1);
             });
             fs.writeFileSync(file, "broken");
             await assert.rejects(a.globalState.update("new", 1));
@@ -599,6 +628,61 @@ async function testIdeInteractions() {
 }
 
 async function testPersistentConfigurationStores() {
+    await scenario("Concurrent loader changes never restore revoked trust or drop another grant", async () => {
+        const {
+            saveTrustEntry,
+            revokeTrustedLoader,
+            listTrustedLoaders
+        } = require("../../../src/deployment/trustStore");
+        const root = fs.mkdtempSync(path.join(os.tmpdir(), "ep-shared-trust-"));
+        const file = path.join(root, "globalConfig.json");
+        const clock = new FakeClock();
+        const project = () => createVscodeShim({ globalConfigStore: new FileMemento(file, true, clock) });
+        const first = project();
+        const second = project();
+        const loader = (id) => ({ sha256: id.repeat(64), base: 0x90000000, size: 4096 });
+        const contend = async (delayed, immediate) => {
+            const lock = file + ".lock";
+            const marker = path.join(lock, process.pid + "-abc");
+            fs.mkdirSync(lock);
+            fs.writeFileSync(marker, "");
+            const waiting = delayed();
+            await clock.advance(0);
+            assert.ok(clock.tasks.size);
+            fs.unlinkSync(marker);
+            fs.rmdirSync(lock);
+            assert.equal(await immediate(), true);
+            await clock.advance(10);
+            assert.equal(await waiting, true);
+        };
+        try {
+            await saveTrustEntry(first, loader("a"));
+            await contend(
+                () => saveTrustEntry(second, loader("b")),
+                () => revokeTrustedLoader(first, loader("a").sha256)
+            );
+            assert.deepStrictEqual(listTrustedLoaders(first), [loader("b")]);
+            await contend(
+                () => revokeTrustedLoader(second, loader("b").sha256),
+                () => saveTrustEntry(first, loader("c"))
+            );
+            assert.deepStrictEqual(listTrustedLoaders(second), [loader("c")]);
+            assert.equal(await revokeTrustedLoader(first, loader("b").sha256), false);
+            const config = first.workspace.getConfiguration("emberprobe");
+            await assert.rejects(
+                config.updateGlobalValue("trustedExternalFlash", async () => []),
+                /synchronous/
+            );
+            assert.deepStrictEqual(listTrustedLoaders(second), [loader("c")]);
+            fs.writeFileSync(file, "broken");
+            await assert.rejects(saveTrustEntry(second, loader("a")));
+            assert.equal(fs.readFileSync(file, "utf8"), "broken");
+        } finally {
+            await first.__clion.dispose();
+            await second.__clion.dispose();
+            fs.rmSync(root, { recursive: true, force: true });
+        }
+    });
     await scenario("Configuration updates persist across restarts and share global settings", async () => {
         const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-clion-cfg-"));
         const wsFile = path.join(tmpDir, "workspaceConfig.json");

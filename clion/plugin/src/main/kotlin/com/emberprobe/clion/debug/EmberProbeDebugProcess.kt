@@ -1,6 +1,7 @@
 package com.emberprobe.clion.debug
 
 import com.google.gson.Gson
+import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.reflect.TypeToken
 import com.intellij.execution.ui.ConsoleViewContentType
@@ -129,21 +130,17 @@ class EmberProbeDebugProcess(
 
     override fun getBreakpointHandlers(): Array<XBreakpointHandler<*>> = emptyArray()
 
-    override fun startStepOver(context: XSuspendContext?) {
-        observe("step over", dapClient.next(currentThreadId(context)))
+    private fun control(name: String, context: XSuspendContext?, send: (Int) -> CompletableFuture<JsonElement?>) {
+        val stop = context as? EmberProbeSuspendContext ?: return
+        observe(name, dapClient.control(stop.snapshot, { send(stop.activeThreadId) }) { snapshot ->
+            showStop(stop.activeThreadId, snapshot)
+        })
     }
 
-    override fun startStepInto(context: XSuspendContext?) {
-        observe("step into", dapClient.stepIn(currentThreadId(context)))
-    }
-
-    override fun startStepOut(context: XSuspendContext?) {
-        observe("step out", dapClient.stepOut(currentThreadId(context)))
-    }
-
-    override fun resume(context: XSuspendContext?) {
-        observe("resume", dapClient.continueExec(currentThreadId(context)))
-    }
+    override fun startStepOver(context: XSuspendContext?) = control("step over", context, dapClient::next)
+    override fun startStepInto(context: XSuspendContext?) = control("step into", context, dapClient::stepIn)
+    override fun startStepOut(context: XSuspendContext?) = control("step out", context, dapClient::stepOut)
+    override fun resume(context: XSuspendContext?) = control("resume", context, dapClient::continueExec)
 
     override fun startPausing() {
         observe("pause", dapClient.pause(lastThreadId.get()))
@@ -166,8 +163,20 @@ class EmberProbeDebugProcess(
         }
     }
 
-    private fun currentThreadId(context: XSuspendContext?): Int {
-        return (context as? EmberProbeSuspendContext)?.activeThreadId ?: lastThreadId.get()
+    private fun showStop(threadId: Int, snapshot: Int) {
+        if (terminated.get() || !dapClient.isCurrent(snapshot)) return
+        dapClient.threads().whenComplete { threads, err ->
+            val resolvedThreads = if (err == null && threads.isNotEmpty()) {
+                threads
+            } else {
+                listOf(DapProtocol.ThreadInfo(threadId, "Thread #$threadId"))
+            }
+            ApplicationManager.getApplication().invokeLater {
+                if (!terminated.get() && dapClient.isCurrent(snapshot)) {
+                    session.positionReached(EmberProbeSuspendContext(dapClient, threadId, resolvedThreads, snapshot))
+                }
+            }
+        }
     }
 
     private fun handleDapEvent(event: String, body: JsonObject?) {
@@ -179,19 +188,7 @@ class EmberProbeDebugProcess(
             "stopped" -> {
                 val threadId = body?.get("threadId")?.asInt ?: lastThreadId.get()
                 lastThreadId.set(threadId)
-                val snapshot = dapClient.snapshot()
-                dapClient.threads().whenComplete { threads, err ->
-                    val resolvedThreads = if (err == null && threads.isNotEmpty()) {
-                        threads
-                    } else {
-                        listOf(DapProtocol.ThreadInfo(threadId, "Thread #$threadId"))
-                    }
-                    ApplicationManager.getApplication().invokeLater {
-                        if (!terminated.get() && dapClient.isCurrent(snapshot)) {
-                            session.positionReached(EmberProbeSuspendContext(dapClient, threadId, resolvedThreads, snapshot))
-                        }
-                    }
-                }
+                showStop(threadId, dapClient.snapshot())
             }
             "continued" -> {
                 ApplicationManager.getApplication().invokeLater {
@@ -226,7 +223,7 @@ private class EmberProbeSuspendContext(
     private val dapClient: DapClient,
     val activeThreadId: Int,
     threads: List<DapProtocol.ThreadInfo>,
-    snapshot: Int
+    val snapshot: Int
 ) : XSuspendContext() {
 
     private val stacks: Array<XExecutionStack> = threads.map { EmberProbeExecutionStack(dapClient, it, snapshot) }.toTypedArray()

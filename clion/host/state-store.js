@@ -2,13 +2,13 @@
 
 const fs = require("fs");
 const { randomUUID } = require("crypto");
-const { setTimeout: delay } = require("timers/promises");
+const { SYSTEM_CLOCK } = require("../../src/samplingClock");
 const path = require("path");
 
 function atomicWriteJson(filePath, data) {
     const dir = path.dirname(filePath);
     fs.mkdirSync(dir, { recursive: true });
-    const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+    const tmpPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
     const bytes = JSON.stringify(data, null, 2) + "\n";
     const fd = fs.openSync(tmpPath, "wx", 0o600);
     try {
@@ -63,7 +63,7 @@ function recoverSharedLock(lock) {
 
 // Publish a nonempty directory atomically. A stale owner can only remove its
 // own unique marker, never a later writer's lock. No waits inside the lock.
-async function updateShared(file, write) {
+async function updateShared(file, write, clock) {
     const lock = file + ".lock";
     const marker = process.pid + "-" + randomUUID();
     const candidate = lock + "-" + marker;
@@ -77,7 +77,7 @@ async function updateShared(file, write) {
             } catch (error) {
                 if (!["EEXIST", "ENOTEMPTY", "EPERM", "EACCES"].includes(error.code)) throw error;
                 recoverSharedLock(lock);
-                await delay(10);
+                await new Promise((resolve) => clock.schedule(resolve, 10));
                 continue;
             }
             try {
@@ -102,7 +102,8 @@ class FileMemento {
      * @param {string | null} filePath
      * @param {boolean} shared
      */
-    constructor(filePath = null, shared = false) {
+    constructor(filePath = null, shared = false, clock = SYSTEM_CLOCK) {
+        this._clock = clock;
         this._shared = shared && !!filePath;
         this._filePath = filePath || null;
         this._values = new Map();
@@ -146,30 +147,38 @@ class FileMemento {
      * @param {any} value
      */
     update(key, value) {
-        const task = this._save(key, value);
-        // Serialize calls within this host even while another project holds the lock.
-        // Callers still receive the original rejection. A failed write must not block later saves.
-        if (this._shared) this._lastWrite = task.catch(() => {});
+        // Snapshot before enqueueing. A clone failure must leave the previous tail intact.
+        try {
+            const saved = structuredClone(value);
+            return this.modify(key, () => saved);
+        } catch (error) {
+            return Promise.reject(error);
+        }
+    }
+
+    // The synchronous transform runs on the latest value under the file lock.
+    // Returning the original value leaves the file unchanged.
+    modify(key, transform) {
+        const write = (next) => {
+            const previous = next.get(key);
+            const value = transform(previous);
+            if (Object.is(value, previous)) return;
+            if (typeof value?.then === "function") throw new TypeError("State transforms must be synchronous");
+            if (value === undefined) next.delete(key);
+            else next.set(key, value);
+            if (this._filePath) atomicWriteJson(this._filePath, Object.fromEntries(next));
+            if (this._shared) this._cachedStatKey = null;
+            else this._values = next;
+        };
+        if (!this._shared) return Promise.resolve(write(new Map(this._values)));
+        const run = () => updateShared(this._filePath, write, this._clock);
+        const task = this._lastWrite ? this._lastWrite.then(run) : run();
+        this._lastWrite = task.catch(() => {});
         return task;
     }
 
     async flush() {
         await this._lastWrite;
-    }
-
-    async _save(key, value) {
-        // A failed save must not activate a grant or leak it into a later, unrelated save.
-        const saved = structuredClone(value);
-        if (this._lastWrite) await this._lastWrite;
-        const write = (next) => {
-            if (saved === undefined) next.delete(key);
-            else next.set(key, saved);
-            if (this._filePath) atomicWriteJson(this._filePath, Object.fromEntries(next));
-            if (this._shared) this._cachedStatKey = null;
-            else this._values = next;
-        };
-        if (this._shared) return updateShared(this._filePath, write);
-        write(new Map(this._values));
     }
 
     /**

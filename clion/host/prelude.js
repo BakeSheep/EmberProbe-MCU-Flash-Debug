@@ -164,7 +164,11 @@
             ws.send(payload);
         } else if (!closed) {
             if (envelope.kind === "state") outgoingQueue.set("state", payload);
-            else if (["ready", "initCheck", "samplingArchiveInfo"].includes(envelope.data?.type)) {
+            else if (
+                envelope.data?.type === "ready" ||
+                envelope.data?.type === "initCheck" ||
+                (envelope.data?.type === "samplingArchiveInfo" && envelope.data.openExport !== true)
+            ) {
                 outgoingQueue.set(envelope.data.type, payload);
             }
         }

@@ -8,6 +8,19 @@ import org.junit.jupiter.api.Test
 class EmberProbeBrowserViewTest {
 
     @Test
+    fun hidingOrDisposingOneSplitKeepsTheOtherVisible() {
+        val panel = PanelVisibility()
+        val first = Any()
+        val second = Any()
+        assertTrue(panel.update(first, true))
+        assertTrue(panel.update(second, true))
+        assertTrue(panel.update(first, false))
+        assertTrue(panel.update(first, false))
+        assertFalse(panel.update(second, false))
+        assertTrue(panel.update(first, true))
+    }
+
+    @Test
     fun detectsExternalWebUrlsOnly() {
         assertTrue(EmberProbeBrowserView.isExternalWebUrl("https://github.com/example/repo"))
         assertTrue(EmberProbeBrowserView.isExternalWebUrl("http://example.com/docs"))

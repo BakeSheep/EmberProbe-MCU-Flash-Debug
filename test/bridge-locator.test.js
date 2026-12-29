@@ -244,6 +244,14 @@ function startServer(reply = (method) => ({ method })) {
             assert.ok(locator.wellKnownRegistryDirs({}, "linux", fakeHome).includes(linuxClion));
             assert.ok(locator.wellKnownRegistryDirs({}, "darwin", fakeHome).includes(macClion));
             assert.ok(locator.wellKnownRegistryDirs({}, "win32", fakeHome).includes(winClion));
+            const custom = folder("xdg", "JetBrains", "CLionPreview", "emberprobe", locator.REGISTRY_DIR);
+            folder("xdg", "JetBrains", "OtherIDE", "emberprobe", locator.REGISTRY_DIR);
+            const dirs = locator.wellKnownRegistryDirs({ XDG_CACHE_HOME: path.join(root, "xdg") }, "linux", fakeHome);
+            assert.ok(dirs.includes(custom));
+            assert.ok(!dirs.some((dir) => dir.includes("OtherIDE")));
+            const relative = path.relative(process.cwd(), path.join(root, "xdg"));
+            const ignored = locator.wellKnownRegistryDirs({ XDG_CACHE_HOME: relative }, "linux", fakeHome);
+            assert.ok(ignored.every((dir) => path.isAbsolute(dir)));
             if (process.platform !== "darwin") {
                 const activeClion = process.platform === "win32" ? winClion : linuxClion;
                 const clionEntry = writeEntry(activeClion, {

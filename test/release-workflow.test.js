@@ -501,115 +501,6 @@ try {
         () => publishStore("openvsx", "v1.2.3-nightly.1", () => {}),
         (error) => error.code === "INVALID_RELEASE_TAG"
     );
-
-    const validClionZip = path.join(tempDir, "emberprobe-clion.zip");
-    const emptyClionZip = path.join(tempDir, "empty-clion.zip");
-    const missingClionZip = path.join(tempDir, "missing-clion.zip");
-    fs.writeFileSync(validClionZip, "zip-bytes");
-    fs.writeFileSync(emptyClionZip, "");
-
-    const linuxJb = buildJetBrainsCommand(DEFAULT_CLION_ARCHIVE_PATH, "linux", tempDir);
-    assert.strictEqual(linuxJb.command, path.join(tempDir, "clion", "plugin", "gradlew"));
-    assert.deepStrictEqual(linuxJb.args, [
-        "-p",
-        "clion/plugin",
-        "publishPlugin",
-        `-PpublishArchiveFile=${path.resolve(tempDir, DEFAULT_CLION_ARCHIVE_PATH)}`,
-        "--no-daemon"
-    ]);
-    assert.strictEqual(
-        buildJetBrainsCommand(DEFAULT_CLION_ARCHIVE_PATH, "win32", tempDir).command,
-        path.join(tempDir, "clion", "plugin", "gradlew.bat")
-    );
-
-    const jbCalls = [];
-    const jbResult = publishJetBrains(
-        "v1.2.3",
-        (command, args, execOptions) => {
-            jbCalls.push({ command, args, cwd: execOptions.cwd, env: execOptions.env });
-        },
-        {
-            root: tempDir,
-            archivePath: validClionZip,
-            platform: "linux",
-            env: {
-                PATH: "/usr/bin",
-                JETBRAINS_MARKETPLACE_TOKEN: "perm-test-token",
-                VSCE_PAT: "secret-a",
-                OVSX_PAT: "secret-b"
-            }
-        }
-    );
-    assert.deepStrictEqual(jbResult, {
-        target: "jetbrains",
-        published: true,
-        version: "1.2.3",
-        archivePath: validClionZip
-    });
-    assert.strictEqual(jbCalls.length, 1);
-    assert.strictEqual(jbCalls[0].cwd, tempDir);
-    assert.strictEqual(jbCalls[0].env.JETBRAINS_MARKETPLACE_TOKEN, "perm-test-token");
-    assert.ok(!Object.hasOwn(jbCalls[0].env, "VSCE_PAT"));
-    assert.ok(!Object.hasOwn(jbCalls[0].env, "OVSX_PAT"));
-    assert.deepStrictEqual(buildJetBrainsChildEnv({ JETBRAINS_MARKETPLACE_TOKEN: "t", VSCE_PAT: "x", OVSX_PAT: "y" }), {
-        JETBRAINS_MARKETPLACE_TOKEN: "t"
-    });
-
-    for (const prereleaseTag of ["v1.2.3-alpha.1", "v1.2.3-beta.2", "v1.2.3-rc.1"]) {
-        let called = false;
-        const skipped = publishJetBrains(
-            prereleaseTag,
-            () => {
-                called = true;
-            },
-            { root: tempDir, archivePath: missingClionZip, env: {} }
-        );
-        assert.deepStrictEqual(skipped, { target: "jetbrains", published: false, reason: "prerelease" });
-        assert.strictEqual(called, false);
-    }
-
-    {
-        let called = false;
-        const skipped = publishJetBrains(
-            "v1.2.3",
-            () => {
-                called = true;
-            },
-            { root: tempDir, archivePath: missingClionZip, rebuild: true, env: {} }
-        );
-        assert.deepStrictEqual(skipped, { target: "jetbrains", published: false, reason: "rebuild" });
-        assert.strictEqual(called, false);
-    }
-
-    for (const badPath of [missingClionZip, emptyClionZip]) {
-        let called = false;
-        assert.throws(
-            () =>
-                publishJetBrains(
-                    "v1.2.3",
-                    () => {
-                        called = true;
-                    },
-                    { root: tempDir, archivePath: badPath, env: { JETBRAINS_MARKETPLACE_TOKEN: "tok" } }
-                ),
-            (error) => error.code === "MISSING_CLION_ARCHIVE"
-        );
-        assert.strictEqual(called, false);
-    }
-
-    assert.throws(
-        () =>
-            publishJetBrains("v1.2.3", () => assert.fail("Unexpected JetBrains publish"), {
-                root: tempDir,
-                archivePath: validClionZip,
-                env: {}
-            }),
-        (error) => error.code === "MISSING_JETBRAINS_TOKEN"
-    );
-    assert.throws(
-        () => publishJetBrains("main", () => {}),
-        (error) => error.code === "INVALID_RELEASE_TAG"
-    );
 } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
 }
@@ -646,9 +537,175 @@ scenario("both stores publish the same complete, preflighted platform set", () =
     }
 });
 
-console.log("Workflow and release behavior tests passed");
+async function testJetBrainsPublishing() {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-jetbrains-"));
+    try {
+        const validClionZip = path.join(tempDir, "emberprobe-clion.zip");
+        const emptyClionZip = path.join(tempDir, "empty-clion.zip");
+        const missingClionZip = path.join(tempDir, "missing-clion.zip");
+        fs.writeFileSync(validClionZip, "zip-bytes");
+        fs.writeFileSync(emptyClionZip, "");
 
-(async () => {
+        const linuxJb = buildJetBrainsCommand(DEFAULT_CLION_ARCHIVE_PATH, "linux", tempDir);
+        assert.strictEqual(linuxJb.command, path.join(tempDir, "clion", "plugin", "gradlew"));
+        assert.deepStrictEqual(linuxJb.args, [
+            "-p",
+            "clion/plugin",
+            "publishPlugin",
+            `-PpublishArchiveFile=${path.resolve(tempDir, DEFAULT_CLION_ARCHIVE_PATH)}`,
+            "--no-daemon"
+        ]);
+        assert.strictEqual(
+            buildJetBrainsCommand(DEFAULT_CLION_ARCHIVE_PATH, "win32", tempDir).command,
+            path.join(tempDir, "clion", "plugin", "gradlew.bat")
+        );
+
+        const jbCalls = [];
+        const jbResult = await publishJetBrains(
+            "v1.2.3",
+            (command, args, execOptions) => {
+                jbCalls.push({ command, args, cwd: execOptions.cwd, env: execOptions.env });
+            },
+            {
+                root: tempDir,
+                archivePath: validClionZip,
+                fetch: async (url, init) => {
+                    assert.strictEqual(url.origin + url.pathname, "https://plugins.jetbrains.com/api/plugins/updates");
+                    assert.deepStrictEqual(Object.fromEntries(url.searchParams), {
+                        xmlId: "com.bakesheep.emberprobe",
+                        family: "intellij",
+                        version: "1.2.3"
+                    });
+                    assert.strictEqual(init.headers.Authorization, "Bearer perm-test-token");
+                    assert.strictEqual(init.redirect, "error");
+                    return Response.json([
+                        { id: 1, version: "1.2.3", channel: "beta" },
+                        { id: 2, version: "1.2.2", channel: "" }
+                    ]);
+                },
+                platform: "linux",
+                env: {
+                    PATH: "/usr/bin",
+                    JETBRAINS_MARKETPLACE_TOKEN: "perm-test-token",
+                    VSCE_PAT: "secret-a",
+                    OVSX_PAT: "secret-b"
+                }
+            }
+        );
+        assert.deepStrictEqual(jbResult, {
+            target: "jetbrains",
+            published: true,
+            version: "1.2.3",
+            archivePath: validClionZip
+        });
+        assert.strictEqual(jbCalls.length, 1);
+        assert.strictEqual(jbCalls[0].cwd, tempDir);
+        assert.strictEqual(jbCalls[0].env.JETBRAINS_MARKETPLACE_TOKEN, "perm-test-token");
+        assert.ok(!Object.hasOwn(jbCalls[0].env, "VSCE_PAT"));
+        assert.ok(!Object.hasOwn(jbCalls[0].env, "OVSX_PAT"));
+        assert.deepStrictEqual(
+            buildJetBrainsChildEnv({ JETBRAINS_MARKETPLACE_TOKEN: "t", VSCE_PAT: "x", OVSX_PAT: "y" }),
+            {
+                JETBRAINS_MARKETPLACE_TOKEN: "t"
+            }
+        );
+
+        for (const prereleaseTag of ["v1.2.3-alpha.1", "v1.2.3-beta.2", "v1.2.3-rc.1"]) {
+            let called = false;
+            const skipped = await publishJetBrains(
+                prereleaseTag,
+                () => {
+                    called = true;
+                },
+                { root: tempDir, archivePath: missingClionZip, env: {} }
+            );
+            assert.deepStrictEqual(skipped, { target: "jetbrains", published: false, reason: "prerelease" });
+            assert.strictEqual(called, false);
+        }
+
+        {
+            let called = false;
+            const skipped = await publishJetBrains(
+                "v1.2.3",
+                () => {
+                    called = true;
+                },
+                { root: tempDir, archivePath: missingClionZip, rebuild: true, env: {} }
+            );
+            assert.deepStrictEqual(skipped, { target: "jetbrains", published: false, reason: "rebuild" });
+            assert.strictEqual(called, false);
+        }
+
+        for (const badPath of [missingClionZip, emptyClionZip]) {
+            let called = false;
+            await assert.rejects(
+                () =>
+                    publishJetBrains(
+                        "v1.2.3",
+                        () => {
+                            called = true;
+                        },
+                        { root: tempDir, archivePath: badPath, env: { JETBRAINS_MARKETPLACE_TOKEN: "tok" } }
+                    ),
+                (error) => error.code === "MISSING_CLION_ARCHIVE"
+            );
+            assert.strictEqual(called, false);
+        }
+
+        await assert.rejects(
+            () =>
+                publishJetBrains("v1.2.3", () => assert.fail("Unexpected JetBrains publish"), {
+                    root: tempDir,
+                    archivePath: validClionZip,
+                    env: {}
+                }),
+            (error) => error.code === "MISSING_JETBRAINS_TOKEN"
+        );
+        await assert.rejects(
+            () => publishJetBrains("main", () => {}),
+            (error) => error.code === "INVALID_RELEASE_TAG"
+        );
+    } finally {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+}
+
+async function testJetBrainsRetry() {
+    const options = {
+        env: { JETBRAINS_MARKETPLACE_TOKEN: "test" },
+        assertArchive() {}
+    };
+    const skip = () => assert.fail("Unexpected upload");
+    for (const approve of [true, false]) {
+        const result = await publishJetBrains("v1.2.3", skip, {
+            ...options,
+            fetch: async () => Response.json([{ id: 42, version: "1.2.3", channel: "", approve }])
+        });
+        assert.deepStrictEqual(result, {
+            target: "jetbrains",
+            published: false,
+            reason: "already-submitted",
+            version: "1.2.3"
+        });
+    }
+    for (const response of [new Response(null, { status: 403 }), Response.json({}), Response.json([{}])]) {
+        await assert.rejects(publishJetBrains("v1.2.3", skip, { ...options, fetch: async () => response }), {
+            code: "JETBRAINS_LOOKUP_FAILED"
+        });
+    }
+    await assert.rejects(
+        publishJetBrains(
+            "v1.2.3",
+            () => {
+                throw new Error("upload failed");
+            },
+            { ...options, fetch: async () => Response.json([]) }
+        ),
+        /upload failed/
+    );
+}
+
+async function testClionArchive() {
     const crypto = require("node:crypto");
     const sha = (buf) => crypto.createHash("sha256").update(buf).digest("hex");
     const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-clion-verify-"));
@@ -673,6 +730,7 @@ console.log("Workflow and release behavior tests passed");
         writeFixture("package.json", JSON.stringify({ version }));
         writeFixture("LICENSE", "MIT");
         writeFixture("THIRD_PARTY_NOTICES.md", "notices");
+        writeFixture("src/samplingClock.js", "// clock");
         writeFixture("resources/deployment.schema.json", "{}");
         writeFixture("resources/openocd-targets-manifest.json", "{}");
         writeFixture("resources/openocd-win32-x64.tar.gz", "openocd-win");
@@ -739,6 +797,7 @@ console.log("Workflow and release behavior tests passed");
             addRuntime("package.json");
             addRuntime("LICENSE");
             addRuntime("THIRD_PARTY_NOTICES.md");
+            addRuntime("src/samplingClock.js");
             addRuntime("resources/deployment.schema.json");
             addRuntime("resources/openocd-targets-manifest.json");
             addRuntime("resources/openocd-win32-x64.tar.gz");
@@ -823,7 +882,16 @@ console.log("Workflow and release behavior tests passed");
     } finally {
         fs.rmSync(workDir, { recursive: true, force: true });
     }
-})().catch((error) => {
+}
+
+async function run() {
+    await scenario("Publish the verified JetBrains archive only for stable releases", testJetBrainsPublishing);
+    await scenario("Skip confirmed JetBrains submissions and propagate lookup and upload errors", testJetBrainsRetry);
+    await scenario("Validate CLion runtime files, permissions, hashes and version markers", testClionArchive);
+    console.log("Workflow and release behavior tests passed");
+}
+
+run().catch((error) => {
     console.error(error);
     process.exitCode = 1;
 });

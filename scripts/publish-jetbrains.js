@@ -42,7 +42,34 @@ function assertArchiveReady(archivePath) {
     }
 }
 
-function publishJetBrains(
+// Use the same XML ID, product family and default channel as Gradle publishPlugin.
+// Query as the publisher so a submission awaiting moderation can also be found.
+async function hasSubmission(version, token, request = fetch) {
+    const url = new URL("https://plugins.jetbrains.com/api/plugins/updates");
+    url.search = new URLSearchParams({ xmlId: "com.bakesheep.emberprobe", family: "intellij", version }).toString();
+    const response = await request(url, {
+        headers: { Authorization: `Bearer ${token}` },
+        redirect: "error",
+        signal: AbortSignal.timeout(15000)
+    });
+    if (!response.ok)
+        throw jetBrainsError("JETBRAINS_LOOKUP_FAILED", `Marketplace lookup failed (HTTP ${response.status})`);
+    const updates = await response.json();
+    if (
+        !Array.isArray(updates) ||
+        updates.some(
+            (item) =>
+                !Number.isSafeInteger(item?.id) ||
+                item.id <= 0 ||
+                typeof item.version !== "string" ||
+                (item.channel !== null && typeof item.channel !== "string")
+        )
+    )
+        throw jetBrainsError("JETBRAINS_LOOKUP_FAILED", "Invalid Marketplace update list");
+    return updates.some((item) => item.version === version && !item.channel);
+}
+
+async function publishJetBrains(
     tag,
     run = (command, args, execOptions) =>
         execFileSync(command, args, { cwd: execOptions.cwd, stdio: "inherit", env: execOptions.env }),
@@ -69,25 +96,26 @@ function publishJetBrains(
         );
     }
 
+    if (await hasSubmission(version, env.JETBRAINS_MARKETPLACE_TOKEN, options.fetch)) {
+        return { target: "jetbrains", published: false, reason: "already-submitted", version };
+    }
+
     const { command, args } = buildJetBrainsCommand(archivePath, options.platform, root);
-    run(command, args, { cwd: root, env });
+    await run(command, args, { cwd: root, env });
     return { target: "jetbrains", published: true, version, archivePath: resolvedArchive };
 }
 
 if (require.main === module) {
-    try {
-        const tag = process.argv[2] || process.env.RELEASE_TAG;
-        const archivePath = process.env.CLION_ARCHIVE_PATH || DEFAULT_CLION_ARCHIVE_PATH;
-        console.log(
-            publishJetBrains(tag, undefined, {
-                archivePath,
-                rebuild: process.env.REBUILD_RELEASE === "true"
-            })
-        );
-    } catch (error) {
-        console.error(error.stderr?.toString() || error.message || error);
-        process.exitCode = 1;
-    }
+    const tag = process.argv[2] || process.env.RELEASE_TAG;
+    publishJetBrains(tag, undefined, {
+        archivePath: process.env.CLION_ARCHIVE_PATH || DEFAULT_CLION_ARCHIVE_PATH,
+        rebuild: process.env.REBUILD_RELEASE === "true"
+    })
+        .then(console.log)
+        .catch((error) => {
+            console.error(error.stderr?.toString() || error.message || error);
+            process.exitCode = 1;
+        });
 }
 
 module.exports = {

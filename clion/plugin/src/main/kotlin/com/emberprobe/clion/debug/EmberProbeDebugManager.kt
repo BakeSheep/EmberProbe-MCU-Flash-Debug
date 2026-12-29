@@ -62,9 +62,7 @@ class EmberProbeDebugManager(private val project: Project) : Disposable {
         ApplicationManager.getApplication().invokeLater {
             if (project.isDisposed || sessionId !in opening) return@invokeLater
             try {
-                XDebuggerManager.getInstance(project).startSessionAndShowTab(
-                    name,
-                    null,
+                XDebuggerManager.getInstance(project).newSessionBuilder(
                     object : XDebugProcessStarter() {
                         override fun start(session: XDebugSession): XDebugProcess {
                             val process = EmberProbeDebugProcess(session, dapClient, config) { stoppedId ->
@@ -79,7 +77,7 @@ class EmberProbeDebugManager(private val project: Project) : Disposable {
                             return process
                         }
                     }
-                )
+                ).sessionName(name).showTab(true).startSession()
             } catch (ex: Exception) {
                 log.warn("Failed to start XDebugger session for $sessionId", ex)
                 opening.remove(sessionId)

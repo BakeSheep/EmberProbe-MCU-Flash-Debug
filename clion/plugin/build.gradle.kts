@@ -91,7 +91,7 @@ val stageEmberProbeRuntime by tasks.registering(Sync::class) {
     }
     from(repoRoot) {
         include("package.json", "LICENSE", "THIRD_PARTY_NOTICES.md", "media/**", "src/webview/**")
-        include("clion/host/*.js", "dist/sampling-timer/**")
+        include("src/samplingClock.js", "clion/host/*.js", "dist/sampling-timer/**")
         include(bundles.map { "dist/$it" })
         include("resources/elf-wasm/**", "resources/openocd-*.tar.gz", "resources/openocd-targets-manifest.json")
         include("resources/deployment.schema.json")

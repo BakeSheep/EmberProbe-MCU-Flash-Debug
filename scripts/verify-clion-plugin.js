@@ -20,6 +20,7 @@ const CLION_HOST_FILES = [
     "entry.js",
     "http-bridge.js",
     "prelude.js",
+    "registry-dirs.js",
     "rpc.js",
     "state-store.js",
     "theme-defaults.js",
@@ -98,6 +99,7 @@ async function buildExpectedEntries(
     addFile("package.json", { checkBytes: false });
     addFile("LICENSE", { checkBytes: false });
     addFile("THIRD_PARTY_NOTICES.md");
+    addFile("src/samplingClock.js");
     addFile("resources/deployment.schema.json");
     addFile("resources/openocd-targets-manifest.json");
     for (const archive of openOcdManifest.archives) addFile(`resources/${archive.file}`);

@@ -149,8 +149,9 @@ gh release edit v0.8.1 --notes-file "release-notes.md"
 
 工作流可安全处理常见重试场景：
 
-- Draft Release 已存在时会复用并更新 VSIX。
+- Draft Release 已存在时会复用草稿并更新 VSIX、CLion 插件包和 OpenOCD 源码包。
 - GitHub Release 已经公开时会跳过 GitHub 发布，继续执行下游商店发布；已在 VS Code Marketplace 或 Open VSX 存在的同版本会由 `--skip-duplicate` 安全跳过，只补发此前失败的商店。
+- JetBrains 发布脚本使用发布者令牌查询插件 `com.bakesheep.emberprobe` 在 `intellij` 产品系列下的目标版本。默认通道已有同版本提交时跳过上传，包括查询结果中可见的待审核提交。其他通道的同版本不影响默认通道。查询失败、响应格式异常或上传失败都会使任务失败。排查原因后可按原标签重试。
 
 如维护者明确要求同版本修复图标等打包问题，可从包含修复的 `master` 提交执行：
 

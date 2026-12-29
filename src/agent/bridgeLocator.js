@@ -3,6 +3,7 @@
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const registryProviders = require("../../bridgeHosts");
 const { leavesDirectory } = require("../fileIdentity");
 
 // The Bridge declares protocol / minClientProtocol; the client declares its own protocol and the lowest Bridge protocol
@@ -65,29 +66,13 @@ function listDir(dir) {
     }
 }
 
-// Each host (VS Code, Insiders, Cursor, VSCodium, remote servers, JetBrains CLion, ...) has its own globalStorage.
-// Scan the known user-data roots instead of hard-coding host names.
+// Each host (VS Code, Insiders, Cursor, VSCodium, remote servers, ...) has its own globalStorage. Scan the known
+// user-data roots instead of hard-coding host names.
 function wellKnownRegistryDirs(env = process.env, platform = process.platform, home = os.homedir()) {
     const bases = [];
-    const jetbrainsBases = [];
-    if (platform === "win32") {
-        const roaming = env.APPDATA || path.join(home, "AppData", "Roaming");
-        const local = env.LOCALAPPDATA || path.join(home, "AppData", "Local");
-        bases.push(roaming);
-        jetbrainsBases.push(local, roaming);
-    } else if (platform === "darwin") {
-        const appSupport = path.join(home, "Library", "Application Support");
-        bases.push(appSupport);
-        jetbrainsBases.push(path.join(home, "Library", "Caches"), appSupport);
-    } else {
-        const config = env.XDG_CONFIG_HOME || path.join(home, ".config");
-        bases.push(config);
-        jetbrainsBases.push(
-            env.XDG_CACHE_HOME || path.join(home, ".cache"),
-            env.XDG_DATA_HOME || path.join(home, ".local", "share"),
-            config
-        );
-    }
+    if (platform === "win32") bases.push(env.APPDATA || path.join(home, "AppData", "Roaming"));
+    else if (platform === "darwin") bases.push(path.join(home, "Library", "Application Support"));
+    else bases.push(env.XDG_CONFIG_HOME || path.join(home, ".config"));
     const dirs = [];
     for (const base of bases)
         for (const entry of listDir(base))
@@ -95,11 +80,8 @@ function wellKnownRegistryDirs(env = process.env, platform = process.platform, h
     for (const entry of listDir(home))
         if (entry.isDirectory() && /^\.[\w.-]+-server(-insiders)?$/.test(entry.name))
             dirs.push(...storageCandidates(path.join(home, entry.name, "data")));
-    for (const jbBase of jetbrainsBases) {
-        const jbRoot = path.join(jbBase, "JetBrains");
-        for (const entry of listDir(jbRoot))
-            if (entry.isDirectory() && /^CLion/i.test(entry.name))
-                dirs.push(path.join(jbRoot, entry.name, "emberprobe", REGISTRY_DIR));
+    for (const provider of registryProviders) {
+        dirs.push(...provider({ env, platform, home, listDir, registryDir: REGISTRY_DIR }));
     }
     return dirs;
 }

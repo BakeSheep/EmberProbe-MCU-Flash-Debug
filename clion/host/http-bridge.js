@@ -1,6 +1,7 @@
 "use strict";
 
 const crypto = require("crypto");
+const { isArrayBuffer } = require("node:util/types");
 const fs = require("fs");
 const http = require("http");
 const path = require("path");
@@ -94,9 +95,9 @@ const BINARY_TYPES = new Set([
 
 function binaryTypeOf(value) {
     if (!value || typeof value !== "object") return null;
-    const tag = Object.prototype.toString.call(value);
-    if (tag === "[object ArrayBuffer]") return "ArrayBuffer";
+    if (isArrayBuffer(value)) return "ArrayBuffer";
     if (!ArrayBuffer.isView(value)) return null;
+    const tag = Object.prototype.toString.call(value);
     if (tag === "[object Uint8Array]") return "Uint8Array";
     const name = tag.slice(8, -1);
     return BINARY_TYPES.has(name) ? name : null;
@@ -164,7 +165,7 @@ function extractBinary(value, pathSegments, bins, chunks, offsetState, stack) {
 
 function hasBinary(value, stack) {
     if (!value || typeof value !== "object") return false;
-    if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) return binaryTypeOf(value) !== null;
+    if (binaryTypeOf(value)) return true;
     if (stack.has(value)) return false;
     if (Array.isArray(value)) {
         stack.add(value);
