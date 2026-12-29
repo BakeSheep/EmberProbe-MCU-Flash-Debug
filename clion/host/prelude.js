@@ -3,11 +3,114 @@
 
     var cfg = window.__EMBERPROBE_CLION__ || {};
     var persisted = cfg.state && typeof cfg.state === "object" ? cfg.state : {};
-    var outgoingQueue = [];
+    // Only replay initialization and the most recent UI state. A command issued
+    // without a connection must never execute later against a different target.
+    var outgoingQueue = new Map();
+    var offlineDialog = null;
     var pendingDomMessages = [];
     var ws = null;
     var closed = false;
     var reconnectTimer = null;
+    var themeRev = 0;
+    var currentThemeKind = cfg.themeKind === "light" ? "light" : "dark";
+    // JetBrains JCEF OSR maps bidirectional CSS resize cursors (ew-resize, ns-resize, etc.) and grab/grabbing
+    // to DEFAULT_CURSOR in libjcef.so. Translate them to single-direction AWT resize/move cursors that JCEF maps.
+    var JCEF_CURSOR_MAP = {
+        "ew-resize": "e-resize",
+        "col-resize": "e-resize",
+        "ns-resize": "n-resize",
+        "row-resize": "n-resize",
+        "nesw-resize": "ne-resize",
+        "nwse-resize": "nw-resize",
+        grab: "move",
+        grabbing: "move",
+        "zoom-in": "crosshair",
+        "zoom-out": "crosshair"
+    };
+
+    function mapJcefCursor(value) {
+        if (typeof value !== "string") return value;
+        var key = value.trim().toLowerCase();
+        return Object.prototype.hasOwnProperty.call(JCEF_CURSOR_MAP, key) ? JCEF_CURSOR_MAP[key] : value;
+    }
+
+    function rewriteStyleRules(rules) {
+        if (!rules) return;
+        for (var i = 0; i < rules.length; i++) {
+            var rule = rules[i];
+            if (rule && rule.style && typeof rule.style.getPropertyValue === "function") {
+                var cur = rule.style.getPropertyValue("cursor");
+                if (cur) {
+                    var mapped = mapJcefCursor(cur);
+                    if (mapped !== cur) {
+                        rule.style.setProperty("cursor", mapped, rule.style.getPropertyPriority("cursor"));
+                    }
+                }
+            }
+            if (rule && rule.cssRules) rewriteStyleRules(rule.cssRules);
+        }
+    }
+
+    function rewriteDocumentStyleSheets() {
+        var sheets = document && document.styleSheets;
+        if (!sheets) return;
+        for (var i = 0; i < sheets.length; i++) {
+            try {
+                rewriteStyleRules(sheets[i].cssRules);
+            } catch (error) {
+                /* Skip inaccessible stylesheets. */
+            }
+        }
+    }
+
+    function installJcefCursorShim() {
+        if (typeof CSSStyleDeclaration === "undefined" || !CSSStyleDeclaration.prototype) return;
+        var proto = CSSStyleDeclaration.prototype;
+        if (typeof proto.setProperty === "function") {
+            var origSetProperty = proto.setProperty;
+            proto.setProperty = function setProperty(name, value, priority) {
+                if (typeof name === "string" && name.toLowerCase() === "cursor") {
+                    return origSetProperty.call(this, name, mapJcefCursor(value), priority);
+                }
+                return origSetProperty.call(this, name, value, priority);
+            };
+        }
+        var desc = Object.getOwnPropertyDescriptor(proto, "cursor");
+        if (desc && typeof desc.set === "function" && desc.configurable !== false) {
+            Object.defineProperty(proto, "cursor", {
+                configurable: true,
+                enumerable: desc.enumerable,
+                get: desc.get,
+                set: function setCursor(value) {
+                    desc.set.call(this, mapJcefCursor(value));
+                }
+            });
+        }
+    }
+
+    function applyThemeClass(kind) {
+        currentThemeKind = kind === "light" ? "light" : "dark";
+        var themeClass = currentThemeKind === "light" ? "vscode-light" : "vscode-dark";
+        themeRev += 1;
+        var rev = String(themeRev);
+        if (document.body) {
+            if (document.body.classList) {
+                document.body.classList.toggle("vscode-light", currentThemeKind === "light");
+                document.body.classList.toggle("vscode-dark", currentThemeKind !== "light");
+            }
+            if (typeof document.body.setAttribute === "function") {
+                document.body.setAttribute("data-vscode-theme-kind", themeClass);
+            }
+            if (document.body.style && document.body.style.setProperty) {
+                document.body.style.setProperty("--ep-clion-theme-rev", rev);
+            }
+        }
+        if (document.documentElement && document.documentElement.style && document.documentElement.style.setProperty) {
+            document.documentElement.style.setProperty("--ep-clion-theme-rev", rev);
+        }
+    }
+
+    installJcefCursorShim();
 
     function dispatchOrQueueMessage(data) {
         if (document.readyState === "loading") {
@@ -21,6 +124,8 @@
         document.addEventListener(
             "DOMContentLoaded",
             function () {
+                applyThemeClass(currentThemeKind);
+                rewriteDocumentStyleSheets();
                 var queued = pendingDomMessages.splice(0);
                 for (var i = 0; i < queued.length; i++) {
                     window.dispatchEvent(new MessageEvent("message", { data: queued[i] }));
@@ -28,9 +133,15 @@
             },
             { once: true }
         );
+    } else {
+        applyThemeClass(currentThemeKind);
+        rewriteDocumentStyleSheets();
+    }
+    if (typeof window.addEventListener === "function") {
+        window.addEventListener("load", rewriteDocumentStyleSheets, { once: true });
     }
 
-    function updateThemeCss(css) {
+    function updateThemeCss(css, kind) {
         var el = document.getElementById("clion-theme-vars");
         if (!el) {
             el = document.createElement("style");
@@ -39,25 +150,56 @@
             (document.head || document.documentElement).appendChild(el);
         }
         el.textContent = String(css || "");
+        if (kind === "light" || kind === "dark") applyThemeClass(kind);
+        else applyThemeClass(currentThemeKind);
     }
 
     function sendRaw(envelope) {
         // Webview -> host uses JSON. Preserve FFT buffers as dense arrays, not objects with numeric keys.
-        var payload = envelope.data?.type === "exportCsv" && envelope.data.spectrum
-            ? JSON.stringify(envelope, (_, value) => ArrayBuffer.isView(value) ? Array.from(value) : value)
-            : JSON.stringify(envelope);
+        var payload =
+            envelope.data?.type === "exportCsv" && envelope.data.spectrum
+                ? JSON.stringify(envelope, (_, value) => (ArrayBuffer.isView(value) ? Array.from(value) : value))
+                : JSON.stringify(envelope);
         if (ws && ws.readyState === WebSocket.OPEN) {
             ws.send(payload);
         } else if (!closed) {
-            if (outgoingQueue.length > 512) outgoingQueue.shift();
-            outgoingQueue.push(payload);
+            if (envelope.kind === "state") outgoingQueue.set("state", payload);
+            else if (
+                envelope.data?.type === "ready" ||
+                envelope.data?.type === "initCheck" ||
+                (envelope.data?.type === "samplingArchiveInfo" && envelope.data.openExport !== true)
+            ) {
+                outgoingQueue.set(envelope.data.type, payload);
+            }
         }
     }
 
     function flushQueue() {
-        while (ws && ws.readyState === WebSocket.OPEN && outgoingQueue.length) {
-            ws.send(outgoingQueue.shift());
+        for (var [key, payload] of outgoingQueue) {
+            if (!ws || ws.readyState !== WebSocket.OPEN) break;
+            ws.send(payload);
+            outgoingQueue.delete(key);
         }
+    }
+
+    function showOffline() {
+        if (closed || offlineDialog || ws?.readyState === WebSocket.OPEN) return;
+        if (!document.body) {
+            document.addEventListener("DOMContentLoaded", showOffline, { once: true });
+            return;
+        }
+        offlineDialog = document.createElement("dialog");
+        offlineDialog.setAttribute("role", "alertdialog");
+        var chinese = document.documentElement.lang?.startsWith("zh");
+        var title = chinese ? "正在重新连接 EmberProbe…" : "Reconnecting to EmberProbe…";
+        offlineDialog.className = "emberprobe-clion-offline";
+        offlineDialog.setAttribute("aria-label", title);
+        offlineDialog.textContent = title;
+        offlineDialog.addEventListener("cancel", function (event) {
+            event.preventDefault();
+        });
+        document.body.appendChild(offlineDialog);
+        offlineDialog.showModal();
     }
 
     var BINARY_CTORS = {
@@ -147,6 +289,11 @@
             return;
         }
         ws.addEventListener("open", function () {
+            if (offlineDialog) {
+                offlineDialog.close();
+                offlineDialog.remove();
+                offlineDialog = null;
+            }
             flushQueue();
         });
         ws.addEventListener("message", function (event) {
@@ -159,7 +306,7 @@
             }
             if (!envelope || typeof envelope !== "object") return;
             if (envelope.kind === "theme") {
-                updateThemeCss(envelope.css);
+                updateThemeCss(envelope.css, envelope.themeKind);
                 return;
             }
             if (envelope.kind === "reload") {
@@ -184,6 +331,7 @@
 
     function scheduleReconnect() {
         if (reconnectTimer || closed) return;
+        showOffline();
         reconnectTimer = setTimeout(function () {
             reconnectTimer = null;
             connect();

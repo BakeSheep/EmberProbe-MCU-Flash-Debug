@@ -6,6 +6,29 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 ## [Unreleased]
 
+## [0.9.9] - 2026-12-29
+
+### CLion 2026.3+ 正式发布与原生体验 / CLion 2026.3+ plugin release and native workflows
+
+- 正式在 GitHub Release 与 JetBrains Marketplace 发布 CLion 2026.3+ 跨平台插件包（`emberprobe-clion.zip`），复用与 VS Code 一致的侧栏、Live Watch 波形/FFT、RTT 终端与 MCP Agent 能力，并统一插件描述。
+- Publish the cross-platform CLion 2026.3+ plugin (`emberprobe-clion.zip`) on GitHub Releases and JetBrains Marketplace, reusing the shared sidebar, Live Watch waveforms/FFT, RTT terminal, and MCP Agent workflow with a unified plugin description.
+
+- 完善 CLion 原生集成：后台串行启动与重启 Sidecar（支持后台进度与取消）、新增 **EmberProbe Output** 工具窗（分通道显示下载、芯片诊断、审计与 DAP 输出）、Run 窗口展示 CMake 构建失败并支持点击源码跳转、RTT 工具栏与 Tools 菜单快捷键绑定、按断点身份同步移动/禁用/条件/全局静音并按暂停代次丢弃过期调试数据、同步浅色/深色主题与 JCEF 光标样式，以及隔离多项目并发状态与外部烧录器授权锁。
+- Refine CLion native workflows: serialize background Sidecar startup/restart with IDE progress and cancellation, add the **EmberProbe Output** tool window (separating flash, chip diagnostics, audit, and DAP channels), surface CMake build failures in the Run window with clickable source links, expose shared RTT toolbar and Tools menu actions for Keymap binding, synchronize breakpoint moves/disables/conditions/global mute while discarding stale stop data, sync light/dark themes and JCEF cursors, and lock shared multi-project state and external flasher trust updates.
+
+### 波形、界面与缓存一致性 / Waveforms, UI, and cache consistency
+
+- 波形曲线颜色与线型改为独立保存，并从 0.9.9 起启用全新的工作区样式缓存（不再读取旧版缓存，由后续版本继续继承）；背景图标与显示状态改为原子保存；隔离侧栏、Live Watch 与 RTT Webview 资源缓存，避免旧内容或空白视图。
+- Save Live Watch curve color and line style independently in a fresh v2 workspace style cache starting in 0.9.9 (ignoring legacy pre-0.9.9 cache and carrying the new cache forward to future releases), persist background icon and toggle state atomically, and isolate sidebar, Live Watch, and RTT webview caches against stale or empty views.
+
+- 改进文件缓存与工具恢复：修复 SVD 损坏导入恢复、在 ELF/DWARF/MAP/LD 文件身份变化时失效缓存，以及 OpenOCD 路径变更后的版本校验与损坏安装自动修复。
+- Improve file-backed cache and tool recovery: recover corrupted SVD imports, invalidate ELF/DWARF/MAP/LD caches on file identity changes, and revalidate OpenOCD paths while repairing incomplete installations.
+
+### 修复 / Fixed
+
+- 修复大型 C++ 固件在 ELF/DWARF WASM 解析中内存过度放大并触发 512 MiB OOM 的问题：压缩类型与字符串表内存、设置 384 MiB 软预算并回滚至部分结果、隔离过期 Worker 代次、增加布局看门狗与单次点击重试，并改进内存超限诊断与编译参数建议。（Fixes #85）
+- Fix ELF/DWARF WASM memory amplification and 512 MiB OOM failures on large C++ binaries by reducing type and string table overhead, enforcing a 384 MiB soft budget with atomic partial rollback, isolating stale Worker generations, adding a layout watchdog with single-click retry, and improving memory-budget diagnostics and compiler flag guidance. (Fixes #85)
+
 ## [0.9.8] - 2026-12-27
 
 ### 扩展更新 / Extension updates

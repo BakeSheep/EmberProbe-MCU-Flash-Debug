@@ -311,7 +311,7 @@ class DebugBridge {
         return { stopped: true };
     }
 
-    sendDapMessage(sessionId, message) {
+    async sendDapMessage(sessionId, message) {
         const state = this._sessions.get(sessionId);
         if (!state || state.terminated) return { ok: false, error: "Debug session not found" };
         if (!message || typeof message !== "object") return { ok: false, error: "Invalid DAP message" };
@@ -322,8 +322,13 @@ class DebugBridge {
             state.externalSeqMap.set(adapterSeq, outbound.seq);
             outbound.seq = adapterSeq;
         }
-        this._writeToAdapter(state, outbound);
-        return { ok: true };
+        try {
+            await this._writeToAdapter(state, outbound);
+            return { ok: true };
+        } catch (error) {
+            if (outbound.type === "request") state.externalSeqMap.delete(outbound.seq);
+            return { ok: false, error: error.message };
+        }
     }
 
     _stopState(state) {
@@ -341,7 +346,7 @@ class DebugBridge {
                     type: "request",
                     command: "disconnect",
                     arguments: { terminateDebuggee: true }
-                });
+                }).catch(() => {});
             }
         } catch {
             /* ignore write failures during shutdown */
@@ -386,11 +391,19 @@ class DebugBridge {
                 type: "request",
                 command,
                 ...(args !== undefined ? { arguments: args } : {})
+            }).catch((error) => {
+                if (!state.pendingInternal.delete(seq)) return;
+                clearTimeout(timer);
+                reject(error);
             });
         });
     }
 
-    _writeToAdapter(state, message) {
+    async _writeToAdapter(state, message) {
+        const input = state.child.stdin;
+        if (!input || input.destroyed || input.writableEnded || input.writable === false) {
+            throw new Error("Debug adapter input is closed");
+        }
         for (const tracker of state.trackers) {
             try {
                 tracker.onWillReceiveMessage?.(message);
@@ -398,9 +411,9 @@ class DebugBridge {
                 /* keep adapter stream alive */
             }
         }
-        if (!state.child.stdin.destroyed) {
-            state.child.stdin.write(encodeDapFrame(message));
-        }
+        return new Promise((resolve, reject) => {
+            input.write(encodeDapFrame(message), (error) => (error ? reject(error) : resolve()));
+        });
     }
 
     _handleAdapterMessage(state, message) {

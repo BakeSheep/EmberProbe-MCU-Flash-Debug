@@ -6,12 +6,6 @@
 // Register every new compatibility path here, with its removal release, instead of leaving it to be found later.
 const COMPAT_LAYERS = Object.freeze([
     {
-        id: "series-style-v1",
-        purpose: "Retains ambiguous legacy curve assignments until the user chooses which to reset",
-        removeIn: "1.1.0",
-        sites: [{ file: "src/services/seriesStyleStore.js", marker: "emberprobe.seriesStyles.v1" }]
-    },
-    {
         id: "probe-rs-legacy-passive-request-names",
         purpose: "Accepts older clients' standalone start and chip-read requests through the passive memory port",
         removeIn: "1.0.0",

@@ -137,10 +137,120 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  build-clion:
+    needs: [gates, driver-helper]
+    timeout-minutes: 20
+    name: Build and verify CLion plugin
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+
+    steps:
+      - name: Check out release source
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.rebuild && github.sha || inputs.tag || github.ref }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 25
+
+      # modules-2 contains the CLion archive. Caching transforms as well uploads a second copy of the IDE.
+      - name: Cache Gradle dependencies and wrapper
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.gradle/wrapper/dists
+            ~/.gradle/caches/modules-2
+            ~/.gradle/caches/*/generated-gradle-jars
+            ~/.gradle/caches/*/kotlin-dsl
+            clion/plugin/.intellijPlatform/productReleases
+          key: clion-deps-${{ runner.os }}-jdk25-${{ hashFiles('clion/plugin/*.gradle.kts', 'clion/plugin/gradle.properties', 'clion/plugin/gradle/wrapper/gradle-wrapper.properties') }}
+
+      - name: Cache CLion Gradle task outputs
+        uses: actions/cache@v6
+        with:
+          path: ~/.gradle/caches/build-cache-1
+          key: clion-tasks-${{ runner.os }}-jdk25-${{ hashFiles('clion/plugin/**', '!clion/plugin/.intellijPlatform/**', 'package.json') }}
+          restore-keys: |
+            clion-tasks-${{ runner.os }}-jdk25-
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Include Windows sampling timer binary
+        run: |
+          koffi_version=$(node -p 'require("./package-lock.json").packages["node_modules/koffi"].version')
+          npm install --no-save --package-lock=false --ignore-scripts --force "@koromix/koffi-win32-x64@$koffi_version"
+
+      - name: Validate tag and release metadata
+        run: node scripts/validate-release.js "$RELEASE_TAG"
+
+      - name: Download the ELF parser tested by the gates
+        uses: actions/download-artifact@v8
+        with:
+          name: tested-elf-wasm
+          path: resources/elf-wasm
+
+      - name: Verify ELF parser against the release sources
+        run: node scripts/verify-elf-wasm.js --check-sources
+
+      - name: Download native driver helper
+        uses: actions/download-artifact@v8
+        with:
+          name: native-driver-helper
+          path: resources/driver-helper/win32-x64
+
+      - name: Verify native helper hashes
+        run: node scripts/verify-driver-helper.js
+
+      - name: Download native sampling backends
+        uses: actions/download-artifact@v8
+        with:
+          pattern: native-probe-rs-*
+          merge-multiple: true
+          path: resources/probe-rs
+
+      - name: Verify native sampling backend identities and notices
+        run: node scripts/verify-probe-rs.js --release --linux-abi
+
+      - name: Build release bundle
+        run: npm run bundle
+
+      - name: Build and verify CLion plugin archive
+        run: clion/plugin/gradlew -p clion/plugin buildPlugin verifyPluginStructure verifyPlugin --build-cache --no-daemon
+
+      - name: Stage and verify CLion release archive
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          cp "clion/plugin/build/distributions/emberprobe-clion-${version}.zip" dist/emberprobe-clion.zip
+          node scripts/verify-clion-plugin.js --release dist/emberprobe-clion.zip
+
+      - name: Smoke test unpacked CLion release runtime
+        run: |
+          unzip -q dist/emberprobe-clion.zip -d "$RUNNER_TEMP/clion-release"
+          node clion/host/test/fixtures/runtime-smoke.js "$RUNNER_TEMP/clion-release/emberprobe-clion/emberprobe-runtime"
+
+      - name: Upload verified CLion plugin
+        uses: actions/upload-artifact@v7
+        with:
+          name: emberprobe-clion-plugin
+          path: dist/emberprobe-clion.zip
+          if-no-files-found: error
+          retention-days: 7
+
   publish:
     timeout-minutes: 15
     name: Publish GitHub Release
-    needs: build
+    needs: [build, build-clion]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -161,6 +271,12 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           name: emberprobe-platform-vsix
+          path: dist
+
+      - name: Download verified CLion plugin
+        uses: actions/download-artifact@v8
+        with:
+          name: emberprobe-clion-plugin
           path: dist
 
       - name: Download verified corresponding sources
@@ -229,6 +345,50 @@ jobs:
           path: dist
       - name: Publish verified platform packages to Open VSX
         run: node scripts/publish-store.js openvsx
+
+  publish-jetbrains:
+    timeout-minutes: 15
+    name: Publish JetBrains Marketplace
+    needs: [build-clion, publish]
+    if: ${{ !inputs.rebuild && !contains(inputs.tag || github.ref_name, '-') }}
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+      REBUILD_RELEASE: ${{ inputs.rebuild && 'true' || 'false' }}
+      JETBRAINS_MARKETPLACE_TOKEN: ${{ secrets.JETBRAINS_MARKETPLACE_TOKEN }}
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.rebuild && github.sha || inputs.tag || github.ref }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 25
+      # Reuse Gradle wrapper/plugin caches populated by build-clion; publishPlugin uploads the verified ZIP directly.
+      - name: Cache Gradle dependencies and wrapper
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.gradle/wrapper/dists
+            ~/.gradle/caches/modules-2
+            ~/.gradle/caches/*/generated-gradle-jars
+            ~/.gradle/caches/*/kotlin-dsl
+            clion/plugin/.intellijPlatform/productReleases
+          key: clion-deps-${{ runner.os }}-jdk25-${{ hashFiles('clion/plugin/*.gradle.kts', 'clion/plugin/gradle.properties', 'clion/plugin/gradle/wrapper/gradle-wrapper.properties') }}
+      - name: Download verified CLion plugin
+        uses: actions/download-artifact@v8
+        with:
+          name: emberprobe-clion-plugin
+          path: dist
+      - name: Publish verified CLion plugin to JetBrains Marketplace
+        run: node scripts/publish-jetbrains.js
 
   driver-helper:
     timeout-minutes: 20

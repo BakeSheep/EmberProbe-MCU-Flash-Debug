@@ -2,7 +2,8 @@
 const { execFileSync } = require("child_process");
 const { parseReleaseTag } = require("./validate-release");
 const { RELEASE_VSIX_PATHS } = require("./platform-vsix");
-const RELEASE_ASSETS = [...RELEASE_VSIX_PATHS, "native/openocd/emberprobe-openocd-source.tar.gz"];
+const CLION_PLUGIN_ASSET = "dist/emberprobe-clion.zip";
+const RELEASE_ASSETS = [...RELEASE_VSIX_PATHS, CLION_PLUGIN_ASSET, "native/openocd/emberprobe-openocd-source.tar.gz"];
 function publishRelease(
     tag,
     run = (args) => execFileSync("gh", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }),
@@ -52,4 +53,4 @@ if (require.main === module) {
         process.exitCode = 1;
     }
 }
-module.exports = { publishRelease, RELEASE_ASSETS };
+module.exports = { publishRelease, RELEASE_ASSETS, CLION_PLUGIN_ASSET };

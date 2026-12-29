@@ -4,6 +4,7 @@ const fs = require("fs");
 const path = require("path");
 const { RpcConnection } = require("./rpc");
 const { WebviewHostManager } = require("./http-bridge");
+const { FileMemento } = require("./state-store");
 const { createVscodeShim, createExtensionContext, installVscodeHook } = require("./vscode-shim");
 
 function parseArgs(argv) {
@@ -107,6 +108,8 @@ async function main() {
         debugBridge = new DebugBridge({ rpc, extensionRoot: args.extensionRoot });
     }
 
+    const workspaceConfigStore = new FileMemento(path.join(args.storage, "workspaceConfig.json"));
+    const globalConfigStore = new FileMemento(path.join(args.globalStorage || args.storage, "globalConfig.json"), true);
     const vscode = createVscodeShim({
         extensionPath: args.extensionRoot,
         workspaceFolders: [args.workspace],
@@ -114,6 +117,8 @@ async function main() {
         language: args.lang,
         appName: "CLion",
         configValues: args.config,
+        workspaceConfigStore,
+        globalConfigStore,
         rpc,
         webviewHost,
         debugBridge
@@ -157,6 +162,8 @@ async function main() {
         }
         await webviewHost.stop();
         await vscode.__clion.dispose();
+        await context.globalState.flush();
+        await globalConfigStore.flush();
         uninstallHook();
         rpc.close();
     }
@@ -174,6 +181,9 @@ async function main() {
         const command = String(params?.command || "");
         const commandArgs = Array.isArray(params?.args) ? params.args : [];
         return vscode.commands.executeCommand(command, ...commandArgs);
+    });
+    rpc.onNotification("host.viewVisibility", (params) => {
+        webviewHost.setVisibility(params?.viewId, params?.visible);
     });
     rpc.onRequest("host.closePanel", async (params) => ({
         closed: webviewHost.closePanel(String(params?.viewId || ""))

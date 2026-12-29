@@ -4,6 +4,7 @@ import com.emberprobe.clion.host.EmberProbeHostService
 import com.intellij.ide.ui.LafManager
 import com.intellij.ide.ui.LafManagerListener
 import com.intellij.openapi.Disposable
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.editor.colors.EditorColorsListener
 import com.intellij.openapi.editor.colors.EditorColorsManager
 import com.intellij.openapi.project.Project
@@ -89,8 +90,12 @@ object ThemeBridge {
 
     fun install(project: Project, host: EmberProbeHostService, disposable: Disposable) {
         fun pushTheme() {
-            val (kind, overrides) = currentKindAndOverrides()
-            host.updateTheme(kind, overrides)
+            val session = host.readyInfo ?: return
+            ApplicationManager.getApplication().invokeLater {
+                if (project.isDisposed || session !== host.readyInfo) return@invokeLater
+                val (kind, overrides) = currentKindAndOverrides()
+                host.updateTheme(kind, overrides)
+            }
         }
 
         host.onReady { pushTheme() }

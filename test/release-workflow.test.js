@@ -3,10 +3,21 @@ const assert = require("assert");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const { pipeline } = require("node:stream/promises");
+const yazl = require("yazl");
 const yaml = require("yaml");
-const { publishRelease } = require("../scripts/publish-release");
-const { RELEASE_VSIX_PATHS } = require("../scripts/platform-vsix");
+const { publishRelease, CLION_PLUGIN_ASSET } = require("../scripts/publish-release");
+const { RELEASE_VSIX_PATHS, RELEASE_VSIX_TARGETS } = require("../scripts/platform-vsix");
 const { vsceArgs } = require("../scripts/package-platform-vsix");
+const { verifyClionPlugin, CLION_HOST_FILES, DIST_BUNDLES, RUNTIME_PREFIX } = require("../scripts/verify-clion-plugin");
+const {
+    DEFAULT_CLION_ARCHIVE_PATH,
+    buildJetBrainsCommand,
+    buildChildEnv: buildJetBrainsChildEnv,
+    publishJetBrains
+} = require("../scripts/publish-jetbrains");
+const { WASM_FILE } = require("../scripts/build-elf-wasm");
+const { KOFFI_FILES, KOFFI_BINARIES } = require("../scripts/sampling-timer-package");
 const { scenario } = require("./helpers/scenario");
 const {
     DEFAULT_VSIX_PATH,
@@ -128,8 +139,16 @@ assert.ok(
         (s) => s.with?.name === "emberprobe-openocd-source" && s.uses === "actions/download-artifact@v8"
     )
 );
-assert.strictEqual(release.jobs.publish.needs, "build");
+assert.deepStrictEqual(release.jobs.publish.needs, ["build", "build-clion"]);
 assert.ok(release.jobs.publish.steps.some((step) => step.with?.name === "emberprobe-platform-vsix"));
+assert.ok(
+    release.jobs.publish.steps.some(
+        (step) =>
+            step.uses === "actions/download-artifact@v8" &&
+            step.with?.name === "emberprobe-clion-plugin" &&
+            step.with?.path === "dist"
+    )
+);
 assert.strictEqual(release.permissions.contents, "read");
 assert.strictEqual(release.jobs.publish.permissions.contents, "write");
 assert.ok(!release.jobs.publish.permissions["id-token"]);
@@ -137,12 +156,48 @@ assert.strictEqual(release.on.workflow_dispatch.inputs.rebuild.type, "boolean");
 assert.strictEqual(release.on.workflow_dispatch.inputs.rebuild.default, false);
 const releaseSource = "${{ inputs.rebuild && github.sha || inputs.tag || github.ref }}";
 assert.strictEqual(release.jobs.gates.with.ref, releaseSource);
-for (const name of ["build", "driver-helper", "publish", "publish-marketplace", "publish-openvsx"]) {
+for (const name of [
+    "build",
+    "build-clion",
+    "driver-helper",
+    "publish",
+    "publish-marketplace",
+    "publish-openvsx",
+    "publish-jetbrains"
+]) {
     assert.strictEqual(
         release.jobs[name].steps.find((step) => step.uses === "actions/checkout@v7").with.ref,
         releaseSource
     );
 }
+scenario("Release builds, verifies and publishes the CLion plugin archive", () => {
+    const job = release.jobs["build-clion"];
+    assert.ok(job, "missing build-clion job");
+    assert.ok(job["timeout-minutes"] <= 20);
+    assert.deepStrictEqual(job.needs, ["gates", "driver-helper"]);
+    assert.strictEqual(job.env.RELEASE_TAG, "${{ inputs.tag || github.ref_name }}");
+    const steps = job.steps;
+    const koffi = steps.findIndex((step) => step.run?.includes("@koromix/koffi-win32-x64"));
+    const elf = steps.findIndex((step) => step.with?.name === "tested-elf-wasm");
+    const driver = steps.findIndex((step) => step.with?.name === "native-driver-helper");
+    const probeRs = steps.findIndex((step) => step.with?.pattern === "native-probe-rs-*");
+    const bundle = steps.findIndex((step) => step.run === "npm run bundle");
+    const gradle = steps.findIndex((step) => step.run?.includes("buildPlugin verifyPluginStructure verifyPlugin"));
+    const verify = steps.findIndex((step) =>
+        step.run?.includes("node scripts/verify-clion-plugin.js --release dist/emberprobe-clion.zip")
+    );
+    const smoke = steps.findIndex((step) => step.run?.includes("runtime-smoke.js"));
+    const upload = steps.findIndex(
+        (step) =>
+            step.uses === "actions/upload-artifact@v7" &&
+            step.with?.name === "emberprobe-clion-plugin" &&
+            step.with?.path === "dist/emberprobe-clion.zip" &&
+            step.with?.["if-no-files-found"] === "error"
+    );
+    assert(koffi >= 0 && elf >= 0 && driver >= 0 && probeRs >= 0);
+    assert(koffi < bundle && elf < bundle && driver < bundle && probeRs < bundle);
+    assert(bundle < gradle && gradle < verify && verify < smoke && smoke < upload);
+});
 assert.strictEqual(release.jobs.publish.env.REPLACE_RELEASE_ASSET, "${{ inputs.rebuild && 'true' || 'false' }}");
 for (const [jobName, target] of [
     ["publish-marketplace", "marketplace"],
@@ -167,6 +222,27 @@ for (const [jobName, target] of [
     );
     assert.ok(job.steps.some((step) => step.run === `node scripts/publish-store.js ${target}`));
 }
+scenario("Release publishes verified CLion plugin to JetBrains Marketplace on stable tags only", () => {
+    const job = release.jobs["publish-jetbrains"];
+    assert.ok(job, "missing publish-jetbrains job");
+    assert.ok(job["timeout-minutes"] <= 15);
+    assert.deepStrictEqual(job.needs, ["build-clion", "publish"]);
+    assert.strictEqual(job.if, "${{ !inputs.rebuild && !contains(inputs.tag || github.ref_name, '-') }}");
+    assert.strictEqual(job.environment, "release");
+    assert.deepStrictEqual(job.permissions, { contents: "read" });
+    assert.strictEqual(job.env.RELEASE_TAG, "${{ inputs.tag || github.ref_name }}");
+    assert.strictEqual(job.env.REBUILD_RELEASE, "${{ inputs.rebuild && 'true' || 'false' }}");
+    assert.strictEqual(job.env.JETBRAINS_MARKETPLACE_TOKEN, "${{ secrets.JETBRAINS_MARKETPLACE_TOKEN }}");
+    assert.ok(
+        job.steps.some(
+            (step) =>
+                step.uses === "actions/download-artifact@v8" &&
+                step.with?.name === "emberprobe-clion-plugin" &&
+                step.with?.path === "dist"
+        )
+    );
+    assert.ok(job.steps.some((step) => step.run === "node scripts/publish-jetbrains.js"));
+});
 assert.ok(
     vsceArgs(DEFAULT_VSIX_PATH).includes(`--package=${VSCE_PACKAGE}`),
     `package script and publish-store.js must pin the same vsce version (${VSCE_PACKAGE})`
@@ -198,6 +274,7 @@ for (const state of ["missing", "draft", "public"]) {
         assert.ok(calls[calls.length - 1].includes("--draft=false"));
         assert.deepStrictEqual(calls.find((args) => args[1] === "upload").slice(3, -1), [
             ...RELEASE_VSIX_PATHS,
+            CLION_PLUGIN_ASSET,
             "native/openocd/emberprobe-openocd-source.tar.gz"
         ]);
     }
@@ -220,6 +297,7 @@ for (const replaceAsset of [true, false, "true"]) {
             "upload",
             "v1.2.3",
             ...RELEASE_VSIX_PATHS,
+            CLION_PLUGIN_ASSET,
             "native/openocd/emberprobe-openocd-source.tar.gz",
             "--clobber"
         ]);
@@ -459,4 +537,361 @@ scenario("both stores publish the same complete, preflighted platform set", () =
     }
 });
 
-console.log("Workflow and release behavior tests passed");
+async function testJetBrainsPublishing() {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-jetbrains-"));
+    try {
+        const validClionZip = path.join(tempDir, "emberprobe-clion.zip");
+        const emptyClionZip = path.join(tempDir, "empty-clion.zip");
+        const missingClionZip = path.join(tempDir, "missing-clion.zip");
+        fs.writeFileSync(validClionZip, "zip-bytes");
+        fs.writeFileSync(emptyClionZip, "");
+
+        const linuxJb = buildJetBrainsCommand(DEFAULT_CLION_ARCHIVE_PATH, "linux", tempDir);
+        assert.strictEqual(linuxJb.command, path.join(tempDir, "clion", "plugin", "gradlew"));
+        assert.deepStrictEqual(linuxJb.args, [
+            "-p",
+            "clion/plugin",
+            "publishPlugin",
+            `-PpublishArchiveFile=${path.resolve(tempDir, DEFAULT_CLION_ARCHIVE_PATH)}`,
+            "--no-daemon"
+        ]);
+        assert.strictEqual(
+            buildJetBrainsCommand(DEFAULT_CLION_ARCHIVE_PATH, "win32", tempDir).command,
+            path.join(tempDir, "clion", "plugin", "gradlew.bat")
+        );
+
+        const jbCalls = [];
+        const jbResult = await publishJetBrains(
+            "v1.2.3",
+            (command, args, execOptions) => {
+                jbCalls.push({ command, args, cwd: execOptions.cwd, env: execOptions.env });
+            },
+            {
+                root: tempDir,
+                archivePath: validClionZip,
+                fetch: async (url, init) => {
+                    assert.strictEqual(url.origin + url.pathname, "https://plugins.jetbrains.com/api/plugins/updates");
+                    assert.deepStrictEqual(Object.fromEntries(url.searchParams), {
+                        xmlId: "com.bakesheep.emberprobe",
+                        family: "intellij",
+                        version: "1.2.3"
+                    });
+                    assert.strictEqual(init.headers.Authorization, "Bearer perm-test-token");
+                    assert.strictEqual(init.redirect, "error");
+                    return Response.json([
+                        { id: 1, version: "1.2.3", channel: "beta" },
+                        { id: 2, version: "1.2.2", channel: "" }
+                    ]);
+                },
+                platform: "linux",
+                env: {
+                    PATH: "/usr/bin",
+                    JETBRAINS_MARKETPLACE_TOKEN: "perm-test-token",
+                    VSCE_PAT: "secret-a",
+                    OVSX_PAT: "secret-b"
+                }
+            }
+        );
+        assert.deepStrictEqual(jbResult, {
+            target: "jetbrains",
+            published: true,
+            version: "1.2.3",
+            archivePath: validClionZip
+        });
+        assert.strictEqual(jbCalls.length, 1);
+        assert.strictEqual(jbCalls[0].cwd, tempDir);
+        assert.strictEqual(jbCalls[0].env.JETBRAINS_MARKETPLACE_TOKEN, "perm-test-token");
+        assert.ok(!Object.hasOwn(jbCalls[0].env, "VSCE_PAT"));
+        assert.ok(!Object.hasOwn(jbCalls[0].env, "OVSX_PAT"));
+        assert.deepStrictEqual(
+            buildJetBrainsChildEnv({ JETBRAINS_MARKETPLACE_TOKEN: "t", VSCE_PAT: "x", OVSX_PAT: "y" }),
+            {
+                JETBRAINS_MARKETPLACE_TOKEN: "t"
+            }
+        );
+
+        for (const prereleaseTag of ["v1.2.3-alpha.1", "v1.2.3-beta.2", "v1.2.3-rc.1"]) {
+            let called = false;
+            const skipped = await publishJetBrains(
+                prereleaseTag,
+                () => {
+                    called = true;
+                },
+                { root: tempDir, archivePath: missingClionZip, env: {} }
+            );
+            assert.deepStrictEqual(skipped, { target: "jetbrains", published: false, reason: "prerelease" });
+            assert.strictEqual(called, false);
+        }
+
+        {
+            let called = false;
+            const skipped = await publishJetBrains(
+                "v1.2.3",
+                () => {
+                    called = true;
+                },
+                { root: tempDir, archivePath: missingClionZip, rebuild: true, env: {} }
+            );
+            assert.deepStrictEqual(skipped, { target: "jetbrains", published: false, reason: "rebuild" });
+            assert.strictEqual(called, false);
+        }
+
+        for (const badPath of [missingClionZip, emptyClionZip]) {
+            let called = false;
+            await assert.rejects(
+                () =>
+                    publishJetBrains(
+                        "v1.2.3",
+                        () => {
+                            called = true;
+                        },
+                        { root: tempDir, archivePath: badPath, env: { JETBRAINS_MARKETPLACE_TOKEN: "tok" } }
+                    ),
+                (error) => error.code === "MISSING_CLION_ARCHIVE"
+            );
+            assert.strictEqual(called, false);
+        }
+
+        await assert.rejects(
+            () =>
+                publishJetBrains("v1.2.3", () => assert.fail("Unexpected JetBrains publish"), {
+                    root: tempDir,
+                    archivePath: validClionZip,
+                    env: {}
+                }),
+            (error) => error.code === "MISSING_JETBRAINS_TOKEN"
+        );
+        await assert.rejects(
+            () => publishJetBrains("main", () => {}),
+            (error) => error.code === "INVALID_RELEASE_TAG"
+        );
+    } finally {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+}
+
+async function testJetBrainsRetry() {
+    const options = {
+        env: { JETBRAINS_MARKETPLACE_TOKEN: "test" },
+        assertArchive() {}
+    };
+    const skip = () => assert.fail("Unexpected upload");
+    for (const approve of [true, false]) {
+        const result = await publishJetBrains("v1.2.3", skip, {
+            ...options,
+            fetch: async () => Response.json([{ id: 42, version: "1.2.3", channel: "", approve }])
+        });
+        assert.deepStrictEqual(result, {
+            target: "jetbrains",
+            published: false,
+            reason: "already-submitted",
+            version: "1.2.3"
+        });
+    }
+    for (const response of [new Response(null, { status: 403 }), Response.json({}), Response.json([{}])]) {
+        await assert.rejects(publishJetBrains("v1.2.3", skip, { ...options, fetch: async () => response }), {
+            code: "JETBRAINS_LOOKUP_FAILED"
+        });
+    }
+    await assert.rejects(
+        publishJetBrains(
+            "v1.2.3",
+            () => {
+                throw new Error("upload failed");
+            },
+            { ...options, fetch: async () => Response.json([]) }
+        ),
+        /upload failed/
+    );
+}
+
+async function testClionArchive() {
+    const crypto = require("node:crypto");
+    const sha = (buf) => crypto.createHash("sha256").update(buf).digest("hex");
+    const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-clion-verify-"));
+    const writeFixture = (rel, content) => {
+        const full = path.join(workDir, rel);
+        fs.mkdirSync(path.dirname(full), { recursive: true });
+        fs.writeFileSync(full, content);
+    };
+    const buildZip = async (zipFile, entries) => {
+        const out = new yazl.ZipFile();
+        const done = pipeline(out.outputStream, fs.createWriteStream(zipFile));
+        for (const [name, content, mode] of entries) {
+            out.addBuffer(Buffer.isBuffer(content) ? content : Buffer.from(content, "utf8"), name, {
+                mode: mode ?? 0o100644
+            });
+        }
+        out.end();
+        await done;
+    };
+    try {
+        const version = "1.2.3";
+        writeFixture("package.json", JSON.stringify({ version }));
+        writeFixture("LICENSE", "MIT");
+        writeFixture("THIRD_PARTY_NOTICES.md", "notices");
+        writeFixture("src/samplingClock.js", "// clock");
+        writeFixture("resources/deployment.schema.json", "{}");
+        writeFixture("resources/openocd-targets-manifest.json", "{}");
+        writeFixture("resources/openocd-win32-x64.tar.gz", "openocd-win");
+        writeFixture("resources/openocd-linux-x64.tar.gz", "openocd-linux");
+        writeFixture("native/openocd/emberprobe-openocd-source.tar.gz", "openocd-src");
+        writeFixture(`resources/elf-wasm/${WASM_FILE}`, Buffer.from([0x00, 0x61, 0x73, 0x6d]));
+        writeFixture("resources/elf-wasm/manifest.json", "{}");
+        writeFixture("resources/elf-wasm/THIRD_PARTY_NOTICES.txt", "elf-notices");
+        for (const f of [
+            "manifest.json",
+            "LICENSE",
+            "THIRD_PARTY_LICENSES.txt",
+            "win32-x64/xrdap_ffi.dll",
+            "linux-x64/libxrdap_ffi.so"
+        ]) {
+            writeFixture(`resources/xrdap/${f}`, `xrdap-${f}`);
+        }
+        for (const f of CLION_HOST_FILES) writeFixture(`clion/host/${f}`, `// ${f}`);
+        for (const f of DIST_BUNDLES) {
+            writeFixture(
+                `dist/${f}`,
+                f === "buildInfo.json" ? JSON.stringify({ version, officialRelease: true }) : `// ${f}`
+            );
+        }
+        for (const f of [...KOFFI_FILES, ...KOFFI_BINARIES]) {
+            writeFixture(`dist/sampling-timer/node_modules/${f}`, `koffi-${f}`);
+        }
+        const helperExe = Buffer.from("driver-helper-exe");
+        const libwdiDll = Buffer.from("libwdi-dll");
+        writeFixture("resources/driver-helper/win32-x64/emberprobe-driver-helper.exe", helperExe);
+        writeFixture("resources/driver-helper/win32-x64/libwdi.dll", libwdiDll);
+        writeFixture(
+            "resources/driver-helper/win32-x64/manifest.json",
+            JSON.stringify({
+                version: 1,
+                files: [
+                    { name: "emberprobe-driver-helper.exe", sha256: sha(helperExe) },
+                    { name: "libwdi.dll", sha256: sha(libwdiDll) }
+                ]
+            })
+        );
+        for (const platform of RELEASE_VSIX_TARGETS) {
+            const bin = `emberprobe-probe-rs${platform.startsWith("win32-") ? ".exe" : ""}`;
+            const binBuf = Buffer.from(`probe-rs-${platform}`);
+            writeFixture(`resources/probe-rs/${platform}/${bin}`, binBuf);
+            writeFixture(
+                `resources/probe-rs/${platform}/manifest.json`,
+                JSON.stringify({ protocol: 1, file: bin, sha256: sha(binBuf) })
+            );
+            writeFixture(`resources/probe-rs/${platform}/THIRD_PARTY_NOTICES.txt`, "probe-rs-notices");
+        }
+
+        const collectZipEntries = (overrides = {}) => {
+            const entries = [];
+            if (!overrides.omitJar) {
+                entries.push([`emberprobe-clion/lib/emberprobe-clion-${version}.jar`, Buffer.from("jar-bytes")]);
+            }
+            const addRuntime = (rel, mode) => {
+                const full = path.join(workDir, rel);
+                const content = overrides.contents?.[rel] ?? fs.readFileSync(full);
+                const resolvedMode = overrides.modes?.[rel] ?? mode;
+                entries.push([`${RUNTIME_PREFIX}${rel}`, content, resolvedMode]);
+            };
+            addRuntime("package.json");
+            addRuntime("LICENSE");
+            addRuntime("THIRD_PARTY_NOTICES.md");
+            addRuntime("src/samplingClock.js");
+            addRuntime("resources/deployment.schema.json");
+            addRuntime("resources/openocd-targets-manifest.json");
+            addRuntime("resources/openocd-win32-x64.tar.gz");
+            addRuntime("resources/openocd-linux-x64.tar.gz");
+            addRuntime("native/openocd/emberprobe-openocd-source.tar.gz");
+            for (const f of [WASM_FILE, "manifest.json", "THIRD_PARTY_NOTICES.txt"]) {
+                addRuntime(`resources/elf-wasm/${f}`);
+            }
+            for (const f of [
+                "manifest.json",
+                "LICENSE",
+                "THIRD_PARTY_LICENSES.txt",
+                "win32-x64/xrdap_ffi.dll",
+                "linux-x64/libxrdap_ffi.so"
+            ]) {
+                addRuntime(`resources/xrdap/${f}`);
+            }
+            for (const f of CLION_HOST_FILES) addRuntime(`clion/host/${f}`);
+            for (const f of DIST_BUNDLES) addRuntime(`dist/${f}`);
+            for (const f of [...KOFFI_FILES, ...KOFFI_BINARIES]) addRuntime(`dist/sampling-timer/node_modules/${f}`);
+            for (const f of ["manifest.json", "emberprobe-driver-helper.exe", "libwdi.dll"]) {
+                addRuntime(`resources/driver-helper/win32-x64/${f}`);
+            }
+            for (const platform of RELEASE_VSIX_TARGETS) {
+                const bin = `emberprobe-probe-rs${platform.startsWith("win32-") ? ".exe" : ""}`;
+                const binMode = platform.startsWith("win32-") ? 0o100644 : 0o100755;
+                addRuntime(`resources/probe-rs/${platform}/${bin}`, binMode);
+                addRuntime(`resources/probe-rs/${platform}/manifest.json`);
+                addRuntime(`resources/probe-rs/${platform}/THIRD_PARTY_NOTICES.txt`);
+            }
+            return entries;
+        };
+
+        const verifyOpts = {
+            root: workDir,
+            release: true,
+            releaseTag: `v${version}`,
+            verifyElf: () => ({}),
+            verifyOpenOcd: async () => ({
+                archives: [{ file: "openocd-win32-x64.tar.gz" }, { file: "openocd-linux-x64.tar.gz" }],
+                source: { file: "native/openocd/emberprobe-openocd-source.tar.gz" }
+            })
+        };
+
+        const validZip = path.join(workDir, "valid.zip");
+        await buildZip(validZip, collectZipEntries());
+        const ok = await verifyClionPlugin(validZip, verifyOpts);
+        assert.deepStrictEqual(ok, {
+            version,
+            jar: `emberprobe-clion/lib/emberprobe-clion-${version}.jar`,
+            officialRelease: true
+        });
+
+        const noJarZip = path.join(workDir, "no-jar.zip");
+        await buildZip(noJarZip, collectZipEntries({ omitJar: true }));
+        await assert.rejects(() => verifyClionPlugin(noJarZip, verifyOpts), /JAR missing or empty/);
+
+        const noExecZip = path.join(workDir, "no-exec.zip");
+        await buildZip(
+            noExecZip,
+            collectZipEntries({ modes: { "resources/probe-rs/linux-x64/emberprobe-probe-rs": 0o100644 } })
+        );
+        await assert.rejects(() => verifyClionPlugin(noExecZip, verifyOpts), /executable mode missing/);
+
+        const tamperedDriverZip = path.join(workDir, "tampered-driver.zip");
+        await buildZip(
+            tamperedDriverZip,
+            collectZipEntries({
+                contents: { "resources/driver-helper/win32-x64/emberprobe-driver-helper.exe": Buffer.from("tampered") }
+            })
+        );
+        await assert.rejects(() => verifyClionPlugin(tamperedDriverZip, verifyOpts), /hash mismatch/);
+
+        const wrongOfficialZip = path.join(workDir, "wrong-official.zip");
+        await buildZip(
+            wrongOfficialZip,
+            collectZipEntries({
+                contents: { "dist/buildInfo.json": Buffer.from(JSON.stringify({ version, officialRelease: false })) }
+            })
+        );
+        await assert.rejects(() => verifyClionPlugin(wrongOfficialZip, verifyOpts), /officialRelease mismatch/);
+    } finally {
+        fs.rmSync(workDir, { recursive: true, force: true });
+    }
+}
+
+async function run() {
+    await scenario("Publish the verified JetBrains archive only for stable releases", testJetBrainsPublishing);
+    await scenario("Skip confirmed JetBrains submissions and propagate lookup and upload errors", testJetBrainsRetry);
+    await scenario("Validate CLion runtime files, permissions, hashes and version markers", testClionArchive);
+    console.log("Workflow and release behavior tests passed");
+}
+
+run().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+});

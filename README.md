@@ -23,7 +23,7 @@ EmberProbe 是一款 Agent 友好的 Cortex-M 与 RISC-V 调试插件，在 VS C
 - 另提供 CLion 2026.3+ 配套插件，见 [CLion 插件说明](clion/README.md)
 - ARM GDB 工具链（可选，将自动探测）
 
-当前扩展版本为 `0.9.8`。
+当前扩展版本为 `0.9.9`。
 
 ## 使用教程
 

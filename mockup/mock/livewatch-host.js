@@ -638,21 +638,6 @@
                     expansions = message.expansions || {};
                     if (phase === "debug-ready") sendSnapshot();
                     break;
-                case "manageSeriesStyles": {
-                    const names = Object.keys(styles);
-                    const label = iframe.contentWindow.t;
-                    if (!names.length) root.alert(label("lw.noStyles"));
-                    else {
-                        const selected = root.prompt(label("lw.pickStyles") + "\n" + names.join(", "), "");
-                        for (const name of (selected || "").split(",")) delete styles[name.trim()];
-                        send({ type: "seriesStyles", styles });
-                    }
-                    break;
-                }
-                case "resetSeriesStyle":
-                    delete styles[message.name];
-                    send({ type: "seriesStyles", styles: styles });
-                    break;
                 case "setSeriesStyle":
                     if (message.name && message.style) {
                         const edit = iframe.contentWindow.EmberProbeSeriesStyles.styleEdit(
