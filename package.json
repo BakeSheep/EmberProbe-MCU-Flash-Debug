@@ -2,7 +2,7 @@
   "name": "emberprobe",
   "displayName": "EmberProbe - MCU Flash & Debug",
   "description": "Agent友好的现代化Cortex-M与RISC-V调试插件",
-  "version": "0.9.16",
+  "version": "0.9.17",
   "publisher": "BakeSheep",
   "repository": {
     "type": "git",
@@ -185,6 +185,10 @@
       {
         "command": "emberprobe.kittyLink.connect",
         "title": "KittyLink: 连接接收端"
+      },
+      {
+        "command": "emberprobe.kittyLink.connectAll",
+        "title": "KittyLink: 同时连接全部在线接收端"
       },
       {
         "command": "emberprobe.kittyLink.addReceiver",

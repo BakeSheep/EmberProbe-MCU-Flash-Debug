@@ -248,6 +248,13 @@ const SIDEBAR_ROUTES = {
             post({ type: "kittyLinkError", message: error.message || String(error) });
         }
     },
+    kittyLinkConnectAll: async ({ host, post }) => {
+        try {
+            await host._kittyLinkService.connectAllOnlineInteractive();
+        } catch (error) {
+            post({ type: "kittyLinkError", message: error.message || String(error) });
+        }
+    },
     kittyLinkConnectRemote: async ({ host, post }) => {
         try {
             await host._kittyLinkService.connectInteractive({ remote: true });
@@ -257,6 +264,10 @@ const SIDEBAR_ROUTES = {
     },
     kittyLinkDisconnect: async ({ host, post }) => {
         await host._kittyLinkService.disconnect().catch(() => {});
+        post({ type: "kittyLinkStatus", ...host._kittyLinkService.status() });
+    },
+    kittyLinkDisconnectSlot: async ({ host, post }, message) => {
+        await host._kittyLinkService.disconnectSlot(Number(message.slot)).catch(() => {});
         post({ type: "kittyLinkStatus", ...host._kittyLinkService.status() });
     },
     kittyLinkCopyAddress: async ({ vscode }, message) => {

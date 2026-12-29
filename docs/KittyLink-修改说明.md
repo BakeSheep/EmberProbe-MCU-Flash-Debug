@@ -5,9 +5,9 @@
 | 项目 | 内容 |
 | --- | --- |
 | 原始工程 | EmberProbe `v0.9.8`，Git 提交 `9c85481` |
-| 修改后版本 | EmberProbe `v0.9.16` |
+| 修改后版本 | EmberProbe `v0.9.17` |
 | 修改目录 | `E:\EmberProbe-MCU-Flash-Debug` |
-| 安装包 | `C:\Users\Administrator\Desktop\KittyLink-EmberProbe-0.9.16-win32-x64.vsix` |
+| 安装包 | `C:\Users\Administrator\Desktop\KittyLink-EmberProbe-0.9.17-win32-x64.vsix` |
 | 配套固件/网关仓库 | `C:\Users\Administrator\Desktop\DAPLink\KittyLink`，GitHub `youyucat/KittyLink` |
 
 本次修改的核心目标：在不改动原版 EmberProbe 日常 USB 调试能力的前提下，新增
@@ -190,7 +190,7 @@ Agent MCP 新增工具：
 
 `package.json`：
 
-- 版本从 `0.9.8` 升至 `0.9.16`。
+- 版本从 `0.9.8` 升至 `0.9.17`。
 - 增加 KittyLink 命令和设置声明。
 - `files` 增加 `resources/kittylink/**/*`。
 
@@ -206,6 +206,9 @@ Agent MCP 新增工具：
   局域网 `lastAddress`，本机连接不弹远程地址输入框。
 - 同网关槽位切换复用现有 TCP 连接：释放旧槽位、租用新槽位并更新 UART 会话，
   不再重复认证和重建客户端。
+- 单电脑多槽接入：在已连接一个槽位后可点击“连接全部在线”，插件为其他空闲在线槽位
+  分别建立客户端连接和独立 CMSIS-DAP TCP 虚拟探针。Agent 的 `probe_list` 会列出多个
+  `kittylink-slot-N`，可通过 `probe_select` 切换读取不同接收端。
 - `hello` 响应中的槽位列表直接复用，减少启动网关和连接槽位时的重复无线扫描。
 - 侧栏槽位列表移到 KittyLink 卡片顶部；自身已连接槽位显示“已连接 · 点击让出”；
   其他电脑占用的槽位显示“其他电脑占用 · 点击排队”，点击后进入同槽位 FIFO 队列；
@@ -222,7 +225,7 @@ Agent MCP 新增工具：
 
 ## 4. 配套 KittyLink 固件/网关修改
 
-插件不是单独工作的，配套的 KittyLink 仓库（`youyucat/KittyLink`，当前提交 `b4262ed`）
+插件不是单独工作的，配套的 KittyLink 仓库（`youyucat/KittyLink`，当前提交 `1e0b742`）
 做了以下修改：
 
 ### 4.1 固件

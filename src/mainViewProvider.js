@@ -460,6 +460,8 @@ class MainViewProvider {
         this.commandHandlers["emberprobe.kittyLink.clearReceiver"] = () =>
             this._kittyLinkService.clearReceiverInteractive();
         this.commandHandlers["emberprobe.kittyLink.connect"] = () => this._kittyLinkService.connectInteractive();
+        this.commandHandlers["emberprobe.kittyLink.connectAll"] = () =>
+            this._kittyLinkService.connectAllOnlineInteractive();
         this.commandHandlers["emberprobe.kittyLink.disconnect"] = () => this._kittyLinkService.disconnect();
         this.commandHandlers["emberprobe.kittyLink.virtualCom"] = () =>
             this._kittyLinkService.configureVirtualComInteractive();

@@ -365,6 +365,7 @@ async function main() {
                 '#kittyLinkSection [data-command="emberprobe.kittyLink.addReceiver"]'
             );
             assert.ok(addReceiver);
+            assert.strictEqual(view.document.getElementById("kittyLinkConnectAll").disabled, true);
             addReceiver.click();
             assert.ok(view.messages.some((message) => message.cmd === "emberprobe.kittyLink.addReceiver"));
             view.document.getElementById("kittyLinkLoginGateway").click();
@@ -431,13 +432,29 @@ async function main() {
                 connected: true,
                 slot: 2,
                 bridgePort: 12345,
-                slots: [{ slot: 2, valid: true, online: true, alias: "C", rssi: -40, busy: true }]
+                activeSlots: [
+                    { slot: 2, bridgePort: 12345, alias: "C", primary: true },
+                    { slot: 4, bridgePort: 12346, alias: "D", primary: false }
+                ],
+                slots: [
+                    { slot: 2, valid: true, online: true, alias: "C", rssi: -40, busy: true },
+                    { slot: 4, valid: true, online: true, alias: "D", rssi: -42, busy: true }
+                ]
             });
-            assert.ok(view.document.getElementById("kittyLinkStatusText").textContent.includes("槽位 2"));
+            assert.ok(view.document.getElementById("kittyLinkStatusText").textContent.includes("2 个槽位"));
             assert.strictEqual(view.document.getElementById("kittyLinkDisconnect").disabled, false);
-            const ownedSlot = view.document.querySelector("#kittyLinkSlotList .kittylink-slot-row.owned");
-            assert.ok(ownedSlot);
-            assert.strictEqual(ownedSlot.disabled, false);
+            assert.strictEqual(view.document.getElementById("kittyLinkConnectAll").disabled, false);
+            view.document.getElementById("kittyLinkConnectAll").click();
+            assert.ok(view.messages.some((message) => message.type === "kittyLinkConnectAll"));
+            const ownedSlots = [...view.document.querySelectorAll("#kittyLinkSlotList .kittylink-slot-row.owned")];
+            assert.strictEqual(ownedSlots.length, 2);
+            assert.ok(ownedSlots.every((button) => !button.disabled));
+            const extraOwned = ownedSlots.find((button) => button.textContent.includes("槽位 4"));
+            assert.ok(extraOwned);
+            extraOwned.click();
+            assert.ok(
+                view.messages.some((message) => message.type === "kittyLinkDisconnectSlot" && message.slot === 4)
+            );
             view.send({
                 type: "kittyLinkStatus",
                 gatewayRunning: true,
@@ -650,6 +667,19 @@ async function main() {
     connected.inventory = () => ({
         describe: () => ({ state: "none", devices: [], debugger: "" })
     });
+    const secondVirtualCard = {
+        ...virtualCard,
+        id: "kittylink:192.168.1.20:8765:4",
+        title: "KittyLink · 槽位 4",
+        serial: "kittylink-slot-4",
+        trustedSerial: "kittylink-slot-4",
+        selected: false
+    };
+    connected.host._kittyLinkService = {
+        virtualProbeCards: () => [virtualCard, secondVirtualCard]
+    };
+    assert.strictEqual(connected._appendKittyLinkCards({ available: true, devices: [], cards: [] }).cards.length, 2);
+    connected.host._kittyLinkService = { virtualProbeCard: () => virtualCard };
     const view = connected.view({ available: true, devices: [], cards: [virtualCard] });
     assert.strictEqual(view.state, "selected");
     assert.strictEqual(view.deviceId, virtualCard.id);
@@ -913,7 +943,10 @@ async function main() {
 
     {
         const metrics = {};
-        const slots = [{ slot: 0, valid: true, online: true, alias: "电机板", rssi: -31, busy: false }];
+        const slots = [
+            { slot: 0, valid: true, online: true, alias: "电机板", rssi: -31, busy: false },
+            { slot: 1, valid: true, online: true, alias: "云台板", rssi: -35, busy: false }
+        ];
         await withFakeGateway(
             async (port) => {
                 const state = new Map([
@@ -1000,7 +1033,7 @@ async function main() {
                     return {
                         boundPort: 0,
                         async start() {
-                            this.boundPort = 4567;
+                            this.boundPort = 4560 + slot;
                         },
                         async stop() {}
                     };
@@ -1023,9 +1056,25 @@ async function main() {
                 assert.ok(notices.some((message) => message.includes("已连接槽位 0")));
                 assert.ok(updates.every(([key]) => key !== "emberprobe.kittyLink.lastAddress"));
 
+                const active = await service.connectAllOnlineInteractive();
+                assert.deepStrictEqual(active, [0, 1]);
+                assert.deepStrictEqual(bridgeCalls, [0, 1]);
+                assert.deepStrictEqual(
+                    service.status().activeSlots.map((slot) => slot.slot),
+                    [0, 1]
+                );
+                assert.deepStrictEqual(
+                    service.virtualProbeCards().map((card) => card.serial),
+                    ["kittylink-slot-0", "kittylink-slot-1"]
+                );
+                assert.strictEqual(await service.disconnectSlot(1), true);
+                assert.deepStrictEqual(
+                    service.status().activeSlots.map((slot) => slot.slot),
+                    [0]
+                );
                 await service.disconnect({ quiet: true });
             },
-            { pairingCode: "654321", helloSlots: slots, metrics }
+            { pairingCode: "654321", helloSlots: slots, slots, metrics }
         );
     }
 
@@ -1158,6 +1207,97 @@ async function main() {
         assert.strictEqual(leaseCalls, 0);
         assert.strictEqual(service.queuedSlot, null);
         assert.strictEqual(service.bridge, null);
+    }
+
+    {
+        const service = Object.create(KittyLinkService.prototype);
+        service.connection = { close() {} };
+        service.bridge = { boundPort: 4101 };
+        service.slot = 1;
+        service.address = "192.168.1.20:8765";
+        service.connectionMode = "remote";
+        service.slots = [
+            { slot: 1, valid: true, online: true, alias: "云台", busy: true },
+            { slot: 3, valid: true, online: true, alias: "底盘", busy: true }
+        ];
+        service.extraSessions = new Map([
+            [
+                3,
+                {
+                    slot: 3,
+                    connection: { close() {} },
+                    bridge: { boundPort: 4103 },
+                    address: "192.168.1.20:8765",
+                    mode: "remote"
+                }
+            ]
+        ]);
+        service.probeConnectionService = {
+            getSuccessfulConnection: () => ({ probeSerial: "kittylink-slot-3", deviceId: "kittylink:remote:3" })
+        };
+
+        const cards = service.virtualProbeCards();
+        assert.strictEqual(cards.length, 2);
+        assert.strictEqual(cards.find((card) => card.serial === "kittylink-slot-1").selected, false);
+        assert.strictEqual(cards.find((card) => card.serial === "kittylink-slot-3").selected, true);
+        assert.strictEqual(service.virtualProbeDescriptor({ probeSerial: "kittylink-slot-3" }).cmsisDapTcp.port, 4103);
+        assert.strictEqual(service.virtualProbeDescriptor({ probeSerial: "kittylink-slot-1" }).cmsisDapTcp.port, 4101);
+    }
+
+    {
+        const connected = [];
+        const service = Object.create(KittyLinkService.prototype);
+        service.connection = { close() {} };
+        service.bridge = { boundPort: 4201, async stop() {} };
+        service.slot = 1;
+        service.address = "127.0.0.1:8765";
+        service.connectionMode = "local";
+        service.extraSessions = new Map();
+        service.connectingAll = false;
+        service.slots = [
+            { slot: 1, valid: true, online: true, alias: "云台", busy: true },
+            { slot: 3, valid: true, online: true, alias: "底盘", busy: false },
+            { slot: 4, valid: true, online: true, alias: "传感器", busy: false },
+            { slot: 5, valid: true, online: false, alias: "离线", busy: false }
+        ];
+        service.output = { appendLine() {} };
+        service.vscode = { window: { showInformationMessage() {}, showWarningMessage() {} } };
+        service._postStatus = () => {};
+        service._setSlots = (slots) => {
+            service.slots = slots;
+        };
+        service.onConnectionChanged = () => {};
+        service.refreshSlots = async () => service.slots;
+        service._connectExtraSlot = async (slot) => {
+            connected.push(slot);
+            const connection = {
+                released: [],
+                closed: false,
+                async release(value) {
+                    this.released.push(value);
+                },
+                close() {
+                    this.closed = true;
+                }
+            };
+            const session = {
+                slot,
+                connection,
+                bridge: { boundPort: 4200 + slot, async stop() {} },
+                address: service.address,
+                mode: service.connectionMode
+            };
+            service.extraSessions.set(slot, session);
+            return session;
+        };
+
+        const active = await service.connectAllOnlineInteractive();
+        assert.deepStrictEqual(active, [1, 3, 4]);
+        assert.deepStrictEqual(connected, [3, 4]);
+        assert.strictEqual(service.slots.find((slot) => slot.slot === 5).busy, false);
+        assert.strictEqual(await service.disconnectSlot(3), true);
+        assert.strictEqual(service.extraSessions.has(3), false);
+        assert.strictEqual(service.slots.find((slot) => slot.slot === 3).busy, false);
     }
 
     console.log("KittyLink gateway client, virtual probe and OpenOCD TCP tests passed");

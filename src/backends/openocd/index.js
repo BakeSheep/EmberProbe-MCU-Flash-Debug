@@ -52,7 +52,10 @@ function createOpenOcdDiscoveryFacet(host, currentConfig, vscode) {
             if (!service?.identifyTarget) return unavailable("PROBE_TARGET_SCAN_UNAVAILABLE");
             if (connected.driverSwitching) return unavailable("PROBE_DRIVER_BUSY");
             if (host._probeCoordinator.anyActive()) return unavailable("PROBE_BUSY");
-            const { inventory } = await connected.inventory().scan();
+            const inventory =
+                typeof connected.scan === "function"
+                    ? await connected.scan()
+                    : (await connected.inventory().scan()).inventory;
             assertCurrent();
             const view = connected.view(inventory);
             // A custom interface script opens its own device; that script shows only the selected one.

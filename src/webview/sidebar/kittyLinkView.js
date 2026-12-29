@@ -71,6 +71,9 @@
                       <button class="mini primary" type="button" data-command="emberprobe.kittyLink.addReceiver" data-i18n="kitty.addReceiver">${t(
                           "kitty.addReceiver"
                       )}</button>
+                      <button id="kittyLinkConnectAll" class="mini" type="button" data-i18n="kitty.connectAll">${t(
+                          "kitty.connectAll"
+                      )}</button>
                       <button class="mini" type="button" data-command="emberprobe.kittyLink.renameReceiver" data-i18n="kitty.renameReceiver">${t(
                           "kitty.renameReceiver"
                       )}</button>
@@ -127,6 +130,7 @@
         const connectGateway = document.getElementById("kittyLinkConnect");
         const loginGateway = document.getElementById("kittyLinkLoginGateway");
         const disconnect = document.getElementById("kittyLinkDisconnect");
+        const connectAll = document.getElementById("kittyLinkConnectAll");
         const slotList = document.getElementById("kittyLinkSlotList");
         const gatewayAddress = document.getElementById("kittyLinkGatewayAddress");
         const pairCode = document.getElementById("kittyLinkPairCode");
@@ -149,7 +153,13 @@
                 return;
             }
             const rows = slots.map((slot) => {
-                const ownedBySelf = status.connected === true && status.slot === slot.slot;
+                const activeSlots = Array.isArray(status.activeSlots)
+                    ? status.activeSlots.map((entry) => Number(entry.slot))
+                    : status.connected
+                      ? [status.slot]
+                      : [];
+                const ownedBySelf = activeSlots.includes(slot.slot);
+                const primaryBySelf = status.connected === true && status.slot === slot.slot;
                 const queuedBySelf = status.queued === true && status.queuedSlot === slot.slot;
                 const waitingElsewhere = status.queued === true && !queuedBySelf;
                 const otherBusy = slot.busy === true && !ownedBySelf && !queuedBySelf;
@@ -204,6 +214,10 @@
                 button.append(main, meta);
                 button.onclick = () => {
                     if (button.disabled) return;
+                    if (ownedBySelf && !primaryBySelf) {
+                        api?.postMessage({ type: "kittyLinkDisconnectSlot", slot: slot.slot });
+                        return;
+                    }
                     if (ownedBySelf || queuedBySelf) {
                         api?.postMessage({ type: "kittyLinkDisconnect" });
                         return;
@@ -233,6 +247,7 @@
 
             const connected = status.connected === true;
             const queued = status.queued === true;
+            const activeSlots = Array.isArray(status.activeSlots) ? status.activeSlots : [];
             const gatewayRunning = status.gatewayRunning === true;
             const pairingCode = status.gateway?.pairingCode || "";
             const text = connected
@@ -240,9 +255,11 @@
                     ? t("kitty.backendUnsupported", {
                           backend: status.backendDisplayName || status.backendId || "?"
                       })
-                    : status.bridgePort
-                      ? t("kitty.connectedBridge", { slot: status.slot, port: status.bridgePort })
-                      : t("kitty.connectedSlot", { slot: status.slot })
+                    : activeSlots.length > 1
+                      ? t("kitty.connectedMultiple", { count: activeSlots.length, slot: status.slot })
+                      : status.bridgePort
+                        ? t("kitty.connectedBridge", { slot: status.slot, port: status.bridgePort })
+                        : t("kitty.connectedSlot", { slot: status.slot })
                 : queued
                   ? t("kitty.queuedStatus", {
                         slot: status.queuedSlot,
@@ -297,6 +314,7 @@
             if (start) start.disabled = gatewayRunning;
             if (stop) stop.disabled = !gatewayRunning;
             if (disconnect) disconnect.disabled = !connected && !queued;
+            if (connectAll) connectAll.disabled = status.connectingAll === true || !connected;
             if (connectGateway) connectGateway.disabled = connected || queued;
             if (loginGateway) loginGateway.disabled = connected || queued;
             if (remoteDetails) {
@@ -339,6 +357,7 @@
                 api?.postMessage({ type: "refreshKittyLinkStatus" });
             };
         if (connectGateway) connectGateway.onclick = () => api?.postMessage({ type: "kittyLinkConnectRemote" });
+        if (connectAll) connectAll.onclick = () => api?.postMessage({ type: "kittyLinkConnectAll" });
         if (loginGateway) loginGateway.onclick = () => api?.postMessage({ type: "kittyLinkLoginGateway" });
         if (setPairCode)
             setPairCode.onclick = () =>

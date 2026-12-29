@@ -96,6 +96,9 @@ function activate(context) {
         vscode.commands.registerCommand("emberprobe.kittyLink.connect", () =>
             provider._kittyLinkService.connectInteractive()
         ),
+        vscode.commands.registerCommand("emberprobe.kittyLink.connectAll", () =>
+            provider._kittyLinkService.connectAllOnlineInteractive()
+        ),
         vscode.commands.registerCommand("emberprobe.kittyLink.addReceiver", () =>
             provider._kittyLinkService.addReceiverInteractive()
         ),

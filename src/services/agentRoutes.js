@@ -24,6 +24,59 @@ const FEATURES = {
     "rtos.snapshot": "rtos"
 };
 
+function mergeKittyLinkAgentInventory(inventory, kittyService, query) {
+    const kittyStatus = kittyService?.status?.();
+    if (kittyStatus?.gatewayRunning === true) {
+        const gatewaySerial = String(kittyStatus.gateway?.serial || "").trim();
+        inventory = {
+            ...inventory,
+            devices: (inventory?.devices || []).map((device) => {
+                const managed =
+                    device?.family === "cmsis-dap" &&
+                    (gatewaySerial
+                        ? [device.serial, device.descriptorSerial, device.trustedSerial].includes(gatewaySerial)
+                        : /xrobot|xr-dap|cmsis-dap/i.test(
+                              [device.name, device.product, device.title, device.serial].filter(Boolean).join(" ")
+                          ));
+                return managed
+                    ? { ...device, selectable: false, selected: false, reasonKey: "probe.managedByKittyLink" }
+                    : device;
+            })
+        };
+    }
+    const virtualCards =
+        (query.family === "all" || query.family === "cmsis-dap") && !query.vidPid.length
+            ? kittyService?.virtualProbeCards?.() || []
+            : [];
+    if (!virtualCards.length) return inventory;
+    const seen = new Set((inventory?.devices || []).map((device) => device.id));
+    return {
+        ...inventory,
+        devices: [
+            ...(inventory?.devices || []),
+            ...virtualCards
+                .filter((card) => !seen.has(card.id))
+                .map((card) => ({
+                    id: card.id,
+                    ...(card.backendId ? { backendId: card.backendId } : {}),
+                    family: card.family,
+                    name: card.name,
+                    title: card.title,
+                    detail: card.detail,
+                    tooltip: card.tooltip,
+                    serial: card.serial,
+                    trustedSerial: card.trustedSerial,
+                    defaultConfig: card.defaultConfig,
+                    selected: card.selected === true,
+                    selectable: card.selectable === true,
+                    source: "kittylink",
+                    icon: card.icon || "wireless",
+                    matchesDebugger: card.matchesDebugger === true
+                }))
+        ]
+    };
+}
+
 function createAgentRoutes(host, probes = listProbes) {
     const listProbes = probes;
     const externalDebug = () => host._debugBridge?.activeSession?.configuration?.servertype === "external";
@@ -118,6 +171,7 @@ function createAgentRoutes(host, probes = listProbes) {
                         .catch(() => "")
                 ]);
             }
+            inventory = mergeKittyLinkAgentInventory(inventory, host._kittyLinkService, query);
             // Discovery cards are sidebar-only. Never expose host action data through the Agent inventory.
             if (inventory?.cards || inventory?.devices?.some?.((device) => device?.cardActions)) {
                 const { cards: _cards, ...physical } = inventory;

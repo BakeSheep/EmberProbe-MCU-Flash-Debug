@@ -163,9 +163,9 @@ class ConnectedProbes {
                     void primary.facets.discovery.onSerialAttachments(attachments);
                 }
             }
-            return this._appendKittyLinkCard(result);
+            return this._appendKittyLinkCards(result);
         }
-        if (!this._usesLegacyNativeCatalog()) return this._appendKittyLinkCard((await systemPromise).inventory);
+        if (!this._usesLegacyNativeCatalog()) return this._appendKittyLinkCards((await systemPromise).inventory);
         try {
             const cwd = this.host._commandContext().cwd;
             const listProbes = this.host._nativeSamplingService.listProbes;
@@ -180,7 +180,7 @@ class ConnectedProbes {
         } catch (error) {
             const { inventory } = await systemPromise.catch(() => ({ inventory: {} }));
             if (error.code !== "PROBE_RS_NOT_INSTALLED") console.error("probe-rs inventory:", error.message);
-            return this._appendKittyLinkCard({
+            return this._appendKittyLinkCards({
                 ...inventory,
                 available: false,
                 devices: [],
@@ -188,11 +188,14 @@ class ConnectedProbes {
             });
         }
     }
-    _appendKittyLinkCard(inventory) {
-        const card = this.host._kittyLinkService?.virtualProbeCard?.();
-        if (!card || !inventory || typeof inventory !== "object") return inventory;
-        const cards = Array.isArray(inventory.cards) ? inventory.cards.filter((entry) => entry.id !== card.id) : [];
-        return { ...inventory, cards: [...cards, card] };
+    _appendKittyLinkCards(inventory) {
+        const service = this.host._kittyLinkService;
+        const added =
+            service?.virtualProbeCards?.() || (service?.virtualProbeCard?.() ? [service.virtualProbeCard()] : []);
+        if (!added.length || !inventory || typeof inventory !== "object") return inventory;
+        const addedIds = new Set(added.map((card) => card.id));
+        const cards = Array.isArray(inventory.cards) ? inventory.cards.filter((entry) => !addedIds.has(entry.id)) : [];
+        return { ...inventory, cards: [...cards, ...added] };
     }
     selection() {
         if (this._selection?.state !== this.host._context.workspaceState)

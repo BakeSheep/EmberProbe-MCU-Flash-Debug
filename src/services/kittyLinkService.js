@@ -397,6 +397,8 @@ class KittyLinkService {
         this.connection = null;
         this.bridge = null;
         this.slot = null;
+        this.extraSessions = new Map();
+        this.connectingAll = false;
         this.queuedSlot = null;
         this.queuePosition = null;
         this._queueWait = null;
@@ -432,7 +434,7 @@ class KittyLinkService {
             },
             log: (line) => this.output.appendLine(line)
         });
-        probeConnectionService?.setVirtualProbeProvider?.(() => this.virtualProbeDescriptor());
+        probeConnectionService?.setVirtualProbeProvider?.((request) => this.virtualProbeDescriptor(request));
     }
 
     get tokenStateKey() {
@@ -607,51 +609,115 @@ class KittyLinkService {
         return this.uartStatusSnapshot();
     }
 
-    virtualProbeDescriptor() {
-        if (!this.bridge?.boundPort || this.slot === null) return null;
+    _activeSlotEntries() {
+        const entries = [];
+        if (this.bridge?.boundPort && this.slot !== null) {
+            entries.push({
+                slot: this.slot,
+                bridge: this.bridge,
+                address: this.address,
+                mode: this.connectionMode
+            });
+        }
+        for (const session of this.extraSessions?.values?.() || []) {
+            if (!session.bridge?.boundPort) continue;
+            entries.push({
+                slot: session.slot,
+                bridge: session.bridge,
+                address: session.address,
+                mode: session.mode
+            });
+        }
+        return entries.sort((left, right) => left.slot - right.slot);
+    }
+
+    _virtualSlotFromValue(value) {
+        const text = String(value || "").trim();
+        const serialMatch = text.match(/^kittylink-slot-(\d+)$/i);
+        if (serialMatch) return Number(serialMatch[1]);
+        const idMatch = text.match(/^kittylink:[^:]+:(\d+)$/i);
+        return idMatch ? Number(idMatch[1]) : null;
+    }
+
+    _selectedVirtualSlot() {
+        const selection = this.probeConnectionService?.getSuccessfulConnection?.() || null;
+        return this._virtualSlotFromValue(selection?.deviceId) ?? this._virtualSlotFromValue(selection?.probeSerial);
+    }
+
+    _virtualProbeDescriptorFor(entry) {
+        const { slot, bridge, address = this.address } = entry;
+        if (!bridge?.boundPort || slot === null) return null;
         const activeBackend = this.probeConnectionService?.getBackendRouter?.()?.activeBackend?.();
         if (activeBackend && !activeBackend.facets?.debug?.usesOpenOcd) return null;
-        const endpoint = `127.0.0.1:${this.bridge.boundPort}`;
+        const endpoint = `127.0.0.1:${bridge.boundPort}`;
         return {
             probe: "cmsis-dap.cfg",
             bridgedTcp: true,
             backendKind: "tcp",
-            deviceId: `kittylink-slot-${this.slot}`,
-            cmsisDapTcp: { host: "127.0.0.1", port: this.bridge.boundPort, minTimeoutMs: 2000 },
+            deviceId: `kittylink-slot-${slot}`,
+            cmsisDapTcp: { host: "127.0.0.1", port: bridge.boundPort, minTimeoutMs: 2000 },
             selection: { probe: "script-default", transport: "script-default" },
             selectionIdentity: {
                 kind: "tcp",
                 endpoint,
-                profile: `kittylink:${this.address}:${this.slot}`,
+                profile: `kittylink:${address}:${slot}`,
                 anonymous: false
             },
             inventory: { available: true, devices: [] }
         };
     }
 
-    virtualProbeCard() {
-        const descriptor = this.virtualProbeDescriptor();
-        if (!descriptor || this.slot === null) return null;
+    virtualProbeDescriptor(request = {}) {
+        const entries = this._activeSlotEntries();
+        if (!entries.length) return null;
+        const selection =
+            request?.successfulConnection || this.probeConnectionService?.getSuccessfulConnection?.() || null;
+        const requestedSlot =
+            this._virtualSlotFromValue(request?.probeSerial) ??
+            this._virtualSlotFromValue(request?.deviceId) ??
+            this._virtualSlotFromValue(selection?.deviceId) ??
+            this._virtualSlotFromValue(selection?.probeSerial);
+        const entry =
+            (requestedSlot === null ? null : entries.find((item) => item.slot === requestedSlot)) ||
+            entries.find((item) => item.slot === this.slot);
+        return entry ? this._virtualProbeDescriptorFor(entry) : null;
+    }
+
+    _virtualProbeCardFor(entry, selectedSlot) {
+        const descriptor = this._virtualProbeDescriptorFor(entry);
+        if (!descriptor) return null;
+        const { slot: slotNumber, address = this.address, mode = this.connectionMode } = entry;
         const endpoint = `${descriptor.cmsisDapTcp.host}:${descriptor.cmsisDapTcp.port}`;
-        const slot = this.slots?.find?.((entry) => entry.slot === this.slot);
-        const slotLabel = `槽位 ${this.slot}${slot?.alias ? `（${slot.alias}）` : ""}`;
-        const local = this.connectionMode === "local";
+        const slot = this.slots?.find?.((candidate) => candidate.slot === slotNumber);
+        const slotLabel = `槽位 ${slotNumber}${slot?.alias ? `（${slot.alias}）` : ""}`;
+        const local = mode === "local";
+        const serial = `kittylink-slot-${slotNumber}`;
         return {
-            id: `kittylink:${this.address}:${this.slot}`,
+            id: `kittylink:${address}:${slotNumber}`,
             backendId: "openocd",
             family: "cmsis-dap",
             name: "KittyLink Virtual CMSIS-DAP",
             title: `KittyLink · ${slotLabel}`,
-            detail: local ? "本机发送端直连" : `远程 ${this.address}`,
-            tooltip: `KittyLink ${this.address} · ${slotLabel}\nCMSIS-DAP TCP ${endpoint}`,
-            serial: `kittylink-slot-${this.slot}`,
-            trustedSerial: "",
+            detail: local ? "本机发送端直连" : `远程 ${address}`,
+            tooltip: `KittyLink ${address} · ${slotLabel}\nCMSIS-DAP TCP ${endpoint}`,
+            serial,
+            trustedSerial: serial,
             defaultConfig: "cmsis-dap.cfg",
             matchesDebugger: true,
-            selected: true,
+            selected: selectedSlot === slotNumber,
             selectable: true,
             icon: "wireless"
         };
+    }
+
+    virtualProbeCards() {
+        const entries = this._activeSlotEntries();
+        const selectedSlot = this._selectedVirtualSlot() ?? this.slot;
+        return entries.map((entry) => this._virtualProbeCardFor(entry, selectedSlot)).filter(Boolean);
+    }
+
+    virtualProbeCard() {
+        return this.virtualProbeCards().find((card) => card.selected) || this.virtualProbeCards()[0] || null;
     }
 
     status() {
@@ -683,6 +749,13 @@ class KittyLinkService {
             localMode: this.connectionMode === "local",
             address: this.address,
             slot: this.slot,
+            activeSlots: this._activeSlotEntries().map((entry) => ({
+                slot: entry.slot,
+                bridgePort: entry.bridge.boundPort,
+                alias: this.slots.find((slot) => slot.slot === entry.slot)?.alias || "",
+                primary: entry.slot === this.slot
+            })),
+            connectingAll: this.connectingAll,
             bridgePort: this.bridge?.boundPort || 0,
             backendId: backend?.id || "",
             backendDisplayName: backend?.displayName || backend?.id || "",
@@ -1157,8 +1230,8 @@ class KittyLinkService {
         }
     }
 
-    _createDapBridge(connection, fallbackSlot = null) {
-        const currentSlot = () => (this.slot === null ? fallbackSlot : this.slot);
+    _createDapBridge(connection, fallbackSlot = null, { fixedSlot = false } = {}) {
+        const currentSlot = () => (fixedSlot ? fallbackSlot : this.slot === null ? fallbackSlot : this.slot);
         return new CmsisDapTcpBridge({
             transport: {
                 packetSize: KITTYLINK_MAX_DAP_PACKET,
@@ -1305,6 +1378,130 @@ class KittyLinkService {
         this.post?.({ type: "kittyLinkError", message });
         this._postStatus();
         this.onConnectionChanged?.();
+    }
+
+    _ownsSlot(slotNumber) {
+        return this.slot === slotNumber || this.extraSessions?.has?.(slotNumber) === true;
+    }
+
+    async _openStoredGatewayConnection() {
+        if (this.connectionMode === "local") {
+            const admin = await this._connectLocalAdmin({ start: false, promptPairing: false });
+            if (!admin) throw frameError("电脑 A 的本机 KittyLink 网关未运行", "KITTYLINK_DISCONNECTED");
+            return {
+                connection: admin.connection,
+                address: admin.address,
+                hello: admin.hello,
+                mode: "local"
+            };
+        }
+        const parsed = parseGatewayAddress(this.address);
+        const connection = await KittyLinkConnection.connect(parsed.host, parsed.port);
+        let hello;
+        try {
+            hello = await connection.hello({ token: this._tokens()[this.address] || "" });
+        } catch (error) {
+            connection.close();
+            throw frameError(
+                `无法使用已保存令牌打开槽位连接，请先重新登录 ${this.address}`,
+                error.code || "KITTYLINK_AUTH"
+            );
+        }
+        if (hello?.token) await this._saveToken(this.address, hello.token);
+        return { connection, address: this.address, hello, mode: "remote" };
+    }
+
+    async _connectExtraSlot(slotNumber) {
+        const opened = await this._openStoredGatewayConnection();
+        const { connection, address, mode } = opened;
+        let bridge;
+        try {
+            const lease = await connection.lease(slotNumber, { wait: false });
+            if (lease.waiting) throw frameError(`槽位 ${slotNumber} 正在等待其他电脑让出`, "KITTYLINK_BUSY");
+            bridge = this._createDapBridge(connection, slotNumber, { fixedSlot: true });
+            await bridge.start();
+        } catch (error) {
+            await connection.release(slotNumber).catch(() => {});
+            if (bridge) await bridge.stop().catch(() => {});
+            connection.close();
+            throw error;
+        }
+        const session = {
+            slot: slotNumber,
+            connection,
+            bridge,
+            address,
+            mode
+        };
+        this.extraSessions ||= new Map();
+        this.extraSessions.set(slotNumber, session);
+        return session;
+    }
+
+    async connectAllOnlineInteractive() {
+        if (this.connectingAll) return this._activeSlotEntries().map((entry) => entry.slot);
+        if (!this.connection || this.slot === null) {
+            throw frameError("请先连接一个接收端，再点击“连接全部在线”", "KITTYLINK_DISCONNECTED");
+        }
+        await this.refreshSlots({ quiet: true });
+        const candidates = this.slots.filter(
+            (slot) =>
+                slot.online === true && slot.scanVerified !== false && slot.busy !== true && !this._ownsSlot(slot.slot)
+        );
+        if (!candidates.length) {
+            this.vscode.window.showInformationMessage("没有其他可同时连接的在线接收端");
+            return this._activeSlotEntries().map((entry) => entry.slot);
+        }
+        this.connectingAll = true;
+        this._postStatus();
+        const added = [];
+        const skipped = [];
+        try {
+            for (const slot of candidates) {
+                try {
+                    await this._connectExtraSlot(slot.slot);
+                    added.push(slot.slot);
+                } catch (error) {
+                    skipped.push(slot.slot);
+                    this.output.appendLine(`KittyLink extra slot ${slot.slot} failed: ${error.message}`);
+                }
+            }
+        } finally {
+            this.connectingAll = false;
+        }
+        const active = new Set(this._activeSlotEntries().map((entry) => entry.slot));
+        this._setSlots(this.slots.map((slot) => (active.has(slot.slot) ? { ...slot, busy: true } : slot)));
+        this.onConnectionChanged?.();
+        if (added.length) {
+            this.vscode.window.showInformationMessage(
+                `KittyLink 已同时连接槽位 ${[...active].sort((a, b) => a - b).join("、")}`
+            );
+        }
+        if (skipped.length) {
+            this.vscode.window.showWarningMessage(
+                `槽位 ${skipped.join("、")} 暂时无法同时连接，可能被其他电脑占用或已离线`
+            );
+        }
+        return [...active].sort((left, right) => left - right);
+    }
+
+    async disconnectSlot(slotNumber) {
+        const extra = this.extraSessions?.get?.(slotNumber);
+        if (!extra) {
+            if (this.slot === slotNumber || this.queuedSlot === slotNumber) {
+                await this.disconnect();
+                return true;
+            }
+            return false;
+        }
+        this.extraSessions.delete(slotNumber);
+        await extra.bridge.stop().catch(() => {});
+        await extra.connection.release(slotNumber).catch(() => {});
+        extra.connection.close();
+        this._setSlots(this.slots.map((slot) => (slot.slot === slotNumber ? { ...slot, busy: false } : slot)));
+        this.onConnectionChanged?.();
+        this.vscode.window.showInformationMessage(`KittyLink 已让出附加槽位 ${slotNumber}`);
+        return true;
     }
 
     async _reuseConnectionForSlot(slotNumber) {
@@ -1549,6 +1746,10 @@ class KittyLinkService {
         const queuedSlot = Number.isInteger(this.queuedSlot) ? this.queuedSlot : null;
         const slot = activeSlot ?? queuedSlot;
         const wasQueued = queuedSlot !== null;
+        const extras = [...(this.extraSessions?.values?.() || [])];
+        const extraSlots = new Set(extras.map((session) => session.slot));
+        this.extraSessions?.clear?.();
+        this.connectingAll = false;
         this._cancelQueueWait();
         this._dapInFlight = 0;
         this._lastDapAt = 0;
@@ -1559,6 +1760,11 @@ class KittyLinkService {
         this.slot = null;
         this.address = "";
         this.connectionMode = "";
+        for (const extra of extras) {
+            await extra.bridge.stop().catch(() => {});
+            await extra.connection.release(extra.slot).catch(() => {});
+            extra.connection.close();
+        }
         if (bridge) await bridge.stop().catch(() => {});
         if (connection) {
             if (slot !== null) await connection.release(slot).catch(() => {});
@@ -1574,7 +1780,9 @@ class KittyLinkService {
             );
         }
         this._setSlots(
-            this.slots.map((entry) => (!wasQueued && entry.slot === slot ? { ...entry, busy: false } : entry))
+            this.slots.map((entry) =>
+                extraSlots.has(entry.slot) || (!wasQueued && entry.slot === slot) ? { ...entry, busy: false } : entry
+            )
         );
         this.onConnectionChanged?.();
     }

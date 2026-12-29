@@ -237,7 +237,7 @@ const TOOLS = [
         toolset: "core",
         title: "List debug probes",
         description:
-            "List attached USB debug probes with serials and driver state (plus discovered network/serial endpoints when configured); the workspace's probe has selected: true.",
+            "List attached USB debug probes plus KittyLink virtual probes (serial kittylink-slot-N) when multiple receiver slots are connected; the workspace's probe has selected: true.",
         methods: ["probe.list"],
         inputSchema: object({
             family: str("Probe family filter, e.g. stlink, jlink, cmsis-dap; default all"),
@@ -255,7 +255,7 @@ const TOOLS = [
         toolset: "core",
         title: "Select a connected debug probe",
         description:
-            "Set the workspace's probe to the device the user chose. Get its exact id from probe_list. Stop active debug and sampling sessions before changing the selection.",
+            "Set the workspace's probe to the device the user chose. For KittyLink, select each kittylink-slot-N virtual probe to read that receiver without disconnecting the other active slots. Stop active debug and sampling sessions before changing the selection.",
         methods: ["probe.select"],
         inputSchema: object({ deviceId: str("Exact device id from probe_list", { minLength: 1, maxLength: 512 }) }, [
             "deviceId"
@@ -482,7 +482,7 @@ const TOOLS = [
         toolset: "core",
         title: "Read variables once",
         description:
-            "Read global variables from the latest ELF/DWARF, reusing live sampling or briefly connecting. Types come from DWARF unless given.",
+            "Read global variables from the latest ELF/DWARF on the selected probe, reusing live sampling or briefly connecting. For multiple KittyLink receivers, call probe_select with each kittylink-slot-N device first.",
         methods: ["variables.read"],
         hardware: true,
         inputSchema: object({ variables }, ["variables"]),
