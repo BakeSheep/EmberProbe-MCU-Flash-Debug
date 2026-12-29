@@ -75,7 +75,12 @@ const { scenario } = require("./helpers/scenario");
         "debug.control": "_debugControlService.control",
         "debug.select": "_selectDebugSession",
         "debug.breakpoints.list": "_debugControlService.listBreakpoints",
-        "debug.breakpoints.update": "_debugControlService.updateBreakpoints"
+        "debug.breakpoints.update": "_debugControlService.updateBreakpoints",
+        "uart.status": "_kittyLinkService.uartStatusSnapshot",
+        "uart.configure": "_kittyLinkService.setUartConfig",
+        "uart.read": "_kittyLinkService.uartRead",
+        "uart.write": "_kittyLinkService.uartWrite",
+        "uart.close": "_kittyLinkService.uartClose"
     };
     for (const [method, target] of Object.entries(expected)) {
         calls.length = 0;
@@ -149,7 +154,12 @@ const { scenario } = require("./helpers/scenario");
             "rtt.start",
             "rtt.stop",
             "rtt.write",
-            "rtt.input.permission"
+            "rtt.input.permission",
+            "uart.status",
+            "uart.configure",
+            "uart.read",
+            "uart.write",
+            "uart.close"
         ])
     );
     // Data breakpoints go to the sidebar's watchpoint group in the built-in debugger, not to VS Code breakpoints;

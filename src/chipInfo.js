@@ -11,21 +11,12 @@ async function readChipInfo(vscode, options, onProgress) {
     report({ stage: "start", message: "正在读取芯片信息…" });
     let execution;
     try {
-        execution = await runOpenOcdOnce({
+        execution = await (options.run || runOpenOcdOnce)({
+            ...options,
             executable: options.executable,
             probe: options.probe,
             target: options.target,
             transport: options.transport,
-            probeSerial: options.probeSerial,
-            adapterSerial: options.adapterSerial,
-            adapterBackend: options.adapterBackend,
-            cmsisDapQuirk: options.cmsisDapQuirk,
-            dapPowerDownOnExit: options.dapPowerDownOnExit,
-            openocdFlashPreset: options.openocdFlashPreset,
-            targetCheck: options.targetCheck,
-            adapterSpeedKhz: options.adapterSpeedKhz,
-            inventory: options.inventory,
-            cwd: options.cwd,
             timeoutMs: 15000,
             waitForCloseOnTimeout: true,
             buildCommands: () => cmds,
@@ -67,20 +58,11 @@ async function controlTarget(options, action) {
         'if {$_ep_rc} { echo "EP_CONTROL_ERROR $_ep_msg" } else { echo "EP_CONTROL_OK $_ep_state" }';
     let outcome = null;
     const execution = await (options.run || runOpenOcdOnce)({
+        ...options,
         executable: options.executable,
         probe: options.probe,
         target: options.target,
         transport: options.transport,
-        probeSerial: options.probeSerial,
-        adapterSerial: options.adapterSerial,
-        adapterBackend: options.adapterBackend,
-        cmsisDapQuirk: options.cmsisDapQuirk,
-        dapPowerDownOnExit: options.dapPowerDownOnExit,
-        openocdFlashPreset: options.openocdFlashPreset,
-        targetCheck: options.targetCheck,
-        adapterSpeedKhz: options.adapterSpeedKhz,
-        inventory: options.inventory,
-        cwd: options.cwd,
         timeoutMs: 15000,
         waitForCloseOnTimeout: true,
         buildCommands: () => ["init", script, "shutdown"],

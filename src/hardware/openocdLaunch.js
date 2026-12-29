@@ -191,6 +191,10 @@ function isVerifiedBridgedTcp(connection = {}, launch = null) {
         return false;
     }
     if (!tcp) return false;
+    // KittyLink and other in-process bridges attach an explicit CMSIS-DAP TCP backend to the
+    // stock cmsis-dap.cfg interface script. The marker is internal rather than a user setting.
+    if (connection.bridgedTcp === true) return true;
+    if (connection.adapterBackend === "tcp") return true;
     const probePath = String(launch?.probePath || connection.probe || "").replace(/\\/g, "/");
     if (probePath) return isTcpInterfacePath(probePath);
     const family = probeFamily(connection);
@@ -225,6 +229,7 @@ function buildOpenOcdConfigArgs(launch, transport = "auto", connection = {}) {
     const cmsisDapTcp = normalizeCmsisDapTcp(connection.cmsisDapTcp);
     const resetConfig = normalizeResetConfig(connection.resetConfig);
     const verifiedBridgedTcp = Boolean(cmsisDapTcp) && isVerifiedBridgedTcp(connection, launch);
+    const explicitTcpBackend = connection.bridgedTcp === true || connection.adapterBackend === "tcp";
     return [
         "-s",
         launch.scriptsRoot,
@@ -232,6 +237,7 @@ function buildOpenOcdConfigArgs(launch, transport = "auto", connection = {}) {
         launch.probePath,
         ...(verifiedBridgedTcp
             ? [
+                  ...(explicitTcpBackend ? ["-c", "cmsis-dap backend tcp"] : []),
                   "-c",
                   `cmsis-dap tcp host ${cmsisDapTcp.host}`,
                   "-c",

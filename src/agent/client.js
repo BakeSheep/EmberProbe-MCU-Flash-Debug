@@ -888,6 +888,7 @@ const OBSERVATION_METHODS = new Set([
     "sampling.status",
     "rtt.status",
     "rtt.read",
+    "uart.status",
     "rtt.input.permission",
     "deployment.plan",
     "flash.permission",
@@ -920,6 +921,10 @@ const STATUS_QUERY_FOR = {
     "rtt.configure": "rtt.status",
     "rtt.record": "rtt.status",
     "rtt.write": "rtt.read",
+    "uart.configure": "uart.status",
+    "uart.close": "uart.status",
+    "uart.read": "uart.status",
+    "uart.write": "uart.status",
     "chip.read": "probe.list",
     "fault.read": "probe.list",
     "peripherals.read": "probe.list",
@@ -1123,6 +1128,7 @@ function send(located, channel, method, params, budget, signal) {
 function requestBudget(method, timeoutMs) {
     let defaultMs = DRIVER_SETUP_METHODS.has(method) ? 360000 : 20000;
     if (method === "config.set") defaultMs = 120000;
+    if (method === "uart.read") defaultMs = 40000;
     if (method === "debug.start") defaultMs += DEFAULT_IMAGE_START_AND_STATE_TIMEOUT_MS;
     return Math.max(1000, Math.min(2147483647, Number(timeoutMs) || defaultMs));
 }

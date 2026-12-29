@@ -215,21 +215,22 @@ try {
         "the driver control is no longer part of Select debugger"
     );
     assert.strictEqual(section.tagName, "DETAILS");
-    assert(section.classList.contains("config-more"), "the probe list folds like Other configuration");
-    assert.strictEqual(section.nextElementSibling?.id, "otherConfig", "the probe list sits above Other configuration");
-    assert.strictEqual(section.open, false);
+    assert(section.classList.contains("probe-config-card"), "the probe list has its own configuration card");
+    assert.strictEqual(section.nextElementSibling?.id, "kittyLinkSection");
+    assert.strictEqual(section.open, true);
     const summary = section.querySelector("summary");
     assert.deepStrictEqual(
         [...summary.querySelectorAll(".probe-more-button")],
         [auto, refresh],
         "Auto sits left of rescan in the summary"
     );
-    assert.strictEqual(summary.textContent, "已连接调试器自动", "the summary carries no other text");
-    // An operation that cannot choose a probe opens the list, and the configuration section holding it.
+    assert.strictEqual(summary.textContent, "调试器配置自动", "the summary carries no other text");
+    // An operation that cannot choose a probe opens the standalone debugger configuration card.
     const configSection = doc.getElementById("mcuConfigSection");
     configSection.open = false;
+    section.open = false;
     jlinkSidebar.send({ type: "revealConnectedProbes" });
-    assert.deepStrictEqual([configSection.open, section.open], [true, true]);
+    assert.deepStrictEqual([configSection.open, section.open], [false, true]);
     section.open = false;
     assert.strictEqual(doc.getElementById("probeActiveConnection"), null);
     assert.strictEqual(doc.querySelector('[data-command="mcu-vscode.configureProbeConnection"]'), null);

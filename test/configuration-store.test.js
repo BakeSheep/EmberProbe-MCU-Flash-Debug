@@ -24,7 +24,7 @@ scenario("Expose grouped bilingual settings without removed configuration keys",
     );
     assert.deepStrictEqual(
         groups.map((group) => Object.keys(group.properties).length),
-        [7, 9, 20, 15, 3, 2]
+        [9, 9, 20, 15, 3, 2]
     );
     for (const key of ["openocdPath", "gdbPath", "objdumpPath", "cubemxPath", "cubemx2Path"])
         assert.ok(groups[0].properties[`emberprobe.${key}`], `${key} belongs with tools and paths`);
@@ -45,7 +45,7 @@ scenario("Expose grouped bilingual settings without removed configuration keys",
     );
     const entries = groups.flatMap((group) => Object.entries(group.properties));
     const keys = entries.map(([key]) => key);
-    assert.strictEqual(keys.length, 56);
+    assert.strictEqual(keys.length, 58);
     assert.strictEqual(groups[5].properties["emberprobe.trustedExternalFlash"].scope, "machine");
     const keepAlive = groups[2].properties["emberprobe.nearDap.flashKeepAliveMs"];
     assert.deepStrictEqual([keepAlive.minimum, keepAlive.default, keepAlive.maximum], [0, 30000, 120000]);

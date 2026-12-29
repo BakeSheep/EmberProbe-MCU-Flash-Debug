@@ -86,6 +86,7 @@ const TEST_GROUPS = Object.freeze({
         "java-properties.test.js",
         "jlink-driver-choice.test.js",
         "jlink-probe-ready.test.js",
+        "kitty-link.test.js",
         "large-object-read-budget.test.js",
         "layered-sampling.test.js",
         "layout-expansion-host.test.js",

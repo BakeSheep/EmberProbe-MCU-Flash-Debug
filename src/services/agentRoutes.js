@@ -270,7 +270,12 @@ function createAgentRoutes(host, probes = listProbes) {
             if (params?.type !== "data") return host._debugControlService.updateBreakpoints(params || {});
             if (!externalDebug()) host._samplingConfiguration?.assertAvailable("dataBreakpoints");
             return dataBreakpoints().update(params);
-        }
+        },
+        "uart.status": () => host._kittyLinkService.uartStatusSnapshot(),
+        "uart.configure": (params) => host._kittyLinkService.setUartConfig(params || {}),
+        "uart.read": (params) => host._kittyLinkService.uartRead(params || {}),
+        "uart.write": (params) => host._kittyLinkService.uartWrite(params || {}),
+        "uart.close": () => host._kittyLinkService.uartClose()
     };
     for (const [method, feature] of Object.entries(FEATURES)) {
         const handle = routes[method];

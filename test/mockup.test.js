@@ -1638,7 +1638,7 @@ async function testDefaultFlashAndDebug() {
         click("download");
         assert.equal(sideMessages.findLast((message) => message.type === "commandError").cmd, "mcu-vscode.download");
         assert.match(sidebar.document.getElementById("noticeFlash").textContent, /固件下载失败.+未检测到调试器/s);
-        assert.equal(sidebar.document.getElementById("mcuConfigSection").open, true);
+        assert.equal(sidebar.document.getElementById("mcuConfigSection").open, false);
         assert.equal(sidebar.document.getElementById("probeConfig").open, true);
         assert.ok(doc.getElementById("terminalSessions").hidden);
         [...sidebar.document.querySelectorAll("#connectedProbeList [data-device-id]")]

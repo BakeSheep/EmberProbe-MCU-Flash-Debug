@@ -81,6 +81,8 @@ function initCheck({ host, post, vscode, view }) {
         post({ type: "openocdStatus", ...host._openOcdStatusService.status });
     host.refreshOpenOcdStatus(false);
     if (host._lastAgentAccess) post({ type: "agentAccess", ...host._lastAgentAccess });
+    if (host._kittyLinkService) post({ type: "kittyLinkStatus", ...host._kittyLinkService.status() });
+    void host._kittyLinkService?.refreshSlots?.({ quiet: true }).catch(() => {});
 }
 
 // Requests of the peripheral view, each answered with its result message.
@@ -234,6 +236,64 @@ async function writeVariable(page, message) {
 const SIDEBAR_ROUTES = {
     ...SHARED_ROUTES,
     getAgentPermissions: ({ host, post }) => post(host._agentPermissions.status()),
+    refreshKittyLinkStatus: async ({ host, post }) => {
+        await host._kittyLinkService?.refreshSlots?.({ quiet: false });
+        post({ type: "kittyLinkStatus", ...host._kittyLinkService?.status?.() });
+    },
+    kittyLinkConnectSlot: async ({ host, post }, message) => {
+        const slot = Number(message.slot);
+        try {
+            await host._kittyLinkService.connectInteractive({ slot });
+        } catch (error) {
+            post({ type: "kittyLinkError", message: error.message || String(error) });
+        }
+    },
+    kittyLinkConnectRemote: async ({ host, post }) => {
+        try {
+            await host._kittyLinkService.connectInteractive({ remote: true });
+        } catch (error) {
+            post({ type: "kittyLinkError", message: error.message || String(error) });
+        }
+    },
+    kittyLinkDisconnect: async ({ host, post }) => {
+        await host._kittyLinkService.disconnect().catch(() => {});
+        post({ type: "kittyLinkStatus", ...host._kittyLinkService.status() });
+    },
+    kittyLinkCopyAddress: async ({ vscode }, message) => {
+        const address = String(message.address || "").trim();
+        if (address) await vscode.env.clipboard.writeText(address);
+    },
+    kittyLinkLoginGateway: async ({ host, post }) => {
+        try {
+            await host._kittyLinkService.connectInteractive({ authenticateOnly: true, remote: true });
+        } catch (error) {
+            post({ type: "kittyLinkError", message: error.message || String(error) });
+        }
+    },
+    kittyLinkSetPairingCode: async ({ host, post }, message) => {
+        try {
+            await host._kittyLinkService.setFixedPairingCode(message.code);
+            post({ type: "kittyLinkStatus", ...host._kittyLinkService.status() });
+        } catch (error) {
+            post({
+                type: "commandError",
+                cmd: "emberprobe.kittyLink.setPairingCode",
+                error: error.message || String(error)
+            });
+        }
+    },
+    kittyLinkRevokeTrustedClients: async ({ host, post }) => {
+        try {
+            await host._kittyLinkService.revokeTrustedClientsInteractive();
+            post({ type: "kittyLinkStatus", ...host._kittyLinkService.status() });
+        } catch (error) {
+            post({
+                type: "commandError",
+                cmd: "emberprobe.kittyLink.revokeTrustedClients",
+                error: error.message || String(error)
+            });
+        }
+    },
     setAgentFullAccess: async ({ host, post }, message) => {
         try {
             post(await host._agentPermissions.setEnabled(message.enabled));

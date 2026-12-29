@@ -274,6 +274,75 @@ const TOOLS = [
         request: (args) => ({ method: "probe.scan.targets", params: args, timeoutMs: 60000 })
     },
     {
+        name: "uart_status",
+        toolset: "core",
+        title: "Read KittyLink target UART status",
+        description:
+            "Read the KittyLink virtual COM port, internal COM bridge, local UART TCP endpoint, baud settings, counters and whether UART is waiting for a flash/debug/sampling operation to finish.",
+        methods: ["uart.status"],
+        inputSchema: object(),
+        request: () => ({ method: "uart.status" })
+    },
+    {
+        name: "uart_configure",
+        toolset: "core",
+        title: "Configure KittyLink target UART",
+        description:
+            "Set the target UART line parameters on the connected KittyLink receiver. UART traffic automatically waits while another operation owns the probe.",
+        methods: ["uart.configure"],
+        hardware: true,
+        inputSchema: object({
+            baud: int("Target baud rate", 300, 10000000),
+            dataBits: int("Data bits", 5, 8),
+            parity: str("Parity", { enum: ["none", "odd", "even"] }),
+            stopBits: int("Stop bits", 1, 2)
+        }),
+        request: (args) => ({ method: "uart.configure", params: args })
+    },
+    {
+        name: "uart_read",
+        toolset: "core",
+        title: "Read target UART data",
+        description:
+            "Read real-time bytes from the connected KittyLink receiver's target UART or virtual COM stream. Returns empty data when timeoutMs elapses; a flash/debug/sampling operation pauses UART without interrupting it.",
+        methods: ["uart.read"],
+        hardware: true,
+        inputSchema: object({
+            maxBytes: int("Maximum bytes to return", 1, 65536),
+            timeoutMs: int("Wait for data up to this many milliseconds", 0, 30000),
+            encoding: str("Data format", { enum: ["utf8", "hex", "base64"] })
+        }),
+        request: (args) => ({ method: "uart.read", params: args, timeoutMs: 40000 })
+    },
+    {
+        name: "uart_write",
+        toolset: "core",
+        title: "Write target UART data",
+        description:
+            "Queue bytes for the connected KittyLink receiver's target UART. Keep writes small and use uart_read to observe the response.",
+        methods: ["uart.write"],
+        hardware: true,
+        mutates: true,
+        inputSchema: object(
+            {
+                data: str("Data to send", { maxLength: 8192 }),
+                encoding: str("Input encoding", { enum: ["utf8", "hex", "base64"] })
+            },
+            ["data"]
+        ),
+        request: (args) => ({ method: "uart.write", params: args })
+    },
+    {
+        name: "uart_close",
+        toolset: "core",
+        title: "Close KittyLink target UART",
+        description: "Close the KittyLink target UART session and stop its background polling.",
+        methods: ["uart.close"],
+        mutates: true,
+        inputSchema: object(),
+        request: () => ({ method: "uart.close" })
+    },
+    {
         name: "chip_read",
         toolset: "core",
         title: "Read chip identity",

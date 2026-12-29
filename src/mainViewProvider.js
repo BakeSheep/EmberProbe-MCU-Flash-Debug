@@ -204,6 +204,7 @@ class MainViewProvider {
         this._configurationStore = services.configurationStore;
         this._probeDriverService = services.probeDriverService;
         this._probeConnectionService = services.probeConnectionService;
+        this._kittyLinkService = services.kittyLinkService;
         this._nativeSamplingService = services.nativeSamplingService;
         this._samplingConfiguration = services.samplingConfiguration;
         this._cubemxFirmware = services.cubemxFirmware;
@@ -445,6 +446,26 @@ class MainViewProvider {
         };
         // Select MCU target
         this.commandHandlers["mcu-vscode.selectBackend"] = () => this._samplingConfiguration.selectBackend();
+        this.commandHandlers["emberprobe.kittyLink.startGateway"] = () =>
+            this._kittyLinkService.startGatewayInteractive();
+        this.commandHandlers["emberprobe.kittyLink.stopGateway"] = () => this._kittyLinkService.stopGateway();
+        this.commandHandlers["emberprobe.kittyLink.setPairingCode"] = () =>
+            this._kittyLinkService.setFixedPairingCodeInteractive();
+        this.commandHandlers["emberprobe.kittyLink.revokeTrustedClients"] = () =>
+            this._kittyLinkService.revokeTrustedClientsInteractive();
+        this.commandHandlers["emberprobe.kittyLink.addReceiver"] = () =>
+            this._kittyLinkService.addReceiverInteractive();
+        this.commandHandlers["emberprobe.kittyLink.renameReceiver"] = () =>
+            this._kittyLinkService.renameReceiverInteractive();
+        this.commandHandlers["emberprobe.kittyLink.clearReceiver"] = () =>
+            this._kittyLinkService.clearReceiverInteractive();
+        this.commandHandlers["emberprobe.kittyLink.connect"] = () => this._kittyLinkService.connectInteractive();
+        this.commandHandlers["emberprobe.kittyLink.disconnect"] = () => this._kittyLinkService.disconnect();
+        this.commandHandlers["emberprobe.kittyLink.virtualCom"] = () =>
+            this._kittyLinkService.configureVirtualComInteractive();
+        this.commandHandlers["emberprobe.kittyLink.configureUart"] = () =>
+            this._kittyLinkService.configureUartInteractive();
+        this.commandHandlers["emberprobe.kittyLink.status"] = () => this._kittyLinkService.status();
         this.commandHandlers["mcu-vscode.switchToOpenOcd"] = () => this._samplingConfiguration.selectBackend("openocd");
         this.commandHandlers["mcu-vscode.selectProbeRsChip"] = () => this._samplingConfiguration.selectChip();
         this.commandHandlers["mcu-vscode.configureTransport"] = async () => {
@@ -1258,6 +1279,7 @@ class MainViewProvider {
             await this._samplingArchive.dispose();
             await this._chartHistory?.dispose();
             this._sampling.dispose();
+            await this._kittyLinkService?.shutdown().catch(() => {});
             this._probeConnectionService?.dispose();
             this.disposeDebugBridge();
             await this._agentService.dispose().catch(() => {});

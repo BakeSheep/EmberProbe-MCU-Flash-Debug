@@ -2,7 +2,7 @@
   "name": "emberprobe",
   "displayName": "EmberProbe - MCU Flash & Debug",
   "description": "Agent友好的现代化Cortex-M与RISC-V调试插件",
-  "version": "0.9.8",
+  "version": "0.9.14",
   "publisher": "BakeSheep",
   "repository": {
     "type": "git",
@@ -167,6 +167,54 @@
         "title": "EmberProbe: 检查 OpenOCD 环境"
       },
       {
+        "command": "emberprobe.kittyLink.startGateway",
+        "title": "KittyLink: 启动主机网关"
+      },
+      {
+        "command": "emberprobe.kittyLink.stopGateway",
+        "title": "KittyLink: 停止主机网关"
+      },
+      {
+        "command": "emberprobe.kittyLink.setPairingCode",
+        "title": "KittyLink: 设置固定配对码"
+      },
+      {
+        "command": "emberprobe.kittyLink.revokeTrustedClients",
+        "title": "KittyLink: 清除已授权电脑"
+      },
+      {
+        "command": "emberprobe.kittyLink.connect",
+        "title": "KittyLink: 连接接收端"
+      },
+      {
+        "command": "emberprobe.kittyLink.addReceiver",
+        "title": "KittyLink: 添加接收端"
+      },
+      {
+        "command": "emberprobe.kittyLink.renameReceiver",
+        "title": "KittyLink: 重命名接收端"
+      },
+      {
+        "command": "emberprobe.kittyLink.clearReceiver",
+        "title": "KittyLink: 清除接收端配对"
+      },
+      {
+        "command": "emberprobe.kittyLink.disconnect",
+        "title": "KittyLink: 断开接收端"
+      },
+      {
+        "command": "emberprobe.kittyLink.virtualCom",
+        "title": "KittyLink: 安装/配置虚拟串口"
+      },
+      {
+        "command": "emberprobe.kittyLink.configureUart",
+        "title": "KittyLink: 配置目标串口"
+      },
+      {
+        "command": "emberprobe.kittyLink.status",
+        "title": "KittyLink: 查看状态"
+      },
+      {
         "command": "mcu-vscode.installMcpServer",
         "title": "EmberProbe: 安装 MCP 服务器到客户端"
       },
@@ -293,6 +341,18 @@
             "scope": "machine",
             "description": "STM32CubeMX2 启动器路径。在用户设置中配置，本机所有工作区共享；留空时依次通过官方 Cube 注册信息或 Cube CLI、安装目录、PATH 和 Windows 快捷方式检测。 / STM32CubeMX2 launcher path. Configure in User settings for all workspaces on this machine; leave empty to detect via official Cube registration or Cube CLI, then installation directories, PATH and Windows shortcuts.",
             "order": 7
+          },
+          "emberprobe.kittyLink.gatewayPath": {
+            "type": "string",
+            "default": "",
+            "description": "KittyLink 主机网关 xrdap-gateway 可执行文件路径。留空使用随扩展打包的程序或 PATH。 / Path to the KittyLink xrdap-gateway executable. Empty uses the bundled helper or PATH.",
+            "order": 44
+          },
+          "emberprobe.kittyLink.listen": {
+            "type": "string",
+            "default": "0.0.0.0:8765",
+            "description": "KittyLink 主机网关监听地址，局域网电脑 B、C 将连接此端口。 / Listen address for the KittyLink gateway on computer A.",
+            "order": 45
           }
         }
       },
@@ -1557,6 +1617,7 @@
     "scripts/probe-rs-targets.js",
     "resources/driver-helper/win32-x64/*",
     "resources/xrdap/**/*",
+    "resources/kittylink/**/*",
     "media/**/*",
     "README.md",
     "README_EN.md",

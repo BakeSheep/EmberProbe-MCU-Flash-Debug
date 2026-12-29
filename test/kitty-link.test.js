@@ -1,0 +1,959 @@
+"use strict";
+
+const assert = require("assert");
+const net = require("net");
+const {
+    FRAME,
+    KittyLinkConnection,
+    encodeFrame,
+    nextEmptySlot,
+    parseGatewayAddress,
+    KittyLinkService
+} = require("../src/services/kittyLinkService");
+const { buildOpenOcdConfigArgs, isVerifiedBridgedTcp } = require("../src/hardware/openocdLaunch");
+const { ProbeConnectionService } = require("../src/services/probeConnectionService");
+const { getModernWebviewContent } = require("../src/modernView");
+const { render } = require("./helpers/render-webview");
+const { diagnoseOpenOcdFailure } = require("../src/hardware/openocdDiagnostics");
+const { ConnectedProbes } = require("../src/services/connectedProbes");
+const { readChipInfo, controlTarget } = require("../src/chipInfo");
+const { readFaultInfo } = require("../src/faultInfo");
+const { createOpenOcdDiscoveryFacet } = require("../src/backends/openocd");
+const { prepareOpenOcdDeploymentIdentity } = require("../src/backends/openocd/deployment");
+const { assertDeploymentIdentity } = require("../src/services/flashService");
+const { CACHE_KEYS } = require("../src/cacheKeys");
+const {
+    CmsisDapTcpBridge,
+    encodeTcpDapPacket,
+    TCP_REQ_TYPE,
+    TCP_RSP_TYPE,
+    TCP_SIGNATURE
+} = require("../src/hardware/cmsisDapTcpBridge");
+const {
+    BufferQueue,
+    KittyLinkUartSession,
+    encodeConfigRequest,
+    encodeExchangeRequest,
+    normalizeUartConfig,
+    parseExchangeReply
+} = require("../src/services/kittyLinkUartService");
+
+function readFrames(state) {
+    const frames = [];
+    while (state.buffer.length >= 9) {
+        if (state.buffer.subarray(0, 4).toString("ascii") !== "KLY1") throw new Error("bad signature");
+        const type = state.buffer[4];
+        const length = state.buffer.readUInt32LE(5);
+        if (state.buffer.length < 9 + length) break;
+        frames.push({ type, payload: state.buffer.subarray(9, 9 + length) });
+        state.buffer = state.buffer.subarray(9 + length);
+    }
+    return frames;
+}
+
+async function withFakeGateway(run, options = {}) {
+    const sockets = new Set();
+    const metrics = options.metrics || {};
+    metrics.helloRequests ||= [];
+    metrics.slotsQueries = 0;
+    metrics.pingQueries = 0;
+    const listedSlots = options.slots || [{ slot: 2, valid: true, online: true, alias: "motor", busy: false }];
+    const helloSlots = options.helloSlots || [];
+    const server = net.createServer((socket) => {
+        sockets.add(socket);
+        const state = { buffer: Buffer.alloc(0) };
+        socket.on("data", (chunk) => {
+            state.buffer = Buffer.concat([state.buffer, chunk]);
+            for (const frame of readFrames(state)) {
+                let responseType;
+                let payload;
+                if (frame.type === FRAME.HELLO) {
+                    const request = JSON.parse(frame.payload.toString("utf8"));
+                    metrics.helloRequests.push(request);
+                    responseType = FRAME.HELLO_RESPONSE;
+                    const accepted = !options.pairingCode || request.pairing_code === options.pairingCode;
+                    payload = Buffer.from(
+                        JSON.stringify(
+                            accepted
+                                ? {
+                                      ok: true,
+                                      token: "issued-token",
+                                      client_id: 7,
+                                      slots: helloSlots
+                                  }
+                                : { ok: false, error: "pairing code required", slots: [] }
+                        )
+                    );
+                } else if (frame.type === FRAME.LEASE) {
+                    responseType = FRAME.LEASE_RESPONSE;
+                    payload = Buffer.from(JSON.stringify({ ok: true, slot: JSON.parse(frame.payload).slot }));
+                } else if (frame.type === FRAME.RELEASE) {
+                    responseType = FRAME.RELEASE_RESPONSE;
+                    payload = Buffer.from(JSON.stringify({ ok: true, slot: JSON.parse(frame.payload).slot }));
+                } else if (frame.type === FRAME.SLOTS) {
+                    metrics.slotsQueries += 1;
+                    responseType = FRAME.SLOTS_RESPONSE;
+                    payload = Buffer.from(
+                        JSON.stringify({
+                            ok: true,
+                            slots: listedSlots
+                        })
+                    );
+                } else if (frame.type === FRAME.MANAGE) {
+                    responseType = FRAME.MANAGE_RESPONSE;
+                    payload = Buffer.from(JSON.stringify({ ok: true }));
+                } else if (frame.type === FRAME.DAP) {
+                    responseType = FRAME.DAP_RESPONSE;
+                    const dap = frame.payload.subarray(1);
+                    payload =
+                        dap.length === 2 && dap[0] === 0x00 && dap[1] === 0xff
+                            ? Buffer.from([0, 0, 2, 0, 4])
+                            : Buffer.concat([Buffer.from([0]), dap]);
+                } else if (frame.type === FRAME.PING) {
+                    metrics.pingQueries += 1;
+                    responseType = FRAME.PING_RESPONSE;
+                    payload = Buffer.from(JSON.stringify({ ok: true, version: 1 }));
+                } else if (frame.type === FRAME.UART) {
+                    responseType = FRAME.UART_RESPONSE;
+                    payload = Buffer.concat([Buffer.from([0, 0, 0, 0x88, 0x02, 0, 0, 2, 0, 0x4f, 0x4b])]);
+                } else {
+                    socket.destroy();
+                    return;
+                }
+                socket.write(encodeFrame(responseType, payload));
+            }
+        });
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+        await run(server.address().port);
+    } finally {
+        for (const socket of sockets) socket.destroy();
+        await new Promise((resolve) => server.close(resolve));
+    }
+    return metrics;
+}
+
+function sendBridgeDap(socket, request) {
+    return new Promise((resolve, reject) => {
+        let rx = Buffer.alloc(0);
+        const onData = (chunk) => {
+            rx = Buffer.concat([rx, chunk]);
+            if (rx.length < 8) return;
+            const length = rx.readUInt16LE(4);
+            if (rx.length < 8 + length) return;
+            socket.off("data", onData);
+            socket.off("error", onError);
+            resolve({
+                signature: rx.readUInt32LE(0),
+                type: rx[6],
+                payload: rx.subarray(8, 8 + length)
+            });
+        };
+        const onError = (error) => {
+            socket.off("data", onData);
+            reject(error);
+        };
+        socket.on("data", onData);
+        socket.once("error", onError);
+        socket.write(encodeTcpDapPacket(request, TCP_REQ_TYPE));
+    });
+}
+
+async function main() {
+    assert.deepStrictEqual(parseGatewayAddress("192.168.1.20:9123"), { host: "192.168.1.20", port: 9123 });
+    assert.deepStrictEqual(parseGatewayAddress("gateway.local"), { host: "gateway.local", port: 8765 });
+    assert.throws(() => parseGatewayAddress("bad:99999"));
+    assert.throws(() => parseGatewayAddress("0.0.0.0:8765"), /局域网 IP/);
+    assert.deepStrictEqual(parseGatewayAddress("0.0.0.0:8765", { allowWildcard: true }), {
+        host: "0.0.0.0",
+        port: 8765
+    });
+    assert.strictEqual(nextEmptySlot([]), 0);
+    assert.strictEqual(
+        nextEmptySlot([
+            { slot: 0, valid: true },
+            { slot: 1, valid: false }
+        ]),
+        1
+    );
+    assert.strictEqual(nextEmptySlot(Array.from({ length: 8 }, (_, slot) => ({ slot, valid: true }))), null);
+
+    await withFakeGateway(async (port) => {
+        const connection = await KittyLinkConnection.connect("127.0.0.1", port);
+        const hello = await connection.hello({ pairingCode: "123456" });
+        assert.strictEqual(hello.token, "issued-token");
+        assert.strictEqual((await connection.slots())[0].alias, "motor");
+        assert.strictEqual((await connection.lease(2)).ok, true);
+        assert.strictEqual((await connection.manage({ action: "alias", slot: 2, alias: "motor" })).ok, true);
+        assert.deepStrictEqual([...(await connection.dap(2, Buffer.from([0x05, 0xaa, 0x55])))], [0x05, 0xaa, 0x55]);
+        assert.deepStrictEqual([...(await connection.dap(2, Buffer.from([0x00, 0xff])))], [0, 2, 0xfb, 0x03]);
+        const uart = await connection.uart(2, Buffer.from([0x88, 0x00]));
+        assert.strictEqual(uart.status, "ok");
+        assert.strictEqual(uart.body[0], 0x88);
+        assert.strictEqual(uart.body.readUInt16LE(4), 2);
+        assert.strictEqual((await connection.ping()).version, 1);
+        assert.strictEqual((await connection.release(2)).ok, true);
+        connection.close();
+    });
+
+    {
+        const actions = [];
+        let slotQueries = 0;
+        const notices = [];
+        const connection = {
+            async slots() {
+                slotQueries += 1;
+                if (slotQueries === 1) return [];
+                return [{ slot: 0, valid: true, online: true, alias: "", rssi: -31, busy: false }];
+            },
+            async manage(request) {
+                actions.push(request);
+                return { ok: true };
+            },
+            close() {}
+        };
+        const service = Object.create(KittyLinkService.prototype);
+        service.output = { appendLine() {} };
+        service._connectLocalAdmin = async () => ({ connection });
+        service.vscode = {
+            window: {
+                async showQuickPick(items) {
+                    return items.find((item) => item.label.startsWith("A ·"));
+                },
+                showInformationMessage(message) {
+                    notices.push(message);
+                },
+                showWarningMessage() {
+                    throw new Error("unexpected overwrite confirmation");
+                }
+            }
+        };
+        const paired = await service.addReceiverInteractive();
+        assert.strictEqual(paired.slot, 0);
+        assert.strictEqual(paired.alias, "A");
+        assert.deepStrictEqual(actions, [
+            { action: "pair", slot: 0, alias: "" },
+            { action: "alias", slot: 0, alias: "A" }
+        ]);
+        assert.ok(notices.some((message) => message.includes("短按目标接收端 K-B")));
+        assert.ok(notices.some((message) => message.includes("接收端已添加到槽位 0")));
+    }
+
+    {
+        const actions = [];
+        const connection = {
+            async slots() {
+                return [{ slot: 1, valid: true, online: true, alias: "B", rssi: -35, busy: false }];
+            },
+            async manage(request) {
+                actions.push(request);
+                return { ok: true };
+            },
+            close() {}
+        };
+        const service = Object.create(KittyLinkService.prototype);
+        service._connectLocalAdmin = async () => ({ connection });
+        service.vscode = {
+            window: {
+                async showQuickPick(items) {
+                    return items[0];
+                },
+                async showInputBox() {
+                    return "电机板";
+                },
+                showInformationMessage() {}
+            }
+        };
+        assert.strictEqual(await service.renameReceiverInteractive(), "电机板");
+        assert.deepStrictEqual(actions, [{ action: "alias", slot: 1, alias: "电机板" }]);
+    }
+
+    {
+        const actions = [];
+        const connection = {
+            async slots() {
+                return [{ slot: 1, valid: true, online: false, alias: "B", rssi: -35, busy: false }];
+            },
+            async manage(request) {
+                actions.push(request);
+                return { ok: true };
+            },
+            close() {}
+        };
+        const service = Object.create(KittyLinkService.prototype);
+        service._connectLocalAdmin = async () => ({ connection });
+        service.vscode = {
+            window: {
+                async showQuickPick(items) {
+                    return items[0];
+                },
+                async showWarningMessage(_message, _options, action) {
+                    return action;
+                },
+                showInformationMessage() {}
+            }
+        };
+        assert.strictEqual(await service.clearReceiverInteractive(), 1);
+        assert.deepStrictEqual(actions, [{ action: "clear", slot: 1, alias: "" }]);
+    }
+
+    {
+        const saved = Object.create(null);
+        const service = Object.create(KittyLinkService.prototype);
+        service.context = {
+            workspaceState: {
+                get: (key, fallback) => saved[key] ?? fallback,
+                update: async (key, value) => {
+                    saved[key] = value;
+                }
+            }
+        };
+        service.vscode = { window: { showInformationMessage() {} } };
+        service.slots = [];
+        assert.strictEqual(await service.setFixedPairingCode("123456"), "123456");
+        assert.strictEqual(service.status().fixedPairingCode, "123456");
+        await assert.rejects(() => service.setFixedPairingCode("12ab"), /六位数字/);
+        assert.strictEqual(await service.setFixedPairingCode(""), "");
+    }
+
+    {
+        const view = render(getModernWebviewContent({}, "zh"));
+        try {
+            view.assertHealthy();
+            const probe = view.document.getElementById("probeConfig");
+            const mcu = view.document.getElementById("mcuConfigSection");
+            const kitty = view.document.getElementById("kittyLinkSection");
+            assert.ok(probe && kitty);
+            assert.strictEqual(probe.parentElement, mcu.parentElement);
+            assert.strictEqual(probe.nextElementSibling, kitty);
+            const addReceiver = view.document.querySelector(
+                '#kittyLinkSection [data-command="emberprobe.kittyLink.addReceiver"]'
+            );
+            assert.ok(addReceiver);
+            addReceiver.click();
+            assert.ok(view.messages.some((message) => message.cmd === "emberprobe.kittyLink.addReceiver"));
+            view.document.getElementById("kittyLinkLoginGateway").click();
+            assert.ok(view.messages.some((message) => message.type === "kittyLinkLoginGateway"));
+            view.document.getElementById("kittyLinkConnect").click();
+            assert.ok(view.messages.some((message) => message.type === "kittyLinkConnectRemote"));
+            view.send({
+                type: "kittyLinkStatus",
+                gatewayRunning: true,
+                gateway: { endpoint: "0.0.0.0:8765", pairingCode: "654321" },
+                gatewayAddresses: ["192.168.10.49:8765"],
+                fixedPairingCode: "246810",
+                connected: false,
+                slots: [
+                    { slot: 0, valid: true, online: false, alias: "", busy: false },
+                    { slot: 1, valid: true, online: true, alias: "B", rssi: -37, busy: false },
+                    {
+                        slot: 3,
+                        valid: true,
+                        online: false,
+                        scanVerified: false,
+                        alias: "C",
+                        busy: false
+                    }
+                ]
+            });
+            assert.ok(view.document.getElementById("kittyLinkStatusText").textContent.includes("654321"));
+            assert.ok(view.document.getElementById("kittyLinkGatewayAddress").textContent.includes("192.168.10.49"));
+            assert.strictEqual(view.document.getElementById("kittyLinkPairCode").value, "246810");
+            view.document.getElementById("kittyLinkPairCode").value = "135790";
+            view.document.getElementById("kittyLinkSetPairCode").click();
+            assert.ok(
+                view.messages.some((message) => message.type === "kittyLinkSetPairingCode" && message.code === "135790")
+            );
+            view.document.getElementById("kittyLinkRevokeTrusted").click();
+            assert.ok(view.messages.some((message) => message.type === "kittyLinkRevokeTrustedClients"));
+            view.document.getElementById("kittyLinkCopyAddress").click();
+            assert.ok(view.messages.some((message) => message.type === "kittyLinkCopyAddress"));
+            const rows = [...view.document.querySelectorAll("#kittyLinkSlotList .kittylink-slot-row")];
+            assert.strictEqual(rows.length, 3);
+            assert.strictEqual(rows[0].disabled, true);
+            assert.strictEqual(rows[1].disabled, false);
+            assert.strictEqual(rows[2].disabled, false);
+            rows[1].click();
+            assert.ok(view.messages.some((message) => message.type === "kittyLinkConnectSlot" && message.slot === 1));
+            view.send({
+                type: "kittyLinkStatus",
+                gatewayRunning: true,
+                gateway: { endpoint: "0.0.0.0:8765", pairingCode: "654321" },
+                connected: true,
+                slot: 2,
+                bridgePort: 12345,
+                slots: [{ slot: 2, valid: true, online: true, alias: "C", rssi: -40, busy: true }]
+            });
+            assert.ok(view.document.getElementById("kittyLinkStatusText").textContent.includes("槽位 2"));
+            assert.strictEqual(view.document.getElementById("kittyLinkDisconnect").disabled, false);
+            const ownedSlot = view.document.querySelector("#kittyLinkSlotList .kittylink-slot-row.owned");
+            assert.ok(ownedSlot);
+            assert.strictEqual(ownedSlot.disabled, false);
+            view.send({ type: "kittyLinkError", message: "槽位测试错误" });
+            assert.strictEqual(view.document.getElementById("kittyLinkError").hidden, false);
+            assert.ok(view.document.getElementById("kittyLinkError").textContent.includes("槽位测试错误"));
+        } finally {
+            view.close();
+        }
+    }
+
+    const descriptor = {
+        probe: "cmsis-dap.cfg",
+        bridgedTcp: true,
+        backendKind: "tcp",
+        deviceId: "kittylink-slot-2",
+        cmsisDapTcp: { host: "127.0.0.1", port: 4567, minTimeoutMs: 2000 },
+        selection: { probe: "script-default", transport: "script-default" },
+        selectionIdentity: {
+            kind: "tcp",
+            endpoint: "127.0.0.1:4567",
+            profile: "kittylink:test:2",
+            anonymous: false
+        },
+        inventory: { available: true, devices: [] }
+    };
+    const config = {
+        backend: "openocd",
+        openocdPath: "openocd",
+        debugger: "",
+        mcu: "stm32g4x.cfg",
+        transport: "swd",
+        adapterSpeedKhz: 0,
+        cmsisDapQuirk: "auto",
+        dapPowerDownOnExit: false,
+        openocdFlashPreset: "",
+        samplingAdapterSpeedKhz: 0
+    };
+    let capturedTargetRead = null;
+    const pcs = new ProbeConnectionService({
+        getConfig: () => config,
+        prepareConnection: async () => {
+            throw new Error("physical probe preflight must not run for KittyLink");
+        },
+        getSuccessfulConnection: () => null,
+        saveSuccessfulConnection: async () => {},
+        detectProbe: async () => ({ probe: "jlink.cfg", candidates: [] }),
+        runOpenOcd: async (options) => {
+            capturedTargetRead = options;
+        }
+    });
+    pcs.setVirtualProbeProvider(() => descriptor);
+    let prepared;
+    try {
+        assert.strictEqual(await pcs.resolveProbe(), "cmsis-dap.cfg");
+        prepared = await pcs.prepareConnection({ executable: "openocd", target: "stm32g4x.cfg" });
+        assert.strictEqual(prepared.probe, "cmsis-dap.cfg");
+        assert.strictEqual(prepared.bridgedTcp, true);
+        assert.strictEqual(prepared.cmsisDapTcp.port, 4567);
+        assert.strictEqual(prepared.adapterBackend, "tcp");
+        await pcs.readTargetIdentity({ executable: "openocd", probe: "cmsis-dap.cfg", target: "stm32g4x.cfg" });
+        assert.strictEqual(capturedTargetRead.bridgedTcp, true);
+        assert.strictEqual(capturedTargetRead.cmsisDapTcp.port, 4567);
+    } finally {
+        pcs.dispose();
+    }
+
+    const launch = {
+        scriptsRoot: process.cwd(),
+        probePath: "interface/cmsis-dap.cfg",
+        targetPath: "target/stm32g4x.cfg"
+    };
+    assert.strictEqual(isVerifiedBridgedTcp({ ...descriptor, probe: "cmsis-dap.cfg" }, launch), true);
+    const args = buildOpenOcdConfigArgs(launch, "swd", { ...descriptor, target: "stm32g4x.cfg" });
+    assert.ok(args.includes("cmsis-dap backend tcp"));
+    assert.ok(args.includes("cmsis-dap tcp host 127.0.0.1"));
+    assert.ok(args.includes("cmsis-dap tcp port 4567"));
+    assert.ok(args.includes("cmsis-dap tcp min_timeout 2000"));
+    const adapterBackendOnly = buildOpenOcdConfigArgs(launch, "swd", {
+        ...descriptor,
+        bridgedTcp: undefined,
+        backendKind: undefined,
+        adapterBackend: "tcp"
+    });
+    assert.ok(adapterBackendOnly.includes("cmsis-dap backend tcp"));
+    assert.ok(adapterBackendOnly.includes("cmsis-dap tcp host 127.0.0.1"));
+    assert.ok(adapterBackendOnly.includes("cmsis-dap tcp port 4567"));
+
+    const bridgeFailure = diagnoseOpenOcdFailure(
+        [
+            "Info : CMSIS-DAP: Connecting to 127.0.0.1:4567 using TCP backend",
+            "Error: CMSIS-DAP: unable to connect to device 127.0.0.1:4567",
+            "Error: unable to find a matching CMSIS-DAP device"
+        ],
+        {
+            probe: "cmsis-dap.cfg",
+            target: "stm32g4x.cfg",
+            backendKind: "tcp",
+            bridgedTcp: true,
+            cmsisDapTcp: { host: "127.0.0.1", port: 4567, minTimeoutMs: 2000 }
+        }
+    );
+    assert.strictEqual(bridgeFailure.code, "KITTYLINK_BRIDGE_UNAVAILABLE");
+    assert.match(bridgeFailure.message, /TCP 桥/);
+
+    let chipOptions;
+    await readChipInfo(null, {
+        ...descriptor,
+        executable: "openocd",
+        transport: "auto",
+        target: "stm32g4x.cfg",
+        run: async (options) => {
+            chipOptions = options;
+            options.onLine("0xe000ed00: 410fc241");
+            options.onLine("0xe0042000: 20006469");
+            options.onLine("Info : flash size = 512 kbytes");
+            return { exitCode: 0, diagnostic: null, openocdTail: [] };
+        }
+    });
+    assert.strictEqual(chipOptions.bridgedTcp, true);
+    assert.strictEqual(chipOptions.cmsisDapTcp.port, 4567);
+
+    let controlOptions;
+    await controlTarget(
+        {
+            ...descriptor,
+            executable: "openocd",
+            transport: "auto",
+            target: "stm32g4x.cfg",
+            run: async (options) => {
+                controlOptions = options;
+                options.onLine("EP_CONTROL_OK halted");
+                return { exitCode: 0, diagnostic: null, openocdTail: [] };
+            }
+        },
+        "pause"
+    );
+    assert.strictEqual(controlOptions.bridgedTcp, true);
+    assert.strictEqual(controlOptions.cmsisDapTcp.port, 4567);
+
+    let faultOptions;
+    await readFaultInfo({
+        ...descriptor,
+        executable: "openocd",
+        transport: "auto",
+        target: "stm32g4x.cfg",
+        run: async (options) => {
+            faultOptions = options;
+            options.onLine("0xe000ed28: 00000001");
+            options.onLine("0xe000ed2c: 00000000");
+            return { exitCode: 0, diagnostic: null, openocdTail: [] };
+        }
+    });
+    assert.strictEqual(faultOptions.bridgedTcp, true);
+    assert.strictEqual(faultOptions.cmsisDapTcp.port, 4567);
+
+    const fakeService = Object.create(KittyLinkService.prototype);
+    fakeService.vscode = {
+        workspace: { getConfiguration: () => ({ get: (_key, fallback) => fallback }) }
+    };
+    fakeService.bridge = { boundPort: 4567 };
+    fakeService.slot = 2;
+    fakeService.address = "192.168.1.20:8765";
+    const virtual = fakeService.virtualProbeDescriptor();
+    assert.strictEqual(virtual.cmsisDapTcp.port, 4567);
+    assert.strictEqual(virtual.deviceId, "kittylink-slot-2");
+    const virtualCard = fakeService.virtualProbeCard();
+    assert.strictEqual(virtualCard.id, "kittylink:192.168.1.20:8765:2");
+    assert.strictEqual(virtualCard.defaultConfig, "cmsis-dap.cfg");
+    assert.strictEqual(virtualCard.selected, true);
+    const connected = Object.create(ConnectedProbes.prototype);
+    connected.host = {
+        _kittyLinkService: { virtualProbeCard: () => virtualCard },
+        _backendRouter: null,
+        _context: {
+            globalState: { get: () => "" },
+            workspaceState: { get: () => "" }
+        },
+        _probeConnectionService: null
+    };
+    connected._usesLegacyNativeCatalog = () => false;
+    connected.inventory = () => ({
+        describe: () => ({ state: "none", devices: [], debugger: "" })
+    });
+    const view = connected.view({ available: true, devices: [], cards: [virtualCard] });
+    assert.strictEqual(view.state, "selected");
+    assert.strictEqual(view.deviceId, virtualCard.id);
+    assert.strictEqual(view.devices[0].id, virtualCard.id);
+    connected.host._kittyLinkService = {
+        virtualProbeCard: () => null,
+        status: () => ({ gatewayRunning: true, gateway: { serial: "" } })
+    };
+    connected.inventory = () => ({
+        describe: () => ({
+            state: "selected",
+            deviceId: "usb-xrdap",
+            devices: [
+                {
+                    id: "usb-xrdap",
+                    family: "cmsis-dap",
+                    name: "XR-DAP-S3",
+                    selectable: true,
+                    selected: true
+                }
+            ],
+            debugger: "cmsis-dap.cfg"
+        })
+    });
+    const managedView = connected.view({
+        available: true,
+        devices: [{ id: "usb-xrdap", family: "cmsis-dap", name: "XR-DAP-S3", selectable: true }],
+        cards: []
+    });
+    assert.strictEqual(managedView.devices[0].selectable, false);
+    assert.strictEqual(managedView.devices[0].reasonKey, "probe.managedByKittyLink");
+    assert.strictEqual(managedView.state, "none");
+
+    let targetReadProbes = [];
+    const discovery = createOpenOcdDiscoveryFacet(
+        {
+            _probeConnectionService: {
+                identifyTarget: async () => null,
+                readListedTargets: async (probes) => {
+                    targetReadProbes = probes;
+                    return [[virtualCard.id, null]];
+                }
+            },
+            _context: {
+                workspaceState: {
+                    get: (key) => (key === CACHE_KEYS.debugger ? "cmsis-dap.cfg" : "stm32g4x.cfg")
+                }
+            },
+            _probeCoordinator: { anyActive: () => false },
+            _resolveOpenOcdPath: async () => "openocd",
+            _commandContext: () => ({ cwd: "C:/workspace" })
+        },
+        { get: (key, fallback) => (key === "openocdPath" ? "openocd" : fallback) },
+        {}
+    );
+    const scan = await discovery.scanTargets({
+        params: {},
+        interactive: false,
+        context: { aborted: false },
+        assertCurrent() {},
+        withLease: async (run) => run(),
+        connected: {
+            driverSwitching: false,
+            inventory: () => ({ scan: async () => ({ inventory: { available: true, devices: [] } }) }),
+            view: () => ({
+                state: "selected",
+                debugger: "cmsis-dap.cfg",
+                devices: [view.devices[0]]
+            })
+        },
+        unavailable: (reason) => ({ state: "unavailable", reason })
+    });
+    assert.notStrictEqual(scan.state, "unavailable");
+    assert.strictEqual(targetReadProbes[0].device.id, virtualCard.id);
+    assert.strictEqual(targetReadProbes[0].probe, "cmsis-dap.cfg");
+
+    const deploymentHost = {
+        _probeConnectionService: {
+            getConfig: () => ({
+                mcu: "stm32g4x.cfg",
+                debugger: "cmsis-dap.cfg",
+                transport: "auto"
+            }),
+            getSuccessfulConnection: () => prepared
+        },
+        _connectedProbes: { scan: async () => ({ devices: [] }) }
+    };
+    const deploymentIdentity = await prepareOpenOcdDeploymentIdentity(deploymentHost, {
+        profile: { target: "stm32g4x.cfg" }
+    });
+    assert.deepStrictEqual(deploymentIdentity.bridgedIdentity, {
+        kind: "tcp",
+        endpoint: "127.0.0.1:4567",
+        profile: "kittylink:test:2"
+    });
+    assert.doesNotThrow(() =>
+        assertDeploymentIdentity(
+            deploymentIdentity,
+            {
+                ...prepared,
+                target: "stm32g4x.cfg",
+                transport: "auto"
+            },
+            "C:/workspace"
+        )
+    );
+    assert.throws(
+        () =>
+            assertDeploymentIdentity(
+                deploymentIdentity,
+                {
+                    ...prepared,
+                    selectionIdentity: {
+                        ...prepared.selectionIdentity,
+                        profile: "kittylink:192.168.10.49:1"
+                    },
+                    target: "stm32g4x.cfg",
+                    transport: "auto"
+                },
+                "C:/workspace"
+            ),
+        { i18nKey: "deployment.changed" }
+    );
+
+    {
+        const cfg = normalizeUartConfig({ baud: 115200, dataBits: 8, parity: "even", stopBits: 2 });
+        const configRequest = encodeConfigRequest(cfg);
+        assert.strictEqual(configRequest[0], 0x88);
+        assert.strictEqual(configRequest[1], 0x01);
+        assert.strictEqual(configRequest.readUInt32LE(2), 115200);
+        assert.deepStrictEqual([...configRequest.subarray(6)], [8, 2, 2]);
+        const exchangeRequest = encodeExchangeRequest(Buffer.from("AT\r"));
+        assert.strictEqual(exchangeRequest.readUInt16LE(2), 3);
+        assert.strictEqual(exchangeRequest.readUInt16LE(4), 768);
+        assert.throws(() => normalizeUartConfig({ baud: 50 }), /波特率/);
+        assert.throws(() => normalizeUartConfig({ baud: 115200, parity: "mark" }), /校验位/);
+
+        const queue = new BufferQueue(4);
+        queue.push(Buffer.from([1, 2, 3]));
+        queue.push(Buffer.from([4, 5, 6]));
+        assert.strictEqual(queue.dropped, 2);
+        assert.deepStrictEqual([...queue.take(4)], [3, 4, 5, 6]);
+        assert.strictEqual(queue.length, 0);
+
+        const exchanges = [];
+        const received = Buffer.from("pong");
+        const session = new KittyLinkUartSession({
+            exchange: async (request) => {
+                exchanges.push(request);
+                if (request[1] === 0x01) {
+                    const body = Buffer.alloc(7);
+                    body[0] = 0x88;
+                    body[1] = 0;
+                    body.writeUInt32LE(request.readUInt32LE(2), 2);
+                    body[6] = 3;
+                    return { status: "ok", retryMs: 0, body };
+                }
+                if (request[1] === 0x02) {
+                    const tx = request.readUInt16LE(2);
+                    const body = Buffer.alloc(6 + received.length);
+                    body[0] = 0x88;
+                    body[1] = 0;
+                    body.writeUInt16LE(tx, 2);
+                    body.writeUInt16LE(received.length, 4);
+                    received.copy(body, 6);
+                    return { status: "ok", retryMs: 0, body };
+                }
+                return { status: "ok", retryMs: 0, body: Buffer.from([0x88, 0]) };
+            },
+            getConfig: () => cfg,
+            getLocalPort: () => "",
+            probeBusy: () => false
+        });
+        session._running = true;
+        assert.deepStrictEqual(await session._sendConfig(cfg), { wait: false, retryMs: 0 });
+        assert.strictEqual(exchanges.at(-1)[1], 0x01);
+        session.write("hello");
+        assert.deepStrictEqual(await session._exchangeOnce(cfg), { wait: false, retryMs: 0 });
+        assert.strictEqual(exchanges.at(-1)[1], 0x02);
+        assert.deepStrictEqual([...session._rx.take(16)], [...received]);
+        const parsed = parseExchangeReply(Buffer.from([0x88, 0, 1, 0, 0, 0]));
+        assert.strictEqual(parsed.accepted, 1);
+        assert.strictEqual(parsed.received.length, 0);
+        await session.stop();
+    }
+
+    {
+        let largePacketLength = 0;
+        const bridge = new CmsisDapTcpBridge({
+            maxPacketSize: 1019,
+            transport: {
+                packetSize: 1019,
+                packetCount: 1,
+                async dapExchange(request) {
+                    if (request.length === 2 && request[0] === 0x00 && request[1] === 0xff) {
+                        return Buffer.from([0x00, 0x02, 0x00, 0x04]); // firmware reports 1024
+                    }
+                    if (request[0] === 0x06) largePacketLength = request.length;
+                    return Buffer.from([request[0], 0x00]);
+                }
+            }
+        });
+        const port = await bridge.start();
+        const client = await new Promise((resolve, reject) => {
+            const socket = net.createConnection({ host: "127.0.0.1", port }, () => resolve(socket));
+            socket.once("error", reject);
+        });
+        try {
+            const info = await sendBridgeDap(client, Buffer.from([0x00, 0xff]));
+            assert.strictEqual(info.signature, TCP_SIGNATURE);
+            assert.strictEqual(info.type, TCP_RSP_TYPE);
+            assert.deepStrictEqual([...info.payload], [0x00, 0x02, 0xfb, 0x03]);
+            const blockWrite = Buffer.alloc(1019, 0x11);
+            blockWrite[0] = 0x06;
+            const result = await sendBridgeDap(client, blockWrite);
+            assert.deepStrictEqual([...result.payload], [0x06, 0x00]);
+            assert.strictEqual(largePacketLength, 1019);
+        } finally {
+            client.destroy();
+            await bridge.stop();
+        }
+    }
+
+    {
+        const calls = [];
+        const service = Object.create(KittyLinkService.prototype);
+        service.connection = {
+            async release(slot) {
+                calls.push(`release:${slot}`);
+            },
+            async lease(slot) {
+                calls.push(`lease:${slot}`);
+            },
+            async slots() {
+                return [];
+            }
+        };
+        service.slot = 1;
+        service.slots = [{ slot: 0, valid: true, online: true, busy: false }];
+        service.isProbeBusy = () => false;
+        service._uartSession = {
+            async stop() {
+                calls.push("uart-stop");
+            },
+            reset() {},
+            async start() {
+                calls.push("uart-start");
+            }
+        };
+        service._setSlots = (slots) => {
+            service.slots = slots;
+        };
+        service._postStatus = () => {};
+        service.onConnectionChanged = () => {};
+        service.virtualProbeDescriptor = () => ({ deviceId: "kittylink-slot-0" });
+        const reused = await service._reuseConnectionForSlot(0);
+        assert.strictEqual(reused.deviceId, "kittylink-slot-0");
+        assert.strictEqual(service.slot, 0);
+        assert.deepStrictEqual(calls, ["uart-stop", "release:1", "lease:0", "uart-start"]);
+    }
+
+    {
+        const metrics = {};
+        const slots = [{ slot: 0, valid: true, online: true, alias: "电机板", rssi: -31, busy: false }];
+        await withFakeGateway(
+            async (port) => {
+                const state = new Map([
+                    ["emberprobe.kittyLink.lastAddress", "192.0.2.44:8765"],
+                    ["emberprobe.kittyLink.tokens", {}]
+                ]);
+                const updates = [];
+                const prompts = [];
+                const notices = [];
+                const bridgeCalls = [];
+                const service = Object.create(KittyLinkService.prototype);
+                service.context = {
+                    workspaceState: {
+                        get(key, fallback) {
+                            return state.has(key) ? state.get(key) : fallback;
+                        },
+                        async update(key, value) {
+                            updates.push([key, value]);
+                            state.set(key, value);
+                        }
+                    }
+                };
+                service.vscode = {
+                    window: {
+                        async showInputBox(options) {
+                            prompts.push(options);
+                            throw new Error("local gateway connection must not prompt");
+                        },
+                        async showQuickPick() {
+                            throw new Error("direct slot connection must not show a quick pick");
+                        },
+                        showInformationMessage(message) {
+                            notices.push(message);
+                        },
+                        showWarningMessage() {}
+                    }
+                };
+                service.gateway = {
+                    exitCode: null,
+                    info: {
+                        endpoint: `0.0.0.0:${port}`,
+                        pairingCode: "654321"
+                    }
+                };
+                service.connection = null;
+                service.bridge = null;
+                service.slot = null;
+                service.address = "";
+                service.connectionMode = "";
+                service.slots = [];
+                service._dapInFlight = 0;
+                service._lastDapAt = 0;
+                service.uartSupported = false;
+                service.uartStatus = null;
+                service.output = { appendLine() {} };
+                service._uartSession = {
+                    reset() {},
+                    async start() {},
+                    async stop() {},
+                    status() {
+                        return {
+                            running: false,
+                            state: "stopped",
+                            reason: "",
+                            lastError: "",
+                            baud: 115200,
+                            dataBits: 8,
+                            parity: "none",
+                            stopBits: 1,
+                            rxBuffered: 0,
+                            txQueued: 0,
+                            bytesIn: 0,
+                            bytesOut: 0,
+                            serialOpen: false,
+                            tcpEndpoint: ""
+                        };
+                    }
+                };
+                service._com0comDriverInstalled = () => false;
+                service._virtualComPair = () => null;
+                service._postStatus = () => {};
+                service._createDapBridge = (_connection, slot) => {
+                    bridgeCalls.push(slot);
+                    return {
+                        boundPort: 0,
+                        async start() {
+                            this.boundPort = 4567;
+                        },
+                        async stop() {}
+                    };
+                };
+
+                const virtual = await service.connectInteractive({ slot: 0, remote: false });
+
+                assert.strictEqual(virtual.deviceId, "kittylink-slot-0");
+                assert.strictEqual(service.connectionMode, "local");
+                assert.strictEqual(service.address, `127.0.0.1:${port}`);
+                assert.strictEqual(service.slot, 0);
+                assert.deepStrictEqual(bridgeCalls, [0]);
+                assert.strictEqual(prompts.length, 0);
+                assert.strictEqual(metrics.slotsQueries, 0);
+                assert.strictEqual(metrics.helloRequests.length, 2);
+                assert.strictEqual(metrics.helloRequests[0].token, "");
+                assert.strictEqual(metrics.helloRequests[1].pairing_code, "654321");
+                assert.strictEqual(state.get("emberprobe.kittyLink.lastAddress"), "192.0.2.44:8765");
+                assert.strictEqual(state.get("emberprobe.kittyLink.tokens")[`127.0.0.1:${port}`], "issued-token");
+                assert.ok(notices.some((message) => message.includes("已连接槽位 0")));
+                assert.ok(updates.every(([key]) => key !== "emberprobe.kittyLink.lastAddress"));
+
+                await service.disconnect({ quiet: true });
+            },
+            { pairingCode: "654321", helloSlots: slots, metrics }
+        );
+    }
+
+    console.log("KittyLink gateway client, virtual probe and OpenOCD TCP tests passed");
+}
+
+main().catch((error) => {
+    console.error(error);
+    process.exit(1);
+});

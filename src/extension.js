@@ -80,6 +80,50 @@ function activate(context) {
             }
             await provider.refreshOpenOcdStatus(true);
         }),
+        vscode.commands.registerCommand("emberprobe.kittyLink.startGateway", () =>
+            provider._kittyLinkService.startGatewayInteractive()
+        ),
+        vscode.commands.registerCommand("emberprobe.kittyLink.stopGateway", async () => {
+            await provider._kittyLinkService.stopGateway();
+            vscode.window.showInformationMessage("KittyLink 主机网关已停止");
+        }),
+        vscode.commands.registerCommand("emberprobe.kittyLink.setPairingCode", () =>
+            provider._kittyLinkService.setFixedPairingCodeInteractive()
+        ),
+        vscode.commands.registerCommand("emberprobe.kittyLink.revokeTrustedClients", () =>
+            provider._kittyLinkService.revokeTrustedClientsInteractive()
+        ),
+        vscode.commands.registerCommand("emberprobe.kittyLink.connect", () =>
+            provider._kittyLinkService.connectInteractive()
+        ),
+        vscode.commands.registerCommand("emberprobe.kittyLink.addReceiver", () =>
+            provider._kittyLinkService.addReceiverInteractive()
+        ),
+        vscode.commands.registerCommand("emberprobe.kittyLink.renameReceiver", () =>
+            provider._kittyLinkService.renameReceiverInteractive()
+        ),
+        vscode.commands.registerCommand("emberprobe.kittyLink.clearReceiver", () =>
+            provider._kittyLinkService.clearReceiverInteractive()
+        ),
+        vscode.commands.registerCommand("emberprobe.kittyLink.disconnect", () =>
+            provider._kittyLinkService.disconnect()
+        ),
+        vscode.commands.registerCommand("emberprobe.kittyLink.virtualCom", () =>
+            provider._kittyLinkService.configureVirtualComInteractive()
+        ),
+        vscode.commands.registerCommand("emberprobe.kittyLink.configureUart", () =>
+            provider._kittyLinkService.configureUartInteractive()
+        ),
+        vscode.commands.registerCommand("emberprobe.kittyLink.status", () => {
+            const status = provider._kittyLinkService.status();
+            const summary = status.connected
+                ? `已连接 ${status.address} 槽位 ${status.slot}，CMSIS-DAP TCP ${status.bridgePort}` +
+                  (status.uart?.virtualComPort ? `，虚拟串口 ${status.uart.virtualComPort}` : "")
+                : status.gatewayRunning
+                  ? `主机网关运行中，配对码 ${status.gateway?.pairingCode || "见输出"}`
+                  : "KittyLink 未运行";
+            vscode.window.showInformationMessage(summary);
+        }),
         vscode.workspace.onDidChangeConfiguration(event => {
             if (event.affectsConfiguration("extensions.autoCheckUpdates") && provider._sidebarReady && provider._webviewView?.visible)
                 provider._extensionUpdates.refresh().catch(console.error);

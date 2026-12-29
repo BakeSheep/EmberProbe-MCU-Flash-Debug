@@ -5,6 +5,7 @@ const nearDap = require("./nearDap");
 const preFlashBuild = require("./preFlashBuild");
 const deployment = require("./deployment");
 const dataBreakpoints = require("./dataBreakpoints");
+const kittyLink = require("./kittyLink");
 
 module.exports = Object.freeze({
     ...dataBreakpoints.zh,
@@ -93,6 +94,7 @@ module.exports = Object.freeze({
     "probe.driverReasonProvider": "无法验证当前驱动的提供者或原始 INF",
     "probe.noTrustedSerial": "同类探针有多台，但这台没有可靠的 USB 序列号，OpenOCD 无法区分",
     "probe.connected": "已连接调试器",
+    "probe.configTitle": "调试器配置",
     "probe.inUse": "使用中",
     "probe.absentTag": "未连接",
     "probe.scanning": "正在检测…",
@@ -146,6 +148,8 @@ module.exports = Object.freeze({
     "probe.source.unique-device": "唯一设备",
     "probe.source.script-default": "脚本默认",
     "probe.source.script": "接口脚本",
+    "probe.source.kittylink": "KittyLink 虚拟探针",
+    "probe.managedByKittyLink": "已由 KittyLink 主机网关托管，请在下方 KittyLink 卡片选择槽位",
     "probe.selectionRequired": "无法唯一选择探针。请仅连接一台匹配的探针，或配置准确的 USB 序列号。",
     "probe.chooseInSidebar": "已连接多台同类调试器，无法自动确定使用哪台。请在“已连接调试器”中点选一台后重试。",
     "probe.selectionUnsupported":
@@ -938,6 +942,7 @@ module.exports = Object.freeze({
     "msg.downloadRefreshFailed": "烧录成功，但 ELF 变量与内存信息刷新失败：{error}",
     "msg.downloadSamplingFailed": "烧录成功，但自动恢复采样失败：{error}",
     ...preFlashBuild.zh,
+    ...kittyLink.zh,
     "msg.commandNotRegistered": "命令 {cmd} 未注册",
     "msg.autoDoneWith": "自动检测完成 — {found}",
     "msg.autoNone": "未能自动识别配置，请手动选择",

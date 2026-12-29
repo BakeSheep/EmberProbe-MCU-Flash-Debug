@@ -50,7 +50,8 @@ class ProbeConnectionService {
     constructor(options) {
         this.getConfig = options.getConfig;
         this.onSelectionRequired = options.onSelectionRequired || (() => {});
-        this.prepareConnection =
+        this.virtualProbeProvider = options.virtualProbeProvider || null;
+        const basePrepare =
             options.prepareConnection ||
             ((request) =>
                 prepareProbeConnection(request, {
@@ -59,6 +60,11 @@ class ProbeConnectionService {
                             ? options.driverService.reconcileInventory(await listProbes(inventoryOptions))
                             : listProbes(inventoryOptions)
                 }));
+        this.prepareConnection = async (request, preparationOptions) => {
+            const virtual = await this.virtualProbeProvider?.(request, this.getConfig(), preparationOptions);
+            if (virtual) return this.buildVirtualConnection(request, virtual);
+            return basePrepare(request, preparationOptions);
+        };
         this.getSuccessfulConnection = options.getSuccessfulConnection || (() => null);
         this.saveSuccessfulConnection = options.saveSuccessfulConnection || (async () => {});
         this.onResolved = options.onResolved || (() => {});
@@ -78,6 +84,42 @@ class ProbeConnectionService {
         this.issuedChecks = new Map();
         this.targetMismatch = null;
         this.stopMismatchListener = onTargetMismatch((error) => this.noteTargetMismatch(error));
+    }
+
+    setVirtualProbeProvider(provider) {
+        this.virtualProbeProvider = typeof provider === "function" ? provider : null;
+    }
+
+    buildVirtualConnection(request, descriptor) {
+        const configured = this.getConfig();
+        const family = probeFamily({ probe: descriptor.probe || "cmsis-dap.cfg" });
+        const target = request.target || request.mcu || configured.mcu || configured.target || "";
+        const transport = request.transport || configured.transport || "auto";
+        const adapterSpeedKhz = normalizeAdapterSpeed(request.adapterSpeedKhz ?? configured.adapterSpeedKhz);
+        const endpoint = descriptor.cmsisDapTcp ? `${descriptor.cmsisDapTcp.host}:${descriptor.cmsisDapTcp.port}` : "";
+        return {
+            ...descriptor,
+            executable: request.executable || request.openocd || configured.openocdPath || "openocd",
+            probe: descriptor.probe || request.probe || request.debugger || "cmsis-dap.cfg",
+            family,
+            target,
+            transport,
+            adapterSpeedKhz,
+            cmsisDapQuirk: normalizeCmsisDapQuirk(configured.cmsisDapQuirk),
+            dapPowerDownOnExit: normalizeDapPowerDownOnExit(configured.dapPowerDownOnExit),
+            openocdFlashPreset: normalizeOpenOcdFlashPreset(configured.openocdFlashPreset),
+            adapterBackend: "tcp",
+            backendKind: "tcp",
+            bridgedTcp: true,
+            inventory: descriptor.inventory || { available: true, devices: [] },
+            selectionIdentity: descriptor.selectionIdentity || {
+                kind: "tcp",
+                endpoint,
+                profile: `kittylink:${endpoint}`,
+                anonymous: false
+            },
+            selection: descriptor.selection || { probe: "script-default", transport: "script-default" }
+        };
     }
 
     dispose() {
@@ -128,18 +170,11 @@ class ProbeConnectionService {
         request.assertCurrent?.();
         const monitor = targetCheckMonitor(null);
         await this.runOpenOcd({
+            ...connection,
             executable: request.executable || connection.openocd,
             probe: request.probe,
             target: request.target,
             transport: connection.transport,
-            probeSerial: connection.probeSerial,
-            adapterSerial: connection.adapterSerial,
-            adapterBackend: connection.adapterBackend,
-            cmsisDapQuirk: connection.cmsisDapQuirk,
-            dapPowerDownOnExit: connection.dapPowerDownOnExit,
-            openocdFlashPreset: connection.openocdFlashPreset,
-            adapterSpeedKhz: connection.adapterSpeedKhz,
-            inventory: connection.inventory,
             cwd: request.cwd,
             timeoutMs: 5000,
             waitForCloseOnTimeout: true,
@@ -493,6 +528,8 @@ class ProbeConnectionService {
 
     async resolveProbe() {
         const configured = this.getConfig();
+        const virtual = await this.virtualProbeProvider?.(configured, configured);
+        if (virtual?.probe) return virtual.probe;
         if (configured.debugger || configured.probe) return configured.debugger || configured.probe;
         const remembered = this.getSuccessfulConnection();
         if ([1, 2, 3].includes(remembered?.version) && remembered.probe) return remembered.probe;

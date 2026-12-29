@@ -5,6 +5,7 @@ const nearDap = require("./nearDap");
 const preFlashBuild = require("./preFlashBuild");
 const deployment = require("./deployment");
 const dataBreakpoints = require("./dataBreakpoints");
+const kittyLink = require("./kittyLink");
 
 module.exports = Object.freeze({
     ...dataBreakpoints.en,
@@ -98,6 +99,7 @@ module.exports = Object.freeze({
     "probe.noTrustedSerial":
         "Several probes of this type are connected and this one has no reliable USB serial, so OpenOCD cannot tell them apart",
     "probe.connected": "Connected probe",
+    "probe.configTitle": "Debugger Configuration",
     "probe.inUse": "In use",
     "probe.absentTag": "Not connected",
     "probe.scanning": "Detecting…",
@@ -160,6 +162,8 @@ module.exports = Object.freeze({
     "probe.source.unique-device": "Only device",
     "probe.source.script-default": "Script default",
     "probe.source.script": "Interface script",
+    "probe.source.kittylink": "KittyLink virtual probe",
+    "probe.managedByKittyLink": "Managed by the local KittyLink gateway; choose a slot in the KittyLink card below",
     "probe.selectionRequired":
         "Cannot select a unique probe. Keep one matching probe connected or configure its exact USB serial number.",
     "probe.chooseInSidebar":
@@ -1016,6 +1020,7 @@ module.exports = Object.freeze({
         "Firmware flashed, but ELF variables and memory information could not refresh: {error}",
     "msg.downloadSamplingFailed": "Firmware flashed, but sampling could not restart automatically: {error}",
     ...preFlashBuild.en,
+    ...kittyLink.en,
     "msg.commandNotRegistered": "Command {cmd} is not registered",
     "msg.autoDoneWith": "Auto-detection complete — {found}",
     "msg.autoNone": "Could not auto-detect the configuration; please choose manually",

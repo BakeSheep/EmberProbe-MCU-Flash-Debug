@@ -108,6 +108,7 @@ class CmsisDapTcpBridge {
      *   port?: number,
      *   maxPacketCount?: number,
      *   negotiatedLimit?: number,
+     *   maxPacketSize?: number,
      *   pipelineReady?: () => Promise<boolean | number>,
      *   onError?: (err: Error) => void
      * }} options
@@ -118,6 +119,7 @@ class CmsisDapTcpBridge {
         port = 0,
         maxPacketCount = 1,
         negotiatedLimit = 1,
+        maxPacketSize = 0,
         pipelineReady,
         onError
     }) {
@@ -126,6 +128,8 @@ class CmsisDapTcpBridge {
         this.port = port;
         this.maxPacketCount = Math.max(1, Math.floor(Number(maxPacketCount) || 1));
         this.negotiatedLimit = Math.min(4, Math.max(1, Math.floor(negotiatedLimit) || 1));
+        const packetLimit = Math.floor(Number(maxPacketSize) || 0);
+        this.maxPacketSize = packetLimit > 0 ? packetLimit : 0;
         this.pipelineReady = pipelineReady;
         this.onError = onError || null;
         this.lastError = null;
@@ -196,7 +200,7 @@ class CmsisDapTcpBridge {
         this._clientState = "active";
         this._activeSocket = socket;
         socket.setNoDelay(true);
-        const maxLen = Math.max(this.transport.packetSize || 1024, 512);
+        const maxLen = Math.max(this.maxPacketSize || this.transport.packetSize || 1024, 512);
         let windowSize = Math.max(1, Math.min(this.maxPacketCount, this.transport.packetCount || 1));
         let offer = 0;
         let offered = false;
@@ -268,6 +272,19 @@ class CmsisDapTcpBridge {
                             return;
                         }
                         let rsp = outcome.rsp;
+                        if (
+                            this.maxPacketSize &&
+                            req.length === 2 &&
+                            req[0] === 0x00 &&
+                            req[1] === 0xff &&
+                            rsp.length >= 4 &&
+                            rsp[0] === 0x00 &&
+                            rsp[1] === 0x02 &&
+                            rsp.readUInt16LE(2) > this.maxPacketSize
+                        ) {
+                            rsp = Buffer.from(rsp);
+                            rsp.writeUInt16LE(this.maxPacketSize, 2);
+                        }
                         if (req[0] === 0 && req[1] === 0xff) {
                             if (!offer && req.equals(PACKET_SIZE) && this.negotiatedLimit > 1) {
                                 const ready = await this.pipelineReady?.().catch(() => false);
