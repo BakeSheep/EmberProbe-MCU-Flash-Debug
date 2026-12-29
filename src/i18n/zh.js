@@ -890,6 +890,7 @@ module.exports = Object.freeze({
     "oc.errNoPath": "未配置 OpenOCD 路径",
     "oc.errNotFound": "找不到该可执行文件",
     "oc.errNotFoundPath": "找不到该可执行文件（请确认路径或将其加入 PATH）",
+    "oc.changedDuringProbe": "检测期间 OpenOCD 文件已更换，请重新检测。",
     "oc.errTimeout": "探测超时",
     "oc.errExit": "退出码 {code}，且输出无法识别为 OpenOCD",
     "oc.errNotOpenocd": "所选文件不是有效的 OpenOCD",

@@ -18,7 +18,6 @@ const { MIN_OPENOCD_VERSION, parseVersion, compareVersions, checkCompatibility }
 
 // In-memory probe result cache
 let _cachedResult = null;
-let cachedStamp = "";
 // Verified bundled runtimes by executable path. Flash, debug and live starts each resolve the bundled default,
 // and a cold Windows start of `openocd --version` can take hundreds of milliseconds, so a runtime whose
 // executable keeps its file identity is not probed again.
@@ -42,6 +41,17 @@ function isCompatibleResult(result) {
     return Boolean(result && result.found && withCompatibility(result).compatible);
 }
 
+function changedDuringProbe(path, requested) {
+    return {
+        found: false,
+        path,
+        requested,
+        version: "",
+        error: "OpenOCD changed during verification",
+        errorKey: "oc.changedDuringProbe"
+    };
+}
+
 // Checks whether an executable is a runnable OpenOCD. A spawn failure (ENOENT) or no response within 5 s counts as not
 // found; returns a structured result for the caller.
 function probeOpenOcd(executable) {
@@ -57,6 +67,7 @@ function probeOpenOcd(executable) {
     }
     const doProbe = (resolved) =>
         new Promise((resolve) => {
+            const stamp = executableStamp(resolved);
             let child;
             try {
                 // windowsHide avoids a flashing console window; shell:false calls the binary directly to avoid PATH
@@ -120,7 +131,11 @@ function probeOpenOcd(executable) {
                 // --version usually exits with 0; some old or special builds exit non-zero but still print their
                 // banner, so any output containing "open on-chip debugger" counts as runnable.
                 if (version || /open on-chip debugger/i.test(out)) {
-                    done(withCompatibility({ found: true, path: resolved, requested: target, version, error: "" }));
+                    if (!stamp || executableStamp(resolved) !== stamp)
+                        return done(changedDuringProbe(resolved, target));
+                    done(
+                        withCompatibility({ found: true, path: resolved, requested: target, version, stamp, error: "" })
+                    );
                 } else {
                     done({
                         found: false,
@@ -151,10 +166,10 @@ function probeOpenOcd(executable) {
 function getCachedResult() {
     if (_cachedResult?.found) {
         try {
-            const { requested, path, bundled } = _cachedResult;
+            const { requested, path, bundled, stamp } = _cachedResult;
             if (
-                !cachedStamp ||
-                cachedStamp !== executableStamp(path) ||
+                !stamp ||
+                stamp !== executableStamp(path) ||
                 (!bundled && requested && resolveExecutablePath(requested) !== path)
             )
                 resetCache();
@@ -166,7 +181,6 @@ function getCachedResult() {
 }
 function setCache(result) {
     _cachedResult = withCompatibility(result);
-    cachedStamp = result?.found ? executableStamp(result.path) : "";
 }
 function resetCache() {
     _cachedResult = null;
@@ -201,11 +215,10 @@ async function probeDefaultOpenOcd(executable, context, report) {
             context,
             (progress) => reportStatus(report, { state: "preparing", ...progress }),
             async (candidate) => {
-                const stamp = executableStamp(candidate);
-                const known = stamp ? bundledVerified.get(candidate) : undefined;
-                probed = known?.stamp === stamp ? known.result : await probeOpenOcd(candidate);
-                if (!stamp || executableStamp(candidate) !== stamp)
-                    throw new Error("OpenOCD changed during verification");
+                if (!installer.hasBundledRuntimeFiles(candidate))
+                    return { ok: false, error: "Incomplete bundled OpenOCD runtime" };
+                const known = bundledVerified.get(candidate);
+                probed = known && known.stamp === executableStamp(candidate) ? known : await probeOpenOcd(candidate);
                 return {
                     ok: isCompatibleResult(probed),
                     version: probed.version,
@@ -216,9 +229,11 @@ async function probeDefaultOpenOcd(executable, context, report) {
         );
         if (!result.ok) throw new Error(result.error);
         // A fresh extraction is verified in staging; renaming keeps the stamp, so the published path reuses it.
-        const stamp = executableStamp(result.path);
-        if (stamp) bundledVerified.set(result.path, { stamp, result: probed });
-        return { ...probed, path: result.path, requested: String(executable || "").trim(), bundled: true };
+        if (!probed?.stamp || probed.stamp !== executableStamp(result.path))
+            throw new Error("OpenOCD changed during verification");
+        const published = { ...probed, path: result.path, requested: String(executable || "").trim(), bundled: true };
+        bundledVerified.set(result.path, published);
+        return published;
     } catch (error) {
         return {
             found: false,
@@ -298,7 +313,10 @@ async function resolveOpenOcdStatus(executable, context, probedResult, report) {
         probedResult && (probedResult.requested || probedResult.path) === target
             ? probedResult
             : await probeOpenOcd(executable);
-    const result = withCompatibility(rawResult);
+    const result =
+        rawResult?.stamp && rawResult.stamp !== executableStamp(rawResult.path)
+            ? changedDuringProbe(rawResult.path, target)
+            : withCompatibility(rawResult);
     setCache(result);
     if (isCompatibleResult(result)) {
         reportStatus(report, {

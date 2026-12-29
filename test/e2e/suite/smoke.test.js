@@ -611,6 +611,8 @@ async function run() {
             assert.match(webview.html, /<script nonce="/);
             assert.doesNotMatch(webview.html, /<(?:link[^>]*rel="stylesheet"|script[^>]*src=")/i);
         }
+    });
+    await scenario("Waveform style edits save only the chosen field and reset by symbol", async () => {
         const state = provider._context.workspaceState;
         const name = "__emberprobe_cache_test__";
         const key = "emberprobe.seriesStyles.v2";

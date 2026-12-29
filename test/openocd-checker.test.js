@@ -1,9 +1,13 @@
 "use strict";
 const assert = require("assert");
 const path = require("path");
+const fs = require("fs");
+const os = require("os");
+const { OpenOcdStatusService } = require("../src/services/openocdStatusService");
 const { EventEmitter } = require("events");
 const { loadModule } = require("./helpers/load-module");
 const { scenario } = require("./helpers/scenario");
+const { publishFile } = require("./helpers/publish-file");
 const checker = require("../src/openocdChecker");
 const {
     parseVersion,
@@ -61,10 +65,59 @@ const {
     assert.strictEqual(fakeResult.found, false, "a non-OpenOCD executable is not reported as ready");
     assert.strictEqual(fakeResult.path, nodePath);
 
+    await scenario("Never cache an old OpenOCD version under the replacement executable's stamp", async () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-version-"));
+        const bin = path.join(dir, "openocd.exe");
+        let calls = 0;
+        const local = loadModule("src/openocdChecker.js", {
+            child_process: {
+                spawn(file) {
+                    const child = Object.assign(new EventEmitter(), {
+                        stdout: new EventEmitter(),
+                        stderr: new EventEmitter()
+                    });
+                    const version = fs.readFileSync(file, "utf8");
+                    queueMicrotask(() => {
+                        if (++calls === 1) publishFile(bin, "0.11.0");
+                        child.stdout.emit("data", "Open On-Chip Debugger " + version);
+                        child.emit("close", 0);
+                    });
+                    return child;
+                }
+            }
+        });
+        const service = new OpenOcdStatusService({ checker: local, onStatus() {} });
+        try {
+            publishFile(bin, "0.12.0");
+            assert.equal(await service.resolve(bin, false), null);
+            assert.equal(service.status.key, "oc.changedDuringProbe");
+            assert.equal(await service.resolve(bin, false), null);
+            assert.equal(service.status.state, "incompatible");
+            assert.equal(calls, 2);
+            publishFile(bin, "0.12.0");
+            const verified = await local.probeOpenOcd(bin);
+            assert.ok(verified.compatible);
+            publishFile(bin, "0.11.0");
+            local.setCache(verified);
+            assert.equal(local.getCachedResult(), null);
+            assert.equal(await service.resolve(bin, false), null);
+            assert.equal(service.status.state, "incompatible");
+            assert.equal(calls, 4);
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
     // Cache read/write round trip
     resetCache();
     assert.strictEqual(getCachedResult(), null);
-    setCache({ found: true, path: nodePath, version: "0.12.0", error: "" });
+    setCache({
+        found: true,
+        path: nodePath,
+        stamp: require("../src/fileStamp").fileStamp(fs.statSync(nodePath)),
+        version: "0.12.0",
+        error: ""
+    });
     const cached = getCachedResult();
     assert.strictEqual(cached.found, true);
     assert.strictEqual(cached.version, "0.12.0");
@@ -114,7 +167,7 @@ const {
     await scenario("Recheck probe ownership after validating the picked OpenOCD executable", async () => {
         const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
         const picked = loadModule("src/openocdChecker.js", {
-            "./openocdScripts": { resolveExecutablePath: (file) => file },
+            "./openocdScripts": { resolveExecutablePath: () => nodePath },
             child_process: { spawn: () => child }
         });
         const vscode = {

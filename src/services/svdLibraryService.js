@@ -340,13 +340,22 @@ class SvdLibraryService {
         const hash = this.bindings()[key];
         if (!hash || !/^[a-f0-9]{64}$/i.test(hash)) return null;
         const stamp = this.bindingStamp(folderUri);
-        try {
-            const entry = await this.resolveEntry(hash, identity);
-            if (this.bindingStamp(folderUri) !== stamp) return null;
-            return { ...entry, source: "binding" };
-        } catch (error) {
-            if (!options.readOnly && error.code !== "SVD_CHANGED") await this.bind(folderUri, "", stamp);
-            return null;
+        // The manager treats null as an invalid binding. A file being republished is
+        // transient: retry once, then let the caller defer rather than rediscover it.
+        for (let attempt = 0; ; attempt++) {
+            try {
+                const entry = await this.resolveEntry(hash, identity);
+                if (this.bindingStamp(folderUri) !== stamp) return null;
+                return { ...entry, source: "binding" };
+            } catch (error) {
+                if (error.code === "SVD_CHANGED") {
+                    if (this.bindingStamp(folderUri) !== stamp) return null;
+                    if (attempt === 0) continue;
+                    throw error;
+                }
+                if (!options.readOnly) await this.bind(folderUri, "", stamp);
+                return null;
+            }
         }
     }
 

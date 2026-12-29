@@ -370,6 +370,18 @@ async function panels() {
     assert.equal(panels[0].messages.at(-1).type, "liveError");
     await panels[0].receive({ type: "setSeriesStyle", name: "shared", style: { color: "invalid", line: "solid" } });
     assert.equal(panels[0].messages.at(-1).type, "liveError");
+    await scenario("Invalid resets return an error without changing storage or broadcasting styles", async () => {
+        const saved = values.get("emberprobe.seriesStyles.v2");
+        const count = panels[1].messages.length;
+        for (const name of ["", null, "bad\nname", "x".repeat(1025)]) {
+            const before = panels[0].messages.length;
+            await panels[0].receive({ type: "resetSeriesStyle", name });
+            assert.equal(panels[0].messages.length, before + 1);
+            assert.equal(panels[0].messages.at(-1).type, "liveError");
+        }
+        assert.strictEqual(values.get("emberprobe.seriesStyles.v2"), saved);
+        assert.equal(panels[1].messages.length, count);
+    });
     await scenario("Both panels receive committed resets and cancelling a bulk reset keeps saved styles", async () => {
         const edit = {
             type: "setSeriesStyle",
@@ -381,9 +393,25 @@ async function panels() {
         vscode.window.showQuickPick = async () => undefined;
         await panels[1].receive({ type: "manageSeriesStyles" });
         assert.equal(p._seriesStyleStore.styles.shared.line, "dashed");
-        vscode.window.showQuickPick = async (items, options) =>
-            options.canPickMany && items.filter((item) => item.label === "shared");
+        let choices;
+        p._displayNamesForSeries = () =>
+            new Map([
+                ["shared", "app::speed"],
+                ["keep", "app::speed"]
+            ]);
+        vscode.window.showQuickPick = async (items, options) => {
+            choices = items;
+            return options.canPickMany && items.filter((item) => item.name === "shared");
+        };
         await panels[1].receive({ type: "manageSeriesStyles" });
+        delete p._displayNamesForSeries;
+        assert.deepStrictEqual(
+            choices.map((item) => [item.label, item.detail]),
+            [
+                ["app::speed", "shared"],
+                ["app::speed", "keep"]
+            ]
+        );
         for (const panel of panels) assert.deepEqual(panel.messages.at(-1).styles, { keep: { line: "dotted" } });
         await panels[0].receive({ type: "resetSeriesStyle", name: "keep" });
         for (const panel of panels) assert.deepEqual(panel.messages.at(-1).styles, {});

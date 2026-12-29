@@ -241,6 +241,20 @@ const {
                 }
             }
         );
+        await scenario("Bundled OpenOCD repairs missing script trees and a damaged package inventory", async () => {
+            const prefix = path.dirname(path.dirname(bundled.path));
+            const scripts = path.join(prefix, "openocd", "scripts");
+            const inventory = path.join(prefix, "distro-info", "emberprobe-targets.json");
+            const expected = fs.readFileSync(inventory);
+            for (const component of ["target", "interface", "inventory"]) {
+                if (component === "inventory") fs.writeFileSync(inventory, "broken");
+                else fs.renameSync(path.join(scripts, component), path.join(scripts, component + ".aside"));
+                const repaired = await probeDefaultOpenOcd("openocd", mockContext);
+                assert.ok(repaired.found && repaired.compatible, repaired.error);
+                assert.deepEqual(fs.readFileSync(inventory), expected);
+                assert.ok(resolveOpenOcdLaunch(repaired.path, "cmsis-dap.cfg", "stm32c5x.cfg").targetPath);
+            }
+        });
         runtime = bundled.path;
 
         const corrupt = path.join(tmpBase, "default-corrupt.tar.gz");

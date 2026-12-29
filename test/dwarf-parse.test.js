@@ -21,6 +21,7 @@ const {
 } = require("../src/dwarf/types");
 const { createRuntimeLayoutResolver } = require("../src/dwarf/runtimeTypes");
 const { scenario } = require("./helpers/scenario");
+const { publishFile } = require("./helpers/publish-file");
 const { buildDwarfElf, buildElf32, buildDebugSections } = require("./helpers/elf-fixture");
 const { cstr: string, u32, uleb } = require("./helpers/dwarf-tree");
 
@@ -44,6 +45,37 @@ async function forms() {
             assert.strictEqual(parsed.layouts.get("_ZN3app6objectE").byteSize, 8);
             if (!key.includes("split")) continue;
             const names = Object.keys(fixture.companions);
+            if (key === "4-split") {
+                scenario("A companion replaced during a read cannot permanently cache missing layouts", () => {
+                    const service = require("./helpers/elf-service").createWorkerElfService(filePath, {
+                        workerPath: null,
+                        dwarf: require("../src/dwarf")
+                    });
+                    const companionPath = fs.realpathSync(path.join(root, names[0]));
+                    const read = fs.readFileSync;
+                    let reads = 0;
+                    fs.readFileSync = function (name, ...args) {
+                        const bytes = read.call(this, name, ...args);
+                        if (name === companionPath && ++reads === 1) publishFile(name, bytes);
+                        return bytes;
+                    };
+                    try {
+                        const first = service.read();
+                        assert.ok(first.diagnostics.some((item) => item.code === "DWARF_COMPANION_MISSING"));
+                        const next = service.read();
+                        assert.deepStrictEqual(next.diagnostics, []);
+                        assert.equal(
+                            next.symbols.find((item) => item.name === "packet").compositeLayout.members[0].name,
+                            "value"
+                        );
+                        assert.strictEqual(service.read(), next);
+                        assert.equal(reads, 2);
+                    } finally {
+                        fs.readFileSync = read;
+                        service.invalidate();
+                    }
+                });
+            }
             assert(names.length > 0, "split fixture includes its companion");
             for (const name of names) fs.unlinkSync(path.join(root, name));
             const missing = parseDwarf(buffer, { filePath });
@@ -200,6 +232,51 @@ async function forms() {
         const temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ember-dwarf-companions-")));
         try {
             scenario("Resolve and contain split DWARF companion files", () => companionTests(temp));
+            scenario("An unreadable companion is retried only after its file identity changes", () => {
+                const { loadModule } = require("./helpers/load-module");
+                const { readCompanion, companionsUnchanged } = loadModule("src/dwarf/files.js", {
+                    fs: {
+                        ...fs,
+                        readFileSync() {
+                            throw Object.assign(new Error("Cannot read companion"), { code: "EACCES" });
+                        }
+                    }
+                });
+                const file = path.join(temp, "locked.dwo");
+                publishFile(file, "alpha");
+                assert.throws(
+                    () => readCompanion({ dwoName: "locked.dwo" }, path.join(temp, "app.elf"), 100),
+                    (error) => {
+                        assert.equal(error.code, "EACCES");
+                        assert.ok(companionsUnchanged(error.paths));
+                        publishFile(file, "bravo");
+                        assert.ok(!companionsUnchanged(error.paths));
+                        return true;
+                    }
+                );
+            });
+            scenario("Companions follow equal-size replacements and retargeted build directories", () => {
+                const { companionsUnchanged } = require("../src/dwarf/files");
+                const elf = path.join(temp, "firmware.elf");
+                const link = path.join(temp, "current");
+                const directories = ["old", "new"].map((name) => path.join(temp, name));
+                for (const dir of directories) {
+                    fs.mkdirSync(dir);
+                    publishFile(path.join(dir, "unit.dwo"), "alpha");
+                }
+                const linkType = process.platform === "win32" ? "junction" : "dir";
+                fs.symlinkSync(directories[0], link, linkType);
+                const load = () => readCompanion({ dwoName: "current/unit.dwo" }, elf, 100).identity;
+                const first = load();
+                assert.ok(companionsUnchanged([first]));
+                publishFile(path.join(directories[0], "unit.dwo"), "bravo");
+                assert.ok(!companionsUnchanged([first]));
+                const second = load();
+                fs.unlinkSync(link);
+                fs.symlinkSync(directories[1], link, linkType);
+                assert.ok(!companionsUnchanged([second]));
+                assert.notEqual(load().sha256, second.sha256);
+            });
         } finally {
             fs.rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
         }

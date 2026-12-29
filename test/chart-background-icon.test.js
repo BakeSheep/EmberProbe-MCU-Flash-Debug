@@ -182,6 +182,31 @@ async function storageAndHost() {
         await reopened.update(null);
         assert.equal(new ChartBackgroundStore(state).read(), null);
     });
+    await scenario(
+        "A late notification before a toggle cannot roll back an import or resurrect a removed icon",
+        async () => {
+            const key = "emberprobe.chartBackground.v2";
+            const values = new Map();
+            const state = { get: (k) => values.get(k), update: async (k, v) => values.set(k, structuredClone(v)) };
+            const store = new ChartBackgroundStore(state);
+            await store.update(sample);
+            const old = values.get(key);
+            const imported = { ...sample, alphaBase64: "AP8=" };
+            await store.update(imported);
+            values.set(key, old);
+            assert.deepStrictEqual(store.read(), imported);
+            await store.setEnabled(false);
+            assert.deepStrictEqual(new ChartBackgroundStore(state).read(), imported);
+            await store.update(null);
+            values.set(key, old);
+            await store.setEnabled(true);
+            assert.equal(new ChartBackgroundStore(state).read(), null);
+            const other = new ChartBackgroundStore(state);
+            await other.update(sample);
+            await store.setEnabled(false);
+            assert.deepStrictEqual(new ChartBackgroundStore(state).read(), sample);
+        }
+    );
     await scenario("An uncommitted toggle stops retrying and preserves a concurrent edit", async () => {
         let writes = 0;
         const values = new Map();

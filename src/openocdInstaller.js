@@ -84,6 +84,25 @@ function globFirst(root, predicate) {
     return out;
 }
 
+// --version does not load any Tcl scripts. Check the shipped layout directly,
+// without resolving user or system script paths as a substitute for missing files.
+function hasBundledRuntimeFiles(binary) {
+    const prefix = path.dirname(path.dirname(binary));
+    try {
+        const inventory = path.join(prefix, "distro-info", "emberprobe-targets.json");
+        const stat = fs.statSync(inventory);
+        if (!stat.isFile() || stat.size > 256 * 1024) return false;
+        const { targets } = JSON.parse(fs.readFileSync(inventory, "utf8"));
+        if (!Array.isArray(targets) || !targets.length) return false;
+        return ["interface/cmsis-dap.cfg", "target/stm32c5x.cfg"].every((name) => {
+            const entry = fs.statSync(path.join(prefix, "openocd", "scripts", name));
+            return entry.isFile() && entry.size > 0;
+        });
+    } catch {
+        return false;
+    }
+}
+
 // The archive only changes with an extension update, so its digest is reused while its stat matches.
 const archiveDigests = new Map();
 function archiveDigest(archive) {
@@ -267,6 +286,7 @@ module.exports = {
     platformKey,
     installDir,
     locateOpenOcdBinary,
+    hasBundledRuntimeFiles,
     installBundledOpenOcd,
     archiveDigest,
     assertSafeEntryPath,

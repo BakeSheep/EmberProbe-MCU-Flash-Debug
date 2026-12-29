@@ -179,6 +179,35 @@ async function testExpandableQuickPickAndTimeouts() {
         assert.strictEqual(calls[1].method, "ui.showOpenDialog");
         assert.strictEqual(calls[1].timeoutMs, 0, "showOpenDialog should disable RPC timeout");
 
+        await scenario("Waveform bulk reset preserves symbol identities across multi-pick and cancellation", async () => {
+            const { createLivePanelHandler } = require("../../../src/controllers/livePanelRoutes");
+            const { SeriesStyleStore } = require("../../../src/services/seriesStyleStore");
+            const store = new SeriesStyleStore(new FileMemento());
+            const names = ["_ZN3app5speedE", "other", "third"];
+            for (const name of names) await store.update(name, { color: "#123456", line: "solid" });
+            const messages = [];
+            const entry = { watchKey: "watch", post: (message) => messages.push(message) };
+            const receive = createLivePanelHandler({
+                _seriesStyleStore: store,
+                _livePanels: new Map([[1, entry]]),
+                _displayNamesForSeries: () => new Map([[names[0], "app::speed"]]),
+                _t: (key) => key
+            }, entry, vscode);
+            pickResponses.push(null, [2, 0]);
+            await receive({ type: "manageSeriesStyles" });
+            assert.deepStrictEqual(Object.keys(store.styles), names);
+            assert.equal(messages.length, 0);
+            const { params } = calls.at(-1);
+            assert.equal(params.canPickMany, true);
+            assert.equal(params.items[0].label, "app::speed");
+            assert.equal(params.items[1].label, "other");
+            await receive({ type: "manageSeriesStyles" });
+            assert.equal(messages.at(-1).type, "seriesStyles");
+            assert.deepStrictEqual(Object.keys(store.styles), ["other"]);
+            await receive({ type: "resetSeriesStyle", name: "other" });
+            assert.deepStrictEqual(Object.keys(messages.at(-1).styles), []);
+        });
+
         // Test expandable createQuickPick: first accept toggles items and keeps picker open.
         pickResponses.push(0, 1);
         const qp = vscode.window.createQuickPick();

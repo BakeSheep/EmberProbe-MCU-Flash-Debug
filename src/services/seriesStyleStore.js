@@ -11,13 +11,8 @@ class SeriesStyleStore {
         this.pending = Promise.resolve();
     }
     async update(name, style, field) {
-        if (
-            !Styles.validName(name) ||
-            !Styles.valid(style) ||
-            (field !== undefined && !["color", "line"].includes(field))
-        )
-            throw new Error("Invalid series style");
-        const edit = field ? { [field]: style[field] } : { color: style.color, line: style.line };
+        if (!Styles.validName(name)) throw new Error("Invalid series name");
+        const edit = Styles.styleEdit(style, field);
         return this.save((styles) => {
             if (!Object.hasOwn(styles, name) && Object.keys(styles).length >= 4096)
                 throw Object.assign(new Error("Series style limit reached"), { i18nKey: "lw.styleLimit" });

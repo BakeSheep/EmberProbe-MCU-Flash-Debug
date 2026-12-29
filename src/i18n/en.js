@@ -966,6 +966,7 @@ module.exports = Object.freeze({
     "oc.errNoPath": "OpenOCD path not configured",
     "oc.errNotFound": "Executable not found",
     "oc.errNotFoundPath": "Executable not found (check the path or add it to PATH)",
+    "oc.changedDuringProbe": "OpenOCD changed during verification. Check it again.",
     "oc.errTimeout": "Probe timed out",
     "oc.errExit": "Exit code {code}, and the output was not recognized as OpenOCD",
     "oc.errNotOpenocd": "The selected file is not a valid OpenOCD",

@@ -655,10 +655,11 @@
                     break;
                 case "setSeriesStyle":
                     if (message.name && message.style) {
-                        var previous = styles[message.name];
-                        styles[message.name] = ["color", "line"].includes(message.field)
-                            ? { ...previous, [message.field]: message.style[message.field] }
-                            : { color: message.style.color, line: message.style.line };
+                        const edit = iframe.contentWindow.EmberProbeSeriesStyles.styleEdit(
+                            message.style,
+                            message.field
+                        );
+                        styles[message.name] = { ...styles[message.name], ...edit };
                     }
                     send({ type: "seriesStyles", styles: styles });
                     break;

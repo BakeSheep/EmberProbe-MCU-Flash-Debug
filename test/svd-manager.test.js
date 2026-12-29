@@ -6,6 +6,7 @@ const path = require("path");
 const os = require("os");
 const { SvdManager, findFiles } = require("../src/services/svdManager");
 const { scenario } = require("./helpers/scenario");
+const { publishFile } = require("./helpers/publish-file");
 const { waitFor } = require("./helpers/wait");
 const { createAgentRoutes } = require("../src/services/agentRoutes");
 
@@ -199,6 +200,33 @@ const SVD = Buffer.from(
 
     await manager.syncStatus(folder);
     assert(statuses.some((status) => status.state === "configured"));
+
+    await scenario("A concurrent SVD repair retries once without clearing or rediscovering the binding", async () => {
+        const library = manager.library;
+        const stamp = library.bindingStamp(folder.uri);
+        const read = library.read.bind(library);
+        let reads = 0;
+        let changing = false;
+        library.read = async (file) => {
+            const bytes = await read(file);
+            if (++reads === 1 || changing) publishFile(file, bytes);
+            return bytes;
+        };
+        try {
+            library.hashedFile = null;
+            assert.equal((await manager.resolveForFolder(folder)).source, "binding");
+            assert.equal(reads, 2);
+            changing = true;
+            library.hashedFile = null;
+            await assert.rejects(manager.resolveForFolder(folder), { code: "SVD_CHANGED" });
+            assert.equal(reads, 4);
+            assert.equal(library.bindingStamp(folder.uri), stamp);
+            assert.equal(wsState.svd, auto.path);
+        } finally {
+            delete library.read;
+        }
+        assert.equal((await manager.peekBound(folder)).hash, auto.hash);
+    });
 
     const downloaded = await manager.downloadOfficial(folder);
     assert(downloaded?.metadata?.packageVersion === "2.0.0");

@@ -44,6 +44,11 @@
             lines.includes(style.line)
         );
     }
+    function styleEdit(style, field) {
+        if (!valid(style) || (field !== undefined && !["color", "line"].includes(field)))
+            throw new Error("Invalid series style");
+        return field ? { [field]: style[field] } : { color: style.color, line: style.line };
+    }
     function clean(record) {
         const result = Object.create(null);
         for (const [name, style] of Object.entries(record || {}).slice(0, 4096))
@@ -132,5 +137,5 @@
     function dash(line) {
         return line === "dashed" ? [8, 4] : line === "dotted" ? [2, 4] : [];
     }
-    return { palette, lines, preview, validName, valid, clean, sync, allocate, ensure, active, dash };
+    return { palette, lines, preview, validName, valid, styleEdit, clean, sync, allocate, ensure, active, dash };
 });
