@@ -1441,7 +1441,15 @@ class KittyLinkService {
     async connectAllOnlineInteractive() {
         if (this.connectingAll) return this._activeSlotEntries().map((entry) => entry.slot);
         if (!this.connection || this.slot === null) {
-            throw frameError("请先连接一个接收端，再点击“连接全部在线”", "KITTYLINK_DISCONNECTED");
+            await this.refreshSlots({ quiet: true });
+            const first = this.slots.find(
+                (slot) => slot.online === true && slot.scanVerified !== false && slot.busy !== true
+            );
+            if (!first) throw frameError("没有可连接的在线空闲接收端", "KITTYLINK_NOT_FOUND");
+            await this.connectInteractive({ slot: first.slot });
+            if (!this.connection || this.slot === null) {
+                throw frameError("首个接收端尚未建立活动连接", "KITTYLINK_DISCONNECTED");
+            }
         }
         await this.refreshSlots({ quiet: true });
         const candidates = this.slots.filter(

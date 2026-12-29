@@ -326,6 +326,38 @@ function createAgentRoutes(host, probes = listProbes) {
             return dataBreakpoints().update(params);
         },
         "uart.status": () => host._kittyLinkService.uartStatusSnapshot(),
+        "kittylink.slots": () => {
+            const status = host._kittyLinkService?.status?.();
+            if (!status) return { available: false, slots: [], activeSlots: [] };
+            return {
+                available: true,
+                gatewayRunning: status.gatewayRunning === true,
+                connected: status.connected === true,
+                queued: status.queued === true,
+                localMode: status.localMode === true,
+                address: status.address || "",
+                slot: status.slot,
+                activeSlots: status.activeSlots || [],
+                connectingAll: status.connectingAll === true,
+                slots: (status.slots || []).map((slot) => ({
+                    slot: slot.slot,
+                    valid: slot.valid === true,
+                    online: slot.online === true,
+                    scanVerified: slot.scanVerified !== false,
+                    alias: slot.alias || "",
+                    rssi: slot.rssi ?? null,
+                    busy: slot.busy === true,
+                    waitingClients: Number(slot.waitingClients || 0),
+                    ownedBySelf:
+                        status.slot === slot.slot ||
+                        (status.activeSlots || []).some((entry) => entry.slot === slot.slot)
+                }))
+            };
+        },
+        "kittylink.connectAll": async () => {
+            const activeSlots = await host._kittyLinkService.connectAllOnlineInteractive();
+            return { ok: true, activeSlots };
+        },
         "uart.configure": (params) => host._kittyLinkService.setUartConfig(params || {}),
         "uart.read": (params) => host._kittyLinkService.uartRead(params || {}),
         "uart.write": (params) => host._kittyLinkService.uartWrite(params || {}),

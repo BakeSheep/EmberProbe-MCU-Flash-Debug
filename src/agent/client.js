@@ -865,6 +865,7 @@ const READ_ONLY_METHODS = new Set([
     "debug.evaluate",
     "memory.read",
     "variables.list",
+    "kittylink.slots",
     "watch.list",
     "chart.panels.list",
     "chart.history.status"
@@ -889,6 +890,7 @@ const OBSERVATION_METHODS = new Set([
     "rtt.status",
     "rtt.read",
     "uart.status",
+    "kittylink.slots",
     "rtt.input.permission",
     "deployment.plan",
     "flash.permission",
@@ -922,6 +924,7 @@ const STATUS_QUERY_FOR = {
     "rtt.record": "rtt.status",
     "rtt.write": "rtt.read",
     "uart.configure": "uart.status",
+    "kittylink.connectAll": "kittylink.slots",
     "uart.close": "uart.status",
     "uart.read": "uart.status",
     "uart.write": "uart.status",

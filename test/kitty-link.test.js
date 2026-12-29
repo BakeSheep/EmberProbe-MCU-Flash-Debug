@@ -1300,6 +1300,34 @@ async function main() {
         assert.strictEqual(service.slots.find((slot) => slot.slot === 3).busy, false);
     }
 
+    {
+        const service = Object.create(KittyLinkService.prototype);
+        service.connection = null;
+        service.bridge = null;
+        service.slot = null;
+        service.extraSessions = new Map();
+        service.connectingAll = false;
+        service.slots = [{ slot: 0, valid: true, online: true, alias: "底盘", busy: false }];
+        service._postStatus = () => {};
+        service._setSlots = (slots) => {
+            service.slots = slots;
+        };
+        service.onConnectionChanged = () => {};
+        service.vscode = { window: { showInformationMessage() {}, showWarningMessage() {} } };
+        service.output = { appendLine() {} };
+        service.refreshSlots = async () => service.slots;
+        service.connectInteractive = async ({ slot }) => {
+            service.connection = { close() {} };
+            service.bridge = { boundPort: 4300 + slot };
+            service.slot = slot;
+            service.address = "127.0.0.1:8765";
+            service.connectionMode = "local";
+            return service.virtualProbeDescriptor();
+        };
+        assert.deepStrictEqual(await service.connectAllOnlineInteractive(), [0]);
+        assert.strictEqual(service.slot, 0);
+    }
+
     console.log("KittyLink gateway client, virtual probe and OpenOCD TCP tests passed");
 }
 

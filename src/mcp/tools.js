@@ -274,6 +274,28 @@ const TOOLS = [
         request: (args) => ({ method: "probe.scan.targets", params: args, timeoutMs: 60000 })
     },
     {
+        name: "kittylink_slots",
+        toolset: "core",
+        title: "Read KittyLink receiver slots",
+        description:
+            "List KittyLink gateway/receiver slots, online state, ownership, active local bridges and queue counts before selecting or connecting receivers.",
+        methods: ["kittylink.slots"],
+        inputSchema: object(),
+        request: () => ({ method: "kittylink.slots" })
+    },
+    {
+        name: "kittylink_connect_all",
+        toolset: "core",
+        title: "Connect all online KittyLink receivers",
+        description:
+            "Connect the first available KittyLink receiver and open independent client connections, leases and virtual probes for every other free online slot. Call kittylink_slots and probe_list afterward.",
+        methods: ["kittylink.connectAll"],
+        hardware: true,
+        mutates: true,
+        inputSchema: object(),
+        request: () => ({ method: "kittylink.connectAll", timeoutMs: 30000 })
+    },
+    {
         name: "uart_status",
         toolset: "core",
         title: "Read KittyLink target UART status",
