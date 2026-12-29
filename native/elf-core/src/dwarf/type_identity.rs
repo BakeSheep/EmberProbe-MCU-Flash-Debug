@@ -416,6 +416,15 @@ pub fn choose_equivalent_type(
 /// Only indexes complete definitions whose base name matches at least one declaration-only type,
 /// avoiding huge string/HashMap allocations for template classes that have no forward declarations.
 pub fn normalize_type_declarations(graph: &mut DwarfGraph) {
+    let _ = normalize_type_declarations_bounded(graph, &mut |_| true);
+}
+
+/// Budget-checked variant of `normalize_type_declarations`. Returns `false` and leaves
+/// `graph.dies` untouched if temporary index allocations exceed the caller's budget callback.
+pub fn normalize_type_declarations_bounded(
+    graph: &mut DwarfGraph,
+    check_budget: &mut dyn FnMut(usize) -> bool,
+) -> bool {
     struct DefGroup {
         shared: Vec<u64>,
         units: HashMap<Option<usize>, HashMap<String, Vec<u64>>>,
@@ -424,25 +433,55 @@ pub fn normalize_type_declarations(graph: &mut DwarfGraph) {
     // Collect declaration-only type DIEs and their base names first.
     let mut decl_refs: Vec<u64> = Vec::new();
     let mut decl_names: HashSet<StrId> = HashSet::new();
+    let mut has_unnamed_qualified_decl = false;
     for &(r, ref die) in &graph.dies {
-        if is_type_tag(die.tag) && die.is_decl() && !die.name.is_none() {
-            decl_refs.push(r);
-            decl_names.insert(die.name);
+        if is_type_tag(die.tag) && die.is_decl() {
+            if !die.name.is_none() {
+                decl_refs.push(r);
+                decl_names.insert(die.name);
+            } else if graph.qualified_type_names.contains_key(&r) {
+                decl_refs.push(r);
+                has_unnamed_qualified_decl = true;
+            }
         }
     }
     if decl_refs.is_empty() {
-        return;
+        return true;
     }
 
     let mut definitions: HashMap<(u16, String), DefGroup> = HashMap::new();
     let mut specifications: HashMap<u64, Vec<u64>> = HashMap::new();
+    let mut temp_str_bytes: usize = 0;
+
+    let estimate = |decl_refs: &Vec<u64>,
+                    decl_names: &HashSet<StrId>,
+                    definitions: &HashMap<(u16, String), DefGroup>,
+                    specifications: &HashMap<u64, Vec<u64>>,
+                    temp_str_bytes: usize| {
+        decl_refs.capacity() * 8
+            + decl_names.capacity() * 8
+            + definitions.capacity() * 80
+            + specifications.capacity() * 32
+            + temp_str_bytes
+    };
+
+    if !check_budget(estimate(
+        &decl_refs,
+        &decl_names,
+        &definitions,
+        &specifications,
+        temp_str_bytes,
+    )) {
+        return false;
+    }
 
     for &(r, ref die) in &graph.dies {
         if !is_type_tag(die.tag) || die.is_decl() {
             continue;
         }
         let spec_ref = graph.die_spec_ref(r);
-        let name_matches = !die.name.is_none() && decl_names.contains(&die.name);
+        let name_matches =
+            has_unnamed_qualified_decl || (!die.name.is_none() && decl_names.contains(&die.name));
         if !name_matches && spec_ref.is_none() {
             continue;
         }
@@ -457,22 +496,28 @@ pub fn normalize_type_declarations(graph: &mut DwarfGraph) {
         }
         let scope_str = graph.die_local_type_scope(r).into_owned();
         let is_cu_local = !scope_str.is_empty();
+        let mut mutated = false;
 
         if name_matches {
+            mutated = true;
             let key = (type_family(die.tag), qname.into_owned());
+            let inserted_key = !definitions.contains_key(&key);
+            if inserted_key {
+                temp_str_bytes = temp_str_bytes.saturating_add(key.1.capacity() + 64);
+            }
             let group = definitions.entry(key).or_insert_with(|| DefGroup {
                 shared: Vec::new(),
                 units: HashMap::new(),
             });
-            group
-                .units
-                .entry(die.unit_id_opt())
-                .or_default()
-                .entry(scope_str)
-                .or_default()
-                .push(r);
+            let unit_map = group.units.entry(die.unit_id_opt()).or_default();
+            if !unit_map.contains_key(&scope_str) {
+                temp_str_bytes = temp_str_bytes.saturating_add(scope_str.capacity() + 48);
+            }
+            unit_map.entry(scope_str).or_default().push(r);
+            temp_str_bytes = temp_str_bytes.saturating_add(8);
             if !is_cu_local {
                 group.shared.push(r);
+                temp_str_bytes = temp_str_bytes.saturating_add(8);
             }
         }
 
@@ -484,8 +529,22 @@ pub fn normalize_type_declarations(graph: &mut DwarfGraph) {
                 && type_family(decl.tag) == type_family(die.tag)
                 && (!(spec_local || is_cu_local) || decl.unit_id_opt() == die.unit_id_opt())
             {
+                mutated = true;
                 specifications.entry(sref).or_default().push(r);
+                temp_str_bytes = temp_str_bytes.saturating_add(8);
             }
+        }
+
+        if mutated
+            && !check_budget(estimate(
+                &decl_refs,
+                &decl_names,
+                &definitions,
+                &specifications,
+                temp_str_bytes,
+            ))
+        {
+            return false;
         }
     }
 
@@ -532,11 +591,23 @@ pub fn normalize_type_declarations(graph: &mut DwarfGraph) {
         } else {
             let opt_refs: Vec<Option<u64>> = cands.iter().copied().map(Some).collect();
             let res = choose_equivalent_type(&opt_refs, graph, &mut comparer).flatten();
+            temp_str_bytes = temp_str_bytes.saturating_add(cands.len() * 8 + 48);
             choices.insert(cands.clone(), res);
             res
         };
         if let Some(def_ref) = chosen {
             redirects.insert(r, def_ref);
+        }
+        let total = estimate(
+            &decl_refs,
+            &decl_names,
+            &definitions,
+            &specifications,
+            temp_str_bytes,
+        ) + redirects.capacity() * 24
+            + choices.capacity() * 48;
+        if !check_budget(total) {
+            return false;
         }
     }
 
@@ -549,4 +620,5 @@ pub fn normalize_type_declarations(graph: &mut DwarfGraph) {
             }
         }
     }
+    true
 }

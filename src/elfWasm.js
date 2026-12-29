@@ -178,7 +178,8 @@ function invoke(op, request = null, binary = null) {
         }
         if (isRuntimeTrap) {
             const isOom =
-                memBytes >= WASM_OOM_THRESHOLD_BYTES || /memory|allocation/i.test(String(error.message || ""));
+                memBytes >= WASM_OOM_THRESHOLD_BYTES ||
+                /out of memory|memory allocation|cannot allocate|allocation failed/i.test(String(error.message || ""));
             if (isOom) {
                 throw Object.assign(new Error("DWARF parser memory budget exceeded"), {
                     code: "DWARF_BUDGET_EXCEEDED",

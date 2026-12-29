@@ -883,8 +883,11 @@ impl StringInterner {
 
     pub fn estimated_bytes(&self) -> usize {
         self.pool.memory_bytes()
-            + self.by_hash.capacity() * 24
-            + self.by_section_off.capacity() * 24
+            + self.by_hash.capacity()
+                * (std::mem::size_of::<u64>() + std::mem::size_of::<Vec<StrId>>())
+            + self.by_hash.len() * (4 * std::mem::size_of::<StrId>())
+            + self.by_section_off.capacity()
+                * (std::mem::size_of::<(usize, u8, usize)>() + std::mem::size_of::<StrId>())
     }
 }
 

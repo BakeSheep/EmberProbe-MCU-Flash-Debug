@@ -72,10 +72,13 @@ class ElfService {
         this.layoutTimer = this.clock.schedule(() => {
             this.layoutTimer = null;
             if (generation !== this.generation || !this.pendingLayouts.size) return;
-            this._failActiveWorker?.({
+            const diagnostic = {
                 code: "DWARF_BUDGET_EXCEEDED",
+                stage: "layouts",
                 message: "DWARF layout time budget exceeded"
-            });
+            };
+            if (this.cache) this.cache.diagnostics.push(diagnostic);
+            this._failActiveWorker?.(diagnostic);
         }, this.layoutTimeoutMs);
     }
 
@@ -378,14 +381,15 @@ class ElfService {
                     break;
                 case "functionsDone":
                     this._cancelParseTimer();
-                    this.parseTimer = this.clock.schedule(
-                        () =>
-                            fail({
-                                code: "DWARF_BUDGET_EXCEEDED",
-                                message: "DWARF parsing time budget exceeded"
-                            }),
-                        30000
-                    );
+                    this.parseTimer = this.clock.schedule(() => {
+                        const diagnostic = {
+                            code: "DWARF_BUDGET_EXCEEDED",
+                            stage: "parse",
+                            message: "DWARF parsing time budget exceeded"
+                        };
+                        result.diagnostics.push(diagnostic);
+                        fail(diagnostic);
+                    }, 30000);
                     this.resolveSymbols?.(result);
                     this.resolveSymbols = null;
                     this.rejectSymbols = null;

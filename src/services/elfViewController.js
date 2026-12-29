@@ -357,9 +357,15 @@ class ElfViewController {
      */
     async resolveLayout(name, version, { generation, background } = {}) {
         const service = this.host._elfService;
+        const recovering =
+            !background &&
+            generation != null &&
+            generation === service.generation &&
+            service.cache?.dwarfReady === false &&
+            !service.worker;
         const result = await service.ready();
         const current = service.generation;
-        if (version !== this.version(result) || (generation != null && generation !== current))
+        if (version !== this.version(result) || (generation != null && generation !== current && !recovering))
             throw Object.assign(new Error("ELF changed while resolving layout"), { code: "ELF_CHANGED" });
         return service.layout(name, { generation: current, background });
     }

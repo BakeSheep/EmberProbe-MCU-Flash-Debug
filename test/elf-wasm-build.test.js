@@ -691,18 +691,35 @@ async function run() {
                 invoke(OP.SESSION_CLOSE, { sessionId: openResp.sessionId });
             }
 
-            // 4. Structured DWARF_BUDGET_EXCEEDED on ep_alloc OOM and high-memory WebAssembly.RuntimeError trap.
+            // 4. Structured DWARF_BUDGET_EXCEEDED on ep_alloc OOM and high-memory WebAssembly.RuntimeError trap,
+            // while non-OOM low-memory traps (e.g. memory access out of bounds) keep their RuntimeError identity.
             const origInstance = WebAssembly.Instance;
             try {
                 let trapMode = "alloc";
+                let memBytes = 400 * 1024 * 1024;
                 WebAssembly.Instance = function MockInstance(mod, imports) {
                     const real = new origInstance(mod, imports);
                     return {
                         exports: {
                             ...real.exports,
-                            memory: { buffer: { byteLength: 400 * 1024 * 1024 } },
+                            memory: {
+                                get buffer() {
+                                    return { byteLength: memBytes };
+                                }
+                            },
                             ep_alloc: (len) => (trapMode === "alloc" ? 0 : real.exports.ep_alloc(len)),
                             ep_invoke: () => {
+                                if (trapMode === "oob") {
+                                    throw new WebAssembly.RuntimeError("memory access out of bounds");
+                                }
+                                if (trapMode === "oom_msg") {
+                                    throw new WebAssembly.RuntimeError("out of memory");
+                                }
+                                if (trapMode === "hex_timeout") {
+                                    throw Object.assign(new Error("Script execution timed out."), {
+                                        code: "ERR_SCRIPT_EXECUTION_TIMEOUT"
+                                    });
+                                }
                                 throw new WebAssembly.RuntimeError("unreachable");
                             }
                         }
@@ -717,6 +734,28 @@ async function run() {
                 assert.throws(() => oomBridge.invoke(OP.ELF_HEADER, null, Buffer.alloc(0)), {
                     code: "DWARF_BUDGET_EXCEEDED",
                     wasmOom: true,
+                    wasmTrapped: true
+                });
+                memBytes = 2 * 1024 * 1024;
+                trapMode = "oob";
+                assert.throws(
+                    () => oomBridge.invoke(OP.ELF_HEADER, null, Buffer.alloc(0)),
+                    (err) =>
+                        err instanceof WebAssembly.RuntimeError &&
+                        err.message === "memory access out of bounds" &&
+                        err.wasmTrapped === true &&
+                        !err.wasmOom &&
+                        err.code !== "DWARF_BUDGET_EXCEEDED"
+                );
+                trapMode = "oom_msg";
+                assert.throws(() => oomBridge.invoke(OP.ELF_HEADER, null, Buffer.alloc(0)), {
+                    code: "DWARF_BUDGET_EXCEEDED",
+                    wasmOom: true,
+                    wasmTrapped: true
+                });
+                trapMode = "hex_timeout";
+                assert.throws(() => oomBridge.invoke(OP.HEX_RANGES, null, Buffer.alloc(0)), {
+                    code: "HEX_BUDGET_EXCEEDED",
                     wasmTrapped: true
                 });
             } finally {

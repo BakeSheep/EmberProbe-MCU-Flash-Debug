@@ -246,6 +246,12 @@ const { createWorkerElfService } = require("./helpers/elf-service");
             assert.strictEqual(service.worker, null);
             assert.strictEqual(service.loadIdentity, null);
             assert.strictEqual(clock.tasks.size, 0);
+            assert.ok(
+                ready.diagnostics.some(
+                    (d) => d.code === "DWARF_BUDGET_EXCEEDED" && d.stage === "layouts" && /layout time/.test(d.message)
+                ),
+                "layout watchdog timeout records a structured layouts diagnostic"
+            );
 
             // 2. Service recovers cleanly on retry, then handles a post-dwarfReady dwarfTrapped event without poisoning layoutErrors.
             await service.ready();
@@ -273,9 +279,48 @@ const { createWorkerElfService } = require("./helpers/elf-service");
             assert.strictEqual(service.worker, null);
             assert.strictEqual(service.layoutErrors.has("v0_2"), false, "trapped worker must not poison layoutErrors");
 
-            // 3. Subsequent retry loads a fresh worker and resolves layout normally.
-            const recovered = await service.layout("v0_2");
-            assert.strictEqual(recovered.members.length, 2);
+            // 3. Explicit UI resolveCompositeLayout retry recovers on the first click for the same ELF version,
+            // while background prefetch requests from the dead worker still fail with ELF_CHANGED.
+            const { ElfViewController } = require("../src/services/elfViewController");
+            const { SHARED_ROUTES } = require("../src/controllers/webviewRoutes");
+            const viewHost = { _elfService: service };
+            viewHost._elfView = new ElfViewController(viewHost);
+            const preRecoveryVersion = viewHost._elfView.version(service.cache);
+            const preRecoveryGen = service.generation;
+            await assert.rejects(
+                viewHost._elfView.resolveLayout("v0_2", preRecoveryVersion, {
+                    generation: preRecoveryGen,
+                    background: true
+                }),
+                { code: "ELF_CHANGED" }
+            );
+            // Put the recovered worker back into the post-trap dead state and exercise foreground single-click retry.
+            const worker3 = service.worker;
+            const sent3 = [];
+            worker3.postMessage = (msg) => sent3.push(msg);
+            const trappedAgain = assert.rejects(service.layout("v0_2", { generation: service.generation }), {
+                code: "DWARF_BUDGET_EXCEEDED"
+            });
+            worker3.emit("message", {
+                type: "dwarfTrapped",
+                diagnostic: {
+                    code: "DWARF_BUDGET_EXCEEDED",
+                    stage: "layouts",
+                    message: "DWARF parser memory budget exceeded"
+                }
+            });
+            await trappedAgain;
+            const deadGen = service.generation;
+            const posted = [];
+            await SHARED_ROUTES.resolveCompositeLayout(
+                { host: viewHost, post: (msg) => posted.push(msg) },
+                { name: "v0_2", version: preRecoveryVersion, generation: deadGen }
+            );
+            assert.strictEqual(posted.length, 1);
+            assert.strictEqual(posted[0].error, undefined);
+            assert.strictEqual(posted[0].generation, service.generation);
+            assert.ok(posted[0].generation > deadGen);
+            assert.strictEqual(posted[0].layout.members.length, 2);
         } finally {
             service.invalidate();
             fs.rmSync(temp, { recursive: true, force: true });

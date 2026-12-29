@@ -22,7 +22,14 @@ const SHARED_ROUTES = {
                 generation,
                 background: message.background === true && promote !== true
             });
-            if (promote !== true) post({ ...reply, layout, ...host._elfView.layoutExpansionSnapshot(name) });
+            const currentGeneration = generation != null && host._elfService ? host._elfService.generation : generation;
+            if (promote !== true)
+                post({
+                    ...reply,
+                    generation: currentGeneration,
+                    layout,
+                    ...host._elfView.layoutExpansionSnapshot(name)
+                });
         } catch (error) {
             if (promote !== true) post({ ...reply, error: error.message });
         }

@@ -13,18 +13,19 @@ use super::model::{
     CompactDie, CompanionRequest, ConstantValue, DEFAULT_MAX_MEMORY_BYTES, Diagnostic,
     DwarfBudgets, DwarfError, DwarfGraph, FLAG_ENUM_CLASS, FLAG_HAS_ADDR_PRESENT,
     FLAG_HAS_ADDR_TRUE, FLAG_IS_ARTIFICIAL, FLAG_IS_DECL, FLAG_MEMBER_LOC_UNSUPPORTED,
-    LoadedCompanion, MemberBitExpr, PartialSummary, StrId, StringInterner, SubprogramEntry,
-    SubrangeExtra, UnitInfo, VariableRecord, append_diagnostic,
+    LoadedCompanion, MAX_DIAGNOSTICS, MemberBitExpr, PartialSummary, StrId, StringInterner,
+    SubprogramEntry, SubrangeExtra, UnitInfo, VariableRecord, append_diagnostic,
 };
 use super::sections::{
     AbbrevBudget, DebugSection, SectionBudget, parse_abbreviations_bounded, read_debug_sections,
 };
-use super::type_identity::normalize_type_declarations;
+use super::type_identity::normalize_type_declarations_bounded;
 
 const MAX_ABBREV_CACHE_ENTRIES: usize = 8;
 const MAX_HYDRATION_ROUNDS: usize = 16;
 
 const DW_TAG_STRUCTURE_TYPE: u16 = 0x13;
+const DW_TAG_SUBROUTINE_TYPE: u16 = 0x15;
 const DW_TAG_UNION_TYPE: u16 = 0x17;
 const DW_TAG_ENUMERATION_TYPE: u16 = 0x04;
 const DW_TAG_TYPEDEF: u16 = 0x16;
@@ -34,6 +35,17 @@ const DW_TAG_SUBPROGRAM: u16 = 0x2e;
 
 const SEC_DEBUG_STR: u8 = 0;
 const SEC_DEBUG_LINE_STR: u8 = 1;
+
+fn is_type_container_tag(tag: u16) -> bool {
+    matches!(
+        tag,
+        DW_TAG_CLASS_TYPE
+            | DW_TAG_STRUCTURE_TYPE
+            | DW_TAG_UNION_TYPE
+            | DW_TAG_ENUMERATION_TYPE
+            | DW_TAG_SUBROUTINE_TYPE
+    )
+}
 
 fn is_local_tag(tag: u16) -> bool {
     matches!(
@@ -667,26 +679,47 @@ pub struct ParseOptions<'a> {
 }
 
 #[inline]
-fn check_memory_budget(
-    builder: &GraphBuilder,
+fn check_memory_budget_with_live(
+    estimated_bytes: usize,
+    live_wasm: usize,
     wasm_start_bytes: usize,
     memory_budget: usize,
 ) -> Result<(), DwarfError> {
-    let live_wasm = wasm_linear_memory_bytes();
     let wasm_growth = live_wasm.saturating_sub(wasm_start_bytes);
-    let used = builder.estimated_bytes().max(wasm_growth);
-    if used > memory_budget
-        || (live_wasm > 0 && live_wasm > memory_budget.max(DEFAULT_MAX_MEMORY_BYTES))
-    {
+    let used = estimated_bytes.max(wasm_growth);
+    // WASM pages never shrink. If a reused instance already sits above the
+    // default ceiling, allow reusing freed pages without growing further.
+    let live_ceiling = memory_budget
+        .max(DEFAULT_MAX_MEMORY_BYTES)
+        .max(wasm_start_bytes);
+    if used > memory_budget || (live_wasm > 0 && live_wasm > live_ceiling) {
         return Err(DwarfError::budget("DWARF memory budget exceeded"));
     }
     Ok(())
 }
 
+#[inline]
+fn check_memory_budget(
+    builder: &GraphBuilder,
+    wasm_start_bytes: usize,
+    memory_budget: usize,
+) -> Result<(), DwarfError> {
+    check_memory_budget_with_live(
+        builder.estimated_bytes(),
+        wasm_linear_memory_bytes(),
+        wasm_start_bytes,
+        memory_budget,
+    )
+}
+
 // Hydration can resolve references from any earlier unit, including across
 // companions. If finalization cannot complete, no prefix is known to be sound.
 // Keep ELF symbols available, but never publish a partially linked type graph.
-fn incomplete_graph(inputs: &[InputSource<'_>], budget: &str) -> DwarfGraph {
+fn incomplete_graph(
+    inputs: &[InputSource<'_>],
+    budget: &str,
+    mut diagnostics: Vec<Diagnostic>,
+) -> DwarfGraph {
     let mut summary = PartialSummary {
         budget: budget.to_string(),
         loaded_units: 0,
@@ -701,8 +734,13 @@ fn incomplete_graph(inputs: &[InputSource<'_>], budget: &str) -> DwarfGraph {
             }
         }
     }
+    diagnostics.retain(|d| d.code != "DWARF_PARTIAL");
+    if diagnostics.len() >= MAX_DIAGNOSTICS {
+        diagnostics.truncate(MAX_DIAGNOSTICS - 1);
+    }
+    diagnostics.insert(0, Diagnostic::partial(&summary));
     DwarfGraph {
-        diagnostics: vec![Diagnostic::partial(&summary)],
+        diagnostics,
         partial: Some(summary),
         ..DwarfGraph::default()
     }
@@ -741,6 +779,7 @@ fn discover_companion_requests(
     let mut p = 0usize;
 
     while p + 4 <= info_end {
+        temp_interner.clear();
         total_units += 1;
         if total_units > budgets.units {
             return Vec::new();
@@ -1477,9 +1516,13 @@ pub fn parse_dwarf_internal<'a>(
                         };
 
                         if has_children {
-                            let in_subprogram =
+                            let in_subprogram = if tag.0 == DW_TAG_SUBPROGRAM {
+                                true
+                            } else if is_type_container_tag(tag.0) {
+                                false
+                            } else {
                                 parent_stack.last().is_some_and(|pf| pf.in_subprogram)
-                                    || tag.0 == DW_TAG_SUBPROGRAM;
+                            };
                             parent_stack.push(ParentFrame {
                                 die_off,
                                 unit_offset: die_unit_offset,
@@ -1664,11 +1707,16 @@ pub fn parse_dwarf_internal<'a>(
     // WASM pages never shrink. After a CU rollback allow reuse of existing
     // pages, but do not let the high-water mark grow further past the ceiling.
     let post_start = wasm_linear_memory_bytes();
+    let growth_base = if partial_stop.is_some() {
+        post_start
+    } else {
+        wasm_start_bytes
+    };
     let post_exceeded = |estimate: usize| {
         let live = wasm_linear_memory_bytes();
         estimate > budgets.memory_bytes
             || live > DEFAULT_MAX_MEMORY_BYTES.max(post_start)
-            || live.saturating_sub(post_start) > budgets.memory_bytes
+            || live.saturating_sub(growth_base) > budgets.memory_bytes
     };
 
     // Targeted CU hydration: if any retained DIE references a skipped local offset
@@ -1709,7 +1757,7 @@ pub fn parse_dwarf_internal<'a>(
                 && needed.len() % 128 == 0
                 && post_exceeded(builder.estimated_bytes() + scratch + needed.capacity() * 16)
             {
-                return Ok(incomplete_graph(&inputs, "memory"));
+                return Ok(incomplete_graph(&inputs, "memory", diagnostics));
             }
         }
 
@@ -1728,7 +1776,7 @@ pub fn parse_dwarf_internal<'a>(
                         + needed.capacity() * 24
                         + present.capacity() * 16,
                 ) {
-                    return Ok(incomplete_graph(&inputs, "memory"));
+                    return Ok(incomplete_graph(&inputs, "memory", diagnostics));
                 }
                 let mut targets: Vec<u64> = needed.into_iter().collect();
                 targets.sort_unstable();
@@ -1737,7 +1785,7 @@ pub fn parse_dwarf_internal<'a>(
                 while let Some(&first) = remaining_targets.first() {
                     let pos = cu_spans.partition_point(|s| s.die_start_off <= first);
                     if pos == 0 || first >= cu_spans[pos - 1].die_end_off {
-                        return Ok(incomplete_graph(&inputs, "hydration"));
+                        return Ok(incomplete_graph(&inputs, "hydration", diagnostics));
                     }
                     let span = cu_spans[pos - 1];
                     let n = remaining_targets.partition_point(|&r| r < span.die_end_off);
@@ -1753,7 +1801,7 @@ pub fn parse_dwarf_internal<'a>(
                             )
                         };
                     if over_budget(&builder, &present, &next_needed) {
-                        return Ok(incomplete_graph(&inputs, "memory"));
+                        return Ok(incomplete_graph(&inputs, "memory", diagnostics));
                     }
                     if cached_input_idx != Some(span.input_idx) {
                         abbrev_cache.clear();
@@ -1761,17 +1809,19 @@ pub fn parse_dwarf_internal<'a>(
                     }
                     let input_ref = &inputs[span.input_idx];
                     let Some(section) = input_ref.sections.get(span.section_name) else {
-                        return Ok(incomplete_graph(&inputs, "hydration"));
+                        return Ok(incomplete_graph(&inputs, "hydration", diagnostics));
                     };
                     let Some(abbrev_sec) = input_ref.sections.get(".debug_abbrev") else {
-                        return Ok(incomplete_graph(&inputs, "hydration"));
+                        return Ok(incomplete_graph(&inputs, "hydration", diagnostics));
                     };
                     let str_sec = input_ref.sections.get(".debug_str");
                     let line_str_sec = input_ref.sections.get(".debug_line_str");
                     if abbrev_cache.get(span.abbrev_off).is_none() {
                         match parse_abbreviations_bounded(&abbrev_sec.data, span.abbrev_off, None) {
                             Ok(ab) => abbrev_cache.insert(span.abbrev_off, ab),
-                            Err(_) => return Ok(incomplete_graph(&inputs, "hydration")),
+                            Err(_) => {
+                                return Ok(incomplete_graph(&inputs, "hydration", diagnostics));
+                            }
                         }
                     }
                     let abbrevs = abbrev_cache.get(span.abbrev_off).unwrap();
@@ -1787,10 +1837,10 @@ pub fn parse_dwarf_internal<'a>(
                         DebugInfo::new(unit_slice, GimliLE).header_from_offset(DebugInfoOffset(0))
                     };
                     let Ok(unit_header) = header_res else {
-                        return Ok(incomplete_graph(&inputs, "hydration"));
+                        return Ok(incomplete_graph(&inputs, "hydration", diagnostics));
                     };
                     let Ok(mut entries) = unit_header.entries_raw(abbrevs, None) else {
-                        return Ok(incomplete_graph(&inputs, "hydration"));
+                        return Ok(incomplete_graph(&inputs, "hydration", diagnostics));
                     };
 
                     let mut str_offsets_base = span.initial_str_offsets_base;
@@ -1906,7 +1956,7 @@ pub fn parse_dwarf_internal<'a>(
                                     builder.store_die(frame_die_off, anc, anc_parent, frame_base);
                                     parent_stack[idx].materialized = true;
                                 } else {
-                                    return Ok(incomplete_graph(&inputs, "hydration"));
+                                    return Ok(incomplete_graph(&inputs, "hydration", diagnostics));
                                 }
                             }
 
@@ -1923,7 +1973,7 @@ pub fn parse_dwarf_internal<'a>(
                             remaining -= 1;
                             if remaining % 128 == 0 && over_budget(&builder, &present, &next_needed)
                             {
-                                return Ok(incomplete_graph(&inputs, "memory"));
+                                return Ok(incomplete_graph(&inputs, "memory", diagnostics));
                             }
                         } else {
                             // Fast skip attributes (capturing DW_AT_str_offsets_base on CU root).
@@ -1949,9 +1999,13 @@ pub fn parse_dwarf_internal<'a>(
                         }
 
                         if has_children {
-                            let in_subprogram =
+                            let in_subprogram = if tag.0 == DW_TAG_SUBPROGRAM {
+                                true
+                            } else if is_type_container_tag(tag.0) {
+                                false
+                            } else {
                                 parent_stack.last().is_some_and(|pf| pf.in_subprogram)
-                                    || tag.0 == DW_TAG_SUBPROGRAM;
+                            };
                             parent_stack.push(ParentFrame {
                                 die_off,
                                 unit_offset: die_unit_offset,
@@ -1964,7 +2018,7 @@ pub fn parse_dwarf_internal<'a>(
                         }
                     }
                     if remaining != 0 {
-                        return Ok(incomplete_graph(&inputs, "hydration"));
+                        return Ok(incomplete_graph(&inputs, "hydration", diagnostics));
                     }
                 }
                 // References to targets in a later span may now be resolved.
@@ -1972,7 +2026,7 @@ pub fn parse_dwarf_internal<'a>(
                 needed = next_needed;
             }
             if !needed.is_empty() {
-                return Ok(incomplete_graph(&inputs, "hydration"));
+                return Ok(incomplete_graph(&inputs, "hydration", diagnostics));
             }
         }
     }
@@ -2085,7 +2139,7 @@ pub fn parse_dwarf_internal<'a>(
         + builder.strx_names.len()
         + builder.strx_linkages.len();
     if post_exceeded(builder.estimated_bytes() + deferred_count * 8) {
-        return Ok(incomplete_graph(&inputs, "memory"));
+        return Ok(incomplete_graph(&inputs, "memory", diagnostics));
     }
     let mut deferred_keys = Vec::with_capacity(deferred_count);
     deferred_keys.extend(builder.type_sigs.keys().copied());
@@ -2098,7 +2152,7 @@ pub fn parse_dwarf_internal<'a>(
 
     for key in deferred_keys {
         if post_exceeded(builder.estimated_bytes() + deferred_count * 8) {
-            return Ok(incomplete_graph(&inputs, "memory"));
+            return Ok(incomplete_graph(&inputs, "memory", diagnostics));
         }
         let Ok(idx) = builder.dies.binary_search_by_key(&key, |&(k, _)| k) else {
             continue;
@@ -2227,7 +2281,7 @@ pub fn parse_dwarf_internal<'a>(
     builder.strx_names = HashMap::new();
     builder.strx_linkages = HashMap::new();
     if post_exceeded(builder.estimated_bytes() + builder.edges.len() * 8) {
-        return Ok(incomplete_graph(&inputs, "memory"));
+        return Ok(incomplete_graph(&inputs, "memory", diagnostics));
     }
 
     // Capture unit root sourceName and compDir.
@@ -2259,7 +2313,7 @@ pub fn parse_dwarf_internal<'a>(
             unit_bytes += u.info.source_name.as_ref().map_or(0, String::capacity)
                 + u.info.comp_dir.as_ref().map_or(0, String::capacity);
             if post_exceeded(builder.estimated_bytes() + unit_bytes + builder.edges.len() * 8) {
-                return Ok(incomplete_graph(&inputs, "memory"));
+                return Ok(incomplete_graph(&inputs, "memory", diagnostics));
             }
         }
     }
@@ -2295,7 +2349,7 @@ pub fn parse_dwarf_internal<'a>(
         + builder.subprogram_offsets.len() * std::mem::size_of::<SubprogramEntry>();
     drop(builder.edges);
     if post_exceeded(resident) {
-        return Ok(incomplete_graph(&inputs, "memory"));
+        return Ok(incomplete_graph(&inputs, "memory", diagnostics));
     }
 
     // Drop parse-only interner hash maps and finalize `StringPool`.
@@ -2370,9 +2424,11 @@ pub fn parse_dwarf_internal<'a>(
     // `qualified_type_name` and `enumerator.qualified_name` are computed lazily on demand via
     // `DwarfGraph::die_qualified_type_name` and `DwarfGraph::die_enumerator_qualified_name`,
     // saving tens of megabytes of duplicated C++ template strings.
-    normalize_type_declarations(&mut graph);
-    if post_exceeded(resident) {
-        return Ok(incomplete_graph(&inputs, "memory"));
+    if !normalize_type_declarations_bounded(&mut graph, &mut |extra| {
+        !post_exceeded(resident.saturating_add(extra))
+    }) || post_exceeded(resident)
+    {
+        return Ok(incomplete_graph(&inputs, "memory", graph.diagnostics));
     }
 
     // Resolve variable & subprogram identities across abstract_origin / specification using StrIds.
@@ -2447,7 +2503,7 @@ pub fn parse_dwarf_internal<'a>(
         // Include unused slots when the vector grows, not just initialized records.
         let slots = variables.capacity().max(variables.len() + 1);
         if post_exceeded(resident + slots * std::mem::size_of::<VariableRecord>()) {
-            return Ok(incomplete_graph(&inputs, "memory"));
+            return Ok(incomplete_graph(&inputs, "memory", graph.diagnostics));
         }
         variables.push(VariableRecord {
             name,
@@ -2463,7 +2519,7 @@ pub fn parse_dwarf_internal<'a>(
 
     resident += variables.capacity() * std::mem::size_of::<VariableRecord>();
     if post_exceeded(resident) {
-        return Ok(incomplete_graph(&inputs, "memory"));
+        return Ok(incomplete_graph(&inputs, "memory", graph.diagnostics));
     }
     let mut subprograms = Vec::with_capacity(subprogram_offsets.len());
     for die_off in subprogram_offsets {
@@ -2484,7 +2540,7 @@ pub fn parse_dwarf_internal<'a>(
     }
 
     if post_exceeded(resident) {
-        return Ok(incomplete_graph(&inputs, "memory"));
+        return Ok(incomplete_graph(&inputs, "memory", graph.diagnostics));
     }
     graph.variables = variables;
     graph.subprograms = subprograms;
@@ -3038,5 +3094,118 @@ mod tests {
         assert_eq!(partial.loaded_units, 1);
         assert_eq!(partial.dropped_units, 1);
         assert!(graph.diagnostics.iter().any(|d| d.code == "DWARF_PARTIAL"));
+    }
+
+    #[test]
+    fn reused_wasm_instance_above_soft_ceiling_allows_free_page_reuse_only() {
+        let ceiling = DEFAULT_MAX_MEMORY_BYTES;
+        let reused_start = ceiling + 16 * 1024 * 1024;
+        // Reusing already-allocated pages without growing stays within budget.
+        assert!(
+            check_memory_budget_with_live(16 * 1024, reused_start, reused_start, ceiling).is_ok()
+        );
+        // Growing even one WASM page past the reused high-water mark triggers budget stop.
+        assert!(
+            check_memory_budget_with_live(16 * 1024, reused_start + 65_536, reused_start, ceiling)
+                .is_err()
+        );
+        // Normal fresh instance still stops above DEFAULT_MAX_MEMORY_BYTES.
+        assert!(
+            check_memory_budget_with_live(16 * 1024, ceiling + 65_536, 32 * 1024 * 1024, ceiling)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn preserves_template_pack_params_in_local_class_but_prunes_in_subprogram() {
+        // ULEB128(0x4107) = [0x87, 0x82, 0x01]
+        let abbrev: Vec<u8> = vec![
+            1, 0x11, 1, 0, 0, // CU
+            2, 0x2e, 1, 0x03, 0x08, 0, 0, // subprogram (has children)
+            3, 0x02, 1, 0x03, 0x08, 0x0b, 0x0b, 0, 0, // class_type (has children)
+            4, 0x87, 0x82, 0x01, 1, 0x03, 0x08, 0, 0, // DW_TAG_GNU_template_parameter_pack
+            5, 0x2f, 0, 0x03, 0x08, 0, 0, // DW_TAG_template_type_parameter
+            0,
+        ];
+        let mut body = Vec::new();
+        body.push(1); // CU
+        body.push(2); // subprogram "fn0"
+        body.extend_from_slice(b"fn0\0");
+        // Pack directly inside subprogram -> should be pruned along with child param
+        body.push(4);
+        body.extend_from_slice(b"FnPack\0");
+        body.push(5);
+        body.extend_from_slice(b"FnParam\0");
+        body.push(0); // end FnPack
+        // Local class inside subprogram -> class, pack, and child param must be kept
+        body.push(3);
+        body.extend_from_slice(b"LocalClosure\0");
+        body.push(4); // byte_size
+        body.push(4);
+        body.extend_from_slice(b"ClsPack\0");
+        body.push(5);
+        body.extend_from_slice(b"ClsParam\0");
+        body.push(0); // end ClsPack
+        body.push(0); // end LocalClosure
+        body.push(0); // end fn0
+        body.push(0); // end CU
+
+        let mut cu = Vec::with_capacity(11 + body.len());
+        cu.extend_from_slice(&((7 + body.len()) as u32).to_le_bytes());
+        cu.extend_from_slice(&4u16.to_le_bytes());
+        cu.extend_from_slice(&0u32.to_le_bytes());
+        cu.push(4);
+        cu.extend_from_slice(&body);
+
+        let elf = build_dwarf_elf_with_machine(EM_RISCV, &cu, &abbrev);
+        let graph = parse_dwarf_internal(&elf, &ParseOptions::default()).unwrap();
+        let names: Vec<&str> = graph
+            .dies
+            .iter()
+            .filter_map(|(_, d)| graph.die_name(d))
+            .collect();
+        assert!(names.contains(&"LocalClosure"));
+        assert!(names.contains(&"ClsPack"));
+        assert!(names.contains(&"ClsParam"));
+        assert!(!names.contains(&"FnPack"));
+        assert!(!names.contains(&"FnParam"));
+    }
+
+    #[test]
+    fn incomplete_graph_preserves_prior_non_fatal_diagnostics() {
+        let prior = vec![
+            Diagnostic::simple("DWARF_PARTIAL", "parse", "old partial"),
+            Diagnostic::simple("DWARF_CU_INVALID", "header", "bad unit"),
+        ];
+        let graph = incomplete_graph(&[], "memory", prior);
+        assert_eq!(graph.diagnostics.len(), 2);
+        assert_eq!(graph.diagnostics[0].code, "DWARF_PARTIAL");
+        assert_eq!(graph.diagnostics[1].code, "DWARF_CU_INVALID");
+    }
+
+    #[test]
+    fn normalize_type_declarations_supports_qualified_only_decl_and_budget_stop() {
+        let json = serde_json::json!({
+            "dies": {
+                "10": { "tag": 0x13, "unitId": 0, "isDecl": true, "qualifiedTypeName": "ns::Item" },
+                "20": { "tag": 0x13, "unitId": 0, "name": "Item", "qualifiedTypeName": "ns::Item", "byteSize": 4 },
+                "30": { "tag": 0x34, "unitId": 0, "name": "v", "typeRef": 10 }
+            },
+            "childrenMap": {},
+            "parentOf": {}
+        });
+        let mut graph: DwarfGraph = serde_json::from_value(json.clone()).unwrap();
+        assert!(!normalize_type_declarations_bounded(
+            &mut graph,
+            &mut |_| false
+        ));
+        assert_eq!(graph.get_die(30).unwrap().type_ref_opt(), Some(10));
+
+        let mut graph2: DwarfGraph = serde_json::from_value(json).unwrap();
+        assert!(normalize_type_declarations_bounded(
+            &mut graph2,
+            &mut |_| true
+        ));
+        assert_eq!(graph2.get_die(30).unwrap().type_ref_opt(), Some(20));
     }
 }

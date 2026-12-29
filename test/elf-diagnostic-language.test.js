@@ -44,6 +44,7 @@ const messages = [
     "DWARF_BUDGET_EXCEEDED: DWARF parsing time budget exceeded",
     "DWARF_BUDGET_EXCEEDED: DWARF layout time budget exceeded",
     "DWARF_PARTIAL: DWARF types are partial: 2 of 5 units loaded; parsing stopped at the memory budget",
+    "DWARF_PARTIAL: DWARF types are partial: 0 of 2 units loaded; parsing stopped at the hydration budget",
     "DWARF_SECTION_INVALID: Truncated zstd DWARF frame header",
     "DWARF_SECTION_INVALID: Invalid zstd DWARF frame: corrupted stream",
     "DWARF_SECTION_INVALID: Truncated DWARF section: .debug_info",
@@ -66,6 +67,20 @@ for (const raw of messages) {
 }
 assert(formatDiagnostic("DWARF_BUDGET_EXCEEDED: DWARF parser memory budget exceeded", translate("zh")).includes("-g2"));
 assert(formatDiagnostic("DWARF_BUDGET_EXCEEDED: DWARF parser memory budget exceeded", translate("en")).includes("-g2"));
+const hydrationStructured = {
+    code: "DWARF_PARTIAL",
+    i18nKey: "elfDiag.partial",
+    i18nParams: { loaded: 0, total: 2, budget: "hydration" }
+};
+assert(formatDiagnostic(hydrationStructured, translate("zh")).includes("局部变量引用解析"));
+assert(formatDiagnostic(hydrationStructured, translate("en")).includes("local reference resolution"));
+assert.strictEqual(
+    formatDiagnostic(hydrationStructured, translate("zh")),
+    formatDiagnostic(
+        "DWARF_PARTIAL: DWARF types are partial: 0 of 2 units loaded; parsing stopped at the hydration budget",
+        translate("zh")
+    )
+);
 assert(
     formatDiagnostic("DWARF_SECTION_INVALID: Truncated DWARF section: .debug_info", translate("zh")).includes(
         ".debug_info"
