@@ -7,6 +7,7 @@ const assert = require("assert");
 const crypto = require("crypto");
 const fs = require("fs");
 const http = require("http");
+const { JSDOM } = require("jsdom");
 const os = require("os");
 const path = require("path");
 const { WebviewHostManager, encodeWsFrame, encodeWsEnvelope } = require("../http-bridge");
@@ -178,7 +179,8 @@ async function run() {
         await waitFor(() => !!webviewHost._views.get(viewId)?.getHtml(), "Expected HTML for " + viewId, 5000);
         const res = await httpGet(url);
         assert.strictEqual(res.status, 200);
-        assert.ok(res.body.includes("prelude.js") && res.body.includes("/assets/"));
+        assert.ok(res.body.includes("prelude.js"));
+        assert.doesNotMatch(res.body, /(?:href|src)="[^"]*\/assets\//);
         return res;
     }
 
@@ -210,10 +212,25 @@ async function run() {
             assert.strictEqual((await httpGet(asset.toString())).status, 404);
         });
 
-        // Verify sidebar and RTT panel render externalized assets with matching CSP nonces.
+        // The bridge injects its prelude and theme into the self-contained sidebar.
         const sidebarRes = await waitForViewHtml(webviewHost.viewUrl("mcu-vscode.mainView"));
         assert.ok(sidebarRes.body.includes("clion-theme-vars"));
         assert.ok(sidebarRes.body.includes("ws://127.0.0.1:"));
+        scenario("The sidebar and CLion prelude share the CSP nonce without cached sidebar files", () => {
+            const dom = new JSDOM(sidebarRes.body);
+            try {
+                const doc = dom.window.document;
+                const policy = doc.querySelector('meta[http-equiv="Content-Security-Policy"]').content;
+                const nonce = doc.querySelector("#clion-theme-vars").nonce;
+                assert.ok(nonce && policy.includes(`'nonce-${nonce}'`));
+                assert.strictEqual(doc.querySelector("link[rel=stylesheet],script[src*='/assets/']"), null);
+                assert.ok(doc.querySelector("style:not(#clion-theme-vars)").textContent.includes(".mark svg"));
+                assert.ok(doc.querySelector("body script").textContent.includes("window.__LANG__"));
+                for (const tag of doc.querySelectorAll("style,script")) assert.strictEqual(tag.nonce, nonce);
+            } finally {
+                dom.window.close();
+            }
+        });
         for (const assetUrl of extractAssetUrls(sidebarRes.body)) {
             const assetRes = await httpGet(assetUrl);
             assert.strictEqual(assetRes.status, 200, `Asset should return 200: ${assetUrl}`);

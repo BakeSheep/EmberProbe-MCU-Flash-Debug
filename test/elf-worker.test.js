@@ -1,6 +1,7 @@
 "use strict";
 
 const { scenario } = require("./helpers/scenario");
+const { publishFile } = require("./helpers/publish-file");
 
 const assert = require("assert");
 const fs = require("fs");
@@ -18,6 +19,29 @@ const { createWorkerElfService } = require("./helpers/elf-service");
         onChange: (phase, _result, entries) => phases.push([phase, entries?.length || 0])
     });
     try {
+        await scenario("Equal-size replacements with preserved mtime invalidate ELF caches", async () => {
+            const { buildElf32 } = require("./helpers/elf-fixture");
+            const file = path.join(temp, "replace.elf");
+            const firmware = (name) =>
+                buildElf32({
+                    sections: [{ name: ".data", type: 1, flags: 3, addr: 0x20000000, data: Buffer.alloc(4) }],
+                    symbols: [{ name, value: 0x20000000, size: 4, shndx: 1 }]
+                });
+            for (const options of [{ workerPath: null, dwarf: require("../src/dwarf") }, {}]) {
+                const service = createWorkerElfService(file, options);
+                try {
+                    publishFile(file, firmware("alpha"));
+                    assert.equal((await service.load()).symbols[0].name, "alpha");
+                    publishFile(file, firmware("bravo"));
+                    assert.equal((await service.load()).symbols[0].name, "bravo");
+                    publishFile(file, firmware("again"));
+                    if (service.workerPath) assert.throws(() => service.read(), { code: "ELF_CHANGED" });
+                    assert.equal((await service.load()).symbols[0].name, "again");
+                } finally {
+                    service.invalidate();
+                }
+            }
+        });
         const partial = await service.load();
         assert.strictEqual(partial.symbols.length, 84);
         assert.ok(phases.some(([phase]) => phase === "symbolsDone"));

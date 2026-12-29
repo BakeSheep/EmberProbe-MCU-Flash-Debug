@@ -1,4 +1,5 @@
 "use strict";
+const { fileStamp } = require("../fileStamp");
 
 const fs = require("fs");
 const path = require("path");
@@ -28,26 +29,34 @@ function readCompanion(unit, elfPath, remainingBytes) {
     for (const candidate of new Set(candidates)) {
         const before = fs.statSync(candidate, { throwIfNoEntry: false });
         if (!before) continue;
-        const resolved = fs.realpathSync(candidate);
-        if (!safe(resolved)) throw new Error("Split DWARF companion path escapes the ELF directory");
-        if (!before.isFile() || before.size > remainingBytes)
-            throw Object.assign(new Error("Split DWARF companion exceeds its shared file budget"), {
-                code: "DWARF_BUDGET_EXCEEDED"
-            });
-        const buffer = fs.readFileSync(candidate);
-        const after = fs.statSync(candidate);
-        if (before.size !== after.size || before.mtimeMs !== after.mtimeMs)
-            throw new Error("Split DWARF companion changed while reading");
-        return {
-            path: resolved,
-            buffer,
-            identity: {
+        const stamp = fileStamp(before);
+        try {
+            const resolved = fs.realpathSync(candidate);
+            if (!safe(resolved)) throw new Error("Split DWARF companion path escapes the ELF directory");
+            if (!before.isFile() || before.size > remainingBytes)
+                throw Object.assign(new Error("Split DWARF companion exceeds its shared file budget"), {
+                    code: "DWARF_BUDGET_EXCEEDED"
+                });
+            const buffer = fs.readFileSync(resolved);
+            if (stamp !== fileStamp(fs.statSync(candidate)))
+                throw new Error("Split DWARF companion changed while reading");
+            return {
                 path: resolved,
-                size: after.size,
-                mtimeMs: after.mtimeMs,
-                sha256: crypto.createHash("sha256").update(buffer).digest("hex")
-            }
-        };
+                buffer,
+                identity: {
+                    path: resolved,
+                    candidate,
+                    stamp,
+                    size: before.size,
+                    mtimeMs: before.mtimeMs,
+                    sha256: crypto.createHash("sha256").update(buffer).digest("hex")
+                }
+            };
+        } catch (error) {
+            // Retain the pre-read identity: a replacement invalidates partial layouts on the
+            // next load, while an unchanged unreadable companion cannot trigger a reload loop.
+            throw Object.assign(error, { paths: [{ path: candidate, stamp }] });
+        }
     }
     throw Object.assign(new Error("Matching split DWARF companion is missing: " + name), {
         paths: candidates.map((candidate) => ({ path: candidate, size: null, mtimeMs: null }))
@@ -57,8 +66,9 @@ function readCompanion(unit, elfPath, remainingBytes) {
 function companionsUnchanged(companions, filesystem = fs) {
     return (companions || []).every((entry) => {
         try {
-            const stat = filesystem.statSync(entry.path, { throwIfNoEntry: false });
-            return stat ? stat.size === entry.size && stat.mtimeMs === entry.mtimeMs : entry.size === null;
+            // Follow the original lookup again in case a build-directory link was switched.
+            const stat = filesystem.statSync(entry.candidate || entry.path, { throwIfNoEntry: false });
+            return stat ? fileStamp(stat) === entry.stamp : entry.size === null;
         } catch {
             return false;
         }

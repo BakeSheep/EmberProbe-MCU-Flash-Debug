@@ -8,7 +8,7 @@ const { loadProvider } = require("./helpers/load-provider");
         {},
         {
             "./webviewAssets": {
-                externalizeWebviewHtml: () => new Promise((resolve) => renders.push(resolve))
+                prepareWebviewHtml: () => new Promise((resolve) => renders.push(resolve))
             }
         }
     );

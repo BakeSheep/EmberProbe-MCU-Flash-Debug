@@ -1,4 +1,5 @@
 "use strict";
+const { fileStamp } = require("./fileStamp");
 
 const fs = require("fs");
 const crypto = require("crypto");
@@ -107,7 +108,7 @@ async function run(port, filePath, generation = 0) {
         }
         const buffer = fs.readFileSync(filePath);
         const after = fs.statSync(filePath);
-        if (after.mtimeMs !== before.mtimeMs || after.size !== before.size) {
+        if (fileStamp(after) !== fileStamp(before) || (workerData?.stamp && workerData.stamp !== fileStamp(before))) {
             throw Object.assign(new Error("ELF changed while it was being read"), { code: "ELF_READ_FAILED" });
         }
         const sha256 = crypto.createHash("sha256").update(buffer).digest("hex");

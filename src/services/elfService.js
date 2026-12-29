@@ -1,4 +1,5 @@
 "use strict";
+const { fileStamp } = require("../fileStamp");
 const { Worker } = require("worker_threads");
 const { SYSTEM_CLOCK } = require("../samplingClock");
 const { SYMBOL_TIMEOUT_MS } = require("../elfWasm");
@@ -270,13 +271,14 @@ class ElfService {
             );
         if (
             this.loadIdentity?.path === elfPath &&
-            this.loadIdentity.mtimeMs === stat.mtimeMs &&
-            this.loadIdentity.size === stat.size &&
+            this.loadIdentity.stamp === fileStamp(stat) &&
             companionsUnchanged(this.cache?.companions, this.fs)
         )
             return this.symbolsPromise || Promise.resolve(this.cache);
         this.invalidate();
-        this.loadIdentity = { path: elfPath, mtimeMs: stat.mtimeMs, size: stat.size };
+        // A failed worker clears loadIdentity to allow a retry, but already received symbols remain usable.
+        this.symbolsStamp = fileStamp(stat);
+        this.loadIdentity = { path: elfPath, stamp: this.symbolsStamp };
         const generation = this.generation;
         const result = { symbols: [], functions: [], warnings: [], diagnostics: [], elf: null, dwarfReady: false };
         this.cache = result;
@@ -284,7 +286,7 @@ class ElfService {
         let worker;
         try {
             worker = new Worker(this.workerPath, {
-                workerData: { path: elfPath, generation },
+                workerData: { path: elfPath, generation, stamp: this.loadIdentity.stamp },
                 resourceLimits: { maxOldGenerationSizeMb: 512 }
             });
         } catch (error) {
@@ -708,8 +710,7 @@ class ElfService {
                 const stat = this.fs.statSync(currentPath);
                 if (
                     this.cache.elf.path === currentPath &&
-                    this.cache.elf.mtimeMs === stat.mtimeMs &&
-                    this.cache.elf.size === stat.size &&
+                    this.symbolsStamp === fileStamp(stat) &&
                     companionsUnchanged(this.cache.companions, this.fs)
                 )
                     return this.cache;
@@ -743,14 +744,13 @@ class ElfService {
                 );
             if (
                 this.cache?.elfPath === elfPath &&
-                this.cache.mtimeMs === before.mtimeMs &&
-                this.cache.size === before.size &&
+                this.cache.stamp === fileStamp(before) &&
                 companionsUnchanged(this.cache.result.companions, this.fs)
             )
                 return this.cache.result;
             buffer = this.fs.readFileSync(elfPath);
             const after = this.fs.statSync(elfPath);
-            if (after.mtimeMs !== before.mtimeMs || after.size !== before.size) {
+            if (fileStamp(after) !== fileStamp(before)) {
                 throw new Error("ELF changed while it was being read; retry after the build finishes");
             }
         } catch (error) {
@@ -769,8 +769,11 @@ class ElfService {
             this.cache?.elfPath === elfPath &&
             this.cache.sha256 === sha256 &&
             companionsUnchanged(this.cache.result.companions, this.fs)
-        )
+        ) {
+            this.cache.stamp = fileStamp(before);
+            this.cache.result.elf.mtimeMs = before.mtimeMs;
             return this.cache.result;
+        }
 
         const result = this.elfSymbols.parseElfSymbols(buffer);
         result.memory = this.elfSymbols.parseElfSections(buffer);
@@ -815,7 +818,7 @@ class ElfService {
         this._recordCppDiagnostics(result, typeMap || new Map());
         for (const fn of result.functions || []) fn.displayName = displayNames?.get(fn.name) || fn.name;
         if (!typeMap || typeMap.size === 0) result.warnings.push(this.t("warn.noDwarf"));
-        this.cache = { elfPath, mtimeMs: before.mtimeMs, size: before.size, sha256, result };
+        this.cache = { elfPath, stamp: fileStamp(before), sha256, result };
         return result;
     }
     // Worker refinement of same-named statics: [previous identity, identity | null]. Old keys are all

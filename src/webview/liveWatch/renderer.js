@@ -283,7 +283,7 @@ function colorFor(i) {
     return styleFor(typeof i === "string" ? i : state.watch[i]?.name || String(i)).color;
 }
 function styleFor(name) {
-    return state.curveStyles[name] || state.seriesStyles[name] || Styles.preview;
+    return state.curveStyles[name] || { ...Styles.preview, ...state.seriesStyles[name] };
 }
 function toggleCurve(name) {
     analysis.previousHidden = analysis.focused = null;
@@ -1640,7 +1640,7 @@ window.EmberProbeMessages.connect(window, {
         );
     },
     seriesStyles: function (m) {
-        state.seriesStyles = Styles.clean(m.styles);
+        Styles.sync(state, m.styles);
         renderVars();
         notifyAnalysis("style");
         state.dirty = true;

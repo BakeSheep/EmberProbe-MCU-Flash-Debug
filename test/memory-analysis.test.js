@@ -2,6 +2,7 @@
 
 const assert = require("assert");
 const { scenario } = require("./helpers/scenario");
+const { publishFile } = require("./helpers/publish-file");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -174,6 +175,16 @@ const { buildMemoryElf, snapshot, memoryMap, h750Regions, f407Regions } = requir
     const temp = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-memory-"));
     let workerService;
     try {
+        scenario("Equal-size MAP and LD replacements invalidate cached layout text", () => {
+            const service = new MemoryAnalysisService({});
+            for (const name of ["replace.map", "replace.ld"]) {
+                const file = path.join(temp, name);
+                publishFile(file, "alpha");
+                assert.equal(service.readText(file), "alpha");
+                publishFile(file, "bravo");
+                assert.equal(service.readText(file), "bravo");
+            }
+        });
         const elf = path.join(temp, "app.elf");
         const buffer = buildMemoryElf([{ name: ".text", addr: 0x08000000, size: 64, type: 1, flags: 6 }]);
         fs.writeFileSync(elf, buffer);

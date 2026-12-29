@@ -4,7 +4,6 @@
 const assert = require("assert");
 const os = require("os");
 const path = require("path");
-const { randomUUID } = require("crypto");
 const vm = require("vm");
 const { ChartHistoryStore, INITIAL_BLOCK_POINTS, blockBytes } = require("../src/services/chartHistoryStore");
 const { ArchiveChartHistoryStore } = require("../src/services/archiveChartHistoryStore");
@@ -142,9 +141,6 @@ async function panels() {
         assert.deepStrictEqual(requests, ["append"], "stop flushes a batch without waiting for its timer");
         assert.strictEqual(entry._historyBatchTimer, null);
 
-        p._webviewAssetRootUri = {
-            fsPath: require("path").join(require("os").tmpdir(), "chart-host-" + require("crypto").randomUUID())
-        };
         p._sampling.refreshSamplingPlan = async () => {};
         p.openLiveWatchPanel();
         const closing = p._livePanels.get(3);
@@ -374,6 +370,52 @@ async function panels() {
     assert.equal(panels[0].messages.at(-1).type, "liveError");
     await panels[0].receive({ type: "setSeriesStyle", name: "shared", style: { color: "invalid", line: "solid" } });
     assert.equal(panels[0].messages.at(-1).type, "liveError");
+    await scenario("Invalid resets return an error without changing storage or broadcasting styles", async () => {
+        const saved = values.get("emberprobe.seriesStyles.v2");
+        const count = panels[1].messages.length;
+        for (const name of ["", null, "bad\nname", "x".repeat(1025)]) {
+            const before = panels[0].messages.length;
+            await panels[0].receive({ type: "resetSeriesStyle", name });
+            assert.equal(panels[0].messages.length, before + 1);
+            assert.equal(panels[0].messages.at(-1).type, "liveError");
+        }
+        assert.strictEqual(values.get("emberprobe.seriesStyles.v2"), saved);
+        assert.equal(panels[1].messages.length, count);
+    });
+    await scenario("Both panels receive committed resets and cancelling a bulk reset keeps saved styles", async () => {
+        const edit = {
+            type: "setSeriesStyle",
+            name: "keep",
+            field: "line",
+            style: { color: "#ff0000", line: "dotted" }
+        };
+        await panels[0].receive(edit);
+        vscode.window.showQuickPick = async () => undefined;
+        await panels[1].receive({ type: "manageSeriesStyles" });
+        assert.equal(p._seriesStyleStore.styles.shared.line, "dashed");
+        let choices;
+        p._displayNamesForSeries = () =>
+            new Map([
+                ["shared", "app::speed"],
+                ["keep", "app::speed"]
+            ]);
+        vscode.window.showQuickPick = async (items, options) => {
+            choices = items;
+            return options.canPickMany && items.filter((item) => item.name === "shared");
+        };
+        await panels[1].receive({ type: "manageSeriesStyles" });
+        delete p._displayNamesForSeries;
+        assert.deepStrictEqual(
+            choices.map((item) => [item.label, item.detail]),
+            [
+                ["app::speed", "shared"],
+                ["app::speed", "keep"]
+            ]
+        );
+        for (const panel of panels) assert.deepEqual(panel.messages.at(-1).styles, { keep: { line: "dotted" } });
+        await panels[0].receive({ type: "resetSeriesStyle", name: "keep" });
+        for (const panel of panels) assert.deepEqual(panel.messages.at(-1).styles, {});
+    });
     const exported = [];
     p._samplingArchive.exportCsv = async (request) => {
         exported.push(request);
@@ -711,7 +753,6 @@ async function identity() {
             _context: { workspaceState: state },
             _livePanels: new Map(),
             _livePanelFocusOrder: 0,
-            _webviewAssetRootUri: { fsPath: path.join(os.tmpdir(), "panel-identity-" + randomUUID()) },
             _lang: "zh",
             _latestSidebarSamples: new Map(),
             _seriesStyleStore: { initialize: async () => {}, styles: {} },

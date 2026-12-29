@@ -6,6 +6,12 @@
 // Register every new compatibility path here, with its removal release, instead of leaving it to be found later.
 const COMPAT_LAYERS = Object.freeze([
     {
+        id: "series-style-v1",
+        purpose: "Retains ambiguous legacy curve assignments until the user chooses which to reset",
+        removeIn: "1.1.0",
+        sites: [{ file: "src/services/seriesStyleStore.js", marker: "emberprobe.seriesStyles.v1" }]
+    },
+    {
         id: "probe-rs-legacy-passive-request-names",
         purpose: "Accepts older clients' standalone start and chip-read requests through the passive memory port",
         removeIn: "1.0.0",
@@ -70,6 +76,12 @@ const COMPAT_LAYERS = Object.freeze([
         purpose: "Removes EMBERPROBE_WORKSPACE that earlier releases wrote into user-level MCP client configuration",
         removeIn: "1.0.0",
         sites: [{ file: "src/services/mcpConfigEdits.js", marker: "STALE_BINDING" }]
+    },
+    {
+        id: "chart-background-pair",
+        purpose: "Retains the previous global icon and visibility until the first paired save",
+        removeIn: "1.1.0",
+        sites: [{ file: "src/services/chartBackgroundStore.js", marker: "emberprobe.chartBackgroundIcon.v1" }]
     },
     {
         id: "chart-background-visibility-migration",

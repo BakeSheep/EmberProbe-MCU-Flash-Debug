@@ -1,4 +1,5 @@
 "use strict";
+const { fileStamp } = require("../fileStamp");
 
 const fs = require("fs");
 const path = require("path");
@@ -122,28 +123,13 @@ class SvdLibraryService {
             throw error;
         }
         const known = this.hashedFile;
-        if (
-            known?.file === file &&
-            known.size === stat.size &&
-            known.mtimeMs === stat.mtimeMs &&
-            known.ctimeMs === stat.ctimeMs &&
-            known.ino === stat.ino &&
-            known.dev === stat.dev
-        )
-            return known;
+        const stamp = fileStamp(stat);
+        if (known?.file === file && known.stamp === stamp) return known;
         const buffer = await this.read(file);
-        const after = await fs.promises.stat(file).catch(() => stat);
+        if (fileStamp(await fs.promises.stat(file)) !== stamp || buffer.length !== stat.size)
+            throw Object.assign(new Error("SVD changed while reading"), { code: "SVD_CHANGED" });
         const sha256 = crypto.createHash("sha256").update(buffer).digest("hex");
-        this.hashedFile = {
-            file,
-            size: after.size,
-            mtimeMs: after.mtimeMs,
-            ctimeMs: after.ctimeMs,
-            ino: after.ino,
-            dev: after.dev,
-            buffer,
-            sha256
-        };
+        this.hashedFile = { file, stamp, buffer, sha256 };
         return this.hashedFile;
     }
     validate(buffer, identity = null, digest = crypto.createHash("sha256").update(buffer).digest("hex")) {
@@ -261,7 +247,8 @@ class SvdLibraryService {
         try {
             const finalDir = path.join(this.root, hash);
             const finalSvd = path.join(finalDir, "device.svd");
-            if (!fs.existsSync(finalSvd)) {
+            const existing = fs.existsSync(finalDir);
+            if (!existing) {
                 const tmpDir = path.join(this.root, `.tmp-${process.pid}-${crypto.randomBytes(6).toString("hex")}`);
                 await fs.promises.mkdir(tmpDir, { recursive: false });
                 try {
@@ -294,7 +281,26 @@ class SvdLibraryService {
                     await fs.promises.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
                     throw error;
                 }
-            } else if (metadata && Object.values(metadata).some(Boolean)) {
+            }
+            if (!(await fs.promises.lstat(finalDir)).isDirectory()) throw new Error("Invalid SVD library directory");
+            this.hashedFile = null;
+            const entry = await fs.promises.lstat(finalSvd).catch((error) => {
+                if (error.code !== "ENOENT") throw error;
+                return null;
+            });
+            if (!entry?.isFile() || entry.size !== buffer.length || (await this.readHashed(finalSvd)).sha256 !== hash) {
+                const temp = `${finalSvd}.tmp-${crypto.randomBytes(8).toString("hex")}`;
+                try {
+                    await fs.promises.writeFile(temp, buffer, { flag: "wx" });
+                    await fs.promises.rename(temp, finalSvd);
+                } finally {
+                    await fs.promises.rm(temp, { force: true });
+                }
+                this.hashedFile = null;
+                if ((await this.readHashed(finalSvd)).sha256 !== hash)
+                    throw new Error("SVD library file hash mismatch");
+            }
+            if (existing && metadata && Object.values(metadata).some(Boolean)) {
                 const previous = (await this.metadata(hash)) || {};
                 const enriched = {
                     ...previous,
@@ -334,13 +340,22 @@ class SvdLibraryService {
         const hash = this.bindings()[key];
         if (!hash || !/^[a-f0-9]{64}$/i.test(hash)) return null;
         const stamp = this.bindingStamp(folderUri);
-        try {
-            const entry = await this.resolveEntry(hash, identity);
-            if (this.bindingStamp(folderUri) !== stamp) return null;
-            return { ...entry, source: "binding" };
-        } catch {
-            if (!options.readOnly) await this.bind(folderUri, "", stamp);
-            return null;
+        // The manager treats null as an invalid binding. A file being republished is
+        // transient: retry once, then let the caller defer rather than rediscover it.
+        for (let attempt = 0; ; attempt++) {
+            try {
+                const entry = await this.resolveEntry(hash, identity);
+                if (this.bindingStamp(folderUri) !== stamp) return null;
+                return { ...entry, source: "binding" };
+            } catch (error) {
+                if (error.code === "SVD_CHANGED") {
+                    if (this.bindingStamp(folderUri) !== stamp) return null;
+                    if (attempt === 0) continue;
+                    throw error;
+                }
+                if (!options.readOnly) await this.bind(folderUri, "", stamp);
+                return null;
+            }
         }
     }
 

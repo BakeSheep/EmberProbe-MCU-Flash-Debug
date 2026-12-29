@@ -4,42 +4,10 @@ const fft = require("./fft");
 const nearDap = require("./nearDap");
 const preFlashBuild = require("./preFlashBuild");
 const deployment = require("./deployment");
+const dataBreakpoints = require("./dataBreakpoints");
 
 module.exports = Object.freeze({
-    "sb.dataWrite": "值变化时中断",
-    "sb.dataRead": "读取时中断",
-    "sb.dataAccess": "访问时中断",
-    "sb.dataMenu": "数据断点",
-    "sb.dataPause": "暂停后设置／管理数据断点",
-    "sb.dataLoading": "正在查询可用的数据断点…",
-    "sb.dataNoSession": "需要选择一个可用的 EmberProbe 内置调试会话",
-    "sb.dataUnsupported": "此显示项无法确认真实存储位置，请选择可寻址的标量变量或成员",
-    "sb.dataStale": "调试会话或变量状态已改变，请重新打开菜单",
-    "sb.dataCondition": "编辑条件…",
-    "sb.dataConditionPrompt": "数据断点条件（留空移除条件）",
-    "sb.dataEnabled": "已启用",
-    "sb.dataDisabled": "已禁用",
-    "sb.dataFailed": "未成功启用",
-    "sb.dataStorage": "{address} · {bytes} 字节",
-    "dbg.dataBreakpointUnsafe":
-        "未确认的监视点仍处于启用状态，无法继续运行。请先在 GDB 控制台删除或禁用此监视点，再重试。",
-    "debug.dataBreakpointInvalid": "数据断点目标无效、已过期、存在歧义或不可用。",
-    "debug.dataBreakpointSize": "硬件数据断点要求存储可寻址、自然对齐，且大小为 1、2 或 4 字节。",
-    "debug.dataBreakpointLimit": "当前会话已达到 1024 个数据断点标识的上限。",
-    "debug.dataBreakpointStorage":
-        "{name}：固定存储地址 {address}，{bytes} 字节（仅当前会话；首次启用后，重新启用仍监视此地址）。",
-    "debug.dataBreakpointUnavailable": "数据断点不可用：{error}",
-    "debug.dataBreakpointHitCondition": "数据断点暂不支持命中次数条件。",
-    "debug.dataBreakpointHardware": "GDB 未确认此监视点为硬件监视点，不支持软件监视点。",
-    "debug.dataBreakpointResources":
-        "无法启用硬件数据断点：目标的硬件监视资源可能不足，或不支持此访问类型。GDB：{error}",
-    "debug.dataBreakpointConflict":
-        "地址 {address} 已有一个“{access}”数据断点。OpenOCD 不能在同一地址同时设置不同类型的硬件监视点；请先删除它，或只保留一个“访问时中断”。",
-    "debug.dataBreakpointRemove": "无法删除之前的数据断点，仍保留其跟踪信息。GDB：{error}",
-    "debug.dataBreakpointChanged": "GDB 已更改或禁用此数据断点，请在 VS Code 中刷新或重新启用。",
-    "debug.dataBreakpointStopped": "数据断点：{name}",
-    "debug.dataBreakpointValues": "原值：{old}；新值：{new}",
-    "debug.dataBreakpointValue": "当前值：{value}",
+    ...dataBreakpoints.zh,
     "common.diagnostics": "ELF 解析诊断",
     "oc.probeFailed": "OpenOCD 探测失败：{error}",
     "oc.errPermission": "无法执行 OpenOCD：{path}；请检查执行权限与系统策略（{error}）",
@@ -232,6 +200,11 @@ module.exports = Object.freeze({
     "lw.onlyThis": "仅看此项",
     "lw.curveColor": "曲线颜色",
     "lw.curveLine": "曲线线型",
+    "lw.resetStyle": "恢复自动",
+    "lw.manageStyles": "批量复位…",
+    "lw.pickStyles": "选择要恢复自动颜色和线型的变量，包括旧版保存的样式",
+    "lw.noStyles": "此工作区没有保存的曲线样式。",
+    "lw.styleLimit": "曲线样式已达上限。请右键单击变量并选择“批量复位…”释放空间。",
     "lw.curveStyle": "样式",
     "lw.numberBase": "进制",
     "lw.gain": "增益",
@@ -917,6 +890,7 @@ module.exports = Object.freeze({
     "oc.errNoPath": "未配置 OpenOCD 路径",
     "oc.errNotFound": "找不到该可执行文件",
     "oc.errNotFoundPath": "找不到该可执行文件（请确认路径或将其加入 PATH）",
+    "oc.changedDuringProbe": "检测期间 OpenOCD 文件已更换，请重新检测。",
     "oc.errTimeout": "探测超时",
     "oc.errExit": "退出码 {code}，且输出无法识别为 OpenOCD",
     "oc.errNotOpenocd": "所选文件不是有效的 OpenOCD",

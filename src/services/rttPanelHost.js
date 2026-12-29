@@ -30,7 +30,7 @@ class RttPanelHost {
         this._ready = false;
         view.webview.options = {
             enableScripts: true,
-            localResourceRoots: [this.host._context.extensionUri, this.host._webviewAssetRootUri]
+            localResourceRoots: []
         };
         const handle = createRttPanelHandler(this.host, this, this._vscode);
         this._listener = view.webview.onDidReceiveMessage((message) =>

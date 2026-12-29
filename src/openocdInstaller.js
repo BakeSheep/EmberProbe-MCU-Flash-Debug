@@ -1,4 +1,5 @@
 "use strict";
+const { fileStamp } = require("./fileStamp");
 // Bundled OpenOCD runtime preparation: extracts the bundled tar.gz into global storage, reporting progress through the
 // onentry callback, and returns the openocd executable path on success. Design points:
 // - works offline;
@@ -83,11 +84,30 @@ function globFirst(root, predicate) {
     return out;
 }
 
+// --version does not load any Tcl scripts. Check the shipped layout directly,
+// without resolving user or system script paths as a substitute for missing files.
+function hasBundledRuntimeFiles(binary) {
+    const prefix = path.dirname(path.dirname(binary));
+    try {
+        const inventory = path.join(prefix, "distro-info", "emberprobe-targets.json");
+        const stat = fs.statSync(inventory);
+        if (!stat.isFile() || stat.size > 256 * 1024) return false;
+        const { targets } = JSON.parse(fs.readFileSync(inventory, "utf8"));
+        if (!Array.isArray(targets) || !targets.length) return false;
+        return ["interface/cmsis-dap.cfg", "target/stm32c5x.cfg"].every((name) => {
+            const entry = fs.statSync(path.join(prefix, "openocd", "scripts", name));
+            return entry.isFile() && entry.size > 0;
+        });
+    } catch {
+        return false;
+    }
+}
+
 // The archive only changes with an extension update, so its digest is reused while its stat matches.
 const archiveDigests = new Map();
 function archiveDigest(archive) {
     const stat = fs.statSync(archive);
-    const key = `${archive}:${stat.mtimeMs}:${stat.size}`;
+    const key = `${archive}:${fileStamp(stat)}`;
     let digest = archiveDigests.get(key);
     if (!digest) {
         digest = createHash("sha256").update(fs.readFileSync(archive)).digest("hex");
@@ -123,7 +143,10 @@ async function installBundledOpenOcd(vscode, context, progress, verifyBinary, { 
     const dest = reuse
         ? path.join(path.dirname(installDir(context)), `openocd-${platformKey()}-${archiveDigest(archive)}`)
         : installDir(context);
+    if (reuse && !verifyBinary) return { ok: false, error: "OpenOCD verification required" };
+    let damagedStamp;
     if (reuse && fs.existsSync(dest)) {
+        const original = fileStamp(fs.lstatSync(dest));
         const binary = locateOpenOcdBinary(dest);
         let verification;
         try {
@@ -131,10 +154,10 @@ async function installBundledOpenOcd(vscode, context, progress, verifyBinary, { 
         } catch (error) {
             verification = { ok: false, error: error.message || String(error) };
         }
-        if (!binary || !verification || verification.ok === false) {
-            return { ok: false, error: `预置 OpenOCD 缓存验证失败：${verification?.error || "缺少可用的可执行文件"}` };
-        }
-        return { ok: true, path: binary, version: verification.version || "", verification, error: "" };
+        if (verification?.ok)
+            return { ok: true, path: binary, version: verification.version || "", verification, error: "" };
+        // Repair only automatic installs, after a verified replacement is ready.
+        damagedStamp = original;
     }
     if (progress) progress({ message: "正在准备内置 OpenOCD…", key: "oc.preparing" });
     const parent = path.dirname(dest);
@@ -200,7 +223,7 @@ async function installBundledOpenOcd(vscode, context, progress, verifyBinary, { 
         } catch (error) {
             verification = { ok: false, error: error.message || String(error) };
         }
-        if (!verification || verification.ok === false) {
+        if (!verification?.ok) {
             try {
                 fs.rmSync(staging, { recursive: true, force: true });
             } catch (e) {
@@ -212,7 +235,7 @@ async function installBundledOpenOcd(vscode, context, progress, verifyBinary, { 
     const relativeBin = path.relative(staging, bin);
     let movedOld = false;
     try {
-        if (!reuse && fs.existsSync(dest)) {
+        if (fs.existsSync(dest) && (!reuse || damagedStamp === fileStamp(fs.lstatSync(dest)))) {
             fs.renameSync(dest, backup);
             movedOld = true;
         }
@@ -220,7 +243,13 @@ async function installBundledOpenOcd(vscode, context, progress, verifyBinary, { 
     } catch (error) {
         // Another VS Code window may have published this exact archive while we extracted it.
         // Reuse its verified runtime without moving or replacing files it may already be running.
-        if (reuse && ["EEXIST", "ENOTEMPTY", "EPERM"].includes(error.code) && fs.existsSync(dest)) {
+        if (
+            reuse &&
+            !movedOld &&
+            ["EEXIST", "ENOTEMPTY", "EPERM", "ENOENT"].includes(error.code) &&
+            fs.existsSync(dest) &&
+            damagedStamp !== fileStamp(fs.lstatSync(dest))
+        ) {
             fs.rmSync(staging, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
             return installBundledOpenOcd(vscode, context, progress, verifyBinary, { reuse: true });
         }
@@ -257,6 +286,7 @@ module.exports = {
     platformKey,
     installDir,
     locateOpenOcdBinary,
+    hasBundledRuntimeFiles,
     installBundledOpenOcd,
     archiveDigest,
     assertSafeEntryPath,

@@ -891,7 +891,6 @@ function sendXtermKey(view, channelIndex, init) {
         const host = {
             language: "en",
             _context: { extensionUri: "ext" },
-            _webviewAssetRootUri: "assets",
             _renderWebview: (webview, html, scope) => renders.push({ webview, html, scope }),
             _rttTerminals: { panelSnapshot: () => ({ type: "rttPanelSnapshot", channels: [] }) }
         };
@@ -927,7 +926,7 @@ function sendXtermKey(view, channelIndex, init) {
             onDidDispose: (handler) => (disposeView = handler)
         };
         panel.resolveWebviewView(view);
-        assert.deepStrictEqual(view.webview.options, { enableScripts: true, localResourceRoots: ["ext", "assets"] });
+        assert.deepStrictEqual(view.webview.options, { enableScripts: true, localResourceRoots: [] });
         assert.strictEqual(renders.at(-1).scope, "rttPanel");
         assert.match(renders.at(-1).html, /RTT Terminal/);
         panel.post({ type: "rttOutput", channel: 0, text: "early" });
