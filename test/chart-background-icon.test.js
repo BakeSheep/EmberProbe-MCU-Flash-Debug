@@ -1,5 +1,6 @@
 "use strict";
 const assert = require("assert");
+const { scenario } = require("./helpers/scenario");
 const { JSDOM } = require("jsdom");
 const Icon = require("../src/webview/liveWatch/backgroundIcon");
 const Controller = require("../src/webview/liveWatch/backgroundIconController");
@@ -145,6 +146,58 @@ async function extraction() {
 }
 
 async function storageAndHost() {
+    await scenario("A stale global snapshot during a toggle cannot discard the imported shape", async () => {
+        const values = new Map([
+            ["emberprobe.chartBackgroundIcon.visibility", false],
+            ["emberprobe.chartBackgroundIcon.v1", sample]
+        ]);
+        let revert;
+        let writes = 0;
+        const state = {
+            get: (key) => values.get(key),
+            update: async (key, value) => {
+                writes++;
+                values.set(key, JSON.parse(JSON.stringify(value)));
+                if (revert) {
+                    values.set(key, revert);
+                    revert = undefined;
+                }
+            }
+        };
+        const store = new ChartBackgroundStore(state);
+        assert.equal(store.enabled(), false);
+        assert.deepStrictEqual(store.read(), sample);
+        await store.setEnabled(true);
+        const beforeImport = values.get("emberprobe.chartBackground.v2");
+        const imported = { ...sample, alphaBase64: "AP8=" };
+        await store.update(imported);
+        revert = beforeImport;
+        await store.setEnabled(false);
+        assert.equal(writes, 4);
+        const reopened = new ChartBackgroundStore(state);
+        assert.equal(reopened.enabled(), false);
+        assert.deepStrictEqual(reopened.read(), imported);
+        await reopened.setEnabled(true);
+        assert.deepStrictEqual(reopened.read(), imported);
+        await reopened.update(null);
+        assert.equal(new ChartBackgroundStore(state).read(), null);
+    });
+    await scenario("An uncommitted toggle stops retrying and preserves a concurrent edit", async () => {
+        let writes = 0;
+        const values = new Map();
+        const store = new ChartBackgroundStore({
+            get: (key) => values.get(key),
+            update: async (key) => {
+                if (++writes === 3) values.set(key, { icon: sample, enabled: false });
+            }
+        });
+        await assert.rejects(store.setEnabled(true), /changed during save/);
+        assert.equal(writes, 2);
+        await assert.rejects(store.setEnabled(true), /changed during save/);
+        assert.equal(writes, 3);
+        assert.equal(store.enabled(), false);
+        assert.deepStrictEqual(store.read(), sample);
+    });
     const values = new Map(),
         errors = [],
         entries = [];

@@ -1,4 +1,5 @@
 "use strict";
+const { fileStamp } = require("../fileStamp");
 
 const fs = require("fs");
 const path = require("path");
@@ -52,12 +53,11 @@ class MemoryAnalysisService {
         const before = this.fs.statSync(file);
         if (before.size > 64 * 1024 * 1024) throw new Error("Memory layout exceeds the 64 MiB limit");
         const previous = this.textCache.get(file);
-        if (previous?.mtimeMs === before.mtimeMs && previous.size === before.size) return previous.text;
+        if (previous?.stamp === fileStamp(before)) return previous.text;
         const text = this.fs.readFileSync(file, "utf8");
         const after = this.fs.statSync(file);
-        if (before.mtimeMs !== after.mtimeMs || before.size !== after.size)
-            throw new Error("Layout changed while reading");
-        this.textCache.set(file, { text, mtimeMs: after.mtimeMs, size: after.size });
+        if (fileStamp(before) !== fileStamp(after)) throw new Error("Layout changed while reading");
+        this.textCache.set(file, { text, stamp: fileStamp(after) });
         return text;
     }
 

@@ -1,4 +1,5 @@
 "use strict";
+const { fileStamp } = require("./fileStamp");
 const { savePreference } = require("./services/frontendSettings");
 // OpenOCD detection, bundled runtime preparation and path configuration. Design points:
 // - never changes the system PATH, rc files or registry;
@@ -17,15 +18,16 @@ const { MIN_OPENOCD_VERSION, parseVersion, compareVersions, checkCompatibility }
 
 // In-memory probe result cache
 let _cachedResult = null;
+let cachedStamp = "";
 // Verified bundled runtimes by executable path. Flash, debug and live starts each resolve the bundled default,
 // and a cold Windows start of `openocd --version` can take hundreds of milliseconds, so a runtime whose
-// executable keeps its size and mtime is not probed again.
+// executable keeps its file identity is not probed again.
 const bundledVerified = new Map();
 
 function executableStamp(file) {
     try {
         const stat = fs.statSync(file);
-        return `${stat.mtimeMs}:${stat.size}`;
+        return fileStamp(stat);
     } catch {
         return "";
     }
@@ -147,10 +149,24 @@ function probeOpenOcd(executable) {
 }
 
 function getCachedResult() {
+    if (_cachedResult?.found) {
+        try {
+            const { requested, path, bundled } = _cachedResult;
+            if (
+                !cachedStamp ||
+                cachedStamp !== executableStamp(path) ||
+                (!bundled && requested && resolveExecutablePath(requested) !== path)
+            )
+                resetCache();
+        } catch {
+            resetCache();
+        }
+    }
     return _cachedResult;
 }
 function setCache(result) {
     _cachedResult = withCompatibility(result);
+    cachedStamp = result?.found ? executableStamp(result.path) : "";
 }
 function resetCache() {
     _cachedResult = null;
@@ -188,6 +204,8 @@ async function probeDefaultOpenOcd(executable, context, report) {
                 const stamp = executableStamp(candidate);
                 const known = stamp ? bundledVerified.get(candidate) : undefined;
                 probed = known?.stamp === stamp ? known.result : await probeOpenOcd(candidate);
+                if (!stamp || executableStamp(candidate) !== stamp)
+                    throw new Error("OpenOCD changed during verification");
                 return {
                     ok: isCompatibleResult(probed),
                     version: probed.version,
@@ -235,7 +253,7 @@ async function pickOpenOcdPath(vscode, context, report, lang, beforeSave = () =>
     if (isCompatibleResult(result)) {
         beforeSave();
         await persistOpenOcdPath(vscode, fsPath);
-        _cachedResult = result;
+        setCache(result);
         reportStatus(report, {
             state: "ready",
             key: result.version ? "oc.readyVer" : "oc.ready",

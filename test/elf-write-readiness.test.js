@@ -95,6 +95,7 @@ const { writePlan } = require("../src/services/agentPlans");
         }))
     };
     service.cache = result;
+    service.symbolsStamp = require("../src/fileStamp").fileStamp(stat);
     cached._elfService = service;
     cached.readElfSymbols = () => service.read();
     for (const name of ["value0", "value1"]) {

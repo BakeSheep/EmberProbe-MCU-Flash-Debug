@@ -1,4 +1,5 @@
 "use strict";
+const { fileStamp } = require("../fileStamp");
 
 const fs = require("fs");
 const path = require("path");
@@ -36,13 +37,13 @@ function readCompanion(unit, elfPath, remainingBytes) {
             });
         const buffer = fs.readFileSync(candidate);
         const after = fs.statSync(candidate);
-        if (before.size !== after.size || before.mtimeMs !== after.mtimeMs)
-            throw new Error("Split DWARF companion changed while reading");
+        if (fileStamp(before) !== fileStamp(after)) throw new Error("Split DWARF companion changed while reading");
         return {
             path: resolved,
             buffer,
             identity: {
                 path: resolved,
+                stamp: fileStamp(after),
                 size: after.size,
                 mtimeMs: after.mtimeMs,
                 sha256: crypto.createHash("sha256").update(buffer).digest("hex")
@@ -58,7 +59,7 @@ function companionsUnchanged(companions, filesystem = fs) {
     return (companions || []).every((entry) => {
         try {
             const stat = filesystem.statSync(entry.path, { throwIfNoEntry: false });
-            return stat ? stat.size === entry.size && stat.mtimeMs === entry.mtimeMs : entry.size === null;
+            return stat ? fileStamp(stat) === entry.stamp : entry.size === null;
         } catch {
             return false;
         }

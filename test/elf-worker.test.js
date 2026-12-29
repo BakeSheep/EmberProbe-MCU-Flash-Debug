@@ -18,6 +18,50 @@ const { createWorkerElfService } = require("./helpers/elf-service");
         onChange: (phase, _result, entries) => phases.push([phase, entries?.length || 0])
     });
     try {
+        await scenario("Equal-size replacements with preserved mtime invalidate ELF and layout caches", async () => {
+            const elf = path.join(temp, "replace");
+            const { buildElf32 } = require("./helpers/elf-fixture");
+            const { MemoryAnalysisService } = require("../src/services/memoryAnalysisService");
+            const publish = (file, bytes) => {
+                fs.writeFileSync(file + ".new", bytes);
+                fs.utimesSync(file + ".new", 1700000000, 1700000000);
+                fs.renameSync(file + ".new", file);
+            };
+            const layouts = new MemoryAnalysisService({});
+            for (const file of [elf + ".map", elf + ".ld"]) {
+                publish(file, "alpha");
+                assert.equal(layouts.readText(file), "alpha");
+                publish(file, "bravo");
+                assert.equal(layouts.readText(file), "bravo");
+            }
+            const { readCompanion, companionsUnchanged } = require("../src/dwarf/files");
+            const dwo = elf + ".dwo";
+            publish(dwo, "alpha");
+            const { identity } = readCompanion({ dwoName: path.basename(dwo) }, elf, 100);
+            assert.ok(companionsUnchanged([identity]));
+            publish(dwo, "bravo");
+            assert.ok(!companionsUnchanged([identity]));
+            const file = elf + ".other";
+            const firmware = (name) =>
+                buildElf32({
+                    sections: [{ name: ".data", type: 1, flags: 3, addr: 0x20000000, data: Buffer.alloc(4) }],
+                    symbols: [{ name, value: 0x20000000, size: 4, shndx: 1 }]
+                });
+            for (const options of [{ workerPath: null, dwarf: require("../src/dwarf") }, {}]) {
+                const service = createWorkerElfService(file, options);
+                try {
+                    publish(file, firmware("alpha"));
+                    assert.equal((await service.load()).symbols[0].name, "alpha");
+                    publish(file, firmware("bravo"));
+                    assert.equal((await service.load()).symbols[0].name, "bravo");
+                    publish(file, firmware("again"));
+                    if (service.workerPath) assert.throws(() => service.read(), { code: "ELF_CHANGED" });
+                    assert.equal((await service.load()).symbols[0].name, "again");
+                } finally {
+                    service.invalidate();
+                }
+            }
+        });
         const partial = await service.load();
         assert.strictEqual(partial.symbols.length, 84);
         assert.ok(phases.some(([phase]) => phase === "symbolsDone"));

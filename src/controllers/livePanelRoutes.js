@@ -14,6 +14,27 @@ const { normalizeFftOptions, validateFftRange } = require("../webview/liveWatch/
 // Requests the chart answers from its history worker, each with a "<type>Result" reply.
 const CHART_HISTORY_REQUESTS = new Set(["chartViewport", "chartFft", "chartFreeze", "chartResume"]);
 
+function publishStyles(host, styles) {
+    for (const target of host._livePanels.values()) target.post({ type: "seriesStyles", styles });
+}
+
+async function manageSeriesStyles({ host, vscode }) {
+    const store = host._seriesStyleStore;
+    const snapshot = store.styles;
+    const choices = Object.entries(snapshot).map(([label, style]) => ({
+        label,
+        description: [style.color, style.line && host._t("lw.line." + style.line)].filter(Boolean).join(" · ")
+    }));
+    if (!choices.length) return vscode.window.showInformationMessage(host._t("lw.noStyles"));
+    const selected = await vscode.window.showQuickPick(choices, {
+        canPickMany: true,
+        placeHolder: host._t("lw.pickStyles")
+    });
+    if (!selected?.length) return;
+    const names = selected.map((item) => item.label);
+    publishStyles(host, await store.reset(names, snapshot));
+}
+
 async function ready({ host, entry, post, watchKey }) {
     entry.ready = true;
     post({ type: "seriesStyles", styles: host._seriesStyleStore.styles });
@@ -226,9 +247,12 @@ const LIVE_PANEL_ROUTES = {
         }
     },
     setSeriesStyle: async ({ host }, message) => {
-        const styles = await host._seriesStyleStore.update(message.name, message.style, message.field);
-        for (const target of host._livePanels.values()) target.post({ type: "seriesStyles", styles });
+        publishStyles(host, await host._seriesStyleStore.update(message.name, message.style, message.field));
     },
+    resetSeriesStyle: async ({ host }, message) => {
+        publishStyles(host, await host._seriesStyleStore.reset([message.name]));
+    },
+    manageSeriesStyles,
     resolveVariable: ({ host, post }, message) => host._resolveLiveVariable(message, post),
     saveWatch: ({ host, watchKey }, message) => host._saveWatchList(watchKey, message.items || []),
     start: async ({ host, watchKey }, message) => {

@@ -149,7 +149,28 @@ function zipBuffer(entries) {
     await fs.promises.writeFile(first.path, "broken XML");
     assert.strictEqual(await library.resolveBound(folderA, null, { readOnly: true }), null);
     assert.strictEqual(library.bindings()[folderA.toString()], first.hash);
-    await fs.promises.writeFile(first.path, VALID_SVD);
+    await scenario("Reimport repairs both corrupt bytes and a metadata-only library directory", async () => {
+        for (const missing of [false, true]) {
+            if (missing) fs.unlinkSync(first.path);
+            else fs.truncateSync(first.path);
+            const repaired = await library.importFile(source);
+            assert.equal(repaired.hash, first.hash);
+            assert.equal(repaired.metadata.source, "test-again");
+            assert.deepEqual((await library.resolveBound(folderA)).buffer, VALID_SVD);
+        }
+    });
+    await scenario("An SVD changed during a read never lends its stamp to old bytes", async () => {
+        const reader = new SvdLibraryService({ context });
+        reader.read = async (file) => {
+            const bytes = await library.read(file);
+            fs.truncateSync(file);
+            return bytes;
+        };
+        await assert.rejects(reader.resolveEntry(first.hash), { code: "SVD_CHANGED" });
+        delete reader.read;
+        await assert.rejects(reader.resolveEntry(first.hash), { code: "INVALID_SVD_ID" });
+        await library.importFile(source);
+    });
 
     const hierarchy = parseXml(
         Buffer.from(

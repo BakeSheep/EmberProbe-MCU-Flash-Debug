@@ -64,7 +64,7 @@ const {
     // Cache read/write round trip
     resetCache();
     assert.strictEqual(getCachedResult(), null);
-    setCache({ found: true, path: "/x/openocd", version: "0.12.0", error: "" });
+    setCache({ found: true, path: nodePath, version: "0.12.0", error: "" });
     const cached = getCachedResult();
     assert.strictEqual(cached.found, true);
     assert.strictEqual(cached.version, "0.12.0");

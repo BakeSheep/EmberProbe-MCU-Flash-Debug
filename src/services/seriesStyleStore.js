@@ -1,10 +1,13 @@
 "use strict";
 const Styles = require("../webview/liveWatch/seriesStyles");
-const KEY = "emberprobe.seriesStyles.v1";
+const KEY = "emberprobe.seriesStyles.v2";
 class SeriesStyleStore {
     constructor(state) {
         this.state = state;
-        this.styles = Styles.clean(state.get(KEY)?.styles);
+        // v1 auto assignments and intentional edits are indistinguishable. Preserve both
+        // until explicitly reset, and leave the v1 record intact for downgrades.
+        const saved = state.get(KEY) ?? state.get("emberprobe.seriesStyles.v1");
+        this.styles = Styles.clean([1, 2].includes(saved?.version) ? saved.styles : null);
         this.pending = Promise.resolve();
     }
     async update(name, style, field) {
@@ -14,19 +17,31 @@ class SeriesStyleStore {
             (field !== undefined && !["color", "line"].includes(field))
         )
             throw new Error("Invalid series style");
-        if (!Object.hasOwn(this.styles, name) && Object.keys(this.styles).length >= 4096)
-            throw new Error("Series style limit reached");
-        this.styles[name] =
-            field && this.styles[name]
-                ? { ...this.styles[name], [field]: style[field] }
-                : { color: style.color, line: style.line };
-        await this.save();
-        return this.styles;
+        const edit = field ? { [field]: style[field] } : { color: style.color, line: style.line };
+        return this.save((styles) => {
+            if (!Object.hasOwn(styles, name) && Object.keys(styles).length >= 4096)
+                throw Object.assign(new Error("Series style limit reached"), { i18nKey: "lw.styleLimit" });
+            styles[name] = { ...styles[name], ...edit };
+        });
     }
-    save() {
-        const value = { version: 1, styles: { ...this.styles } };
-        const write = this.pending.catch(() => {}).then(() => this.state.update(KEY, value));
-        this.pending = write;
+    reset(names, snapshot) {
+        return this.save((styles) => {
+            for (const name of names) {
+                if (!Styles.validName(name)) throw new Error("Invalid series name");
+                // A selection dialog can outlive an edit in another panel.
+                if (!snapshot || snapshot[name] === styles[name]) delete styles[name];
+            }
+        });
+    }
+    save(apply) {
+        const write = this.pending.then(async () => {
+            const styles = Object.assign(Object.create(null), this.styles);
+            apply(styles);
+            await this.state.update(KEY, { version: 2, styles });
+            this.styles = styles;
+            return styles;
+        });
+        this.pending = write.catch(() => {});
         return write;
     }
 }

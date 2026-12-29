@@ -605,6 +605,30 @@ async function run() {
     const previousIcon = controller.store.read();
     const previousVisibility = controller.store.enabled();
     const sendGraph = createLivePanelHandler(provider, graph, vscode);
+    await scenario("The waveform command and RTT terminal boot without external assets", async () => {
+        for (const webview of [graph.panel.webview, provider.rttPanel._view.webview]) {
+            assert.match(webview.html, /<style nonce="/);
+            assert.match(webview.html, /<script nonce="/);
+            assert.doesNotMatch(webview.html, /<(?:link[^>]*rel="stylesheet"|script[^>]*src=")/i);
+        }
+        const state = provider._context.workspaceState;
+        const name = "__emberprobe_cache_test__";
+        const key = "emberprobe.seriesStyles.v2";
+        const original = state.get(key);
+        try {
+            await sendGraph({
+                type: "setSeriesStyle",
+                name,
+                style: { color: "#abcdef", line: "dotted" },
+                field: "color"
+            });
+            assert.deepStrictEqual(state.get(key).styles[name], { color: "#abcdef" });
+            await sendGraph({ type: "resetSeriesStyle", name });
+            assert.strictEqual(state.get(key).styles[name], undefined);
+        } finally {
+            await state.update(key, original);
+        }
+    });
     const originalVscode = controller.vscode;
     const directory = fs.mkdtempSync(path.join(require("os").tmpdir(), "emberprobe-background-"));
     const png = path.join(directory, "background.png");

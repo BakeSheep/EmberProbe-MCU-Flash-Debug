@@ -50,7 +50,7 @@ const { normalizeRuntimeExpansions } = require("./services/runtimeExpansion");
 const { LivePanelRegistry } = require("./services/livePanelRegistry");
 const { RtosViewService } = require("./services/rtosViewService");
 const { ensureDebugTools, findWarmupDebugTools } = require("./services/debugToolPreflight");
-const { externalizeWebviewHtml, pruneWebviewAssets } = require("./webviewAssets");
+const { prepareWebviewHtml } = require("./webviewAssets");
 const fs = require("fs");
 const i18n = require("./i18n");
 const { DEBUGGER_LIST, MCU_CORE_LIST } = require("./services/targetCatalog");
@@ -159,7 +159,7 @@ class MainViewProvider {
         bindFrontendSettings(vscode, context.workspaceState);
         this.commandHandlers = {};
         this._context = context;
-        this._webviewAssetRootUri = vscode.Uri.joinPath(context.globalStorageUri, "webview-assets");
+
         // Language priority: an explicit user choice (globalState) > the VS Code display language (zh-* -> Chinese,
         // anything else -> English)
         const savedLang = context.globalState.get("emberprobe.lang");
@@ -741,7 +741,7 @@ class MainViewProvider {
     }
     // Hidden tabs restore lazily; the stable watch key survives any display-number conflict.
     restoreLiveWatchPanel(panel, state) {
-        panel.webview.options = { enableScripts: true, localResourceRoots: [this._webviewAssetRootUri] };
+        panel.webview.options = { enableScripts: true, localResourceRoots: [] };
         return this.openLiveWatchPanel(panel, state).initialized;
     }
     _curveVisibility(watchKey) {
@@ -818,7 +818,7 @@ class MainViewProvider {
                 {
                     enableScripts: true,
                     retainContextWhenHidden: true,
-                    localResourceRoots: [this._webviewAssetRootUri]
+                    localResourceRoots: []
                 }
             );
         panel.title = this._t("lw.panelTitle", { n: panelId });
@@ -877,7 +877,6 @@ class MainViewProvider {
             this._webviewRenders?.delete(panelWebview);
             this._livePanels.delete(panelId);
             this._livePanelRegistry.release(panelId).catch(console.error);
-            pruneWebviewAssets(this._webviewAssetRootUri.fsPath, `live-watch-${panelId}`, new Set());
             this._sampling.invalidateConsumerTypes();
             this._sampling.refreshSamplingPlan().catch(() => {});
         });
@@ -1340,7 +1339,7 @@ class MainViewProvider {
         this._webviewView = webviewView;
         webviewView.webview.options = {
             enableScripts: true,
-            localResourceRoots: [this._context.extensionUri, this._webviewAssetRootUri]
+            localResourceRoots: []
         };
         // Webview messages run commands in the extension host; dispose the previous view's listener first so listeners
         // do not accumulate
@@ -1483,11 +1482,9 @@ class MainViewProvider {
         if (this._webviewRenders.get(webview)?.html === html) return Promise.resolve();
         const revision = { html };
         this._webviewRenders.set(webview, revision);
-        return externalizeWebviewHtml({
+        return prepareWebviewHtml({
             html,
             webview,
-            vscode,
-            assetRootUri: this._webviewAssetRootUri,
             scope
         })
             .then((result) => {

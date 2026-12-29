@@ -47,8 +47,19 @@
     function clean(record) {
         const result = Object.create(null);
         for (const [name, style] of Object.entries(record || {}).slice(0, 4096))
-            if (validName(name) && valid(style)) result[name] = { color: style.color, line: style.line };
+            if (validName(name) && style && valid({ ...preview, ...style })) {
+                const edit = {};
+                if (Object.hasOwn(style, "color")) edit.color = style.color;
+                if (Object.hasOwn(style, "line")) edit.line = style.line;
+                if (edit.color || edit.line) result[name] = edit;
+            }
         return result;
+    }
+    function sync(state, styles) {
+        const next = clean(styles);
+        for (const name of Object.keys(state.seriesStyles))
+            if (!Object.hasOwn(next, name)) delete state.curveStyles[name];
+        state.seriesStyles = next;
     }
     function rgb(color) {
         return [1, 3, 5].map((i) => parseInt(color.slice(i, i + 2), 16));
@@ -76,14 +87,16 @@
     function identity(style) {
         return style.color.toLowerCase() + ":" + style.line;
     }
-    function allocate(record) {
+    function allocate(record, edit = {}) {
         const used = new Set(Object.values(record).filter(valid).map(identity));
-        for (const line of lines)
-            for (const color of palette) if (!used.has(identity({ color, line }))) return { color, line };
+        for (const line of edit.line ? [edit.line] : lines)
+            for (const color of edit.color ? [edit.color] : palette)
+                if (!used.has(identity({ color, line }))) return { color, line };
+        if (edit.color) return { color: edit.color, line: "solid" };
         // Beyond the 144 presets, use a deterministic full-period RGB sequence without repeating a pair.
         for (let index = 0; ; index++) {
             const color = "#" + ((0x204060 + index * 0x9e3779) & 0xffffff).toString(16).padStart(6, "0");
-            const style = { color, line: "solid" };
+            const style = { color, line: edit.line || "solid" };
             if (!used.has(identity(style))) return style;
         }
     }
@@ -103,17 +116,21 @@
             }
         for (const name of names)
             if (!Object.hasOwn(result, name) && Object.hasOwn(previous, name) && valid(previous[name])) {
-                const key = identity(previous[name]);
+                const edit = Object.hasOwn(overrides, name) && overrides[name];
+                const current = edit ? { ...previous[name], ...edit } : previous[name];
+                const key = identity(current);
                 if (!used.has(key)) {
-                    result[name] = previous[name];
+                    result[name] = current;
                     used.add(key);
                 }
             }
-        for (const name of names) ensure(result, name);
+        for (const name of names)
+            if (!Object.hasOwn(result, name))
+                result[name] = allocate(result, Object.hasOwn(overrides, name) ? overrides[name] : undefined);
         return result;
     }
     function dash(line) {
         return line === "dashed" ? [8, 4] : line === "dotted" ? [2, 4] : [];
     }
-    return { palette, lines, preview, validName, valid, clean, allocate, ensure, active, dash };
+    return { palette, lines, preview, validName, valid, clean, sync, allocate, ensure, active, dash };
 });

@@ -262,6 +262,106 @@ async function controls() {
 }
 
 async function activeStyles() {
+    await scenario(
+        "Legacy assignments survive migration until individually reset, including hidden variables",
+        async () => {
+            const legacy = {
+                version: 1,
+                styles: { v13: { color: "#3dc229", line: "dashed" }, v25: { color: "#29c24a", line: "dotted" } }
+            };
+            const data = new Map([["emberprobe.seriesStyles.v1", legacy]]);
+            const state = { get: (key) => data.get(key), update: async (key, value) => data.set(key, value) };
+            const store = new SeriesStyleStore(state);
+            const page = render(getLiveWatchContent({}, "en"));
+            try {
+                const sync = () => page.send({ type: "seriesStyles", styles: store.styles });
+                sync();
+                page.send({
+                    type: "watchList",
+                    items: ["v13", "v25"].map((name, i) => ({
+                        name,
+                        type: "u32",
+                        size: 4,
+                        address: 0x20000000 + 4 * i
+                    }))
+                });
+                const w = page.window;
+                assert.equal(w.styleFor("v13").line, "dashed");
+                page.document
+                    .querySelector(".var-card")
+                    .dispatchEvent(new w.MouseEvent("contextmenu", { bubbles: true }));
+                page.document.getElementById("resetSeriesStyle").click();
+                const message = page.messages.at(-1);
+                assert.equal(message.type, "resetSeriesStyle");
+                assert.equal(message.name, "v13");
+                w.toggleCurve("v13");
+                await store.reset([message.name]);
+                sync();
+                w.toggleCurve("v13");
+                assert.equal(w.styleFor("v13").line, "solid");
+                assert.deepEqual({ ...w.styleFor("v25") }, legacy.styles.v25);
+                assert.equal(new SeriesStyleStore(state).styles.v13, undefined);
+                assert.equal(legacy.styles.v13.line, "dashed");
+                page.assertHealthy();
+            } finally {
+                page.close();
+            }
+        }
+    );
+    await scenario("Only the edited field persists and failed writes cannot hitchhike on later saves", async () => {
+        let saved;
+        let fail = true;
+        const state = {
+            get: () => saved,
+            update: async (_key, value) => {
+                if (fail) {
+                    fail = false;
+                    throw new Error("disk full");
+                }
+                saved = structuredClone(value);
+            }
+        };
+        const store = new SeriesStyleStore(state);
+        const auto = Styles.active(
+            {},
+            Array.from({ length: 49 }, (_, i) => "v" + i)
+        ).v48;
+        assert.equal(auto.line, "dashed");
+        const edit = { ...auto, color: "#abcdef" };
+        const bad = store.update("failed", edit);
+        const good = store.update("v48", edit, "color");
+        await assert.rejects(bad, /disk full/);
+        await good;
+        await store.update("manualLine", edit, "line");
+        const restored = new SeriesStyleStore(state).styles;
+        assert.deepEqual({ ...restored }, { v48: { color: "#abcdef" }, manualLine: { line: "dashed" } });
+        assert.deepEqual(Styles.active(restored, ["v48"]).v48, { color: "#abcdef", line: "solid" });
+        assert.deepEqual(Styles.active(restored, ["manualLine"]).manualLine, auto);
+        assert.equal(saved.version, 2);
+        fail = true;
+        await assert.rejects(store.reset(["v48"]), /disk full/);
+        assert.deepEqual(store.styles.v48, { color: "#abcdef" });
+    });
+    await scenario("Reclaiming a selected old style frees capacity without erasing concurrent edits", async () => {
+        let saved = {
+            version: 1,
+            styles: Object.fromEntries(Array.from({ length: 4096 }, (_, i) => ["v" + i, Styles.preview]))
+        };
+        const store = new SeriesStyleStore({
+            get: () => saved,
+            update: async (_key, v) => {
+                saved = v;
+            }
+        });
+        await assert.rejects(store.update("new", Styles.preview), /limit/);
+        const snapshot = store.styles;
+        await store.update("v2", { color: "#abcdef", line: "dashed" });
+        await store.reset(["v1", "v2"], snapshot);
+        await store.update("new", Styles.preview);
+        assert.equal(store.styles.v1, undefined);
+        assert.equal(store.styles.v2.line, "dashed");
+        assert.equal(Object.keys(store.styles).length, 4096);
+    });
     const record = Object.create(null);
     assert.equal(Styles.palette.length, 48);
     for (let i = 0; i < 180; i++) {

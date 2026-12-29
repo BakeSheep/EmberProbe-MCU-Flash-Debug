@@ -198,7 +198,7 @@ const {
         assert.ok(progress.some((event) => event.key === "oc.preparing" && event.state === "preparing"));
         assert.ok(progress.some((event) => event.key === "oc.extracting"));
 
-        // A verified runtime is reused by its size and mtime without starting it again; a stamp change re-verifies.
+        // A same-size replacement with a preserved mtime must still trigger verification.
         const executable = fs.readFileSync(bundled.path);
         const stampAt = new Date(Math.floor(Date.now() / 1000) * 1000 - 60000);
         fs.utimesSync(bundled.path, stampAt, stampAt);
@@ -215,22 +215,32 @@ const {
             }
         }, "OpenOCD test executable remained locked after the version probe");
         fs.utimesSync(bundled.path, stampAt, stampAt);
-        const cached = await probeDefaultOpenOcd("openocd", mockContext);
-        assert.ok(cached.found && cached.compatible, "an unchanged stamp must not start the executable");
-        assert.strictEqual(cached.path, bundled.path);
-        fs.utimesSync(bundled.path, stampAt, new Date(stampAt.getTime() + 1000));
-        assert.strictEqual((await probeDefaultOpenOcd("openocd", mockContext)).found, false);
-        fs.writeFileSync(bundled.path, executable);
-        assert.ok((await probeDefaultOpenOcd("openocd", mockContext)).found);
-
-        // A damaged cached runtime must fail without falling back to the affected system build.
-        const aside = bundled.path + ".aside";
-        fs.renameSync(bundled.path, aside);
-        const damaged = await probeDefaultOpenOcd("openocd", mockContext);
-        assert.strictEqual(damaged.found, false);
-        assert.strictEqual(damaged.errorKey, "oc.prepareFailed");
-        assert.match(damaged.error, /缓存验证失败/);
-        fs.renameSync(aside, bundled.path);
+        await scenario("A damaged executable is replaced with a verified copy from the same archive", async () => {
+            const repaired = await probeDefaultOpenOcd("openocd", mockContext);
+            assert.ok(repaired.found && repaired.compatible, repaired.error);
+            assert.strictEqual(repaired.path, bundled.path);
+            assert.ok(fs.readFileSync(bundled.path).equals(executable));
+        });
+        await scenario(
+            "A missing custom path loses ready status and a missing bundled binary is repaired",
+            async () => {
+                const status = new OpenOcdStatusService({
+                    checker: require("../src/openocdChecker"),
+                    context: mockContext,
+                    onStatus: () => {},
+                    getLang: () => "en"
+                });
+                assert.equal(await status.resolve(bundled.path, false), bundled.path);
+                fs.unlinkSync(bundled.path);
+                assert.ok(!(await status.resolve(bundled.path, false)));
+                assert.equal(status.status.state, "missing");
+                const results = await Promise.all([0, 1].map(() => probeDefaultOpenOcd("openocd", mockContext)));
+                for (const result of results) {
+                    assert.ok(result.found && result.compatible, result.error);
+                    assert.equal(result.path, bundled.path);
+                }
+            }
+        );
         runtime = bundled.path;
 
         const corrupt = path.join(tmpBase, "default-corrupt.tar.gz");
@@ -284,6 +294,29 @@ const {
             result.path,
             "locateOpenOcdBinary finds the executable in the extraction directory"
         );
+
+        await scenario("An unverified repair leaves the cached runtime in place", async () => {
+            const installed = await installBundledOpenOcd(null, smallContext, null, async () => ({ ok: true }), {
+                reuse: true
+            });
+            assert.ok(installed.ok, installed.error);
+            const before = fs.statSync(installed.path);
+            const attempts = [];
+            const rejected = await installBundledOpenOcd(
+                null,
+                smallContext,
+                null,
+                async (file) => {
+                    attempts.push(file);
+                    return { ok: false, error: "unavailable" };
+                },
+                { reuse: true }
+            );
+            assert.equal(rejected.ok, false);
+            assert.equal(attempts.length, 2);
+            assert.notEqual(attempts[0], attempts[1]);
+            assert.equal(fs.statSync(installed.path).ino, before.ino);
+        });
 
         // A corrupt new archive fails the install, leaving an already working old directory untouched.
         const marker = path.join(destRoot, "existing-install.marker");
