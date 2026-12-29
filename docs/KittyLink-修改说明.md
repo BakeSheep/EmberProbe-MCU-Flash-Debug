@@ -5,9 +5,9 @@
 | 项目 | 内容 |
 | --- | --- |
 | 原始工程 | EmberProbe `v0.9.8`，Git 提交 `9c85481` |
-| 修改后版本 | EmberProbe `v0.9.17` |
+| 修改后版本 | EmberProbe `v0.9.18` |
 | 修改目录 | `E:\EmberProbe-MCU-Flash-Debug` |
-| 安装包 | `C:\Users\Administrator\Desktop\KittyLink-EmberProbe-0.9.17-win32-x64.vsix` |
+| 安装包 | `C:\Users\Administrator\Desktop\KittyLink-EmberProbe-0.9.18-win32-x64.vsix` |
 | 配套固件/网关仓库 | `C:\Users\Administrator\Desktop\DAPLink\KittyLink`，GitHub `youyucat/KittyLink` |
 
 本次修改的核心目标：在不改动原版 EmberProbe 日常 USB 调试能力的前提下，新增
@@ -190,7 +190,7 @@ Agent MCP 新增工具：
 
 `package.json`：
 
-- 版本从 `0.9.8` 升至 `0.9.17`。
+- 版本从 `0.9.8` 升至 `0.9.18`。
 - 增加 KittyLink 命令和设置声明。
 - `files` 增加 `resources/kittylink/**/*`。
 
@@ -225,7 +225,7 @@ Agent MCP 新增工具：
 
 ## 4. 配套 KittyLink 固件/网关修改
 
-插件不是单独工作的，配套的 KittyLink 仓库（`youyucat/KittyLink`，当前提交 `1e0b742`）
+插件不是单独工作的，配套的 KittyLink 仓库（`youyucat/KittyLink`，当前提交 `30b50ae`）
 做了以下修改：
 
 ### 4.1 固件
