@@ -5,9 +5,9 @@
 | 项目 | 内容 |
 | --- | --- |
 | 原始工程 | EmberProbe `v0.9.8`，Git 提交 `9c85481` |
-| 修改后版本 | EmberProbe `v0.9.19` |
+| 修改后版本 | EmberProbe `v0.9.20` |
 | 修改目录 | `E:\EmberProbe-MCU-Flash-Debug` |
-| 安装包 | `C:\Users\Administrator\Desktop\KittyLink-EmberProbe-0.9.19-win32-x64.vsix` |
+| 安装包 | `C:\Users\Administrator\Desktop\KittyLink-EmberProbe-0.9.20-win32-x64.vsix` |
 | 配套固件/网关仓库 | `C:\Users\Administrator\Desktop\DAPLink\KittyLink`，GitHub `youyucat/KittyLink` |
 
 本次修改的核心目标：在不改动原版 EmberProbe 日常 USB 调试能力的前提下，新增
@@ -190,7 +190,7 @@ Agent MCP 新增工具：
 
 `package.json`：
 
-- 版本从 `0.9.8` 升至 `0.9.19`。
+- 版本从 `0.9.8` 升至 `0.9.20`。
 - 增加 KittyLink 命令和设置声明。
 - `files` 增加 `resources/kittylink/**/*`。
 
@@ -209,6 +209,9 @@ Agent MCP 新增工具：
 - 单电脑多槽接入：在已连接一个槽位后可点击“连接全部在线”，插件为其他空闲在线槽位
   分别建立客户端连接和独立 CMSIS-DAP TCP 虚拟探针。Agent 的 `probe_list` 会列出多个
   `kittylink-slot-N`，可通过 `probe_select` 切换读取不同接收端。
+- Agent MCP 增加 `kittylink_slots` 与 `kittylink_connect_all`，可在枚举前主动建立所有空闲在线槽位。
+- CMSIS-DAP TCP 桥会等待上一个 OpenOCD 客户端完成断开流程后再接收新连接，并安全处理客户端
+  reset，避免重复读取时出现 `peer closed connection` / `CMD_INFO failed`。
 - `hello` 响应中的槽位列表直接复用，减少启动网关和连接槽位时的重复无线扫描。
 - 侧栏槽位列表移到 KittyLink 卡片顶部；自身已连接槽位显示“已连接 · 点击让出”；
   其他电脑占用的槽位显示“其他电脑占用 · 点击排队”，点击后进入同槽位 FIFO 队列；

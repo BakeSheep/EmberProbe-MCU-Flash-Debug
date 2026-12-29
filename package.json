@@ -2,7 +2,7 @@
   "name": "emberprobe",
   "displayName": "EmberProbe - MCU Flash & Debug",
   "description": "Agent友好的现代化Cortex-M与RISC-V调试插件",
-  "version": "0.9.19",
+  "version": "0.9.20",
   "publisher": "BakeSheep",
   "repository": {
     "type": "git",

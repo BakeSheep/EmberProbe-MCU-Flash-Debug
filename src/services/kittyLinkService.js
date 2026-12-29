@@ -753,9 +753,15 @@ class KittyLinkService {
                 slot: entry.slot,
                 bridgePort: entry.bridge.boundPort,
                 alias: this.slots.find((slot) => slot.slot === entry.slot)?.alias || "",
-                primary: entry.slot === this.slot
+                primary: entry.slot === this.slot,
+                bridgeError: entry.bridge.lastError?.message || ""
             })),
             connectingAll: this.connectingAll,
+            bridgeError:
+                this.bridge?.lastError?.message ||
+                [...(this.extraSessions?.values?.() || [])].find((session) => session.bridge?.lastError)?.bridge
+                    ?.lastError?.message ||
+                "",
             bridgePort: this.bridge?.boundPort || 0,
             backendId: backend?.id || "",
             backendDisplayName: backend?.displayName || backend?.id || "",

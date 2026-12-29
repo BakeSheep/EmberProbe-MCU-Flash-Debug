@@ -276,7 +276,7 @@
             if (summary) summary.textContent = text;
 
             if (errorBox) {
-                const error = lastError || status.error || "";
+                const error = lastError || status.error || status.bridgeError || "";
                 errorBox.hidden = !error;
                 errorBox.textContent = error || "";
             }

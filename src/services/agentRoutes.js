@@ -339,6 +339,7 @@ function createAgentRoutes(host, probes = listProbes) {
                 slot: status.slot,
                 activeSlots: status.activeSlots || [],
                 connectingAll: status.connectingAll === true,
+                bridgeError: status.bridgeError || "",
                 slots: (status.slots || []).map((slot) => ({
                     slot: slot.slot,
                     valid: slot.valid === true,

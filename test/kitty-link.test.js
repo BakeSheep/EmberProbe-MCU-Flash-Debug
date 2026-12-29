@@ -140,14 +140,21 @@ async function withFakeGateway(run, options = {}) {
 
 function sendBridgeDap(socket, request) {
     return new Promise((resolve, reject) => {
+        if (socket.destroyed) {
+            reject(new Error("CMSIS-DAP TCP bridge socket is already closed"));
+            return;
+        }
+        socket.on("error", () => {});
         let rx = Buffer.alloc(0);
+        let settled = false;
         const onData = (chunk) => {
             rx = Buffer.concat([rx, chunk]);
             if (rx.length < 8) return;
             const length = rx.readUInt16LE(4);
             if (rx.length < 8 + length) return;
+            settled = true;
             socket.off("data", onData);
-            socket.off("error", onError);
+            socket.off("close", onClose);
             resolve({
                 signature: rx.readUInt32LE(0),
                 type: rx[6],
@@ -155,11 +162,19 @@ function sendBridgeDap(socket, request) {
             });
         };
         const onError = (error) => {
+            settled = true;
             socket.off("data", onData);
+            socket.off("close", onClose);
             reject(error);
+        };
+        const onClose = () => {
+            if (settled) return;
+            socket.off("data", onData);
+            reject(new Error("CMSIS-DAP TCP bridge closed before replying"));
         };
         socket.on("data", onData);
         socket.once("error", onError);
+        socket.once("close", onClose);
         socket.write(encodeTcpDapPacket(request, TCP_REQ_TYPE));
     });
 }
@@ -899,6 +914,50 @@ async function main() {
             assert.strictEqual(largePacketLength, 1019);
         } finally {
             client.destroy();
+            await bridge.stop();
+        }
+    }
+
+    {
+        const bridge = new CmsisDapTcpBridge({
+            maxPacketSize: 1019,
+            transport: {
+                packetSize: 1019,
+                packetCount: 1,
+                async dapExchange(request) {
+                    if (request[0] === 0x00 && request[1] === 0xff) {
+                        return Buffer.from([0x00, 0x02, 0x00, 0x04]);
+                    }
+                    return Buffer.from([request[0], 0x00]);
+                }
+            }
+        });
+        const port = await bridge.start();
+        const connect = () =>
+            new Promise((resolve, reject) => {
+                const socket = net.createConnection({ host: "127.0.0.1", port });
+                const onError = (error) => reject(error);
+                socket.once("error", onError);
+                socket.on("error", () => {});
+                socket.once("connect", () => {
+                    socket.off("error", onError);
+                    resolve(socket);
+                });
+            });
+        const first = await connect();
+        try {
+            const firstInfo = await sendBridgeDap(first, Buffer.from([0x00, 0xff]));
+            assert.deepStrictEqual([...firstInfo.payload], [0x00, 0x02, 0xfb, 0x03]);
+            const second = await connect();
+            const secondResponse = sendBridgeDap(second, Buffer.from([0x00, 0xff]));
+            secondResponse.catch(() => {});
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            first.destroy();
+            const secondInfo = await secondResponse;
+            assert.deepStrictEqual([...secondInfo.payload], [0x00, 0x02, 0xfb, 0x03]);
+            second.destroy();
+        } finally {
+            first.destroy();
             await bridge.stop();
         }
     }
