@@ -153,6 +153,11 @@ jobs:
           restore-keys: |
             clion-tasks-${{ runner.os }}-jdk25-
       - run: npm ci
+      - name: Include Windows sampling timer binary
+        run: |
+          koffi_version=$(node -p 'require("./package-lock.json").packages["node_modules/koffi"].version')
+          npm install --no-save --package-lock=false --ignore-scripts --force "@koromix/koffi-win32-x64@$koffi_version"
+
       - run: npm run bundle
       - uses: actions/download-artifact@v8
         with:
@@ -163,17 +168,15 @@ jobs:
       - name: Ensure Ninja is available
         run: command -v ninja || (sudo apt-get update && sudo apt-get install -y ninja-build)
       - run: node clion/host/test/run.js
-      - run: clion/plugin/gradlew -p clion/plugin test buildPlugin verifyPluginStructure verifyPlugin --build-cache --no-daemon
-      - name: Smoke test unpacked CLion runtime
+      - run: clion/plugin/gradlew -p clion/plugin test buildPluginVariants verifyPluginStructure verifyPlugin --build-cache --no-daemon
+      - run: node scripts/verify-clion-plugin.js
+      - name: Smoke test each unpacked CLion runtime
         run: |
-          unzip -q clion/plugin/build/distributions/*.zip -d "$RUNNER_TEMP/clion-test"
-          runtime="$RUNNER_TEMP/clion-test/emberprobe-clion/emberprobe-runtime"
-          for platform in linux-x64 darwin-arm64; do
-            helper="resources/probe-rs/$platform/emberprobe-probe-rs"
-            test -x "$runtime/$helper"
-            cmp "$helper" "$runtime/$helper"
+          for target in win32-x64 linux-x64 darwin-arm64; do
+            dir="$RUNNER_TEMP/clion-$target"
+            unzip -q "dist/emberprobe-clion-$target.zip" -d "$dir"
+            node clion/host/test/fixtures/runtime-smoke.js "$dir/emberprobe-clion/emberprobe-runtime"
           done
-          node clion/host/test/fixtures/runtime-smoke.js "$runtime"
       - uses: actions/upload-artifact@v7
         if: failure()
         with:

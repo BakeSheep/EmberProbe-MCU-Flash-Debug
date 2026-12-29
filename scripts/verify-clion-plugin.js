@@ -1,6 +1,10 @@
 "use strict";
 
-const crypto = require("node:crypto");
+const assert = require("node:assert/strict");
+const { buffer } = require("node:stream/consumers");
+const { XMLParser } = require("fast-xml-parser");
+const { CLION_VARIANTS, openOcdSourceUrl } = require("./release-assets");
+const { includesPlatformFile } = require("./platform-vsix");
 const fs = require("node:fs");
 const path = require("node:path");
 const yauzl = require("yauzl");
@@ -10,7 +14,7 @@ const { verify: verifyElfWasm } = require("./verify-elf-wasm");
 const { verify: verifyProbeRs } = require("./verify-probe-rs");
 const { expectedFiles: expectedDriverFiles } = require("./verify-driver-helper");
 const { KOFFI_FILES, KOFFI_BINARIES } = require("./sampling-timer-package");
-const { verifyBundle: verifyOpenOcdBundle } = require("./openocd-bundle");
+const { PATCHES, sha256, verifyBundle: verifyOpenOcdBundle } = require("./openocd-bundle");
 
 const ROOT = path.resolve(__dirname, "..");
 const RUNTIME_PREFIX = "emberprobe-clion/emberprobe-runtime/";
@@ -47,27 +51,36 @@ const XR_DAP_FILES = [
     "linux-x64/libxrdap_ffi.so"
 ];
 
-function sha256(bytes) {
-    return crypto.createHash("sha256").update(bytes).digest("hex");
-}
-
-function readZipEntryBuffer(zip, entry) {
-    return new Promise((resolve, reject) => {
-        zip.openReadStream(entry, (error, stream) => {
-            if (error) return reject(error);
-            const chunks = [];
-            stream.on("data", (chunk) => chunks.push(chunk));
-            stream.on("error", reject);
-            stream.on("end", () => resolve(Buffer.concat(chunks)));
-        });
-    });
+async function verifyDescriptor(bytes, version, variant) {
+    const jar = await yauzl.fromBufferPromise(bytes);
+    let plugin;
+    try {
+        for await (const entry of jar.eachEntry()) {
+            if (entry.fileName !== "META-INF/plugin.xml") continue;
+            assert.ok(!plugin && entry.uncompressedSize < 1024 * 1024, "Duplicate or oversized plugin.xml");
+            const xml = await buffer(await jar.openReadStreamPromise(entry));
+            plugin = new XMLParser({ processEntities: false }).parse(xml.toString("utf8"))["idea-plugin"];
+        }
+    } finally {
+        jar.close();
+    }
+    assert.equal(plugin?.id, "com.bakesheep.emberprobe", "CLion plugin ID mismatch");
+    assert.equal(plugin.version, `${version}-${variant.suffix}`, "CLion variant version mismatch");
+    // nativeVariants appends <depends> when the descriptor already uses that form.
+    const modules = [plugin.depends].flat().filter((id) => /^com\.intellij\.modules\.(os|arch)\./.test(id));
+    assert.deepEqual(
+        modules.sort(),
+        [`com.intellij.modules.arch.${variant.arch}`, `com.intellij.modules.os.${variant.os}`],
+        "CLion platform dependencies mismatch"
+    );
+    assert.ok(plugin["change-notes"]?.includes(openOcdSourceUrl(version)), "Missing OpenOCD source link");
 }
 
 async function buildExpectedEntries(
     root,
     {
         release = false,
-        hostPlatform = `${process.platform}-${process.arch}`,
+        target = "",
         verifyElf = verifyElfWasm,
         verifyOpenOcd = verifyOpenOcdBundle,
         verifyProbeRsFn = verifyProbeRs,
@@ -102,20 +115,26 @@ async function buildExpectedEntries(
     addFile("src/samplingClock.js");
     addFile("resources/deployment.schema.json");
     addFile("resources/openocd-targets-manifest.json");
-    for (const archive of openOcdManifest.archives) addFile(`resources/${archive.file}`);
+    for (const archive of openOcdManifest.archives) {
+        if (archive.platform === target) addFile(`resources/${archive.file}`);
+    }
+    for (const file of [...PATCHES, "README.md", "build-lock.json", "build.sh", "prepare-build.js", "rebuild.sh"]) {
+        addFile(`native/openocd/${file}`);
+    }
+    addFile("native/vendor/libwdi/COPYING");
+    if (target === "win32-x64") addFile("native/vendor/libwdi/COPYING-LGPL");
     for (const file of [WASM_FILE, "manifest.json", "THIRD_PARTY_NOTICES.txt"]) {
         addFile(`resources/elf-wasm/${file}`);
     }
-    for (const file of XR_DAP_FILES) addFile(`resources/xrdap/${file}`);
+    for (const file of XR_DAP_FILES) {
+        if (includesPlatformFile(`resources/xrdap/${file}`, target)) addFile(`resources/xrdap/${file}`);
+    }
+    for (const name of [...KOFFI_FILES, ...KOFFI_BINARIES]) {
+        const file = `dist/sampling-timer/node_modules/${name}`;
+        if (includesPlatformFile(file, target)) addFile(file);
+    }
 
-    const koffiEntries = [
-        ...KOFFI_FILES,
-        ...KOFFI_BINARIES.filter((name) => release || name.startsWith(`@koromix/koffi-${hostPlatform}/`))
-    ];
-    for (const file of koffiEntries) addFile(`dist/sampling-timer/node_modules/${file}`);
-
-    if (release) {
-        addFile(openOcdManifest.source.file);
+    if (release && target === "win32-x64") {
         const driverRoot = path.join(root, "resources/driver-helper/win32-x64");
         const driverExpected = expectedDriverFn(driverRoot);
         addFile("resources/driver-helper/win32-x64/manifest.json");
@@ -125,16 +144,14 @@ async function buildExpectedEntries(
                 executable: false
             });
         }
-        const probeRsRoot = path.join(root, "resources/probe-rs");
-        const platforms = verifyProbeRsFn(probeRsRoot, true);
-        for (const platform of platforms) {
-            const binary = `emberprobe-probe-rs${platform.startsWith("win32-") ? ".exe" : ""}`;
-            for (const name of [binary, "manifest.json", "THIRD_PARTY_NOTICES.txt"]) {
-                addFile(`resources/probe-rs/${platform}/${name}`, {
-                    executable: name === binary && !platform.startsWith("win32-")
-                });
-            }
-        }
+    }
+    const platforms = verifyProbeRsFn(path.join(root, "resources/probe-rs"), true);
+    assert.ok(platforms.includes(target), `Missing native sampler: ${target}`);
+    const binary = `emberprobe-probe-rs${target === "win32-x64" ? ".exe" : ""}`;
+    for (const name of [binary, "manifest.json", "THIRD_PARTY_NOTICES.txt"]) {
+        addFile(`resources/probe-rs/${target}/${name}`, {
+            executable: name === binary && target !== "win32-x64"
+        });
     }
 
     return { version, expected };
@@ -146,16 +163,18 @@ async function verifyClionPlugin(
         root = ROOT,
         release = false,
         releaseTag = process.env.RELEASE_TAG || "",
-        hostPlatform = `${process.platform}-${process.arch}`,
+        target = "",
         verifyElf = verifyElfWasm,
         verifyOpenOcd = verifyOpenOcdBundle,
         verifyProbeRsFn = verifyProbeRs,
         expectedDriverFn = expectedDriverFiles
     } = {}
 ) {
+    const variant = CLION_VARIANTS.find((item) => item.target === target);
+    assert.ok(variant, `Unknown CLion target: ${target}`);
     const { version, expected } = await buildExpectedEntries(root, {
         release,
-        hostPlatform,
+        target,
         verifyElf,
         verifyOpenOcd,
         verifyProbeRsFn,
@@ -165,62 +184,45 @@ async function verifyClionPlugin(
     const packageJsonEntry = `${RUNTIME_PREFIX}package.json`;
     const buildInfoEntry = `${RUNTIME_PREFIX}dist/buildInfo.json`;
 
-    const zip = await new Promise((resolve, reject) =>
-        yauzl.open(zipPath, { lazyEntries: true }, (error, opened) => (error ? reject(error) : resolve(opened)))
-    );
-
+    const zip = await yauzl.openPromise(zipPath);
     const seen = new Set();
-    let jarSize = 0;
-    let runtimePackage = null;
-    let buildInfo = null;
-
+    let runtimePackage;
+    let buildInfo;
     try {
-        await new Promise((resolve, reject) => {
-            zip.on("error", reject);
-            zip.on("end", resolve);
-            zip.on("entry", (entry) => {
-                const name = entry.fileName;
-                if (seen.has(name)) return reject(new Error(`Duplicate CLion plugin entry: ${name}`));
-                seen.add(name);
-
-                if (name === expectedJar) {
-                    jarSize = entry.uncompressedSize;
-                    return zip.readEntry();
-                }
-
-                const spec = expected.get(name);
-                const needsContent =
-                    name === packageJsonEntry || name === buildInfoEntry || (spec && spec.digest !== null);
-                if (!spec && !needsContent) return zip.readEntry();
-
-                if (spec?.executable && !((entry.externalFileAttributes >>> 16) & 0o111)) {
-                    return reject(new Error(`CLion plugin native executable mode missing: ${name}`));
-                }
-
-                if (!needsContent) {
-                    expected.delete(name);
-                    return zip.readEntry();
-                }
-
-                readZipEntryBuffer(zip, entry)
-                    .then((buf) => {
-                        if (name === packageJsonEntry) runtimePackage = JSON.parse(buf.toString("utf8"));
-                        if (name === buildInfoEntry) buildInfo = JSON.parse(buf.toString("utf8"));
-                        if (spec?.digest && sha256(buf) !== spec.digest) {
-                            throw new Error(`CLion plugin entry hash mismatch: ${name}`);
-                        }
-                        expected.delete(name);
-                        zip.readEntry();
-                    })
-                    .catch(reject);
-            });
-            zip.readEntry();
-        });
+        for await (const entry of zip.eachEntry()) {
+            const name = entry.fileName;
+            if (seen.has(name)) throw new Error(`Duplicate CLion plugin entry: ${name}`);
+            seen.add(name);
+            if (name.endsWith("/")) continue;
+            if (path.posix.basename(name) === "emberprobe-openocd-source.tar.gz") {
+                throw new Error("OpenOCD corresponding source must be a separate Release asset");
+            }
+            if (name === expectedJar) {
+                await verifyDescriptor(await buffer(await zip.openReadStreamPromise(entry)), version, variant);
+                continue;
+            }
+            if (name.startsWith(RUNTIME_PREFIX) && !includesPlatformFile(name.slice(RUNTIME_PREFIX.length), target)) {
+                throw new Error(`Unexpected ${target} file: ${name}`);
+            }
+            const spec = expected.get(name);
+            if (!spec) continue;
+            if (spec.executable && !((entry.externalFileAttributes >>> 16) & 0o111)) {
+                throw new Error(`CLion plugin native executable mode missing: ${name}`);
+            }
+            if (spec.digest || name === packageJsonEntry || name === buildInfoEntry) {
+                const bytes = await buffer(await zip.openReadStreamPromise(entry));
+                if (name === packageJsonEntry) runtimePackage = JSON.parse(bytes.toString("utf8"));
+                if (name === buildInfoEntry) buildInfo = JSON.parse(bytes.toString("utf8"));
+                if (spec.digest && sha256(bytes) !== spec.digest)
+                    throw new Error(`CLion plugin entry hash mismatch: ${name}`);
+            }
+            expected.delete(name);
+        }
     } finally {
         zip.close();
     }
 
-    if (jarSize <= 0) throw new Error(`CLion plugin JAR missing or empty: ${expectedJar}`);
+    if (!seen.has(expectedJar)) throw new Error(`CLion plugin JAR missing or empty: ${expectedJar}`);
     if (expected.size > 0) {
         throw new Error(`CLion plugin missing required files: ${[...expected.keys()].slice(0, 10).join(", ")}`);
     }
@@ -242,21 +244,22 @@ async function verifyClionPlugin(
     return { version, jar: expectedJar, officialRelease: Boolean(buildInfo.officialRelease) };
 }
 
+async function stageVariants(release) {
+    const { version } = require("../package.json");
+    const manifest = await verifyOpenOcdBundle(ROOT);
+    for (const { target, suffix, asset } of CLION_VARIANTS) {
+        const zip = path.join(ROOT, `clion/plugin/build/distributions/emberprobe-clion-${version}-${suffix}.zip`);
+        await verifyClionPlugin(zip, { target, release, verifyOpenOcd: async () => manifest });
+        fs.copyFileSync(zip, path.join(ROOT, asset));
+        console.log(`Verified ${asset} (${fs.statSync(zip).size} bytes)`);
+    }
+}
+
 if (require.main === module) {
-    const args = process.argv.slice(2);
-    const release = args.includes("--release");
-    const positional = args.filter((arg) => !arg.startsWith("--"));
-    const targetZip = path.resolve(positional[0] || path.join(ROOT, "dist/emberprobe-clion.zip"));
-    verifyClionPlugin(targetZip, { release })
-        .then((result) =>
-            console.log(
-                `Verified CLion plugin ${path.basename(targetZip)} (v${result.version}, officialRelease=${result.officialRelease})`
-            )
-        )
-        .catch((error) => {
-            console.error(error.message || error);
-            process.exitCode = 1;
-        });
+    stageVariants(process.argv.includes("--release")).catch((error) => {
+        console.error(error);
+        process.exitCode = 1;
+    });
 }
 
 module.exports = { verifyClionPlugin, CLION_HOST_FILES, DIST_BUNDLES, RUNTIME_PREFIX };

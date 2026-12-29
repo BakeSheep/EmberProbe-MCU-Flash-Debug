@@ -6,6 +6,11 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 ## [Unreleased]
 
+### CLion 分平台安装包 / Platform-specific CLion packages
+
+- CLion 按 Windows x64、Linux x64 和 macOS ARM64 分发。OpenOCD 完整对应源码可从插件更新说明中的链接单独下载。
+- Ship separate CLion packages for Windows x64, Linux x64 and macOS ARM64. Download the full corresponding OpenOCD source separately from the link in the plugin change notes.
+
 ## [0.9.9] - 2026-12-29
 
 ### CLion 2026.3+ 正式发布与原生体验 / CLion 2026.3+ plugin release and native workflows
