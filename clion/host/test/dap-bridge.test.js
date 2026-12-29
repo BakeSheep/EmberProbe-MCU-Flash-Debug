@@ -65,7 +65,7 @@ async function testDapBridgeLifecycleAndIsolation() {
     assert.deepStrictEqual(internalThreads, { threads: [{ id: 1, name: "main" }] });
 
     // External DAP request with seq=1 must receive response with request_seq=1 via RPC notification.
-    const sent = bridge.sendDapMessage(startedSession.id, {
+    const sent = await bridge.sendDapMessage(startedSession.id, {
         seq: 1,
         type: "request",
         command: "initialize",
@@ -100,6 +100,7 @@ async function testDapBridgeLifecycleAndIsolation() {
         await bridge.stopById(startedSession.id);
         assert.ok(terminatedSession);
         await stopping;
+        assert.strictEqual(trace.filter((entry) => entry === "in:disconnect").length, 1);
     });
     assert.ok(terminatedSession);
     assert.strictEqual(terminatedSession.id, startedSession.id);
@@ -252,6 +253,39 @@ async function run() {
         assert.strictEqual(bridge.activeDebugSession, undefined);
         assert.deepStrictEqual(notifications, []);
         await bridge.dispose();
+    });
+    await scenario("Closed or failed adapter writes reject external and internal requests immediately", async () => {
+        const bridge = new DebugBridge();
+        for (const stdin of [
+            { destroyed: true },
+            { writableEnded: true },
+            {
+                write() {
+                    throw new Error("Write failed");
+                }
+            },
+            {
+                write(_frame, done) {
+                    queueMicrotask(() => done(new Error("Write failed")));
+                }
+            }
+        ]) {
+            const state = {
+                child: { stdin },
+                trackers: [],
+                nextAdapterSeq: 1,
+                internalSeqBase: 1000,
+                pendingInternal: new Map(),
+                externalSeqMap: new Map()
+            };
+            bridge._sessions.set("test", state);
+            const ack = await bridge.sendDapMessage("test", { type: "request", seq: 1, command: "next" });
+            assert.equal(ack.ok, false);
+            assert.match(ack.error, /closed|Write failed/);
+            assert.equal(state.externalSeqMap.size, 0);
+            await assert.rejects(bridge._sendInternalRequest("test", "threads"), /closed|Write failed/);
+            assert.equal(state.pendingInternal.size, 0);
+        }
     });
     await testDapBridgeLifecycleAndIsolation();
     await testDefaultExecutableFromPackageJson();

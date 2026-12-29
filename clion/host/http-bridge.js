@@ -1,6 +1,7 @@
 "use strict";
 
 const crypto = require("crypto");
+const { isArrayBuffer } = require("node:util/types");
 const fs = require("fs");
 const http = require("http");
 const path = require("path");
@@ -94,9 +95,9 @@ const BINARY_TYPES = new Set([
 
 function binaryTypeOf(value) {
     if (!value || typeof value !== "object") return null;
-    const tag = Object.prototype.toString.call(value);
-    if (tag === "[object ArrayBuffer]") return "ArrayBuffer";
+    if (isArrayBuffer(value)) return "ArrayBuffer";
     if (!ArrayBuffer.isView(value)) return null;
+    const tag = Object.prototype.toString.call(value);
     if (tag === "[object Uint8Array]") return "Uint8Array";
     const name = tag.slice(8, -1);
     return BINARY_TYPES.has(name) ? name : null;
@@ -162,7 +163,39 @@ function extractBinary(value, pathSegments, bins, chunks, offsetState, stack) {
     return copy ? { changed: true, value: copy } : { changed: false, value };
 }
 
+function hasBinary(value, stack) {
+    if (!value || typeof value !== "object") return false;
+    if (binaryTypeOf(value)) return true;
+    if (stack.has(value)) return false;
+    if (Array.isArray(value)) {
+        stack.add(value);
+        for (let i = 0; i < value.length; i++) {
+            if (hasBinary(value[i], stack)) {
+                stack.delete(value);
+                return true;
+            }
+        }
+        stack.delete(value);
+        return false;
+    }
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) return false;
+    stack.add(value);
+    for (const key in value) {
+        if (Object.prototype.hasOwnProperty.call(value, key) && hasBinary(value[key], stack)) {
+            stack.delete(value);
+            return true;
+        }
+    }
+    stack.delete(value);
+    return false;
+}
+
 function prepareWsEnvelopeParts(obj) {
+    if (!hasBinary(obj, new Set())) {
+        const jsonBuf = Buffer.from(JSON.stringify(obj), "utf8");
+        return { opcode: 0x1, parts: [jsonBuf], totalLength: jsonBuf.length };
+    }
     const bins = [];
     const chunks = [];
     const offsetState = { offset: 0 };
@@ -368,7 +401,7 @@ function extractNonce(html) {
     return scriptMatch ? scriptMatch[1] : "";
 }
 
-function injectClionPrelude(html, { origin, wsOrigin, port, token, viewId, themeCss, state }) {
+function injectClionPrelude(html, { origin, wsOrigin, port, token, viewId, themeKind, themeCss, state }) {
     const raw = String(html || "");
     const nonce = extractNonce(raw) || crypto.randomBytes(16).toString("base64url");
     const nonceAttr = ` nonce="${escapeAttribute(nonce)}"`;
@@ -402,7 +435,7 @@ function injectClionPrelude(html, { origin, wsOrigin, port, token, viewId, theme
     const preludeSrc = `${origin}/prelude.js?token=${encodeURIComponent(token)}`;
     const injection = [
         `<style id="clion-theme-vars"${nonceAttr}>${themeCss}</style>`,
-        `<script${nonceAttr}>window.__EMBERPROBE_CLION__=${jsonForInlineScript({ viewId, wsUrl, nonce, state: state || {} })};</script>`,
+        `<script${nonceAttr}>window.__EMBERPROBE_CLION__=${jsonForInlineScript({ viewId, wsUrl, nonce, themeKind: themeKind === "light" ? "light" : "dark", state: state || {} })};</script>`,
         `<script${nonceAttr} src="${escapeAttribute(preludeSrc)}"></script>`
     ].join("\n");
 
@@ -491,7 +524,7 @@ class WebviewHostManager {
         this._themeCss = buildThemeCss(this._themeKind, this._themeOverrides, this._extensionRoot);
         for (const entry of this._views.values()) {
             for (const ws of entry.sockets) {
-                ws.send({ kind: "theme", css: this._themeCss });
+                ws.send({ kind: "theme", themeKind: this._themeKind, css: this._themeCss });
             }
         }
     }
@@ -524,6 +557,11 @@ class WebviewHostManager {
             });
         }
         return entry.handle;
+    }
+
+    setVisibility(viewId, visible) {
+        if (typeof visible !== "boolean") return;
+        this._views.get(viewId)?.setVisibility(visible);
     }
 
     closePanel(viewId) {
@@ -605,8 +643,8 @@ class WebviewHostManager {
             viewId,
             viewType,
             webview,
-            active: true,
-            visible: true,
+            active: kind === "panel",
+            visible: kind === "panel",
             get title() {
                 return title;
             },
@@ -661,6 +699,13 @@ class WebviewHostManager {
             getState: () => state,
             setState: (next) => {
                 state = next && typeof next === "object" ? next : {};
+            },
+            setVisibility: (visible) => {
+                if (disposed || handle.visible === visible) return;
+                handle.visible = visible;
+                handle.active = visible;
+                if (kind === "panel") onDidChangeViewState.fire({ webviewPanel: handle });
+                else onDidChangeVisibility.fire();
             },
             emitMessage: (msg) => {
                 if (!disposed) onDidReceiveMessage.fire(msg);
@@ -717,6 +762,7 @@ class WebviewHostManager {
                 port: this._port,
                 token: this._token,
                 viewId,
+                themeKind: this._themeKind,
                 themeCss: this._themeCss,
                 state: entry.getState()
             });
@@ -789,6 +835,7 @@ class WebviewHostManager {
             .createHash("sha1")
             .update(String(key) + WS_MAGIC)
             .digest("base64");
+        socket.setNoDelay?.(true);
         socket.write(
             [
                 "HTTP/1.1 101 Switching Protocols",
@@ -826,7 +873,7 @@ class WebviewHostManager {
         );
         entry.sockets.add(ws);
         this._sockets.add(ws);
-        ws.send({ kind: "theme", css: this._themeCss });
+        ws.send({ kind: "theme", themeKind: this._themeKind, css: this._themeCss });
         if (entry.pendingMessages.length) {
             const queued = entry.pendingMessages.splice(0);
             for (const msg of queued) ws.send({ kind: "message", data: msg });

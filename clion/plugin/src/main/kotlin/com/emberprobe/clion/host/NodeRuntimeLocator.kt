@@ -18,10 +18,14 @@ object NodeRuntimeLocator {
         pathEnv: String? = System.getenv("PATH"),
         versionProbe: (String) -> String? = ::probeNodeVersion
     ): NodeInfo? {
-        val candidates = linkedSetOf<String>()
-        if (configuredPath.isNotBlank()) {
-            candidates.add(configuredPath.trim())
+        fun probe(candidate: String): NodeInfo? {
+            val major = versionProbe(candidate)?.let(::parseMajorVersion) ?: return null
+            return if (major >= 18) NodeInfo(candidate, major) else null
         }
+
+        // A user override must never silently launch a different interpreter.
+        if (configuredPath.isNotBlank()) return probe(configuredPath.trim())
+        val candidates = linkedSetOf<String>()
         val exeNames = if (isWindows()) listOf("node.exe", "node") else listOf("node")
         if (!pathEnv.isNullOrBlank()) {
             for (dir in pathEnv.split(File.pathSeparator)) {
@@ -36,12 +40,7 @@ object NodeRuntimeLocator {
             if (File(defaultPath).isFile) candidates.add(defaultPath)
         }
 
-        for (candidate in candidates) {
-            val out = versionProbe(candidate) ?: continue
-            val major = parseMajorVersion(out) ?: continue
-            if (major >= 18) return NodeInfo(candidate, major)
-        }
-        return null
+        return candidates.firstNotNullOfOrNull(::probe)
     }
 
     fun findRuntimeRoot(

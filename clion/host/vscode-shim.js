@@ -444,7 +444,8 @@ function createQuickPickObject(windowApi) {
                             placeHolder: qp.placeholder,
                             canPickMany: qp.canSelectMany,
                             matchOnDescription: qp.matchOnDescription,
-                            matchOnDetail: qp.matchOnDetail
+                            matchOnDetail: qp.matchOnDetail,
+                            activeItem: qp.activeItems[0]
                         });
                         if (!open || disposed) break;
                         if (picked === undefined) {
@@ -489,6 +490,8 @@ function createQuickPickObject(windowApi) {
 function createVscodeShim(options = {}) {
     const extensionPath = options.extensionPath || path.resolve(__dirname, "..", "..");
     const defaults = readPackageDefaults(extensionPath);
+    const globalConfigStore = options.globalConfigStore || null;
+    const workspaceConfigStore = options.workspaceConfigStore || null;
     const globalConfig = new Map();
     const workspaceConfig = new Map();
     if (options.configValues && typeof options.configValues === "object") {
@@ -498,6 +501,10 @@ function createVscodeShim(options = {}) {
     }
 
     const rpc = options.rpc || null;
+    const cancellations = new Map();
+    const unregisterCancel = rpc?.onNotification?.("ui.cancelProgress", (params) => {
+        cancellations.get(params?.id)?.();
+    });
     const webviewHost = options.webviewHost || null;
     const debugBridge = options.debugBridge || createMemoryDebugFallback();
     let workspaceFolders = (options.workspaceFolders || []).map((folder, index) => {
@@ -533,9 +540,21 @@ function createVscodeShim(options = {}) {
         });
     }
 
-    function readConfigValue(fullKey) {
+    function readWorkspaceConfigValue(fullKey) {
         if (workspaceConfig.has(fullKey)) return structuredClone(workspaceConfig.get(fullKey));
+        return workspaceConfigStore ? workspaceConfigStore.get(fullKey) : undefined;
+    }
+
+    function readGlobalConfigValue(fullKey) {
         if (globalConfig.has(fullKey)) return structuredClone(globalConfig.get(fullKey));
+        return globalConfigStore ? globalConfigStore.get(fullKey) : undefined;
+    }
+
+    function readConfigValue(fullKey) {
+        const wsValue = readWorkspaceConfigValue(fullKey);
+        if (wsValue !== undefined) return wsValue;
+        const globalValue = readGlobalConfigValue(fullKey);
+        if (globalValue !== undefined) return globalValue;
         if (defaults.has(fullKey)) return structuredClone(defaults.get(fullKey));
         return undefined;
     }
@@ -570,23 +589,49 @@ function createVscodeShim(options = {}) {
                     return {
                         key: fullKey,
                         defaultValue: defaults.has(fullKey) ? structuredClone(defaults.get(fullKey)) : undefined,
-                        globalValue: globalConfig.has(fullKey) ? structuredClone(globalConfig.get(fullKey)) : undefined,
-                        workspaceValue: workspaceConfig.has(fullKey)
-                            ? structuredClone(workspaceConfig.get(fullKey))
-                            : undefined,
+                        globalValue: readGlobalConfigValue(fullKey),
+                        workspaceValue: readWorkspaceConfigValue(fullKey),
                         workspaceFolderValue: undefined
                     };
                 },
+                async updateGlobalValue(key, transform) {
+                    const fullKey = prefix + key;
+                    let value;
+                    if (globalConfigStore) {
+                        let changed = false;
+                        await globalConfigStore.modify(fullKey, (current) => {
+                            value = transform(current);
+                            changed = !Object.is(value, current);
+                            return value;
+                        });
+                        if (!changed) return false;
+                        globalConfig.delete(fullKey);
+                    } else {
+                        const current = readGlobalConfigValue(fullKey);
+                        value = transform(current);
+                        if (Object.is(value, current)) return false;
+                        await this.update(key, value, ConfigurationTarget.Global);
+                        return true;
+                    }
+                    rpc?.notify("settings.updated", { key: fullKey, value: value ?? null, scope: "global" });
+                    fireConfigChange([fullKey]);
+                    return true;
+                },
                 async update(key, value, target = ConfigurationTarget.Workspace) {
                     const fullKey = prefix + key;
-                    const map = target === ConfigurationTarget.Global ? globalConfig : workspaceConfig;
-                    if (value === undefined) map.delete(fullKey);
+                    const isGlobal = target === ConfigurationTarget.Global;
+                    const map = isGlobal ? globalConfig : workspaceConfig;
+                    const store = isGlobal ? globalConfigStore : workspaceConfigStore;
+                    if (store) {
+                        await store.update(fullKey, value);
+                        map.delete(fullKey);
+                    } else if (value === undefined) map.delete(fullKey);
                     else map.set(fullKey, structuredClone(value));
                     if (rpc) {
                         rpc.notify("settings.updated", {
                             key: fullKey,
                             value: value === undefined ? null : value,
-                            scope: target === ConfigurationTarget.Global ? "global" : "workspace"
+                            scope: isGlobal ? "global" : "workspace"
                         });
                     }
                     fireConfigChange([fullKey]);
@@ -797,21 +842,31 @@ function createVscodeShim(options = {}) {
         showErrorMessage: (msg, ...rest) => showMessage("error", msg, ...rest),
         async showInputBox(inputOptions = {}) {
             if (!rpc) return undefined;
-            try {
-                const value = await rpc.request(
-                    "ui.showInputBox",
-                    {
-                        title: inputOptions.title || "",
-                        prompt: inputOptions.prompt || "",
-                        placeHolder: inputOptions.placeHolder || "",
-                        value: inputOptions.value || "",
-                        password: inputOptions.password === true
-                    },
-                    0
-                );
-                return typeof value === "string" ? value : undefined;
-            } catch {
-                return undefined;
+            const password = inputOptions.password === true;
+            let value = password ? "" : inputOptions.value || "";
+            let validation = "";
+            for (;;) {
+                try {
+                    value = await rpc.request(
+                        "ui.showInputBox",
+                        {
+                            title: inputOptions.title || "",
+                            prompt: inputOptions.prompt || "",
+                            placeHolder: inputOptions.placeHolder || "",
+                            value,
+                            password,
+                            validation
+                        },
+                        0
+                    );
+                } catch {
+                    return undefined;
+                }
+                if (typeof value !== "string") return undefined;
+                const error = await inputOptions.validateInput?.(value);
+                validation = typeof error === "string" ? error : error?.message || "";
+                if (!validation) return value;
+                if (password) value = "";
             }
         },
         async showQuickPick(itemsOrPromise, pickOptions = {}) {
@@ -828,7 +883,8 @@ function createVscodeShim(options = {}) {
                           label: String(item?.label || ""),
                           description: String(item?.description || ""),
                           detail: String(item?.detail || ""),
-                          picked: item?.picked === true
+                          picked: item?.picked === true,
+                          alwaysShow: item?.alwaysShow === true
                       }
             );
             try {
@@ -838,6 +894,7 @@ function createVscodeShim(options = {}) {
                         title: pickOptions.title || "",
                         placeHolder: pickOptions.placeHolder || "",
                         canPickMany: pickOptions.canPickMany === true,
+                        activeIndex: items.indexOf(pickOptions.activeItem),
                         items: serialized
                     },
                     0
@@ -908,24 +965,29 @@ function createVscodeShim(options = {}) {
             return { document: docOrUri };
         },
         async withProgress(progressOptions, task) {
-            const progressId = `prog-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-            if (rpc) {
-                rpc.notify("ui.progressStart", {
-                    id: progressId,
-                    title: progressOptions?.title || "",
-                    cancellable: progressOptions?.cancellable === true
+            const id = require("node:crypto").randomUUID();
+            const cancellable = progressOptions?.cancellable === true;
+            const cancelled = new EventEmitter();
+            const token = { isCancellationRequested: false, onCancellationRequested: cancelled.event };
+            if (cancellable) {
+                cancellations.set(id, () => {
+                    if (token.isCancellationRequested) return;
+                    token.isCancellationRequested = true;
+                    cancelled.fire();
                 });
             }
             const progress = {
                 report(value) {
-                    if (rpc) rpc.notify("ui.progressReport", { id: progressId, ...value });
+                    rpc?.notify("ui.progressReport", { id, message: value?.message, increment: value?.increment });
                 }
             };
-            const token = { isCancellationRequested: false, onCancellationRequested: () => new Disposable() };
             try {
+                rpc?.notify("ui.progressStart", { id, title: progressOptions?.title || "", cancellable });
                 return await task(progress, token);
             } finally {
-                if (rpc) rpc.notify("ui.progressEnd", { id: progressId });
+                cancellations.delete(id);
+                cancelled.dispose();
+                rpc?.notify("ui.progressEnd", { id });
             }
         },
         createOutputChannel(name) {
@@ -940,7 +1002,9 @@ function createVscodeShim(options = {}) {
                 clear() {
                     if (rpc) rpc.notify("ui.outputClear", { channel: name });
                 },
-                show() {},
+                show(preserveFocus = false) {
+                    rpc?.notify("ui.outputShow", { channel: name, preserveFocus: !!preserveFocus });
+                },
                 hide() {},
                 dispose() {}
             };
@@ -948,19 +1012,24 @@ function createVscodeShim(options = {}) {
         createTerminal(terminalOptions = {}) {
             const name = terminalOptions.name || "EmberProbe";
             const pty = terminalOptions.pty;
-            if (pty && typeof pty.open === "function") pty.open();
             const writeSub = pty?.onDidWrite?.((data) => {
                 if (rpc) rpc.notify("ui.outputAppend", { channel: name, text: String(data || "") });
             });
+            pty?.open?.();
+            let disposed = false;
             return {
                 name,
                 exitStatus: undefined,
                 sendText(text, addNewLine = true) {
                     pty?.handleInput?.(text + (addNewLine ? "\r" : ""));
                 },
-                show() {},
+                show(preserveFocus = false) {
+                    rpc?.notify("ui.outputShow", { channel: name, preserveFocus: !!preserveFocus });
+                },
                 hide() {},
                 dispose() {
+                    if (disposed) return;
+                    disposed = true;
                     writeSub?.dispose?.();
                     pty?.close?.();
                 }
@@ -1097,6 +1166,8 @@ function createVscodeShim(options = {}) {
                 onDidChangeFolders.fire({ added: workspaceFolders, removed: previous });
             },
             dispose() {
+                unregisterCancel?.();
+                cancellations.clear();
                 onDidChangeConfig.dispose();
                 onDidChangeFolders.dispose();
                 onDidGrantTrust.dispose();
@@ -1137,7 +1208,7 @@ function createExtensionContext({ extensionPath, storageDir, globalStorageDir, w
         logUri: Uri.file(path.join(resolvedStorage, "logs")),
         extensionMode: 1,
         workspaceState: new FileMemento(workspaceStateFile || path.join(resolvedStorage, "workspaceState.json")),
-        globalState: new FileMemento(globalStateFile || path.join(resolvedGlobalStorage, "globalState.json")),
+        globalState: new FileMemento(globalStateFile || path.join(resolvedGlobalStorage, "globalState.json"), true),
         extension: {
             id: extensionId,
             extensionPath: resolvedExtensionPath,

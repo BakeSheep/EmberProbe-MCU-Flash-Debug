@@ -3,6 +3,7 @@
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const registryProviders = require("../../bridgeHosts");
 const { leavesDirectory } = require("../fileIdentity");
 
 // The Bridge declares protocol / minClientProtocol; the client declares its own protocol and the lowest Bridge protocol
@@ -67,8 +68,7 @@ function listDir(dir) {
 
 // Each host (VS Code, Insiders, Cursor, VSCodium, remote servers, ...) has its own globalStorage. Scan the known
 // user-data roots instead of hard-coding host names.
-function wellKnownRegistryDirs(env = process.env, platform = process.platform) {
-    const home = os.homedir();
+function wellKnownRegistryDirs(env = process.env, platform = process.platform, home = os.homedir()) {
     const bases = [];
     if (platform === "win32") bases.push(env.APPDATA || path.join(home, "AppData", "Roaming"));
     else if (platform === "darwin") bases.push(path.join(home, "Library", "Application Support"));
@@ -80,6 +80,9 @@ function wellKnownRegistryDirs(env = process.env, platform = process.platform) {
     for (const entry of listDir(home))
         if (entry.isDirectory() && /^\.[\w.-]+-server(-insiders)?$/.test(entry.name))
             dirs.push(...storageCandidates(path.join(home, entry.name, "data")));
+    for (const provider of registryProviders) {
+        dirs.push(...provider({ env, platform, home, listDir, registryDir: REGISTRY_DIR }));
+    }
     return dirs;
 }
 

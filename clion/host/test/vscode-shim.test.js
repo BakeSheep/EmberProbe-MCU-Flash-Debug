@@ -8,6 +8,7 @@ const { PassThrough } = require("stream");
 const { createVscodeShim, createExtensionContext, installVscodeHook } = require("../vscode-shim");
 const { scenario } = require("../../../test/helpers/scenario");
 const { AgentPermissions, FULL_ACCESS_KEY } = require("../../../src/services/agentPermissions");
+const { FakeClock } = require("../../../test/helpers/fake-clock");
 const { FileMemento } = require("../state-store");
 const { RpcConnection } = require("../rpc");
 const { buildThemeCss } = require("../theme-defaults");
@@ -17,6 +18,101 @@ const REPO_ROOT = path.resolve(__dirname, "..", "..", "..");
 async function testFileMemento() {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-memento-"));
     try {
+        await scenario("Independent projects merge shared keys and observe other hosts' updates", async () => {
+            const project = (id) =>
+                createExtensionContext({
+                    extensionPath: REPO_ROOT,
+                    storageDir: path.join(dir, id),
+                    globalStorageDir: dir
+                });
+            const a = project("a");
+            const b = project("b");
+            await a.workspaceState.update("local", "a");
+            await b.workspaceState.update("local", "b");
+            assert.strictEqual(project("a").workspaceState.get("local"), "a");
+            assert.strictEqual(b.workspaceState.get("local"), "b");
+            assert.strictEqual(a.globalState.get("local"), undefined);
+            await a.globalState.update("emberprobe.svd.bindings.v1", { a: "hash" });
+            await b.globalState.update("background", false);
+            assert.deepEqual(b.globalState.get("emberprobe.svd.bindings.v1"), { a: "hash" });
+            assert.equal(a.globalState.get("background"), false);
+            const file = path.join(dir, "globalState.json");
+            const { execFile } = require("child_process");
+            const run = require("util").promisify(execFile);
+            await Promise.all(
+                ["x", "y", "z"].map((id) =>
+                    run(process.execPath, [
+                        "-e",
+                        `
+                const store = new (require(process.argv[1]).FileMemento)(process.argv[2], true);
+                (async () => {
+                    for (let i = 0; i < 20; i++) await store.update(process.argv[3] + i, i);
+                })().catch((error) => { console.error(error); process.exitCode = 1; });
+            `,
+                        require.resolve("../state-store"),
+                        file,
+                        id
+                    ])
+                )
+            );
+            assert.equal(project("a").globalState.keys().length, 62);
+            fs.mkdirSync(file + ".lock");
+            fs.writeFileSync(path.join(file + ".lock", "2147483647-dead"), "");
+            await b.globalState.update("background", undefined);
+            assert.equal(fs.existsSync(file + ".lock"), false);
+            assert.equal(a.globalState.get("background"), undefined);
+            await scenario("Waiting for a writer cannot reverse two language changes in one project", async () => {
+                const lock = file + ".lock";
+                const marker = path.join(lock, process.pid + "-abc");
+                fs.mkdirSync(lock);
+                fs.writeFileSync(marker, "");
+                const clock = new FakeClock();
+                const writer = new FileMemento(file, true, clock);
+                const earlier = writer.update("emberprobe.lang", "en");
+                assert.ok(fs.existsSync(marker));
+                fs.unlinkSync(marker);
+                fs.rmdirSync(lock);
+                await assert.rejects(
+                    writer.update("bad", () => {}),
+                    { name: "DataCloneError" }
+                );
+                const later = writer.update("emberprobe.lang", "zh");
+                let flushed = false;
+                const flush = writer.flush().then(() => (flushed = true));
+                await clock.advance(0);
+                assert.equal(flushed, false);
+                assert.equal(b.globalState.get("emberprobe.lang"), undefined);
+                await clock.advance(10);
+                await flush;
+                assert.strictEqual(b.globalState.get("emberprobe.lang"), "zh");
+                await Promise.all([earlier, later]);
+            });
+            await scenario("Exhausted lock retries leave the owner and other values intact", async () => {
+                const clock = new FakeClock();
+                const writer = new FileMemento(file, true, clock);
+                const lock = file + ".lock";
+                const marker = path.join(lock, process.pid + "-abc");
+                fs.mkdirSync(lock);
+                fs.writeFileSync(marker, "");
+                const failure = assert.rejects(writer.update("blocked", true), /Shared state is busy/);
+                await clock.advance(2000);
+                await failure;
+                assert.deepEqual(fs.readdirSync(lock), [path.basename(marker)]);
+                assert.equal(writer.get("blocked"), undefined);
+                fs.unlinkSync(marker);
+                fs.rmdirSync(lock);
+                await writer.update("recovered", 1);
+                assert.equal(b.globalState.get("recovered"), 1);
+            });
+            fs.writeFileSync(file, "broken");
+            await assert.rejects(a.globalState.update("new", 1));
+            assert.equal(fs.readFileSync(file, "utf8"), "broken");
+            fs.unlinkSync(file);
+            await a.globalState.update("recovered", 2);
+            assert.deepStrictEqual(b.globalState.toJSON(), { recovered: 2 });
+            fs.unlinkSync(file);
+            for (const id of ["a", "b"]) fs.rmSync(path.join(dir, id), { recursive: true, force: true });
+        });
         const stateFile = path.join(dir, "state.json");
         const m1 = new FileMemento(stateFile);
         await m1.update("alpha", { nested: [1, 2, 3] });
@@ -342,7 +438,9 @@ async function testDeploymentGlobalTrustAndController() {
     fs.mkdirSync(path.join(workspaceDir, ".vscode"), { recursive: true });
     fs.mkdirSync(path.join(workspaceDir, "build"), { recursive: true });
 
-    const { buildStldrFixture, writeLoadableElf } = require(path.join(REPO_ROOT, "test", "helpers", "stldr-fixture.js"));
+    const { buildStldrFixture, writeLoadableElf } = require(
+        path.join(REPO_ROOT, "test", "helpers", "stldr-fixture.js")
+    );
     const crypto = require("crypto");
 
     const stldrBytes = buildStldrFixture({ name: "CLION_QSPI_16M", base: 0x90000000, size: 0x01000000 });
@@ -416,7 +514,10 @@ async function testDeploymentGlobalTrustAndController() {
         assert.strictEqual(findTrustMatch(vscode, loaded.info, loaded.sha256).trusted, true);
         assert.ok(
             notifications.some(
-                (n) => n.method === "settings.updated" && n.params.key === "emberprobe.trustedExternalFlash" && n.params.scope === "global"
+                (n) =>
+                    n.method === "settings.updated" &&
+                    n.params.key === "emberprobe.trustedExternalFlash" &&
+                    n.params.scope === "global"
             )
         );
 
@@ -445,8 +546,227 @@ async function testDeploymentGlobalTrustAndController() {
     }
 }
 
+async function testIdeInteractions() {
+    await scenario("Output preserves terminal startup writes, channel isolation and focus", () => {
+        const messages = [];
+        const vscode = createVscodeShim({ rpc: { notify: (method, params) => messages.push([method, params]) } });
+        const writes = new vscode.EventEmitter();
+        let closed = 0;
+        const terminal = vscode.window.createTerminal({
+            pty: { onDidWrite: writes.event, open: () => writes.fire("开始"), close: () => closed++ }
+        });
+        terminal.show(true);
+        const output = vscode.window.createOutputChannel("Diagnostics");
+        output.clear();
+        output.appendLine("ready");
+        output.show();
+        terminal.hide();
+        assert.strictEqual(closed, 0);
+        terminal.dispose();
+        terminal.dispose();
+        writes.fire("later");
+        assert.strictEqual(closed, 1);
+        assert.deepStrictEqual(messages, [
+            ["ui.outputAppend", { channel: "EmberProbe", text: "开始" }],
+            ["ui.outputShow", { channel: "EmberProbe", preserveFocus: true }],
+            ["ui.outputClear", { channel: "Diagnostics" }],
+            ["ui.outputAppend", { channel: "Diagnostics", text: "ready\n" }],
+            ["ui.outputShow", { channel: "Diagnostics", preserveFocus: false }]
+        ]);
+        vscode.__clion.dispose();
+    });
+
+    await scenario("Validation retries preserve ordinary input, never echo passwords and respect cancel", async () => {
+        const attempts = [];
+        const answers = ["300", "2", "secret", null];
+        const rpc = {
+            request(method, params, timeout) {
+                assert.strictEqual(method, "ui.showInputBox");
+                assert.strictEqual(timeout, 0);
+                attempts.push(params);
+                return answers.shift();
+            }
+        };
+        const vscode = createVscodeShim({ rpc });
+        const validateInput = async (text) => (text === "2" ? null : "Invalid channel");
+        assert.strictEqual(await vscode.window.showInputBox({ validateInput }), "2");
+        assert.strictEqual(attempts[1].validation, "Invalid channel");
+        assert.strictEqual(attempts[1].value, "300");
+        assert.strictEqual(await vscode.window.showInputBox({ password: true, validateInput }), undefined);
+        assert.strictEqual(attempts[3].value, "");
+        vscode.__clion.dispose();
+    });
+
+    await scenario("RTT channel selections retain picked flags, custom entry and item identity", async () => {
+        const items = [{ label: "0" }, { label: "3", picked: true }, { label: "Other", alwaysShow: true }];
+        let request;
+        const rpc = {
+            request(method, params) {
+                request = params;
+                return [1, 2];
+            }
+        };
+        const vscode = createVscodeShim({ rpc });
+        const result = await vscode.window.showQuickPick(items, { canPickMany: true, activeItem: items[1] });
+        assert.strictEqual(request.items[1].picked, true);
+        assert.strictEqual(request.items[2].alwaysShow, true);
+        assert.strictEqual(request.activeIndex, 1);
+        assert.strictEqual(result[0], items[1]);
+        assert.strictEqual(result[1], items[2]);
+        vscode.__clion.dispose();
+    });
+
+    await scenario("Progress cancellation is scoped, idempotent and cleaned up on failure", async () => {
+        const input = new PassThrough();
+        const output = new PassThrough();
+        const rpc = new RpcConnection(input, output);
+        const ide = new RpcConnection(output, input);
+        const vscode = createVscodeShim({ rpc });
+        const updates = [];
+        const ended = [];
+        ide.onNotification("ui.progressStart", (params) => updates.push(params));
+        ide.onNotification("ui.progressReport", (params) => updates.push(params));
+        ide.onNotification("ui.progressEnd", ({ id }) => ended.push(id));
+        const cancel = (id) => ide.notify("ui.cancelProgress", { id });
+        let fired = 0;
+        await vscode.window.withProgress({ cancellable: true }, async (progress, first) => {
+            first.onCancellationRequested(() => fired++);
+            const id = updates[0].id;
+            progress.report({ id: "wrong", increment: 10, message: "Loading" });
+            assert.deepStrictEqual(updates[1], { id, increment: 10, message: "Loading" });
+            await assert.rejects(
+                vscode.window.withProgress({ cancellable: false }, (_, second) => {
+                    cancel(updates[2].id);
+                    assert.strictEqual(first.isCancellationRequested, false);
+                    cancel(id);
+                    cancel(id);
+                    assert.strictEqual(first.isCancellationRequested, true);
+                    assert.strictEqual(second.isCancellationRequested, false);
+                    throw new Error("test failure");
+                }),
+                /test failure/
+            );
+        });
+        cancel(updates[0].id);
+        assert.strictEqual(fired, 1);
+        assert.deepStrictEqual(ended, [updates[2].id, updates[0].id]);
+        vscode.__clion.dispose();
+        ide.close();
+        rpc.close();
+    });
+}
+
+async function testPersistentConfigurationStores() {
+    await scenario("Concurrent loader changes never restore revoked trust or drop another grant", async () => {
+        const {
+            saveTrustEntry,
+            revokeTrustedLoader,
+            listTrustedLoaders
+        } = require("../../../src/deployment/trustStore");
+        const root = fs.mkdtempSync(path.join(os.tmpdir(), "ep-shared-trust-"));
+        const file = path.join(root, "globalConfig.json");
+        const clock = new FakeClock();
+        const project = () => createVscodeShim({ globalConfigStore: new FileMemento(file, true, clock) });
+        const first = project();
+        const second = project();
+        const loader = (id) => ({ sha256: id.repeat(64), base: 0x90000000, size: 4096 });
+        const contend = async (delayed, immediate) => {
+            const lock = file + ".lock";
+            const marker = path.join(lock, process.pid + "-abc");
+            fs.mkdirSync(lock);
+            fs.writeFileSync(marker, "");
+            const waiting = delayed();
+            await clock.advance(0);
+            assert.ok(clock.tasks.size);
+            fs.unlinkSync(marker);
+            fs.rmdirSync(lock);
+            assert.equal(await immediate(), true);
+            await clock.advance(10);
+            assert.equal(await waiting, true);
+        };
+        try {
+            await saveTrustEntry(first, loader("a"));
+            await contend(
+                () => saveTrustEntry(second, loader("b")),
+                () => revokeTrustedLoader(first, loader("a").sha256)
+            );
+            assert.deepStrictEqual(listTrustedLoaders(first), [loader("b")]);
+            await contend(
+                () => revokeTrustedLoader(second, loader("b").sha256),
+                () => saveTrustEntry(first, loader("c"))
+            );
+            assert.deepStrictEqual(listTrustedLoaders(second), [loader("c")]);
+            assert.equal(await revokeTrustedLoader(first, loader("b").sha256), false);
+            const config = first.workspace.getConfiguration("emberprobe");
+            await assert.rejects(
+                config.updateGlobalValue("trustedExternalFlash", async () => []),
+                /synchronous/
+            );
+            assert.deepStrictEqual(listTrustedLoaders(second), [loader("c")]);
+            fs.writeFileSync(file, "broken");
+            await assert.rejects(saveTrustEntry(second, loader("a")));
+            assert.equal(fs.readFileSync(file, "utf8"), "broken");
+        } finally {
+            await first.__clion.dispose();
+            await second.__clion.dispose();
+            fs.rmSync(root, { recursive: true, force: true });
+        }
+    });
+    await scenario("Configuration updates persist across restarts and share global settings", async () => {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-clion-cfg-"));
+        const wsFile = path.join(tmpDir, "workspaceConfig.json");
+        const globalFile = path.join(tmpDir, "globalConfig.json");
+        const first = createVscodeShim({
+            extensionPath: REPO_ROOT,
+            workspaceConfigStore: new FileMemento(wsFile),
+            globalConfigStore: new FileMemento(globalFile, true)
+        });
+        const peer = createVscodeShim({
+            extensionPath: REPO_ROOT,
+            workspaceConfigStore: new FileMemento(path.join(tmpDir, "otherWorkspaceConfig.json")),
+            globalConfigStore: new FileMemento(globalFile, true)
+        });
+        try {
+            const cfg = first.workspace.getConfiguration("emberprobe");
+            await cfg.update("adapterSpeedKhz", 8000, first.ConfigurationTarget.Workspace);
+            await cfg.update("openocdPath", "/opt/openocd/bin/openocd", first.ConfigurationTarget.Global);
+            assert.strictEqual(
+                peer.workspace.getConfiguration("emberprobe").get("openocdPath"),
+                "/opt/openocd/bin/openocd"
+            );
+            assert.strictEqual(
+                peer.workspace.getConfiguration("emberprobe").inspect("adapterSpeedKhz").workspaceValue,
+                undefined
+            );
+        } finally {
+            first.__clion.dispose();
+            peer.__clion.dispose();
+        }
+
+        const restarted = createVscodeShim({
+            extensionPath: REPO_ROOT,
+            workspaceConfigStore: new FileMemento(wsFile),
+            globalConfigStore: new FileMemento(globalFile, true)
+        });
+        try {
+            const cfg = restarted.workspace.getConfiguration("emberprobe");
+            assert.strictEqual(cfg.get("adapterSpeedKhz"), 8000);
+            assert.strictEqual(cfg.inspect("adapterSpeedKhz").workspaceValue, 8000);
+            assert.strictEqual(cfg.get("openocdPath"), "/opt/openocd/bin/openocd");
+            assert.strictEqual(cfg.inspect("openocdPath").globalValue, "/opt/openocd/bin/openocd");
+            await cfg.update("adapterSpeedKhz", undefined, restarted.ConfigurationTarget.Workspace);
+            assert.strictEqual(cfg.inspect("adapterSpeedKhz").workspaceValue, undefined);
+        } finally {
+            restarted.__clion.dispose();
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    });
+}
+
 async function run() {
+    await testIdeInteractions();
     await testFileMemento();
+    await testPersistentConfigurationStores();
     await testRpcBidirectional();
     await testThemeDefaults();
     await testExtensionContextMembers();

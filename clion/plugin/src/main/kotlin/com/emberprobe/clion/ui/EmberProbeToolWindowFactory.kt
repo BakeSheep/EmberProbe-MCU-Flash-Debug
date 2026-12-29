@@ -2,6 +2,7 @@ package com.emberprobe.clion.ui
 
 import com.emberprobe.clion.host.EmberProbeHostService
 import com.intellij.icons.AllIcons
+import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
@@ -16,20 +17,8 @@ class EmberProbeToolWindowFactory : ToolWindowFactory, DumbAware {
     override fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
         val host = EmberProbeHostService.getInstance(project)
         val browserView = EmberProbeBrowserView("Starting EmberProbe Sidecar...")
-
-        val reload = host.onNotification("ui.reloadView") { params ->
-            if (params?.get("viewId")?.asString == "mcu-vscode.mainView") browserView.reload()
-        }
-        val ready = host.onReady { info ->
-            browserView.loadUrl(info.sidebarUrl)
-        }
-
         val content = ContentFactory.getInstance().createContent(browserView.component, "", false)
-        content.setDisposer {
-            ready.dispose()
-            reload.dispose()
-            browserView.dispose()
-        }
+        content.setDisposer(browserView.connect(host, "mcu-vscode.mainView"))
         toolWindow.contentManager.addContent(content)
         toolWindow.setTitleActions(
             listOf(
@@ -39,16 +28,9 @@ class EmberProbeToolWindowFactory : ToolWindowFactory, DumbAware {
                         browserView.reload()
                     }
                 },
-                object : AnAction("Restart Sidecar", "Restart the EmberProbe Node.js Sidecar host", AllIcons.Actions.Restart) {
-                    override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.EDT
-                    override fun actionPerformed(e: AnActionEvent) {
-                        host.restart()
-                    }
-                }
+                ActionManager.getInstance().getAction("EmberProbe.Settings"),
+                ActionManager.getInstance().getAction("EmberProbe.RestartSidecar")
             )
         )
-
-        host.ensureStarted()
-        host.lastError?.let { browserView.showStatus(it) }
     }
 }

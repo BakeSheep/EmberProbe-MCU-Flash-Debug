@@ -29,7 +29,9 @@ class CmakeBuildBridgeTest {
         assertEquals(0, runBuild(build, "bin/app.elf") { false })
         assertTrue(File(build, "bin/app.elf").isFile)
         File(build, "other.elf").writeText("stale")
-        assertNotEquals(0, runBuild(build, "other.elf") { false })
+        var failure = ""
+        assertNotEquals(0, runBuild(build, "other.elf", onFailure = { failure = it }) { false })
+        assertTrue(failure.contains("other.elf"))
         var checks = 0
         assertNull(runBuild(build, "bin/app.elf") { ++checks > 1 })
         var clock = 0L

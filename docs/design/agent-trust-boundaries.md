@@ -55,6 +55,8 @@ MCP 服务器声明 `X-EmberProbe-Channel: mcp`。带旧 `skill` 通道标记的
 
 ## 本地连接与退出
 
+默认发现路径由客户端及 `bridgeHosts.js` 静态注册的宿主模块提供。CLion 模块只在用户目录或绝对路径的系统数据目录中查找 CLion 实例。设置 `EMBERPROBE_BRIDGE_REGISTRY` 后只搜索指定目录。工作区设置和登记文件都不能加载额外的发现代码。
+
 每个扩展窗口登记到 `<globalStorage>/agent-bridges/<instanceId>.json`，文件权限为 `0o600`。Bridge 运行时登记端口和令牌，关闭时只保留无令牌标记。客户端按包含工作目录的最长工作区路径选择实例，同长度歧义返回 `BRIDGE_AMBIGUOUS`，可用 `EMBERPROBE_BRIDGE_INSTANCE` 指定。详见 [MCP 工作区定位](mcp-server.md#工作区定位)。
 
 OpenOCD 的 Tcl 端口没有认证。随机回环端口可减少冲突，自动分配失败会明确报错，显式端口仍受支持。Bridge 描述文件的权限用于减少跨账户暴露，无法隔离同一账户下的其他进程。进程环境配置的脚本和工具目录属于该信任边界。
