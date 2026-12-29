@@ -49,14 +49,19 @@ class LiveWatchTabTitleProvider : EditorTabTitleProvider {
 }
 
 class LiveWatchFileEditor(
+    project: Project,
     private val virtualFile: LiveWatchVirtualFile
 ) : UserDataHolderBase(), FileEditor {
 
-    private val browserView = EmberProbeBrowserView("Loading Live Watch...")
-
-    init {
-        browserView.loadUrl(virtualFile.panelUrl)
-    }
+    private val browserView = EmberProbeBrowserView(
+        initialMessage = "Loading Live Watch...",
+        windowlessFrameRate = EmberProbeBrowserView.LIVE_WATCH_OSR_FPS,
+        initialUrl = virtualFile.panelUrl
+    )
+    private val visibilityBinding = browserView.trackVisibility(
+        EmberProbeHostService.getInstance(project),
+        virtualFile.viewId
+    )
 
     override fun getComponent(): JComponent = browserView.component
     override fun getPreferredFocusedComponent(): JComponent = browserView.component
@@ -73,6 +78,7 @@ class LiveWatchFileEditor(
     }
 
     override fun dispose() {
+        visibilityBinding.dispose()
         browserView.dispose()
     }
 }
@@ -80,7 +86,7 @@ class LiveWatchFileEditor(
 class LiveWatchFileEditorProvider : FileEditorProvider, DumbAware {
     override fun accept(project: Project, file: VirtualFile): Boolean = file is LiveWatchVirtualFile
     override fun createEditor(project: Project, file: VirtualFile): FileEditor =
-        LiveWatchFileEditor(file as LiveWatchVirtualFile)
+        LiveWatchFileEditor(project, file as LiveWatchVirtualFile)
     override fun getEditorTypeId(): String = "emberprobe-live-watch"
     override fun getPolicy(): FileEditorPolicy = FileEditorPolicy.HIDE_DEFAULT_EDITOR
 }

@@ -106,12 +106,25 @@ class FileMemento {
         this._shared = shared && !!filePath;
         this._filePath = filePath || null;
         this._values = new Map();
+        this._cachedStatKey = null;
         this._syncKeys = [];
         if (this._filePath && !this._shared) this._values = new Map(Object.entries(readJsonOrEmpty(this._filePath)));
     }
 
     _current() {
-        return this._shared ? new Map(Object.entries(readJsonOrEmpty(this._filePath))) : this._values;
+        if (!this._shared) return this._values;
+        try {
+            const stat = fs.statSync(this._filePath, { bigint: true });
+            const key = `${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+            if (key !== this._cachedStatKey) {
+                this._values = new Map(Object.entries(readJsonOrEmpty(this._filePath)));
+                this._cachedStatKey = key;
+            }
+        } catch {
+            this._values = new Map();
+            this._cachedStatKey = null;
+        }
+        return this._values;
     }
 
     keys() {
@@ -124,7 +137,8 @@ class FileMemento {
      */
     get(key, defaultValue = undefined) {
         const value = this._current().get(key);
-        return value === undefined ? defaultValue : structuredClone(value);
+        if (value === undefined) return defaultValue;
+        return value && typeof value === "object" ? structuredClone(value) : value;
     }
 
     /**
@@ -151,7 +165,8 @@ class FileMemento {
             if (saved === undefined) next.delete(key);
             else next.set(key, saved);
             if (this._filePath) atomicWriteJson(this._filePath, Object.fromEntries(next));
-            if (!this._shared) this._values = next;
+            if (this._shared) this._cachedStatKey = null;
+            else this._values = next;
         };
         if (this._shared) return updateShared(this._filePath, write);
         write(new Map(this._values));

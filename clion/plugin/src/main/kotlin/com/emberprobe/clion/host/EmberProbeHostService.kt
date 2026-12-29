@@ -245,6 +245,7 @@ class EmberProbeHostService(private val project: Project) : Disposable {
         val globalStorageDir = File(PathManager.getSystemPath(), "emberprobe")
         val storageDir = NodeRuntimeLocator.projectStorage(globalStorageDir, workspaceDir)
         val lang = resolveLanguage(settings.language)
+        val theme = if (ThemeBridge.isDarkTheme()) "dark" else "light"
         val cmd = listOf(
             node.executable,
             entry.absolutePath,
@@ -253,6 +254,7 @@ class EmberProbeHostService(private val project: Project) : Disposable {
             "--global-storage", globalStorageDir.absolutePath,
             "--extension-root", runtimeRoot.absolutePath,
             "--lang", lang,
+            "--theme", theme,
             "--trusted", "true"
         )
 

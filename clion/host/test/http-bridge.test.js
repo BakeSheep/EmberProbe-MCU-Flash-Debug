@@ -366,8 +366,12 @@ async function run() {
                     createElement: () => ({
                         addEventListener() {},
                         setAttribute() {},
-                        showModal() { offline = this.textContent; },
-                        close() { offline = false; },
+                        showModal() {
+                            offline = this.textContent;
+                        },
+                        close() {
+                            offline = false;
+                        },
                         remove() {}
                     })
                 },
@@ -378,8 +382,12 @@ async function run() {
                         this.readyState = 0;
                         socket = this;
                     }
-                    addEventListener(type, fn) { this.on(type, fn); }
-                    send(text) { sent.push(JSON.parse(text)); }
+                    addEventListener(type, fn) {
+                        this.on(type, fn);
+                    }
+                    send(text) {
+                        sent.push(JSON.parse(text));
+                    }
                 }
             };
             vm.runInNewContext(fs.readFileSync(path.join(__dirname, "..", "prelude.js"), "utf8"), sandbox);
@@ -634,6 +642,151 @@ async function run() {
             assert.strictEqual(decoded[1].name, "g_ep_counter");
             assert.strictEqual(decoded[1].arr.length, 0);
             assert.strictEqual("visibleCount" in decoded[1], false);
+        });
+
+        // Verify light and dark CLion theme defaults define readable semantic tokens (including numberForeground)
+        // and prelude.js syncs body theme classes and translates JCEF-unmapped resize cursors.
+        await scenario("CLion theme defaults and prelude cursor/theme shims work cleanly", () => {
+            const { buildThemeCss } = require("../theme-defaults");
+            const lightCss = buildThemeCss("light", {}, path.join(tmpDir, "missing-vendor"));
+            const darkCss = buildThemeCss("dark", {}, path.join(tmpDir, "missing-vendor"));
+            assert.ok(
+                lightCss.includes("--vscode-symbolIcon-numberForeground: #098658;"),
+                "Light theme must define a high-contrast symbolIcon-numberForeground even without vendor JSON"
+            );
+            assert.ok(
+                darkCss.includes("--vscode-symbolIcon-numberForeground: #b5cea8;"),
+                "Dark theme must define symbolIcon-numberForeground"
+            );
+            assert.ok(lightCss.includes("--vscode-testing-iconPassed:"), "Light theme must define testing-iconPassed");
+            assert.ok(lightCss.includes("--vscode-charts-yellow:"), "Light theme must define charts-yellow");
+            assert.ok(
+                lightCss.includes("--vscode-sideBarSectionHeader-background:"),
+                "Light theme must define sideBarSectionHeader-background"
+            );
+
+            class FakeCSSStyleDeclaration {
+                constructor(initial = {}) {
+                    this._map = new Map(Object.entries(initial));
+                    this._priorities = new Map();
+                }
+                get cursor() {
+                    return this._map.get("cursor") || "";
+                }
+                set cursor(value) {
+                    this._map.set("cursor", String(value));
+                }
+                getPropertyValue(name) {
+                    return this._map.get(String(name).toLowerCase()) || "";
+                }
+                getPropertyPriority(name) {
+                    return this._priorities.get(String(name).toLowerCase()) || "";
+                }
+                setProperty(name, value, priority = "") {
+                    const key = String(name).toLowerCase();
+                    this._map.set(key, String(value));
+                    this._priorities.set(key, String(priority || ""));
+                }
+            }
+            const bodyClasses = new Set();
+            const bodyAttrs = new Map();
+            const bodyStyle = new FakeCSSStyleDeclaration();
+            const rootStyle = new FakeCSSStyleDeclaration();
+            const sheetRule = { style: new FakeCSSStyleDeclaration({ cursor: "ew-resize" }) };
+            sheetRule.style._priorities.set("cursor", "important");
+            const nestedRule = {
+                cssRules: [{ style: new FakeCSSStyleDeclaration({ cursor: "ns-resize" }) }]
+            };
+            const themeListeners = [];
+            const cursorSandbox = {
+                console,
+                setTimeout,
+                clearTimeout,
+                CSSStyleDeclaration: FakeCSSStyleDeclaration,
+                MessageEvent: class MessageEvent {
+                    constructor(type, init) {
+                        this.type = type;
+                        this.data = init.data;
+                    }
+                },
+                document: {
+                    readyState: "complete",
+                    body: {
+                        style: bodyStyle,
+                        setAttribute(name, value) {
+                            bodyAttrs.set(name, String(value));
+                        },
+                        classList: {
+                            toggle(name, force) {
+                                if (force) bodyClasses.add(name);
+                                else bodyClasses.delete(name);
+                            }
+                        }
+                    },
+                    documentElement: { style: rootStyle, appendChild() {} },
+                    head: { appendChild() {} },
+                    styleSheets: [{ cssRules: [sheetRule, nestedRule] }],
+                    getElementById: () => ({ textContent: "" }),
+                    createElement: () => ({ id: "", textContent: "", setAttribute() {} }),
+                    addEventListener() {}
+                },
+                WebSocket: class FakeWebSocket {
+                    static OPEN = 1;
+                    constructor() {
+                        this.readyState = 1;
+                    }
+                    addEventListener(type, fn) {
+                        if (type === "message") themeListeners.push(fn);
+                    }
+                    send() {}
+                    close() {}
+                },
+                location: { reload() {} }
+            };
+            cursorSandbox.window = {
+                __EMBERPROBE_CLION__: { viewId: "live", wsUrl: "ws://127.0.0.1:1/ws", themeKind: "light", state: {} },
+                addEventListener() {},
+                dispatchEvent() {}
+            };
+            vm.runInNewContext(fs.readFileSync(path.join(__dirname, "..", "prelude.js"), "utf8"), cursorSandbox, {
+                filename: "prelude.js"
+            });
+            assert.strictEqual(bodyClasses.has("vscode-light"), true);
+            assert.strictEqual(bodyClasses.has("vscode-dark"), false);
+            assert.strictEqual(sheetRule.style.getPropertyValue("cursor"), "e-resize");
+            assert.strictEqual(sheetRule.style.getPropertyPriority("cursor"), "important");
+            assert.strictEqual(nestedRule.cssRules[0].style.getPropertyValue("cursor"), "n-resize");
+
+            const canvasStyle = new FakeCSSStyleDeclaration();
+            canvasStyle.cursor = "ew-resize";
+            assert.strictEqual(canvasStyle.cursor, "e-resize");
+            canvasStyle.cursor = "ns-resize";
+            assert.strictEqual(canvasStyle.cursor, "n-resize");
+            canvasStyle.cursor = "nesw-resize";
+            assert.strictEqual(canvasStyle.cursor, "ne-resize");
+            canvasStyle.cursor = "nwse-resize";
+            assert.strictEqual(canvasStyle.cursor, "nw-resize");
+            canvasStyle.cursor = "grab";
+            assert.strictEqual(canvasStyle.cursor, "move");
+            canvasStyle.cursor = "zoom-in";
+            assert.strictEqual(canvasStyle.cursor, "crosshair");
+            canvasStyle.cursor = "zoom-out";
+            assert.strictEqual(canvasStyle.cursor, "crosshair");
+            canvasStyle.cursor = "crosshair";
+            assert.strictEqual(canvasStyle.cursor, "crosshair");
+            canvasStyle.setProperty("cursor", "row-resize");
+            assert.strictEqual(canvasStyle.getPropertyValue("cursor"), "n-resize");
+
+            assert.strictEqual(bodyAttrs.get("data-vscode-theme-kind"), "vscode-light");
+            const revBefore = rootStyle.getPropertyValue("--ep-clion-theme-rev");
+            const bodyRevBefore = bodyStyle.getPropertyValue("--ep-clion-theme-rev");
+            for (const fn of themeListeners)
+                fn({ data: JSON.stringify({ kind: "theme", themeKind: "dark", css: darkCss }) });
+            assert.strictEqual(bodyClasses.has("vscode-dark"), true);
+            assert.strictEqual(bodyClasses.has("vscode-light"), false);
+            assert.strictEqual(bodyAttrs.get("data-vscode-theme-kind"), "vscode-dark");
+            assert.notStrictEqual(rootStyle.getPropertyValue("--ep-clion-theme-rev"), revBefore);
+            assert.notStrictEqual(bodyStyle.getPropertyValue("--ep-clion-theme-rev"), bodyRevBefore);
         });
 
         // Verify native RFC 6455 WebSocket client handshake and messaging (when available in Node 22+).

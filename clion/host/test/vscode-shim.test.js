@@ -380,7 +380,9 @@ async function testDeploymentGlobalTrustAndController() {
     fs.mkdirSync(path.join(workspaceDir, ".vscode"), { recursive: true });
     fs.mkdirSync(path.join(workspaceDir, "build"), { recursive: true });
 
-    const { buildStldrFixture, writeLoadableElf } = require(path.join(REPO_ROOT, "test", "helpers", "stldr-fixture.js"));
+    const { buildStldrFixture, writeLoadableElf } = require(
+        path.join(REPO_ROOT, "test", "helpers", "stldr-fixture.js")
+    );
     const crypto = require("crypto");
 
     const stldrBytes = buildStldrFixture({ name: "CLION_QSPI_16M", base: 0x90000000, size: 0x01000000 });
@@ -454,7 +456,10 @@ async function testDeploymentGlobalTrustAndController() {
         assert.strictEqual(findTrustMatch(vscode, loaded.info, loaded.sha256).trusted, true);
         assert.ok(
             notifications.some(
-                (n) => n.method === "settings.updated" && n.params.key === "emberprobe.trustedExternalFlash" && n.params.scope === "global"
+                (n) =>
+                    n.method === "settings.updated" &&
+                    n.params.key === "emberprobe.trustedExternalFlash" &&
+                    n.params.scope === "global"
             )
         );
 
@@ -593,9 +598,62 @@ async function testIdeInteractions() {
     });
 }
 
+async function testPersistentConfigurationStores() {
+    await scenario("Configuration updates persist across restarts and share global settings", async () => {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-clion-cfg-"));
+        const wsFile = path.join(tmpDir, "workspaceConfig.json");
+        const globalFile = path.join(tmpDir, "globalConfig.json");
+        const first = createVscodeShim({
+            extensionPath: REPO_ROOT,
+            workspaceConfigStore: new FileMemento(wsFile),
+            globalConfigStore: new FileMemento(globalFile, true)
+        });
+        const peer = createVscodeShim({
+            extensionPath: REPO_ROOT,
+            workspaceConfigStore: new FileMemento(path.join(tmpDir, "otherWorkspaceConfig.json")),
+            globalConfigStore: new FileMemento(globalFile, true)
+        });
+        try {
+            const cfg = first.workspace.getConfiguration("emberprobe");
+            await cfg.update("adapterSpeedKhz", 8000, first.ConfigurationTarget.Workspace);
+            await cfg.update("openocdPath", "/opt/openocd/bin/openocd", first.ConfigurationTarget.Global);
+            assert.strictEqual(
+                peer.workspace.getConfiguration("emberprobe").get("openocdPath"),
+                "/opt/openocd/bin/openocd"
+            );
+            assert.strictEqual(
+                peer.workspace.getConfiguration("emberprobe").inspect("adapterSpeedKhz").workspaceValue,
+                undefined
+            );
+        } finally {
+            first.__clion.dispose();
+            peer.__clion.dispose();
+        }
+
+        const restarted = createVscodeShim({
+            extensionPath: REPO_ROOT,
+            workspaceConfigStore: new FileMemento(wsFile),
+            globalConfigStore: new FileMemento(globalFile, true)
+        });
+        try {
+            const cfg = restarted.workspace.getConfiguration("emberprobe");
+            assert.strictEqual(cfg.get("adapterSpeedKhz"), 8000);
+            assert.strictEqual(cfg.inspect("adapterSpeedKhz").workspaceValue, 8000);
+            assert.strictEqual(cfg.get("openocdPath"), "/opt/openocd/bin/openocd");
+            assert.strictEqual(cfg.inspect("openocdPath").globalValue, "/opt/openocd/bin/openocd");
+            await cfg.update("adapterSpeedKhz", undefined, restarted.ConfigurationTarget.Workspace);
+            assert.strictEqual(cfg.inspect("adapterSpeedKhz").workspaceValue, undefined);
+        } finally {
+            restarted.__clion.dispose();
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    });
+}
+
 async function run() {
     await testIdeInteractions();
     await testFileMemento();
+    await testPersistentConfigurationStores();
     await testRpcBidirectional();
     await testThemeDefaults();
     await testExtensionContextMembers();

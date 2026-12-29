@@ -490,6 +490,8 @@ function createQuickPickObject(windowApi) {
 function createVscodeShim(options = {}) {
     const extensionPath = options.extensionPath || path.resolve(__dirname, "..", "..");
     const defaults = readPackageDefaults(extensionPath);
+    const globalConfigStore = options.globalConfigStore || null;
+    const workspaceConfigStore = options.workspaceConfigStore || null;
     const globalConfig = new Map();
     const workspaceConfig = new Map();
     if (options.configValues && typeof options.configValues === "object") {
@@ -538,9 +540,21 @@ function createVscodeShim(options = {}) {
         });
     }
 
-    function readConfigValue(fullKey) {
+    function readWorkspaceConfigValue(fullKey) {
         if (workspaceConfig.has(fullKey)) return structuredClone(workspaceConfig.get(fullKey));
+        return workspaceConfigStore ? workspaceConfigStore.get(fullKey) : undefined;
+    }
+
+    function readGlobalConfigValue(fullKey) {
         if (globalConfig.has(fullKey)) return structuredClone(globalConfig.get(fullKey));
+        return globalConfigStore ? globalConfigStore.get(fullKey) : undefined;
+    }
+
+    function readConfigValue(fullKey) {
+        const wsValue = readWorkspaceConfigValue(fullKey);
+        if (wsValue !== undefined) return wsValue;
+        const globalValue = readGlobalConfigValue(fullKey);
+        if (globalValue !== undefined) return globalValue;
         if (defaults.has(fullKey)) return structuredClone(defaults.get(fullKey));
         return undefined;
     }
@@ -575,23 +589,26 @@ function createVscodeShim(options = {}) {
                     return {
                         key: fullKey,
                         defaultValue: defaults.has(fullKey) ? structuredClone(defaults.get(fullKey)) : undefined,
-                        globalValue: globalConfig.has(fullKey) ? structuredClone(globalConfig.get(fullKey)) : undefined,
-                        workspaceValue: workspaceConfig.has(fullKey)
-                            ? structuredClone(workspaceConfig.get(fullKey))
-                            : undefined,
+                        globalValue: readGlobalConfigValue(fullKey),
+                        workspaceValue: readWorkspaceConfigValue(fullKey),
                         workspaceFolderValue: undefined
                     };
                 },
                 async update(key, value, target = ConfigurationTarget.Workspace) {
                     const fullKey = prefix + key;
-                    const map = target === ConfigurationTarget.Global ? globalConfig : workspaceConfig;
-                    if (value === undefined) map.delete(fullKey);
+                    const isGlobal = target === ConfigurationTarget.Global;
+                    const map = isGlobal ? globalConfig : workspaceConfig;
+                    const store = isGlobal ? globalConfigStore : workspaceConfigStore;
+                    if (store) {
+                        await store.update(fullKey, value);
+                        map.delete(fullKey);
+                    } else if (value === undefined) map.delete(fullKey);
                     else map.set(fullKey, structuredClone(value));
                     if (rpc) {
                         rpc.notify("settings.updated", {
                             key: fullKey,
                             value: value === undefined ? null : value,
-                            scope: target === ConfigurationTarget.Global ? "global" : "workspace"
+                            scope: isGlobal ? "global" : "workspace"
                         });
                     }
                     fireConfigChange([fullKey]);

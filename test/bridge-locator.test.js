@@ -212,6 +212,63 @@ function startServer(reply = (method) => ({ method })) {
             );
         });
 
+        await scenario("Discover JetBrains CLion agent-bridges registries across platforms", () => {
+            const fakeHome = folder("fake-home");
+            const linuxClion = path.join(
+                fakeHome,
+                ".cache",
+                "JetBrains",
+                "CLion2026.3",
+                "emberprobe",
+                locator.REGISTRY_DIR
+            );
+            const macClion = path.join(
+                fakeHome,
+                "Library",
+                "Caches",
+                "JetBrains",
+                "CLion2026.3",
+                "emberprobe",
+                locator.REGISTRY_DIR
+            );
+            const winClion = path.join(
+                fakeHome,
+                "AppData",
+                "Local",
+                "JetBrains",
+                "CLion2026.3",
+                "emberprobe",
+                locator.REGISTRY_DIR
+            );
+            for (const dir of [linuxClion, macClion, winClion]) fs.mkdirSync(dir, { recursive: true });
+            assert.ok(locator.wellKnownRegistryDirs({}, "linux", fakeHome).includes(linuxClion));
+            assert.ok(locator.wellKnownRegistryDirs({}, "darwin", fakeHome).includes(macClion));
+            assert.ok(locator.wellKnownRegistryDirs({}, "win32", fakeHome).includes(winClion));
+            if (process.platform !== "darwin") {
+                const activeClion = process.platform === "win32" ? winClion : linuxClion;
+                const clionEntry = writeEntry(activeClion, {
+                    workspaceFolders: [project],
+                    hostApp: "CLion",
+                    port: 1011
+                });
+                const env =
+                    process.platform === "win32"
+                        ? {
+                              LOCALAPPDATA: path.join(fakeHome, "AppData", "Local"),
+                              APPDATA: path.join(fakeHome, "AppData", "Roaming")
+                          }
+                        : {
+                              XDG_CACHE_HOME: path.join(fakeHome, ".cache"),
+                              XDG_DATA_HOME: path.join(fakeHome, ".local", "share"),
+                              XDG_CONFIG_HOME: path.join(fakeHome, ".config")
+                          };
+                const found = locator.locate(nested, { env });
+                assert.strictEqual(found.instanceId, clionEntry.instanceId);
+                assert.strictEqual(found.hostApp, "CLion");
+                assert.strictEqual(found.descriptor.port, 1011);
+            }
+        });
+
         await scenario("Prefer EMBERPROBE_WORKSPACE over the default working directory", () => {
             const cwd = path.resolve(process.cwd());
             assert.strictEqual(locator.resolveTarget(undefined, {}), cwd);
