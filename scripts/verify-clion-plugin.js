@@ -59,13 +59,16 @@ async function verifyDescriptor(bytes, version, variant) {
             if (entry.fileName !== "META-INF/plugin.xml") continue;
             assert.ok(!plugin && entry.uncompressedSize < 1024 * 1024, "Duplicate or oversized plugin.xml");
             const xml = await buffer(await jar.openReadStreamPromise(entry));
-            plugin = new XMLParser({ processEntities: false }).parse(xml.toString("utf8"))["idea-plugin"];
+            const parser = new XMLParser({ processEntities: false, ignoreAttributes: false });
+            plugin = parser.parse(xml.toString("utf8"))["idea-plugin"];
         }
     } finally {
         jar.close();
     }
     assert.equal(plugin?.id, "com.bakesheep.emberprobe", "CLion plugin ID mismatch");
     assert.equal(plugin.version, `${version}-${variant.suffix}`, "CLion variant version mismatch");
+    assert.equal(plugin["idea-version"]?.["@_since-build"], "261", "CLion minimum build mismatch");
+    assert.equal(plugin["idea-version"]["@_until-build"], undefined, "Unexpected CLion upper build limit");
     // nativeVariants appends <depends> when the descriptor already uses that form.
     const modules = [plugin.depends].flat().filter((id) => /^com\.intellij\.modules\.(os|arch)\./.test(id));
     assert.deepEqual(
