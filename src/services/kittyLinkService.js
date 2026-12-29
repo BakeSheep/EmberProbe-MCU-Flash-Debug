@@ -781,7 +781,7 @@ class KittyLinkService {
                 if (code === 0) {
                     this.output.append(output);
                     resolve(undefined);
-                } else reject(new Error(output.trim() || `xrdap-gateway exited with code ${code}`));
+                } else reject(new Error(output.trim() || `kittylink-gateway exited with code ${code}`));
             });
         });
         this._postStatus();
@@ -1827,12 +1827,11 @@ class KittyLinkService {
             this.vscode.workspace.getConfiguration("emberprobe").get("kittyLink.gatewayPath", "") || ""
         ).trim();
         if (configured) return configured;
-        const executable = process.platform === "win32" ? "xrdap-gateway.exe" : "xrdap-gateway";
+        const executable = process.platform === "win32" ? "kittylink-gateway.exe" : "kittylink-gateway";
         const candidates = [
             process.env.EMBERPROBE_KITTYLINK_GATEWAY,
             path.join(this.extensionPath, "resources", "kittylink", `${process.platform}-${process.arch}`, executable),
-            path.join(this.extensionPath, "resources", "kittylink", executable),
-            path.join(this.extensionPath, "..", "XRDAP-Host", "target", "release", executable)
+            path.join(this.extensionPath, "resources", "kittylink", executable)
         ].filter(Boolean);
         return candidates.find((candidate) => fs.existsSync(candidate)) || executable;
     }

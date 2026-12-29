@@ -5,9 +5,9 @@
 | 项目 | 内容 |
 | --- | --- |
 | 原始工程 | EmberProbe `v0.9.8`，Git 提交 `9c85481` |
-| 修改后版本 | EmberProbe `v0.9.15` |
+| 修改后版本 | EmberProbe `v0.9.16` |
 | 修改目录 | `E:\EmberProbe-MCU-Flash-Debug` |
-| 安装包 | `C:\Users\Administrator\Desktop\KittyLink-EmberProbe-0.9.15-win32-x64.vsix` |
+| 安装包 | `C:\Users\Administrator\Desktop\KittyLink-EmberProbe-0.9.16-win32-x64.vsix` |
 | 配套固件/网关仓库 | `C:\Users\Administrator\Desktop\DAPLink\KittyLink`，GitHub `youyucat/KittyLink` |
 
 本次修改的核心目标：在不改动原版 EmberProbe 日常 USB 调试能力的前提下，新增
@@ -26,7 +26,7 @@ KittyLink 局域网多接收端调试、CMSIS-DAP TCP 虚拟探针、目标 UART
 | 虚拟 COM | 无 | 可一键下载安装签名 com0com，创建真实 Windows COM 对；无驱动时保留 Raw UART TCP 和 MCP 工具 |
 | 侧栏界面 | 只有原有探针/配置/调试/采样界面 | 新增 KittyLink 独立操作卡片，并把“调试器配置”从 MCU 配置中拆出 |
 | Agent MCP | 无 KittyLink 专用工具 | 新增 `uart_status/configure/read/write/close` 和 KittyLink 相关路由 |
-| 打包资源 | 仅原有 OpenOCD/probe-rs/XR-DAP 资源 | 新增 `resources/kittylink/win32-x64/xrdap-gateway.exe` 和虚拟 COM 配对脚本 |
+| 打包资源 | 仅原有 OpenOCD/probe-rs/XR-DAP 资源 | 新增 `resources/kittylink/win32-x64/kittylink-gateway.exe` 和虚拟 COM 配对脚本 |
 
 ## 3. 插件修改明细
 
@@ -185,16 +185,16 @@ Agent MCP 新增工具：
 
 新增目录 `resources/kittylink/win32-x64/`：
 
-- `xrdap-gateway.exe`
+- `kittylink-gateway.exe`
 - `ensure-com0com-pair.ps1`
 
 `package.json`：
 
-- 版本从 `0.9.8` 升至 `0.9.15`。
+- 版本从 `0.9.8` 升至 `0.9.16`。
 - 增加 KittyLink 命令和设置声明。
 - `files` 增加 `resources/kittylink/**/*`。
 
-### 3.6 后续性能与交互优化（0.9.14 - 0.9.15）
+### 3.6 后续性能、队列与命名整理（0.9.14 - 0.9.16）
 
 - DAP_Info 包长链路统一钳制：固件发送端、主机网关和插件桥接三层都把
   CMSIS-DAP `DAP_Info(0xFF)` 包长限制到 1019 字节，避免 STM32F4 Flash
@@ -222,7 +222,7 @@ Agent MCP 新增工具：
 
 ## 4. 配套 KittyLink 固件/网关修改
 
-插件不是单独工作的，配套的 KittyLink 仓库（`youyucat/KittyLink`，当前提交 `e85efd9`）
+插件不是单独工作的，配套的 KittyLink 仓库（`youyucat/KittyLink`，当前提交 `b4262ed`）
 做了以下修改：
 
 ### 4.1 固件
@@ -244,7 +244,7 @@ Agent MCP 新增工具：
 
 ### 4.2 网关
 
-- `xrdap-gateway.exe` 独占发送端 USB，提供 KLY1 TCP 网关。
+- `kittylink-gateway.exe` 独占发送端 USB，提供 KLY1 TCP 网关。
 - 配对码认证、持久令牌、每槽独占活动租约，以及同一槽位的 FIFO 等待队列和自动交接。
 - 新增 KLY1 `Uart` 帧（`0x08` / 响应 `0x88`）。
 - DAP 与 UART 按槽位活动门控：
@@ -293,7 +293,7 @@ Agent MCP 新增工具：
 - KittyLink 固件宿主测试：`75 + 2` 个用例通过。
 - KittyLink 网关 Rust 测试：全部通过（含新增 UART `WAIT` 和跨槽位独立性测试）。
 - ESP-IDF 5.5.6：Horco Radio 与 Wi-Fi 两个镜像均完整编译、链接和生成合并镜像。
-- 产物校验：`firmware/bin/*.bin` 和 `host/bin/xrdap-gateway.exe` 的 SHA-256 已写入
+- 产物校验：`firmware/bin/*.bin` 和 `host/bin/kittylink-gateway.exe` 的 SHA-256 已写入
   KittyLink 仓库 `SHA256SUMS`。
 
 ## 7. 主要文件清单
@@ -305,7 +305,7 @@ Agent MCP 新增工具：
 - `src/webview/sidebar/kittyLinkView.js`
 - `src/i18n/kittyLink.js`
 - `test/kitty-link.test.js`
-- `resources/kittylink/win32-x64/xrdap-gateway.exe`
+- `resources/kittylink/win32-x64/kittylink-gateway.exe`
 - `resources/kittylink/win32-x64/ensure-com0com-pair.ps1`
 
 ### 修改

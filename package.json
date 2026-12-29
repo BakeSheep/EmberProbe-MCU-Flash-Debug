@@ -2,7 +2,7 @@
   "name": "emberprobe",
   "displayName": "EmberProbe - MCU Flash & Debug",
   "description": "Agent友好的现代化Cortex-M与RISC-V调试插件",
-  "version": "0.9.15",
+  "version": "0.9.16",
   "publisher": "BakeSheep",
   "repository": {
     "type": "git",
@@ -345,7 +345,7 @@
           "emberprobe.kittyLink.gatewayPath": {
             "type": "string",
             "default": "",
-            "description": "KittyLink 主机网关 xrdap-gateway 可执行文件路径。留空使用随扩展打包的程序或 PATH。 / Path to the KittyLink xrdap-gateway executable. Empty uses the bundled helper or PATH.",
+            "description": "KittyLink 主机网关 kittylink-gateway 可执行文件路径。留空使用随扩展打包的程序或 PATH。 / Path to the kittylink-gateway executable. Empty uses the bundled helper or PATH.",
             "order": 44
           },
           "emberprobe.kittyLink.listen": {
