@@ -65,6 +65,9 @@ intellijPlatform {
             untilBuild = provider { null }
         }
     }
+    publishing {
+        token = providers.environmentVariable("JETBRAINS_MARKETPLACE_TOKEN")
+    }
 }
 
 val stagedRuntimeDir = layout.buildDirectory.dir("emberprobe-runtime")
@@ -91,6 +94,7 @@ val stageEmberProbeRuntime by tasks.registering(Sync::class) {
         include("clion/host/*.js", "dist/sampling-timer/**")
         include(bundles.map { "dist/$it" })
         include("resources/elf-wasm/**", "resources/openocd-*.tar.gz", "resources/openocd-targets-manifest.json")
+        include("resources/deployment.schema.json")
         include("resources/openocd-targets/**", "resources/xrdap/**", "resources/probe-rs-targets/**")
         include("resources/probe-rs/**", "resources/driver-helper/win32-x64/**")
         include("native/vendor/libwdi/COPYING*", "native/openocd/emberprobe-openocd-source.tar.gz")
@@ -110,6 +114,13 @@ tasks {
         dependsOn(stageEmberProbeRuntime)
         from(stagedRuntimeDir) {
             into("${intellijPlatform.projectName.get()}/emberprobe-runtime")
+        }
+    }
+    publishPlugin {
+        val archiveOverride = providers.gradleProperty("publishArchiveFile").orNull
+        if (!archiveOverride.isNullOrBlank()) {
+            setDependsOn(emptyList<Any>())
+            archiveFiles.setFrom(file(archiveOverride))
         }
     }
 }

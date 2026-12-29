@@ -1,6 +1,6 @@
 # EmberProbe 发布指南
 
-推送稳定版本标签后，[Release 工作流](../../.github/workflows/release.yml)会验证版本、运行质量门禁并生成三个平台的 VSIX。GitHub Release、VS Code Marketplace 与 Open VSX 使用同一组已验证的包。
+推送稳定版本标签后，[Release 工作流](../../.github/workflows/release.yml)会验证版本、运行质量门禁并生成三个平台的 VS Code VSIX 与跨平台 CLion 插件包。GitHub Release、VS Code Marketplace、Open VSX 与 JetBrains Marketplace 使用同一组已验证的包。
 
 ## 权限与安全
 
@@ -29,7 +29,7 @@ CI 在各平台用隔离的 VS Code 配置安装开发 VSIX，验证扩展启动
 
 Linux x64 helper 在 AlmaLinux 8 容器中构建和测试。CI 与发布门禁用 `readelf` 校验产物最高要求 glibc 2.28，VSIX 安装冒烟在 GitHub 的 Linux runner 上运行。
 
-Windows J-Link 驱动功能在本版随未签名的 helper 与 libwdi DLL 发布。Release 工作流在一次性 Windows runner 上构建它们，生成 SHA-256 清单，并验证构建产物与 VSIX 内字节一致；helper 在提权后还会核对配套 DLL 的 SHA-256。哈希校验不能提供发布者身份认证，Windows 可能显示“未知发布者”或根据本机策略阻止运行。发布 job 拆分最小权限：GitHub Release 仅申请 `contents: write`，使用短期 `GITHUB_TOKEN`；VS Code Marketplace 与 Open VSX 发布 job 绑定受保护的 `release` GitHub Environment（仅允许 `v*.*.*` 标签与 `master` 分支部署），仅申请 `contents: read` 和 `id-token: write`，通过 OIDC Trusted Publishing 签发短期凭证，不保存长期 PAT。建议保护 `v*` 标签，防止未审查的提交触发发布。
+Windows J-Link 驱动功能在本版随未签名的 helper 与 libwdi DLL 发布。Release 工作流在一次性 Windows runner 上构建它们，生成 SHA-256 清单，并验证构建产物与 VSIX 内字节一致；helper 在提权后还会核对配套 DLL 的 SHA-256。哈希校验不能提供发布者身份认证，Windows 可能显示“未知发布者”或根据本机策略阻止运行。发布 job 拆分最小权限：GitHub Release 仅申请 `contents: write`，使用短期 `GITHUB_TOKEN`；VS Code Marketplace 与 Open VSX 发布 job 绑定受保护的 `release` GitHub Environment（仅允许 `v*.*.*` 标签与 `master` 分支部署），仅申请 `contents: read` 和 `id-token: write`，通过 OIDC Trusted Publishing 签发短期凭证，不保存长期 PAT；JetBrains Marketplace 发布 job 同样绑定受保护的 `release` Environment，仅申请 `contents: read`，通过该环境下的 `JETBRAINS_MARKETPLACE_TOKEN` Secret 上传已验证的 `emberprobe-clion.zip`。建议保护 `v*` 标签，防止未审查的提交触发发布。
 
 ## 发布稳定版本
 
@@ -71,9 +71,11 @@ git add package.json package-lock.json
 
 1. 复用 CI。Windows、Ubuntu、macOS 在 Node.js 24 上执行常规检查和 bundle，Ubuntu 执行质量检查及 Extension Host 冒烟测试，Windows 构建 libwdi/helper。
 2. 在 Windows 构建 libwdi 与 helper，验证 WDK 二进制的 Microsoft 签名，将 libwdi 的 SHA-256 编入 helper，并生成两个未签名原生文件的 SHA-256 清单。
-3. 校验标签与发布元数据，下载并校验原生文件，生成并核验 `emberprobe-win32-x64.vsix`、`emberprobe-linux-x64.vsix` 和 `emberprobe-darwin-arm64.vsix`。
-4. 将三个 VSIX 和 OpenOCD 对应源码包上传到 GitHub Draft Release。附件全部上传成功后公开 Release。
-5. 稳定版公开后，`publish-marketplace` 和 `publish-openvsx` 都从同一个构建产物下载这三个 VSIX，通过受保护的 `release` Environment 使用现有 OIDC 认证发布。每个商店按平台接收同一扩展 ID 和同一版本下的这三个包。
+3. 校验标签与发布元数据，下载并校验原生文件，并行生成并核验：
+   - VS Code 分平台 VSIX：`emberprobe-win32-x64.vsix`、`emberprobe-linux-x64.vsix` 和 `emberprobe-darwin-arm64.vsix`；
+   - CLion 2026.3+ 跨平台插件包：`emberprobe-clion.zip`（包含已验证的 `tested-elf-wasm`、`native-driver-helper`、三平台 `probe-rs`、Windows/Linux `koffi` 及带 `RELEASE_TAG` 的 `buildInfo.json`，经 `verifyPluginStructure`、`verifyPlugin`、`scripts/verify-clion-plugin.js --release` 与 `runtime-smoke.js` 核验）。
+4. 将三个 VSIX、`emberprobe-clion.zip` 和 OpenOCD 对应源码包上传到 GitHub Draft Release。附件全部上传成功后公开 Release。
+5. 稳定版公开后，`publish-marketplace` 和 `publish-openvsx` 从同一个构建产物下载三个 VSIX，通过受保护的 `release` Environment 使用 OIDC 认证发布；`publish-jetbrains` 从同一个构建产物下载已验证的 `emberprobe-clion.zip`，通过同一 `release` Environment 的 `JETBRAINS_MARKETPLACE_TOKEN` 调用 `scripts/publish-jetbrains.js`（`gradlew publishPlugin -PpublishArchiveFile=...`）直接发布到 JetBrains Marketplace（无需重新打包）。首次上架新插件 ID 时需先在 JetBrains Marketplace 网页端手工提交首个版本并通过审核，后续版本即可自动发布。
 
 ### 内置 OpenOCD 资源
 
@@ -109,7 +111,7 @@ gh run watch
 - 每个预发布版本都需要非空的 `## [Unreleased]`，`release:prepare` 会将其移入 `## [0.9.0-beta.1]` 等独立章节。
 - 发布正式版 `0.9.0` 时，`release:prepare` 会把 `Unreleased` 与全部 `0.9.0-*` 章节按新到旧合并为一个 `## [0.9.0]` 章节，并删除这些预发布章节，让稳定版用户在一处看到完整变化。若 `rc` 之后没有新改动，`Unreleased` 可以为空。各预发布版本的说明仍保留在对应的 GitHub Release 中。
 - 预发布版本也会更新 README 中的当前版本号；正式版发布时恢复为稳定版本号。
-- 预发布版本只通过 GitHub Pre-release 分发，工作流会自动跳过 VS Code Marketplace 与 Open VSX 发布。VS Code Marketplace 不接受 `-beta.N` 这类版本号；若未来要在商店发布预发布通道，需改用 `--pre-release` 与奇偶 minor 版本方案。
+- 预发布版本只通过 GitHub Pre-release 分发，工作流会自动跳过 VS Code Marketplace、Open VSX 与 JetBrains Marketplace 发布。VS Code Marketplace 不接受 `-beta.N` 这类版本号；若未来要在商店发布预发布通道，需改用 `--pre-release` 与奇偶 minor 版本方案。
 
 ## 兼容层退出
 
@@ -156,6 +158,6 @@ gh release edit v0.8.1 --notes-file "release-notes.md"
 gh workflow run release.yml --ref master -f tag=v0.8.4 -F rebuild=true
 ```
 
-`rebuild` 默认关闭。显式开启后，检查、原生构建、打包和上传使用本次工作流的同一个提交 SHA，仍校验五个文件与目标版本一致；通过全部门禁后替换 GitHub Release 的附件，保留发布说明和公开状态。由于 VS Code Marketplace 与 Open VSX 不允许覆盖已发布的同版本号，`rebuild=true` 会自动跳过两个商店发布 job。标签保持原有指向。发布说明应记录打包修复、构建提交与对应运行，以说明附件来源；需要同步更新商店的改动应发布新版本号。
+`rebuild` 默认关闭。显式开启后，检查、原生构建、打包和上传使用本次工作流的同一个提交 SHA，仍校验五个文件与目标版本一致；通过全部门禁后替换 GitHub Release 的附件，保留发布说明和公开状态。由于 VS Code Marketplace、Open VSX 与 JetBrains Marketplace 不允许覆盖已发布的同版本号，`rebuild=true` 会自动跳过全部商店发布 job。标签保持原有指向。发布说明应记录打包修复、构建提交与对应运行，以说明附件来源；需要同步更新商店的改动应发布新版本号。
 
 不要删除已经发布的标签后用同一版本指向其他提交；除明确授权的打包修复外，发布构件应保持不可变。
