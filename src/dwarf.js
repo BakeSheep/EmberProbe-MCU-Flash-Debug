@@ -32,7 +32,7 @@ function _openEntry(buf, options = {}) {
     try {
         symbols = parseElfSymbols(buf).symbols;
     } catch (error) {
-        if (error.code === "ELF_SYMBOL_BUDGET_EXCEEDED") throw error;
+        if (error.code === "ELF_SYMBOL_BUDGET_EXCEEDED" || error.wasmOom || error.wasmTrapped) throw error;
         // Synthetic or stripped DWARF can still be inspected without a symbol table.
     }
     const hasSameName = symbols.some((symbol) => !!symbol.elfName);

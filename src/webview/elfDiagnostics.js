@@ -149,6 +149,11 @@
         ["parsing time", "elfDiag.budget.time"],
         ["layout time", "elfDiag.budget.time"]
     ]);
+    function partialMessage(params, t) {
+        if (params?.budget === "memory") return t("elfDiag.partialMemory", params) + " " + t("elfDiag.budget.memory");
+        if (params?.budget === "hydration") return t("elfDiag.partial", { ...params, budget: t("elfDiag.hydration") });
+        return t("elfDiag.partial", params);
+    }
     function translateMessage(message, t) {
         const readFailure = /^(?:Cannot read ELF: |无法读取 ELF：)(.+)$/.exec(message);
         if (readFailure) return t("live.elfReadFail", { path: readFailure[1] });
@@ -159,7 +164,7 @@
         if (fileLimit) return t("live.elfTooLarge", { limit: fileLimit[1] || fileLimit[2], path: fileLimit[3] });
         const partial =
             /^DWARF types are partial: (\d+) of (\d+) units loaded; parsing stopped at the (.+) budget$/.exec(message);
-        if (partial) return t("elfDiag.partial", { loaded: partial[1], total: partial[2], budget: partial[3] });
+        if (partial) return partialMessage({ loaded: partial[1], total: partial[2], budget: partial[3] }, t);
         const key = messages.get(message);
         if (key) return t(key);
         for (const [pattern, key, param] of patterns) {
@@ -178,7 +183,12 @@
         const prefix = /^([A-Z][A-Z0-9_]+): ([\s\S]*)$/.exec(raw);
         const code = typeof value === "object" && value?.code ? value.code : prefix?.[1];
         const message = prefix ? prefix[2] : raw;
-        const localized = value?.i18nKey ? t(value.i18nKey, value.i18nParams) : translateMessage(message, t);
+        const localized =
+            value?.i18nKey === "elfDiag.partial"
+                ? partialMessage(value.i18nParams, t)
+                : value?.i18nKey
+                  ? t(value.i18nKey, value.i18nParams)
+                  : translateMessage(message, t);
         if (localized) return (code ? code + ": " : "") + localized;
         // Some saved-watch layout failures are prefixed with a variable's readable name.
         const separator = raw.lastIndexOf(": ");

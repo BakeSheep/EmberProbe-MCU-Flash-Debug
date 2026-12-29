@@ -854,6 +854,28 @@ impl StringInterner {
         id
     }
 
+    pub(super) fn checkpoint(&self) -> usize {
+        self.pool.offsets.len()
+    }
+
+    // Called only when the first pass stops at a budget. Keep IDs stable for
+    // earlier units, including strings reused by the discarded unit.
+    pub(super) fn rollback(&mut self, checkpoint: usize) {
+        self.pool.offsets.truncate(checkpoint);
+        self.pool
+            .bytes
+            .truncate(self.pool.offsets[checkpoint - 1] as usize);
+        self.by_hash.retain(|_, bucket| {
+            bucket.retain(|id| (id.0 as usize) < checkpoint);
+            !bucket.is_empty()
+        });
+        self.by_section_off
+            .retain(|_, id| (id.0 as usize) < checkpoint);
+        self.pool.shrink_to_fit();
+        self.by_hash.shrink_to_fit();
+        self.by_section_off.shrink_to_fit();
+    }
+
     pub fn into_pool(mut self) -> StringPool {
         self.pool.shrink_to_fit();
         self.pool

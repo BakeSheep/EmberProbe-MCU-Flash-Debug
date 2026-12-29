@@ -87,6 +87,7 @@ async function run(port, filePath, generation = 0) {
                 id: message.id,
                 name: message.type === "layout" ? message.name : undefined,
                 error: errPayload,
+                ...(error.wasmOom ? { wasmOom: true } : {}),
                 ...(trapped ? { trapped: true } : {})
             });
             if (trapped) {
@@ -193,7 +194,7 @@ async function run(port, filePath, generation = 0) {
         port.postMessage({
             type: "failed",
             error: {
-                code: ["ELF_TOO_LARGE", "ELF_SYMBOL_BUDGET_EXCEEDED"].includes(error.code)
+                code: ["ELF_TOO_LARGE", "ELF_SYMBOL_BUDGET_EXCEEDED", "DWARF_BUDGET_EXCEEDED"].includes(error.code)
                     ? error.code
                     : "ELF_READ_FAILED",
                 message: error.message

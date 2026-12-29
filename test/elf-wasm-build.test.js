@@ -725,6 +725,62 @@ async function run() {
         }
     );
 
+    await scenario("Release idle memory after failed opens without closing unrelated sessions", () => {
+        const { loadModule } = require("./helpers/load-module");
+        const bridge = loadModule("src/elfWasm.js");
+        const elf = buildDwarfElf(Buffer.alloc(1024), Buffer.alloc(12), { compress: true });
+        const padded = Buffer.alloc(34 * 1024 * 1024);
+        elf.copy(padded);
+        const failOpen = () => bridge.invoke(OP.SESSION_OPEN, { rawElf: true, budgets: { sectionBytes: 512 } }, padded);
+        assert.throws(failOpen, { code: "DWARF_BUDGET_EXCEEDED" });
+        assert.strictEqual(bridge.currentMemoryByteLength(), 0);
+        const { sessionId } = bridge.invoke(OP.SESSION_OPEN, { rawElf: true }, elf);
+        try {
+            assert.throws(failOpen, { code: "DWARF_BUDGET_EXCEEDED" });
+            bridge.invoke(OP.SESSION_CLOSE, { sessionId: sessionId + 1 });
+            assert.ok(bridge.currentMemoryByteLength() > 32 * 1024 * 1024);
+            bridge.invoke(OP.SESSION_BIND_SUMMARIZE, { sessionId });
+        } finally {
+            bridge.invoke(OP.SESSION_CLOSE, { sessionId });
+        }
+        assert.strictEqual(bridge.currentMemoryByteLength(), 0);
+    });
+
+    await scenario("Share same-root runtime layouts while isolating different roots and mutable members", () => {
+        const { fixture, base, pointer, member, composite, variable } = require("./helpers/dwarf-tree");
+        const { decodeAllLayoutsBinary } = require("../src/elfWasm");
+        const { buffer } = fixture([
+            [
+                base("int"),
+                pointer("ptr", "int"),
+                composite("foo", "Foo", 4, [member("field", "p", "ptr", 0)]),
+                composite("bar", "Bar", 4, [member("other", "q", "ptr", 0)]),
+                ...Array.from({ length: 800 }, (_, i) => variable("foo" + i, "foo", 0x20000000 + i * 4)),
+                variable("bar", "bar", 0x20010000),
+                variable("p1", "ptr", 0x20010004),
+                variable("p2", "ptr", 0x20010008)
+            ]
+        ]);
+        const { sessionId } = invoke(OP.SESSION_OPEN, { rawElf: true, includeVariables: false }, buffer);
+        try {
+            const wire = invoke(OP.SESSION_ALL_LAYOUTS, { sessionId, includeRuntime: true });
+            const meta = JSON.parse(wire.toString("utf8", 8, 8 + wire.readUInt32LE(0)));
+            assert.strictEqual(meta.layouts.length, 3);
+            const { layouts } = decodeAllLayoutsBinary(wire);
+            assert.strictEqual(layouts.size, 803);
+            const first = layouts.get("foo0"),
+                last = layouts.get("foo799");
+            assert.strictEqual(first.runtimeLayout, last.runtimeLayout);
+            assert.ok(Object.isFrozen(first.runtimeLayout.types[0]));
+            assert.notStrictEqual(first.runtimeLayout, layouts.get("bar").runtimeLayout);
+            assert.strictEqual(layouts.get("p1").runtimeLayout, layouts.get("p2").runtimeLayout);
+            first.members[0].name = "changed";
+            assert.strictEqual(last.members[0].name, "p");
+        } finally {
+            invoke(OP.SESSION_CLOSE, { sessionId });
+        }
+    });
+
     console.log("ELF WASM build, verification and bridge tests passed");
 }
 

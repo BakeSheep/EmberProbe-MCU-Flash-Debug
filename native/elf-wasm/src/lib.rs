@@ -994,33 +994,40 @@ fn dispatch(op: u32, req: &[u8], bin: &[u8]) -> Result<OpResult, ErrorPayload> {
                     .map_err(|e| ErrorPayload::new(Some(&e.code), e.message))?;
 
                 if r.include_runtime {
-                    let mut binding_idx: HashMap<String, usize> = bindings
+                    let binding_idx: HashMap<&str, usize> = bindings
                         .iter()
                         .enumerate()
-                        .map(|(i, (k, _))| (k.clone(), i))
+                        .map(|(i, (k, _))| (k.as_str(), i))
                         .collect();
                     let mut runtime = RuntimeLayoutResolver::new_shared(&sess.symbols);
                     let shared_index = sess.composite.as_ref().unwrap().index();
-                    let mut seen_runtime = std::collections::HashSet::new();
-                    let var_keys: Vec<String> = sess
-                        .graph
-                        .variables
-                        .iter()
-                        .map(|v| {
-                            if !v.linkage_name.is_empty() {
-                                v.linkage_name.clone()
-                            } else {
-                                v.name.clone()
-                            }
-                        })
-                        .collect();
+                    // Within this session the graph and vtable symbols are fixed. The exact
+                    // root DIE preserves qualifiers. Keep distinct static layouts separate
+                    // and re-run diagnostic-producing resolutions for each affected symbol.
+                    let mut resolved: HashMap<(u64, Option<usize>), Option<usize>> = HashMap::new();
+                    let mut extra_bindings = Vec::new();
                     let max_diag = emberprobe_elf_core::dwarf::MAX_DIAGNOSTICS;
                     let base_diag_len = sess.graph.diagnostics.len();
-                    for key in var_keys {
-                        if !seen_runtime.insert(key.clone()) {
+                    for key in &shared_index.order {
+                        if shared_index.ambiguous_names.contains(key) {
                             continue;
                         }
+                        let Some(root) = shared_index.by_name[key].type_ref else {
+                            continue;
+                        };
+                        let base = binding_idx.get(key.as_str()).map(|&pos| bindings[pos].1);
+                        let cache_key = (root, base);
+                        if let Some(cached) = resolved.get(&cache_key) {
+                            if base.is_none()
+                                && let Some(idx) = cached
+                            {
+                                extra_bindings.push((key.clone(), *idx));
+                            }
+                            continue;
+                        }
+                        let mut had_error = false;
                         let mut on_rt_err = |sym_name: &str, err: DwarfError| {
+                            had_error = true;
                             if base_diag_len + diagnostics.len() < max_diag {
                                 diagnostics.push(
                                     Diagnostic::simple(err.code, "runtime-layouts", err.message)
@@ -1031,29 +1038,19 @@ fn dispatch(op: u32, req: &[u8], bin: &[u8]) -> Result<OpResult, ErrorPayload> {
                         let rl = match runtime.resolve_with_index(
                             &sess.graph,
                             shared_index,
-                            &key,
+                            key,
                             Some(&mut on_rt_err),
                         ) {
                             Ok(v) => v,
                             Err(err) => {
-                                on_rt_err(&key, err);
+                                on_rt_err(key, err);
                                 None
                             }
                         };
-                        if let Some(rl) = rl {
-                            let is_trunc = rl.truncated == Some(true);
-                            if let Some(&b_pos) = binding_idx.get(&key) {
-                                let base_idx = bindings[b_pos].1;
-                                let mut cloned = unique_layouts[base_idx].clone();
-                                cloned.runtime_layout = Some(rl);
-                                if is_trunc {
-                                    cloned.truncated = Some(true);
-                                }
-                                let new_idx = unique_layouts.len();
-                                unique_layouts.push(cloned);
-                                bindings[b_pos].1 = new_idx;
-                            } else {
-                                let new_idx = unique_layouts.len();
+                        let idx = rl.map(|rl| {
+                            // build_all_dedup shares a static slot only for identical roots.
+                            let idx = base.unwrap_or_else(|| {
+                                let idx = unique_layouts.len();
                                 unique_layouts.push(CompositeLayout {
                                     kind: "class".to_string(),
                                     type_name: String::new(),
@@ -1065,14 +1062,24 @@ fn dispatch(op: u32, req: &[u8], bin: &[u8]) -> Result<OpResult, ErrorPayload> {
                                     element_type: None,
                                     dimensions: None,
                                     total_elements: None,
-                                    truncated: is_trunc.then_some(true),
-                                    runtime_layout: Some(rl),
+                                    truncated: None,
+                                    runtime_layout: None,
                                 });
-                                binding_idx.insert(key.clone(), bindings.len());
-                                bindings.push((key, new_idx));
+                                extra_bindings.push((key.clone(), idx));
+                                idx
+                            });
+                            let layout = &mut unique_layouts[idx];
+                            if rl.truncated == Some(true) {
+                                layout.truncated = Some(true);
                             }
+                            layout.runtime_layout = Some(rl);
+                            idx
+                        });
+                        if !had_error {
+                            resolved.insert(cache_key, idx);
                         }
                     }
+                    bindings.extend(extra_bindings);
                 }
 
                 // Single-buffer binary wire (avoids double-buffering meta_json + pool + out):

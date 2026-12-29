@@ -38,7 +38,7 @@ const OP = Object.freeze({
 });
 
 let cachedInstance = null;
-let activeSessions = 0;
+const activeSessions = new Set();
 
 function resolveWasmPath() {
     const candidates = [
@@ -57,7 +57,7 @@ function getInstance() {
     const mod = new WebAssembly.Module(wasmBytes);
     const instance = new WebAssembly.Instance(mod, {});
     const exports = /** @type {any} */ (instance.exports);
-    activeSessions = 0;
+    activeSessions.clear();
     cachedInstance = {
         identity: Symbol(),
         memory: /** @type {WebAssembly.Memory} */ (exports.memory),
@@ -76,7 +76,7 @@ function getInstance() {
 function maybeReleaseIdleInstance() {
     if (
         isMainThread &&
-        activeSessions === 0 &&
+        activeSessions.size === 0 &&
         cachedInstance &&
         cachedInstance.memory.buffer.byteLength > IDLE_RELEASE_BYTES
     ) {
@@ -133,11 +133,11 @@ function invoke(op, request = null, binary = null) {
         if (status === STATUS_OK_JSON) {
             const parsed = JSON.parse(copy.toString("utf8"));
             if (op === OP.SESSION_OPEN && parsed && !parsed.needsCompanions && parsed.sessionId) {
-                activeSessions++;
+                activeSessions.add(parsed.sessionId);
             } else if (op === OP.GRAPH_SESSION_OPEN && typeof parsed === "number" && parsed > 0) {
-                activeSessions++;
+                activeSessions.add(parsed);
             } else if (op === OP.SESSION_CLOSE) {
-                activeSessions = Math.max(0, activeSessions - 1);
+                activeSessions.delete(request.sessionId);
             }
             return parsed;
         }
@@ -159,7 +159,7 @@ function invoke(op, request = null, binary = null) {
             trapped = true;
             if (cachedInstance === wasm) {
                 cachedInstance = null;
-                activeSessions = 0;
+                activeSessions.clear();
             }
         }
         if (timedOut) {
@@ -201,9 +201,8 @@ function invoke(op, request = null, binary = null) {
             }
             if (binSlot.len) wasm.dealloc(binSlot.ptr, binSlot.len);
             if (reqSlot.len) wasm.dealloc(reqSlot.ptr, reqSlot.len);
-            if (op !== OP.SESSION_OPEN && op !== OP.GRAPH_SESSION_OPEN) {
-                maybeReleaseIdleInstance();
-            }
+            // Successful opens are already tracked. Failed opens have no handle to close later.
+            maybeReleaseIdleInstance();
         }
     }
 }
@@ -421,12 +420,20 @@ function decodeSessionSummaryBinary(buf) {
     return { types, displayNames };
 }
 
+// Runtime graphs are read-only type metadata. Freeze once on the first
+// shared binding, while keeping variable-specific static layout nodes mutable.
+function shareRuntimeGraph(value) {
+    if (!value || typeof value !== "object" || Object.isFrozen(value)) return value;
+    for (const child of Object.values(value)) shareRuntimeGraph(child);
+    return Object.freeze(value);
+}
+
 function cloneWithSymbols(value) {
     if (!value || typeof value !== "object") return value;
     if (Array.isArray(value)) return value.map(cloneWithSymbols);
     const copy = {};
     for (const key of Object.keys(value)) {
-        copy[key] = cloneWithSymbols(value[key]);
+        copy[key] = key === "runtimeLayout" ? shareRuntimeGraph(value[key]) : cloneWithSymbols(value[key]);
     }
     for (const sym of Object.getOwnPropertySymbols(value)) {
         Object.defineProperty(copy, sym, { value: value[sym] });

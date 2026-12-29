@@ -10,6 +10,7 @@ const { validateComposite } = require("../compositeValidation");
 const { classifyVariableOrigin } = require("../variableOrigin");
 const MAX_LAYOUT_EXPANSIONS = 32;
 const MAX_LAYOUT_EXPANSION_BYTES = 8 * 1024 * 1024;
+const MAX_PENDING_LAYOUTS = 128;
 const LAYOUT_TIMEOUT_MS = 15000;
 
 // Hard ELF size limit before parsing. 64 MiB is generous for MCU firmware; autoDetect picks the newest .elf in the
@@ -461,6 +462,13 @@ class ElfService {
                     const pending = this.pendingLayouts.get(message.id);
                     if (!pending) break;
                     this.pendingLayouts.delete(message.id);
+                    if (message.trapped) {
+                        // Terminate before rejecting the request can advance an old watch-list batch.
+                        result.diagnostics.push({ ...message.error, stage: "layouts" });
+                        pending.reject(Object.assign(new Error(message.error.message), message.error));
+                        fail(message.error);
+                        break;
+                    }
                     this._armLayoutTimer(generation);
                     for (const diagnostic of message.diagnostics || []) {
                         result.diagnostics.push(diagnostic);
@@ -469,7 +477,7 @@ class ElfService {
                     if (message.error) {
                         if (
                             message.type === "layoutResult" &&
-                            !message.trapped &&
+                            !message.wasmOom &&
                             message.error.code !== "INVALID_SESSION"
                         )
                             this.layoutErrors.set(message.name, message.error);
@@ -551,6 +559,10 @@ class ElfService {
         load.started = true;
         this.backgroundLayouts.delete(load);
         const { name, symbol, generation, resolve, reject } = load;
+        if (this.pendingLayouts.size >= MAX_PENDING_LAYOUTS)
+            return reject(
+                Object.assign(new Error("Too many pending ELF layout requests"), { code: "DWARF_BUDGET_EXCEEDED" })
+            );
         const id = ++this.nextRequestId;
         this.pendingLayouts.set(id, {
             resolve: (layout) => {
@@ -566,12 +578,13 @@ class ElfService {
             },
             reject
         });
-        this._armLayoutTimer(generation);
+        // A new request is not evidence of progress from the single-threaded Worker.
+        if (this.pendingLayouts.size === 1) this._armLayoutTimer(generation);
         try {
             this.worker.postMessage({ type: "layout", id, name });
         } catch (error) {
             this.pendingLayouts.delete(id);
-            this._armLayoutTimer(generation);
+            if (!this.pendingLayouts.size) this._cancelLayoutTimer();
             reject(error);
         }
     }
@@ -593,7 +606,7 @@ class ElfService {
             throw Object.assign(new Error("ELF layout generation changed"), { code: "STALE_LAYOUT_HANDLE" });
         if (!this.worker)
             throw Object.assign(new Error("ELF layout expansion requires a Worker"), { code: "ELF_LOADING" });
-        if (this.pendingLayouts.size >= 128)
+        if (this.pendingLayouts.size >= MAX_PENDING_LAYOUTS)
             throw Object.assign(new Error("Too many pending ELF layout requests"), { code: "DWARF_BUDGET_EXCEEDED" });
         const id = ++this.nextRequestId;
         return new Promise((resolve, reject) => {
@@ -609,12 +622,12 @@ class ElfService {
                 },
                 reject
             });
-            this._armLayoutTimer(generation);
+            if (this.pendingLayouts.size === 1) this._armLayoutTimer(generation);
             try {
                 this.worker.postMessage({ type: "expandLayout", id, handle, generation });
             } catch (error) {
                 this.pendingLayouts.delete(id);
-                this._armLayoutTimer(generation);
+                if (!this.pendingLayouts.size) this._cancelLayoutTimer();
                 reject(error);
             }
         });
