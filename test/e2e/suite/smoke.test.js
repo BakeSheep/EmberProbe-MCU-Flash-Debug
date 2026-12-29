@@ -612,7 +612,7 @@ async function run() {
             assert.doesNotMatch(webview.html, /<(?:link[^>]*rel="stylesheet"|script[^>]*src=")/i);
         }
     });
-    await scenario("Waveform style edits save only the chosen field and reset by symbol", async () => {
+    await scenario("Waveform style edits save only the chosen field into the v2 store", async () => {
         const state = provider._context.workspaceState;
         const name = "__emberprobe_cache_test__";
         const key = "emberprobe.seriesStyles.v2";
@@ -625,8 +625,7 @@ async function run() {
                 field: "color"
             });
             assert.deepStrictEqual(state.get(key).styles[name], { color: "#abcdef" });
-            await sendGraph({ type: "resetSeriesStyle", name });
-            assert.strictEqual(state.get(key).styles[name], undefined);
+            assert.strictEqual(state.get(key).version, 2);
         } finally {
             await state.update(key, original);
         }

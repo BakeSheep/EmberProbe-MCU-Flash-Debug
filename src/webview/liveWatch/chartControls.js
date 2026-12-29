@@ -58,8 +58,6 @@
                 chartState.hits = [];
             }
             if (action === "style") post({ type: "setSeriesStyle", ...value });
-            if (action === "resetStyle") post({ type: "resetSeriesStyle", name: value });
-            if (action === "manageStyles") post({ type: "manageSeriesStyles" });
             if (action === "type") {
                 const item = state.watch.find((entry) => entry.name === value.name);
                 if (item && !values.isComposite(item) && types.includes(value.type)) {
@@ -533,29 +531,6 @@
             appearance.className = "series-appearance";
             appearance.append(color, line);
             field("lw.curveStyle", appearance).hidden = !!item?.isComposite;
-            if (!item?.isComposite) {
-                const resets = doc.createElement("div");
-                resets.className = "series-menu-actions";
-                menu.append(resets);
-                button(
-                    "resetSeriesStyle",
-                    "lw.resetStyle",
-                    () => {
-                        change("resetStyle", name);
-                        close();
-                    },
-                    resets
-                );
-                button(
-                    "manageSeriesStyles",
-                    "lw.manageStyles",
-                    () => {
-                        change("manageStyles");
-                        close();
-                    },
-                    resets
-                );
-            }
             const actions = doc.createElement("div");
             actions.className = "series-menu-actions";
             menu.append(actions);

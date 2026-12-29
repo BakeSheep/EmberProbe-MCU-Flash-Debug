@@ -18,32 +18,6 @@ function publishStyles(host, styles) {
     for (const target of host._livePanels.values()) target.post({ type: "seriesStyles", styles });
 }
 
-async function manageSeriesStyles({ host, vscode, watchKey }) {
-    const store = host._seriesStyleStore;
-    const snapshot = store.styles;
-    const names = Object.keys(snapshot);
-    if (!names.length) return vscode.window.showInformationMessage(host._t("lw.noStyles"));
-    const displayNames = host._displayNamesForSeries(watchKey, names);
-    const choices = names.map((name) => {
-        const style = snapshot[name];
-        const label = displayNames.get(name) || name;
-        return {
-            name,
-            label,
-            detail: label !== name ? name : undefined,
-            description: [style.color, style.line && host._t("lw.line." + style.line)].filter(Boolean).join(" · ")
-        };
-    });
-    const selected = await vscode.window.showQuickPick(choices, {
-        canPickMany: true,
-        matchOnDetail: true,
-        placeHolder: host._t("lw.pickStyles")
-    });
-    if (!selected?.length) return;
-    const selectedNames = selected.map((item) => item.name);
-    publishStyles(host, await store.reset(selectedNames, snapshot));
-}
-
 async function ready({ host, entry, post, watchKey }) {
     entry.ready = true;
     post({ type: "seriesStyles", styles: host._seriesStyleStore.styles });
@@ -258,10 +232,6 @@ const LIVE_PANEL_ROUTES = {
     setSeriesStyle: async ({ host }, message) => {
         publishStyles(host, await host._seriesStyleStore.update(message.name, message.style, message.field));
     },
-    resetSeriesStyle: async ({ host }, message) => {
-        publishStyles(host, await host._seriesStyleStore.reset([message.name]));
-    },
-    manageSeriesStyles,
     resolveVariable: ({ host, post }, message) => host._resolveLiveVariable(message, post),
     saveWatch: ({ host, watchKey }, message) => host._saveWatchList(watchKey, message.items || []),
     start: async ({ host, watchKey }, message) => {
