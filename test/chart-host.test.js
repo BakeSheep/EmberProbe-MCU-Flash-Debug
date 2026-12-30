@@ -2,6 +2,7 @@
 // The waveform host: panel identity and restore, history from sampling into the store and archive, snapshot
 // export, and the viewport transport between host and page.
 const assert = require("assert");
+const { assertColumn, rejectsCode } = require("./helpers/assertions");
 const os = require("os");
 const path = require("path");
 const vm = require("vm");
@@ -415,10 +416,7 @@ async function panels() {
         throw Object.assign(new Error("cancelled"), { code: "CSV_EXPORT_CANCELLED" });
     };
     await panels[0].receive({ type: "exportCsv", names: ["shared"], historyRevision: 0 });
-    assert.deepStrictEqual(
-        progress.reports.map((report) => report.increment),
-        [25, 25]
-    );
+    assertColumn(progress.reports, "increment", [25, 25]);
     assert.ok(panels[0].messages.some((m) => m.type === "exportCsvProgress" && m.percent === 25));
     assert.deepStrictEqual(panels[0].messages.at(-1), {
         type: "exportCsvResult",
@@ -579,15 +577,9 @@ async function panels() {
             { name: "pending", type: "i16" }
         ]
     });
-    assert.deepStrictEqual(
-        values.get("mcu.watchList.2").map((item) => item.name),
-        ["shared", "pending", "sidebarOnly"]
-    );
+    assertColumn(values.get("mcu.watchList.2"), "name", ["shared", "pending", "sidebarOnly"]);
     assert.strictEqual(values.get("mcu.watchList.2")[0].type, "f32");
-    assert.deepStrictEqual(
-        values.get("mcu.watchList").map((item) => item.name),
-        ["first", "shared"]
-    );
+    assertColumn(values.get("mcu.watchList"), "name", ["first", "shared"]);
     assert.deepStrictEqual(saved, ["mcu.watchList.2"]);
     assert.deepStrictEqual(panels[1].messages.at(-1), { type: "sidebarImportResult", added: 1, sourceCount: 2 });
     await panels[1].receive({ type: "importSidebarWatch", panelId: 2, items: values.get("mcu.watchList.2") });
@@ -624,8 +616,8 @@ async function panels() {
         const beforeRevision = entry.historyRevision;
         const otherMessageCount = panels[0].messages.length;
         assert.strictEqual(routes["chart.history.status"]({ panelId: 2 }).rows, 2);
-        await assert.rejects(routes["chart.history.clear"]({}), { code: "INVALID_PARAMS" });
-        await assert.rejects(routes["chart.history.clear"]({ panelId: 3 }), { code: "LIVE_PANEL_NOT_OPEN" });
+        await rejectsCode(routes["chart.history.clear"]({}), "INVALID_PARAMS");
+        await rejectsCode(routes["chart.history.clear"]({ panelId: 3 }), "LIVE_PANEL_NOT_OPEN");
         assert.deepStrictEqual(await routes["chart.history.clear"]({ panelId: 2 }), {
             panelId: 2,
             historyRevision: beforeRevision + 1
@@ -637,10 +629,7 @@ async function panels() {
             type: "samplingHistoryCleared",
             historyRevision: beforeRevision + 1
         });
-        assert.deepStrictEqual(
-            p._scalarWatchList(entry.watchKey).map((item) => item.name),
-            ["shared", "pending", "sidebarOnly"]
-        );
+        assertColumn(p._scalarWatchList(entry.watchKey), "name", ["shared", "pending", "sidebarOnly"]);
     });
     console.log("Chart host migration, multi-panel styles and snapshot export tests passed");
 }
@@ -1362,10 +1351,7 @@ async function transport() {
     const other = { ...legacy, name: "b" };
     const runs = encodeViewport({ series: [legacy, zeroCount, other, legacy], evictedNames: ["evicted"] });
     assert.deepStrictEqual(runs.message.evictedNames, ["evicted"]);
-    assert.deepStrictEqual(
-        runs.message.series.map((entry) => entry.name),
-        ["a", "b", "a"]
-    );
+    assertColumn(runs.message.series, "name", ["a", "b", "a"]);
     assert.deepStrictEqual([...runs.message.series[0].ends], [1, 1], "empty segments retain their boundary");
     assert.ok(Number.isNaN(runs.message.series[0].visibleCounts[0]));
     assert.deepStrictEqual(decodeViewport(runs.message.series), [legacy, zeroCount, other, legacy]);

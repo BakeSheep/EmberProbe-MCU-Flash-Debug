@@ -5,6 +5,7 @@ const { scenario } = require("./helpers/scenario");
 // Path parsing, leaf expansion, decoding and tree navigation of composite types (structs/arrays). All pure function
 // tests driven by hand-written layouts and byte buffers, with no ELF/DWARF.
 const assert = require("assert");
+const { assertColumn, assertFields } = require("./helpers/assertions");
 const {
     parseMemberPath,
     expandCompositeLeaves,
@@ -101,10 +102,7 @@ const bitfieldLayout = {
     ]
 };
 const bitfieldTree = decodeComposite([0xba, 0, 0, 0], bitfieldLayout);
-assert.deepStrictEqual(
-    bitfieldTree.members.map((member) => member.value),
-    [0x0a, 0x0b]
-);
+assertColumn(bitfieldTree.members, "value", [0x0a, 0x0b]);
 assert.deepStrictEqual(
     expandCompositeLeaves({ name: "flags", address: 0x20000400, size: 4 }, bitfieldLayout, null).map((leaf) => [
         leaf.path,
@@ -123,8 +121,7 @@ assert.deepStrictEqual(
 assert.strictEqual(navigateCompositeTree(sensorTree, null), sensorTree, "no path returns the whole tree");
 const nodeY = navigateCompositeTree(sensorTree, parseMemberPath("sensor.y"));
 assert.ok(isScalarLeafNode(nodeY));
-assert.strictEqual(nodeY.value, 110);
-assert.strictEqual(nodeY.offset, 4);
+assertFields(nodeY, { value: 110, offset: 4 });
 assert.strictEqual(
     navigateCompositeTree(sensorTree, parseMemberPath("sensor.missing")),
     null,
@@ -157,15 +154,11 @@ assert.deepStrictEqual(
 // buf[2] -> scalar leaf
 const el2 = navigateCompositeTree(arrTree, parseMemberPath("buf[2]"));
 assert.ok(isScalarLeafNode(el2));
-assert.strictEqual(el2.value, 300);
-assert.strictEqual(el2.offset, 8);
+assertFields(el2, { value: 300, offset: 8 });
 // buf[1:3] -> synthesized array subtree with only indexes 1 and 2
 const rng = navigateCompositeTree(arrTree, parseMemberPath("buf[1:3]"));
 assert.strictEqual(rng.kind, "array");
-assert.deepStrictEqual(
-    rng.elements.map((e) => e.index),
-    [1, 2]
-);
+assertColumn(rng.elements, "index", [1, 2]);
 assert.strictEqual(rng.offset, 4, "a range subtree takes the first element's offset");
 // buf[*] -> the whole array
 const allEl = navigateCompositeTree(arrTree, parseMemberPath("buf[*]"));
@@ -237,8 +230,7 @@ assert.deepStrictEqual(
 );
 const sensorArrayBytes = Buffer.concat([Buffer.from(sensorBytes), Buffer.from(sensorBytes)]);
 const sensorArrayTree = decodeComposite(sensorArrayBytes, sensorArrayLayout);
-assert.strictEqual(sensorArrayTree.elements[1].members[1].value, 110);
-assert.strictEqual(sensorArrayTree.elements[1].members[1].offset, 16);
+assertFields(sensorArrayTree.elements[1].members[1], { value: 110, offset: 16 });
 const arrayMember = navigateCompositeTree(sensorArrayTree, parseMemberPath("sensors[1].y"));
 assert.ok(isScalarLeafNode(arrayMember));
 assert.strictEqual(arrayMember.offset, 16);
@@ -330,18 +322,9 @@ scenario("Decode real ARM bitfields, UTF characters and anonymous union members"
             const offset = section.offset + symbol.address - section.addr;
             return buffer.subarray(offset, offset + symbol.size);
         };
-        assert.deepStrictEqual(
-            elf.decodeComposite(bytesOf("bits"), parsed.layouts.get("bits")).members.map((member) => member.value),
-            [1, 2, 3]
-        );
-        assert.deepStrictEqual(
-            elf.decodeComposite(bytesOf("packed"), parsed.layouts.get("packed")).members.map((member) => member.value),
-            [3, -2]
-        );
-        assert.deepStrictEqual(
-            elf.decodeComposite(bytesOf("utfbox"), parsed.layouts.get("utfbox")).members.map((member) => member.value),
-            [90, 90]
-        );
+        assertColumn(elf.decodeComposite(bytesOf("bits"), parsed.layouts.get("bits")).members, "value", [1, 2, 3]);
+        assertColumn(elf.decodeComposite(bytesOf("packed"), parsed.layouts.get("packed")).members, "value", [3, -2]);
+        assertColumn(elf.decodeComposite(bytesOf("utfbox"), parsed.layouts.get("utfbox")).members, "value", [90, 90]);
         const anon = byName.get("anon");
         assert.strictEqual(
             elf.expandCompositeLeaves(anon, anon.compositeLayout, elf.parseMemberPath("anon.a"))[0].address,

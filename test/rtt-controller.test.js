@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertColumn, assertFields, rejectsCode, throwsCode } = require("./helpers/assertions");
 const net = require("net");
 const { EventEmitter } = require("events");
 const { scenario } = require("./helpers/scenario");
@@ -170,7 +171,7 @@ function makeController(host, options = {}) {
         assert.equal(controller.read(0).data.toString(), "rx");
         assert.equal(await controller.write(0, Buffer.from("tx"), 4), 2);
         session.targetEpoch = 5;
-        await assert.rejects(controller.write(0, Buffer.from("old"), 4), { code: "RTT_IDENTITY_CHANGED" });
+        await rejectsCode(controller.write(0, Buffer.from("old"), 4), "RTT_IDENTITY_CHANGED");
         assert.deepStrictEqual(
             requests.map(({ operation }) => operation),
             ["start", "poll", "input"]
@@ -233,7 +234,7 @@ function makeController(host, options = {}) {
         assert.equal(await controller.write(0, Buffer.from("ok")), 2);
         assert.deepEqual(calls.at(-1), { operation: "send", channel: 4, bytes: [111, 107] });
         const oldInput = controller.write(0, Buffer.from("stale"));
-        const rejected = assert.rejects(oldInput, { code: "RTT_CANCELLED" });
+        const rejected = rejectsCode(oldInput, "RTT_CANCELLED");
         await controller.stop();
         await rejected;
         const before = calls.length;
@@ -410,7 +411,7 @@ function makeController(host, options = {}) {
         const host = fakeHost();
         host._sampling = { running: true, session: { capabilities: { rtt: false } } };
         const { controller } = makeController(host);
-        await assert.rejects(controller.start(), { code: "BACKEND_UNSUPPORTED" });
+        await rejectsCode(controller.start(), "BACKEND_UNSUPPORTED");
         assert.equal(host._probeCoordinator.anyActive(), false);
     });
     await scenario(
@@ -419,7 +420,7 @@ function makeController(host, options = {}) {
             const host = fakeHost();
             let settings = { controlBlockAddress: "0x24000000", channels: [{ index: 0, mode: "trim" }] };
             const { controller } = makeController(host, { rttSettings: () => settings });
-            await assert.rejects(controller.start({ origin: "agent" }), { code: "RTT_MODE_REQUIRES_UI_START" });
+            await rejectsCode(controller.start({ origin: "agent" }), "RTT_MODE_REQUIRES_UI_START");
             assert.strictEqual(host._probeCoordinator.anyActive(), false);
             const managed = fakeHostSession();
             host.debugLaunch.managedServer = managed.session;
@@ -445,7 +446,7 @@ function makeController(host, options = {}) {
                 channels: [{ index: 0, mode: "trim" }]
             })
         });
-        await assert.rejects(controller.start(), { code: "RTT_EXACT_ADDRESS_REQUIRED" });
+        await rejectsCode(controller.start(), "RTT_EXACT_ADDRESS_REQUIRED");
         assert.ok(!managed.calls.some((call) => call.operation === "start"));
     });
 
@@ -573,8 +574,7 @@ function makeController(host, options = {}) {
         await controller.start();
         assert.strictEqual(controller.status().configuredPollingIntervalMs, 50);
         await controller.stop();
-        assert.strictEqual(controller._runSettings, null);
-        assert.strictEqual(controller._origin, null);
+        assertFields(controller, { _runSettings: null, _origin: null });
         assert.notStrictEqual(controller.status().configuredPollingIntervalMs, 50);
     });
 
@@ -693,7 +693,7 @@ function makeController(host, options = {}) {
             rttSettings: () => ({ channels: [{ index: 0, mode: "trim" }] })
         });
         host.debugLaunch.managedServer = fakeHostSession().session;
-        await assert.rejects(modes.controller.start({ origin: "auto" }), { code: "RTT_MODE_REQUIRES_UI_START" });
+        await rejectsCode(modes.controller.start({ origin: "auto" }), "RTT_MODE_REQUIRES_UI_START");
         assert.strictEqual((await controller.start({ origin: "auto" })).state, "running");
         await controller.stop();
     });
@@ -791,8 +791,9 @@ function makeController(host, options = {}) {
             release();
             await flushQueue(controller);
             if (stopping) await stopping;
-            assert.deepStrictEqual(
-                managed.calls.filter((call) => call.operation === "setMode").map((call) => call.channel),
+            assertColumn(
+                managed.calls.filter((call) => call.operation === "setMode"),
+                "channel",
                 [0]
             );
             await controller.stop();
@@ -863,7 +864,7 @@ function makeController(host, options = {}) {
         const host = fakeHost();
         host._probeCoordinator.acquire("download");
         const { controller } = makeController(host);
-        await assert.rejects(controller.start(), { code: "PROBE_BUSY" });
+        await rejectsCode(controller.start(), "PROBE_BUSY");
         assert.strictEqual(controller.status().state, "stopped");
     });
 
@@ -873,7 +874,7 @@ function makeController(host, options = {}) {
         managed.session.capabilities = { runtimeRead: false };
         host.debugLaunch.managedServer = managed.session;
         const { controller } = makeController(host);
-        await assert.rejects(controller.start(), { code: "RTT_MULTICORE_UNSUPPORTED" });
+        await rejectsCode(controller.start(), "RTT_MULTICORE_UNSUPPORTED");
         assert.deepStrictEqual(managed.calls, []);
     });
 
@@ -926,7 +927,7 @@ function makeController(host, options = {}) {
                 });
             }
         });
-        await assert.rejects(controller.start(), { code: "OPENOCD_TCL_ERROR" });
+        await rejectsCode(controller.start(), "OPENOCD_TCL_ERROR");
         assert.strictEqual(controller.status().state, "stopped");
         assert.strictEqual(controller.status().error.code, "OPENOCD_TCL_ERROR");
         assert.strictEqual(host._probeCoordinator.isActive("rtt"), false);
@@ -945,7 +946,7 @@ function makeController(host, options = {}) {
         const { controller } = makeController(host, {
             rttSettings: () => ({ searchRange: { address: "0x20000000", size: "0x8000" } })
         });
-        await assert.rejects(controller.start(), (error) => error.code === "RTT_SCAN_TIMEOUT");
+        await rejectsCode(controller.start(), "RTT_SCAN_TIMEOUT");
         assert.strictEqual(controller.status().error.code, "RTT_SCAN_TIMEOUT");
     });
 
@@ -1129,13 +1130,13 @@ function makeController(host, options = {}) {
         const managed = fakeHostSession();
         host.debugLaunch.managedServer = managed.session;
         const { controller } = makeController(host);
-        assert.throws(() => controller.read(0), { code: "RTT_NOT_RUNNING" });
+        throwsCode(() => controller.read(0), "RTT_NOT_RUNNING");
         await controller.start();
-        assert.throws(() => controller.read(7), { code: "RTT_UNKNOWN_CHANNEL" });
+        throwsCode(() => controller.read(7), "RTT_UNKNOWN_CHANNEL");
         const read = controller.read(0);
         assert.strictEqual(read.data.length, 0, "a connected channel reads empty until data arrives");
         await controller.stop();
-        assert.throws(() => controller.read(0), { code: "RTT_NOT_RUNNING" });
+        throwsCode(() => controller.read(0), "RTT_NOT_RUNNING");
     });
 
     await scenario("the control block follows the configured address, symbol and region fallbacks", async () => {
@@ -1225,13 +1226,9 @@ function makeController(host, options = {}) {
         await controller.start();
         await stopped;
         const status = controller.status();
-        assert.strictEqual(status.state, "running");
-        assert.strictEqual(status.source, "live-watch");
+        assertFields(status, { state: "running", source: "live-watch" });
         assert.ok(controller._hostSession, "the new attachment keeps its host");
-        assert.deepStrictEqual(
-            live.calls.map((call) => call.operation),
-            ["start", "serverStart", "serverStop", "stop", "start", "serverStart"]
-        );
+        assertColumn(live.calls, "operation", ["start", "serverStart", "serverStop", "stop", "start", "serverStart"]);
         await controller.stop();
     });
 
@@ -1355,7 +1352,7 @@ function makeController(host, options = {}) {
         await controller.start();
         await controller.yieldForRestart("externalDebug");
         const external = host._probeCoordinator.acquire("externalDebug");
-        await assert.rejects(controller.start(), (error) => error.code === "PROBE_BUSY");
+        await rejectsCode(controller.start(), "PROBE_BUSY");
         assert.strictEqual(controller.status().state, "pending-host");
         external.release();
         controller.onProbeChanged();
@@ -1534,7 +1531,7 @@ function makeController(host, options = {}) {
         host.debugLaunch.managedServer = managed.session;
         let port = 19021;
         const { controller } = makeController(host, { findFreePort: async () => port++ });
-        await assert.rejects(controller.start(), { code: "OPENOCD_TCL_ERROR" });
+        await rejectsCode(controller.start(), "OPENOCD_TCL_ERROR");
         assert.deepStrictEqual(managed.calls.find((call) => call.operation === "serverStop").ports, [19021]);
     });
 
@@ -1680,8 +1677,7 @@ function makeController(host, options = {}) {
             "rtt stop precedes the new rtt start, so OpenOCD registers its poll again"
         );
         const status = controller.status();
-        assert.strictEqual(status.state, "running");
-        assert.strictEqual(status.source, "debug-server");
+        assertFields(status, { state: "running", source: "debug-server" });
         assert.deepStrictEqual(status.recovery, { reason: "stalled", channel: 0, at: status.recovery.at });
         assert.strictEqual(status.buffers[0].generation, 2, "the restart starts a new buffer generation");
         await sample(4);
@@ -1729,11 +1725,7 @@ function makeController(host, options = {}) {
         target.usedBytes = 120;
         await sample(4);
         assert.strictEqual(starts(), 2);
-        assert.deepStrictEqual(
-            order.map((entry) => entry.type),
-            ["ownStart"],
-            "the OpenOCD process is not restarted"
-        );
+        assertColumn(order, "type", ["ownStart"], "the OpenOCD process is not restarted");
         assert.strictEqual(host._probeCoordinator.isActive("rtt"), true);
         assert.strictEqual(controller.status().source, "own-session");
         await controller.stop();
@@ -1790,13 +1782,10 @@ function makeController(host, options = {}) {
             });
             if (selection[0] === 2) {
                 await controller.start();
-                assert.deepStrictEqual(
-                    controller.status().channels.up.map((channel) => channel.index),
-                    [2]
-                );
+                assertColumn(controller.status().channels.up, "index", [2]);
                 assert.strictEqual(controller.status().servers[0].channel, 2);
             } else {
-                await assert.rejects(controller.start(), (error) => error.code === "RTT_INVALID_CHANNELS");
+                await rejectsCode(controller.start(), "RTT_INVALID_CHANNELS");
                 assert.strictEqual(controller.state, "stopped");
             }
             await controller.stop();
@@ -1871,16 +1860,10 @@ function makeController(host, options = {}) {
         const { controller } = makeController(host, { net: { connect: () => socket } });
         await controller.start();
         socket.emit("connect");
-        assert.throws(
-            () => controller.write(0, "x"),
-            (error) => error.code === "RTT_INPUT_UNAVAILABLE"
-        );
+        throwsCode(() => controller.write(0, "x"), "RTT_INPUT_UNAVAILABLE");
         controller.channels.down = oneChannel.down;
         socket.writableNeedDrain = true;
-        assert.throws(
-            () => controller.write(0, "x"),
-            (error) => error.code === "RTT_INPUT_BUSY"
-        );
+        throwsCode(() => controller.write(0, "x"), "RTT_INPUT_BUSY");
         assert.deepStrictEqual(writes, []);
         await controller.stop();
     });
@@ -1914,7 +1897,7 @@ function makeController(host, options = {}) {
                 return false;
             }
         };
-        await assert.rejects(controller.start(), { code: "PROBE_EXIT_UNCONFIRMED" });
+        await rejectsCode(controller.start(), "PROBE_EXIT_UNCONFIRMED");
         assert.strictEqual(controller.state, "stop-failed");
         assert.strictEqual(host._probeCoordinator.isActive("rtt"), true);
     });
@@ -1939,7 +1922,7 @@ function makeController(host, options = {}) {
         controller.onSessionsChanged();
         await flushQueue(controller);
         assert.strictEqual(managed.calls.length, 0);
-        await assert.rejects(controller.start(), { code: "PROBE_BUSY" });
+        await rejectsCode(controller.start(), "PROBE_BUSY");
         assert.strictEqual(managed.calls.length, 0);
 
         host.debugLaunch.lifecycle.pending = false;
@@ -1987,7 +1970,7 @@ function makeController(host, options = {}) {
             controller._ownSession = wrapper;
             controller._lease = host._probeCoordinator.acquire("rtt");
             controller.state = "running";
-            await assert.rejects(controller.stop(), { code: "PROBE_EXIT_UNCONFIRMED" });
+            await rejectsCode(controller.stop(), "PROBE_EXIT_UNCONFIRMED");
             assert.strictEqual(controller.state, "stop-failed");
             assert.strictEqual(host._probeCoordinator.isActive("rtt"), true);
             assert.strictEqual(controller._ownSession, wrapper);
@@ -2114,7 +2097,7 @@ function makeController(host, options = {}) {
                 close: async () => {}
             }
         });
-        await assert.rejects(controller.start(), { code: "RTT_DEFMT_ELF_REQUIRED" });
+        await rejectsCode(controller.start(), "RTT_DEFMT_ELF_REQUIRED");
         assert.strictEqual(controller.state, "stopped");
         assert.strictEqual(controller.error.code, "RTT_DEFMT_ELF_REQUIRED");
     });

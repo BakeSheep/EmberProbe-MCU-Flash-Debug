@@ -3,6 +3,7 @@
 const { scenario } = require("./helpers/scenario");
 
 const assert = require("assert");
+const { assertFields } = require("./helpers/assertions");
 const {
     buildChipInfoCommands,
     decodeCpuid,
@@ -32,10 +33,7 @@ const { createChipParser } = require("../src/chip/parser");
 
 // SCB CPUID 0x410FC241 -> Cortex-M4 r0p1 (ARM)
 const m4 = decodeCpuid(0x410fc241);
-assert.strictEqual(m4.core, "Cortex-M4");
-assert.strictEqual(m4.revision, "r0p1");
-assert.strictEqual(m4.implementer, "ARM");
-assert.strictEqual(m4.raw, "0x410FC241");
+assertFields(m4, { core: "Cortex-M4", revision: "r0p1", implementer: "ARM", raw: "0x410FC241" });
 
 // Common Cortex-M part numbers (bits[15:4])
 assert.strictEqual(decodeCpuid(0x410cc200).core, "Cortex-M0");
@@ -76,11 +74,9 @@ assert.strictEqual(formatUid([0x00360026, 0x32355114, 0x20393443]), "0x003600263
 
 // splitIdcode: STM32 DBGMCU_IDCODE split into DEV_ID / REV_ID
 const id = splitIdcode(0x10076413);
-assert.strictEqual(id.deviceId, "0x413");
-assert.strictEqual(id.revId, "0x1007");
+assertFields(id, { deviceId: "0x413", revId: "0x1007" });
 const idBare = splitIdcode("0x450");
-assert.strictEqual(idBare.deviceId, "0x450");
-assert.strictEqual(idBare.revId, "");
+assertFields(idBare, { deviceId: "0x450", revId: "" });
 assert.strictEqual(splitIdcode(""), null);
 assert.strictEqual(splitIdcode("not-a-device-id"), null);
 assert.strictEqual(splitIdcode("0x450 trailing"), null);
@@ -128,19 +124,14 @@ assert.strictEqual(normalizeFlashSize("1024 kbytes"), "1024 KiB");
 const CIDR_OK = [0x0d, 0x10, 0x05, 0xb1];
 // Genuine STM32F407: designer ST (bank 0, 0x20), part number = DEV_ID 0x413 (OpenOCD shows Peripheral ID 0x00000A0413)
 const stRom = decodeRomPidr([0x13, 0x04, 0x0a, 0x00], [0x00, 0, 0, 0], CIDR_OK);
-assert.strictEqual(stRom.key, "0:0x20");
-assert.strictEqual(stRom.designer, "STMicroelectronics");
-assert.strictEqual(stRom.part, "0x413");
+assertFields(stRom, { key: "0:0x20", designer: "STMicroelectronics", part: "0x413" });
 // Arm default ROM table (common on compatible chips such as GD32/CH32): designer Arm (bank 4, 0x3B), Cortex-M3 ROM part
 // number 0x4C3
 const armRom = decodeRomPidr([0xc3, 0xb4, 0x0b, 0x00], [0x04, 0, 0, 0], CIDR_OK);
-assert.strictEqual(armRom.key, "4:0x3b");
-assert.strictEqual(armRom.designer, "Arm");
-assert.strictEqual(armRom.part, "0x4C3");
+assertFields(armRom, { key: "4:0x3b", designer: "Arm", part: "0x4C3" });
 // Geehy (Zhuhai Geehy, part of Apex): bank 11, 0x23
 const geehyRom = decodeRomPidr([0x13, 0x34, 0x0a, 0x00], [0x0b, 0, 0, 0], CIDR_OK);
-assert.strictEqual(geehyRom.key, "11:0x23");
-assert.strictEqual(geehyRom.designer, "Apex Microelectronics (Geehy)");
+assertFields(geehyRom, { key: "11:0x23", designer: "Apex Microelectronics (Geehy)" });
 // Invalid CIDR preamble (bus error or noise) -> null; no JEDEC code (PIDR2 bit3 = 0) -> null
 assert.strictEqual(decodeRomPidr([0x13, 0x04, 0x0a, 0x00], [0x00, 0, 0, 0], [0, 0, 0, 0]), null);
 assert.strictEqual(decodeRomPidr([0x13, 0x04, 0x02, 0x00], [0x00, 0, 0, 0], CIDR_OK), null);
@@ -150,8 +141,7 @@ assert.strictEqual(decodeRomPidr(null, null, CIDR_OK), null);
 assert.strictEqual(assessAuthenticity("STM32F4x", "0:0x20").authenticity, "genuine");
 const apm = assessAuthenticity("STM32F4x", "11:0x23");
 assert.strictEqual(apm.authenticity, "compatible");
-assert.strictEqual(apm.compatBrand, "Geehy APM32");
-assert.strictEqual(apm.compatVendor, "Apex Microelectronics (Geehy)");
+assertFields(apm, { compatBrand: "Geehy APM32", compatVendor: "Apex Microelectronics (Geehy)" });
 const gd = assessAuthenticity("STM32F1x", "7:0x51");
 assert.strictEqual(gd.compatBrand, "GigaDevice GD32");
 // The Arm core's own ROM table (also read on genuine ST M7/M33 parts) must not mark a chip as compatible
@@ -213,8 +203,7 @@ assert.ok(!apmCommands.includes("mdw 0x1fff7a10"));
 const apmParser = createChipParser("geehy/apm32f4x.cfg");
 apmParser.handleLine("0xe0042000: 10076413");
 const apmInfo = apmParser.finish(0);
-assert.strictEqual(apmInfo.series, "APM32F4X");
-assert.strictEqual(apmInfo.deviceId, "0x413");
+assertFields(apmInfo, { series: "APM32F4X", deviceId: "0x413" });
 
 // CPUID part numbers: M55/M85/M52/M35P as in OpenOCD's cortex_m.h
 assert.strictEqual(decodeCpuid(0x410fd220).core, "Cortex-M55");
@@ -260,9 +249,7 @@ function parseChip(target, lines) {
 }
 // H723 under the wrong stm32g0x target: DEV_ID 0x483 corrects it to H7 with a matching core
 const h723 = parseChip("stm32g0x.cfg", ["0xe000ed00: 411fc272", "0x40015800: 10016483"]);
-assert.strictEqual(h723.core, "Cortex-M7");
-assert.strictEqual(h723.series, "STM32H7x");
-assert.strictEqual(h723.coreMismatch, "");
+assertFields(h723, { core: "Cortex-M7", series: "STM32H7x", coreMismatch: "" });
 // C031 under the wrong stm32g0x target: DEV_ID 0x453 at the same DBGMCU address corrects it to C0 and reads its flash
 // size/UID addresses
 const c031 = parseChip("stm32g0x.cfg", [
@@ -272,36 +259,28 @@ const c031 = parseChip("stm32g0x.cfg", [
     "0x1fff75e0: 00000040",
     "0x1fff7550: 00290041 4b4b5009 20363343"
 ]);
-assert.strictEqual(c031.series, "STM32C0x");
-assert.strictEqual(c031.coreMismatch, "");
-assert.strictEqual(c031.flashSize, "32 KiB");
+assertFields(c031, { series: "STM32C0x", coreMismatch: "", flashSize: "32 KiB" });
 assert.strictEqual(c031.uid, "0x00290041" + "4B4B5009" + "20363343");
 // C5 (M33): CPU-side DBGMCU and flash size at 0x08FFF80C
 const c562 = parseChip("stm32c5x.cfg", ["0xe000ed00: 410fd213", "0x44024000: 1000644e", "0x08fff80c: 00000200"]);
-assert.strictEqual(c562.series, "STM32C5x");
-assert.strictEqual(c562.coreMismatch, "");
-assert.strictEqual(c562.flashSize, "512 KiB");
+assertFields(c562, { series: "STM32C5x", coreMismatch: "", flashSize: "512 KiB" });
 assert.match(buildChipInfoCommands("stm32c5x.cfg").join("\n"), /mdw 0x44024000\].*mdw 0x8fff80c\].*mdw 0x8fff800 3\]/);
 // F100 (M3) DEV_ID 0x420 belongs to F1, not F0
 const f100 = parseChip("stm32f1x.cfg", ["0xe000ed00: 411fc231", "0xe0042000: 10016420"]);
-assert.strictEqual(f100.series, "STM32F1x");
-assert.strictEqual(f100.coreMismatch, "");
+assertFields(f100, { series: "STM32F1x", coreMismatch: "" });
 // Core conflicts with the DEV_ID family: the series is not rewritten and the mismatch is explained
 const clash = parseChip("stm32f4x.cfg", ["0xe000ed00: 410fc241", "0xe0042000: 10006460"]);
-assert.strictEqual(clash.series, "STM32F4x");
-assert.strictEqual(clash.coreMismatch, "Cortex-M4 ≠ STM32G0x (DEV_ID 0x460)");
+assertFields(clash, { series: "STM32F4x", coreMismatch: "Cortex-M4 ≠ STM32G0x (DEV_ID 0x460)" });
 // Without DEV_ID the core is checked against the target series
 const wrongTarget = parseChip("stm32f1x.cfg", ["0xe000ed00: 410cc601"]);
 assert.strictEqual(wrongTarget.coreMismatch, "Cortex-M0+ ≠ STM32F1x");
 // M35P in OpenOCD's "processor detected" line must not be truncated
 const m35p = parseChip("stm32f1x.cfg", ["Info : [x.cpu] Cortex-M35P r1p0 processor detected"]);
-assert.strictEqual(m35p.core, "Cortex-M35P");
-assert.strictEqual(m35p.coreRevision, "r1p0");
+assertFields(m35p, { core: "Cortex-M35P", coreRevision: "r1p0" });
 // Families whose addresses are not in the table (L5, ...) must not fall back to flash size/UID from other families'
 // addresses
 const l5 = parseChip("stm32l5x.cfg", ["0xe000ed00: 410fd214", "0xe0042000: 10006472", "0x1fff7a22: 00000400"]);
-assert.strictEqual(l5.series, "STM32L5x");
-assert.strictEqual(l5.flashSize, "");
+assertFields(l5, { series: "STM32L5x", flashSize: "" });
 
 scenario("Report Artery PID and keep GD32 family, capacity and UID with the STM32 Flash driver", () => {
     const artery = "artery/at32f4x.cfg";
@@ -320,9 +299,7 @@ scenario("Report Artery PID and keep GD32 family, capacity and UID with the STM3
     gd32.handleLine("0x1ffff7ac: 00112233 44556677 8899aabb");
     gd32.handleLine("Info : flash \'stm32f1x\' found at 0x08000000");
     const info = gd32.finish(0);
-    assert.strictEqual(info.series, "GD32F3X0");
-    assert.strictEqual(info.flashSize, "128 KiB");
-    assert.strictEqual(info.uid, "0x00112233445566778899AABB");
+    assertFields(info, { series: "GD32F3X0", flashSize: "128 KiB", uid: "0x00112233445566778899AABB" });
 });
 
 scenario("Report fresh unknown H7 target state and polling diagnostics", () => {
@@ -331,8 +308,7 @@ scenario("Report fresh unknown H7 target state and polling diagnostics", () => {
     parser.handleLine("EP_KV state unknown");
     parser.handleLine("EP_KV stateError target polling failed");
     const info = parser.finish(0);
-    assert.strictEqual(info.targetState, "unknown");
-    assert.strictEqual(info.stateError, "target polling failed");
+    assertFields(info, { targetState: "unknown", stateError: "target polling failed" });
 });
 
 console.log("Chip info tests passed");

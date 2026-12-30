@@ -1,5 +1,6 @@
 "use strict";
 const assert = require("assert");
+const { assertColumn, assertFields, rejectsCode, throwsCode } = require("./helpers/assertions");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -38,8 +39,7 @@ const { readPlan, writePlan, decodeSample } = require("../src/services/agentPlan
     assert.strictEqual(JSON.stringify(f.layout), before, "bounded root remains unchanged");
     const leaf = leaves(gain)[0];
     assert.strictEqual(leaf.address, f.symbol.address + 12 + 16 + 20 + 4);
-    assert.strictEqual(leaf.type, "f32");
-    assert.strictEqual(leaf.layoutExpanded, true);
+    assertFields(leaf, { type: "f32", layoutExpanded: true });
     assert.deepStrictEqual(leaves("axes[1].a.b.gain"), [], "array elements have independent expansion maps");
     const watches = normalizeWatchList([{ name: gain, address: 1, type: "u8" }, { name: "axes" }], [f.symbol]);
     assert.strictEqual(watches[0].address, leaf.address, "ignore caller-supplied addresses/types");
@@ -191,10 +191,7 @@ const { readPlan, writePlan, decodeSample } = require("../src/services/agentPlan
     });
     await sparse.service.expandSymbolLayout("axes", "axes.large[999999]", handle(), 7);
     const sparseLeaves = elf.expandCompositeLeaves(sparse.symbol, sparse.symbol.compositeLayout);
-    assert.deepStrictEqual(
-        sparseLeaves.map((entry) => entry.path),
-        ["axes.large[999999].value", "axes.healthy"]
-    );
+    assertColumn(sparseLeaves, "path", ["axes.large[999999].value", "axes.healthy"]);
     assert.strictEqual(sparseLeaves[0].address, sparse.symbol.address + 999999 * 4);
     const sparseTree = elf.decodeComposite(
         Buffer.alloc(sparse.symbol.size),
@@ -229,15 +226,17 @@ const { readPlan, writePlan, decodeSample } = require("../src/services/agentPlan
         const denied = authorization.authorize(valid, {});
         const changed = write(3);
         changed.connection = valid.connection;
-        assert.throws(() => authorization.authorize(changed, { confirmationId: denied.response.confirmationId }), {
-            code: "WRITE_CONFIRMATION_INVALID"
-        });
+        throwsCode(
+            () => authorization.authorize(changed, { confirmationId: denied.response.confirmationId }),
+            "WRITE_CONFIRMATION_INVALID"
+        );
         assert.notStrictEqual(fingerprintWritePlan(valid), fingerprintWritePlan(write(3)));
-        assert.throws(() => writePlan([{ name: "axes[1].a.b.gain", value: 2 }], () => provider.readElfSymbols()), {
-            code: "INVALID_VARIABLE_PATH"
-        });
+        throwsCode(
+            () => writePlan([{ name: "axes[1].a.b.gain", value: 2 }], () => provider.readElfSymbols()),
+            "INVALID_VARIABLE_PATH"
+        );
         f.sublayout.isConst = true;
-        assert.throws(() => write(2), { code: "WRITE_NOT_ALLOWED" });
+        throwsCode(() => write(2), "WRITE_NOT_ALLOWED");
         delete f.sublayout.isConst;
         f.symbol.runtimeLayout = { root: 0, types: [] };
         assert.strictEqual(
@@ -247,7 +246,7 @@ const { readPlan, writePlan, decodeSample } = require("../src/services/agentPlan
         );
         const userTypeName = f.sublayout.typeName;
         f.sublayout.typeName = "class std::array<float, 4>";
-        assert.throws(() => write(2), { code: "WRITE_NOT_ALLOWED" }, "members inside std:: objects stay read-only");
+        throwsCode(() => write(2), "WRITE_NOT_ALLOWED", "members inside std:: objects stay read-only");
         f.sublayout.typeName = userTypeName;
         delete f.symbol.runtimeLayout;
 
@@ -353,9 +352,7 @@ const { readPlan, writePlan, decodeSample } = require("../src/services/agentPlan
     });
     for (let i = 0; i < MAX_LAYOUT_EXPANSIONS; i++)
         await capped.service.expandSymbolLayout("axes", "axes.f" + i, handle(), 7);
-    await assert.rejects(capped.service.expandSymbolLayout("axes", "axes.f32", handle(), 7), {
-        code: "LAYOUT_EXPANSION_LIMIT"
-    });
+    await rejectsCode(capped.service.expandSymbolLayout("axes", "axes.f32", handle(), 7), "LAYOUT_EXPANSION_LIMIT");
     await capped.service.expandSymbolLayout("axes", "axes.f0", handle(), 7);
     capped.service.invalidate();
     assert.strictEqual(Object.keys(capped.symbol.layoutExpansions).length, 0);
@@ -372,9 +369,7 @@ const { readPlan, writePlan, decodeSample } = require("../src/services/agentPlan
     metadata.service.expandLayout = async () => big;
     await metadata.service.expandSymbolLayout("axes", "axes.f0", handle(), 7);
     await metadata.service.expandSymbolLayout("axes", "axes.f1", handle(), 7);
-    await assert.rejects(metadata.service.expandSymbolLayout("axes", "axes.f2", handle(), 7), {
-        code: "LAYOUT_EXPANSION_LIMIT"
-    });
+    await rejectsCode(metadata.service.expandSymbolLayout("axes", "axes.f2", handle(), 7), "LAYOUT_EXPANSION_LIMIT");
     assert(metadata.service.symbolExpansionBytes.get("axes") <= MAX_LAYOUT_EXPANSION_BYTES);
     console.log("Detached layout address, read/watch/decode, recursive budgets and typed write tests passed");
 })().catch((error) => {

@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertFields, rejectsCode } = require("./helpers/assertions");
 const crypto = require("crypto");
 const fs = require("fs");
 const os = require("os");
@@ -155,8 +156,7 @@ function createMemoryStorage() {
                 debug: { strategy: "deployThenReset" }
             });
             assert.strictEqual(serialized.id, "internal-app");
-            assert.strictEqual(serialized.bootloader.address, "0x08000000");
-            assert.strictEqual(serialized.bootloader.size, "0x00010000");
+            assertFields(serialized.bootloader, { address: "0x08000000", size: "0x00010000" });
             const original = normalizeProfile({
                 id: "custom",
                 bootloader: {
@@ -196,9 +196,7 @@ function createMemoryStorage() {
                 save(profiles);
                 assert.strictEqual((await controller.setEnabled(true)).activeProfileId, "one");
                 const pending = await controller.selectMode("external");
-                assert.strictEqual(pending.enabled, true);
-                assert.strictEqual(pending.activeProfileId, "");
-                assert.strictEqual(pending.activeMode, "external");
+                assertFields(pending, { enabled: true, activeProfileId: "", activeMode: "external" });
                 const restored = new DeploymentController(host, { vscode });
                 try {
                     assert.strictEqual((await restored.getState()).enabled, true);
@@ -217,8 +215,7 @@ function createMemoryStorage() {
                 });
                 save([profiles[0]]);
                 const stale = await controller.getState();
-                assert.strictEqual(stale.activeProfileId, "");
-                assert.strictEqual(stale.error, "deployment.profileMissing");
+                assertFields(stale, { activeProfileId: "", error: "deployment.profileMissing" });
                 await assert.rejects(controller.preflightForFlash(facet), { i18nKey: "deployment.profileMissing" });
                 await assert.rejects(controller.resolveDebugLaunch({}, folder), {
                     i18nKey: "deployment.profileMissing"
@@ -332,9 +329,7 @@ function createMemoryStorage() {
                     assert.strictEqual(app.totalBytes, 20);
                     assert.match(app.images[0].sha256, /^[a-f0-9]{64}$/);
                     const full = await route({ profile: "alt", scope: "all" });
-                    assert.strictEqual(full.totalBytes, 28);
-                    assert.strictEqual(full.includeBootloader, true);
-                    assert.strictEqual(full.protectedBoot, null);
+                    assertFields(full, { totalBytes: 28, includeBootloader: true, protectedBoot: null });
                     assert.ok(!JSON.stringify(full).includes(ws));
                     assert.strictEqual((await route()).includeBootloader, false);
                     for (const bad of [null, { profile: "../bad" }, { scope: "bad" }, { root: "/tmp" }])
@@ -643,12 +638,10 @@ function createMemoryStorage() {
 
                     // Mode slider switches cleanly to external profile and computes .stldr Flash occupancy.
                     const ext = await controller.selectMode("external");
-                    assert.strictEqual(ext.activeProfileId, "ext-1");
-                    assert.strictEqual(ext.activeMode, "external");
+                    assertFields(ext, { activeProfileId: "ext-1", activeMode: "external" });
                     assert.strictEqual(ext.storageBars.length, 2);
                     assert.strictEqual(ext.storageBars[1].id, "externalFlash");
-                    assert.strictEqual(ext.storageBars[1].addressRange, "0x70000000–0x71FFFFFF");
-                    assert.strictEqual(ext.storageBars[1].capacityText, "32 MiB");
+                    assertFields(ext.storageBars[1], { addressRange: "0x70000000–0x71FFFFFF", capacityText: "32 MiB" });
 
                     const selected = { probe: "stlink.cfg", probeSerial: "A", deviceId: "device" };
                     host._chipInfoService = {
@@ -677,8 +670,7 @@ function createMemoryStorage() {
                     assert.strictEqual(off.storageBars.length, 0);
 
                     const backOn = await controller.setEnabled(true);
-                    assert.strictEqual(backOn.activeProfileId, "ext-1");
-                    assert.strictEqual(backOn.activeMode, "external");
+                    assertFields(backOn, { activeProfileId: "ext-1", activeMode: "external" });
 
                     // Real BackendRouter capability gating: probe-rs allows internal flashDeployment, blocks externalFlash.
                     const { BackendRouter } = require("../src/backends/router");
@@ -710,9 +702,9 @@ function createMemoryStorage() {
 
                     // Near-DAP rejects internal flashDeployment via SPI capability check.
                     backendCfg.backend = "near-dap";
-                    await assert.rejects(
+                    await rejectsCode(
                         () => controller.preflightForFlash(host._backendRouter.resolveFacet("flash").facet),
-                        (err) => err.code === "BACKEND_UNSUPPORTED"
+                        "BACKEND_UNSUPPORTED"
                     );
                 } finally {
                     controller.dispose();
@@ -814,8 +806,7 @@ function createMemoryStorage() {
                     { request: "launch", postDownloadReset: false, entryBreakpointType: "hardware" },
                     { uri: { fsPath: ws } }
                 );
-                assert.strictEqual(validCfg.postDownloadReset, false);
-                assert.strictEqual(validCfg.entryBreakpointType, "hardware");
+                assertFields(validCfg, { postDownloadReset: false, entryBreakpointType: "hardware" });
                 assert.throws(() =>
                     validateDebugConfiguration({ request: "launch", postDownloadReset: "yes" }, { uri: { fsPath: ws } })
                 );
@@ -929,8 +920,7 @@ function createMemoryStorage() {
                     writeLoadableElf(ramElf, [{ address: 0x08000000, data: payload }]);
                     await assert.rejects(debugImages.download(), { i18nKey: "deployment.changed" });
                     assert.deepStrictEqual(commands, []);
-                    assert.strictEqual(resolved.postDownloadReset, false);
-                    assert.strictEqual(resolved.entryBreakpointType, "hardware");
+                    assertFields(resolved, { postDownloadReset: false, entryBreakpointType: "hardware" });
                     assert.deepStrictEqual(resolved.postLaunchCommands, [
                         "set *(uint32_t*)0xE000ED08 = 0x24000000",
                         "set $sp = *(uint32_t*)(0x24000000)",
@@ -960,8 +950,7 @@ function createMemoryStorage() {
                 });
                 const saved = record.saved();
                 assert.strictEqual(saved.sha256, symSha);
-                assert.strictEqual(saved.deployment.profileId, "dual");
-                assert.strictEqual(saved.deployment.digest, digest);
+                assertFields(saved.deployment, { profileId: "dual", digest });
                 assert.strictEqual(record.check({ sha256: symSha }).status, "match");
 
                 await record.recordDeployment({ plan: { profile: { id: "bin-only" }, digest, symbols: null } });

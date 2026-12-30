@@ -2,6 +2,7 @@
 // "Sample expanded pointer parts only": runtime objects read only the composites their waveform
 // view opened, record those scalars as silent history, and read/record everything when off.
 const assert = require("assert");
+const { assertColumn, assertFields, rejectsCode, throwsCode } = require("./helpers/assertions");
 const elf = require("../src/elfSymbols");
 const { RuntimeObjectReader } = require("../src/services/runtimeObjectReader");
 const {
@@ -89,27 +90,23 @@ const member = (tree, name) => tree.members.find((entry) => entry.name === name)
         "g.node.value": ["", ".inner"]
     });
     for (const bad of [null, [], { g: "x" }, { g: ["inner"] }, { g: [1] }, { "": [] }])
-        assert.throws(() => normalizeRuntimeExpansions(bad), { code: "INVALID_ARGUMENT" });
-    assert.throws(
+        throwsCode(() => normalizeRuntimeExpansions(bad), "INVALID_ARGUMENT");
+    throwsCode(
         () =>
             normalizeRuntimeExpansions({
                 g: Array.from({ length: MAX_RUNTIME_EXPANSION_PATHS + 1 }, (_, i) => `[${i}]`)
             }),
-        { code: "INVALID_ARGUMENT" }
+        "INVALID_ARGUMENT"
     );
 
     const pointee = pointerDerefEntry("g.node", symbol);
-    assert.strictEqual(pointee.name, "g.node.value");
-    assert.strictEqual(pointee.runtimeStaticPointers, true);
+    assertFields(pointee, { name: "g.node.value", runtimeStaticPointers: true });
 
     // Whole object when no expansions are given (setting off, sidebar).
     const whole = reader(pointee);
     const full = await whole.sample();
     assert.strictEqual(member(member(full, "inner"), "y").value, 2);
-    assert.deepStrictEqual(
-        member(full, "arr").elements.map((element) => element.value),
-        [10, 20, 30]
-    );
+    assertColumn(member(full, "arr").elements, "value", [10, 20, 30]);
     assert.strictEqual(member(full, "next").value, base + 96, "nested raw pointers stay addresses");
 
     // Expanded-only: scalars of the opened root are read, closed composites are not.
@@ -148,13 +145,19 @@ const member = (tree, name) => tree.members.find((entry) => entry.name === name)
     assert.strictEqual(member(member(await reader(chased).sample(), "next"), "value").members[0].value, 100);
 
     // Recorded leaves follow the same rules on decoded trees.
-    assert.deepStrictEqual(
-        runtimeTreeLeaves(full).map((leaf) => leaf.path),
-        [".a", ".inner.x", ".inner.y", ".next", ".arr[0]", ".arr[1]", ".arr[2]"]
-    );
+    assertColumn(runtimeTreeLeaves(full), "path", [
+        ".a",
+        ".inner.x",
+        ".inner.y",
+        ".next",
+        ".arr[0]",
+        ".arr[1]",
+        ".arr[2]"
+    ]);
     const openedPaths = new Set(["", ".inner"]);
-    assert.deepStrictEqual(
-        runtimeTreeLeaves(full, (path) => openedPaths.has(path)).map((leaf) => leaf.path),
+    assertColumn(
+        runtimeTreeLeaves(full, (path) => openedPaths.has(path)),
+        "path",
         [".a", ".inner.x", ".inner.y", ".next"],
         "a view records only its opened parts even when another consumer reads more"
     );
@@ -177,11 +180,7 @@ const member = (tree, name) => tree.members.find((entry) => entry.name === name)
         ]
     );
     const plan = buildActiveReadPlan([watches], elf, [{ "g.node.value": [".arr"] }]);
-    assert.deepStrictEqual(
-        plan.map((item) => item.name),
-        ["g.node.value"],
-        "a charted member is taken from its parent's tree"
-    );
+    assertColumn(plan, "name", ["g.node.value"], "a charted member is taken from its parent's tree");
     assert.deepStrictEqual(plan[0].runtimeExpanded, ["", ".arr", ".inner", ".inner.x"]);
     assert.strictEqual(buildActiveReadPlan([watches], elf)[0].runtimeExpanded, undefined, "off reads everything");
     assert.strictEqual(
@@ -296,13 +295,13 @@ const member = (tree, name) => tree.members.find((entry) => entry.name === name)
     assert.strictEqual(refreshes, 1);
     await p._sampling.setPointerExpandedOnly(true);
     assert.strictEqual(refreshes, 1, "an unchanged mode keeps the plan");
-    await assert.rejects(p._sampling.setPointerExpandedOnly("yes"), { code: "INVALID_PARAMS" });
+    await rejectsCode(p._sampling.setPointerExpandedOnly("yes"), "INVALID_PARAMS");
     await p._saveRuntimeExpansions("w", { "g.node.value": [".arr", ""] });
     assert.deepStrictEqual(state.get("liveWatch.runtimeExpansions").w, { "g.node.value": ["", ".arr"] });
     assert.strictEqual(refreshes, 2);
     await p._saveRuntimeExpansions("w", { "g.node.value": ["", ".arr"] });
     assert.strictEqual(refreshes, 2, "unchanged expansions keep the plan");
-    await assert.rejects(p._saveRuntimeExpansions("w", { "g.node.value": ["arr"] }), { code: "INVALID_ARGUMENT" });
+    await rejectsCode(p._saveRuntimeExpansions("w", { "g.node.value": ["arr"] }), "INVALID_ARGUMENT");
     await p._sampling.setPointerExpandedOnly(false);
     assert.deepStrictEqual(p._sampling.panelRuntimeExpansions("w"), null);
     await p._saveRuntimeExpansions("w", { "g.node.value": [""] });
@@ -359,10 +358,7 @@ const member = (tree, name) => tree.members.find((entry) => entry.name === name)
         const tree = { name: "cfg", address: base, size: 4, isComposite: true, compositeLayout: layout };
         const member = { name: "cfg.gain", address: base, size: 4, type: "u32" };
         const scalar = { name: "tick", address: base + 8, size: 4, type: "u32" };
-        assert.deepStrictEqual(
-            openWatchItems([tree, member, scalar], { cfg: [], "cfg.gain": [] }).map((item) => item.name),
-            ["tick"]
-        );
+        assertColumn(openWatchItems([tree, member, scalar], { cfg: [], "cfg.gain": [] }), "name", ["tick"]);
         assert.strictEqual(openWatchItems([tree], {}).length, 1, "entries the view has not named are read");
         assert.strictEqual(openWatchItems([tree], { cfg: [".a"] }).length, 0, "a closed root hides opened children");
 
@@ -385,10 +381,7 @@ const member = (tree, name) => tree.members.find((entry) => entry.name === name)
         // The closed sidebar tree does not stop a chart watching the same variable.
         host._livePanels = new Map([[1, { watchKey: "chart" }]]);
         watched.chart = [tree];
-        assert.deepStrictEqual(
-            host._sampling.activeReadPlan().map((item) => item.name),
-            ["cfg"]
-        );
+        assertColumn(host._sampling.activeReadPlan(), "name", ["cfg"]);
         assert.strictEqual(host._sampling.consumerTypes().sidebar.has("cfg"), false);
         host._livePanels = new Map();
         watched.chart = [];

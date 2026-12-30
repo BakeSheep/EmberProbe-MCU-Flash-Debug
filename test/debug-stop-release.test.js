@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertFields, rejectsCode } = require("./helpers/assertions");
 const { scenario } = require("./helpers/scenario");
 const { loadProvider } = require("./helpers/load-provider");
 const { DebugLifecycle } = require("../src/services/debugLifecycle");
@@ -112,9 +113,9 @@ function track(promise) {
         // busy checks even though VS Code still reports the stopped session as active.
         p._context = { workspaceState: { get: () => undefined } };
         p._probeConnectionService = { resolveProbe: async () => null };
-        await assert.rejects(
+        await rejectsCode(
             p._agentOps.withProbe(async () => "read"),
-            (error) => error.code === "CONFIG_INCOMPLETE"
+            "CONFIG_INCOMPLETE"
         );
         assert.strictEqual(coordinator.anyActive(), false, "the Agent read lease was released");
 
@@ -153,8 +154,8 @@ function track(promise) {
                 code: "DEBUG_SERVER_STOP_FAILED"
             })
         );
-        await assert.rejects(stopping, (error) => error.code === "DEBUG_SERVER_STOP_FAILED");
-        await assert.rejects(terminating, (error) => error.code === "DEBUG_SERVER_STOP_FAILED");
+        await rejectsCode(stopping, "DEBUG_SERVER_STOP_FAILED");
+        await rejectsCode(terminating, "DEBUG_SERVER_STOP_FAILED");
         assert.strictEqual(coordinator.isActive("debugServer"), true, "an unconfirmed exit keeps the probe owned");
         assert.strictEqual(p.debugLaunch.managedServer, server, "the server stays reachable for a retry");
         assert.strictEqual(restored(), 0);
@@ -179,7 +180,7 @@ function track(promise) {
             const failedRetry = p.debugLaunch.prepareProbe({ uri: {} });
             await ticks();
             finishStop().reject(Object.assign(new Error("unconfirmed"), { code: "DEBUG_SERVER_STOP_FAILED" }));
-            await assert.rejects(failedRetry, (error) => error.code === "DEBUG_SERVER_STOP_FAILED");
+            await rejectsCode(failedRetry, "DEBUG_SERVER_STOP_FAILED");
             assert.strictEqual(p.debugLaunch.managedServer, server);
             assert.strictEqual(coordinator.isActive("debugServer"), true);
 
@@ -197,7 +198,7 @@ function track(promise) {
         const { p, server } = setup();
         p._connectedProbes.assertDriverIdle = () => {};
         server.state = "ready";
-        await assert.rejects(p.debugLaunch.prepareProbe({ uri: {} }), (error) => error.code === "PROBE_BUSY");
+        await rejectsCode(p.debugLaunch.prepareProbe({ uri: {} }), "PROBE_BUSY");
         assert.strictEqual(server.stops, 0);
     });
 
@@ -251,8 +252,7 @@ function track(promise) {
                 }
             );
             await wrapper.start();
-            assert.strictEqual(wrapper.ready, true);
-            assert.strictEqual(wrapper.state, "ready");
+            assertFields(wrapper, { ready: true, state: "ready" });
 
             // Concurrent stop() shares one in-flight attempt and both reject with PROBE_EXIT_UNCONFIRMED.
             releaseStop = () => {};
@@ -261,22 +261,21 @@ function track(promise) {
             await ticks(2);
             releaseStop();
             releaseStop = null;
-            await assert.rejects(s1, { code: "PROBE_EXIT_UNCONFIRMED" });
-            await assert.rejects(s2, { code: "PROBE_EXIT_UNCONFIRMED" });
+            await rejectsCode(s1, "PROBE_EXIT_UNCONFIRMED");
+            await rejectsCode(s2, "PROBE_EXIT_UNCONFIRMED");
             assert.strictEqual(innerStopAttempts, 1);
             assert.strictEqual(endpointCloseAttempts, 1);
-            assert.strictEqual(wrapper.state, "stop-failed");
-            assert.strictEqual(wrapper.stopped, false);
+            assertFields(wrapper, { state: "stop-failed", stopped: false });
 
             // Second retry while both still fail retries BOTH and still rejects PROBE_EXIT_UNCONFIRMED.
-            await assert.rejects(wrapper.stop(), { code: "PROBE_EXIT_UNCONFIRMED" });
+            await rejectsCode(wrapper.stop(), "PROBE_EXIT_UNCONFIRMED");
             assert.strictEqual(innerStopAttempts, 2);
             assert.strictEqual(endpointCloseAttempts, 2);
             assert.strictEqual(wrapper.state, "stop-failed");
 
             // Partial cleanup: inner succeeds (attempt 3), endpoint still fails (attempt 3).
             innerOk = true;
-            await assert.rejects(wrapper.stop(), { code: "PROBE_EXIT_UNCONFIRMED" });
+            await rejectsCode(wrapper.stop(), "PROBE_EXIT_UNCONFIRMED");
             assert.strictEqual(innerStopAttempts, 3);
             assert.strictEqual(endpointCloseAttempts, 3);
             assert.strictEqual(wrapper.state, "stop-failed");
@@ -284,11 +283,10 @@ function track(promise) {
             // Final retry: inner is ALREADY closed so ONLY endpoint.close() runs (attempt 4); inner stays at 3!
             endpointOk = true;
             assert.strictEqual(await wrapper.stop(), true);
-            await assert.rejects(wrapper.start(), { code: "BRIDGE_SESSION_STOPPED" });
+            await rejectsCode(wrapper.start(), "BRIDGE_SESSION_STOPPED");
             assert.strictEqual(innerStopAttempts, 3, "already-closed inner must not be stopped again");
             assert.strictEqual(endpointCloseAttempts, 4);
-            assert.strictEqual(wrapper.state, "stopped");
-            assert.strictEqual(wrapper.stopped, true);
+            assertFields(wrapper, { state: "stopped", stopped: true });
 
             // 2. B5: Stopping during pending openEndpoint prevents createInner/inner.start and closes the late endpoint.
             let resolveLateOpen;
@@ -330,8 +328,7 @@ function track(promise) {
             assert.strictEqual(lateInnerCreates, 0);
             assert.strictEqual(lateInnerStarts, 0);
             assert.strictEqual(lateClosed, 1);
-            assert.strictEqual(lateWrapper.ready, false);
-            assert.strictEqual(lateWrapper.stopped, true);
+            assertFields(lateWrapper, { ready: false, stopped: true });
 
             // 3. Constructor failure in createInner closes the already-opened endpoint.
             let ctorEndpointCloses = 0;
@@ -408,7 +405,7 @@ function track(promise) {
                 }
             };
             p.debugLaunch.managedServer = falseServer;
-            await assert.rejects(p.debugLaunch.stopManagedServer(), { code: "PROBE_EXIT_UNCONFIRMED" });
+            await rejectsCode(p.debugLaunch.stopManagedServer(), "PROBE_EXIT_UNCONFIRMED");
             assert.strictEqual(p.debugLaunch.managedServer, falseServer);
             assert.strictEqual(coordinator.isActive("debugServer"), true);
             allowClose = true;

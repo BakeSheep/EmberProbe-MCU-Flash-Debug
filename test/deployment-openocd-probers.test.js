@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertFields, rejectsCode } = require("./helpers/assertions");
 const { execFile } = require("child_process");
 const fs = require("fs");
 const os = require("os");
@@ -161,8 +162,7 @@ async function runLiveOpenOcdGuard(executable, mockFlashListTcl, mockFlashInfoTc
                     },
                     { profile: { target: "" } }
                 );
-                assert.strictEqual(ocdId.script, "target/stm32g4x.cfg");
-                assert.strictEqual(ocdId.probeSerial, "002A001B");
+                assertFields(ocdId, { script: "target/stm32g4x.cfg", probeSerial: "002A001B" });
 
                 const prsId = prepareProbeRsDeploymentIdentity(
                     {
@@ -171,8 +171,7 @@ async function runLiveOpenOcdGuard(executable, mockFlashListTcl, mockFlashInfoTc
                     },
                     { profile: { mode: "internal" }, loader: null }
                 );
-                assert.strictEqual(prsId.target, "STM32G474RETx");
-                assert.strictEqual(prsId.probeSerial, "PRS12345");
+                assertFields(prsId, { target: "STM32G474RETx", probeSerial: "PRS12345" });
 
                 assert.throws(
                     () =>
@@ -238,8 +237,7 @@ async function runLiveOpenOcdGuard(executable, mockFlashListTcl, mockFlashInfoTc
                     },
                     () => {}
                 );
-                assert.strictEqual(capturedOptions.elf, "");
-                assert.strictEqual(capturedOptions.expectedUid, "33002d000851393238343036");
+                assertFields(capturedOptions, { elf: "", expectedUid: "33002d000851393238343036" });
                 assert.ok(capturedOptions.deploymentStaged.external);
                 assert.strictEqual(recorded.sha256, "b".repeat(64));
 
@@ -308,13 +306,13 @@ async function runLiveOpenOcdGuard(executable, mockFlashListTcl, mockFlashInfoTc
                         stop: async () => true
                     })
                 });
-                await assert.rejects(
+                await rejectsCode(
                     () =>
                         nativeSvc.withPlan(
                             { cwd: tmp, elf: elfFile, elfSha256: "d".repeat(64), expectedImageBytes: 4 },
                             async () => {}
                         ),
-                    { code: "PROBE_RS_PROTOCOL_ERROR" }
+                    "PROBE_RS_PROTOCOL_ERROR"
                 );
             }
         );

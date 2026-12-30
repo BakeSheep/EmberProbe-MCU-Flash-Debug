@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertFields, throwsCode } = require("./helpers/assertions");
 const { scenario } = require("./helpers/scenario");
 const { loadModule } = require("./helpers/load-module");
 const { compileXrDapPlan } = require("../src/xrdapPlan");
@@ -103,9 +104,7 @@ scenario("selectXrDapSessionConfig supplies settingsIdentity and writeConnection
         pcs.assertCurrent(fakeSession);
         const identity = writeConnectionIdentity(fakeSession.options);
         assert.strictEqual(identity.kind, "openocd");
-        assert.strictEqual(identity.probe, "interface/cmsis-dap.cfg");
-        assert.strictEqual(identity.target, "target/stm32h7x.cfg");
-        assert.strictEqual(identity.memoryAp, 0);
+        assertFields(identity, { probe: "interface/cmsis-dap.cfg", target: "target/stm32h7x.cfg", memoryAp: 0 });
         assert.deepStrictEqual(writeConnectionIdentity(identity), identity);
         assert.notDeepStrictEqual(writeConnectionIdentity({ ...sessionOptions, xrdapMemoryAp: 1 }), identity);
 
@@ -117,7 +116,7 @@ scenario("selectXrDapSessionConfig supplies settingsIdentity and writeConnection
         );
         connCfg = { ...connCfg, probeSerial: "", target: "target/stm32wbax.cfg" };
         const noUsb = await pcs.prepare({ sampling: true });
-        assert.throws(() => writeConnectionIdentity(noUsb), { code: "PROBE_IDENTITY_UNVERIFIED" });
+        throwsCode(() => writeConnectionIdentity(noUsb), "PROBE_IDENTITY_UNVERIFIED");
         const select = (connection) =>
             selectXrDapSessionConfig({
                 cfg,
@@ -139,13 +138,12 @@ scenario("selectXrDapSessionConfig supplies settingsIdentity and writeConnection
             const options = select(resolved);
             assert.strictEqual(options.xrdapMemoryAp, 1);
             const id = writeConnectionIdentity(options);
-            assert.strictEqual(id.selectionIdentity.kind, kind);
-            assert.strictEqual(id.selectionIdentity.endpoint, endpoint);
+            assertFields(id.selectionIdentity, { kind, endpoint });
             assert.strictEqual(canRememberWrite(options), kind === "tcp");
             if (kind === "serial") assert.notDeepStrictEqual(writeConnectionIdentity(select(resolved)), id);
             pcs.assertCurrent({ options });
             connCfg["xrdap.spec"] = "tcp:other.local:3241";
-            assert.throws(() => pcs.assertCurrent({ options }), { code: "PROBE_SESSION_STALE" });
+            throwsCode(() => pcs.assertCurrent({ options }), "PROBE_SESSION_STALE");
         }
         for (const [exitCode, marker] of [
             [0, ""],

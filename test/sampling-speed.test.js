@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertColumn, assertFields, rejectsCode } = require("./helpers/assertions");
 const path = require("path");
 const { EventEmitter } = require("events");
 const { scenario, withConnection } = require("./helpers/scenario");
@@ -261,8 +262,7 @@ async function createTunedSession({
                     const stats = session.stats();
                     assert.strictEqual(stats.adapterSpeedKhz, ceiling);
                     assert.strictEqual(stats.adaptiveSpeed.reason, "driver_clamped");
-                    assert.strictEqual(fake.adapterSpeedKhz, ceiling);
-                    assert.strictEqual(fake._reportedSpeedKhz, ceiling);
+                    assertFields(fake, { adapterSpeedKhz: ceiling, _reportedSpeedKhz: ceiling });
                 }
             );
         }
@@ -286,10 +286,7 @@ async function createTunedSession({
                         assert.strictEqual(stats.adapterSpeedKhz, khz);
                         assert.strictEqual(f.fake.adapterSpeedKhz, khz);
                         assert.strictEqual(stats.adaptiveSpeed.reason, reason);
-                        assert.deepStrictEqual(
-                            stats.adaptiveSpeed.testedSteps.map((step) => step.requestedKhz),
-                            testedSteps
-                        );
+                        assertColumn(stats.adaptiveSpeed.testedSteps, "requestedKhz", testedSteps);
                     };
                     checkClock(4000, "target_reached", [4000]);
                     assert.ok(!f.fake.commands.includes("adapter speed 8000"));
@@ -350,8 +347,7 @@ async function createTunedSession({
                     sidebarItems: [{ name: "other", address: 0x20002400, size: 64 }]
                 });
                 assert.strictEqual(f.session.primarySamplingItems, graph);
-                assert.strictEqual(f.session.ratePlan.nextGraph, nextGraph);
-                assert.strictEqual(f.session.ratePlan.graphTicks, ticks);
+                assertFields(f.session.ratePlan, { nextGraph, graphTicks: ticks });
                 f.addMonoMs(3.5);
                 await f.session._sampleTick();
                 assert.strictEqual(f.session.stats().actualHz, 200);
@@ -452,8 +448,7 @@ async function createTunedSession({
                 await withConnection(createTunedSession({ options: opts }), async (f) => {
                     await f.session.start();
                     const st = f.session.stats();
-                    assert.strictEqual(st.adaptiveSpeed.state, "disabled");
-                    assert.strictEqual(st.adaptiveSpeed.reason, reason);
+                    assertFields(st.adaptiveSpeed, { state: "disabled", reason });
                     assert.strictEqual(st.adapterSpeedKhz, expectedSpeed);
                     assert.ok(!f.fake.commands.some((c) => c.startsWith("adapter speed")));
                     assert.ok(!f.fake.commands.some((c) => /target current|0xe000ed00/i.test(c)));
@@ -602,7 +597,7 @@ async function createTunedSession({
                     assert.strictEqual(f.fake.adapterSpeedKhz, 2000);
                     assert.strictEqual(f.session.stopped, false);
                 } else {
-                    await assert.rejects(f.session.start(), { code: "SAMPLING_CLOCK_RESTORE_FAILED" });
+                    await rejectsCode(f.session.start(), "SAMPLING_CLOCK_RESTORE_FAILED");
                     assert.strictEqual(f.session.stats().adapterSpeedKhz, null);
                     assert.strictEqual(f.session.stats().adaptiveSpeed.state, "failed");
                     assert.strictEqual(f.fake.adapterSpeedKhz, 8000);
@@ -638,9 +633,7 @@ async function createTunedSession({
                 f.session._speedTuner.requestStepDown();
                 await f.session._sampleTick(true);
                 assert.strictEqual(reconnects, 1);
-                assert.strictEqual(f.session.samplingEnabled, false);
-                assert.strictEqual(f.session.connectionFailed, true);
-                assert.strictEqual(f.session.timer, null);
+                assertFields(f.session, { samplingEnabled: false, connectionFailed: true, timer: null });
                 assert.strictEqual(f.session.stats().adapterSpeedKhz, null);
                 assert.strictEqual(f.disconnects.length, 1);
                 assert.strictEqual(f.disconnects[0].code, "SAMPLING_CLOCK_RECONNECT_FAILED");
@@ -682,8 +675,7 @@ async function createTunedSession({
         port.emit("message", { id: 1, method: "stats", args: [] });
         await new Promise((resolve) => setImmediate(resolve));
         const statsMsg = messages.find((m) => m.id === 1);
-        assert.strictEqual(statsMsg.result.adaptiveSpeed.state, "disabled");
-        assert.strictEqual(statsMsg.result.adaptiveSpeed.reason, "disabled");
+        assertFields(statsMsg.result.adaptiveSpeed, { state: "disabled", reason: "disabled" });
         await workerInnerSession.stop();
         port.emit("close");
 
@@ -814,13 +806,9 @@ async function createTunedSession({
                 assert.ok(!option.textContent.includes("1000 kHz") && !option.textContent.includes("MHz"));
                 assert.ok(slider.classList.contains("write-slider"));
                 assert.strictEqual(doc.getElementById("chartSettings").nextElementSibling, null);
-                assert.strictEqual(slider.min, "1000");
-                assert.strictEqual(slider.max, "50000");
-                assert.strictEqual(slider.step, "1000");
-                assert.strictEqual(autoSwitch.checked, true);
-                assert.strictEqual(autoSwitch.disabled, false);
-                assert.strictEqual(slider.disabled, true);
-                assert.strictEqual(slider.hidden, false);
+                assertFields(slider, { min: "1000", max: "50000", step: "1000" });
+                assertFields(autoSwitch, { checked: true, disabled: false });
+                assertFields(slider, { disabled: true, hidden: false });
 
                 assert.strictEqual(value.textContent, lang === "zh" ? "待采样" : "Pending");
 
@@ -880,8 +868,7 @@ async function createTunedSession({
                     speedKhz: 8000,
                     panelId: 4
                 });
-                assert.strictEqual(slider.disabled, false);
-                assert.strictEqual(slider.hidden, false);
+                assertFields(slider, { disabled: false, hidden: false });
 
                 // Drag preview updates readout on `input` and commits once on `change`; interaction keeps popup open.
                 const sentBefore = view.messages.length;
@@ -901,8 +888,7 @@ async function createTunedSession({
                 // Turning adaptive back on re-disables the slider cleanly.
                 autoSwitch.checked = true;
                 autoSwitch.dispatchEvent(new view.window.Event("change"));
-                assert.strictEqual(slider.disabled, true);
-                assert.strictEqual(slider.hidden, false);
+                assertFields(slider, { disabled: true, hidden: false });
                 assert.deepStrictEqual(view.messages.at(-1), {
                     type: "setSamplingSpeed",
                     adaptive: true,

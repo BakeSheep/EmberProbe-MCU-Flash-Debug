@@ -4,6 +4,7 @@
 const { scenario } = require("./helpers/scenario");
 
 const assert = require("assert");
+const { assertFields, throwsCode } = require("./helpers/assertions");
 const crypto = require("crypto");
 const fs = require("fs");
 const os = require("os");
@@ -209,8 +210,7 @@ const validator = new AjvJsonSchemaValidator();
             confirmationId: "secret",
             question: "Allow?"
         });
-        assert.strictEqual(prepared.confirmationId, undefined);
-        assert.strictEqual(prepared.candidateHash, candidateHash);
+        assertFields(prepared, { confirmationId: undefined, candidateHash });
         assert.ok(prepared.nextStep.includes(candidateHash));
         for (const name of ["cubemx_start", "cubemx_execute"]) {
             assert.strictEqual(schema(name)({ candidateHash }).valid, true);
@@ -256,16 +256,13 @@ const validator = new AjvJsonSchemaValidator();
             const large = { ...metadata, csv: "x\n".repeat(20000) };
             const omitted = csvTool.result(large, {}, context);
             assert.strictEqual(omitted.csv, undefined, "a large export never goes inline");
-            assert.strictEqual(omitted.csvOmitted, true);
-            assert.strictEqual(omitted.bytes, 40000);
+            assertFields(omitted, { csvOmitted: true, bytes: 40000 });
             assert.ok(omitted.nextStep.includes("outputPath"));
 
             const params = { to: 0, lastSeconds: 1 };
             assert.ok(csvTool.request({ ...params, outputPath: "run.csv" }, context).params);
             for (const outputPath of [path.join(outside, "run.csv"), "../run.csv", "."])
-                assert.throws(() => csvTool.request({ ...params, outputPath }, context), {
-                    code: "PATH_OUTSIDE_WORKSPACE"
-                });
+                throwsCode(() => csvTool.request({ ...params, outputPath }, context), "PATH_OUTSIDE_WORKSPACE");
             let linked = false;
             try {
                 fs.symlinkSync(outside, path.join(workspace, "link"), "junction");
@@ -274,9 +271,10 @@ const validator = new AjvJsonSchemaValidator();
                 // Symlinks may be unavailable to unprivileged users; the relative-path cases above still run.
             }
             if (linked)
-                assert.throws(() => csvTool.request({ ...params, outputPath: "link/run.csv" }, context), {
-                    code: "PATH_OUTSIDE_WORKSPACE"
-                });
+                throwsCode(
+                    () => csvTool.request({ ...params, outputPath: "link/run.csv" }, context),
+                    "PATH_OUTSIDE_WORKSPACE"
+                );
             assert.deepStrictEqual(fs.readdirSync(outside), [], "nothing is written outside the workspace");
         } finally {
             fs.rmSync(workspace, { recursive: true, force: true });

@@ -3,6 +3,7 @@
 const { scenario } = require("./helpers/scenario");
 
 const assert = require("assert");
+const { rejectsCode, throwsCode } = require("./helpers/assertions");
 const { encodeValue, decodeValue, decodeValueText } = require("../src/elfSymbols");
 const { ManagedOpenOcdSession } = require("../src/liveWatch");
 const { validateManagedWritePlan } = require("../src/memoryWrite");
@@ -21,13 +22,12 @@ const { isNonHaltingWordWrite } = require("../src/writeAccess");
     assert.strictEqual(isNonHaltingWordWrite(null), false);
     assert.strictEqual(isNonHaltingWordWrite({ address: 0x20000000 }), false);
     for (const address of [-4, 0x100000000, "536870912"])
-        assert.throws(() => validateManagedWritePlan([{ address, bytes: [1, 2, 3, 4] }]), {
-            code: "LIVE_ADDRESS_NOT_RAM"
-        });
+        throwsCode(() => validateManagedWritePlan([{ address, bytes: [1, 2, 3, 4] }]), "LIVE_ADDRESS_NOT_RAM");
     for (const byte of [-1, 256, 1.5, "1", NaN])
-        assert.throws(() => validateManagedWritePlan([{ address: 0x20000000, bytes: [byte, 0, 0, 0] }]), {
-            code: "INVALID_WRITE_VALUE"
-        });
+        throwsCode(
+            () => validateManagedWritePlan([{ address: 0x20000000, bytes: [byte, 0, 0, 0] }]),
+            "INVALID_WRITE_VALUE"
+        );
     validateManagedWritePlan([{ address: 0xfffffffc, bytes: Buffer.from([1, 2, 3, 4]) }]);
 
     // encodeValue: little-endian encoding per type and round trip through decodeValue
@@ -39,29 +39,16 @@ const { isNonHaltingWordWrite } = require("../src/writeAccess");
     assert.strictEqual(decodeValue(encodeValue(-123456, "i32"), "i32"), -123456);
 
     // Out of range / invalid values / invalid types
-    assert.throws(
-        () => encodeValue(256, "u8"),
-        (e) => e.code === "INVALID_WRITE_VALUE"
-    );
-    assert.throws(
-        () => encodeValue(-1, "u16"),
-        (e) => e.code === "INVALID_WRITE_VALUE"
-    );
-    assert.throws(
-        () => encodeValue(1.5, "i32"),
-        (e) => e.code === "INVALID_WRITE_VALUE",
-        "integer types reject fractions"
-    );
-    assert.throws(
-        () => encodeValue(NaN, "u32"),
-        (e) => e.code === "INVALID_WRITE_VALUE"
-    );
+    throwsCode(() => encodeValue(256, "u8"), "INVALID_WRITE_VALUE");
+    throwsCode(() => encodeValue(-1, "u16"), "INVALID_WRITE_VALUE");
+    throwsCode(() => encodeValue(1.5, "i32"), "INVALID_WRITE_VALUE", "integer types reject fractions");
+    throwsCode(() => encodeValue(NaN, "u32"), "INVALID_WRITE_VALUE");
     // Number() coerces these to 0/1/n; a missing or malformed value must never be written.
     for (const type of ["u8", "i16", "u32", "i32", "f32", "f64"])
         for (const value of [null, undefined, "", "   ", false, true, [], [7], {}])
-            assert.throws(
+            throwsCode(
                 () => encodeValue(value, type),
-                { code: "INVALID_WRITE_VALUE" },
+                "INVALID_WRITE_VALUE",
                 `${type} rejects ${JSON.stringify(value)}`
             );
     assert.deepStrictEqual(encodeValue(" 0x10 ", "u8"), [0x10], "numeric strings are still accepted");
@@ -90,23 +77,14 @@ const { isNonHaltingWordWrite } = require("../src/writeAccess");
         "42",
         "encoded write echo should be canonical decimal text"
     );
-    assert.throws(
+    throwsCode(
         () => encodeValue(Number.MAX_SAFE_INTEGER + 1, "u64"),
-        (e) => e.code === "INVALID_WRITE_VALUE",
+        "INVALID_WRITE_VALUE",
         "unsafe Number inputs must be rejected"
     );
-    assert.throws(
-        () => encodeValue("18446744073709551616", "u64"),
-        (e) => e.code === "INVALID_WRITE_VALUE"
-    );
-    assert.throws(
-        () => encodeValue("-9223372036854775809", "i64"),
-        (e) => e.code === "INVALID_WRITE_VALUE"
-    );
-    assert.throws(
-        () => encodeValue("1e3", "u64"),
-        (e) => e.code === "INVALID_WRITE_VALUE"
-    );
+    throwsCode(() => encodeValue("18446744073709551616", "u64"), "INVALID_WRITE_VALUE");
+    throwsCode(() => encodeValue("-9223372036854775809", "i64"), "INVALID_WRITE_VALUE");
+    throwsCode(() => encodeValue("1e3", "u64"), "INVALID_WRITE_VALUE");
     assert.ok(Number.isNaN(decodeValue(encodeValue("nan", "f64"), "f64")));
     assert.ok(Number.isNaN(decodeValue(encodeValue("NaN", "f64"), "f64")), "f64 aliases should be case-insensitive");
     assert.strictEqual(decodeValue(encodeValue("inf", "f64"), "f64"), Infinity);
@@ -177,12 +155,12 @@ const { isNonHaltingWordWrite } = require("../src/writeAccess");
         writer.tcl.sendChecked = async () => {
             writes++;
         };
-        await assert.rejects(
+        await rejectsCode(
             writer.writeBytes(0x20000000, [1], async () => {
                 checks++;
                 throw Object.assign(new Error("pointer changed"), { code: "WRITE_TARGET_CHANGED" });
             }),
-            { code: "WRITE_TARGET_CHANGED" }
+            "WRITE_TARGET_CHANGED"
         );
         assert.deepStrictEqual({ writes, reads, checks }, { writes: 2, reads: 1, checks: 1 });
     });
@@ -301,9 +279,7 @@ const { isNonHaltingWordWrite } = require("../src/writeAccess");
     assert.strictEqual(concurrent.busy, false, "failed transactions must release the lock");
     assert.strictEqual(operations.at(-1), "resume", "failed transactions must restore the running target");
     concurrent.busy = true;
-    await assert.rejects(concurrent.writeAndVerify([{ name: "x", bytes: [1] }], 0), {
-        code: "PROBE_CONNECTION_BUSY_TIMEOUT"
-    });
+    await rejectsCode(concurrent.writeAndVerify([{ name: "x", bytes: [1] }], 0), "PROBE_CONNECTION_BUSY_TIMEOUT");
     concurrent.busy = false;
 
     await scenario("Aligned transactions retain exclusive ownership without run control", async () => {
@@ -344,10 +320,7 @@ const { isNonHaltingWordWrite } = require("../src/writeAccess");
 
     await scenario("Reject overflowing float writes", async () => {
         const { encodeValue } = require("../src/elfSymbols");
-        assert.throws(
-            () => encodeValue("1e39", "f32"),
-            (error) => error.code === "INVALID_WRITE_VALUE"
-        );
+        throwsCode(() => encodeValue("1e39", "f32"), "INVALID_WRITE_VALUE");
     });
 
     console.log("Variable write tests passed");

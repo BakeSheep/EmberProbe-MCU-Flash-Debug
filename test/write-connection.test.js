@@ -1,6 +1,7 @@
 "use strict";
 const { withService } = require("./helpers/service-fixture");
 const assert = require("assert");
+const { assertFields, rejectsCode, throwsCode } = require("./helpers/assertions");
 const { loadProvider } = require("./helpers/load-provider");
 const { scenario } = require("./helpers/scenario");
 const { ProbeConnectionService } = require("../src/services/probeConnectionService");
@@ -65,10 +66,8 @@ const { writePlan } = require("../src/services/agentPlans");
                 xr.options.xrdapSessionId = sessionId;
                 xr.targetEpoch = epoch;
                 const changed = { ...original, runtimeContext: provider._writes.runtimeContext(xr) };
-                assert.throws(() => auth.authorize(changed, { confirmationId: pending }), {
-                    code: "WRITE_CONFIRMATION_INVALID"
-                });
-                await assert.rejects(provider._writes.execute(xr, "test", original), { code: "WRITE_TARGET_CHANGED" });
+                throwsCode(() => auth.authorize(changed, { confirmationId: pending }), "WRITE_CONFIRMATION_INVALID");
+                await rejectsCode(provider._writes.execute(xr, "test", original), "WRITE_TARGET_CHANGED");
             }
             assert.strictEqual(writes, 1);
         }
@@ -82,21 +81,19 @@ const { writePlan } = require("../src/services/agentPlans");
     );
     provider.debugLaunch.managedServer = null;
     const unverified = { options: { selectionIdentity: { kind: "usb", anonymous: true, attachmentId: "" } } };
-    assert.throws(() => provider._writes.assertSessionCurrent(unverified), { code: "PROBE_IDENTITY_UNVERIFIED" });
+    throwsCode(() => provider._writes.assertSessionCurrent(unverified), "PROBE_IDENTITY_UNVERIFIED");
     provider.debugLaunch.managedServer = unverified;
-    assert.throws(() => provider._writes.assertSessionCurrent(provider._debugBridge), {
-        code: "PROBE_IDENTITY_UNVERIFIED"
-    });
+    throwsCode(() => provider._writes.assertSessionCurrent(provider._debugBridge), "PROBE_IDENTITY_UNVERIFIED");
     provider.debugLaunch.managedServer = null;
-    await assert.rejects(
+    await rejectsCode(
         provider._writes.execute(session, "test", {
             ...plan,
             connection: { ...plan.connection, probeSerial: "5678" }
         }),
-        { code: "WRITE_CONNECTION_CHANGED" }
+        "WRITE_CONNECTION_CHANGED"
     );
     config = { ...config, adapterSpeedKhz: 200 };
-    await assert.rejects(provider._writes.execute(session, "test", plan), { code: "PROBE_SESSION_STALE" });
+    await rejectsCode(provider._writes.execute(session, "test", plan), "PROBE_SESSION_STALE");
     assert.strictEqual(writes, 1, "no write reaches hardware after identity or settings change");
     const storage = new Map();
     const auth = new WriteAuthorization({
@@ -110,15 +107,15 @@ const { writePlan } = require("../src/services/agentPlans");
     assert.strictEqual(auth.isTrusted(plan), false, "old ELF-only trust is invalidated");
     const dapPlan = { ...plan, connection: { kind: "dap", sessionId: "session-a", workspace: "workspace" } };
     const request = auth.authorize(dapPlan).response;
-    assert.throws(
+    throwsCode(
         () =>
             auth.authorize(
                 { ...dapPlan, connection: { ...dapPlan.connection, sessionId: "session-b" } },
                 { confirmationId: request.confirmationId }
             ),
-        { code: "WRITE_CONFIRMATION_INVALID" }
+        "WRITE_CONFIRMATION_INVALID"
     );
-    assert.throws(() => auth.authorize({ ...plan, connection: null }), { code: "WRITE_CONNECTION_REQUIRED" });
+    throwsCode(() => auth.authorize({ ...plan, connection: null }), "WRITE_CONNECTION_REQUIRED");
     const verifyProvider = Object.create(Provider.prototype);
     const verifyConnection = writeConnectionIdentity({ kind: "dap", sessionId: "verify", workspace: "workspace" });
     verifyProvider._writes.sessionConnection = () => verifyConnection;
@@ -158,7 +155,7 @@ const { writePlan } = require("../src/services/agentPlans");
         return execute({ elfResult: selectedElf, items: [verifyItem] }, null);
     };
     const nativeRequest = { values: [{ name: "value", value: 42 }] };
-    await assert.rejects(nativeProvider._writes.writeAgentVariables(nativeRequest), { code: "PROBE_SESSION_MISSING" });
+    await rejectsCode(nativeProvider._writes.writeAgentVariables(nativeRequest), "PROBE_SESSION_MISSING");
     nativeProvider._sampling.running = true;
     const nativeApproval = await nativeProvider._writes.writeAgentVariables(nativeRequest);
     assert.equal(nativeWrites, 0);
@@ -237,11 +234,9 @@ const { writePlan } = require("../src/services/agentPlans");
             assert.equal(stale.connection.kind, "dap");
             assert.equal(stale.connection.stopEpoch, 6);
             bridge.stopEpoch++;
-            await assert.rejects(
+            await rejectsCode(
                 paused._writes.writeAgentVariables({ ...nativeRequest, confirmationId: stale.confirmationId }),
-                {
-                    code: "WRITE_CONFIRMATION_INVALID"
-                }
+                "WRITE_CONFIRMATION_INVALID"
             );
             assert.deepEqual(calls, []);
             const approved = await paused._writes.writeAgentVariables(nativeRequest);
@@ -254,13 +249,13 @@ const { writePlan } = require("../src/services/agentPlans");
             assert.deepEqual(calls, [{ items: [{ name: "value", address: byte.address, bytes: [42] }], epoch: 7 }]);
 
             const connection = paused._writes.sessionConnection(bridge);
-            await assert.rejects(
+            await rejectsCode(
                 paused._writes.execute(bridge, "debug-dap", {
                     connection,
                     items: [byte],
                     elfResult: { elf: { sha256: "different" } }
                 }),
-                { code: "DEBUG_ELF_SESSION_MISMATCH" }
+                "DEBUG_ELF_SESSION_MISMATCH"
             );
             assert.equal(calls.length, 1);
         }
@@ -382,24 +377,21 @@ const { writePlan } = require("../src/services/agentPlans");
     Object.assign(runtimeProvider._elfView, { prepareLayouts: async () => {} });
     Object.assign(runtimeProvider._sampling, { intent: true, unlimitedEnabled: () => false });
     const uiWord = await runtimeProvider._writes.writeUiVariable("word", 42);
-    assert.strictEqual(uiWord.source, "debug-running-openocd");
-    assert.strictEqual(uiWord.halted, false);
+    assertFields(uiWord, { source: "debug-running-openocd", halted: false });
     assert.strictEqual(writeCalls.length, 1);
-    await assert.rejects(runtimeProvider._writes.writeUiVariable("byte", 42), { code: "RUNTIME_WRITE_DISABLED" });
+    await rejectsCode(runtimeProvider._writes.writeUiVariable("byte", 42), "RUNTIME_WRITE_DISABLED");
     assert.strictEqual(writeCalls.length, 1, "halting UI requests are refused before touching hardware");
     const runtimePlan = writePlan([{ name: "word", value: 43 }], () => runtimeProvider.readElfSymbols());
     runtimePlan.connection = verifyConnection;
     runtimeProvider._samplingCoordinator.setBackpressure(true);
-    await assert.rejects(runtimeProvider._writes.execute(runtime, "test", runtimePlan), {
-        code: "RUNTIME_WRITE_DISABLED"
-    });
+    await rejectsCode(runtimeProvider._writes.execute(runtime, "test", runtimePlan), "RUNTIME_WRITE_DISABLED");
     runtimeProvider._samplingCoordinator.setBackpressure(false);
-    await assert.rejects(
+    await rejectsCode(
         runtimeProvider._writes.execute(runtime, "test", {
             ...runtimePlan,
             items: [{ ...runtimePlan.items[0], address: 0x20000100 }]
         }),
-        { code: "LIVE_ADDRESS_NOT_RAM" }
+        "LIVE_ADDRESS_NOT_RAM"
     );
     assert.strictEqual(writeCalls.length, 1, "backpressure and RAM restrictions prevent hardware writes");
 
@@ -412,14 +404,13 @@ const { writePlan } = require("../src/services/agentPlans");
         values,
         confirmationId: requestWrite.confirmationId
     });
-    assert.strictEqual(agentWord.source, "debug-running-openocd");
-    assert.strictEqual(agentWord.halted, false);
+    assertFields(agentWord, { source: "debug-running-openocd", halted: false });
     assert.strictEqual(writeCalls.length, 2);
     const byteValues = [{ name: "byte", value: 1 }];
     const requestByte = await runtimeProvider._writes.writeAgentVariables({ values: byteValues });
-    await assert.rejects(
+    await rejectsCode(
         runtimeProvider._writes.writeAgentVariables({ values: byteValues, confirmationId: requestByte.confirmationId }),
-        { code: "RUNTIME_WRITE_DISABLED" }
+        "RUNTIME_WRITE_DISABLED"
     );
     assert.strictEqual(writeCalls.length, 2);
 
@@ -471,8 +462,7 @@ const { writePlan } = require("../src/services/agentPlans");
     const postedStatuses = [];
     runtimeProvider._postConsumerStatuses = (status) => postedStatuses.push(status);
     const pausedWrite = await runtimeProvider._writes.writeUiVariable("byte", 2);
-    assert.strictEqual(pausedWrite.source, "debug-dap");
-    assert.strictEqual(pausedWrite.halted, true);
+    assertFields(pausedWrite, { source: "debug-dap", halted: true });
     assert.deepStrictEqual(postedStatuses, [], "a paused UI write never gates the write controls mid-drag");
     delete runtimeProvider._postConsumerStatuses;
     const blockedProvider = Object.create(Provider.prototype);
@@ -524,9 +514,7 @@ const { writePlan } = require("../src/services/agentPlans");
     assert.strictEqual(prompts[0].options.modal, true);
     assert.deepStrictEqual(prompts[0].choices, ["sb.writeFirmwareMismatchAnyway"]);
     assert.strictEqual(writeCalls.length, mismatchWrites, "a declined mismatch never writes");
-    await assert.rejects(prompting._writes.writeUiVariable("word", 7, { requestedAt: 0 }), {
-        code: "ELF_TARGET_MISMATCH"
-    });
+    await rejectsCode(prompting._writes.writeUiVariable("word", 7, { requestedAt: 0 }), "ELF_TARGET_MISMATCH");
     assert.strictEqual(prompts.length, 1, "writes queued while declining are not prompted again");
     answer = "sb.writeFirmwareMismatchAnyway";
     await prompting._writes.writeUiVariable("word", 7, { requestedAt: Date.now() + 1 });
@@ -536,9 +524,10 @@ const { writePlan } = require("../src/services/agentPlans");
     assert.strictEqual(prompts.length, 2, "the choice covers later writes with the same ELF digest");
     runtimeElf.elf.sha256 = "rebuilt";
     answer = undefined;
-    await assert.rejects(prompting._writes.writeUiVariable("word", 9, { requestedAt: Date.now() + 2 }), {
-        code: "ELF_TARGET_MISMATCH"
-    });
+    await rejectsCode(
+        prompting._writes.writeUiVariable("word", 9, { requestedAt: Date.now() + 2 }),
+        "ELF_TARGET_MISMATCH"
+    );
     assert.strictEqual(prompts.length, 3, "a different ELF digest asks again");
     prompting._firmwareRecord = flashed("rebuilt");
     await prompting._writes.writeUiVariable("word", 9);
@@ -665,28 +654,25 @@ const { writePlan } = require("../src/services/agentPlans");
                 // Transition A (1000) -> B (2000), mark stale, check while B, then restore B -> A (1000).
                 cfg.adapterSpeedKhz = 2000;
                 realServices.probeConnectionService.markConfigurationChanged([oldOpenOcd, oldXrDap]);
-                await assert.rejects(host._writes.execute(oldOpenOcd, "test", oldPlan), {
-                    code: "PROBE_SESSION_STALE"
-                });
-                assert.throws(() => realServices.peripheralAccessService.assertCurrent(oldOpenOcd, true), {
-                    code: "PROBE_SESSION_STALE"
-                });
+                await rejectsCode(host._writes.execute(oldOpenOcd, "test", oldPlan), "PROBE_SESSION_STALE");
+                throwsCode(
+                    () => realServices.peripheralAccessService.assertCurrent(oldOpenOcd, true),
+                    "PROBE_SESSION_STALE"
+                );
 
                 cfg.adapterSpeedKhz = 1000;
-                assert.throws(() => host._writes.sessionConnection(oldOpenOcd), { code: "PROBE_SESSION_STALE" });
-                await assert.rejects(host._writes.execute(oldOpenOcd, "test", oldPlan), {
-                    code: "PROBE_SESSION_STALE"
-                });
-                assert.throws(() => realServices.peripheralAccessService.assertCurrent(oldOpenOcd, true), {
-                    code: "PROBE_SESSION_STALE"
-                });
-                assert.throws(() => host._writes.sessionConnection(oldXrDap), { code: "PROBE_SESSION_STALE" });
-                await assert.rejects(host._writes.execute(oldXrDap, "test", oldXrPlan), {
-                    code: "PROBE_SESSION_STALE"
-                });
-                assert.throws(() => realServices.peripheralAccessService.assertCurrent(oldXrDap, true), {
-                    code: "PROBE_SESSION_STALE"
-                });
+                throwsCode(() => host._writes.sessionConnection(oldOpenOcd), "PROBE_SESSION_STALE");
+                await rejectsCode(host._writes.execute(oldOpenOcd, "test", oldPlan), "PROBE_SESSION_STALE");
+                throwsCode(
+                    () => realServices.peripheralAccessService.assertCurrent(oldOpenOcd, true),
+                    "PROBE_SESSION_STALE"
+                );
+                throwsCode(() => host._writes.sessionConnection(oldXrDap), "PROBE_SESSION_STALE");
+                await rejectsCode(host._writes.execute(oldXrDap, "test", oldXrPlan), "PROBE_SESSION_STALE");
+                throwsCode(
+                    () => realServices.peripheralAccessService.assertCurrent(oldXrDap, true),
+                    "PROBE_SESSION_STALE"
+                );
                 assert.strictEqual(oldOpenOcd.transportCalls, 1, "stale OpenOCD write must not reach transport");
                 assert.strictEqual(oldXrDap.transportCalls, 1, "stale XR-DAP write must not reach transport");
 
@@ -695,8 +681,7 @@ const { writePlan } = require("../src/services/agentPlans");
                 host._sampling = lw;
                 lw.session = oldOpenOcd;
                 const uiStatus = lw.status();
-                assert.strictEqual(uiStatus.canWrite, false);
-                assert.strictEqual(uiStatus.connectionStale, true);
+                assertFields(uiStatus, { canWrite: false, connectionStale: true });
                 assert.strictEqual(uiStatus.diagnostic?.code, "PROBE_SESSION_STALE");
 
                 // Reconnecting creates a fresh session that succeeds cleanly with restored config A.

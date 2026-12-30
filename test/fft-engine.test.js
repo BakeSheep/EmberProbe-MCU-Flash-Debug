@@ -1,5 +1,6 @@
 "use strict";
 const assert = require("assert");
+const { assertColumn, assertFields, throwsCode } = require("./helpers/assertions");
 const { scenario } = require("./helpers/scenario");
 const {
     computeSeriesFft,
@@ -47,8 +48,7 @@ scenario("Rectangular Parseval identity includes unscaled DC and Nyquist", () =>
 scenario("Window gain and DC subtraction use active samples before padding", () => {
     const raw = wave(96, 1, (t) => 12 + 3 * Math.sin((2 * Math.PI * t) / 32));
     const padded = computeSeriesFft(raw, { fftSize: 512 });
-    assert.strictEqual(padded.zeroPadded, true);
-    assert.strictEqual(padded.sampleCount, 96);
+    assertFields(padded, { zeroPadded: true, sampleCount: 96 });
     assert.ok(Math.abs(padded.magnitudes[16] - 3) < 1e-9);
     assert.ok(padded.magnitudes[0] < 1e-9);
     assert.deepStrictEqual(computeSeriesFft(raw).analysisRange, { min: 32, max: 95 });
@@ -127,8 +127,7 @@ scenario("Gap indices, absent samples, clock resets and implicit jumps isolate t
         raw.times = raw.times.map((t, i) => t + (i >= 90 ? 10 * step : 0));
         raw.times[65] = raw.times[64];
         const result = computeSeriesFft(raw, { fftSize: 256 });
-        assert.strictEqual(result.gapCount, 5);
-        assert.strictEqual(result.sampleCount, 30);
+        assertFields(result, { gapCount: 5, sampleCount: 30 });
         assert.deepStrictEqual(result.analysisRange, { min: raw.times[90], max: raw.times[119] });
     }
 });
@@ -276,7 +275,7 @@ scenario("Display scaling and bounded options", () => {
         { maxPoints: 65537 },
         { maxPoints: 1.5 }
     ])
-        assert.throws(() => normalizeFftOptions(options), { code: "CHART_FFT_INVALID" });
+        throwsCode(() => normalizeFftOptions(options), "CHART_FFT_INVALID");
 });
 
 scenario("A mean-step grid keeps all 16 valid samples despite division rounding", () => {
@@ -310,15 +309,9 @@ scenario("fftAnalysis generates clean linear, log and dB ticks and period format
     assert.strictEqual(fftAnalysis.formatDeltaDb(3.5), "+3.5 dB");
     assert.strictEqual(fftAnalysis.formatDeltaDb(-6), "-6 dB");
     const lin = fftAnalysis.linearTicks(0, 500, 6);
-    assert.deepStrictEqual(
-        lin.map((t) => t.value),
-        [0, 100, 200, 300, 400, 500]
-    );
+    assertColumn(lin, "value", [0, 100, 200, 300, 400, 500]);
     const db = fftAnalysis.dbTicks(-120, 0, 6);
-    assert.deepStrictEqual(
-        db.map((t) => t.value),
-        [-120, -100, -80, -60, -40, -20, 0]
-    );
+    assertColumn(db, "value", [-120, -100, -80, -60, -40, -20, 0]);
     const snapped = fftAnalysis.snapDbAutoRange(-93, -2, -120);
     assert.strictEqual(Math.abs(snapped.min % 10), 0);
     assert.strictEqual(Math.abs(snapped.max % 10), 0);
@@ -413,11 +406,7 @@ scenario("fftAnalysis snaps to nearby peaks and computes marker deltas and harmo
         { freqHz: 50, amplitude: 2, db: 6 },
         { freqHz: 150, amplitude: 1, db: 0 }
     );
-    assert.strictEqual(delta.df, 100);
-    assert.strictEqual(delta.periodSec, 0.01);
-    assert.strictEqual(delta.ratio, 3);
-    assert.strictEqual(delta.dDb, -6);
-    assert.strictEqual(delta.dAmp, -1);
+    assertFields(delta, { df: 100, periodSec: 0.01, ratio: 3, dDb: -6, dAmp: -1 });
     assert.strictEqual(fftAnalysis.computeMarkerDelta(null, null), null);
 
     assert.deepStrictEqual(fftAnalysis.computeHarmonics(60, 250, 5), [
@@ -717,10 +706,7 @@ scenario("Floyd-Rivest quantiles, unsorted gaps and sliced resampling match sort
     const dt = (times[len - 1] - times[200]) / (len - 201);
     assert.strictEqual(res.sampleRateHz, 1000 / dt);
     assert.strictEqual(res.jitterRatio, (pct(0.95) - pct(0.05)) / dt);
-    assert.strictEqual(res.resampled, true);
-    assert.strictEqual(res.sampleCount, 512);
-    assert.strictEqual(res.fftSize, 512);
-    assert.strictEqual(res.gapCount, 2);
+    assertFields(res, { resampled: true, sampleCount: 512, fftSize: 512, gapCount: 2 });
     assert.strictEqual(res.peaks[0].bin, 16);
 });
 
@@ -990,8 +976,7 @@ scenario(
         assert(afterDrop[1].peaks[0].amplitude > 0);
         // snapBin operates directly in power domain without materializing displayMagnitudes.
         const snapPow = fftAnalysis.snapBin(afterDrop[0], 16, { min: 0, max: 320 }, 320, false, 8);
-        assert.strictEqual(snapPow.bin, 1);
-        assert.strictEqual(snapPow.snapped, true);
+        assertFields(snapPow, { bin: 1, snapped: true });
 
         // Log-axis nearest marker compares in log10 space (200 Hz is visually closer to 1000 Hz than 10 Hz).
         const markers = [{ freqHz: 10 }, { freqHz: 1000 }];
@@ -1157,10 +1142,10 @@ scenario(
 scenario(
     "DSP-4: Welch 50% overlapping averaging validates options, lowers noise variance, and skips double-EMA",
     () => {
-        assert.throws(() => normalizeFftOptions({ welch: "yes" }), { code: "CHART_FFT_INVALID" });
-        assert.throws(() => normalizeFftOptions({ welchTarget: 8 }), { code: "CHART_FFT_INVALID" });
-        assert.throws(() => normalizeFftOptions({ welch: true, welchTarget: 1 }), { code: "CHART_FFT_INVALID" });
-        assert.throws(() => normalizeFftOptions({ welch: true, welchTarget: 65 }), { code: "CHART_FFT_INVALID" });
+        throwsCode(() => normalizeFftOptions({ welch: "yes" }), "CHART_FFT_INVALID");
+        throwsCode(() => normalizeFftOptions({ welchTarget: 8 }), "CHART_FFT_INVALID");
+        throwsCode(() => normalizeFftOptions({ welch: true, welchTarget: 1 }), "CHART_FFT_INVALID");
+        throwsCode(() => normalizeFftOptions({ welch: true, welchTarget: 65 }), "CHART_FFT_INVALID");
         assert.deepStrictEqual(normalizeFftOptions({ welch: true, welchTarget: 8 }), {
             fftSize: "auto",
             window: "hann",
@@ -1195,9 +1180,7 @@ scenario(
         const single = computeSeriesFft(raw, { fftSize: 4096, window: "hann" });
         const welch = computeSeriesFft(raw, { fftSize: 4096, window: "hann", welch: true });
         assert.strictEqual(single.welchSegments, undefined);
-        assert.strictEqual(welch.welchSegments, 28);
-        assert.strictEqual(welch.sampleCount, 59392);
-        assert.strictEqual(welch.zeroPadded, false);
+        assertFields(welch, { welchSegments: 28, sampleCount: 59392, zeroPadded: false });
         assert.strictEqual(welch.analysisRange.max - welch.analysisRange.min, 59391);
         assert(Math.abs(welch.peaks[0].freqHz - 125) < 0.5);
         assert(Math.abs(welch.peaks[0].amplitude - 0.15) < 0.02);
@@ -1223,9 +1206,7 @@ scenario(
             { name: "noisy", item: { type: "f64" }, times: times.subarray(0, 8192), values: values.subarray(0, 8192) },
             { fftSize: "auto", window: "hann", welch: true, welchTarget: 8 }
         );
-        assert.strictEqual(autoWelch.fftSize, 1024);
-        assert.strictEqual(autoWelch.welchSegments, 15);
-        assert.strictEqual(autoWelch.sampleCount, 8192);
+        assertFields(autoWelch, { fftSize: 1024, welchSegments: 15, sampleCount: 8192 });
 
         // Accumulator passes pre-averaged Welch spectrum directly without double-EMA, while still honoring Peak Hold.
         const acc = fftAnalysis.createTraceAccumulator({ now: () => 1000 });

@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertColumn, assertFields, rejectsCode } = require("./helpers/assertions");
 const { loadProvider } = require("./helpers/load-provider");
 const { RttController } = require("../src/services/rttController");
 const { ProbeCoordinator } = require("../src/probeCoordinator");
@@ -81,19 +82,14 @@ const fs = require("fs");
 
     await assert.rejects(host.commandHandlers["mcu-vscode.attachDebug"](), /captured/);
     await assert.rejects(host.commandHandlers["mcu-vscode.debug"](), /captured/);
-    assert.deepStrictEqual(
-        started.map((config) => config.request),
-        ["attach", "launch"]
-    );
+    assertColumn(started, "request", ["attach", "launch"]);
     assert.deepStrictEqual(serverRequests, ["attach", "launch"]);
-    assert.strictEqual(started[0].gdbTarget, "127.0.0.1:3333");
-    assert.strictEqual(started[0].type, "emberprobe");
+    assertFields(started[0], { gdbTarget: "127.0.0.1:3333", type: "emberprobe" });
     assert.strictEqual(serverStops, 2, "a failed start must still release the managed server");
     await scenario("Pass the discovered SVD to the first attach and launch", () => {
         assert.strictEqual(svdLookups, 2);
         for (const config of started) {
-            assert.strictEqual(config.svdFile, discoveredSvd);
-            assert.strictEqual(config.svdPath, discoveredSvd);
+            assertFields(config, { svdFile: discoveredSvd, svdPath: discoveredSvd });
         }
     });
 
@@ -104,8 +100,7 @@ const fs = require("fs");
         true,
         { attach: true }
     );
-    assert.strictEqual(resolved.request, "launch");
-    assert.strictEqual(resolved.svdPath, "explicit.svd");
+    assertFields(resolved, { request: "launch", svdPath: "explicit.svd" });
     assert.strictEqual(svdLookups, 2, "an explicit SVD needs no discovery");
     assert.strictEqual(resolved.__emberprobeStartupTrace, undefined, "only performanceTrace forwards startup phases");
 
@@ -184,7 +179,7 @@ const fs = require("fs");
                 backend = "probe-rs";
                 assert.strictEqual(host._samplingConfiguration.status().backend, "probe-rs");
                 resume();
-                await assert.rejects(pending, { code: "PROBE_CONFIGURATION_CHANGED" });
+                await rejectsCode(pending, "PROBE_CONFIGURATION_CHANGED");
                 assert.strictEqual(serverRequests.length, requests);
                 assert.strictEqual(host._probeCoordinator.anyActive(), false);
             }
@@ -210,9 +205,10 @@ const fs = require("fs");
         assert.strictEqual(config.request, "attach");
         assert.strictEqual(serverRequests.at(-1), "attach");
         await host.debugLaunch.stopManagedServer();
-        await assert.rejects(host.debugLaunch.start(undefined, { request: "launch" }, true, { attach: true }), {
-            code: "BACKEND_UNSUPPORTED"
-        });
+        await rejectsCode(
+            host.debugLaunch.start(undefined, { request: "launch" }, true, { attach: true }),
+            "BACKEND_UNSUPPORTED"
+        );
         delete host._backendRouter;
     });
     await scenario("native debug keeps validated image offsets and removes snapshots on failure", async () => {
@@ -321,8 +317,7 @@ const fs = require("fs");
                     executable: fixture.elf,
                     ...options
                 });
-                assert.strictEqual(resolved.__emberprobeNativeDebug, true);
-                assert.strictEqual(resolved.__emberprobeNativeElfSha256, sha256);
+                assertFields(resolved, { __emberprobeNativeDebug: true, __emberprobeNativeElfSha256: sha256 });
                 assert.strictEqual(host._probeCoordinator.isActive("debugServer"), true);
                 const session = { id: `native-${operations.length}`, configuration: resolved };
                 assert.equal(automaticRttStarts, operations.length - 1, "RTT waits for the adapter");
@@ -356,7 +351,7 @@ const fs = require("fs");
                     code: "PROBE_RS_DEBUG_ELF_MISMATCH",
                     details: { flashPhase: "preflight" }
                 });
-                await assert.rejects(startWithoutDap(), { code: "PROBE_RS_DEBUG_ELF_MISMATCH" });
+                await rejectsCode(startWithoutDap(), "PROBE_RS_DEBUG_ELF_MISMATCH");
                 assert.equal(forgotten, 0);
                 for (const code of [
                     "PROBE_RS_CONNECTION_FAILED",
@@ -372,13 +367,13 @@ const fs = require("fs");
                 }
                 assert.equal(forgotten, 4);
                 startupFailure = Object.assign(new Error("Old helper"), { code: "PROBE_RS_DEBUG_HELPER_OLD" });
-                await assert.rejects(startWithoutDap(), { code: "PROBE_RS_DEBUG_HELPER_OLD" });
+                await rejectsCode(startWithoutDap(), "PROBE_RS_DEBUG_HELPER_OLD");
                 startupFailure = Object.assign(new Error("Old Flash helper"), {
                     code: "PROBE_RS_FLASH_HELPER_OLD",
                     i18nKey: "backend.flashHelperOld",
                     details: { flashPhase: "preflight" }
                 });
-                await assert.rejects(startWithoutDap(), { code: "PROBE_RS_FLASH_HELPER_OLD" });
+                await rejectsCode(startWithoutDap(), "PROBE_RS_FLASH_HELPER_OLD");
                 assert.equal(forgotten, 4);
             } finally {
                 await host.debugLaunch.stopManagedServer();

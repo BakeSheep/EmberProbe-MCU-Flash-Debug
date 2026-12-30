@@ -3,6 +3,7 @@
 const { scenario } = require("./helpers/scenario");
 
 const assert = require("assert");
+const { assertFields, throwsCode } = require("./helpers/assertions");
 const fs = require("fs/promises");
 const os = require("os");
 const path = require("path");
@@ -46,13 +47,11 @@ const { CubeMxService } = require("../src/services/cubemxService");
         const trust = { workspace: root, ioc, chip: "STM32H750", tool, output: root };
         await service.authorization.remember({ trust });
         const permission = await service.permission();
-        assert.strictEqual(permission.trusted, true);
-        assert.strictEqual(permission.applicability, "verified");
+        assertFields(permission, { trusted: true, applicability: "verified" });
         assert.deepStrictEqual(permission.target, trust);
         await fs.unlink(ioc);
         const unavailable = await service.permission();
-        assert.strictEqual(unavailable.saved, true);
-        assert.strictEqual(unavailable.trusted, false);
+        assertFields(unavailable, { saved: true, trusted: false });
         await service.permission({ action: "reset" });
         assert.strictEqual((await service.permission()).saved, false);
     } finally {
@@ -102,12 +101,7 @@ const { CubeMxService } = require("../src/services/cubemxService");
             ];
             for (const { name, values, valid } of structuralCases) {
                 if (valid) assert.doesNotThrow(() => validateStructuralIoc(values), name);
-                else
-                    assert.throws(
-                        () => validateStructuralIoc(values),
-                        (err) => err.code === "CUBEMX_IOC_INVALID",
-                        name
-                    );
+                else throwsCode(() => validateStructuralIoc(values), "CUBEMX_IOC_INVALID", name);
             }
 
             // Categorized diff summary
@@ -130,10 +124,7 @@ const { CubeMxService } = require("../src/services/cubemxService");
             assert(candidateResult.changes.some((c) => c.key === "b" && c.action === "deleted"));
 
             // Reject updating and deleting the same key
-            assert.throws(
-                () => deriveCandidate(orig, { a: "new" }, ["a"]),
-                (err) => err.code === "INVALID_ARGUMENT"
-            );
+            throwsCode(() => deriveCandidate(orig, { a: "new" }, ["a"]), "INVALID_ARGUMENT");
         }
     });
 

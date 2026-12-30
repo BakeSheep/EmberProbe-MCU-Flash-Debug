@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertFields, rejectsCode } = require("./helpers/assertions");
 const { scenario } = require("./helpers/scenario");
 const fs = require("fs");
 const os = require("os");
@@ -428,8 +429,7 @@ const noProbe = async () => ({ probe: "", candidates: [], notes: [] });
         project: extractProjectParts(ioc).map((part) => ({ part, file: "a.ioc" })),
         target: "stm32f4x.cfg"
     });
-    assert.strictEqual(identity.exact, true);
-    assert.strictEqual(identity.device, "STM32F407VGTX");
+    assertFields(identity, { exact: true, device: "STM32F407VGTX" });
 
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "auto-detect-")));
     try {
@@ -448,9 +448,7 @@ const noProbe = async () => ({ probe: "", candidates: [], notes: [] });
             assert.deepStrictEqual(extractProjectParts(content), ["STM32C593RET6"]);
             assert.deepStrictEqual(await autoDetect.cubeMxChipModels(project), ["STM32C593RET6"]);
             const detected = await autoDetect.detectWorkspace(v, { detectProbe: noProbe });
-            assert.strictEqual(detected.mcu, "stm32c5x.cfg");
-            assert.strictEqual(detected.elf, image);
-            assert.strictEqual(detected.mcuSource, project);
+            assertFields(detected, { mcu: "stm32c5x.cfg", elf: image, mcuSource: project });
             const preflight = flashCommon.inferTargetDetails(cubeRoot);
             assert.strictEqual(preflight.target, detected.mcu);
             assert.strictEqual(preflight.projectDir, path.dirname(project));
@@ -476,15 +474,12 @@ const noProbe = async () => ({ probe: "", candidates: [], notes: [] });
             const discover = createAgentRoutes(host)["project.discover"];
             const ambiguous = await discover();
             assert.deepStrictEqual(ambiguous.iocCandidates, [conflict, project].sort());
-            assert.strictEqual(ambiguous.iocPath, "");
-            assert.strictEqual(ambiguous.mcu, "");
+            assertFields(ambiguous, { iocPath: "", mcu: "" });
             assert.strictEqual(state.size, 0, "a preview never persists discovery results");
             state.set("mcu.iocPath", project);
             const selectedProject = await discover();
             assert.strictEqual(selectedProject.iocPath, project);
-            assert.strictEqual(selectedProject.elf, image);
-            assert.strictEqual(selectedProject.mcu, "stm32c5x.cfg");
-            assert.strictEqual(selectedProject.debugger, "stlink.cfg");
+            assertFields(selectedProject, { elf: image, mcu: "stm32c5x.cfg", debugger: "stlink.cfg" });
             assert.deepStrictEqual([...state], [["mcu.iocPath", project]]);
             assert.strictEqual(
                 (await autoDetect.detectWorkspace(v, { ioc: project, detectProbe: noProbe })).mcu,
@@ -495,8 +490,7 @@ const noProbe = async () => ({ probe: "", candidates: [], notes: [] });
                 detectProbe: noProbe,
                 targets: ["stm32f4x.cfg"]
             });
-            assert.strictEqual(unavailable.mcu, "");
-            assert.strictEqual(unavailable.mcuUnavailable, "stm32c5x.cfg");
+            assertFields(unavailable, { mcu: "", mcuUnavailable: "stm32c5x.cfg" });
             const oversized = write(cubeRoot, "build/large.ioc2", "x".repeat(targets.MAX_PROJECT_FILE_BYTES + 1));
             assert.strictEqual(
                 (await autoDetect.detectWorkspace(v, { ioc: oversized, detectProbe: noProbe })).mcu,
@@ -540,13 +534,9 @@ const noProbe = async () => ({ probe: "", candidates: [], notes: [] });
                 host._cubemxConfiguration = new CubeMxConfiguration({ context: host._context, vscode: v });
                 host._agentOps = new AgentOperations(host, { vscode: v, ManagedOpenOcdSession: null });
                 const result = await createAgentRoutes(host)["project.discover"]();
-                assert.strictEqual(result.backend, "probe-rs");
-                assert.strictEqual(result.iocPath, ioc);
-                assert.strictEqual(result.elf, armElf);
-                assert.strictEqual(result.probeRsChip, "STM32H750VB");
+                assertFields(result, { backend: "probe-rs", iocPath: ioc, elf: armElf, probeRsChip: "STM32H750VB" });
                 assert.deepStrictEqual(result.probeRsChipCandidates, ["STM32H750VB"]);
-                assert.strictEqual(result.mcu, "");
-                assert.strictEqual(result.debugger, "stlink.cfg");
+                assertFields(result, { mcu: "", debugger: "stlink.cfg" });
                 assert.deepStrictEqual(result.probeCandidates, ["stlink.cfg"]);
                 fs.rmSync(nativeRoot, { recursive: true });
             }
@@ -581,11 +571,9 @@ const noProbe = async () => ({ probe: "", candidates: [], notes: [] });
                     mcu: "esp32.cfg",
                     targets: ["stm32f4x.cfg", "esp32.cfg"]
                 });
-                assert.strictEqual(bundled.mcu, "");
-                assert.strictEqual(bundled.mcuUnavailable, "");
+                assertFields(bundled, { mcu: "", mcuUnavailable: "" });
                 assert.deepStrictEqual(bundled.mcuCandidates, []);
-                assert.strictEqual(bundled.mcuSource, cmake);
-                assert.strictEqual(bundled.elf, riscvElf);
+                assertFields(bundled, { mcuSource: cmake, elf: riscvElf });
 
                 const board = await autoDetect.detectWorkspace(v, {
                     detectProbe: noProbe,
@@ -600,8 +588,7 @@ const noProbe = async () => ({ probe: "", candidates: [], notes: [] });
                     detectProbe: noProbe,
                     targets: ["stm32f4x.cfg", "esp32.cfg", "hpm6750-single-core.cfg"]
                 });
-                assert.strictEqual(single.mcu, "hpm6750-single-core.cfg");
-                assert.strictEqual(single.elf, riscvElf);
+                assertFields(single, { mcu: "hpm6750-single-core.cfg", elf: riscvElf });
 
                 // Multiple matching HPM scripts are offered as candidates instead of guessing.
                 const multi = await autoDetect.detectWorkspace(v, {
@@ -626,9 +613,7 @@ const noProbe = async () => ({ probe: "", candidates: [], notes: [] });
                     detectProbe: noProbe,
                     targets: ["esp32.cfg", "hpmicro/hpm5300.cfg"]
                 });
-                assert.strictEqual(genericSdk.mcu, "");
-                assert.strictEqual(genericSdk.mcuUnavailable, "");
-                assert.strictEqual(genericSdk.elf, riscvElf);
+                assertFields(genericSdk, { mcu: "", mcuUnavailable: "", elf: riscvElf });
                 fs.rmSync(hpmRoot, { recursive: true });
             }
         );
@@ -643,8 +628,7 @@ const noProbe = async () => ({ probe: "", candidates: [], notes: [] });
                 detectProbe: noProbe,
                 targets: ["stm32f4x.cfg", "esp32c3.cfg"]
             });
-            assert.strictEqual(detected.mcu, "");
-            assert.strictEqual(detected.elf, riscvElf);
+            assertFields(detected, { mcu: "", elf: riscvElf });
             fs.rmSync(ch32Root, { recursive: true });
         });
         await scenario("Read the CubeMX part number and match exact probe-rs targets or package variants", async () => {
@@ -693,8 +677,7 @@ const noProbe = async () => ({ probe: "", candidates: [], notes: [] });
         assert.strictEqual(detected.elf, appElf, "the image under the detected project wins over newer images");
         // OpenOCD without the script: the detected target is reported but not configured.
         const missing = await autoDetect.detectWorkspace(vscode, { detectProbe: noProbe, targets: ["stm32f1x.cfg"] });
-        assert.strictEqual(missing.mcu, "");
-        assert.strictEqual(missing.mcuUnavailable, "stm32f4x.cfg");
+        assertFields(missing, { mcu: "", mcuUnavailable: "stm32f4x.cfg" });
         const filteredProbe = await autoDetect.detectWorkspace(vscode, {
             detectProbe: async () => ({ probe: "", candidates: ["stlink.cfg", "xds110.cfg"], notes: [] }),
             interfaces: ["stlink.cfg"]
@@ -731,7 +714,7 @@ const noProbe = async () => ({ probe: "", candidates: [], notes: [] });
             ["INVALID_FILE_TYPE", "FILE_NOT_FOUND"].includes(error.code)
         );
         write(root, "tools/notes.txt", "x");
-        await assert.rejects(store.update({ elf: "tools/notes.txt" }), { code: "INVALID_FILE_TYPE" });
+        await rejectsCode(store.update({ elf: "tools/notes.txt" }), "INVALID_FILE_TYPE");
     } finally {
         fs.rmSync(root, { recursive: true, force: true });
     }
@@ -824,7 +807,7 @@ const noProbe = async () => ({ probe: "", candidates: [], notes: [] });
     assert.strictEqual(refreshed, 1, "an automatically selected ELF is bound immediately");
     assert(!workspace.has("mcu.debugger") && !workspace.has("mcu.mcuCore"), "busy sessions keep connection settings");
     assert.strictEqual(detectOptions.ioc, "");
-    await assert.rejects(provider.runAutoDetect(true), { code: "PROBE_CONFIGURATION_BUSY" });
+    await rejectsCode(provider.runAutoDetect(true), "PROBE_CONFIGURATION_BUSY");
     provider._sampling.session = null;
     await provider.runAutoDetect(true);
     assert.strictEqual(detectOptions.ioc, "/w/app/app.ioc", "the selected .ioc decides the target");

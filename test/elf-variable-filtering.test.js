@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertColumn, assertFields } = require("./helpers/assertions");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -78,10 +79,7 @@ const bound = bindVariableSymbols({ variables: declarations }, [
     { name: "state.2", address: 0x20000020 },
     { name: "alias", address: 0x20000020 }
 ]).variables;
-assert.deepStrictEqual(
-    bound.map((v) => v.linkageName),
-    ["state.0", "state.1", "", undefined]
-);
+assertColumn(bound, "linkageName", ["state.0", "state.1", "", undefined]);
 assert.strictEqual(bound[2], declarations[2], "ambiguous addresses must not acquire a guessed type");
 assert.strictEqual(bound[3], declarations[3], "stack locals have no static ELF identity");
 assert.strictEqual(variableBaseName("Idle_Stack.2[3]"), "Idle_Stack.2");
@@ -182,14 +180,10 @@ function fixture() {
                 assert(!result.symbols.some((s) => metadata.includes(s.name)));
                 assert(!chunks.some((s) => metadata.includes(s.name)), "metadata never reaches progressive UI chunks");
                 const state = result.symbols.find((s) => s.name === "v0_2.1");
-                assert.strictEqual(state.displayName, "v0_2");
-                assert.strictEqual(state.typeName, "struct S0_0");
+                assertFields(state, { displayName: "v0_2", typeName: "struct S0_0" });
                 const layout = worker ? await service.layout(state.name) : state.compositeLayout;
                 numberedSymbol = { ...state, compositeLayout: layout };
-                assert.deepStrictEqual(
-                    layout.members.map((m) => m.name),
-                    ["m0", "m1"]
-                );
+                assertColumn(layout.members, "name", ["m0", "m1"]);
                 const stack = result.symbols.find((s) => s.name === "cu0_a.0");
                 const stackLayout = worker ? await service.layout(stack.name) : stack.compositeLayout;
                 assert.strictEqual(stackLayout.totalElements, 4);

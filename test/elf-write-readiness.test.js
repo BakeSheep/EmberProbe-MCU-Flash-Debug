@@ -3,6 +3,7 @@
 const { scenario } = require("./helpers/scenario");
 
 const assert = require("assert");
+const { assertFields, rejectsCode, throwsCode } = require("./helpers/assertions");
 const { loadProvider } = require("./helpers/load-provider");
 const { ElfService } = require("../src/services/elfService");
 const elfSymbols = require("../src/elfSymbols");
@@ -22,9 +23,10 @@ const { writePlan } = require("../src/services/agentPlans");
         planned = true;
         throw new Error("planned");
     };
-    await assert.rejects(provider._writes.writeAgentVariables({ values: [{ name: "value", value: 1 }] }), {
-        code: "DWARF_PARSE_FAILED"
-    });
+    await rejectsCode(
+        provider._writes.writeAgentVariables({ values: [{ name: "value", value: 1 }] }),
+        "DWARF_PARSE_FAILED"
+    );
     assert.strictEqual(planned, false, "writes must stop before planning when DWARF is unavailable");
     provider.readElfSymbols = () => ({
         elf: { path: "missing" },
@@ -44,18 +46,12 @@ const { writePlan } = require("../src/services/agentPlans");
         ]
     });
     for (const name of ["flag", "group.enabled"])
-        assert.throws(() => writePlan([{ name, value: 2 }], () => provider.readElfSymbols()), {
-            code: "INVALID_WRITE_VALUE"
-        });
+        throwsCode(() => writePlan([{ name, value: 2 }], () => provider.readElfSymbols()), "INVALID_WRITE_VALUE");
     // Booleans still encode for boolean targets; the missing RAM sections reject the address afterwards.
     for (const value of [1, true, false])
-        assert.throws(() => writePlan([{ name: "flag", value }], () => provider.readElfSymbols()), {
-            code: "WRITE_NOT_ALLOWED"
-        });
+        throwsCode(() => writePlan([{ name: "flag", value }], () => provider.readElfSymbols()), "WRITE_NOT_ALLOWED");
     for (const value of [null, ""])
-        assert.throws(() => writePlan([{ name: "flag", value }], () => provider.readElfSymbols()), {
-            code: "INVALID_WRITE_VALUE"
-        });
+        throwsCode(() => writePlan([{ name: "flag", value }], () => provider.readElfSymbols()), "INVALID_WRITE_VALUE");
     const CachedProvider = loadProvider(
         {},
         {
@@ -105,20 +101,14 @@ const { writePlan } = require("../src/services/agentPlans");
         assert.strictEqual(plan.items[0].address, result.symbols.find((symbol) => symbol.name === name).address);
     }
     for (const name of ["value2", "value3", "value4"])
-        assert.throws(() => writePlan([{ name, value: 42 }], () => cached.readElfSymbols()), {
-            code: "WRITE_NOT_ALLOWED"
-        });
+        throwsCode(() => writePlan([{ name, value: 42 }], () => cached.readElfSymbols()), "WRITE_NOT_ALLOWED");
     const memory = result.memory;
     delete result.memory;
-    assert.throws(() => writePlan([{ name: "value0", value: 42 }], () => cached.readElfSymbols()), {
-        code: "WRITE_NOT_ALLOWED"
-    });
+    throwsCode(() => writePlan([{ name: "value0", value: 42 }], () => cached.readElfSymbols()), "WRITE_NOT_ALLOWED");
     result.memory = memory;
     stat = { ...stat, mtimeMs: 11 };
     service.load = async () => {};
-    assert.throws(() => writePlan([{ name: "value0", value: 42 }], () => cached.readElfSymbols()), {
-        code: "ELF_CHANGED"
-    });
+    throwsCode(() => writePlan([{ name: "value0", value: 42 }], () => cached.readElfSymbols()), "ELF_CHANGED");
 
     // Write targets: exact names, no pointer storage, no overlapping items, bounded batches,
     // and the RAM range check covers every encoded byte.
@@ -172,34 +162,29 @@ const { writePlan } = require("../src/services/agentPlans");
         "writes never resolve a case-folded name"
     );
     for (const name of ["handle", "motor.bus"])
-        assert.throws(
-            () => hardenedPlan([{ name, value: 0 }]),
-            { code: "WRITE_NOT_ALLOWED" },
-            `${name} is pointer storage`
-        );
-    assert.throws(
+        throwsCode(() => hardenedPlan([{ name, value: 0 }]), "WRITE_NOT_ALLOWED", `${name} is pointer storage`);
+    throwsCode(
         () =>
             hardenedPlan([
                 { name: "speed", value: 1 },
                 { name: "speed_low", value: 2 }
             ]),
-        { code: "DUPLICATE_VARIABLE" },
+        "DUPLICATE_VARIABLE",
         "aliased or overlapping targets cannot share one batch"
     );
-    assert.throws(() => hardenedPlan(Array.from({ length: 65 }, (_, index) => ({ name: `v${index}`, value: 0 }))), {
-        code: "INVALID_PARAMS"
-    });
-    assert.throws(
+    throwsCode(
+        () => hardenedPlan(Array.from({ length: 65 }, (_, index) => ({ name: `v${index}`, value: 0 }))),
+        "INVALID_PARAMS"
+    );
+    throwsCode(
         () => hardenedPlan([{ name: "tail.wide", value: 1 }]),
-        { code: "WRITE_NOT_ALLOWED" },
+        "WRITE_NOT_ALLOWED",
         "four encoded bytes at the section end exceed the writable range"
     );
     for (const remember of ["false", 0, "true"])
-        await assert.rejects(
+        await rejectsCode(
             hardened._writes.writeAgentVariables({ values: [{ name: "speed", value: 1 }], remember }),
-            {
-                code: "INVALID_PARAMS"
-            }
+            "INVALID_PARAMS"
         );
 
     const symbols = [
@@ -281,19 +266,14 @@ const { writePlan } = require("../src/services/agentPlans");
         for (const messages of [sidebar, graph]) {
             assert.strictEqual(messages[0].version, "main");
             const reset = messages.findLast((message) => message.type.endsWith("Reset"));
-            assert.strictEqual(reset.version, "main:dwo");
-            assert.strictEqual(reset.generation, 4);
+            assertFields(reset, { version: "main:dwo", generation: 4 });
             assert.strictEqual(messages.at(-1).version, reset.version);
             assert.ok(messages.at(-1).type.endsWith("TypesDone"));
             assert.strictEqual(await host._elfView.resolveLayout("drive", reset.version, reset), layout);
         }
         result.companions = [{ sha256: "replacement" }];
-        await assert.rejects(host._elfView.resolveLayout("drive", "main:dwo", { generation: 4 }), {
-            code: "ELF_CHANGED"
-        });
-        await assert.rejects(host._elfView.resolveLayout("drive", "main:replacement", { generation: 3 }), {
-            code: "ELF_CHANGED"
-        });
+        await rejectsCode(host._elfView.resolveLayout("drive", "main:dwo", { generation: 4 }), "ELF_CHANGED");
+        await rejectsCode(host._elfView.resolveLayout("drive", "main:replacement", { generation: 3 }), "ELF_CHANGED");
     });
 
     await scenario("Reject bitfield write plans", async () => {
@@ -401,9 +381,10 @@ const { writePlan } = require("../src/services/agentPlans");
         const request = await variable._writes.writeAgentVariables({ values });
         assert(request.confirmationRequired);
         identity = "after";
-        await assert.rejects(variable._writes.writeAgentVariables({ values, confirmationId: request.confirmationId }), {
-            code: "ELF_CHANGED_DURING_WRITE_CONFIRMATION"
-        });
+        await rejectsCode(
+            variable._writes.writeAgentVariables({ values, confirmationId: request.confirmationId }),
+            "ELF_CHANGED_DURING_WRITE_CONFIRMATION"
+        );
         assert.strictEqual(attemptedWrites, 0);
     });
 
@@ -500,7 +481,7 @@ const { writePlan } = require("../src/services/agentPlans");
                 const provider = Object.create(Provider.prototype);
                 provider.readElfSymbols = () => result;
                 const write = (name) => writePlan([{ name, value: 1 }], () => provider.readElfSymbols());
-                assert.throws(() => write("plain.shared"), { code: "INVALID_VARIABLE_PATH" });
+                throwsCode(() => write("plain.shared"), "INVALID_VARIABLE_PATH");
                 assert.strictEqual(write("Plain::shared").items[0].address, byName.get("_ZN5Plain6sharedE").address);
                 assert.strictEqual(
                     write("Holder<int>::object.x").items[0].address,
@@ -508,13 +489,13 @@ const { writePlan } = require("../src/services/agentPlans");
                 );
                 assert.strictEqual(write("virtualObject.own").items.length, 1);
                 for (const name of ["reference", "rvalueReference", "memberPointer", "methodPointer"]) {
-                    assert.throws(() => write(name), { code: "WRITE_NOT_ALLOWED" });
+                    throwsCode(() => write(name), "WRITE_NOT_ALLOWED");
                 }
-                assert.throws(() => write("refbox.ref"), { code: "WRITE_NOT_ALLOWED" });
+                throwsCode(() => write("refbox.ref"), "WRITE_NOT_ALLOWED");
                 assert.strictEqual(write("refbox.own").items.length, 1);
                 for (const name of ["readonlyRoot.nested.value", "readonlyRoot.values[0]", "readonlyRoot.values[1]"])
-                    assert.throws(() => write(name), { code: "WRITE_NOT_ALLOWED" });
-                assert.throws(() => write("packed.b"), { code: "UNSUPPORTED_VARIABLE" });
+                    throwsCode(() => write(name), "WRITE_NOT_ALLOWED");
+                throwsCode(() => write("packed.b"), "UNSUPPORTED_VARIABLE");
             }
         } finally {
             fs.rmSync(temporary, { recursive: true, force: true });

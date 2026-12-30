@@ -1,5 +1,6 @@
 "use strict";
 const assert = require("assert");
+const { assertFields, rejectsCode } = require("./helpers/assertions");
 const fs = require("fs/promises");
 const os = require("os");
 const path = require("path");
@@ -23,21 +24,16 @@ const { installation, discover, applicationBundle } = require("../src/services/c
         const executable = await launcher("CubeMX2 空格", "stm32cubemx2-1.1.2.exe");
         await scenario("Validate CubeMX2 independently from the Java-based CubeMX installation", async () => {
             const tool = await installation(executable, { platform: "win32" });
-            assert.strictEqual(tool.executable, executable);
-            assert.strictEqual(tool.version, "1.1.2");
-            assert.strictEqual(tool.platform, "win32");
-            assert.strictEqual(tool.java, undefined);
+            assertFields(tool, { executable, version: "1.1.2", platform: "win32", java: undefined });
             for (const value of [undefined, "relative.exe", executable + "\n", executable + '"', executable + "\0"])
-                await assert.rejects(installation(value, options), { code: "CUBEMX2_PATH_INVALID" });
+                await rejectsCode(installation(value, options), "CUBEMX2_PATH_INVALID");
             const wrong = await launcher("CubeMX", "STM32CubeMX.exe");
-            await assert.rejects(installation(wrong, options), { code: "CUBEMX2_PATH_INVALID" });
+            await rejectsCode(installation(wrong, options), "CUBEMX2_PATH_INVALID");
             const directory = path.join(root, "stm32cubemx2.exe");
             await fs.mkdir(directory);
-            await assert.rejects(installation(directory, options), { code: "CUBEMX2_PATH_INVALID" });
-            await assert.rejects(installation(path.join(root, "missing.exe"), options), { code: "ENOENT" });
-            await assert.rejects(installation(executable, { platform: "darwin" }), {
-                code: "CUBEMX2_PLATFORM_UNSUPPORTED"
-            });
+            await rejectsCode(installation(directory, options), "CUBEMX2_PATH_INVALID");
+            await rejectsCode(installation(path.join(root, "missing.exe"), options), "ENOENT");
+            await rejectsCode(installation(executable, { platform: "darwin" }), "CUBEMX2_PLATFORM_UNSUPPORTED");
             const unversioned = await launcher("unversioned", "STM32CubeMX2.exe");
             assert.strictEqual((await installation(unversioned, options)).version, "");
             assert.strictEqual(await discover({ platform: "darwin" }), null);
@@ -161,9 +157,7 @@ const { installation, discover, applicationBundle } = require("../src/services/c
                 });
                 return directory;
             };
-            await assert.rejects(applicationBundle(tool, "1.2.0", { platform: "win32" }), {
-                code: "CUBEMX2_BUNDLE_MISSING"
-            });
+            await rejectsCode(applicationBundle(tool, "1.2.0", { platform: "win32" }), "CUBEMX2_BUNDLE_MISSING");
             const older = await addBundle("1.1.2");
             const newer = await addBundle("1.10.0");
             await addBundle("1.3.0", "${CUBE_BUNDLE_ROOT}/../../escape/node.exe ${CUBE_BUNDLE_ROOT}/dist/bin.js");
@@ -191,7 +185,7 @@ const { installation, discover, applicationBundle } = require("../src/services/c
             );
             assert.strictEqual(inside.directory, older);
             await fs.rm(path.join(older, "node", "node.exe"));
-            await assert.rejects(applicationBundle(tool, "1.1.2", { platform: "win32" }), { code: "ENOENT" });
+            await rejectsCode(applicationBundle(tool, "1.1.2", { platform: "win32" }), "ENOENT");
         });
 
         await scenario("Accept executable Linux launchers and avoid Windows discovery commands", async () => {
@@ -204,7 +198,7 @@ const { installation, discover, applicationBundle } = require("../src/services/c
                 }
             };
             assert.strictEqual((await installation(file, linux)).version, "1.1.2");
-            await assert.rejects(installation(executable, linux), { code: "CUBEMX2_PATH_INVALID" });
+            await rejectsCode(installation(executable, linux), "CUBEMX2_PATH_INVALID");
             assert.strictEqual((await discover(linux)).executable, file);
             const official = await launcher("official", "stm32cubemx2-1.1.2");
             const xdg = path.join(root, "xdg");
@@ -212,7 +206,7 @@ const { installation, discover, applicationBundle } = require("../src/services/c
             assert.strictEqual((await discover({ ...linux, env: { XDG_DATA_HOME: xdg } })).executable, official);
             if (process.platform !== "win32") {
                 await fs.chmod(file, 0o644);
-                await assert.rejects(installation(file, linux), { code: "EACCES" });
+                await rejectsCode(installation(file, linux), "EACCES");
             }
         });
     } finally {

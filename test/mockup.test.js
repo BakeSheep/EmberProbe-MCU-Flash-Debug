@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertColumn } = require("./helpers/assertions");
 const fs = require("fs");
 const path = require("path");
 const os = require("os");
@@ -490,10 +491,7 @@ async function testRttWithRenderers() {
         const running = latest(sidebar, "rttStatus");
         assert.equal(running.state, "running");
         assert.deepStrictEqual(running.view.selectedChannels, [0]);
-        assert.deepStrictEqual(
-            running.channels.up.map((channel) => channel.index),
-            [0]
-        );
+        assertColumn(running.channels.up, "index", [0]);
         assert.ok(
             events.some((event) => event.action === "rttReveal"),
             "the panel comes forward on start"
@@ -541,10 +539,7 @@ async function testRttWithRenderers() {
         assert.equal(latest(sidebar, "rttStatus").state, "starting", "a running attachment restarts");
         assert.equal(doc.getElementById("rttChannelPick").textContent, "通道 0, 1");
         env.advance(500);
-        assert.deepStrictEqual(
-            latest(sidebar, "rttStatus").channels.up.map((channel) => channel.name),
-            ["Terminal", "Trace"]
-        );
+        assertColumn(latest(sidebar, "rttStatus").channels.up, "name", ["Terminal", "Trace"]);
         assert.equal(panelDoc.getElementById("tabs").hidden, false);
         assert.equal(panelDoc.querySelectorAll("#tabs .tab").length, 2);
         assert.ok((await lines()).includes(STRINGS.zh["rtt.termStopped"]), "the restart is visible in the transcript");

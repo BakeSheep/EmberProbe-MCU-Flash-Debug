@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertFields, rejectsCode } = require("./helpers/assertions");
 const fs = require("fs");
 const path = require("path");
 const { Linter } = require("eslint");
@@ -229,13 +230,9 @@ function createMockBridgedBackend(host, vscode, tracker, policy = {}) {
         assert.strictEqual(inventory.devices[0].id, "usb:stlink-1");
         assert.strictEqual(inventory.cards.length, 1);
         assert.strictEqual(inventory.cards[0].id, "mock-wireless:dongle-1");
-        assert.strictEqual(inventory.cards[0].backendId, "mock-wireless");
-        assert.strictEqual(inventory.cards[0].icon, "wireless");
+        assertFields(inventory.cards[0], { backendId: "mock-wireless", icon: "wireless" });
         assert.strictEqual(tracker.listPassiveCalls, 1);
-        assert.strictEqual(tracker.probeDevicesCalls, 0);
-        assert.strictEqual(tracker.prepareCalls, 0);
-        assert.strictEqual(tracker.withEndpointCalls, 0);
-        assert.strictEqual(tracker.openEndpointCalls, 0);
+        assertFields(tracker, { probeDevicesCalls: 0, prepareCalls: 0, withEndpointCalls: 0, openEndpointCalls: 0 });
 
         // Every standard OpenOCD operation stays routed to openocd.
         for (const facet of ["flash", "debug", "rtt", "sampling"]) {
@@ -419,8 +416,7 @@ function createMockBridgedBackend(host, vscode, tracker, policy = {}) {
                 config: vscode.workspace.getConfiguration("emberprobe"),
                 assertActive: () => {}
             });
-            assert.strictEqual(preparedDl.options.backend, "mock-wireless");
-            assert.strictEqual(preparedDl.options.target, "stm32f4x.cfg");
+            assertFields(preparedDl.options, { backend: "mock-wireless", target: "stm32f4x.cfg" });
 
             const missingOpenOcdHost = makeMockHost({ _resolveOpenOcdPath: async () => "" });
             const missingFacets = createBridgedOpenOcdFacets(missingOpenOcdHost, {
@@ -437,9 +433,10 @@ function createMockBridgedBackend(host, vscode, tracker, policy = {}) {
                 }),
                 { warnKey: "notice.openocdRequired" }
             );
-            await assert.rejects(missingFacets.flash.download({ elf: "a.elf", target: "stm32f4x.cfg" }), {
-                code: "OPENOCD_NOT_READY"
-            });
+            await rejectsCode(
+                missingFacets.flash.download({ elf: "a.elf", target: "stm32f4x.cfg" }),
+                "OPENOCD_NOT_READY"
+            );
 
             host.store.delete(CACHE_KEYS.mcuCore);
             assert.deepStrictEqual(
@@ -450,7 +447,7 @@ function createMockBridgedBackend(host, vscode, tracker, policy = {}) {
                 }),
                 { warnKey: "msg.configIncomplete" }
             );
-            await assert.rejects(backend.facets.flash.download({ elf: "" }), { code: "CONFIG_INCOMPLETE" });
+            await rejectsCode(backend.facets.flash.download({ elf: "" }), "CONFIG_INCOMPLETE");
             host.store.set(CACHE_KEYS.mcuCore, "stm32f4x.cfg");
 
             const dlResult = await backend.facets.flash.download(preparedDl.options, () => {});
@@ -459,8 +456,7 @@ function createMockBridgedBackend(host, vscode, tracker, policy = {}) {
             assert.strictEqual(host.flashCalls[0].backendKind, "tcp");
             assert.strictEqual(host.flashCalls[0].skipWorkAreaBackup, true);
             assert.strictEqual(host.flashCalls[0].allowFlashSpeedBoost, true);
-            assert.strictEqual(host.flashCalls[0].allowHighRtt, true);
-            assert.strictEqual(host.flashCalls[0].recordConnectionSuccess, false);
+            assertFields(host.flashCalls[0], { allowHighRtt: true, recordConnectionSuccess: false });
             assert.deepStrictEqual(await host.flashCalls[0].prepare(), {
                 probe: DEFAULT_BRIDGED_PROBE,
                 probeDisplay: "Mock Wireless DAP",
@@ -486,12 +482,12 @@ function createMockBridgedBackend(host, vscode, tracker, policy = {}) {
                 }
             );
             assert.strictEqual(agentReq.backend, "mock-wireless");
-            await assert.rejects(
+            await rejectsCode(
                 backend.facets.flash.prepareAgentRequest(
                     {},
                     { configured: { openocdPath: "" }, resolveOpenOcd: async () => "" }
                 ),
-                { code: "OPENOCD_NOT_FOUND" }
+                "OPENOCD_NOT_FOUND"
             );
             const customId = await backend.facets.flash.prepareAgentIdentity(agentReq, { backend });
             assert.strictEqual(customId.probeSerial, "WL-001");
@@ -606,16 +602,14 @@ function createMockBridgedBackend(host, vscode, tracker, policy = {}) {
                 ["openocd", DEFAULT_BRIDGED_PROBE, "stm32f4x.cfg", "swd"]
             );
             const preparedDebug = await backend.facets.debug.prepareConnection({ target: "stm32f4x.cfg" });
-            assert.strictEqual(preparedDebug.backendKind, "tcp");
-            assert.strictEqual(preparedDebug.recordConnectionSuccess, false);
+            assertFields(preparedDebug, { backendKind: "tcp", recordConnectionSuccess: false });
             assert.deepStrictEqual(await backend.facets.debug.allocatePorts(2, []), [4000, 4001]);
             const decorated = backend.facets.debug.decorateLaunchConfig(
                 { request: "launch" },
                 { ...preparedDebug, adapterSpeedKhz: 4000 },
                 "stm32f4x.cfg"
             );
-            assert.strictEqual(decorated.__emberprobeBackendKind, "tcp");
-            assert.strictEqual(decorated.__emberprobeExplicitDownloadSpeed, true);
+            assertFields(decorated, { __emberprobeBackendKind: "tcp", __emberprobeExplicitDownloadSpeed: true });
 
             let disconnectedErr = null;
             const server = backend.facets.debug.createServer(preparedDebug, {
@@ -655,12 +649,12 @@ function createMockBridgedBackend(host, vscode, tracker, policy = {}) {
             // Stop failure propagates PROBE_EXIT_UNCONFIRMED and preserves unclosed handles for retries.
             const stuckStop = backend.facets.debug.createServer({ ...preparedDebug, failStop: true }, {});
             await stuckStop.start();
-            await assert.rejects(stuckStop.stop(), { code: "PROBE_EXIT_UNCONFIRMED" });
+            await rejectsCode(stuckStop.stop(), "PROBE_EXIT_UNCONFIRMED");
             assert.strictEqual(stuckStop.state, "stop-failed");
 
             const throwStop = backend.facets.debug.createServer({ ...preparedDebug, throwStop: true }, {});
             await throwStop.start();
-            await assert.rejects(throwStop.stop(), { code: "PROBE_EXIT_UNCONFIRMED" });
+            await rejectsCode(throwStop.stop(), "PROBE_EXIT_UNCONFIRMED");
             assert.strictEqual(throwStop.state, "stop-failed");
 
             const badEndpointBackend = createMockBridgedBackend(host, vscode, tracker, {
@@ -669,23 +663,21 @@ function createMockBridgedBackend(host, vscode, tracker, policy = {}) {
             });
             const badCloseServer = badEndpointBackend.facets.debug.createServer(preparedDebug, {});
             await badCloseServer.start();
-            await assert.rejects(badCloseServer.stop(), { code: "PROBE_EXIT_UNCONFIRMED" });
+            await rejectsCode(badCloseServer.stop(), "PROBE_EXIT_UNCONFIRMED");
             assert.strictEqual(badCloseServer.state, "stop-failed");
 
             // 4. RTT facet: transport, prepareOwnSessionOptions, createOwnSession.
             const rttTransport = backend.facets.rtt.createTransport({});
             assert.strictEqual(rttTransport.supportsStallWatchdog, true);
             const rttOpts = await backend.facets.rtt.prepareOwnSessionOptions({});
-            assert.strictEqual(rttOpts.backendId, "mock-wireless");
-            assert.strictEqual(rttOpts.port, 6666);
-            assert.strictEqual(rttOpts.recordConnectionSuccess, false);
+            assertFields(rttOpts, { backendId: "mock-wireless", port: 6666, recordConnectionSuccess: false });
             const rttSession = backend.facets.rtt.createOwnSession(rttOpts, {});
             assert.ok(rttSession instanceof BridgedOpenOcdWrapper);
             await rttSession.start();
             assert.strictEqual(await rttSession.stop(), true);
 
             host.store.delete(CACHE_KEYS.mcuCore);
-            await assert.rejects(backend.facets.rtt.prepareOwnSessionOptions({}), { code: "CONFIG_INCOMPLETE" });
+            await rejectsCode(backend.facets.rtt.prepareOwnSessionOptions({}), "CONFIG_INCOMPLETE");
             host.store.set(CACHE_KEYS.mcuCore, "stm32f4x.cfg");
             const noOpenOcdRtt = createBridgedOpenOcdFacets(missingOpenOcdHost, {
                 vscode,
@@ -694,7 +686,7 @@ function createMockBridgedBackend(host, vscode, tracker, policy = {}) {
                 withEndpoint: async (_p, fn) => fn({}),
                 openEndpoint: async () => ({ host: "127.0.0.1", port: 5512 })
             });
-            await assert.rejects(noOpenOcdRtt.rtt.prepareOwnSessionOptions({}), { code: "OPENOCD_NOT_READY" });
+            await rejectsCode(noOpenOcdRtt.rtt.prepareOwnSessionOptions({}), "OPENOCD_NOT_READY");
         }
     );
 
@@ -1290,8 +1282,7 @@ function createMockBridgedBackend(host, vscode, tracker, policy = {}) {
                         await sampling.start(undefined, 100, "sidebar", false);
                         assert.ok(provider._probeCoordinator.isActive("liveWatch"));
                         const stats = (await sampling.session.request("stats")).result;
-                        assert.strictEqual(stats.factoryUsed, owner);
-                        assert.strictEqual(stats.businessBackendId, owner);
+                        assertFields(stats, { factoryUsed: owner, businessBackendId: owner });
                     } finally {
                         await sampling.stop({ discardPending: true });
                     }
@@ -1301,8 +1292,7 @@ function createMockBridgedBackend(host, vscode, tracker, policy = {}) {
                         assert.ok(provider._probeCoordinator.isActive("rtt"));
                         const worker = bridged ? rtt._ownSession._inner : rtt._ownSession;
                         const stats = (await worker.request("stats")).result;
-                        assert.strictEqual(stats.factoryUsed, "openocd");
-                        assert.strictEqual(stats.businessBackendId, owner);
+                        assertFields(stats, { factoryUsed: "openocd", businessBackendId: owner });
                     } finally {
                         await rtt._stopOwnSession();
                         rtt._hostSession = null;
@@ -1314,11 +1304,10 @@ function createMockBridgedBackend(host, vscode, tracker, policy = {}) {
                         assert.ok(provider._probeCoordinator.isActive("debugServer"));
                         const controller = bridged ? debug.managedServer._inner : debug.managedServer;
                         const stats = (await controller.runtime.request("stats")).result;
-                        assert.strictEqual(stats.factoryUsed, "openocd");
-                        assert.strictEqual(stats.businessBackendId, owner);
+                        assertFields(stats, { factoryUsed: "openocd", businessBackendId: owner });
                         if (bridged) {
                             failBridgeClose = true;
-                            await assert.rejects(debug.stopManagedServer(), { code: "PROBE_EXIT_UNCONFIRMED" });
+                            await rejectsCode(debug.stopManagedServer(), "PROBE_EXIT_UNCONFIRMED");
                             assert.ok(provider._probeCoordinator.isActive("debugServer"));
                         }
                     } finally {
@@ -1566,9 +1555,7 @@ function createMockBridgedBackend(host, vscode, tracker, policy = {}) {
                 await exerciseControllers("openocd");
                 assert.strictEqual(tracker.probeDevicesCalls, 0);
                 assert.strictEqual(tracker.prepareCalls, 0);
-                assert.strictEqual(tracker.withEndpointCalls, 0);
-                assert.strictEqual(tracker.openEndpointCalls, 0);
-                assert.strictEqual(tracker.mockFlashExecs, 0);
+                assertFields(tracker, { withEndpointCalls: 0, openEndpointCalls: 0, mockFlashExecs: 0 });
 
                 // === PHASE 2: Switch workspace backend to mock-wireless -> full reverse lifecycle ===
                 const pendingBeforeSwitch = await provider._agentFlashService.authorize({ elf: elfFile, elfSha256 });
@@ -1576,13 +1563,13 @@ function createMockBridgedBackend(host, vscode, tracker, policy = {}) {
                 const genAfterSwitch = provider._backendRouter.currentGeneration();
                 assert.ok(genAfterSwitch > 0);
                 // Confirmation issued under openocd MUST be invalidated on backend switch.
-                await assert.rejects(
+                await rejectsCode(
                     provider._agentFlashService.execute({
                         elf: elfFile,
                         elfSha256,
                         confirmationId: pendingBeforeSwitch.confirmationId
                     }),
-                    { code: "FLASH_CONFIRMATION_INVALID" }
+                    "FLASH_CONFIRMATION_INVALID"
                 );
                 // XR-DAP auto-overlay (overlayTargets: ["openocd"]) MUST NOT hijack mock-wireless.
                 assert.strictEqual(
@@ -1612,20 +1599,19 @@ function createMockBridgedBackend(host, vscode, tracker, policy = {}) {
 
                 const authMismatch = await provider._agentFlashService.authorize({ elf: elfFile, elfSha256 });
                 currentBridgeSerial = "WL-OTHER-999";
-                await assert.rejects(
+                await rejectsCode(
                     provider._agentFlashService.execute({
                         elf: elfFile,
                         elfSha256,
                         confirmationId: authMismatch.confirmationId
                     }),
-                    { code: "FLASH_CONFIRMATION_INVALID" }
+                    "FLASH_CONFIRMATION_INVALID"
                 );
                 assert.strictEqual(tracker.mockFlashExecs, 1, "identity mismatch must block before executor runs");
                 currentBridgeSerial = "WL-001";
 
                 assert.strictEqual(await runDownload(provider, vscode), true);
-                assert.strictEqual(tracker.mockFlashExecs, 2);
-                assert.strictEqual(tracker.openocdFlashExecs, 2);
+                assertFields(tracker, { mockFlashExecs: 2, openocdFlashExecs: 2 });
                 // Sidebar & Live Watch Webviews consume mock-wireless metadata, structured notice actions, and custom config command.
                 mockPairBlocked = true;
                 const wlStatus = provider._samplingConfiguration.status();

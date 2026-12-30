@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertFields, rejectsCode } = require("./helpers/assertions");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -82,8 +83,7 @@ async function testDraining(parentDir) {
         assert.deepStrictEqual(await Promise.all([flushing, concurrent]), [expectedBytes, expectedBytes]);
         assert.strictEqual(archive.queuedBytes, 0);
         assert.strictEqual(archive.queue.length, 0);
-        assert.strictEqual(archive.drainTimer, null);
-        assert.strictEqual(archive.writtenBytes, expectedBytes);
+        assertFields(archive, { drainTimer: null, writtenBytes: expectedBytes });
         assert.strictEqual(syncs, 0);
         assert.strictEqual(decodeRecords(fs.readFileSync(archive.dataPath)).rows.length, 22);
         archive.append([{ name: "tick", value: 22 }], 1110);
@@ -155,8 +155,7 @@ async function testDraining(parentDir) {
         failure.append([{ name: "tick", value: 1 }], 1);
         await failure.flush();
         assert.match(failure.status().error, /disk unavailable/);
-        assert.strictEqual(failure.queuedBytes, 0);
-        assert.strictEqual(failure.backpressured, false);
+        assertFields(failure, { queuedBytes: 0, backpressured: false });
         assert.strictEqual(failure.append([{ name: "tick", value: 2 }], 2), false);
     } finally {
         await failure.dispose();
@@ -576,10 +575,7 @@ async function main() {
         archive.clear("panel-a");
         assert.equal(archive.status("panel-a").rows, 0);
         assert.deepStrictEqual(archive.status("panel-a").variables, []);
-        await assert.rejects(
-            archive.exportCsv({ scope: "panel-a", outputPath: fullCsv }),
-            (error) => error.code === "CSV_EXPORT_EMPTY"
-        );
+        await rejectsCode(archive.exportCsv({ scope: "panel-a", outputPath: fullCsv }), "CSV_EXPORT_EMPTY");
         archive.append([{ name: "old", value: 7 }], 1000, "panel-a");
         const clearedCsv = path.join(temporaryRoot, "cleared.csv");
         const afterClear = await archive.exportCsv({ scope: "panel-a", outputPath: clearedCsv });
@@ -658,9 +654,10 @@ async function main() {
             "the uniquely named temporary file is renamed to the target"
         );
         const cancelledTarget = path.join(progressRoot, "cancelled.csv");
-        await assert.rejects(progressArchive.exportCsv({ outputPath: cancelledTarget, isCancelled: () => true }), {
-            code: "CSV_EXPORT_CANCELLED"
-        });
+        await rejectsCode(
+            progressArchive.exportCsv({ outputPath: cancelledTarget, isCancelled: () => true }),
+            "CSV_EXPORT_CANCELLED"
+        );
         assert.strictEqual(fs.existsSync(cancelledTarget), false);
         assert.strictEqual(fs.existsSync(cancelledTarget + ".part"), false);
     } finally {
@@ -743,13 +740,13 @@ async function main() {
     const agentArchive = new SamplingArchive({ rootDir: path.join(agentRoot, "history") });
     try {
         agentArchive.append([{ name: "value [u32]", value: 42 }], 1000, "graph");
-        await assert.rejects(
+        await rejectsCode(
             agentArchive.exportCsv({
                 outputPath: path.join(agentRoot, "too-large.csv"),
                 scope: "graph",
                 maxOutputBytes: 1
             }),
-            { code: "CSV_EXPORT_TOO_LARGE" }
+            "CSV_EXPORT_TOO_LARGE"
         );
         assert.ok(!fs.existsSync(path.join(agentRoot, "too-large.csv")));
         // An Agent read must not fail just because the user happens to be exporting: it writes to a

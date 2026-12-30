@@ -2,6 +2,7 @@
 // The waveform history store and its Worker: block growth and eviction under the shared budget, frozen snapshots,
 // archive restore, viewport summaries against a point-by-point reference, and the Worker protocol.
 const assert = require("assert");
+const { assertColumn, assertFields, rejectsCode, throwsCode } = require("./helpers/assertions");
 const fs = require("fs/promises");
 const path = require("path");
 const os = require("os");
@@ -150,8 +151,7 @@ async function capacity() {
         );
         const old = updates.find((message) => message.scope === "old");
         assert.ok(old, "the evicted panel receives a status update without its own append");
-        assert.strictEqual(old.limited, true);
-        assert.strictEqual(old.bounds, null);
+        assertFields(old, { limited: true, bounds: null });
         assert.strictEqual(updates.find((message) => message.scope === "new").bounds.min, 2);
     } finally {
         await worker.dispose();
@@ -668,9 +668,9 @@ async function worker() {
                 const args = ["scope", ["x"], { min: 1, max: samples.length }, { fftSize: 16384 }];
                 const fft = () => request("fft", args);
                 if (failure === "compute") {
-                    await assert.rejects(fft(), { code: "FFT_TEST_ERROR" });
+                    await rejectsCode(fft(), "FFT_TEST_ERROR");
                 } else if (failure === "cancel") {
-                    const cancelled = assert.rejects(fft(), { code: "CHART_HISTORY_RESTORE_CANCELLED" });
+                    const cancelled = rejectsCode(fft(), "CHART_HISTORY_RESTORE_CANCELLED");
                     await dispatched.promise;
                     await request("clear", ["scope"]);
                     crash();
@@ -825,10 +825,7 @@ async function worker() {
                         { fftSize: 16384, removeDc: false },
                         snapshotId
                     ]);
-                    assert.deepStrictEqual(
-                        res.series.map((s) => s.name),
-                        ["a", "b", "u"]
-                    );
+                    assertColumn(res.series, "name", ["a", "b", "u"]);
                     assert(res.series[0].magnitudes instanceof Float32Array);
                     assert(res.series[2].magnitudes instanceof Float64Array, "u64 removeDc=false keeps Float64Array");
                     assert.equal(res.series[0].peaks[0].bin, 1024);
@@ -897,9 +894,9 @@ async function worker() {
                     assert.equal(held.gapCount, 1);
 
                     // Two overlapping async offloaded requests with the same cancelKey supersede the older one cleanly.
-                    const firstReq = assert.rejects(
+                    const firstReq = rejectsCode(
                         request("fft", ["spec", ["x"], range, { fftSize: 32768 }, undefined, "panel:sup"]),
-                        { code: "CHART_FFT_SUPERSEDED" }
+                        "CHART_FFT_SUPERSEDED"
                     );
                     const secondReq = request("fft", [
                         "spec",
@@ -1090,8 +1087,9 @@ async function worker() {
         await worker.request("configure", ["panel", items.map((item) => ({ ...item, historyFromMs: 2600 }))]);
         await worker.request("restore", [await archive.historySource("panel")]);
         const restoredIdentity = await worker.request("viewport", ["panel", ["silent"], { min: 0, max: 4000 }, 100]);
-        assert.deepStrictEqual(
-            decodeViewport(restoredIdentity.series)[0].arr.map((point) => point.v),
+        assertColumn(
+            decodeViewport(restoredIdentity.series)[0].arr,
+            "v",
             [42],
             "recovery excludes old observations and changed addresses"
         );
@@ -1147,10 +1145,9 @@ async function worker() {
         assert.strictEqual(tail.truncated, true);
         assert.strictEqual(read(5)[0].truncated, false);
         assert.deepStrictEqual(store.rawRange("p", ["x"], { min: 7, max: 8 }).series, []);
-        for (const limit of [0, 65537, 1.5, Infinity, NaN, "2"])
-            assert.throws(() => read(limit), { code: "CHART_VIEW_INVALID" });
+        for (const limit of [0, 65537, 1.5, Infinity, NaN, "2"]) throwsCode(() => read(limit), "CHART_VIEW_INVALID");
         for (const invalid of [null, { min: 2, max: 1 }, { min: NaN, max: 1 }, { min: 0, max: Infinity }])
-            assert.throws(() => store.rawRange("p", ["x"], invalid), { code: "CHART_VIEW_INVALID" });
+            throwsCode(() => store.rawRange("p", ["x"], invalid), "CHART_VIEW_INVALID");
     });
     await scenario("Raw reads refresh eviction priority beyond five seconds", () => {
         const store = new ChartHistoryStore(blockBytes(INITIAL_BLOCK_POINTS) * 2);

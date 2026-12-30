@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertColumn, assertFields, rejectsCode } = require("./helpers/assertions");
 
 const { EventEmitter } = require("events");
 const { scenario } = require("./helpers/scenario");
@@ -445,10 +446,7 @@ async function testPartitionedWriteResults() {
         bytes: Buffer.alloc(8, index + 1)
     }));
     const result = await session.writeAndVerify(plan);
-    assert.deepStrictEqual(
-        device.writeBatches.map((batch) => batch.length),
-        [16, 16, 2]
-    );
+    assertColumn(device.writeBatches, "length", [16, 16, 2]);
     assert.ok(device.writeBatches.flat().every(({ ap, size }) => ap === 3 && size === 4));
     assert.deepStrictEqual(
         result.after.map(({ bytes }) => bytes),
@@ -461,8 +459,7 @@ async function testPartitionedWriteResults() {
         return write(handle, items);
     };
     await assert.rejects(session.writeAndVerify(plan), ({ details }) => {
-        assert.strictEqual(details.writtenItems, 8);
-        assert.strictEqual(details.resultUnknown, true);
+        assertFields(details, { writtenItems: 8, resultUnknown: true });
         assert.deepStrictEqual(
             details.results.map(({ state }) => state),
             [...Array(8).fill("written"), ...Array(8).fill("unknown"), "notWritten"]
@@ -492,12 +489,10 @@ async function testSvdPeripheralWrites() {
         ]
     );
     const request = { writes: [{ address, size: 4, expected: [0, 0, 0, 0], bytes: [1, 2, 3, 4] }] };
-    await assert.rejects(session.peripheralTransaction(request), { code: "PERIPHERAL_VALUE_CHANGED" });
+    await rejectsCode(session.peripheralTransaction(request), "PERIPHERAL_VALUE_CHANGED");
     const epoch = session.targetEpoch;
     session.invalidateTarget();
-    await assert.rejects(session.peripheralTransaction({ ...request, expectedTargetEpoch: epoch }), {
-        code: "DEBUG_STATE_CHANGED"
-    });
+    await rejectsCode(session.peripheralTransaction({ ...request, expectedTargetEpoch: epoch }), "DEBUG_STATE_CHANGED");
     assert.strictEqual(device.writeBatches.length, 3);
     await session.stop();
 }
@@ -769,9 +764,10 @@ async function testReadOnlyPeripheralWidths() {
         [1, 2, 4]
     );
     assert.ok(requests[0].every(({ ap }) => ap === 1));
-    await assert.rejects(session.peripheralTransaction({ writes: [{ ...reads[0], bytes: [1], expected: [0] }] }), {
-        code: "PERIPHERAL_ACCESS_UNSUPPORTED"
-    });
+    await rejectsCode(
+        session.peripheralTransaction({ writes: [{ ...reads[0], bytes: [1], expected: [0] }] }),
+        "PERIPHERAL_ACCESS_UNSUPPORTED"
+    );
     assert.strictEqual(requests.length, 1);
     await session.stop();
 }
@@ -911,7 +907,7 @@ async function testWriteRejectsStaleTargetAndMissingCapability() {
     });
     await readOnly.start();
     assert.strictEqual(readOnly.stats().canWrite, false);
-    await assert.rejects(readOnly.writeAndVerify([item]), { code: "XRDAP_WRITE_UNAVAILABLE" });
+    await rejectsCode(readOnly.writeAndVerify([item]), "XRDAP_WRITE_UNAVAILABLE");
     assert.ok(!calls.includes("writeStatic"));
     await readOnly.stop();
 }
@@ -954,7 +950,7 @@ async function testWriteRejectsStaleTargetAndMissingCapability() {
         };
         const item = { name: "gain", address: 0x20000004, bytes: [0, 0, 0, 0] };
         session.setIntervalMs(2);
-        await assert.rejects(session.writeAndVerify([item], 5000, [], epoch), { code: "WRITE_TARGET_CHANGED" });
+        await rejectsCode(session.writeAndVerify([item], 5000, [], epoch), "WRITE_TARGET_CHANGED");
         assert.deepStrictEqual(writes, []);
         assert.deepStrictEqual(connects, [8_000_000, 4_000_000]);
         assert.strictEqual(session.canWrite, true);
@@ -962,7 +958,7 @@ async function testWriteRejectsStaleTargetAndMissingCapability() {
         assert.strictEqual(writes[0].ap, 1);
         await session.stop();
         const unknown = new XrDapSamplingSession({ native, clock });
-        await assert.rejects(unknown.start(), { code: "XRDAP_UNSUPPORTED_TARGET" });
+        await rejectsCode(unknown.start(), "XRDAP_UNSUPPORTED_TARGET");
         assert.strictEqual(connects.length, 2);
     });
     await scenario("Probe-side stop drains the last frames and disconnects once", async () => {
@@ -995,8 +991,7 @@ async function testWriteRejectsStaleTargetAndMissingCapability() {
         await session.start();
         await clock.advance(50);
         assert.deepStrictEqual(events, [1, 2, "XRDAP_SAMPLING_STOPPED"]);
-        assert.strictEqual(session.connectionFailed, true);
-        assert.strictEqual(session.canWrite, false);
+        assertFields(session, { connectionFailed: true, canWrite: false });
         assert.strictEqual(session.setSamplingEnabled(true), false);
         await session.stop();
         assert.ok(!calls.includes("subStop"));
@@ -1051,12 +1046,14 @@ async function testWriteRejectsStaleTargetAndMissingCapability() {
             assert.strictEqual(unavailable[0].diagnostic.code, "LIVE_ADDRESS_NOT_RAM");
             assert.deepStrictEqual(unavailable[1].bytes, values[1].bytes);
             requests.length = 0;
-            await assert.rejects(session.readOnce([{ name: "bad", address: 0xfffffffe, size: 4 }]), {
-                code: "XRDAP_UNSUPPORTED_ITEM"
-            });
-            await assert.rejects(session.readOnce([{ name: "big", address: 0, size: 0x80000000 }]), {
-                code: "LIVE_READ_BUDGET_EXCEEDED"
-            });
+            await rejectsCode(
+                session.readOnce([{ name: "bad", address: 0xfffffffe, size: 4 }]),
+                "XRDAP_UNSUPPORTED_ITEM"
+            );
+            await rejectsCode(
+                session.readOnce([{ name: "big", address: 0, size: 0x80000000 }]),
+                "LIVE_READ_BUDGET_EXCEEDED"
+            );
             assert.deepStrictEqual(requests, []);
             const read = native.readStatic;
             native.readStatic = async (...args) => {
@@ -1064,7 +1061,7 @@ async function testWriteRejectsStaleTargetAndMissingCapability() {
                 session.invalidateTarget();
                 return result;
             };
-            await assert.rejects(session.readOnce(items), { code: "DEBUG_STATE_CHANGED" });
+            await rejectsCode(session.readOnce(items), "DEBUG_STATE_CHANGED");
             assert.strictEqual(requests.length, 1);
             await session.stop();
         }

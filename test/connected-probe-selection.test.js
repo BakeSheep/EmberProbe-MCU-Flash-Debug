@@ -1,5 +1,6 @@
 "use strict";
 const assert = require("assert");
+const { assertColumn, assertFields, rejectsCode } = require("./helpers/assertions");
 const { scenario } = require("./helpers/scenario");
 const { loadProvider } = require("./helpers/load-provider");
 const { ProbeInventoryService } = require("../src/services/probeInventoryService");
@@ -82,7 +83,7 @@ async function main() {
         const rtt = coordinator.acquire("rtt");
         try {
             finishScan({ inventory });
-            await assert.rejects(selecting, { code: "PROBE_CONFIGURATION_BUSY" });
+            await rejectsCode(selecting, "PROBE_CONFIGURATION_BUSY");
             assert.strictEqual(state.has(SELECTED_PROBE_KEY), false);
         } finally {
             rtt.release();
@@ -105,10 +106,7 @@ async function main() {
         try {
             inventory = { available: true, devices: [first, duplicate, windowsAlias, otherFamily] };
             await connected.refresh();
-            assert.deepStrictEqual(
-                shown().devices.map((device) => device.canEditAlias),
-                [false, false, false, true]
-            );
+            assertColumn(shown().devices, "canEditAlias", [false, false, false, true]);
             await assert.rejects(connected.editAlias(first.id), { i18nKey: "probe.aliasUnavailable" });
             await assert.rejects(connected.editAlias(windowsAlias.id), { i18nKey: "probe.aliasUnavailable" });
             inventory.devices = [first, otherFamily];
@@ -123,10 +121,7 @@ async function main() {
             const scans = connected.inventory().started;
             await connected.editAlias(first.id);
             assert.strictEqual(connected.inventory().started, scans);
-            assert.deepStrictEqual(
-                shown().devices.map((device) => device.alias),
-                ["Bench A <img>", undefined]
-            );
+            assertColumn(shown().devices, "alias", ["Bench A <img>", undefined]);
             assert.strictEqual(state.has(SELECTED_PROBE_KEY), false);
             const otherWindow = new connected.constructor(
                 { ...provider, _context: { globalState: storage, workspaceState: new Map() } },
@@ -215,8 +210,8 @@ async function main() {
     await scenario("An Agent selects the exact connected probe through the shared sidebar selection", async () => {
         const connected = provider._connectedProbes;
         for (const params of [null, {}, { deviceId: "" }, { deviceId: first.id, probeSerial: "5678" }])
-            await assert.rejects(connected.selectForAgent(params), { code: "PROBE_SELECTION_INVALID" });
-        await assert.rejects(connected.selectForAgent({ deviceId: "missing" }), { code: "PROBE_SELECTED_NOT_FOUND" });
+            await rejectsCode(connected.selectForAgent(params), "PROBE_SELECTION_INVALID");
+        await rejectsCode(connected.selectForAgent({ deviceId: "missing" }), "PROBE_SELECTED_NOT_FOUND");
         assert.strictEqual(selectedId(), second.id);
         assert.deepStrictEqual(await connected.selectForAgent({ deviceId: first.id }), {
             deviceId: first.id,
@@ -317,7 +312,7 @@ async function main() {
     await provider._connectedProbes.select("");
 
     // Devices that cannot be chosen, and a list locked by a custom script.
-    await assert.rejects(provider._connectedProbes.select(7), { code: "PROBE_SELECTION_INVALID" });
+    await rejectsCode(provider._connectedProbes.select(7), "PROBE_SELECTION_INVALID");
     await assert.rejects(provider._connectedProbes.select("USB\\VID_1366&PID_0101\\gone"), {
         code: "PROBE_SELECTED_NOT_FOUND",
         i18nKey: "probe.selectionGone"
@@ -416,8 +411,7 @@ async function main() {
                 settings.set("backend", "probe-rs");
                 const before = await probes.refresh();
                 assert.strictEqual(await probes.selectedDeviceId(inventory), "");
-                assert.strictEqual(before.devices[0].selected, false);
-                assert.strictEqual(before.devices[0].selectable, true);
+                assertFields(before.devices[0], { selected: false, selectable: true });
                 assert.strictEqual(probes.selection().get().source, "auto");
                 await assert.rejects(host.commandHandlers["mcu-vscode.download"](), {
                     code: "PROBE_SELECTION_REQUIRED",
@@ -565,7 +559,7 @@ async function main() {
             "PROBE_TARGET_SCAN_CANCELLED"
         );
         assert.strictEqual(requests.length, 1);
-        await assert.rejects(scan({ deviceId: "" }), { code: "PROBE_SELECTION_INVALID" });
+        await rejectsCode(scan({ deviceId: "" }), "PROBE_SELECTION_INVALID");
     });
     delete provider._probeConnectionService.identifyTarget;
     assert.strictEqual(
@@ -662,7 +656,7 @@ async function main() {
             for (const op of ["download", "liveStart", "debugStart", "chipInfo", "agentRead"]) {
                 const lease = coordinator.acquire(op);
                 try {
-                    await assert.rejects(connected.select(first.id), { code: "PROBE_CONFIGURATION_BUSY" });
+                    await rejectsCode(connected.select(first.id), "PROBE_CONFIGURATION_BUSY");
                 } finally {
                     lease.release();
                 }
@@ -794,7 +788,7 @@ async function main() {
             await assert.rejects(connected.editAlias(wirelessCard.id), { i18nKey: "probe.aliasUnavailable" });
 
             // Unselectable card cannot be selected and never invokes selectProbe.
-            await assert.rejects(connected.select(wirelessCard.id), { code: "PROBE_SELECTION_REQUIRED" });
+            await rejectsCode(connected.select(wirelessCard.id), "PROBE_SELECTION_REQUIRED");
             assert.strictEqual(selectProbeCalls, 0);
 
             // Webview card action emits only { type: "probeCardAction", backendId, deviceId, actionId } (no forged payload/cmd).
@@ -825,27 +819,27 @@ async function main() {
             }
 
             // Host card action verification: rejects forged backend/action/payload/busy/stale, accepts valid request.
-            await assert.rejects(
+            await rejectsCode(
                 connected.runCardAction({ backendId: "openocd", deviceId: wirelessCard.id, actionId: "pair" }),
-                { code: "PROBE_ACTION_FORBIDDEN" }
+                "PROBE_ACTION_FORBIDDEN"
             );
-            await assert.rejects(
+            await rejectsCode(
                 connected.runCardAction({ backendId: "mock-wireless", deviceId: wirelessCard.id, actionId: "forged" }),
-                { code: "PROBE_ACTION_FORBIDDEN" }
+                "PROBE_ACTION_FORBIDDEN"
             );
-            await assert.rejects(
+            await rejectsCode(
                 connected.runCardAction({
                     backendId: "mock-wireless",
                     deviceId: wirelessCard.id,
                     actionId: "pair",
                     payload: { secret: "attacker" }
                 }),
-                { code: "PROBE_ACTION_INVALID" }
+                "PROBE_ACTION_INVALID"
             );
             activeOperation = true;
-            await assert.rejects(
+            await rejectsCode(
                 connected.runCardAction({ backendId: "mock-wireless", deviceId: wirelessCard.id, actionId: "pair" }),
-                { code: "PROBE_BUSY" }
+                "PROBE_BUSY"
             );
             activeOperation = false;
             await connected.runCardAction({
@@ -856,18 +850,16 @@ async function main() {
             assert.strictEqual(actionCalls.length, 1);
             assert.deepStrictEqual(actionCalls[0].action.payload, { secret: "host-only" });
             const request = { backendId: "mock-wireless", deviceId: wirelessCard.id, actionId: "pair" };
-            await assert.rejects(connected.runCardAction({ ...request, actionId: "blocked" }), {
-                code: "PROBE_ACTION_FORBIDDEN"
-            });
+            await rejectsCode(connected.runCardAction({ ...request, actionId: "blocked" }), "PROBE_ACTION_FORBIDDEN");
             connected.publish({ available: true, devices: [] });
-            await assert.rejects(connected.runCardAction(request), { code: "PROBE_ACTION_FORBIDDEN" });
+            await rejectsCode(connected.runCardAction(request), "PROBE_ACTION_FORBIDDEN");
             assert.strictEqual(actionCalls.length, 1);
             await connected.refresh();
 
             generation++;
-            await assert.rejects(
+            await rejectsCode(
                 connected.runCardAction({ backendId: "mock-wireless", deviceId: wirelessCard.id, actionId: "pair" }),
-                { code: "PROBE_CONFIGURATION_CHANGED" }
+                "PROBE_CONFIGURATION_CHANGED"
             );
 
             // A5: switching active backend to mock-wireless returns its own devices in scan().

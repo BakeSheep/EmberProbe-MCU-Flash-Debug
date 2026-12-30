@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertColumn, assertFields, rejectsCode, throwsCode } = require("./helpers/assertions");
 const crypto = require("crypto");
 const { scenario } = require("./helpers/scenario");
 const { RttInputAuthorization } = require("../src/rttInputAuthorization");
@@ -155,20 +156,17 @@ function writeFixture() {
         controller.channels = { up: [{ index: 0, encoding: "gbk" }], down: [] };
         controller._buffers.set(0, buffer);
         const first = routes["rtt.read"]({ generation: 1, cursor: 0 });
-        assert.strictEqual(first.text, "温");
-        assert.strictEqual(first.textEncoding, "gbk");
-        assert.strictEqual(first.nextCursor, 2);
+        assertFields(first, { text: "温", textEncoding: "gbk", nextCursor: 2 });
         buffer.append(Buffer.of(0xc8));
         const second = routes["rtt.read"]({ generation: 1, cursor: first.nextCursor });
-        assert.strictEqual(second.text, "度");
-        assert.strictEqual(second.nextCursor, 4);
+        assertFields(second, { text: "度", nextCursor: 4 });
     });
 
     await scenario("All RTT routes reject non-objects and unknown keys before accessing the host", async () => {
         const routes = createAgentRoutes({});
         for (const method of ["status", "read", "start", "stop"]) {
             for (const params of [null, [], 1, "x", false, { unknown: true }, { write: "command" }]) {
-                await assert.rejects(async () => routes[`rtt.${method}`](params), { code: "INVALID_PARAMS" });
+                await rejectsCode(async () => routes[`rtt.${method}`](params), "INVALID_PARAMS");
             }
         }
         for (const [key, values] of Object.entries({
@@ -178,26 +176,24 @@ function writeFixture() {
             maxBytes: [0, 65537, 0.5, "1"],
             encoding: [null, "UTF8", "hex", 1]
         })) {
-            for (const value of values)
-                assert.throws(() => routes["rtt.read"]({ [key]: value }), { code: "INVALID_PARAMS" });
+            for (const value of values) throwsCode(() => routes["rtt.read"]({ [key]: value }), "INVALID_PARAMS");
         }
         for (const method of ["status", "start", "stop"])
-            await assert.rejects(async () => routes[`rtt.${method}`]({ channel: 0 }), { code: "INVALID_PARAMS" });
+            await rejectsCode(async () => routes[`rtt.${method}`]({ channel: 0 }), "INVALID_PARAMS");
     });
 
     await scenario("Reads propagate controller errors and use documented defaults without hardware", () => {
         const { controller, routes } = fixture();
-        assert.throws(() => routes["rtt.read"](), { code: "RTT_NOT_RUNNING" });
+        throwsCode(() => routes["rtt.read"](), "RTT_NOT_RUNNING");
         controller.state = "running";
-        assert.throws(() => routes["rtt.read"](), { code: "RTT_UNKNOWN_CHANNEL" });
+        throwsCode(() => routes["rtt.read"](), "RTT_UNKNOWN_CHANNEL");
         const buffer = new RttBuffer();
         buffer.append("a".repeat(17000));
         controller._buffers.set(0, buffer);
         const read = routes["rtt.read"]();
         assert.strictEqual(read.channel, 0);
         assert.strictEqual(read.text.length, 16384);
-        assert.strictEqual(read.nextCursor, 16384);
-        assert.strictEqual(read.more, true);
+        assertFields(read, { nextCursor: 16384, more: true });
         assert.strictEqual("data" in read, false);
         assert.strictEqual("dataBase64" in read, false);
     });
@@ -212,8 +208,7 @@ function writeFixture() {
                 const bytes = Buffer.from(char);
                 buffer.append(Buffer.concat([Buffer.from("a"), bytes.subarray(0, length)]));
                 const first = routes["rtt.read"]();
-                assert.strictEqual(first.text, "a");
-                assert.strictEqual(first.nextCursor, 1);
+                assertFields(first, { text: "a", nextCursor: 1 });
                 assert.strictEqual(first.more, false, "a held tail needs more bytes, so looping on more cannot help");
                 const tail = routes["rtt.read"]({ generation: 7, cursor: 1 });
                 assert.strictEqual(tail.text, "");
@@ -223,8 +218,7 @@ function writeFixture() {
                 assert.strictEqual(limited.text, char, "a limit below one character still makes progress");
                 assert.strictEqual(limited.nextCursor, 1 + bytes.length);
                 const complete = routes["rtt.read"]({ generation: 7, cursor: 1 });
-                assert.strictEqual(complete.text, char);
-                assert.strictEqual(complete.more, false);
+                assertFields(complete, { text: char, more: false });
                 assert.strictEqual(complete.nextCursor, 1 + bytes.length);
                 assert.strictEqual(routes["rtt.read"]({ generation: 7, cursor: complete.nextCursor }).text, "");
             }
@@ -240,8 +234,7 @@ function writeFixture() {
         controller._buffers.set(255, buffer);
         const first = routes["rtt.read"]({ channel: 255, maxBytes: 2, encoding: "base64" });
         assert.deepStrictEqual(Buffer.from(first.dataBase64, "base64"), bytes.subarray(0, 2));
-        assert.strictEqual(first.nextCursor, 2);
-        assert.strictEqual(first.more, true);
+        assertFields(first, { nextCursor: 2, more: true });
         assert.strictEqual("text" in first, false);
         const rest = routes["rtt.read"]({ channel: 255, generation: 2, cursor: 2, encoding: "base64" });
         assert.deepStrictEqual(Buffer.from(rest.dataBase64, "base64"), bytes.subarray(2));
@@ -255,13 +248,10 @@ function writeFixture() {
         controller.state = "running";
         controller._buffers.set(0, buffer);
         const stale = routes["rtt.read"]({ generation: 2, cursor: 1 });
-        assert.strictEqual(stale.reset, true);
-        assert.strictEqual(stale.cursor, 2);
-        assert.strictEqual(stale.text, "cdef");
+        assertFields(stale, { reset: true, cursor: 2, text: "cdef" });
         assert.strictEqual(routes["rtt.read"]({ generation: 3, cursor: 999 }).reset, true);
         const dropped = routes["rtt.read"]({ generation: 3, cursor: 0 });
-        assert.strictEqual(dropped.reset, false);
-        assert.strictEqual(dropped.droppedBytes, 2);
+        assertFields(dropped, { reset: false, droppedBytes: 2 });
     });
 
     await scenario(
@@ -317,13 +307,13 @@ function writeFixture() {
             "rtt.write",
             "rtt.input.permission"
         ]);
-        assert.deepStrictEqual(
-            TOOLS.filter((tool) => tool.name.startsWith("rtt_")).map((tool) => tool.name),
+        assertColumn(
+            TOOLS.filter((tool) => tool.name.startsWith("rtt_")),
+            "name",
             ["rtt_status", "rtt_read", "rtt_control", "rtt_configure", "rtt_record", "rtt_write"]
         );
         const tool = TOOLS.find((entry) => entry.name === "rtt_write");
-        assert.strictEqual(tool.confirm, true);
-        assert.strictEqual(tool.destructive, true);
+        assertFields(tool, { confirm: true, destructive: true });
         assert.deepStrictEqual(tool.request({ text: "help", confirmationId: "x", remember: true }), {
             method: "rtt.write",
             params: { text: "help" }
@@ -362,23 +352,25 @@ function writeFixture() {
         assert.deepStrictEqual(writes, [], "the plan writes nothing");
         // The ID is bound to the bytes: other text or another ending is refused.
         for (const changed of [{ text: "reset" }, { text: "reset now", lineEnding: "crlf" }])
-            await assert.rejects(routes["rtt.write"]({ ...changed, confirmationId: plan.confirmationId }), {
-                code: "RTT_INPUT_CONFIRMATION_INVALID"
-            });
+            await rejectsCode(
+                routes["rtt.write"]({ ...changed, confirmationId: plan.confirmationId }),
+                "RTT_INPUT_CONFIRMATION_INVALID"
+            );
         const again = await routes["rtt.write"]({ text: "reset now" });
         const done = await routes["rtt.write"]({ text: "reset now", confirmationId: again.confirmationId });
         assert.strictEqual(done.written, true);
         assert.strictEqual(done.authorization.mode, "once");
         assert.deepStrictEqual(writes, [{ channel: 0, data: "reset now\n", echo: "reset now" }]);
-        await assert.rejects(routes["rtt.write"]({ text: "reset now", confirmationId: again.confirmationId }), {
-            code: "RTT_INPUT_CONFIRMATION_INVALID"
-        });
+        await rejectsCode(
+            routes["rtt.write"]({ text: "reset now", confirmationId: again.confirmationId }),
+            "RTT_INPUT_CONFIRMATION_INVALID"
+        );
         // A reattachment between plan and confirmation invalidates the ID.
         const stale = await routes["rtt.write"]({ text: "x", lineEnding: "none" });
         host.generation = 9;
-        await assert.rejects(
+        await rejectsCode(
             routes["rtt.write"]({ text: "x", lineEnding: "none", confirmationId: stale.confirmationId }),
-            { code: "RTT_INPUT_CONFIRMATION_INVALID" }
+            "RTT_INPUT_CONFIRMATION_INVALID"
         );
         assert.strictEqual(storage.get("agent.rttInputTrusted"), undefined, "once never remembers");
     });
@@ -397,21 +389,19 @@ function writeFixture() {
         const plan = await routes["rtt.write"](params);
         assert.equal(plan.probe, probe);
         probe = "c251:f001:another";
-        await assert.rejects(routes["rtt.write"]({ ...params, confirmationId: plan.confirmationId }), {
-            code: "RTT_INPUT_CONFIRMATION_INVALID"
-        });
+        await rejectsCode(
+            routes["rtt.write"]({ ...params, confirmationId: plan.confirmationId }),
+            "RTT_INPUT_CONFIRMATION_INVALID"
+        );
         assert.deepEqual(writes, []);
     });
 
     await scenario("A remembered RTT input grant covers one channel of one firmware build", async () => {
         const { host, routes, writes } = writeFixture();
-        await assert.rejects(routes["rtt.write"]({ text: "a", remember: true }), {
-            code: "RTT_INPUT_CONFIRMATION_INVALID"
-        });
+        await rejectsCode(routes["rtt.write"]({ text: "a", remember: true }), "RTT_INPUT_CONFIRMATION_INVALID");
         const plan = await routes["rtt.write"]({ text: "a" });
         const done = await routes["rtt.write"]({ text: "a", confirmationId: plan.confirmationId, remember: true });
-        assert.strictEqual(done.authorization.mode, "workspace");
-        assert.strictEqual(done.authorization.trusted, true);
+        assertFields(done.authorization, { mode: "workspace", trusted: true });
         const direct = await routes["rtt.write"]({ text: "b" });
         assert.strictEqual(direct.written, true);
         assert.strictEqual(direct.authorization.mode, "workspace");
@@ -421,19 +411,16 @@ function writeFixture() {
         assert.strictEqual((await routes["rtt.write"]({ text: "b" })).confirmationRequired, true);
         host.elfSha256 = "abc";
         const summary = await routes["rtt.input.permission"]({});
-        assert.deepStrictEqual(
-            summary.grants.map((grant) => grant.channel),
-            [0]
-        );
+        assertColumn(summary.grants, "channel", [0]);
         await routes["rtt.input.permission"]({ action: "reset" });
         assert.strictEqual((await routes["rtt.write"]({ text: "b" })).confirmationRequired, true);
         // Without a known ELF digest only a one-time approval is offered.
         host.elfSha256 = "";
         const anonymous = await routes["rtt.write"]({ text: "b" });
         assert.deepStrictEqual(anonymous.choices, ["once", "deny"]);
-        await assert.rejects(
+        await rejectsCode(
             routes["rtt.write"]({ text: "b", confirmationId: anonymous.confirmationId, remember: true }),
-            { code: "RTT_INPUT_CONFIRMATION_INVALID" }
+            "RTT_INPUT_CONFIRMATION_INVALID"
         );
     });
 
@@ -455,16 +442,17 @@ function writeFixture() {
             assert.strictEqual(anonPlan.confirmationRequired, true);
             assert.deepStrictEqual(anonPlan.choices, ["once", "deny"]);
             assert.strictEqual(writes.length, 0);
-            await assert.rejects(
+            await rejectsCode(
                 routes["rtt.write"]({ text: "help", confirmationId: anonPlan.confirmationId, remember: true }),
-                { code: "RTT_INPUT_CONFIRMATION_INVALID" }
+                "RTT_INPUT_CONFIRMATION_INVALID"
             );
             const anonRetry = await routes["rtt.write"]({ text: "help" });
             // Changing endpoint invalidates the pending one-time confirmation.
             activeIdentity = { ...activeIdentity, endpoint: "COM8" };
-            await assert.rejects(routes["rtt.write"]({ text: "help", confirmationId: anonRetry.confirmationId }), {
-                code: "RTT_INPUT_CONFIRMATION_INVALID"
-            });
+            await rejectsCode(
+                routes["rtt.write"]({ text: "help", confirmationId: anonRetry.confirmationId }),
+                "RTT_INPUT_CONFIRMATION_INVALID"
+            );
             const anonConfirm = await routes["rtt.write"]({ text: "help" });
             const anonDone = await routes["rtt.write"]({ text: "help", confirmationId: anonConfirm.confirmationId });
             assert.strictEqual(anonDone.authorization.mode, "once");
@@ -559,10 +547,10 @@ function writeFixture() {
             { channel: "0", text: "a" },
             { text: "a", unknown: true }
         ])
-            await assert.rejects(routes["rtt.write"](params), { code: "INVALID_PARAMS" }, JSON.stringify(params));
-        await assert.rejects(routes["rtt.write"]({ channel: 5, text: "a" }), { code: "RTT_UNKNOWN_CHANNEL" });
+            await rejectsCode(routes["rtt.write"](params), "INVALID_PARAMS", JSON.stringify(params));
+        await rejectsCode(routes["rtt.write"]({ channel: 5, text: "a" }), "RTT_UNKNOWN_CHANNEL");
         host.state = "stopped";
-        await assert.rejects(routes["rtt.write"]({ text: "a" }), { code: "RTT_NOT_RUNNING" });
+        await rejectsCode(routes["rtt.write"]({ text: "a" }), "RTT_NOT_RUNNING");
         assert.deepStrictEqual(writes, []);
     });
 
@@ -590,8 +578,7 @@ function writeFixture() {
             const routes = createAgentRoutes(host);
             const textReply = routes["rtt.read"]({ channel: 0, encoding: "utf8" });
             assert.strictEqual(textReply.format, "defmt");
-            assert.strictEqual(textReply.text, "0.005 [INFO] hello 42 (src/main.rs:10)\n");
-            assert.strictEqual(textReply.generation, 4);
+            assertFields(textReply, { text: "0.005 [INFO] hello 42 (src/main.rs:10)\n", generation: 4 });
             const rawReply = routes["rtt.read"]({ channel: 0, encoding: "base64" });
             assert.strictEqual(rawReply.format, undefined);
             assert.deepStrictEqual(Buffer.from(rawReply.dataBase64, "base64"), Buffer.from([0x05, 0x2a, 0x3b, 0x00]));

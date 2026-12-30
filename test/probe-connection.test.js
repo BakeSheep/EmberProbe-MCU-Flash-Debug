@@ -3,6 +3,7 @@
 const { scenario } = require("./helpers/scenario");
 
 const assert = require("assert");
+const { assertColumn, assertFields, rejectsCode, throwsCode } = require("./helpers/assertions");
 const { execFileSync, spawnSync } = require("child_process");
 const path = require("path");
 const {
@@ -105,7 +106,7 @@ async function main() {
         const resolve = (transport) => resolveInterfaceTransport(launch, transport, query, cache, first.cacheKey);
         for (const requested of ["auto", "auto", "swd"]) assert.strictEqual(await resolve(requested), "swd");
         assert.strictEqual(queries, 2);
-        await assert.rejects(resolve("jtag"), { code: "PROBE_CAPABILITY_UNKNOWN" });
+        await rejectsCode(resolve("jtag"), "PROBE_CAPABILITY_UNKNOWN");
         assert(!("transport:jtag" in cache.get(first.cacheKey)));
     });
 
@@ -129,10 +130,7 @@ async function main() {
         "cmsis-dap"
     );
     assert.strictEqual(macRenamedKeys.length, 1);
-    assert.strictEqual(macRenamedKeys[0].vid, "faed");
-    assert.strictEqual(macRenamedKeys[0].pid, "4870");
-    assert.strictEqual(macRenamedKeys[0].serial, "134244833088");
-    assert.strictEqual(macRenamedKeys[0].id, "0x00100000");
+    assertFields(macRenamedKeys[0], { vid: "faed", pid: "4870", serial: "134244833088", id: "0x00100000" });
     const helper = path.join("extension", "resources", "driver-helper", "win32-x64", "emberprobe-driver-helper.exe");
     assert.strictEqual(windowsHelperPath(path.join("extension", "dist")), path.resolve(helper));
     assert.strictEqual(windowsHelperPath(path.join("extension", "src", "hardware")), path.resolve(helper));
@@ -195,8 +193,7 @@ async function main() {
     });
     assert.strictEqual(darwinProbes.available, true);
     assert.strictEqual(darwinProbes.devices.length, 1);
-    assert.strictEqual(darwinProbes.devices[0].serial, "987654321");
-    assert.strictEqual(darwinProbes.devices[0].family, "jlink");
+    assertFields(darwinProbes.devices[0], { serial: "987654321", family: "jlink" });
     // macOS 26 renamed the USB data type: SPUSBDataType exits 0 with an empty table.
     const macRenamedCalls = [];
     const macRenamed = await listProbes({
@@ -226,8 +223,7 @@ async function main() {
     });
     assert.deepStrictEqual(macRenamedCalls, ["SPUSBDataType", "SPUSBHostDataType"]);
     assert.strictEqual(macRenamed.devices.length, 1);
-    assert.strictEqual(macRenamed.devices[0].family, "cmsis-dap");
-    assert.strictEqual(macRenamed.devices[0].serial, "134244833088");
+    assertFields(macRenamed.devices[0], { family: "cmsis-dap", serial: "134244833088" });
     // A healthy table without our family is already conclusive: no second cold start.
     const macHealthyCalls = [];
     const macHealthy = await listProbes({
@@ -332,12 +328,12 @@ async function main() {
     assert(
         calls.every((args) => args.includes("noinit") && !args.includes("init") && !args.includes(launch.targetPath))
     );
-    await assert.rejects(
+    await rejectsCode(
         checkAdapterCapability(launch, {
             ...options,
             run: async () => "EP_ADAPTERS_BEGIN\ncmsis-dap { swd }\nEP_ADAPTERS_END"
         }),
-        (error) => error.code === "PROBE_DRIVER_MISSING"
+        "PROBE_DRIVER_MISSING"
     );
     const readyInventory = {
         available: true,
@@ -413,8 +409,7 @@ async function main() {
                 "all"
             );
             assert.strictEqual(win.length, 1);
-            assert.strictEqual(win[0].family, "stlink");
-            assert.strictEqual(win[0].serial, "000Ab123");
+            assertFields(win[0], { family: "stlink", serial: "000Ab123" });
             assert.strictEqual(win[0].interfaces.length, 2);
             const mac = parseMacInventory(
                 JSON.stringify({ vendor_id: "0x0483", product_id: `0x${pid}`, serial_num: "000Ab123" }),
@@ -465,14 +460,8 @@ async function main() {
         );
         const inventory = await listProbes(fixture);
         assert.strictEqual(inventory.available, true);
-        assert.deepStrictEqual(
-            inventory.devices.map((device) => device.family),
-            ["cmsis-dap", "jlink", "stlink", "xds110", "nulink"]
-        );
-        assert.deepStrictEqual(
-            inventory.devices.map((device) => device.serial),
-            ["000Aa1", "123", "000Bc2", "", ""]
-        );
+        assertColumn(inventory.devices, "family", ["cmsis-dap", "jlink", "stlink", "xds110", "nulink"]);
+        assertColumn(inventory.devices, "serial", ["000Aa1", "123", "000Bc2", "", ""]);
         assert.strictEqual(inventory.devices[0].interfaces.length, 2);
         assert(!fixture.reads.some((name) => /outside|bad|usb1|1-7/.test(name)));
         const text = await usbInventory({
@@ -505,12 +494,14 @@ async function main() {
                 "1-3": { idVendor: "1366", idProduct: "0105", serial: "123" }
             })
         );
-        assert.throws(() => resolveProbeConnection({ probe: "jlink.cfg", probeSerial: "123" }, collision), {
-            code: "PROBE_IDENTITY_AMBIGUOUS"
-        });
-        assert.throws(() => resolveProbeConnection({ probe: "stlink.cfg", probeSerial: "other" }, inventory), {
-            code: "PROBE_SELECTED_NOT_FOUND"
-        });
+        throwsCode(
+            () => resolveProbeConnection({ probe: "jlink.cfg", probeSerial: "123" }, collision),
+            "PROBE_IDENTITY_AMBIGUOUS"
+        );
+        throwsCode(
+            () => resolveProbeConnection({ probe: "stlink.cfg", probeSerial: "other" }, inventory),
+            "PROBE_SELECTED_NOT_FOUND"
+        );
         // stm32c5x.cfg, stm32h5x.cfg, and stm32n6x.cfg refuse HLA; the st-link driver behind interface/stlink.cfg is accepted.
         for (const target of ["stm32c5x.cfg", "stm32h5x.cfg", "stm32n6x.cfg"]) {
             for (const config of [
@@ -537,9 +528,9 @@ async function main() {
             resolveProbeConnection({ probe: "stlink.cfg" }, oldStlink).probeSerial,
             "57FF72067265575742132067"
         );
-        assert.throws(
+        throwsCode(
             () => normalizeProbeSerial(rawUid, "stlink"),
-            { code: "PROBE_SERIAL_INVALID" },
+            "PROBE_SERIAL_INVALID",
             "Raw user input must remain rejected"
         );
         for (const serial of [rawUid.slice(1), "中".repeat(12)]) {
@@ -598,10 +589,7 @@ async function main() {
                 }
                 const actualFiles = await listProbes({ platform: "linux", family: "all", sysfsRoot: root });
                 assert.strictEqual(actualFiles.available, true, actualFiles.notes.join("\n"));
-                assert.deepStrictEqual(
-                    actualFiles.devices.map((device) => device.serial),
-                    ["000Aa1", "57FF72067265575742132067"]
-                );
+                assertColumn(actualFiles.devices, "serial", ["000Aa1", "57FF72067265575742132067"]);
                 assert(actualFiles.discoveryText.includes("CMSIS-DAP v2"));
             } finally {
                 await fs.rm(root, { recursive: true, force: true });
@@ -642,10 +630,7 @@ async function main() {
         const partial = await listProbes({ ...stalled, family: "cmsis-dap" });
         assert.strictEqual(partial.available, true, partial.notes.join("\n"));
         assert.strictEqual(partial.partial, true);
-        assert.deepStrictEqual(
-            partial.devices.map((device) => device.serial),
-            ["ABC123"]
-        );
+        assertColumn(partial.devices, "serial", ["ABC123"]);
         assert(partial.notes[0].includes("skipped 2"));
         assert(partial.notes[0].includes("1-2: query timed out") && partial.notes[0].includes("1-3/product: EINTR"));
         const complete = await listProbes({ ...sysfs({ "1-1": probe }), family: "cmsis-dap" });
@@ -659,24 +644,21 @@ async function main() {
         });
         const present = resolveProbeConnection(remembered("ABC123"), partial);
         assert.strictEqual(present.selection.probe, "remembered");
-        assert.strictEqual(present.adapterSerial, "ABC123");
-        assert.strictEqual(present.deviceId, "1-1");
+        assertFields(present, { adapterSerial: "ABC123", deviceId: "1-1" });
         // The skipped device could be the remembered probe, so OpenOCD enforces the serial instead.
         const absent = resolveProbeConnection(remembered("OTHER1"), partial);
         assert.strictEqual(absent.adapterSerial, "OTHER1");
         assert.strictEqual(absent.selection.inventory, "unconfirmed");
-        assert.throws(() => resolveProbeConnection(remembered("OTHER1"), complete), {
-            code: "PROBE_SELECTED_NOT_FOUND"
-        });
+        throwsCode(() => resolveProbeConnection(remembered("OTHER1"), complete), "PROBE_SELECTED_NOT_FOUND");
         const stlink = await listProbes({ ...stalled, family: "stlink" });
         assert.strictEqual(stlink.partial, true);
         assert.strictEqual(
             resolveProbeConnection({ probe: "stlink.cfg", probeSerial: "ST1" }, stlink).selection.inventory,
             "unconfirmed"
         );
-        assert.throws(
+        throwsCode(
             () => resolveProbeConnection({ probe: "stlink.cfg", probeSerial: "ST1" }, { ...stlink, partial: false }),
-            { code: "PROBE_SELECTED_NOT_FOUND" }
+            "PROBE_SELECTED_NOT_FOUND"
         );
         const unique = resolveProbeConnection({ probe: "cmsis-dap.cfg" }, partial);
         assert.strictEqual(unique.selection.probe, "unique-device");
@@ -715,8 +697,7 @@ async function main() {
 
         // Nothing readable at all is still an unavailable inventory.
         const nothing = await listProbes({ ...sysfs({ "1-2": target, "1-3": hub }), family: "all" });
-        assert.strictEqual(nothing.available, false);
-        assert.strictEqual(nothing.partial, undefined);
+        assertFields(nothing, { available: false, partial: undefined });
     });
 
     await scenario("An anonymous selected USB attachment cannot be replaced", () => {
@@ -730,12 +711,14 @@ async function main() {
             resolveProbeConnection(config, { available: true, devices: [selected] }).deviceId,
             selected.id
         );
-        assert.throws(() => resolveProbeConnection(config, { available: true, devices: [replacement] }), {
-            code: "PROBE_SELECTED_NOT_FOUND"
-        });
-        assert.throws(() => resolveProbeConnection(config, { available: true, partial: true, devices: [selected] }), {
-            code: "PROBE_IDENTITY_UNVERIFIED"
-        });
+        throwsCode(
+            () => resolveProbeConnection(config, { available: true, devices: [replacement] }),
+            "PROBE_SELECTED_NOT_FOUND"
+        );
+        throwsCode(
+            () => resolveProbeConnection(config, { available: true, partial: true, devices: [selected] }),
+            "PROBE_IDENTITY_UNVERIFIED"
+        );
     });
 
     await scenario("Open HID-only Windows CMSIS-DAP probes through the HID backend", async () => {
@@ -783,7 +766,7 @@ async function main() {
         assert.strictEqual(normalizeCmsisDapQuirk(""), "auto");
         assert.strictEqual(normalizeCmsisDapQuirk("enable"), "enable");
         assert.strictEqual(normalizeCmsisDapQuirk("disable"), "disable");
-        assert.throws(() => normalizeCmsisDapQuirk("bad"), { code: "CMSIS_DAP_QUIRK_INVALID" });
+        throwsCode(() => normalizeCmsisDapQuirk("bad"), "CMSIS_DAP_QUIRK_INVALID");
 
         assert.strictEqual(
             resolveProbeConnection({ probe: "cmsis-dap.cfg", target: "stm32h7x.cfg", cmsisDapQuirk: "enable" })

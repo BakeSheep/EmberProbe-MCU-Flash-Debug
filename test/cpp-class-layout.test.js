@@ -6,6 +6,7 @@ const { scenario } = require("./helpers/scenario");
 // multiple inheritance, unobservable virtual bases, nested objects and arrays, @baseN path navigation, invalid layouts
 // and budget rejection.
 const assert = require("assert");
+const { assertColumn, assertFields, throwsCode } = require("./helpers/assertions");
 const c = require("../src/dwarf/constants");
 
 const { validateComposite } = require("../src/compositeValidation");
@@ -20,7 +21,7 @@ const { validateComposite } = require("../src/compositeValidation");
         byteSize: 4,
         members: [{ name: "x", offset: 8, byteSize: 4, watchType: "i32", kind: "scalar" }]
     };
-    assert.throws(() => validateComposite(bad, 4), { code: "INVALID_COMPOSITE_LAYOUT" });
+    throwsCode(() => validateComposite(bad, 4), "INVALID_COMPOSITE_LAYOUT");
 }
 
 scenario("Parse virtual inheritance without inventing constant offsets", () => {
@@ -177,10 +178,7 @@ scenario("Resolve safe scoped declarations to class definitions", () => {
             assert.deepStrictEqual(result.diagnostics, []);
             const axis = result.layouts.get("axes").elementType;
             assert.strictEqual(axis.byteSize, 12);
-            assert.deepStrictEqual(
-                axis.compositeLayout.members.map((entry) => entry.name),
-                ["a", "b"]
-            );
+            assertColumn(axis.compositeLayout.members, "name", ["a", "b"]);
             assert.strictEqual(result.types.get("inner_g").typeName, "struct Outer::Inner");
             assert.strictEqual(result.layouts.get("inner_g").typeName, "struct Outer::Inner");
             const runtime = result.layouts.get("outer_g").runtimeLayout;
@@ -353,8 +351,7 @@ scenario("Accept only complete constant member location expressions", () => {
         [0x23, ...Array(9).fill(0xff), 0x01]
     ]) {
         const member = parseDwarfInternal(memberExpressionElf(expression)).dies.get(12);
-        assert.strictEqual(member.memberOffset, undefined);
-        assert.strictEqual(member.memberLocationUnsupported, true);
+        assertFields(member, { memberOffset: undefined, memberLocationUnsupported: true });
     }
 });
 
@@ -377,14 +374,8 @@ scenario("Read real ARM DWARF4/5 static, inline, virtual and pointer metadata", 
         );
         const byName = new Map(result.symbols.map((symbol) => [symbol.name, symbol]));
         assert.deepStrictEqual(parsed.diagnostics, []);
-        assert.deepStrictEqual(
-            parsed.layouts.get("plain").members.map((member) => member.name),
-            ["x"]
-        );
-        assert.deepStrictEqual(
-            parsed.layouts.get("inlinePacket").members.map((member) => member.name),
-            ["value"]
-        );
+        assertColumn(parsed.layouts.get("plain").members, "name", ["x"]);
+        assertColumn(parsed.layouts.get("inlinePacket").members, "name", ["value"]);
         assert.ok(parsed.layouts.get("virtualObject").members[0].unobservable);
         for (const name of ["reference", "rvalueReference", "memberPointer", "methodPointer"]) {
             assert.strictEqual(byName.get(name).hasDwarfWriteType, false);

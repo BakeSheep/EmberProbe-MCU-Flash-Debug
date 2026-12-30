@@ -1,5 +1,6 @@
 "use strict";
 const assert = require("assert");
+const { assertColumn, assertFields, rejectsCode } = require("./helpers/assertions");
 const path = require("path");
 const { SamplingSession } = require("../src/samplingSession");
 const { ManagedOpenOcdSession } = require("../src/liveWatch");
@@ -47,14 +48,12 @@ async function testWorkerLocks() {
         })) {
             assert.strictEqual(session.capabilities[key], value, key);
         }
-        await assert.rejects(session.writeAndVerify([{ name: "bad", address: 0x20000001, bytes: [1, 2, 3, 4] }]), {
-            code: "RUNTIME_WRITE_DISABLED"
-        });
-        for (const held of [true, true, false]) session.setDeliveryHold(held);
-        assert.deepStrictEqual(
-            sent.map((msg) => msg.args),
-            [[true], [false]]
+        await rejectsCode(
+            session.writeAndVerify([{ name: "bad", address: 0x20000001, bytes: [1, 2, 3, 4] }]),
+            "RUNTIME_WRITE_DISABLED"
         );
+        for (const held of [true, true, false]) session.setDeliveryHold(held);
+        assertColumn(sent, "args", [[true], [false]]);
     });
 }
 
@@ -99,8 +98,7 @@ async function testTargetEpochDelivery() {
     const initial = session.request("stats");
     await Promise.resolve();
     const initialMessage = outbound.shift();
-    assert.strictEqual(initialMessage.state.targetEpoch, 7);
-    assert.strictEqual(initialMessage.state.targetInvalidations, 0);
+    assertFields(initialMessage.state, { targetEpoch: 7, targetInvalidations: 0 });
     deliver(initialMessage);
     await initial;
     assert.strictEqual(session.targetEpoch, 7);
@@ -247,7 +245,7 @@ function testRuntimeAccounting() {
                         return session;
                     }
                 };
-                await assert.rejects(provider._sampling.start(), { code: "LIVE_MEMORY_UNSUPPORTED" });
+                await rejectsCode(provider._sampling.start(), "LIVE_MEMORY_UNSUPPORTED");
                 assert.strictEqual(session.exited, true);
                 assert.strictEqual(provider._sampling.session, null);
                 assert.strictEqual(provider._probeCoordinator.anyActive(), false);
@@ -354,18 +352,16 @@ function testRuntimeAccounting() {
                 );
                 const guard = new Int32Array(new SharedArrayBuffer(4));
                 Atomics.store(guard, 0, WRITE_GUARD.cancelled);
-                await assert.rejects(
+                await rejectsCode(
                     session.writeAndVerify([{ ...items[0], bytes: [0, 0, 0, 0] }], 5000, checks, expectedEpoch, guard),
-                    { code: "SIDEBAR_WRITE_CANCELLED" }
+                    "SIDEBAR_WRITE_CANCELLED"
                 );
                 await assert.rejects(
                     session.writeAndVerify(items, 5000, [{ ...checks[0], bytes: [0, 0, 0, 0] }]),
                     (error) => error.code === "WRITE_TARGET_CHANGED" && error.details.written === false
                 );
                 session.invalidateTarget();
-                await assert.rejects(session.writeAndVerify(items, 5000, checks, expectedEpoch), {
-                    code: "WRITE_TARGET_CHANGED"
-                });
+                await rejectsCode(session.writeAndVerify(items, 5000, checks, expectedEpoch), "WRITE_TARGET_CHANGED");
                 assert.deepStrictEqual(
                     (await session.readOnce([{ name: "dynamic", address: 0x20000010, size: 4 }]))[0].bytes,
                     items[0].bytes
@@ -419,13 +415,11 @@ function testRuntimeAccounting() {
                 routingWorker
             );
             try {
-                assert.strictEqual(standalone.backendId, bridgeId);
-                assert.strictEqual(standalone.workerFactoryId, bridgeId);
+                assertFields(standalone, { backendId: bridgeId, workerFactoryId: bridgeId });
                 await standalone.start();
                 const standaloneStats = (await standalone.request("stats")).result;
                 assert.strictEqual(standaloneStats.factoryUsed, bridgeId);
-                assert.strictEqual(standaloneStats.businessBackendId, bridgeId);
-                assert.strictEqual(standaloneStats.workerFactoryId, bridgeId);
+                assertFields(standaloneStats, { businessBackendId: bridgeId, workerFactoryId: bridgeId });
             } finally {
                 await standalone.stop();
             }
@@ -467,10 +461,8 @@ function testRuntimeAccounting() {
                 await bridgedRtt.start();
                 const rttStats = (await bridgedRtt._inner.request("stats")).result;
                 assert.strictEqual(rttStats.factoryUsed, "openocd");
-                assert.strictEqual(rttStats.businessBackendId, bridgeId);
-                assert.strictEqual(rttStats.workerFactoryId, "openocd");
-                assert.strictEqual(bridgedRtt._inner.backendId, bridgeId);
-                assert.strictEqual(bridgedRtt._inner.workerFactoryId, "openocd");
+                assertFields(rttStats, { businessBackendId: bridgeId, workerFactoryId: "openocd" });
+                assertFields(bridgedRtt._inner, { backendId: bridgeId, workerFactoryId: "openocd" });
             } finally {
                 await bridgedRtt.stop();
             }
@@ -506,10 +498,8 @@ function testRuntimeAccounting() {
                 await bridgedDebug.start();
                 const debugStats = (await bridgedDebug._inner.runtime.request("stats")).result;
                 assert.strictEqual(debugStats.factoryUsed, "openocd");
-                assert.strictEqual(debugStats.businessBackendId, bridgeId);
-                assert.strictEqual(debugStats.workerFactoryId, "openocd");
-                assert.strictEqual(bridgedDebug._inner.runtime.backendId, bridgeId);
-                assert.strictEqual(bridgedDebug._inner.runtime.workerFactoryId, "openocd");
+                assertFields(debugStats, { businessBackendId: bridgeId, workerFactoryId: "openocd" });
+                assertFields(bridgedDebug._inner.runtime, { backendId: bridgeId, workerFactoryId: "openocd" });
             } finally {
                 await bridgedDebug.stop();
             }
@@ -522,7 +512,7 @@ function testRuntimeAccounting() {
                 {},
                 routingWorker
             );
-            await assert.rejects(invalid.start(), { code: "BACKEND_NOT_FOUND" });
+            await rejectsCode(invalid.start(), "BACKEND_NOT_FOUND");
             if (!invalid.exited) await invalid.stop().catch(() => {});
         }
     );

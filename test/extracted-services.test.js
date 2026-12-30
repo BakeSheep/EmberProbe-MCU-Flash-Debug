@@ -1,5 +1,6 @@
 "use strict";
 const assert = require("assert");
+const { assertColumn, assertFields } = require("./helpers/assertions");
 const { WatchListStore, appendMissingWatchItems } = require("../src/services/watchListStore");
 const { createChipParser } = require("../src/chip/parser");
 const { parseDwarf } = require("../src/dwarf");
@@ -17,15 +18,9 @@ const { CACHE_KEYS } = require("../src/cacheKeys");
         { name: "sidebarOnly", type: "u32" },
         null
     ]);
-    assert.deepStrictEqual(
-        merged.map((item) => item.name),
-        ["shared", "chartOnly", "sidebarOnly"]
-    );
+    assertColumn(merged, "name", ["shared", "chartOnly", "sidebarOnly"]);
     assert.strictEqual(merged[0].type, "f32", "chart-specific watch type must win for duplicate names");
-    assert.deepStrictEqual(
-        existing.map((item) => item.name),
-        ["shared", "chartOnly"]
-    );
+    assertColumn(existing, "name", ["shared", "chartOnly"]);
     await withService(async (fixture) => {
         let symbols = [{ name: "tick", address: 1 }],
             changed = 0;
@@ -90,10 +85,7 @@ const { CACHE_KEYS } = require("../src/cacheKeys");
         parser.handleLine(line);
     const info = parser.finish(0);
     assert.strictEqual(info.core, "Cortex-M4");
-    assert.strictEqual(info.deviceId, "0x413");
-    assert.strictEqual(info.transport, "SWD");
-    assert.strictEqual(info.targetState, "halted");
-    assert.strictEqual(info.flashSize, "512 KiB");
+    assertFields(info, { deviceId: "0x413", transport: "SWD", targetState: "halted", flashSize: "512 KiB" });
     assert.ok(info.uid);
     for (const [line, name] of [
         ["STLINK V2J37S7", "ST-Link"],

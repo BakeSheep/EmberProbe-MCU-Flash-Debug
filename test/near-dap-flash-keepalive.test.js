@@ -2,6 +2,7 @@
 
 const { EventEmitter } = require("events");
 const assert = require("assert");
+const { assertFields, throwsCode } = require("./helpers/assertions");
 const { FakeClock } = require("./helpers/fake-clock");
 const { scenario } = require("./helpers/scenario");
 const { ProbeCoordinator } = require("../src/probeCoordinator");
@@ -35,9 +36,7 @@ async function main() {
             assert.strictEqual(read(value), value);
         }
         for (const value of [-1, 1.5, "30000", 120001]) {
-            assert.throws(() => validateNearDapSettings({ "nearDap.flashKeepAliveMs": value }), {
-                code: "INVALID_CONFIG_VALUE"
-            });
+            throwsCode(() => validateNearDapSettings({ "nearDap.flashKeepAliveMs": value }), "INVALID_CONFIG_VALUE");
             assert.strictEqual(read(value), 0);
         }
     });
@@ -280,8 +279,7 @@ async function main() {
                 const nextChip = coordinator.acquire("chipInfo");
                 await coordinator.waitForIdleRelease();
                 assert.deepStrictEqual(w1.messages, [{ releaseIdle: true }]);
-                assert.strictEqual(w1.releasedBeforeTerminate, true);
-                assert.strictEqual(w1.terminated, 1);
+                assertFields(w1, { releasedBeforeTerminate: true, terminated: 1 });
                 nextChip.release();
 
                 // Timeout releases idle Worker.

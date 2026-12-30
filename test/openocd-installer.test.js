@@ -1,5 +1,6 @@
 "use strict";
 const assert = require("assert");
+const { assertFields, throwsCode } = require("./helpers/assertions");
 const { createHash } = require("crypto");
 const fs = require("fs");
 const os = require("os");
@@ -39,17 +40,14 @@ const {
         assert.doesNotThrow(() => assertSafeEntryPath(staging, "bin/openocd.exe"));
         assert.doesNotThrow(() => assertSafeEntryPath(staging, "xpack-openocd-1.0/scripts/inner.cfg"));
         for (const evil of ["../evil.txt", "/etc/passwd", "a/../../evil"]) {
-            assert.throws(
+            throwsCode(
                 () => assertSafeEntryPath(staging, evil),
-                (error) => error.code === "UNSAFE_ARCHIVE_ENTRY",
+                "UNSAFE_ARCHIVE_ENTRY",
                 `entry path must be rejected: ${evil}`
             );
         }
         if (process.platform === "win32") {
-            assert.throws(
-                () => assertSafeEntryPath(staging, "C:\\evil\\openocd.exe"),
-                (error) => error.code === "UNSAFE_ARCHIVE_ENTRY"
-            );
+            throwsCode(() => assertSafeEntryPath(staging, "C:\\evil\\openocd.exe"), "UNSAFE_ARCHIVE_ENTRY");
         }
     } finally {
         fs.rmSync(staging, { recursive: true, force: true });
@@ -98,8 +96,7 @@ const {
             bundled.path,
             "concurrent preparation across windows shares the published runtime"
         );
-        assert.strictEqual(bundled.bundled, true);
-        assert.strictEqual(bundled.requested, "openocd");
+        assertFields(bundled, { bundled: true, requested: "openocd" });
         assert.ok(
             bundled.path.startsWith(tmpBase),
             "the default runtime installs inside the extension's global storage"
@@ -173,8 +170,7 @@ const {
             asAbsolutePath: () => corrupt,
             globalStorageUri: { fsPath: tmpBase }
         });
-        assert.strictEqual(invalid.found, false);
-        assert.strictEqual(invalid.errorKey, "oc.prepareFailed");
+        assertFields(invalid, { found: false, errorKey: "oc.prepareFailed" });
     }
     if (archive) {
         // With a bundled archive for this platform the file must exist and be readable
@@ -288,16 +284,17 @@ const {
             const plan = await preflight({ workspace, program: true }, { call });
             assert(plan.ready, JSON.stringify(plan));
             assert.strictEqual(plan.target, "hpmicro/hpm6750evkmini.cfg");
-            assert.throws(() => resolveOpenOcdLaunch(runtime, "cmsis-dap.cfg", plan.target, "swd"), {
-                code: "OPENOCD_TRANSPORT_INVALID"
-            });
+            throwsCode(
+                () => resolveOpenOcdLaunch(runtime, "cmsis-dap.cfg", plan.target, "swd"),
+                "OPENOCD_TRANSPORT_INVALID"
+            );
             const target = "hpmicro/hpm6750-single-core.cfg";
             const bare = await preflight({ workspace, target, program: true }, { call });
             assert(!bare.ready);
             assert(bare.notes.some((note) => note.includes(plan.target)));
             const launch = resolveOpenOcdLaunch(runtime, "cmsis-dap.cfg", target);
             const request = { launch, target, snapshot: plan.elf };
-            assert.throws(() => buildOpenOcdFlashInvocation(request), { code: "OPENOCD_FLASH_TARGET_REQUIRED" });
+            throwsCode(() => buildOpenOcdFlashInvocation(request), "OPENOCD_FLASH_TARGET_REQUIRED");
             assert.doesNotThrow(() => buildOpenOcdFlashInvocation({ ...request, verify: true }));
         });
         // Configuration-only execution: explicit shutdown prevents implicit init or probe access.

@@ -2,6 +2,7 @@
 // The waveform page: controls, painting and inspection, number bases, viewport arithmetic, and the viewport
 // requests it sends for host-held history.
 const assert = require("assert");
+const { assertColumn, assertFields } = require("./helpers/assertions");
 const { JSDOM } = require("jsdom");
 const { create } = require("../src/webview/liveWatch/chartControls");
 const { paint } = require("../src/webview/liveWatch/chart");
@@ -1434,11 +1435,7 @@ async function smoothRender() {
             assert.ok(range.textContent.startsWith(expectedMin));
             wide(arr, { norm: true });
             assert.equal(range.textContent, "lw.normalized");
-            assert.deepStrictEqual(
-                arr.map((p) => p.valueText),
-                exact.map(String),
-                "drawing must not mutate CSV history"
-            );
+            assertColumn(arr, "valueText", exact.map(String), "drawing must not mutate CSV history");
         }
     });
 
@@ -2838,8 +2835,7 @@ async function remoteHistory() {
                     w.eval("state").remoteHistory.view.series.length,
                     "range changes accept and translate a delayed reply"
                 );
-                assert.strictEqual(w.chartState.x.min, 1200);
-                assert.strictEqual(w.chartState.x.max, 1800);
+                assertFields(w.chartState.x, { min: 1200, max: 1800 });
                 w.eval("state").dirty = true;
                 w.draw(1200);
                 const point = w.Inspection.pointAt(w.chartState.curveGeometry.value[0], 0),
@@ -4582,8 +4578,7 @@ function spectrumPage(count = 256, initial = {}) {
                 assert.strictEqual(page.getState().fft.staticWelch, true);
                 assert.match(el("fftActiveChips").textContent, /Welch 15×/);
                 const welchReq = requests().at(-1);
-                assert.strictEqual(welchReq.options.welch, true);
-                assert.strictEqual(welchReq.options.welchTarget, 8);
+                assertFields(welchReq.options, { welch: true, welchTarget: 8 });
                 assert.match(el("fftSummary").title, /Welch 15×/);
                 assert.match(el("fftSummary").textContent, /4096\/512/);
                 // Disabling Averaging via chip clears welch and returns to single-window 512/512.

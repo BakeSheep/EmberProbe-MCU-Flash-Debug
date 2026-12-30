@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertColumn, assertFields } = require("./helpers/assertions");
 const { JSDOM } = require("jsdom");
 const { scenario } = require("./helpers/scenario");
 const { withView } = require("./helpers/render-webview");
@@ -136,8 +137,7 @@ function sendXtermKey(view, channelIndex, init) {
             assert.strictEqual(style.getAttribute("nonce"), "abc123");
             const span = doc.createElement("span");
             span.setAttribute("style", "color: rgb(255, 0, 0); background-color: #112233; --myVar: 12px;");
-            assert.strictEqual(span.style.color, "rgb(255, 0, 0)");
-            assert.strictEqual(span.style.backgroundColor, "rgb(17, 34, 51)");
+            assertFields(span.style, { color: "rgb(255, 0, 0)", backgroundColor: "rgb(17, 34, 51)" });
             assert.strictEqual(span.style.getPropertyValue("--myVar").trim(), "12px");
             span.setAttribute("style", "");
             assert.strictEqual(span.style.color, "");
@@ -232,10 +232,7 @@ function sendXtermKey(view, channelIndex, init) {
                 view.send(runningStatus({ channels }));
                 const tabs = () => [...doc.querySelectorAll("#tabs .tab")];
                 assert.strictEqual(doc.getElementById("tabs").hidden, false);
-                assert.deepStrictEqual(
-                    tabs().map((tab) => tab.textContent),
-                    ["#0 Terminal", "#2"]
-                );
+                assertColumn(tabs(), "textContent", ["#0 Terminal", "#2"]);
                 assert.strictEqual(panelState(view).channels.get(0).terminal.mounted, true);
                 assert.strictEqual(
                     panelState(view).channels.get(2).terminal.mounted,
@@ -473,8 +470,9 @@ function sendXtermKey(view, channelIndex, init) {
             terminal.pane.querySelector(".xterm-helper-textarea").dispatchEvent(paste);
             await flushChannel(view, 0);
             terminal.focus();
-            assert.deepStrictEqual(
-                view.messages.filter((m) => m.type === "rttSendRaw").map((m) => m.data),
+            assertColumn(
+                view.messages.filter((m) => m.type === "rttSendRaw"),
+                "data",
                 ["a", "bc"]
             );
             view.assertHealthy();

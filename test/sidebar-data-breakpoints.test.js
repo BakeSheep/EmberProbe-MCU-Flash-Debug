@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertColumn, assertFields } = require("./helpers/assertions");
 const { SidebarDataBreakpoints } = require("../src/services/sidebarDataBreakpoints");
 const { SIDEBAR_ROUTES } = require("../src/controllers/sidebarRoutes");
 const { scenario } = require("./helpers/scenario");
@@ -68,8 +69,7 @@ function serviceFixture() {
     await scenario("sidebar service validates storage and pins the selected session and stop", async () => {
         const f = serviceFixture();
         await f.request({ action: "info", name: "counter", address: "0xdeadbeef" });
-        assert.strictEqual(f.calls[0].args.name, "counter");
-        assert.strictEqual(f.calls[0].args.address, undefined);
+        assertFields(f.calls[0].args, { name: "counter", address: undefined });
         await assert.rejects(f.request({ action: "info", name: "large" }), /dataUnsupported/);
         await assert.rejects(f.request({ action: "info", name: "counter()" }), /dataUnsupported/);
         await assert.rejects(f.request({ action: "allDelete" }), /dataUnsupported/);
@@ -299,17 +299,11 @@ function serviceFixture() {
                 ["false", "true", "false"]
             );
             assert(options[1].querySelector(".data-breakpoint-choice svg"));
-            assert.deepStrictEqual(
-                options.map((option) => option.disabled),
-                [true, false, true]
-            );
+            assertColumn(options, "disabled", [true, false, true]);
             assert.deepStrictEqual(
                 options.map((option) => {
                     const actions = [...option.parentElement.querySelectorAll(".data-breakpoint-tool")];
-                    assert.deepStrictEqual(
-                        actions.map((button) => button.textContent),
-                        ["编辑条件…"]
-                    );
+                    assertColumn(actions, "textContent", ["编辑条件…"]);
                     return actions[0].disabled;
                 }),
                 [true, false, true]

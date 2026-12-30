@@ -1,5 +1,6 @@
 "use strict";
 const assert = require("assert");
+const { assertFields, rejectsCode } = require("./helpers/assertions");
 const { wait, waitFor } = require("./helpers/wait");
 const path = require("path");
 const { EventEmitter } = require("events");
@@ -14,9 +15,7 @@ const graph = { name: "graph", address: 0x20000000, size: 4 };
 const sidebar = { name: "sidebar", address: 0x20000010, size: 4 };
 const plan = (unlimited = true) => ({ graphItems: [graph], sidebarItems: [sidebar], graphIntervalMs: 5, unlimited });
 function assertStats(stats, requested, active, reason = null) {
-    assert.strictEqual(stats.unlimited, requested);
-    assert.strictEqual(stats.unlimitedActive, active);
-    assert.strictEqual(stats.unlimitedSuppressedReason, reason);
+    assertFields(stats, { unlimited: requested, unlimitedActive: active, unlimitedSuppressedReason: reason });
     assert.strictEqual(typeof stats.hostHoldMs, "number");
     assert(Number.isFinite(stats.hostHoldMs) && stats.hostHoldMs >= 0);
     assert(active ? ["probe", "host"].includes(stats.limitedBy) : stats.limitedBy === null);
@@ -48,8 +47,7 @@ async function testSessionAndFairness() {
         session.setSamplingPlan(plan());
         assertStats(session.stats(), true, true);
         assert.strictEqual(session.stats().limitedBy, "probe");
-        assert.strictEqual(session.effectiveIntervalMs, 0);
-        assert.strictEqual(session._warmingUp, false);
+        assertFields(session, { effectiveIntervalMs: 0, _warmingUp: false });
         await waitFor(() => samples.length >= 8, "unlimited ticks run back-to-back");
         assert(samples.slice(0, 8).every((sample) => sample.interval === 0));
         assert(samples[7].t - samples[0].t < 250, "no 100 ms warm-up floor");
@@ -126,8 +124,7 @@ async function testSessionAndFairness() {
         session._scheduleNext = scheduleNext;
         session.setSamplingEnabled(false);
         await session.waitForIdle();
-        assert.strictEqual(session.timer, null);
-        assert.strictEqual(session._timerResolutionHeld, false);
+        assertFields(session, { timer: null, _timerResolutionHeld: false });
     } finally {
         await session.stop();
         await fake.stop();
@@ -181,9 +178,7 @@ async function testArbiterFailures() {
             error.code === "PROBE_CONNECTION_BUSY_TIMEOUT" &&
             error.message === "Timed out waiting for the sampling connection to become idle"
     );
-    await assert.rejects(session.writeAndVerify([{ ...graph, bytes: [1] }], 0), {
-        code: "PROBE_CONNECTION_BUSY_TIMEOUT"
-    });
+    await rejectsCode(session.writeAndVerify([{ ...graph, bytes: [1] }], 0), "PROBE_CONNECTION_BUSY_TIMEOUT");
     assert.strictEqual(await session.waitForIdle(5), false);
     assert.strictEqual(session._exclusiveWaiters.length, 0);
     session._releaseExclusive();
@@ -294,8 +289,7 @@ async function testWorkerHold(byteLimit = false) {
         assert.strictEqual(acquired, heldCount, "host hold prevents new variable ticks");
         const heldStats = (await operation(2, "stats", [])).result;
         assertStats(heldStats, true, true);
-        assert.strictEqual(heldStats.limitedBy, "host");
-        assert.strictEqual(heldStats.hostHoldMs, 300);
+        assertFields(heldStats, { limitedBy: "host", hostHoldMs: 300 });
         assert(
             !messages.some((message) => message.event === "onError"),
             "soft hold never reaches the hard error limit"

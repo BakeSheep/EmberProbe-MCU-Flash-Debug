@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertFields, rejectsCode } = require("./helpers/assertions");
 const { scenario } = require("./helpers/scenario");
 const { FakeClock } = require("./helpers/fake-clock");
 
@@ -347,9 +348,7 @@ async function main() {
                 { ssid: "当前WiFi:2.4G", signal: 52, connected: true },
                 { ssid: "实验室", signal: 88, connected: false }
             ]);
-            assert.strictEqual(api.scanned, 2);
-            assert.strictEqual(api.closed, 1);
-            assert.strictEqual(api.outstanding, 0);
+            assertFields(api, { scanned: 2, closed: 1, outstanding: 0 });
             assert.ok(api.freedCount >= 4);
 
             const emptyApi = createFakeWlanApi({ interfaces: [] });
@@ -363,9 +362,7 @@ async function main() {
                 }),
                 []
             );
-            assert.strictEqual(emptyApi.scanned, 0);
-            assert.strictEqual(emptyApi.closed, 1);
-            assert.strictEqual(emptyApi.outstanding, 0);
+            assertFields(emptyApi, { scanned: 0, closed: 1, outstanding: 0 });
 
             const badSizeBuf = Buffer.alloc(8);
             badSizeBuf.writeUInt32LE(10, 0);
@@ -378,8 +375,7 @@ async function main() {
                 await scanWifiNetworks({ platform: "win32", wlanApi: malformedApi, scanWaitMs: 0 }),
                 []
             );
-            assert.strictEqual(malformedApi.closed, 1);
-            assert.strictEqual(malformedApi.outstanding, 0);
+            assertFields(malformedApi, { closed: 1, outstanding: 0 });
 
             const reasons = [];
             const deniedApi = createFakeWlanApi({
@@ -473,9 +469,7 @@ async function main() {
             "  +E5STAT:SLE,E2BB006329A6,0.4.0,1b1e152,READY,E2826BF1714E,ANY,-42,OFF,0.0.0.0,0,0,NONE,FFFF,NONE  "
         );
         assert.strictEqual(parsed.boardMode, "SLE");
-        assert.strictEqual(parsed.linkState, "READY");
-        assert.strictEqual(parsed.localMac, "E2BB006329A6");
-        assert.strictEqual(parsed.peerMac, "E2826BF1714E");
+        assertFields(parsed, { linkState: "READY", localMac: "E2BB006329A6", peerMac: "E2826BF1714E" });
         assert.strictEqual(parseAtStatLine("OK"), null);
 
         const winApi = createFakeWinCfgMgr([
@@ -490,10 +484,7 @@ async function main() {
         ]);
         const winCandidates = listWindowsSerialCandidates({ api: winApi });
         assert.strictEqual(winCandidates.length, 1);
-        assert.strictEqual(winCandidates[0].port, "COM17");
-        assert.strictEqual(winCandidates[0].vid, "1a86");
-        assert.strictEqual(winCandidates[0].pid, "7523");
-        assert.strictEqual(winCandidates[0].attachmentId, "134410046668690543");
+        assertFields(winCandidates[0], { port: "COM17", vid: "1a86", pid: "7523", attachmentId: "134410046668690543" });
         const attachments = await listSerialAttachments({ platform: "win32", api: winApi });
         assert.ok(
             attachments.some(
@@ -546,10 +537,7 @@ async function main() {
             atTimeoutMs: 40,
             portFactory: () => binPort
         });
-        assert.strictEqual(binRes.ok, true);
-        assert.strictEqual(binRes.inBinary, true);
-        assert.strictEqual(binRes.localMac, "E2BB006329A6");
-        assert.strictEqual(binRes.txPhy, "4M");
+        assertFields(binRes, { ok: true, inBinary: true, localMac: "E2BB006329A6", txPhy: "4M" });
         assert.strictEqual(binPort.closed, true);
 
         const atPort = makeFakeSerialPort({ mode: "at" });
@@ -559,10 +547,7 @@ async function main() {
             portFactory: () => atPort
         });
         assert.strictEqual(atRes.ok, true);
-        assert.strictEqual(atRes.inBinary, false);
-        assert.strictEqual(atRes.linkState, "READY");
-        assert.strictEqual(atRes.localMac, "E2BB006329A6");
-        assert.strictEqual(atRes.peerMac, "E2826BF1714E");
+        assertFields(atRes, { inBinary: false, linkState: "READY", localMac: "E2BB006329A6", peerMac: "E2826BF1714E" });
         assert.strictEqual(atPort.closed, true);
 
         const silentPort = makeFakeSerialPort({ mode: "silent" });
@@ -802,14 +787,9 @@ async function main() {
             assert.strictEqual(probedBin.ok, true);
             assert.strictEqual(probedBin.boardMode, "SLE");
             assert.strictEqual(probedBin.fwVersion, "0.4.0");
-            assert.strictEqual(probedBin.gitSha, "1b1e152");
-            assert.strictEqual(probedBin.sleRssi, -31);
-            assert.strictEqual(probedBin.swdOwner, "SLE");
-            assert.strictEqual(probedBin.maxStreamVars, 48);
+            assertFields(probedBin, { gitSha: "1b1e152", sleRssi: -31, swdOwner: "SLE", maxStreamVars: 48 });
             const devBin = formatNearDapDevice(probedBin);
-            assert.strictEqual(devBin.sleRssi, -31);
-            assert.strictEqual(devBin.fwVersion, "0.4.0");
-            assert.strictEqual(devBin.gitSha, "1b1e152");
+            assertFields(devBin, { sleRssi: -31, fwVersion: "0.4.0", gitSha: "1b1e152" });
 
             // 2. Single atomic AT+E5STAT? reads mode, pin, RSSI, Wi-Fi IP, and version in 1 round-trip
             let atLines = [];
@@ -848,13 +828,9 @@ async function main() {
             assert.strictEqual(atCmdCount, 1, "single AT+E5STAT? round-trip");
             assert.strictEqual(probedAt.ok, true);
             assert.strictEqual(probedAt.boardMode, "WIFI");
-            assert.strictEqual(probedAt.peerPinned, true);
-            assert.strictEqual(probedAt.pinnedMac, "E2826BF1714E");
-            assert.strictEqual(probedAt.sleRssi, -42);
-            assert.strictEqual(probedAt.wifiSsid, "Lab");
+            assertFields(probedAt, { peerPinned: true, pinnedMac: "E2826BF1714E", sleRssi: -42, wifiSsid: "Lab" });
             assert.strictEqual(formatNearDapDevice(probedAt).wifiEndpoint, "192.168.1.50:4441");
-            assert.strictEqual(probedAt.fwVersion, "0.4.0");
-            assert.strictEqual(probedAt.gitSha, "1b1e152");
+            assertFields(probedAt, { fwVersion: "0.4.0", gitSha: "1b1e152" });
 
             // 3. Multi-NIC UDP 4441 + mDNS 224.0.0.251:5353 + parallel TCP hint verification
             const boundAddrs = [];
@@ -921,8 +897,7 @@ async function main() {
             assert.ok(sentTargets.includes("224.0.0.251:5353"), "sends mDNS _neardap._tcp.local query");
             assert.strictEqual(wifiProbes.length, 3);
             assert.strictEqual(wifiProbes[0].mac, "A4C138001122", "stronger RSSI sorted first");
-            assert.strictEqual(wifiProbes[0].rssi, -41);
-            assert.strictEqual(wifiProbes[0].busy, true);
+            assertFields(wifiProbes[0], { rssi: -41, busy: true });
             assert.strictEqual(wifiProbes[1].host, "10.0.5.42", "routed TCP hint discovered");
             assert.strictEqual(wifiProbes[2].host, "192.168.1.50");
 
@@ -974,8 +949,7 @@ async function main() {
                 address: "192.168.1.88"
             });
             assert.strictEqual(announced.length, 1);
-            assert.strictEqual(announced[0].mac, "E2AA11223344");
-            assert.strictEqual(announced[0].source, "announce");
+            assertFields(announced[0], { mac: "E2AA11223344", source: "announce" });
             listener.close();
             assert.strictEqual(announceClosed, true);
         }
@@ -1078,8 +1052,7 @@ async function main() {
                 await provider._connectedProbes.scan();
                 assert.strictEqual(activeScans, 0, "passive scan never triggers serial probing while busy");
                 const busyScan = await provider._connectedProbes.scanTargets({});
-                assert.strictEqual(busyScan.state, "unavailable");
-                assert.strictEqual(busyScan.reason, "PROBE_BUSY");
+                assertFields(busyScan, { state: "unavailable", reason: "PROBE_BUSY" });
             } finally {
                 flashLease.release();
             }
@@ -1136,12 +1109,8 @@ async function main() {
                 cleanPath: (p) => p,
                 isSafeCfg: () => true
             });
-            await assert.rejects(store.update({ "nearDap.port": "\\\\.\\PhysicalDrive0" }), {
-                code: "INVALID_CONFIG_VALUE"
-            });
-            await assert.rejects(store.update({ "nearDap.port": "/dev/sda" }), {
-                code: "INVALID_CONFIG_VALUE"
-            });
+            await rejectsCode(store.update({ "nearDap.port": "\\\\.\\PhysicalDrive0" }), "INVALID_CONFIG_VALUE");
+            await rejectsCode(store.update({ "nearDap.port": "/dev/sda" }), "INVALID_CONFIG_VALUE");
             fixture.dispose();
         }
     );
@@ -1196,14 +1165,10 @@ async function main() {
                 clock,
                 portFactory: () => linuxResetPort
             });
-            assert.strictEqual(res.ok, true);
-            assert.strictEqual(res.inBinary, false);
+            assertFields(res, { ok: true, inBinary: false });
             assert.strictEqual(statQueries, 2, "retried AT+E5STAT? after initial ROM boot lines");
             assert.strictEqual(res.localMac, "E2BB006329A6");
-            assert.strictEqual(res.peerPinned, true);
-            assert.strictEqual(res.pinnedMac, "E2826BF1714E");
-            assert.strictEqual(res.fwVersion, "0.4.0");
-            assert.strictEqual(res.gitSha, "50c7c49");
+            assertFields(res, { peerPinned: true, pinnedMac: "E2826BF1714E", fwVersion: "0.4.0", gitSha: "50c7c49" });
             assert.strictEqual(closed, true);
         }
     );

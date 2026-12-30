@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertFields } = require("./helpers/assertions");
 const { scenario } = require("./helpers/scenario");
 const { render, withView } = require("./helpers/render-webview");
 const { getModernWebviewContent } = require("../src/modernView");
@@ -281,14 +282,12 @@ try {
     const mcpList = doc.getElementById("mcpClientList");
     assert.strictEqual(mcpList.closest("details"), mcpMenu);
     const mcpListStyle = view.window.getComputedStyle(mcpList);
-    assert.strictEqual(mcpListStyle.overflowY, "auto");
-    assert.strictEqual(mcpListStyle.overflowX, "hidden");
+    assertFields(mcpListStyle, { overflowY: "auto", overflowX: "hidden" });
     assert.match(mcpListStyle.maxHeight, /220px/);
     const mcpLabel = doc.getElementById("mcpLabel");
     const checkMcpConnection = doc.getElementById("mcpCheckConnection");
     const mcpNotice = () => doc.querySelector('[data-notice-id="mcp-connection"]');
-    assert.strictEqual(mcpLabel.textContent, "MCP server");
-    assert.strictEqual(mcpLabel.nextElementSibling, checkMcpConnection);
+    assertFields(mcpLabel, { textContent: "MCP server", nextElementSibling: checkMcpConnection });
     assert.ok(checkMcpConnection.querySelector("svg"));
     assert.strictEqual(checkMcpConnection.title, "Recheck MCP connection");
     checkMcpConnection.click();
@@ -563,8 +562,7 @@ scenario(
             assert.doesNotMatch(bar.textContent, /地址重叠|已保护/);
             assert.strictEqual(block.querySelector('[role="alert"]'), null);
             const card = () => flash.querySelector('[data-notice-id="deployment-overlap"]');
-            assert.strictEqual(flash.hidden, false);
-            assert.strictEqual(flash.childElementCount, 1);
+            assertFields(flash, { hidden: false, childElementCount: 1 });
             assert.ok(card().matches('.notice.notice--error[role="alert"]'));
             assert.match(card().querySelector(".notice-title").textContent, /地址重叠/);
             assert.ok(card().querySelector(".notice-text").textContent.includes(range));

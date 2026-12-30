@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertColumn, assertFields, throwsCode } = require("./helpers/assertions");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -157,8 +158,7 @@ const consoleCommand = (command) => `-interpreter-exec console ${quote(command)}
         );
         assert.strictEqual(normalized.symbolFiles[0].file, primary);
         assert.strictEqual(normalized.symbolFiles[1].offset, "-0x1000");
-        assert.strictEqual(normalized.loadFiles[0].format, "bin");
-        assert.strictEqual(normalized.loadFiles[0].address, "0x20000000");
+        assertFields(normalized.loadFiles[0], { format: "bin", address: "0x20000000" });
         assert.deepStrictEqual(normalizeDebugImages({ symbolFiles: [], loadFiles: [] }, root), {
             symbolFiles: [],
             loadFiles: []
@@ -320,10 +320,9 @@ const consoleCommand = (command) => `-interpreter-exec console ${quote(command)}
                 assert(!unchanged.output.includes(primary), "the trace carries no paths");
                 // The extension's firmware record follows the launch: a programmed image carries the stamp of the
                 // executable GDB read, so the record can tell it from a later rebuild.
-                assert.deepStrictEqual(
-                    unchanged.loaded.map((event) => event.body),
-                    [{ image: "executable", firmware: "programmed", size, mtimeMs }]
-                );
+                assertColumn(unchanged.loaded, "body", [
+                    { image: "executable", firmware: "programmed", size, mtimeMs }
+                ]);
             });
             // All target contents use the normal download and second reset without a pre-check.
             for (const verdict of ["changed", "unknown", "localized", undefined]) {
@@ -332,10 +331,7 @@ const consoleCommand = (command) => `-interpreter-exec console ${quote(command)}
                 assert.strictEqual(resets(changed.commands).length, 2);
                 assert(changed.output.includes('"firmware":"programmed"'));
                 assert(Number.isInteger(JSON.parse(changed.output.match(/"phases":(\{[^}]*\})/)[1]).postDownloadReset));
-                assert.deepStrictEqual(
-                    changed.loaded.map((event) => event.body),
-                    [{ image: "executable", firmware: "programmed", size, mtimeMs }]
-                );
+                assertColumn(changed.loaded, "body", [{ image: "executable", firmware: "programmed", size, mtimeMs }]);
             }
             {
                 // A rebuild while GDB downloads leaves no stamp: the target holds an unidentified version.
@@ -351,17 +347,15 @@ const consoleCommand = (command) => `-interpreter-exec console ${quote(command)}
                 } finally {
                     fs.writeFileSync(primary, elf);
                 }
-                assert.deepStrictEqual(
-                    rebuilt.events.filter((event) => event.event === "emberprobe.firmwareLoaded").map((e) => e.body),
+                assertColumn(
+                    rebuilt.events.filter((event) => event.event === "emberprobe.firmwareLoaded"),
+                    "body",
                     [{ image: "executable", firmware: "programmed" }]
                 );
             }
             // Custom load images are not the executable; attach programs nothing and reports nothing.
             const custom = await launch("changed", { loadFiles: [{ file: bin, address: "0x20000000" }] });
-            assert.deepStrictEqual(
-                custom.loaded.map((event) => event.body),
-                [{ image: "custom", firmware: "programmed" }]
-            );
+            assertColumn(custom.loaded, "body", [{ image: "custom", firmware: "programmed" }]);
             const attached = session({});
             await attached.adapter.handle("attach", { ...defaults });
             assert(!attached.events.some((event) => event.event === "emberprobe.firmwareLoaded"));
@@ -419,9 +413,7 @@ const consoleCommand = (command) => `-interpreter-exec console ${quote(command)}
                 );
                 assert(ok.commands.lastIndexOf(consoleCommand("monitor reset halt")) > ok.commands.indexOf(restore));
                 assert.strictEqual(ok.commands.filter((command) => command === "-target-download").length, 1);
-                assert.strictEqual(ok.trace.downloadClockKhz, 12000);
-                assert.strictEqual(ok.trace.speedFallback, false);
-                assert.strictEqual(ok.trace.firmware, "programmed");
+                assertFields(ok.trace, { downloadClockKhz: 12000, speedFallback: false, firmware: "programmed" });
                 assert.strictEqual(ok.commands.filter((command) => command.includes("compare-sections")).length, 1);
 
                 // A CRC mismatch after the fast write restores the clock, resets and downloads once more.
@@ -460,7 +452,7 @@ const consoleCommand = (command) => `-interpreter-exec console ${quote(command)}
                 assert.strictEqual(compareFailed.trace.speedFallback, true);
                 const unset = await fast(["changed"], accepted, { args: { __emberprobeDownloadSpeedKhz: undefined } });
                 assert(!unset.commands.some((command) => command.includes("_ep_flash_boost")));
-                assert.throws(() => buildDownloadBoostCommand(-5), { code: "ADAPTER_SPEED_INVALID" });
+                throwsCode(() => buildDownloadBoostCommand(-5), "ADAPTER_SPEED_INVALID");
                 // An out-of-range clock never fails the launch; it only skips the raise.
                 const huge = await fast(["changed"], accepted, { args: { __emberprobeDownloadSpeedKhz: 2 ** 40 } });
                 assert(!huge.commands.some((command) => command.includes("_ep_flash_boost")));

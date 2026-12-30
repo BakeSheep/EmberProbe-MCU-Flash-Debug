@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertColumn, assertFields, rejectsCode, throwsCode } = require("./helpers/assertions");
 const { scenario } = require("./helpers/scenario");
 const { FakeClock } = require("./helpers/fake-clock");
 const { waitFor } = require("./helpers/wait");
@@ -999,8 +1000,7 @@ class FakeNearDapDevice {
                 i18nKey: "neardap.sleModeRequired"
             });
             assert.deepStrictEqual(idleDevice.modeChanges, []);
-            assert.strictEqual(idleDevice.boardMode, BIN_MODE_IDLE);
-            assert.strictEqual(idleDevice.closed, true);
+            assertFields(idleDevice, { boardMode: BIN_MODE_IDLE, closed: true });
 
             // 2. SLE board opens cleanly, stays in SLE mode across EXIT_BIN/park, and sends zero SET_MODE
             for (const fail of [false, true]) {
@@ -1012,7 +1012,7 @@ class FakeNearDapDevice {
                     portFactory: () => device.createPort()
                 });
                 if (fail) {
-                    await assert.rejects(transport.open(), { code: "NEARDAP_PEER_INVALID" });
+                    await rejectsCode(transport.open(), "NEARDAP_PEER_INVALID");
                 } else {
                     await transport.open();
                     assert.strictEqual(device.boardMode, BIN_MODE_SLE);
@@ -1027,8 +1027,7 @@ class FakeNearDapDevice {
                 }
                 assert.strictEqual(device.newSessionNonces[0].length, 10);
                 assert.deepStrictEqual(device.modeChanges, []);
-                assert.strictEqual(device.boardMode, BIN_MODE_SLE);
-                assert.strictEqual(device.closed, true);
+                assertFields(device, { boardMode: BIN_MODE_SLE, closed: true });
             }
         }
     );
@@ -1065,8 +1064,7 @@ class FakeNearDapDevice {
                 );
                 const status = await transport.open();
                 assert.strictEqual(transport.binaryMode, true);
-                assert.strictEqual(status.streamSupported, true);
-                assert.strictEqual(status.connInterval, 0x0c);
+                assertFields(status, { streamSupported: true, connInterval: 0x0c });
                 assert.strictEqual(transport.serialNumber, "NEARDAP-E2BB006329A6");
 
                 const hostStats = await transport.streamHostCtrl();
@@ -1163,8 +1161,7 @@ class FakeNearDapDevice {
 
                 // Verify chip info, fault info, and Cortex-M target control
                 const chip = await session.readChipInfo();
-                assert.strictEqual(chip.probeName, "Near-DAP (SLE)");
-                assert.strictEqual(chip.core, "Cortex-M7");
+                assertFields(chip, { probeName: "Near-DAP (SLE)", core: "Cortex-M7" });
                 const fault = await session.readFaultInfo();
                 assert.strictEqual(fault.targetState, "running");
                 const halted = await session.controlTarget("pause");
@@ -1174,8 +1171,7 @@ class FakeNearDapDevice {
 
                 // Verify stats include generic telemetryMetrics
                 const stats = session.stats();
-                assert.strictEqual(stats.backend, "near-dap");
-                assert.strictEqual(stats.adapterSpeedKhz, 8000);
+                assertFields(stats, { backend: "near-dap", adapterSpeedKhz: 8000 });
                 assert.ok(stats.telemetryMetrics.some((m) => m.id === "link" && m.value.includes("SLE 4M")));
 
                 const beforeStop = deliveredFrames.length;
@@ -1195,7 +1191,7 @@ class FakeNearDapDevice {
         try {
             const session = new NearDapSamplingSession(device.connection(clock));
             session.setSamplingEnabled(true);
-            await assert.rejects(session.start(), { code: "NEARDAP_UNSUPPORTED_FIRMWARE" });
+            await rejectsCode(session.start(), "NEARDAP_UNSUPPORTED_FIRMWARE");
         } finally {
             clearInterval(autoTick);
         }
@@ -1296,8 +1292,7 @@ class FakeNearDapDevice {
                 assert.deepStrictEqual(device.streamStartCountsSeen, [limit]);
                 assert.strictEqual(device.streamConfig.vars.length, limit);
                 const stats = session.stats();
-                assert.strictEqual(stats.nearDapMaxItems, limit);
-                assert.strictEqual(stats.nearDapOverflowCount, overflow);
+                assertFields(stats, { nearDapMaxItems: limit, nearDapOverflowCount: overflow });
                 const slots = stats.telemetryMetrics.find((m) => m.id === "slots");
                 assert.strictEqual(slots.value, `${limit}/${limit}` + (overflow ? ` (+${overflow} host)` : ""));
                 if (overflow) {
@@ -1495,8 +1490,7 @@ class FakeNearDapDevice {
                 });
                 try {
                     const status = await reattached.open();
-                    assert.strictEqual(status.boardMode, "SLE");
-                    assert.strictEqual(status.connInterval, 12);
+                    assertFields(status, { boardMode: "SLE", connInterval: 12 });
                     assert.ok(status.features & FW_FEAT_SLE_RX_DMA_ACTIVE);
                     assert.strictEqual(target.newSessionNonces.length, 1);
                     assert.strictEqual(target.newSessionNonces[0].length, 10);
@@ -1564,7 +1558,7 @@ class FakeNearDapDevice {
                     clock,
                     portFactory: () => devReject.createPort()
                 });
-                await assert.rejects(tReject.open(), { code: "NEARDAP_FIRMWARE_UPGRADE_REQUIRED" });
+                await rejectsCode(tReject.open(), "NEARDAP_FIRMWARE_UPGRADE_REQUIRED");
 
                 // 5. UART framing-error AT wake retry recovers when the first AT+E5ROLE? receives no response
                 const devWake = new FakeNearDapDevice({
@@ -1623,8 +1617,7 @@ class FakeNearDapDevice {
                 devSafe.pushStreamBatch(4, 8, 3000n);
                 await waitFor(() => deliveredBatches.length === 2);
                 assert.strictEqual(gaps.length, 1);
-                assert.strictEqual(gaps[0].reason, "neardap_sample_gap");
-                assert.strictEqual(gaps[0].droppedFrames, 4);
+                assertFields(gaps[0], { reason: "neardap_sample_gap", droppedFrames: 4 });
                 assert.strictEqual(sSafe.stats().nearDapStreamStats.seqGaps, 0);
                 await sSafe.stop({ discardPending: true });
 
@@ -1707,9 +1700,7 @@ class FakeNearDapDevice {
             // RDBUFF bit5=0 with CTRL_STAT STICKYERR=1 must reject and clear sticky errors.
             rdbuffVal = 0x00000000;
             ctrlStatVal = 0xf0000020;
-            await assert.rejects(swd.writeMemory(0x20000000, Buffer.from([5, 6, 7, 8]), 0), {
-                code: "SWD_WRITE_FAILED"
-            });
+            await rejectsCode(swd.writeMemory(0x20000000, Buffer.from([5, 6, 7, 8]), 0), "SWD_WRITE_FAILED");
             assert.strictEqual(clearCount, 2, "sticky errors cleared on fault and catch");
         }
     );
@@ -1738,12 +1729,12 @@ class FakeNearDapDevice {
                 "C:\\Windows\\System32\\cmd.exe"
             ]) {
                 assert.strictEqual(normalizeSerialPortName(bad), "", `must reject ${bad}`);
-                assert.throws(() => validateSerialPort(bad, "Near-DAP serial"), { code: "INVALID_CONFIG_VALUE" });
+                throwsCode(() => validateSerialPort(bad, "Near-DAP serial"), "INVALID_CONFIG_VALUE");
             }
-            assert.throws(() => win32DevicePath("auto"), { code: "SERIAL_IO" });
-            assert.throws(() => win32DevicePath("\\\\.\\PhysicalDrive0"), { code: "SERIAL_IO" });
-            assert.throws(() => linuxDevicePath("auto"), { code: "SERIAL_IO" });
-            assert.throws(() => linuxDevicePath("/dev/sda"), { code: "SERIAL_IO" });
+            throwsCode(() => win32DevicePath("auto"), "SERIAL_IO");
+            throwsCode(() => win32DevicePath("\\\\.\\PhysicalDrive0"), "SERIAL_IO");
+            throwsCode(() => linuxDevicePath("auto"), "SERIAL_IO");
+            throwsCode(() => linuxDevicePath("/dev/sda"), "SERIAL_IO");
 
             // Win32 overlapped TX pins _txBufRef until GetOverlappedResult finishes.
             let pinnedDuringOverlapped = null;
@@ -1805,9 +1796,9 @@ class FakeNearDapDevice {
             };
             const lPort = new LinuxSerialPort("/dev/ttyUSB0", 2000000, { api: linuxApi });
             assert.ok(ioctlReqs.includes(0x540c), "TIOCEXCL issued on open");
-            await assert.rejects(lPort.readSome(64), { code: "SERIAL_IO" });
+            await rejectsCode(lPort.readSome(64), "SERIAL_IO");
             pollMode = "eof";
-            await assert.rejects(lPort.readSome(64), { code: "SERIAL_IO" });
+            await rejectsCode(lPort.readSome(64), "SERIAL_IO");
             await lPort.close();
             assert.ok(ioctlReqs.includes(0x540d), "TIOCNXCL issued on close");
         }
@@ -1906,9 +1897,7 @@ class FakeNearDapDevice {
                 assert.ok(!dev.swdReadsSeen.includes(0x20000008), "must never bridge across unread gaps");
 
                 // Verify faulting range throws SWD_FAULT and clears sticky errors.
-                await assert.rejects(() => swd.readRanges([{ address: 0x20000008, size: 4 }]), {
-                    code: "SWD_FAULT"
-                });
+                await rejectsCode(() => swd.readRanges([{ address: 0x20000008, size: 4 }]), "SWD_FAULT");
                 // Subsequent valid range read succeeds cleanly after sticky error recovery.
                 const recovered = await swd.readRanges([{ address: 0x20000000, size: 4 }]);
                 assert.strictEqual(recovered[0].readUInt32LE(0), 0x11223344);
@@ -2344,9 +2333,7 @@ class FakeNearDapDevice {
 
                 // STICKYERR set in trailing DP_CTRL_STAT fails cleanly with SWD_FAULT.
                 devH7.ctrlStatOverride = 0xf0000020;
-                await assert.rejects(swd.readItems([{ address: 0x40020000, size: 4 }], 0), {
-                    code: "SWD_FAULT"
-                });
+                await rejectsCode(swd.readItems([{ address: 0x40020000, size: 4 }], 0), "SWD_FAULT");
             } finally {
                 await trH7.close();
             }
@@ -2743,13 +2730,9 @@ class FakeNearDapDevice {
                 dropCount = 0;
                 streamCtrlSeqs.length = 0;
                 const stop1 = await transport.streamStop({ timeoutMs: 200, retries: 3 });
-                assert.strictEqual(stop1.status, 0);
-                assert.strictEqual(stop1.reconciledViaStats, true);
+                assertFields(stop1, { status: 0, reconciledViaStats: true });
                 assert.strictEqual(transport.streamActive, false);
-                assert.deepStrictEqual(
-                    streamCtrlSeqs.map((e) => e.sub),
-                    [STREAM_SUBCMD_STOP, STREAM_SUBCMD_STOP, STREAM_SUBCMD_STATS]
-                );
+                assertColumn(streamCtrlSeqs, "sub", [STREAM_SUBCMD_STOP, STREAM_SUBCMD_STOP, STREAM_SUBCMD_STATS]);
                 assert.strictEqual(streamCtrlSeqs[0].seq, streamCtrlSeqs[1].seq, "first retry keeps seq for cache");
 
                 // 1b) STOP timeout -> CRC_ERR -> STATS confirms same SID still running -> 1 bounded fresh-seq STOP
@@ -2759,14 +2742,15 @@ class FakeNearDapDevice {
                 dropCount = 0;
                 streamCtrlSeqs.length = 0;
                 const stop2 = await transport.streamStop({ timeoutMs: 200, retries: 3 });
-                assert.strictEqual(stop2.subcmd, STREAM_SUBCMD_STOP);
-                assert.strictEqual(stop2.running, false);
+                assertFields(stop2, { subcmd: STREAM_SUBCMD_STOP, running: false });
                 assert.strictEqual(stop2.sessionId, started.sessionId);
                 assert.strictEqual(transport.streamActive, false);
-                assert.deepStrictEqual(
-                    streamCtrlSeqs.map((e) => e.sub),
-                    [STREAM_SUBCMD_STOP, STREAM_SUBCMD_STOP, STREAM_SUBCMD_STATS, STREAM_SUBCMD_STOP]
-                );
+                assertColumn(streamCtrlSeqs, "sub", [
+                    STREAM_SUBCMD_STOP,
+                    STREAM_SUBCMD_STOP,
+                    STREAM_SUBCMD_STATS,
+                    STREAM_SUBCMD_STOP
+                ]);
                 assert.notStrictEqual(streamCtrlSeqs[3].seq, streamCtrlSeqs[1].seq);
 
                 // 1c) STOP timeout -> STATS shows foreign SID running -> refuses blind STOP and keeps streamActive=true
@@ -2776,12 +2760,9 @@ class FakeNearDapDevice {
                 mode = "stop_reconcile_foreign_sid";
                 dropCount = 0;
                 streamCtrlSeqs.length = 0;
-                await assert.rejects(transport.streamStop({ timeoutMs: 200, retries: 3 }), { code: "NEARDAP_TIMEOUT" });
+                await rejectsCode(transport.streamStop({ timeoutMs: 200, retries: 3 }), "NEARDAP_TIMEOUT");
                 assert.strictEqual(transport.streamActive, true, "must not silently clear active flag on foreign SID");
-                assert.deepStrictEqual(
-                    streamCtrlSeqs.map((e) => e.sub),
-                    [STREAM_SUBCMD_STOP, STREAM_SUBCMD_STOP, STREAM_SUBCMD_STATS]
-                );
+                assertColumn(streamCtrlSeqs, "sub", [STREAM_SUBCMD_STOP, STREAM_SUBCMD_STOP, STREAM_SUBCMD_STATS]);
                 mode = "idle";
                 dev.streamConfig = null;
                 transport._streamActive = false;
@@ -2800,17 +2781,16 @@ class FakeNearDapDevice {
                 mode = "write_timeout_then_crc";
                 dropCount = 0;
                 streamCtrlSeqs.length = 0;
-                await assert.rejects(transport.streamMemWrite(0x20000000, 0x1234, { size: 4, timeoutMs: 200 }), {
-                    code: "NEARDAP_TIMEOUT"
-                });
+                await rejectsCode(
+                    transport.streamMemWrite(0x20000000, 0x1234, { size: 4, timeoutMs: 200 }),
+                    "NEARDAP_TIMEOUT"
+                );
                 assert.strictEqual(new Set(streamCtrlSeqs.map((e) => e.seq)).size, 1, "writes must never change seq");
 
                 // 4) streamStart timeout probes target stats and stops orphan stream cleanly
                 mode = "start_orphan";
                 dev.streamStopCount = 0;
-                await assert.rejects(transport.streamStart([{ addr: 0x20000000, size: 4 }], 200), {
-                    code: "NEARDAP_TIMEOUT"
-                });
+                await rejectsCode(transport.streamStart([{ addr: 0x20000000, size: 4 }], 200), "NEARDAP_TIMEOUT");
                 assert.strictEqual(orphanRunning, true);
                 assert.strictEqual(dev.streamStopCount, 1, "orphan stream stopped automatically after START timeout");
                 assert.strictEqual(dev.streamConfig, null);
@@ -2855,7 +2835,7 @@ class FakeNearDapDevice {
                     2,
                     "SRAM transient read retried once"
                 );
-                await assert.rejects(memAdapter.readMemory(0x40010000, 4), { code: "NEARDAP_TARGET" });
+                await rejectsCode(memAdapter.readMemory(0x40010000, 4), "NEARDAP_TARGET");
                 assert.strictEqual(
                     readAttempts.filter((a) => a === 0x40010000).length,
                     1,
@@ -3160,8 +3140,7 @@ class FakeNearDapDevice {
                 await wiredFirst.open();
                 await wiredFirst.close({ park: (serial) => (parked = serial) });
                 assert.ok(parked, "wired close should park AT handle after EXIT_BIN");
-                assert.strictEqual(wiredDevice.binaryMode, false);
-                assert.strictEqual(wiredDevice.closed, false);
+                assertFields(wiredDevice, { binaryMode: false, closed: false });
                 assert.strictEqual(parked.baudrate, 115200);
 
                 const origWrite = parked.write.bind(parked);

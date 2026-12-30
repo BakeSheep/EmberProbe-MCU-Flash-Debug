@@ -3,6 +3,7 @@
 const { scenario } = require("./helpers/scenario");
 
 const assert = require("assert");
+const { assertColumn, assertFields } = require("./helpers/assertions");
 const { LiveWatchService } = require("../src/services/liveWatchService");
 const { buildActiveReadPlan } = require("../src/services/liveWatchService");
 const { nextLivePanelId } = require("../src/services/liveWatchService");
@@ -28,8 +29,7 @@ const { withService } = require("./helpers/service-fixture");
             new Map([["sensor", { layout: { kind: "struct" } }]]),
             new Map()
         );
-        assert.strictEqual(decoded.scalarSamples[0].value, "u32:7");
-        assert.strictEqual(decoded.scalarSamples[0].valueText, "7");
+        assertFields(decoded.scalarSamples[0], { value: "u32:7", valueText: "7" });
         assert.strictEqual(decoded.compositeSamples[0].tree.kind, "struct");
         const perPanelLatest = new Map();
         const perPanel = liveService.decodeConsumerSamples(
@@ -125,14 +125,8 @@ const { withService } = require("./helpers/service-fixture");
                 { name: ".text", addr: 0x08000000, size: 0x100, flags: 2 }
             ]
         );
-        assert.deepStrictEqual(
-            runtimeRam.allowed.map((item) => item.name),
-            ["data", "boundary"]
-        );
-        assert.deepStrictEqual(
-            runtimeRam.denied.map((item) => item.name),
-            ["cross", "flash", "overflow"]
-        );
+        assertColumn(runtimeRam.allowed, "name", ["data", "boundary"]);
+        assertColumn(runtimeRam.denied, "name", ["cross", "flash", "overflow"]);
     });
 
     await scenario("Require verified ELF memory only for runtime read plans", async () => {

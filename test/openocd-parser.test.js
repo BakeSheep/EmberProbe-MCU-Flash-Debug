@@ -3,6 +3,7 @@
 const { scenario } = require("./helpers/scenario");
 
 const assert = require("assert");
+const { assertFields } = require("./helpers/assertions");
 const { parseLine, quoteTclWord, diagnoseOpenOcdFailure, isSafeCfg } = require("../src/openocdRunner");
 
 assert.strictEqual(isSafeCfg("geehy/apm32f4x.cfg"), true);
@@ -29,13 +30,10 @@ assert.ok(errEvent.message.length > 0, "error message should not be empty");
 // wrote/verified events carry structured fields (with an optional rate)
 const wrote = parseLine("wrote 524288 bytes from file app.elf in 2.1s (249.9 KiB/s)");
 assert.strictEqual(wrote?.stage, "program");
-assert.strictEqual(wrote.bytes, 524288);
-assert.strictEqual(wrote.seconds, 2.1);
-assert.strictEqual(wrote.speed, "249.9 KiB/s");
+assertFields(wrote, { bytes: 524288, seconds: 2.1, speed: "249.9 KiB/s" });
 const verified = parseLine("verified 524288 bytes in 0.8s");
 assert.strictEqual(verified?.stage, "verify");
-assert.strictEqual(verified.bytes, 524288);
-assert.strictEqual(verified.speed, "");
+assertFields(verified, { bytes: 524288, speed: "" });
 
 // Info lines: chip, flash size, adapter clock and target voltage
 const chipId = parseLine("Info : device id = 0x10076413");
@@ -64,8 +62,7 @@ assert.strictEqual(
 );
 
 const noProbe = diagnoseOpenOcdFailure(["Error: unable to find a matching CMSIS-DAP device"], { exitCode: 1 });
-assert.strictEqual(noProbe.code, "PROBE_NOT_FOUND");
-assert.strictEqual(noProbe.category, "probe_connection");
+assertFields(noProbe, { code: "PROBE_NOT_FOUND", category: "probe_connection" });
 assert.deepStrictEqual(noProbe.details.openocdTail, ["Error: unable to find a matching CMSIS-DAP device"]);
 
 const noTarget = diagnoseOpenOcdFailure(["Error: Error connecting DP: cannot read IDR"], { exitCode: 1 });
@@ -77,9 +74,7 @@ const nativeCrash = diagnoseOpenOcdFailure(["Error: init failed", "*** buffer ov
     exitCode: null,
     signal: "SIGABRT"
 });
-assert.strictEqual(nativeCrash.code, "OPENOCD_NATIVE_CRASH");
-assert.strictEqual(nativeCrash.category, "openocd");
-assert.strictEqual(nativeCrash.retryable, false);
+assertFields(nativeCrash, { code: "OPENOCD_NATIVE_CRASH", category: "openocd", retryable: false });
 assert.strictEqual(nativeCrash.details.signal, "SIGABRT");
 assert(nativeCrash.suggestedActions.some((action) => action.includes("e01e180f")));
 assert(nativeCrash.suggestedActions.some((action) => action.includes("保留精确探针序列号")));
@@ -122,8 +117,7 @@ scenario("Diagnose Linux USB permission failures with udev guidance", () => {
 scenario("Diagnose STM32C5 HLA refusal and missing stldr loaders", () => {
     const { diagnoseOpenOcdFailure } = require("../src/hardware/openocdDiagnostics");
     const hla = diagnoseOpenOcdFailure(["Error : The selected adapter does not support debugging this device"]);
-    assert.strictEqual(hla.code, "TARGET_ADAPTER_UNSUPPORTED");
-    assert.strictEqual(hla.retryable, false);
+    assertFields(hla, { code: "TARGET_ADAPTER_UNSUPPORTED", retryable: false });
     assert(hla.suggestedActions.some((action) => action.includes("interface/stlink.cfg")));
     const memAp = diagnoseOpenOcdFailure([
         "openocd/scripts/target/stm32c5x.cfg:42: Error: The selected transport doesn't support this target"
@@ -156,9 +150,7 @@ scenario("Tcl scope errors retain their first exception before the programming s
     const details = { target: "stm32c5x.cfg", probeSerial: "D861FE88D88E", exitCode: 1 };
     const result = diagnoseOpenOcdFailure(lines, details);
     assert.strictEqual(result.code, "OPENOCD_SCRIPT_ERROR");
-    assert.strictEqual(result.category, "configuration");
-    assert.strictEqual(result.stage, "program");
-    assert.strictEqual(result.retryable, false);
+    assertFields(result, { category: "configuration", stage: "program", retryable: false });
     assert.ok(result.message.includes(first));
     assert.strictEqual(result.details.scriptError.message, first);
     assert.ok(result.details.scriptError.context.includes(lines[1]));

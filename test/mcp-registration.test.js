@@ -5,6 +5,7 @@
 const { scenario } = require("./helpers/scenario");
 
 const assert = require("assert");
+const { assertColumn, rejectsCode } = require("./helpers/assertions");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -377,14 +378,11 @@ function cursorApi() {
                     }
                 }
             );
-            assert.deepStrictEqual(
-                candidates.map((item) => item.file),
-                [
-                    "D:\\old-node\\node.exe",
-                    "D:\\nodejs\\node.exe",
-                    "C:\\Users\\me\\AppData\\Roaming\\fnm\\node-versions\\v22.0.0\\installation\\node.exe"
-                ]
-            );
+            assertColumn(candidates, "file", [
+                "D:\\old-node\\node.exe",
+                "D:\\nodejs\\node.exe",
+                "C:\\Users\\me\\AppData\\Roaming\\fnm\\node-versions\\v22.0.0\\installation\\node.exe"
+            ]);
 
             let probes = [];
             let currentCandidates = [
@@ -797,14 +795,12 @@ function cursorApi() {
                 ["toString", "install"],
                 [undefined, "install"]
             ])
-                await assert.rejects(registration.runClientAction(client, action), { code: "INVALID_PARAMS" });
+                await rejectsCode(registration.runClientAction(client, action), "INVALID_PARAMS");
             const inCursor = setup({ cursor: cursorApi() });
             inCursor.registration.register();
-            await assert.rejects(inCursor.registration.runClientAction("cursor", "install"), {
-                code: "INVALID_PARAMS"
-            });
+            await rejectsCode(inCursor.registration.runClientAction("cursor", "install"), "INVALID_PARAMS");
             registration.busyClient = "codex";
-            await assert.rejects(registration.runClientAction("gemini", "install"), { code: "MCP_BUSY" });
+            await rejectsCode(registration.runClientAction("gemini", "install"), "MCP_BUSY");
             assert.strictEqual((await registration.clientStatuses()).busy, "codex");
         });
 

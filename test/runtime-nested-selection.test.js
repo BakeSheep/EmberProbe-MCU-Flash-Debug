@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertColumn, assertFields, rejectsCode, throwsCode } = require("./helpers/assertions");
 const zlib = require("zlib");
 
 const fixtures = require("./fixtures/runtime-layouts.json");
@@ -101,8 +102,7 @@ function segments(name) {
                     );
                     assert.strictEqual(saved.items.length, 1, "adding an element never implicitly watches its parent");
                     const [item] = normalizeWatchList(saved.items, [packet]);
-                    assert.strictEqual(item.name, "packet.marker[1]");
-                    assert.strictEqual(item.isComposite, false);
+                    assertFields(item, { name: "packet.marker[1]", isComposite: false });
                     const reads = [];
                     const tree = await new RuntimeObjectReader(
                         { ...item, runtimeRanges: [{ start: packet.address, end: packet.address + packet.size }] },
@@ -128,19 +128,14 @@ function segments(name) {
             const plan = readPlan({ variables: [name] }, () => provider.readElfSymbols());
             assert.strictEqual(plan.compositePlan[0].runtimeLayout, undefined, "static slices keep their static plan");
             const decoded = decodeSample([], [{ name: packet.name, bytes }], plan.compositePlan);
-            assert.deepStrictEqual(
-                decoded.values[name].tree.elements.map((node) => node.value),
-                values
-            );
+            assertColumn(decoded.values[name].tree.elements, "value", values);
             const result = await provider._agentOps.addWatch({ variables: [name] });
             assert.strictEqual(result.sidebar.added.length, values.length);
             assert.strictEqual(normalizeWatchList(saved, [packet]).length, values.length);
         }
         assert.strictEqual(runtime.requiresRuntimePath(packet, segments("packet.marker[0:2]")), true);
         for (const name of ["packet.marker[0:2]", "packet.samples[0:9]", "packet.samples[9]"])
-            assert.throws(() => readPlan({ variables: [name] }, () => provider.readElfSymbols()), {
-                code: "INVALID_VARIABLE_PATH"
-            });
+            throwsCode(() => readPlan({ variables: [name] }, () => provider.readElfSymbols()), "INVALID_VARIABLE_PATH");
 
         // Wrap real ARM libstdc++ storage in normal classes, inheritance and C arrays.
         const vector = parsed.layouts.get("values");
@@ -332,9 +327,10 @@ function segments(name) {
                 .filter((leaf) => /_M_/.test(leaf.path))) {
                 assert.strictEqual(runtime.requiresRuntimePath(item, segments(leaf.path)), true);
                 assert.deepStrictEqual(normalizeWatchList([{ name: leaf.path }], [item]), []);
-                assert.throws(() => readPlan({ variables: [leaf.path] }, () => provider.readElfSymbols()), {
-                    code: "INVALID_VARIABLE_PATH"
-                });
+                throwsCode(
+                    () => readPlan({ variables: [leaf.path] }, () => provider.readElfSymbols()),
+                    "INVALID_VARIABLE_PATH"
+                );
             }
         }
         const raw = recipe(holder, "holder.raw");
@@ -342,11 +338,10 @@ function segments(name) {
         // A raw pointer beside a container is never chased implicitly; an explicit `.value`
         // dereference is a read-only request that still honours the verified-range whitelist.
         const rawTarget = runtime.runtimeWatchEntry("holder.raw.value", holder, segments("holder.raw.value"));
-        assert.strictEqual(rawTarget.derefPath, true);
-        assert.strictEqual(rawTarget.runtimeStaticPointers, true);
-        await assert.rejects(
+        assertFields(rawTarget, { derefPath: true, runtimeStaticPointers: true });
+        await rejectsCode(
             new RuntimeObjectReader({ ...raw, ...rawTarget, runtimeRanges: raw.runtimeRanges }, read).sample(),
-            { code: "LIVE_ADDRESS_NOT_RAM" }
+            "LIVE_ADDRESS_NOT_RAM"
         );
         // Relocation refreshes semantic elements without persisting their heap addresses.
         await setup(holder.address, base + 4288);

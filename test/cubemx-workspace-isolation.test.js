@@ -5,6 +5,7 @@
 const { scenario } = require("./helpers/scenario");
 
 const assert = require("assert");
+const { assertFields, rejectsCode } = require("./helpers/assertions");
 const fs = require("fs/promises");
 const os = require("os");
 const path = require("path");
@@ -47,8 +48,7 @@ const link = (target, location) => fs.symlink(target, location, "junction");
 (async () => {
     await scenario("Report CubeMX updater and advertisement errors as warnings", () => {
         const benign = parseLog(updaterNoise + script);
-        assert.strictEqual(benign.failureLine, "");
-        assert.strictEqual(benign.confirmed, true);
+        assertFields(benign, { failureLine: "", confirmed: true });
         assert(benign.warnings.some((warning) => warning.includes("Updater is busy")));
         assert(benign.warnings.some((warning) => warning.includes("HomeAdPanel")));
         assert(!benign.warnings.some((warning) => warning.includes("UnknownHostException")), "trace stays quiet");
@@ -76,16 +76,14 @@ const link = (target, location) => fs.symlink(target, location, "junction");
         const warnWithErrorWord = "2026-12-26 12:41:15,000 [WARN] OptionalCheck:18 - Non-fatal error code 5 ignored\n";
 
         const combined = parseLog(serverAccessNoise + warnWithErrorWord + script, windowsPrefsEnglish);
-        assert.strictEqual(combined.failureLine, "");
-        assert.strictEqual(combined.confirmed, true);
+        assertFields(combined, { failureLine: "", confirmed: true });
         assert(combined.warnings.some((warning) => warning.includes("Software\\JavaSoft\\Prefs")));
         assert(combined.warnings.some((warning) => warning.includes("ServerAccessManage:1213")));
         assert(combined.warnings.some((warning) => warning.includes("OptionalCheck:18")));
         assert(!combined.warnings.some((warning) => warning.includes("FileNotFoundException")), "trace stays quiet");
 
         const localized = parseLog(script, windowsPrefsLocalized);
-        assert.strictEqual(localized.failureLine, "");
-        assert.strictEqual(localized.confirmed, true);
+        assertFields(localized, { failureLine: "", confirmed: true });
         assert(localized.warnings.some((warning) => warning.includes("Software\\JavaSoft\\Prefs")));
     });
 
@@ -221,7 +219,7 @@ const link = (target, location) => fs.symlink(target, location, "junction");
             // Backup holds only the original bytes of modified files, not a full project copy.
             assert.strictEqual(await fs.readFile(path.join(result.backup, "main.c"), "utf8"), "baud=9600;\n");
             assert.strictEqual(await fs.readFile(path.join(result.backup, "demo.ioc"), "utf8"), content);
-            await assert.rejects(fs.stat(path.join(result.backup, "app.c")), { code: "ENOENT" });
+            await rejectsCode(fs.stat(path.join(result.backup, "app.c")), "ENOENT");
             assert.deepStrictEqual(result.warnings, ["Updater is busy"]);
         });
 
@@ -358,13 +356,13 @@ const link = (target, location) => fs.symlink(target, location, "junction");
             await plant();
             const result = await execute(content.replace("9600", "9601"));
             assert(result.generated);
-            await assert.rejects(fs.access(leftover), { code: "ENOENT" });
+            await rejectsCode(fs.access(leftover), "ENOENT");
             assert.strictEqual(result.warnings[0], "Removed 1 stale writeback temporary file(s)");
             assert.deepStrictEqual(await workspaceLeftovers(), []);
 
             await plant();
             assert.strictEqual((await service.check({ mode: "deep", wait: true })).status, "consistent");
-            await assert.rejects(fs.access(leftover), { code: "ENOENT" });
+            await rejectsCode(fs.access(leftover), "ENOENT");
         });
         console.log("CubeMX workspace isolation, benign log and link scope tests passed");
     } finally {

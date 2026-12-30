@@ -1,5 +1,6 @@
 "use strict";
 const assert = require("assert");
+const { rejectsCode } = require("./helpers/assertions");
 const { ChipInfoService } = require("../src/services/chipInfoService");
 const { createFixture } = require("./helpers/service-fixture");
 const { ProbeConnectionService } = require("../src/services/probeConnectionService");
@@ -32,7 +33,7 @@ const { scenario } = require("./helpers/scenario");
                 const pending = service.read(true);
                 chip = "STM32H750VB";
                 finish({ targetName: "STM32F407VG" });
-                await assert.rejects(pending, { code: "PROBE_CONFIGURATION_CHANGED" });
+                await rejectsCode(pending, "PROBE_CONFIGURATION_CHANGED");
                 assert.ok(!posts.some((post) => post.type === "chipInfo" || post.state === "ready"));
                 assert.equal(coordinator.anyActive(), false);
             }
@@ -125,10 +126,10 @@ const { scenario } = require("./helpers/scenario");
             assert.strictEqual((await service.read(true)).targetState, "running");
             assert.strictEqual((await service.control("pause", true)).targetState, "halted");
             deviceId = "board-2";
-            await assert.rejects(service.control("reset", true), { code: "CHIP_INFO_STALE" });
+            await rejectsCode(service.control("reset", true), "CHIP_INFO_STALE");
             deviceId = "board-1";
             target = "core-1";
-            await assert.rejects(service.control("continue", true), { code: "CHIP_INFO_STALE" });
+            await rejectsCode(service.control("continue", true), "CHIP_INFO_STALE");
             assert.deepStrictEqual(operations, [
                 ["read", "board-1"],
                 ["pause", "board-1"],
@@ -211,17 +212,14 @@ const { scenario } = require("./helpers/scenario");
         assert.strictEqual((await chipService.control("reset")).targetState, "running");
         assert.deepStrictEqual(actions, ["pause", "continue", "reset"]);
         assert.strictEqual(chipService.running, false);
-        await assert.rejects(
-            () => chipService.control("bogus"),
-            (error) => error.code === "CHIP_ACTION_INVALID"
-        );
+        await rejectsCode(() => chipService.control("bogus"), "CHIP_ACTION_INVALID");
         active.add("download");
         assert.strictEqual(await chipService.read(), null);
         assert.strictEqual(await chipService.control("pause"), null);
         assert.deepStrictEqual(actions, ["pause", "continue", "reset"]);
         assert.ok(chipPosts.some((message) => message.key === "chip.busyDownload"));
         // An Agent gets the refusal as an error it can diagnose instead of a sidebar-only notice.
-        await assert.rejects(chipService.control("pause", true), { code: "PROBE_BUSY" });
+        await rejectsCode(chipService.control("pause", true), "PROBE_BUSY");
         active.delete("download");
         let attachmentId = "arrival-A";
         chipService.prepareConnection = async () => ({
@@ -334,10 +332,7 @@ const { scenario } = require("./helpers/scenario");
             onDiagnostics: () => {},
             isDebugActive: () => false
         });
-        await assert.rejects(
-            () => unavailableChip.read(true),
-            (error) => error.code === "OPENOCD_NOT_READY"
-        );
+        await rejectsCode(() => unavailableChip.read(true), "OPENOCD_NOT_READY");
 
         await scenario(
             "Custom backend control uses single controlAndRead session and preserves transition on refresh failure",

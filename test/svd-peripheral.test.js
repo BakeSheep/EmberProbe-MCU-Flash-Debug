@@ -3,6 +3,7 @@
 const { scenario } = require("./helpers/scenario");
 
 const assert = require("assert");
+const { assertFields, rejectsCode, throwsCode } = require("./helpers/assertions");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -74,13 +75,12 @@ class FakeDebugBridge {
 }
 
 (async () => {
-    assert.throws(
+    throwsCode(
         () => parseSvd(Buffer.from(SVD.replace("<dim>2</dim>", "<dim>1</dim><dimIndex>0-100000000</dimIndex>"))),
-        (error) => error.code === "INVALID_SVD_DIMENSION"
+        "INVALID_SVD_DIMENSION"
     );
     const model = parseSvd(Buffer.from(SVD), "/tmp/test.svd");
-    assert.strictEqual(model.svd.device, "TEST32");
-    assert.strictEqual(model.svd.endian, "little");
+    assertFields(model.svd, { device: "TEST32", endian: "little" });
     assert.strictEqual(model.peripherals.length, 2, "peripheral derivedFrom should retain registers");
     assert.strictEqual(resolveTarget(model, "GPIOA.MODER").register.address, 0x40020000);
     assert.strictEqual(resolveTarget(model, "gpioa.moder.mode1").field.bitOffset, 2);
@@ -96,26 +96,26 @@ class FakeDebugBridge {
     assert.strictEqual(decodeInteger([0x12, 0x34], "big"), 0x1234n);
     assert.deepStrictEqual([...encodeInteger(0x1234n, 2, "big")], [0x12, 0x34]);
 
-    assert.throws(
+    throwsCode(
         () => parseSvd(Buffer.from(SVD.replace("<endian>little</endian>", "<endian>selectable</endian>"))),
-        (error) => error.code === "UNSUPPORTED_SVD_ENDIAN"
+        "UNSUPPORTED_SVD_ENDIAN"
     );
-    assert.throws(
+    throwsCode(
         () => parseSvd(Buffer.from(SVD.replace("<size>64</size>", "<size>24</size>"))),
-        (error) => error.code === "UNSUPPORTED_SVD_REGISTER_SIZE"
+        "UNSUPPORTED_SVD_REGISTER_SIZE"
     );
 
     // SVD numbers reject over-long input before BigInt conversion: bit-by-bit `value <<= 1n` is Θ(L²), so a few-MB
     // <value>#1010...</value> without a length limit could stall the extension host for minutes.
-    assert.throws(
+    throwsCode(
         () => parseSvd(Buffer.from(SVD.replace("<value>1</value>", `<value>#${"1".repeat(4096)}</value>`))),
-        (error) => error.code === "INVALID_SVD_VALUE",
+        "INVALID_SVD_VALUE",
         "an over-long binary enumeratedValue is rejected instead of shifted bit by bit"
     );
     // integer()'s decimal branch skips the MAX_SAFE_INTEGER check with bigint:true, so it needs the length guard too.
-    assert.throws(
+    throwsCode(
         () => integer("9".repeat(4096), "reset value", { bigint: true }),
-        (error) => error.code === "INVALID_SVD_VALUE",
+        "INVALID_SVD_VALUE",
         "an over-long decimal SVD number is rejected"
     );
     // Values of legal width (<= 64 bits) still parse; the limit must not be too tight.
@@ -161,14 +161,10 @@ class FakeDebugBridge {
             readsBeforeInvalidBatch,
             "invalid batch targets must be reported before any hardware read"
         );
-        await assert.rejects(
-            () => service.read({ targets: ["GPIOA.STATUS"] }),
-            (error) => error.code === "PERIPHERAL_READ_SIDE_EFFECT"
-        );
+        await rejectsCode(() => service.read({ targets: ["GPIOA.STATUS"] }), "PERIPHERAL_READ_SIDE_EFFECT");
 
         const requested = await service.write({ writes: [{ target: "GPIOA.MODER.MODE1", value: "Output" }] });
-        assert.strictEqual(requested.confirmationRequired, true);
-        assert.strictEqual(requested.confirmationId, "confirm-1");
+        assertFields(requested, { confirmationRequired: true, confirmationId: "confirm-1" });
         assert.strictEqual(requested.items[0].previous, "0x00000005");
         assert.strictEqual(requested.items[0].written, "0x00000005", "MODE1 was already Output in the fixture");
         const written = await service
@@ -190,24 +186,23 @@ class FakeDebugBridge {
             writes: [{ target: "GPIOA.MODER.MODE0", value: "Input" }],
             confirmationId: plan.confirmationId
         });
-        assert.strictEqual(result.results[0].verified, true);
-        assert.strictEqual(result.results[0].written, "0x00000004");
+        assertFields(result.results[0], { verified: true, written: "0x00000004" });
         assert.deepStrictEqual([...debugBridge.writes[0].data], [4, 0, 0, 0], "write must use exact register width");
         const uiResult = await service.writeFromUi({ writes: [{ target: "GPIOA.MODER.MODE0", value: "1" }] });
         assert.strictEqual(uiResult.permission.mode, "direct-ui");
         assert.strictEqual(uiResult.results[0].verified, true);
         assert.deepStrictEqual([...debugBridge.writes[1].data], [5, 0, 0, 0]);
-        await assert.rejects(
+        await rejectsCode(
             () => service.writeFromUi({ writes: [{ target: "GPIOA.STATUS", value: "0" }] }),
-            (error) => error.code === "PERIPHERAL_WRITE_NOT_ALLOWED"
+            "PERIPHERAL_WRITE_NOT_ALLOWED"
         );
-        await assert.rejects(
+        await rejectsCode(
             () => service.write({ writes: [{ target: "GPIOA.STATUS", value: "0" }] }),
-            (error) => error.code === "PERIPHERAL_WRITE_NOT_ALLOWED"
+            "PERIPHERAL_WRITE_NOT_ALLOWED"
         );
-        await assert.rejects(
+        await rejectsCode(
             () => service.write({ writes: [{ target: "GPIOA.FLAGS", value: "1" }] }),
-            (error) => error.code === "PERIPHERAL_WRITE_SEMANTICS_UNSUPPORTED"
+            "PERIPHERAL_WRITE_SEMANTICS_UNSUPPORTED"
         );
         await assert.rejects(
             () => service.write({ writes: [{ target: "GPIOA.MODER.MODE0", value: "Alternate" }] }),
@@ -231,11 +226,12 @@ class FakeDebugBridge {
             const result = await service.write(request);
             assert.strictEqual(result.permission.mode, "full");
             assert.strictEqual(result.results[0].verified, true);
-            await assert.rejects(service.write({ writes: [{ target: "GPIOA.FLAGS", value: "1" }] }), {
-                code: "PERIPHERAL_WRITE_SEMANTICS_UNSUPPORTED"
-            });
+            await rejectsCode(
+                service.write({ writes: [{ target: "GPIOA.FLAGS", value: "1" }] }),
+                "PERIPHERAL_WRITE_SEMANTICS_UNSUPPORTED"
+            );
             debugBridge.paused = false;
-            await assert.rejects(service.write(request), { code: "TARGET_NOT_PAUSED" });
+            await rejectsCode(service.write(request), "TARGET_NOT_PAUSED");
             debugBridge.paused = true;
             fullAccess = false;
             assert.strictEqual((await service.write(request)).confirmationRequired, true);
@@ -246,13 +242,10 @@ class FakeDebugBridge {
             debugBridge.epoch++;
             return data;
         };
-        await assert.rejects(
-            service.read({ targets: ["GPIOA.MODER"] }),
-            (error) => error.code === "DEBUG_STATE_CHANGED"
-        );
-        await assert.rejects(
+        await rejectsCode(service.read({ targets: ["GPIOA.MODER"] }), "DEBUG_STATE_CHANGED");
+        await rejectsCode(
             service.write({ writes: [{ target: "GPIOA.MODER.MODE0", value: "1" }] }),
-            (error) => error.code === "DEBUG_STATE_CHANGED"
+            "DEBUG_STATE_CHANGED"
         );
         debugBridge.readPausedMemory = async () => Uint8Array.from([1]);
         await assert.rejects(service.read({ targets: ["GPIOA.MODER"] }), /Incomplete/);
@@ -260,34 +253,19 @@ class FakeDebugBridge {
         const mixed = model.registersByPath.get("gpioa.moder");
         mixed.fields[1].modifiedWriteValues = "oneToClear";
         const { assertWritable } = require("../src/services/svdPeripheralService");
-        assert.throws(
-            () => assertWritable(mixed, mixed.fields[0]),
-            (error) => error.code === "PERIPHERAL_WRITE_SEMANTICS_UNSUPPORTED"
-        );
-        assert.throws(
-            () => assertWritable(mixed, null),
-            (error) => error.code === "PERIPHERAL_WRITE_SEMANTICS_UNSUPPORTED"
-        );
+        throwsCode(() => assertWritable(mixed, mixed.fields[0]), "PERIPHERAL_WRITE_SEMANTICS_UNSUPPORTED");
+        throwsCode(() => assertWritable(mixed, null), "PERIPHERAL_WRITE_SEMANTICS_UNSUPPORTED");
         mixed.fields[1].modifiedWriteValues = "";
         mixed.fields[1].access = "writeOnce";
-        assert.throws(
-            () => assertWritable(mixed, mixed.fields[0]),
-            (error) => error.code === "PERIPHERAL_WRITE_NOT_ALLOWED"
-        );
+        throwsCode(() => assertWritable(mixed, mixed.fields[0]), "PERIPHERAL_WRITE_NOT_ALLOWED");
         debugBridge.paused = false;
-        await assert.rejects(
-            () => service.read({ targets: ["GPIOA.MODER"] }),
-            (error) => error.code === "TARGET_NOT_PAUSED"
-        );
+        await rejectsCode(() => service.read({ targets: ["GPIOA.MODER"] }), "TARGET_NOT_PAUSED");
     } finally {
         fs.rmSync(root, { recursive: true, force: true });
     }
 
     const missing = new SvdPeripheralService({ loadBoundSvd: async () => null });
-    await assert.rejects(
-        () => missing.list(),
-        (error) => error.code === "SVD_NOT_CONFIGURED"
-    );
+    await rejectsCode(() => missing.list(), "SVD_NOT_CONFIGURED");
 
     await scenario("Cross-peripheral derivation preserves read-only register access", async () => {
         const { parseSvd, assertWritable } = require("../src/services/svdPeripheralService");
@@ -300,14 +278,12 @@ class FakeDebugBridge {
         </registers></peripheral></peripherals></device>`);
         const inherited = model.registersByPath.get("b.c");
         assert.strictEqual(inherited.access, "read-only");
-        assert.throws(() => assertWritable(inherited), { code: "PERIPHERAL_WRITE_NOT_ALLOWED" });
+        throwsCode(() => assertWritable(inherited), "PERIPHERAL_WRITE_NOT_ALLOWED");
     });
 
     await scenario("Reject unaligned peripheral reads", async () => {
         const { assertReadable } = require("../src/services/svdPeripheralService");
-        assert.throws(() => assertReadable({ size: 32, address: 0x40000001, fields: [] }), {
-            code: "PERIPHERAL_ADDRESS_UNALIGNED"
-        });
+        throwsCode(() => assertReadable({ size: 32, address: 0x40000001, fields: [] }), "PERIPHERAL_ADDRESS_UNALIGNED");
     });
 
     await scenario("Resolve cross-scope derivation and reject invalid SVD identities", async () => {
@@ -346,21 +322,19 @@ class FakeDebugBridge {
             register() + register(),
             '<register derivedFrom="A"><name>X</name><addressOffset>0</addressOffset></register>'
         ])
-            assert.throws(() => parseSvd(device(peripheral("A", registers))), { code: "INVALID_SVD_DERIVATION" });
-        assert.throws(
+            throwsCode(() => parseSvd(device(peripheral("A", registers))), "INVALID_SVD_DERIVATION");
+        throwsCode(
             () => parseSvd(device(peripheral("A", register()).replace("<name>R</name>", "<name>R.X</name>"))),
-            {
-                code: "INVALID_SVD_DERIVATION"
-            }
+            "INVALID_SVD_DERIVATION"
         );
-        assert.throws(
+        throwsCode(
             () =>
                 parseSvd(
                     device(
                         peripheral("A", register("<fields>" + field(enumeration("invalid", "Bad", 0)) + "</fields>"))
                     )
                 ),
-            { code: "INVALID_SVD_VALUE" }
+            "INVALID_SVD_VALUE"
         );
     });
 
@@ -412,17 +386,18 @@ class FakeDebugBridge {
         try {
             const range = constraint("<range><minimum>0</minimum><maximum>3</maximum></range>");
             let f = fixture(device(peripheral("P", register(range) + register(range, "S", 4))));
-            await assert.rejects(f.service.writeFromUi({ writes: [{ target: "P.R", value: "255" }] }), {
-                code: "PERIPHERAL_WRITE_CONSTRAINT_VIOLATION"
-            });
-            await assert.rejects(
+            await rejectsCode(
+                f.service.writeFromUi({ writes: [{ target: "P.R", value: "255" }] }),
+                "PERIPHERAL_WRITE_CONSTRAINT_VIOLATION"
+            );
+            await rejectsCode(
                 f.service.writeFromUi({
                     writes: [
                         { target: "P.R", value: "2" },
                         { target: "P.S", value: "4" }
                     ]
                 }),
-                { code: "PERIPHERAL_WRITE_CONSTRAINT_VIOLATION" }
+                "PERIPHERAL_WRITE_CONSTRAINT_VIOLATION"
             );
             assert.strictEqual(f.writes.length, 0, "validate the entire batch before its first write");
             const request = { writes: [{ target: "P.R", value: "3" }] };
@@ -432,14 +407,16 @@ class FakeDebugBridge {
             );
             assert.strictEqual(f.writes.length, 1);
             const chatRequest = await f.service.write(request);
-            await assert.rejects(f.service.write({ ...request, confirmationId: "unknown" }), {
-                code: "PERIPHERAL_WRITE_CONFIRMATION_INVALID"
-            });
+            await rejectsCode(
+                f.service.write({ ...request, confirmationId: "unknown" }),
+                "PERIPHERAL_WRITE_CONFIRMATION_INVALID"
+            );
             assert.strictEqual(f.writes.length, 1);
             f.memory.set(0x40000000, Buffer.from([2, 0, 0, 0]));
-            await assert.rejects(f.service.write({ ...request, confirmationId: chatRequest.confirmationId }), {
-                code: "PERIPHERAL_WRITE_CONFIRMATION_INVALID"
-            });
+            await rejectsCode(
+                f.service.write({ ...request, confirmationId: chatRequest.confirmationId }),
+                "PERIPHERAL_WRITE_CONFIRMATION_INVALID"
+            );
             assert.strictEqual(f.writes.length, 1, "register changes between chat calls invalidate the old plan");
             const fresh = await f.service.write(request);
             await f.service.write({ ...request, confirmationId: fresh.confirmationId });
@@ -449,9 +426,10 @@ class FakeDebugBridge {
             assert.doesNotThrow(() => JSON.stringify(listed));
 
             f = fixture(device(peripheral("P", register(constraint("<writeAsRead>true</writeAsRead>")))));
-            await assert.rejects(f.service.writeFromUi({ writes: [{ target: "P.R", value: "1" }] }), {
-                code: "PERIPHERAL_WRITE_CONSTRAINT_VIOLATION"
-            });
+            await rejectsCode(
+                f.service.writeFromUi({ writes: [{ target: "P.R", value: "1" }] }),
+                "PERIPHERAL_WRITE_CONSTRAINT_VIOLATION"
+            );
             await f.service.writeFromUi({ writes: [{ target: "P.R", value: "0" }] });
 
             const enums = enumeration("read", "State", 1) + enumeration("write", "State", 2);
@@ -471,9 +449,10 @@ class FakeDebugBridge {
             assert.strictEqual((await f.service.read({ targets: ["P.R"] })).registers[0].fields[0].enum, undefined);
             f.memory.set(0x40000000, Buffer.from([1, 0, 0, 0]));
             assert.strictEqual((await f.service.read({ targets: ["P.R"] })).registers[0].fields[0].enum, "State");
-            await assert.rejects(f.service.writeFromUi({ writes: [{ target: "P.R", value: "1" }] }), {
-                code: "PERIPHERAL_WRITE_CONSTRAINT_VIOLATION"
-            });
+            await rejectsCode(
+                f.service.writeFromUi({ writes: [{ target: "P.R", value: "1" }] }),
+                "PERIPHERAL_WRITE_CONSTRAINT_VIOLATION"
+            );
             f = fixture(
                 device(
                     peripheral(
@@ -486,9 +465,10 @@ class FakeDebugBridge {
                 )
             );
             await f.service.writeFromUi({ writes: [{ target: "P.R", value: "0x307" }] });
-            await assert.rejects(f.service.writeFromUi({ writes: [{ target: "P.R", value: "0x407" }] }), {
-                code: "PERIPHERAL_WRITE_CONSTRAINT_VIOLATION"
-            });
+            await rejectsCode(
+                f.service.writeFromUi({ writes: [{ target: "P.R", value: "0x407" }] }),
+                "PERIPHERAL_WRITE_CONSTRAINT_VIOLATION"
+            );
             JSON.stringify(await f.service.list());
             for (const content of [
                 "<range><minimum>4</minimum><maximum>1</maximum></range>",
@@ -496,9 +476,10 @@ class FakeDebugBridge {
                 "<unknown>true</unknown>",
                 "<writeAsRead>true</writeAsRead><useEnumeratedValues>true</useEnumeratedValues>"
             ])
-                assert.throws(() => parseSvd(device(peripheral("P", register(constraint(content))))), {
-                    code: "INVALID_SVD_WRITE_CONSTRAINT"
-                });
+                throwsCode(
+                    () => parseSvd(device(peripheral("P", register(constraint(content))))),
+                    "INVALID_SVD_WRITE_CONSTRAINT"
+                );
             parseSvd(device(peripheral("P", register(constraint("<writeAsRead>false</writeAsRead>")))));
         } finally {
             for (const service of createdServices) service.dispose();
@@ -532,7 +513,7 @@ class FakeDebugBridge {
             );
         const shared = parseSvd(amplified(2)).peripherals[0].registers;
         assert.strictEqual(shared[0].fields[0].enumerations, shared[1].fields[0].enumerations);
-        assert.throws(() => parseSvd(amplified(4096)), { code: "SVD_BUDGET_EXCEEDED" });
+        throwsCode(() => parseSvd(amplified(4096)), "SVD_BUDGET_EXCEEDED");
     });
 
     await scenario("Parse peripheral service models through the SVD worker", async () => {

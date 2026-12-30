@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertColumn, assertFields } = require("./helpers/assertions");
 const { EventEmitter } = require("events");
 const { EmberDebugSession } = require("../src/debug/session");
 const { DebugDataBreakpoints } = require("../src/debug/dataBreakpoints");
@@ -212,8 +213,7 @@ const watchCommands = (mi) => mi.commands.filter((command) => command.startsWith
         assert.match(result.breakpoints[0].message, /Software watchpoints are not supported/);
         assert(mi.commands.includes("-break-delete 10"));
         assert.strictEqual(mi.watchpoints.size, 0);
-        assert.strictEqual(manager.size, 0);
-        assert.strictEqual(manager.unsafe, false);
+        assertFields(manager, { size: 0, unsafe: false });
     });
     await scenario(
         "failed software cleanup disables and retains ownership; double failure blocks execution",
@@ -228,8 +228,7 @@ const watchCommands = (mi) => mi.commands.filter((command) => command.startsWith
                 assert.strictEqual(result.breakpoints[0].verified, false);
                 assert.match(result.breakpoints[0].message, /delete denied/);
                 assert(mi.commands.includes("-break-disable 10"));
-                assert.strictEqual(manager.size, 1);
-                assert.strictEqual(manager.unsafe, disableFails);
+                assertFields(manager, { size: 1, unsafe: disableFails });
                 manager.onRecord({ kind: "=", class: "breakpoint-deleted", data: { id: "10" } });
                 assert.strictEqual(manager.unsafe, false);
             }
@@ -270,10 +269,7 @@ const watchCommands = (mi) => mi.commands.filter((command) => command.startsWith
             const result = await manager.set({
                 breakpoints: [bp(ids[0]), bp(ids[1], "read"), bp(ids[2], "readWrite")]
             });
-            assert.deepStrictEqual(
-                result.breakpoints.map((item) => item.verified),
-                [true, false, true]
-            );
+            assertColumn(result.breakpoints, "verified", [true, false, true]);
             assert.match(result.breakpoints[1].message, /no free hardware watchpoints/);
             assert.match(result.breakpoints[1].message, /resources/);
             mi.conditionError = "bad expression";
@@ -339,10 +335,7 @@ const watchCommands = (mi) => mi.commands.filter((command) => command.startsWith
         const groups = (session.dataBreakpoints = new DebugDataBreakpointGroups(session));
         const { dataId } = await groups.native.info(args);
         const mixed = await groups.native.set({ breakpoints: [bp(dataId), bp(dataId, "read"), bp(dataId)] });
-        assert.deepStrictEqual(
-            mixed.breakpoints.map((item) => item.verified),
-            [true, false, true]
-        );
+        assertColumn(mixed.breakpoints, "verified", [true, false, true]);
         assert.match(mixed.breakpoints[1].message, /0x20000000 already has a "Break on Value Change"/);
         assert.strictEqual(watchCommands(mi).length, 1);
         assert.deepStrictEqual((await groups.native.info(args)).accessTypes, ["write"]);

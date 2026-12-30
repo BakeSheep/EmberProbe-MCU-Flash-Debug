@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertColumn, assertFields, rejectsCode } = require("./helpers/assertions");
 const path = require("path");
 const { scenario, withConnection } = require("./helpers/scenario");
 const { ManagedOpenOcdSession } = require("../src/liveWatch");
@@ -70,8 +71,7 @@ async function fixture(options = {}) {
     await scenario("commands before the control block is found are retryable Tcl errors", async () => {
         await withConnection(fixture(), async (f) => {
             await assert.rejects(f.session.rttControl({ operation: "channels" }), (error) => {
-                assert.strictEqual(error.code, "OPENOCD_TCL_ERROR");
-                assert.strictEqual(error.retryable, true);
+                assertFields(error, { code: "OPENOCD_TCL_ERROR", retryable: true });
                 assert.strictEqual(error.details.operation, "channels");
                 assert.strictEqual(error.details.executed, 0, "the rejected command is not counted as executed");
                 return true;
@@ -92,8 +92,7 @@ async function fixture(options = {}) {
         f.fake.rttBlockPresent = false;
         try {
             await assert.rejects(f.session.rttControl({ operation: "start", block }), (error) => {
-                assert.strictEqual(error.retryable, true);
-                assert.strictEqual(error.code, "OPENOCD_TCL_ERROR");
+                assertFields(error, { retryable: true, code: "OPENOCD_TCL_ERROR" });
                 assert.match(error.message, /no control block found/);
                 return true;
             });
@@ -110,12 +109,9 @@ async function fixture(options = {}) {
         );
         try {
             const result = await f.session.rttControl({ operation: "start", block });
-            assert.deepStrictEqual(
-                result.channels.up.map((channel) => channel.name),
-                ["Terminal"]
-            );
+            assertColumn(result.channels.up, "name", ["Terminal"]);
             f.fake.rttChannels = "rtt: some other failure";
-            await assert.rejects(f.session.rttControl({ operation: "channels" }), { code: "OPENOCD_TCL_ERROR" });
+            await rejectsCode(f.session.rttControl({ operation: "channels" }), "OPENOCD_TCL_ERROR");
         } finally {
             await f.close();
         }
@@ -125,8 +121,7 @@ async function fixture(options = {}) {
         await withConnection(fixture(), async (f) => {
             f.fake.rttSupported = false;
             await assert.rejects(f.session.rttControl({ operation: "start", block }), (error) => {
-                assert.strictEqual(error.code, "OPENOCD_TCL_ERROR");
-                assert.strictEqual(error.retryable, false);
+                assertFields(error, { code: "OPENOCD_TCL_ERROR", retryable: false });
                 assert.strictEqual(error.details.executed, 0, "the sequence stops at the first command");
                 return true;
             });
@@ -168,8 +163,7 @@ async function fixture(options = {}) {
             const pending = f.session.rttControl({ operation: "start", block });
             f.session.invalidateTarget();
             await assert.rejects(pending, (error) => {
-                assert.strictEqual(error.code, "LIVE_READ_CANCELLED");
-                assert.strictEqual(error.retryable, false);
+                assertFields(error, { code: "LIVE_READ_CANCELLED", retryable: false });
                 assert.strictEqual(error.details.executed, 0);
                 return true;
             });
@@ -183,8 +177,7 @@ async function fixture(options = {}) {
             // The deadline was captured synchronously; pushing the clock past it fails the next check.
             f.clock.time += 5000;
             await assert.rejects(pending, (error) => {
-                assert.strictEqual(error.code, "LIVE_READ_BUDGET_EXCEEDED");
-                assert.strictEqual(error.retryable, false);
+                assertFields(error, { code: "LIVE_READ_BUDGET_EXCEEDED", retryable: false });
                 assert.strictEqual(error.details.executed, 0);
                 return true;
             });

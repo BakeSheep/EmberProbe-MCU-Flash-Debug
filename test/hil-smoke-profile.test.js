@@ -1,5 +1,6 @@
 "use strict";
 const assert = require("assert");
+const { assertFields } = require("./helpers/assertions");
 const fs = require("fs");
 const path = require("path");
 const { loadConfig, parseArgs, profileNames, resolveProfile, sameValue, toWslPath } = require("./hil/smoke-profile");
@@ -38,22 +39,17 @@ const config = {
 
 const windows = resolveProfile(config, "h750-jlink", "win32");
 assert.strictEqual(windows.openocd, "C:\\tools\\openocd\\bin\\openocd.exe");
-assert.strictEqual(windows.elf, "C:\\fw\\h750.elf");
-assert.strictEqual(windows.transport, "swd");
-assert.strictEqual(windows.adapterSpeedKhz, 4000);
+assertFields(windows, { elf: "C:\\fw\\h750.elf", transport: "swd", adapterSpeedKhz: 4000 });
 assert.deepStrictEqual(windows.variables.write, { name: "g_appDebug.command_gain", value: "1.25" });
 assert.strictEqual(windows.debug, true);
 
 // A plain Windows ELF path is reachable from WSL; tool paths come from the linux entry.
 const linux = resolveProfile(config, "h750-jlink", "linux");
-assert.strictEqual(linux.elf, "/mnt/c/fw/h750.elf");
-assert.strictEqual(linux.openocd, "/opt/openocd/bin/openocd");
+assertFields(linux, { elf: "/mnt/c/fw/h750.elf", openocd: "/opt/openocd/bin/openocd" });
 assert.deepStrictEqual(linux.usb, { hardwareId: "1366:0101" });
 
 const other = resolveProfile(config, "f407-cmsis-dap", "linux");
-assert.strictEqual(other.elf, "/home/me/f407.elf");
-assert.strictEqual(other.adapterSpeedKhz, 1000);
-assert.strictEqual(other.debug, false);
+assertFields(other, { elf: "/home/me/f407.elf", adapterSpeedKhz: 1000, debug: false });
 assert.strictEqual(other.variables.write, null);
 assert.deepStrictEqual(other.usb, { busid: "2-4" });
 

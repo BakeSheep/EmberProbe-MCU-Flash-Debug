@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { rejectsCode } = require("./helpers/assertions");
 const { scenario } = require("./helpers/scenario");
 const { publishFile } = require("./helpers/publish-file");
 const fs = require("fs");
@@ -174,11 +175,8 @@ const { buildMemoryElf, snapshot, memoryMap, h750Regions, f407Regions } = requir
         fs.writeFileSync(path.join(temp, "regions.ld"), script);
         service.invalidate();
         assert.strictEqual((await service.analyze()).source.kind, "linker-script");
-        await assert.rejects(service.analyze({ mapFile: "wrong.txt" }), (e) => e.code === "INVALID_MEMORY_LAYOUT_PATH");
-        await assert.rejects(
-            service.analyze({ mapFile: "../outside.map" }),
-            (e) => e.code === "PATH_OUTSIDE_WORKSPACE"
-        );
+        await rejectsCode(service.analyze({ mapFile: "wrong.txt" }), "INVALID_MEMORY_LAYOUT_PATH");
+        await rejectsCode(service.analyze({ mapFile: "../outside.map" }), "PATH_OUTSIDE_WORKSPACE");
         assert.strictEqual((await service.analyze({ mapFile: "missing.map" })).source.kind, "linker-script");
         // A discovered script must place every ELF section; a chosen one is kept with a warning.
         const generic = path.join(temp, "generic.ld");

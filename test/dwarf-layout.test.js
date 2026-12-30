@@ -2,6 +2,7 @@
 // DWARF types and composite layouts: struct and array layouts, scalar, enum and pointer types, deep C++ layouts
 // and their consumers, and layout expansion handles through the ELF Worker and service.
 const assert = require("assert");
+const { assertColumn, assertFields, rejectsCode, throwsCode } = require("./helpers/assertions");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -178,9 +179,7 @@ async function composites() {
     const layouts = parseCompositeLayout(buf);
     const sensor = layouts.get("sensorAlias");
     assert.ok(sensor, "resolves the sensorAlias composite layout through typedef");
-    assert.strictEqual(sensor.kind, "struct");
-    assert.strictEqual(sensor.typeName, "SensorAlias");
-    assert.strictEqual(sensor.byteSize, 8);
+    assertFields(sensor, { kind: "struct", typeName: "SensorAlias", byteSize: 8 });
     assert.deepStrictEqual(
         sensor.members.map((m) => [m.name, m.offset, m.byteSize, m.watchType]),
         [
@@ -200,21 +199,16 @@ async function composites() {
         "upper_bound=3 gives 4 elements (the constant must be 0x2f or the dimension is lost)"
     );
     assert.strictEqual(bufArr.totalElements, 4);
-    assert.strictEqual(bufArr.elementType.watchType, "i32");
-    assert.strictEqual(bufArr.elementType.byteSize, 4);
+    assertFields(bufArr.elementType, { watchType: "i32", byteSize: 4 });
     assert.strictEqual(bufArr.typeName, "int[]");
 
     // Struct arrays keep each element's complete nested layout
     const sensorArr = layouts.get("sensorArr");
     assert.ok(sensorArr, "resolves the struct array");
-    assert.strictEqual(sensorArr.kind, "array");
-    assert.strictEqual(sensorArr.totalElements, 2);
+    assertFields(sensorArr, { kind: "array", totalElements: 2 });
     assert.strictEqual(sensorArr.elementType.kind, "struct");
     assert.ok(sensorArr.elementType.compositeLayout, "struct array elements keep their member layout");
-    assert.deepStrictEqual(
-        sensorArr.elementType.compositeLayout.members.map((m) => m.name),
-        ["x", "y"]
-    );
+    assertColumn(sensorArr.elementType.compositeLayout.members, "name", ["x", "y"]);
 
     // parseDwarfVariableTypes recognizes the same composites
     const types = parseDwarfVariableTypes(buf);
@@ -229,10 +223,7 @@ async function composites() {
     const compressedVolatile = compressedLayouts.get("sensorAlias");
     assert.ok(compressedVolatile, "volatile composite variables in compressed DWARF keep their layout");
     assert.strictEqual(compressedVolatile.typeName, "SensorAlias");
-    assert.deepStrictEqual(
-        compressedVolatile.members.map((m) => m.name),
-        ["x", "y"]
-    );
+    assertColumn(compressedVolatile.members, "name", ["x", "y"]);
 
     // DW_FORM_string advances the cursor by UTF-8 byte length, or non-ASCII names would misalign later DIEs.
     const unicodeInfo = [];
@@ -278,10 +269,7 @@ async function composites() {
         ]
     );
     const bitTree = decodeComposite(Buffer.from([0xba, 0, 0, 0]), bitLayout);
-    assert.deepStrictEqual(
-        bitTree.members.map((member) => member.value),
-        [10, 11]
-    );
+    assertColumn(bitTree.members, "value", [10, 11]);
 
     // A GNU extension form in a CU (GNU_addr_index 0x1f01 in split-DWARF builds) must not abort the whole CU, or every
     // later variable in it loses its composite layout
@@ -599,13 +587,15 @@ async function composites() {
         for (let col = 0; col < 4; col++) mdBytes.writeUInt32LE(row * 1000 + col, row * 16 + col * 4);
     }
     const mdTree = decodeComposite(mdBytes, mdLayout);
-    assert.deepStrictEqual(
-        mdTree.elements.map((e) => e.offset),
+    assertColumn(
+        mdTree.elements,
+        "offset",
         [0, 16, 32],
         "row decode offsets advance by the 16-byte stride instead of all landing at 0"
     );
-    assert.deepStrictEqual(
-        mdTree.elements[1].elements.map((e) => e.value),
+    assertColumn(
+        mdTree.elements[1].elements,
+        "value",
         [1000, 1001, 1002, 1003],
         "m[1] reads row 1, not a copy of row 0"
     );
@@ -751,18 +741,14 @@ async function composites() {
                     assert.deepStrictEqual(tail.compositeLayout.dimensions, [0]);
                     assert.strictEqual(tail.compositeLayout.totalElements, 0);
                     validateComposite(layout, 4);
-                    assert.deepStrictEqual(
-                        expandCompositeLeaves({ name: "zl", address: 0x20000000, size: 4 }, layout).map(
-                            (entry) => entry.path
-                        ),
-                        ["zl.n"]
-                    );
+                    assertColumn(expandCompositeLeaves({ name: "zl", address: 0x20000000, size: 4 }, layout), "path", [
+                        "zl.n"
+                    ]);
                     const outer = result.layouts.get("outer");
                     assert.strictEqual(outer.members[0].compositeLayout.members.length, 2);
                     assert.strictEqual(outer.members[1].name, "p");
                     const empty = outer.runtimeLayout.types.find((entry) => entry.kind === "array");
-                    assert.strictEqual(empty.count, 0);
-                    assert.strictEqual(empty.byteSize, 0);
+                    assertFields(empty, { count: 0, byteSize: 0 });
                 }
             // The sentinel is form-width-specific, not any integer ending in FF. GCC emits
             // uint8_t a[256] as data1 0xff and a[65536] as data2 0xffff: ordinary bounds.
@@ -895,8 +881,9 @@ async function deepLayouts() {
             const root = symbol(layout, name);
             const leaves = runtime.displayLayoutLeaves(root, layout, name, root.address);
             assert.strictEqual(leaves.length, name === "limited" ? 0 : 1);
-            assert.deepStrictEqual(
-                leaves.map((leaf) => leaf.path),
+            assertColumn(
+                leaves,
+                "path",
                 elf.expandCompositeLeaves(root, layout).map((leaf) => leaf.path)
             );
             assert.strictEqual(
@@ -914,18 +901,12 @@ async function deepLayouts() {
         f.variable("root", root);
         const layout = buildCompositeLayouts(f).get("root");
         assert.strictEqual(layout.truncated, true);
-        assert.deepStrictEqual(
-            limits(layout).map((entry) => entry.unobservable),
-            ["depth-limit"]
-        );
+        assertColumn(limits(layout), "unobservable", ["depth-limit"]);
         assert.strictEqual(layout.members[1].compositeLayout.members[0].watchType, "i32");
         assert.ok(nodes(layout) <= MAX_COMPOSITE_NODES);
         validateComposite(layout, 12);
         const leaves = elf.expandCompositeLeaves(symbol(layout), layout);
-        assert.deepStrictEqual(
-            leaves.map((leaf) => leaf.path),
-            ["root.shallow.value"]
-        );
+        assertColumn(leaves, "path", ["root.shallow.value"]);
         assert.deepStrictEqual(elf.expandCompositeLeaves(symbol(layout), layout, elf.parseMemberPath("root.deep")), []);
         assert.deepStrictEqual(normalizeWatchList([{ name: "root.deep", type: "u32" }], [symbol(layout)]), []);
         const decoded = elf.decodeComposite(Buffer.alloc(12), layout);
@@ -1070,12 +1051,8 @@ async function deepLayouts() {
         const layout = buildCompositeLayouts(f).get("root");
         assert.strictEqual(layout.truncated, true);
         const bad = layout.members[0].compositeLayout.members[0];
-        assert.strictEqual(bad.unobservable, "type-cycle");
-        assert.strictEqual(bad.compositeLayout, undefined);
-        assert.deepStrictEqual(
-            elf.expandCompositeLeaves(symbol(layout), layout).map((leaf) => leaf.path),
-            ["root.bad.value", "root.good"]
-        );
+        assertFields(bad, { unobservable: "type-cycle", compositeLayout: undefined });
+        assertColumn(elf.expandCompositeLeaves(symbol(layout), layout), "path", ["root.bad.value", "root.good"]);
     }
 
     // A wide branch cannot exhaust sibling work; cache hits account for the same per-root cost.
@@ -1092,18 +1069,14 @@ async function deepLayouts() {
         f.variable("warm", huge);
         const cold = createCompositeLayoutResolver(f);
         const layout = cold("root");
-        assert.strictEqual(layout.members[0].unobservable, "expansion-budget");
-        assert.strictEqual(layout.members[0].compositeLayout, undefined);
+        assertFields(layout.members[0], { unobservable: "expansion-budget", compositeLayout: undefined });
         assert.strictEqual(layout.members[1].compositeLayout.members[0].watchType, "i32");
         assert.strictEqual(layout.truncated, true);
         assert.ok(nodes(layout) <= MAX_COMPOSITE_NODES);
         const warm = createCompositeLayoutResolver(f);
         assert.strictEqual(warm("warm").truncated, undefined);
         assert.deepStrictEqual(warm("root"), layout);
-        assert.deepStrictEqual(
-            elf.expandCompositeLeaves(symbol(layout), layout).map((leaf) => leaf.path),
-            ["root.small.value"]
-        );
+        assertColumn(elf.expandCompositeLeaves(symbol(layout), layout), "path", ["root.small.value"]);
     }
 
     // Metadata size is bounded before serialization, including when a warm cache cannot fit.
@@ -1144,15 +1117,11 @@ async function deepLayouts() {
             ]
         };
         const sym = symbol(layout);
-        assert.deepStrictEqual(
-            elf.expandCompositeLeaves(sym, layout).map((entry) => entry.path),
-            ["root.good"]
-        );
+        assertColumn(elf.expandCompositeLeaves(sym, layout), "path", ["root.good"]);
         assert.deepStrictEqual(elf.expandCompositeLeaves(sym, layout, elf.parseMemberPath("root.bad.fake")), []);
         assert.strictEqual(normalizeWatchList([{ name: "root.bad", type: "i32" }], [sym]).length, 0);
         const tree = elf.decodeComposite(Buffer.alloc(8), layout);
-        assert.strictEqual(tree.members[0].unobservable, "depth-limit");
-        assert.strictEqual(tree.members[0].value, undefined);
+        assertFields(tree.members[0], { unobservable: "depth-limit", value: undefined });
         assert.strictEqual(tree.members[0].offset, undefined, "unavailable decoded rows carry no writable address");
         const array = {
             kind: "array",
@@ -1169,10 +1138,7 @@ async function deepLayouts() {
         for (const view of [render(getModernWebviewContent({}, "en")), render(getLiveWatchContent({}, "en"))]) {
             try {
                 const { collectLeaves: collect } = view.window.eval("valueTree");
-                assert.deepStrictEqual(
-                    JSON.parse(JSON.stringify(collect(layout, "root", 0x20000000))).map((entry) => entry.path),
-                    ["root.good"]
-                );
+                assertColumn(JSON.parse(JSON.stringify(collect(layout, "root", 0x20000000))), "path", ["root.good"]);
                 assert.strictEqual(collect(array, "root", 0x20000000).length, 0);
                 view.assertHealthy();
             } finally {
@@ -1349,9 +1315,9 @@ async function deepLayouts() {
         assert.strictEqual(tree.members.find((member) => member.name === "good").value, 0);
         assert.ok(reader.nodes <= 256, "runtime sampling visits remain bounded");
         const unavailable = graph.types.findIndex((type) => type.unobservable);
-        await assert.rejects(
+        await rejectsCode(
             reader.member({ address: 0x20000000, type: graph.root }, { type: unavailable, name: "bad", offset: 0 }),
-            { code: "LIVE_LAYOUT_UNSUPPORTED" }
+            "LIVE_LAYOUT_UNSUPPORTED"
         );
     }
     console.log("Deep C++ layout, cache order, runtime partial graphs and localized consumer safety tests passed");
@@ -1420,10 +1386,10 @@ async function expansion() {
         assert.strictEqual(service.layoutErrors.size, 0, "partial layouts are successful results");
 
         for (const invalid of [null, {}, 1, "type:42", member.expansionHandle + "x", "x".repeat(10000)])
-            await assert.rejects(service.expandLayout(invalid, generation), { code: "INVALID_LAYOUT_HANDLE" });
-        await assert.rejects(service.expandLayout(member.expansionHandle, "1"), { code: "INVALID_LAYOUT_HANDLE" });
+            await rejectsCode(service.expandLayout(invalid, generation), "INVALID_LAYOUT_HANDLE");
+        await rejectsCode(service.expandLayout(member.expansionHandle, "1"), "INVALID_LAYOUT_HANDLE");
         const forged = member.expansionHandle.slice(0, -1) + (member.expansionHandle.endsWith("a") ? "b" : "a");
-        await assert.rejects(service.expandLayout(forged, generation), { code: "INVALID_LAYOUT_HANDLE" });
+        await rejectsCode(service.expandLayout(forged, generation), "INVALID_LAYOUT_HANDLE");
         assert.strictEqual(service.layoutErrors.size, 0, "invalid handles never poison symbol failure caching");
 
         const workerReply = new Promise((resolve) => {
@@ -1444,10 +1410,8 @@ async function expansion() {
         const truncatedPath = "root.deep" + ".next".repeat(32);
         assert.deepStrictEqual(elf.expandCompositeLeaves(sym, layout, elf.parseMemberPath(truncatedPath)), []);
         for (const name of [truncatedPath, truncatedPath + ".next"]) {
-            assert.throws(() => writePlan([{ name, value: 1 }], () => provider.readElfSymbols()), {
-                code: "INVALID_VARIABLE_PATH"
-            });
-            await assert.rejects(provider._agentOps.addWatch({ variables: [name] }), { code: "INVALID_VARIABLE_PATH" });
+            throwsCode(() => writePlan([{ name, value: 1 }], () => provider.readElfSymbols()), "INVALID_VARIABLE_PATH");
+            await rejectsCode(provider._agentOps.addWatch({ variables: [name] }), "INVALID_VARIABLE_PATH");
         }
         assert.strictEqual(
             writePlan([{ name: "root.good", value: 1 }], () => provider.readElfSymbols()).items.length,
@@ -1457,16 +1421,14 @@ async function expansion() {
 
         const previousHandle = member.expansionHandle;
         service.invalidate();
-        await assert.rejects(service.expandLayout(previousHandle, generation), { code: "STALE_LAYOUT_HANDLE" });
+        await rejectsCode(service.expandLayout(previousHandle, generation), "STALE_LAYOUT_HANDLE");
         await service.ready();
         const nextLayout = await service.layout("root");
-        await assert.rejects(service.expandLayout(previousHandle, nextLayout.expansionGeneration), {
-            code: "STALE_LAYOUT_HANDLE"
-        });
+        await rejectsCode(service.expandLayout(previousHandle, nextLayout.expansionGeneration), "STALE_LAYOUT_HANDLE");
         fs.writeFileSync(file, deepElf(60));
-        await assert.rejects(
+        await rejectsCode(
             service.expandLayout(limitedMember(nextLayout).expansionHandle, nextLayout.expansionGeneration),
-            { code: "STALE_LAYOUT_HANDLE" }
+            "STALE_LAYOUT_HANDLE"
         );
         assert.strictEqual(service.layoutErrors.size, 0);
     } finally {
@@ -1485,8 +1447,8 @@ async function expansion() {
     const unavailable = { unobservable: "expansion-budget" };
     Object.defineProperty(unavailable, EXPANSION_TYPE_REF, { value: 999 });
     const token = expansion.annotate(unavailable).expansionHandle;
-    assert.throws(() => expansion.expand(token), { code: "INVALID_LAYOUT_HANDLE" });
-    assert.throws(() => expansion.expand({ typeRef: 1 }), { code: "INVALID_LAYOUT_HANDLE" });
+    throwsCode(() => expansion.expand(token), "INVALID_LAYOUT_HANDLE");
+    throwsCode(() => expansion.expand({ typeRef: 1 }), "INVALID_LAYOUT_HANDLE");
     assert.strictEqual(expansion.annotate(null), null);
     const cycle = { unobservable: "type-cycle" };
     Object.defineProperty(cycle, EXPANSION_TYPE_REF, { value: 1 });

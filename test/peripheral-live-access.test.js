@@ -1,5 +1,6 @@
 "use strict";
 const assert = require("assert");
+const { assertFields, rejectsCode } = require("./helpers/assertions");
 const { ManagedOpenOcdSession } = require("../src/liveWatch");
 const { PeripheralAccessService } = require("../src/services/peripheralAccessService");
 const { SvdPeripheralService } = require("../src/services/svdPeripheralService");
@@ -126,9 +127,7 @@ async function fixture(state) {
         try {
             f.setSampling(null);
             const stopped = f.access.status();
-            assert.strictEqual(stopped.canRead, false);
-            assert.strictEqual(stopped.canWrite, false);
-            assert.strictEqual(stopped.reason, "PERIPHERAL_SAMPLING_REQUIRED");
+            assertFields(stopped, { canRead: false, canWrite: false, reason: "PERIPHERAL_SAMPLING_REQUIRED" });
             assert.strictEqual((await f.service.list({ peripheral: "P" })).peripherals.length, 1);
             for (const operation of [
                 () => f.service.read({ targets: ["P.R"] }),
@@ -136,7 +135,7 @@ async function fixture(state) {
                 () => f.service.write({ writes: [{ target: "P.R", value: "1" }] }),
                 () => f.service.writeFromUi({ writes: [{ target: "P.R", value: "1" }] })
             ])
-                await assert.rejects(operation(), { code: "PERIPHERAL_SAMPLING_REQUIRED" });
+                await rejectsCode(operation(), "PERIPHERAL_SAMPLING_REQUIRED");
             assert.strictEqual(f.probes(), 0, "rejected requests do not acquire a probe connection");
             assert.strictEqual(f.fake.commands.length, 0);
 
@@ -148,19 +147,20 @@ async function fixture(state) {
             const plan = await f.service.write({ writes: [{ target: "P.R", value: "1" }] });
             f.setSampling(null);
             assert.notStrictEqual(f.access.status().generation, active.generation);
-            await assert.rejects(
+            await rejectsCode(
                 f.service.write({ writes: [{ target: "P.R", value: "1" }], confirmationId: plan.confirmationId }),
-                { code: "PERIPHERAL_SAMPLING_REQUIRED" }
+                "PERIPHERAL_SAMPLING_REQUIRED"
             );
             f.setSampling(f.session);
-            await assert.rejects(
+            await rejectsCode(
                 f.service.write({ writes: [{ target: "P.R", value: "1" }], confirmationId: plan.confirmationId }),
-                { code: "PERIPHERAL_WRITE_CONFIRMATION_INVALID" }
+                "PERIPHERAL_WRITE_CONFIRMATION_INVALID"
             );
             f.setSampling({});
-            await assert.rejects(f.service.read({ targets: ["P.R"], accessGeneration: active.generation }), {
-                code: "DEBUG_STATE_CHANGED"
-            });
+            await rejectsCode(
+                f.service.read({ targets: ["P.R"], accessGeneration: active.generation }),
+                "DEBUG_STATE_CHANGED"
+            );
             assert(!f.fake.commands.some((command) => /^(?:ocd_)?write_memory /.test(command)));
         } finally {
             await f.close();
@@ -174,7 +174,7 @@ async function fixture(state) {
                 f.setSampling(null);
                 return original(handler);
             };
-            await assert.rejects(f.service.read({ targets: ["P.R"] }), { code: "DEBUG_STATE_CHANGED" });
+            await rejectsCode(f.service.read({ targets: ["P.R"] }), "DEBUG_STATE_CHANGED");
             assert.strictEqual(f.fake.commands.length, 0);
             assert.strictEqual(f.bridge.peripheralBusy, false);
         } finally {
@@ -195,9 +195,7 @@ async function fixture(state) {
                 writes: [{ target: "P.R.EN", value: "1" }],
                 confirmationId: request.confirmationId
             });
-            assert.strictEqual(result.results[0].verified, true);
-            assert.strictEqual(result.results[0].verification, "matched");
-            assert.strictEqual(result.results[0].readBack, "0x00000001");
+            assertFields(result.results[0], { verified: true, verification: "matched", readBack: "0x00000001" });
             await service.writeFromUi({
                 writes: [
                     { target: "P.B", value: "18" },
@@ -213,17 +211,19 @@ async function fixture(state) {
                 assert(fake.commands.some((cmd) => /write_memory 0x40020004 8/.test(cmd)));
                 assert(fake.commands.some((cmd) => /write_memory 0x40020006 16/.test(cmd)));
                 assert.deepStrictEqual(fake.bytes(base + 4, 4), [18, 0, 0x34, 0x12]);
-                await assert.rejects(service.read({ targets: ["P.W"] }), { code: "PERIPHERAL_ACCESS_UNSUPPORTED" });
-                await assert.rejects(service.writeFromUi({ writes: [{ target: "P.W", value: "0" }] }), {
-                    code: "PERIPHERAL_ACCESS_UNSUPPORTED"
-                });
+                await rejectsCode(service.read({ targets: ["P.W"] }), "PERIPHERAL_ACCESS_UNSUPPORTED");
+                await rejectsCode(
+                    service.writeFromUi({ writes: [{ target: "P.W", value: "0" }] }),
+                    "PERIPHERAL_ACCESS_UNSUPPORTED"
+                );
             }
             const count = fake.commands.length;
-            await assert.rejects(service.read({ targets: ["P.CLEAR"] }), { code: "PERIPHERAL_READ_SIDE_EFFECT" });
-            await assert.rejects(service.read({ targets: ["missing"] }), { code: "SVD_TARGET_NOT_FOUND" });
-            await assert.rejects(service.writeFromUi({ writes: [{ target: "P.B", value: "256" }] }), {
-                code: "INVALID_PERIPHERAL_WRITE_VALUE"
-            });
+            await rejectsCode(service.read({ targets: ["P.CLEAR"] }), "PERIPHERAL_READ_SIDE_EFFECT");
+            await rejectsCode(service.read({ targets: ["missing"] }), "SVD_TARGET_NOT_FOUND");
+            await rejectsCode(
+                service.writeFromUi({ writes: [{ target: "P.B", value: "256" }] }),
+                "INVALID_PERIPHERAL_WRITE_VALUE"
+            );
             assert.strictEqual(fake.commands.length, count, "invalid requests never reach the probe");
             assert(!fake.commands.some((cmd) => /(?:^|\s)(halt|reset|resume)(?:\s|$)/.test(cmd)));
         } finally {
@@ -235,8 +235,7 @@ async function fixture(state) {
         const { service, fake, session, access, bridge } = f;
         fake.dropNarrowWrites = true;
         const changed = await service.writeFromUi({ writes: [{ target: "P.B", value: "5" }] });
-        assert.strictEqual(changed.results[0].verified, false);
-        assert.strictEqual(changed.results[0].verification, "different");
+        assertFields(changed.results[0], { verified: false, verification: "different" });
         assert.strictEqual(fake.commands.filter((cmd) => /^(?:ocd_)?write_memory /.test(cmd)).length, 1);
         const original = fake._execute.bind(fake);
         let invalidate = false;
@@ -251,25 +250,25 @@ async function fixture(state) {
         invalidate = false;
         const request = await service.write({ writes: [{ target: "P.R", value: "3" }] });
         f.changeIdentity();
-        await assert.rejects(
+        await rejectsCode(
             service.write({
                 writes: [{ target: "P.R", value: "3" }],
                 confirmationId: request.confirmationId
             }),
-            { code: "PERIPHERAL_WRITE_CONFIRMATION_INVALID" }
+            "PERIPHERAL_WRITE_CONFIRMATION_INVALID"
         );
         bridge.replBusy = true;
-        await assert.rejects(service.read({ targets: ["P.R"] }), { code: "DEBUG_CONTROL_BUSY" });
+        await rejectsCode(service.read({ targets: ["P.R"] }), "DEBUG_CONTROL_BUSY");
         bridge.replBusy = false;
         f.unsupported();
-        await assert.rejects(service.read({ targets: ["P.R"] }), { code: "PERIPHERAL_ACCESS_UNSUPPORTED" });
+        await rejectsCode(service.read({ targets: ["P.R"] }), "PERIPHERAL_ACCESS_UNSUPPORTED");
         bridge.state = "conflict";
         assert.strictEqual(access.status().canRead, false);
         bridge.state = "running";
         const before = fake.commands.length;
         const pending = session.peripheralTransaction({ reads: [{ address: base, size: 4 }] });
         session.invalidateTarget();
-        await assert.rejects(pending, { code: "LIVE_READ_CANCELLED" });
+        await rejectsCode(pending, "LIVE_READ_CANCELLED");
         assert.strictEqual(fake.commands.length, before);
         fake.seed(base, [1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 0x34, 0x12, 0, 0, 5, 0, 0, 0]);
         const merged = await session.peripheralTransaction({
@@ -319,18 +318,17 @@ async function fixture(state) {
             { address: -1, size: 1 },
             { address: 0xffffffff, size: 4 }
         ])
-            await assert.rejects(session.peripheralTransaction({ reads: [item] }), {
-                code: "PERIPHERAL_ACCESS_UNSUPPORTED"
-            });
-        await assert.rejects(
+            await rejectsCode(session.peripheralTransaction({ reads: [item] }), "PERIPHERAL_ACCESS_UNSUPPORTED");
+        await rejectsCode(
             session.peripheralTransaction({
                 writes: [{ address: base, size: 1, expected: [0], bytes: [256] }]
             }),
-            { code: "PERIPHERAL_ACCESS_UNSUPPORTED" }
+            "PERIPHERAL_ACCESS_UNSUPPORTED"
         );
-        await assert.rejects(session.peripheralTransaction({ reads: Array(65).fill({ address: base, size: 1 }) }), {
-            code: "PERIPHERAL_ACCESS_UNSUPPORTED"
-        });
+        await rejectsCode(
+            session.peripheralTransaction({ reads: Array(65).fill({ address: base, size: 1 }) }),
+            "PERIPHERAL_ACCESS_UNSUPPORTED"
+        );
     } finally {
         await f.close();
     }
@@ -345,9 +343,7 @@ async function fixture(state) {
                 service.read({ targets: ["missing", "also-missing"] }),
                 (error) => error.details.invalidTargets.length === 2
             );
-            await assert.rejects(service.read({ targets: ["P.R"], accessGeneration: -1 }), {
-                code: "DEBUG_STATE_CHANGED"
-            });
+            await rejectsCode(service.read({ targets: ["P.R"], accessGeneration: -1 }), "DEBUG_STATE_CHANGED");
             bridge.polling = true;
             const clock = new FakeClock();
             access.clock = clock;
@@ -386,18 +382,16 @@ async function fixture(state) {
             access.connectionIdentity = () => {
                 throw Object.assign(new Error("No attachment"), { code: "PROBE_IDENTITY_UNVERIFIED" });
             };
-            await assert.rejects(service.write({ writes: [{ target: "P.R", value: "0" }] }), {
-                code: "PROBE_IDENTITY_UNVERIFIED"
-            });
+            await rejectsCode(service.write({ writes: [{ target: "P.R", value: "0" }] }), "PROBE_IDENTITY_UNVERIFIED");
             access.connectionIdentity = originalIdentity;
             access.pending = 64;
-            await assert.rejects(service.read({ targets: ["P.R"] }), { code: "PERIPHERAL_ACCESS_BUSY" });
+            await rejectsCode(service.read({ targets: ["P.R"] }), "PERIPHERAL_ACCESS_BUSY");
             access.pending = 0;
             const generation = access.status().generation;
             f.changeConfig();
-            await assert.rejects(
+            await rejectsCode(
                 access.withAccess(() => ({}), false, generation),
-                { code: "DEBUG_STATE_CHANGED" }
+                "DEBUG_STATE_CHANGED"
             );
         } finally {
             await f.close();
@@ -412,7 +406,7 @@ async function fixture(state) {
             await assert.rejects(f.service.read({ targets: ["P.R"] }), /still busy/);
             assert.strictEqual(f.bridge.peripheralBusy, false);
             f.bridge.peripheralBusy = true;
-            await assert.rejects(f.service.read({ targets: ["P.R"] }), { code: "DEBUG_CONTROL_BUSY" });
+            await rejectsCode(f.service.read({ targets: ["P.R"] }), "DEBUG_CONTROL_BUSY");
             f.bridge.peripheralBusy = false;
         } finally {
             await f.close();
@@ -476,7 +470,7 @@ async function fixture(state) {
                 return execute(command);
             };
             if (!available) {
-                await assert.rejects(f.service.read({ targets: ["P.R"] }), { code: "PERIPHERAL_ACCESS_UNSUPPORTED" });
+                await rejectsCode(f.service.read({ targets: ["P.R"] }), "PERIPHERAL_ACCESS_UNSUPPORTED");
                 continue;
             }
             const result = await f.service.writeFromUi({ writes: [{ target: "P.R.EN", value: "1" }] });
@@ -498,7 +492,7 @@ async function fixture(state) {
                 if (change === "svd") f.changeSvd();
                 return result;
             };
-            await assert.rejects(f.service.read({ targets: ["P.R"] }), { code: "DEBUG_STATE_CHANGED" });
+            await rejectsCode(f.service.read({ targets: ["P.R"] }), "DEBUG_STATE_CHANGED");
             assert.strictEqual(f.bridge.peripheralBusy, false);
         } finally {
             await f.close();
@@ -527,7 +521,7 @@ async function fixture(state) {
                 f.bridge.epoch++;
                 return value;
             };
-            await assert.rejects(f.service.read({ targets: ["P.R"] }), { code: "DEBUG_STATE_CHANGED" });
+            await rejectsCode(f.service.read({ targets: ["P.R"] }), "DEBUG_STATE_CHANGED");
         } finally {
             await f.close();
         }

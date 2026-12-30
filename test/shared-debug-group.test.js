@@ -1,5 +1,6 @@
 "use strict";
 const assert = require("assert");
+const { assertFields, rejectsCode, throwsCode } = require("./helpers/assertions");
 const { SharedDebugGroup } = require("../src/services/sharedDebugGroup");
 const { normalizeDebugServerOptions } = require("../src/services/debugConfiguration");
 const { ProbeCoordinator } = require("../src/probeCoordinator");
@@ -91,10 +92,8 @@ function bind(group, member) {
 
 (async () => {
     for (const serverGroup of ["", "../group", "group;shutdown", null, 2, "a".repeat(65)])
-        assert.throws(() => normalizeDebugServerOptions({ numberOfProcessors: 2, serverGroup }), {
-            code: "DEBUG_GROUP_INVALID"
-        });
-    assert.throws(() => normalizeDebugServerOptions({ serverGroup: "dual" }), { code: "DEBUG_GROUP_INVALID" });
+        throwsCode(() => normalizeDebugServerOptions({ numberOfProcessors: 2, serverGroup }), "DEBUG_GROUP_INVALID");
+    throwsCode(() => normalizeDebugServerOptions({ serverGroup: "dual" }), "DEBUG_GROUP_INVALID");
     assert.strictEqual(normalizeDebugServerOptions(options).serverGroup, "dual");
     const state = makeGroup();
     assert.throws(
@@ -109,19 +108,15 @@ function bind(group, member) {
         /confirm/
     );
     const first = reserve(state.group, 0);
-    assert.throws(() => reserve(state.group, 1), { code: "DEBUG_GROUP_BUSY" });
+    throwsCode(() => reserve(state.group, 1), "DEBUG_GROUP_BUSY");
     const a = bind(state.group, first);
     assert.strictEqual((await first.gate).kind, "ready");
     assert.throws(() => reserve(state.group, 1, "launch"), /attach/);
-    assert.throws(() => reserve(state.group, 0, "attach"), { code: "DEBUG_GROUP_CORE_BUSY" });
-    assert.throws(() => reserve(state.group, 1, "attach", { probeSerial: "different" }), {
-        code: "DEBUG_GROUP_CONFLICT"
-    });
-    assert.throws(() => reserve(state.group, 1, "attach", { cmsisDapQuirk: "enable" }), {
-        code: "DEBUG_GROUP_CONFLICT"
-    });
+    throwsCode(() => reserve(state.group, 0, "attach"), "DEBUG_GROUP_CORE_BUSY");
+    throwsCode(() => reserve(state.group, 1, "attach", { probeSerial: "different" }), "DEBUG_GROUP_CONFLICT");
+    throwsCode(() => reserve(state.group, 1, "attach", { cmsisDapQuirk: "enable" }), "DEBUG_GROUP_CONFLICT");
     assert.throws(() => state.group.reserve("file:///other", options, "attach"), { code: "DEBUG_GROUP_CONFLICT" });
-    assert.throws(() => reserve(state.group, 1, "attach", { serverGroup: "other" }), { code: "DEBUG_GROUP_CONFLICT" });
+    throwsCode(() => reserve(state.group, 1, "attach", { serverGroup: "other" }), "DEBUG_GROUP_CONFLICT");
     assert.throws(() => reserve(state.group, 1, "attach", { targetName: "chip.cpu0" }), /targetName/);
     assert.throws(() => reserve(state.group, 9), /index/);
     const second = reserve(state.group, 1);
@@ -135,13 +130,13 @@ function bind(group, member) {
         assert.strictEqual(state.group.match(modified), null);
     assert.strictEqual(state.group.bind({ configuration: {} }), null);
     assert.strictEqual(state.group.message({}, {}), null);
-    await assert.rejects(state.group.stop(), { code: "DEBUG_GROUP_BUSY" });
+    await rejectsCode(state.group.stop(), "DEBUG_GROUP_BUSY");
     await state.group.release(first.token);
     assert.strictEqual(state.stops, 0, "closing one core must preserve the physical server");
-    assert.throws(() => state.coordinator.acquire("agentRead"), { code: "PROBE_BUSY" });
+    throwsCode(() => state.coordinator.acquire("agentRead"), "PROBE_BUSY");
     state.failStop(true);
     await assert.rejects(state.group.release(second.token), /exit not confirmed/);
-    assert.throws(() => state.coordinator.acquire("agentRead"), { code: "PROBE_BUSY" });
+    throwsCode(() => state.coordinator.acquire("agentRead"), "PROBE_BUSY");
     assert(!state.group.stopped, "unconfirmed exit retains the lease");
     state.failStop(false);
     await Promise.all([state.group.stop(), state.group.stop()]);
@@ -149,7 +144,7 @@ function bind(group, member) {
     assert(state.group.stopped);
     state.coordinator.acquire("agentRead").release();
     await state.group.release("missing");
-    assert.throws(() => reserve(state.group, 0), { code: "DEBUG_GROUP_NOT_READY" });
+    throwsCode(() => reserve(state.group, 0), "DEBUG_GROUP_NOT_READY");
 
     const failures = [];
     const failing = makeGroup((token, message) => failures.push({ token, message }));
@@ -196,8 +191,7 @@ function bind(group, member) {
             serverOptions: { serverGroup: "dual", numberOfProcessors: 2, targetProcessor: 0 },
             debugConfig: { request: "launch", executable: "core0.elf" }
         });
-        assert.strictEqual(config.__emberprobeFlashBounds, true);
-        assert.strictEqual(config.__emberprobeBackendKind, "tcp");
+        assertFields(config, { __emberprobeFlashBounds: true, __emberprobeBackendKind: "tcp" });
         const member = guarded.group.members.get(config.__emberprobeManagedToken);
         assert.strictEqual(member.lifecycle.timeoutMs, 180000);
         await guarded.clock.advance(120000);
@@ -245,8 +239,7 @@ function bind(group, member) {
     await host.debugLaunch.handleSessionTerminate(s1);
     assert.strictEqual(hostState.stops, 1);
     assert.strictEqual(restored, 1);
-    assert.strictEqual(host.debugLaunch.managedGroup, null);
-    assert.strictEqual(host.debugLaunch.managedServer, null);
+    assertFields(host.debugLaunch, { managedGroup: null, managedServer: null });
     host._debugBridge.dispose();
     for (const mode of ["startup", "server-exit"]) {
         const cleanup = makeGroup();
@@ -406,7 +399,7 @@ function bind(group, member) {
             if (mode.startsWith("hang-") || mode === "late-rejection") {
                 await clock.advance(1999);
                 assert(cleanup.group.members.has(failedMember.token), "the stop request owns its member until timeout");
-                assert.throws(() => cleanup.coordinator.acquire("agentRead"), { code: "PROBE_BUSY" });
+                throwsCode(() => cleanup.coordinator.acquire("agentRead"), "PROBE_BUSY");
                 await clock.advance(1);
                 if (mode === "late-rejection") rejectStop(new Error("late adapter failure"));
                 await clock.advance(2000);
@@ -417,13 +410,13 @@ function bind(group, member) {
             assert(cancelled.length > 0, "the stop race always clears its timer");
             if (mode === "hang-joined") {
                 assert.strictEqual(cleanup.stops, 0, "another core keeps the physical server and lease");
-                assert.throws(() => cleanup.coordinator.acquire("agentRead"), { code: "PROBE_BUSY" });
+                throwsCode(() => cleanup.coordinator.acquire("agentRead"), "PROBE_BUSY");
                 await owner.debugLaunch.handleSessionTerminate(primarySession);
             } else if (mode === "hang-unconfirmed") {
                 assert.strictEqual(cleanup.group.stopped, false);
                 assert.strictEqual(owner.debugLaunch.managedServer, cleanup.controller);
                 assert.strictEqual(owner.debugLaunch.managedGroup, cleanup.group);
-                assert.throws(() => cleanup.coordinator.acquire("agentRead"), { code: "PROBE_BUSY" });
+                throwsCode(() => cleanup.coordinator.acquire("agentRead"), "PROBE_BUSY");
                 cleanup.failStop(false);
                 await cleanup.group.stop();
             } else {
@@ -499,11 +492,11 @@ function bind(group, member) {
             });
             const m0 = reserve(group, 0, "launch", { transport: "swd" });
             bind(group, m0);
-            await assert.rejects(group.release(m0.token), { code: "PROBE_EXIT_UNCONFIRMED" });
+            await rejectsCode(group.release(m0.token), "PROBE_EXIT_UNCONFIRMED");
             assert.strictEqual(coordinator.isActive("debugServer"), true);
             assert.strictEqual(group.stopped, false);
             innerOk = true;
-            await assert.rejects(group.stop(), { code: "PROBE_EXIT_UNCONFIRMED" });
+            await rejectsCode(group.stop(), "PROBE_EXIT_UNCONFIRMED");
             assert.strictEqual(coordinator.isActive("debugServer"), true);
             endpointOk = true;
             await group.stop();

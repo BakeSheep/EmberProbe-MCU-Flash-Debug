@@ -3,6 +3,7 @@
 const { scenario } = require("./helpers/scenario");
 
 const assert = require("assert");
+const { assertColumn, assertFields } = require("./helpers/assertions");
 const { PeripheralViewService } = require("../src/services/peripheralViewService");
 const { getModernWebviewContent } = require("../src/modernView");
 const { render } = require("./helpers/render-webview");
@@ -260,8 +261,7 @@ const { createSidebarHandler } = require("../src/controllers/sidebarRoutes");
     assert.strictEqual(posted[0].type, "peripheralWriteResult");
     assert.strictEqual(posted[0].result.results[0].verified, true);
     await handleMessage({ type: "peripheralWriteRequest", target: "GPIOA.MODER.MODE0", value: "" });
-    assert.strictEqual(posted[1].type, "peripheralError");
-    assert.strictEqual(posted[1].writeAcknowledged, false);
+    assertFields(posted[1], { type: "peripheralError", writeAcknowledged: false });
     host._svdPeripheralService.writeFromUi = async () => {
         throw Object.assign(new Error("Peripheral access target or state changed"), {
             code: "DEBUG_STATE_CHANGED",
@@ -306,8 +306,7 @@ const { createSidebarHandler } = require("../src/controllers/sidebarRoutes");
                 requestSvdPath: "/device.svd"
             });
             const request = liveView.messages.findLast((item) => item.type === "peripheralReadRequest");
-            assert.strictEqual(request.accessGeneration, 7);
-            assert.strictEqual(request.svdPath, "/device.svd");
+            assertFields(request, { accessGeneration: 7, svdPath: "/device.svd" });
             const result = {
                 type: "peripheralReadResult",
                 requestGeneration: 7,
@@ -413,10 +412,7 @@ const { createSidebarHandler } = require("../src/controllers/sidebarRoutes");
             const running = restored.messages.findLast((item) => item.type === "peripheralReadRequest");
             assert.deepStrictEqual(running.targets, ["GPIOA.MODER"], "running access skips non-natural widths");
             const inputs = restored.document.querySelectorAll(".peripheral-register .peripheral-editor-input");
-            assert.deepStrictEqual(
-                [...inputs].map((input) => input.disabled),
-                [false, true]
-            );
+            assertColumn([...inputs], "disabled", [false, true]);
 
             status("running", "debug-running", 4);
             await clock.advance(1000);

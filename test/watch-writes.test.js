@@ -1,5 +1,6 @@
 "use strict";
 const assert = require("assert");
+const { assertFields } = require("./helpers/assertions");
 const { scenario } = require("./helpers/scenario");
 const { FakeClock } = require("./helpers/fake-clock");
 const { withView } = require("./helpers/render-webview");
@@ -198,9 +199,7 @@ const graph = { root: 4, types };
                 add.click();
                 assert.strictEqual(view.messages.filter((message) => message.type === "writeVariable").length, before);
                 let saved = view.messages.findLast((message) => message.type === "saveSidebarWrite").items[0];
-                assert.strictEqual(saved.fromWatch, true);
-                assert.strictEqual(saved.name, "motor.value.gain");
-                assert.strictEqual(saved.value, 2.5);
+                assertFields(saved, { fromWatch: true, name: "motor.value.gain", value: 2.5 });
                 assert.deepStrictEqual(saved.writeBinding, {
                     address: 0x20000400,
                     type: "f32",
@@ -212,8 +211,7 @@ const graph = { root: 4, types };
                 input.value = "3";
                 input.dispatchEvent(new view.window.KeyboardEvent("keydown", { key: "Enter" }));
                 const request = view.messages.findLast((message) => message.type === "writeVariable");
-                assert.strictEqual(request.name, "motor.value.gain");
-                assert.strictEqual(request.address, undefined);
+                assertFields(request, { name: "motor.value.gain", address: undefined });
                 assert.deepStrictEqual(request.binding, saved.writeBinding);
                 assert.strictEqual(request.writeContext, 1);
                 view.send({
@@ -239,8 +237,7 @@ const graph = { root: 4, types };
                 assert(input.disabled, "restart waits for a sample from the current connection");
                 sample(5);
                 await clock.advance(100);
-                assert.strictEqual(input.disabled, false);
-                assert.strictEqual(input.value, "5");
+                assertFields(input, { disabled: false, value: "5" });
                 for (const [name, hint] of [
                     ["limit", "只读"],
                     ["next", "指针本身"]

@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertFields } = require("./helpers/assertions");
 const crypto = require("crypto");
 const fs = require("fs");
 const os = require("os");
@@ -99,13 +100,9 @@ function sha256(buf) {
                     ]
                 });
                 const info = inspectStldrBuffer(multiBuf, "mx25l256.stldr");
-                assert.strictEqual(info.name, "MX25L256_OSPI");
-                assert.strictEqual(info.base, 0x70000000);
+                assertFields(info, { name: "MX25L256_OSPI", base: 0x70000000 });
                 assert.strictEqual(info.size, 8 * 4096 + 32768 + 15 * 65536);
-                assert.strictEqual(info.pageSize, 512);
-                assert.strictEqual(info.relocatable, true);
-                assert.strictEqual(info.hasRead, false);
-                assert.strictEqual(info.hasMassErase, true);
+                assertFields(info, { pageSize: 512, relocatable: true, hasRead: false, hasMassErase: true });
                 assert.strictEqual(info.sectors.length, 3);
                 assert.strictEqual(info.totalSectors, 24);
                 assert.ok(formatSectorSummary(info).includes("4 KiB × 8"));
@@ -113,10 +110,7 @@ function sha256(buf) {
                 // Span crossing group 0 (sector 7 @ +0x7000..+0x7FFF) into group 1 (sector 8 @ +0x8000..+0xFFFF)
                 // and into group 2 (sector 9 @ +0x10000..+0x1FFFF).
                 const span = sectorSpanForRange(info, 0x70007800, 0x70010100);
-                assert.strictEqual(span.firstSector, 7);
-                assert.strictEqual(span.lastSector, 9);
-                assert.strictEqual(span.eraseStart, 0x70007000);
-                assert.strictEqual(span.eraseEnd, 0x70020000);
+                assertFields(span, { firstSector: 7, lastSector: 9, eraseStart: 0x70007000, eraseEnd: 0x70020000 });
 
                 // Missing required Init symbol is rejected.
                 const badBuf = buildStldrFixture({ omitSymbols: ["Init"] });
@@ -384,15 +378,13 @@ function sha256(buf) {
 
                 // App-only external: internalElf is null, external slices merged (0x90000000..+8 and 0x90020000..+4).
                 const extOnly = await buildDeploymentPlan(ws, profile, { includeBootloader: false });
-                assert.strictEqual(extOnly.internalBytes, 0);
-                assert.strictEqual(extOnly.externalBytes, 12);
+                assertFields(extOnly, { internalBytes: 0, externalBytes: 12 });
                 const dir1 = path.join(tmp, "stage-ext1");
                 fs.mkdirSync(dir1, { recursive: true });
                 const staged1 = await extOnly.stage(dir1);
                 assert.strictEqual(staged1.internalElf, null);
                 assert.strictEqual(staged1.external.slices.length, 2);
-                assert.strictEqual(staged1.external.slices[0].bankOffset, 0);
-                assert.strictEqual(staged1.external.slices[0].size, 8);
+                assertFields(staged1.external.slices[0], { bankOffset: 0, size: 8 });
                 assert.strictEqual(staged1.external.slices[1].bankOffset, 0x20000);
                 assert.strictEqual(staged1.external.eraseRuns.length, 2);
 

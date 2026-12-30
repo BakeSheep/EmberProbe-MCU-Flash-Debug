@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertColumn } = require("./helpers/assertions");
 const { classifyVariableOrigin, originFromPath } = require("../src/variableOrigin");
 const { parseDwarfInternal } = require("../src/dwarf/parser");
 const { buildVariableTypes } = require("../src/dwarf/types");
@@ -139,19 +140,10 @@ const symbols = [
     { name: "lib_state", address: 0x20000008, size: 4 }
 ];
 assert.deepStrictEqual(service._enrich({ symbols }, new Map()), []);
-assert.deepStrictEqual(
-    symbols.map((symbol) => symbol.origin),
-    ["user", "user", "user"]
-);
+assertColumn(symbols, "origin", ["user", "user", "user"]);
 const changed = service._enrich({ symbols }, types, undefined, undefined, { debugComplete: true });
-assert.deepStrictEqual(
-    symbols.map((symbol) => symbol.origin),
-    ["user", "vendor", "runtime"]
-);
-assert.deepStrictEqual(
-    changed.map((symbol) => symbol.name),
-    ["halState", "lib_state"]
-);
+assertColumn(symbols, "origin", ["user", "vendor", "runtime"]);
+assertColumn(changed, "name", ["halState", "lib_state"]);
 assert.strictEqual(symbols[0].sourceFile, "C:/proj/Core/Src/main.c");
 
 // Sidebar: the "User only" toggle hides generated variables, persists, and explains empty results.
@@ -364,11 +356,7 @@ withView(getLiveWatchContent({}, "en"), (reopened) => {
     assert.strictEqual(checkbox('input[data-leaf-path="device.mode"]').checked, true, "picks survive filter redraws");
     doc.getElementById("impAdd").click();
     const saved = reopened.messages.filter((message) => message.type === "saveWatch").pop();
-    assert.deepStrictEqual(
-        saved.items.map((item) => item.name),
-        ["device.mode"],
-        "importing a member adds that member, not its removed parent"
-    );
+    assertColumn(saved.items, "name", ["device.mode"], "importing a member adds that member, not its removed parent");
     reopened.assertHealthy();
 });
 

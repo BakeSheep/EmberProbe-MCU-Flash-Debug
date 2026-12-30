@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertColumn, assertFields } = require("./helpers/assertions");
 const {
     FreeRtosSnapshot,
     numeric,
@@ -189,14 +190,8 @@ function fixture({
         assert.deepStrictEqual(result.diagnostics, []);
         assert.strictEqual(result.partial, false);
         assert(result.kernel.supported);
-        assert.deepStrictEqual(
-            result.tasks.map((task) => task.name),
-            ["Idle", "Worker"]
-        );
-        assert.deepStrictEqual(
-            result.tasks.map((task) => task.state),
-            ["running", "ready"]
-        );
+        assertColumn(result.tasks, "name", ["Idle", "Worker"]);
+        assertColumn(result.tasks, "state", ["running", "ready"]);
         assert.strictEqual(result.tasks[1].priority, 1);
         assert.strictEqual(result.tasks[1].stack.totalBytes, 32);
         assert.strictEqual(result.tasks[1].stack.fillEstimate.usedPercent, 37.5);
@@ -243,8 +238,7 @@ function fixture({
         initial.symbols.pxCurrentTCB = 0;
         for (const [address, bytes] of initial.memory) initial.memory.set(address, Buffer.alloc(bytes.length));
         const result = await new FreeRtosSnapshot(initial.session).snapshot();
-        assert.strictEqual(result.kernel.state, "unknown");
-        assert.strictEqual(result.kernel.supported, true);
+        assertFields(result.kernel, { state: "unknown", supported: true });
         assert.strictEqual(result.partial, true);
         assert.deepStrictEqual(result.tasks, []);
         assert.strictEqual(result.diagnostics.length, 1);
@@ -314,10 +308,7 @@ function fixture({
     beforeScheduler.symbols.uxCurrentNumberOfTasks = 2;
     const created = await new FreeRtosSnapshot(beforeScheduler.session).snapshot();
     assert.strictEqual(created.kernel.state, "not-started");
-    assert.deepStrictEqual(
-        created.tasks.map((task) => task.state),
-        ["ready", "ready"]
-    );
+    assertColumn(created.tasks, "state", ["ready", "ready"]);
     const initialized = fixture({ corrupt: true });
     initialized.symbols.xSchedulerRunning = 1;
     initialized.symbols.uxCurrentNumberOfTasks = 0;
@@ -412,10 +403,7 @@ function fixture({
             };
             const res = await new FreeRtosSnapshot(slowSymbols.session).snapshot();
             assert.strictEqual(res.partial, false, "slow symbol load must not trigger target time budget error");
-            assert.deepStrictEqual(
-                res.tasks.map((t) => t.name),
-                ["Idle", "Worker"]
-            );
+            assertColumn(res.tasks, "name", ["Idle", "Worker"]);
         } finally {
             Date.now = origNow;
         }

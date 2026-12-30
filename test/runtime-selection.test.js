@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertColumn, rejectsCode, throwsCode } = require("./helpers/assertions");
 const zlib = require("zlib");
 const fixtures = require("./fixtures/runtime-layouts.json");
 const dwarf = require("../src/dwarf");
@@ -52,15 +53,15 @@ function openVariables(view, sidebar, symbols, version = "selection") {
             for (const leaf of elf.expandCompositeLeaves(symbol, symbol.compositeLayout, null)) {
                 if (runtime.runtimeWatchEntry(leaf.path, symbol, elf.parseMemberPath(leaf.path).segments)) continue;
                 assert.deepStrictEqual(normalizeWatchList([{ name: leaf.path }], result.symbols), []);
-                assert.throws(() => readPlan({ variables: [leaf.path] }, () => provider.readElfSymbols()), {
-                    code: "INVALID_VARIABLE_PATH"
-                });
-                await assert.rejects(provider._agentOps.addWatch({ variables: [leaf.path] }), {
-                    code: "INVALID_VARIABLE_PATH"
-                });
-                assert.throws(() => writePlan([{ name: leaf.path, value: 1 }], () => provider.readElfSymbols()), {
-                    code: "WRITE_NOT_ALLOWED"
-                });
+                throwsCode(
+                    () => readPlan({ variables: [leaf.path] }, () => provider.readElfSymbols()),
+                    "INVALID_VARIABLE_PATH"
+                );
+                await rejectsCode(provider._agentOps.addWatch({ variables: [leaf.path] }), "INVALID_VARIABLE_PATH");
+                throwsCode(
+                    () => writePlan([{ name: leaf.path, value: 1 }], () => provider.readElfSymbols()),
+                    "WRITE_NOT_ALLOWED"
+                );
             }
         }
         const unique = symbols.find((symbol) => symbol.displayName === "unique");
@@ -78,10 +79,7 @@ function openVariables(view, sidebar, symbols, version = "selection") {
                     assert(picker.document.querySelector(".available-row.leaf .av-write").disabled);
                     picker.document.querySelector(".available-row.leaf .av-watch").click();
                     const saved = picker.messages.findLast((message) => message.type === "saveSidebarWatch").items;
-                    assert.deepStrictEqual(
-                        saved.map((item) => item.name),
-                        [path]
-                    );
+                    assertColumn(saved, "name", [path]);
                     const normalized = normalizeWatchList([{ name: path }], [variant], { allowDynamicLeaf: true });
                     assert(normalized[0].runtimeLeaf);
                     assert.strictEqual(normalized[0].type, "", "the saved leaf does not guess an active encoding");
@@ -130,10 +128,7 @@ function openVariables(view, sidebar, symbols, version = "selection") {
                 }
             }
         );
-        assert.deepStrictEqual(
-            runtime.runtimeSelection(unique).entries.map((entry) => entry.label),
-            [".value"]
-        );
+        assertColumn(runtime.runtimeSelection(unique).entries, "label", [".value"]);
         assert.deepStrictEqual(runtime.runtimeSelection(vector).entries, []);
         for (const sidebar of [true, false]) {
             withView(sidebar ? getModernWebviewContent({}, "en") : getLiveWatchContent({}, "en"), (view) => {
@@ -260,9 +255,10 @@ function openVariables(view, sidebar, symbols, version = "selection") {
         assert.strictEqual(normalizeWatchList([{ name: "plain.count" }], [plain])[0].type, "u32");
         const nestedOnly = { ...unique, runtimeLayout: undefined };
         provider.readElfSymbols = () => ({ ...result, symbols: [nestedOnly] });
-        assert.throws(() => writePlan([{ name: unique.name + ".value", value: 1 }], () => provider.readElfSymbols()), {
-            code: "WRITE_NOT_ALLOWED"
-        });
+        throwsCode(
+            () => writePlan([{ name: unique.name + ".value", value: 1 }], () => provider.readElfSymbols()),
+            "WRITE_NOT_ALLOWED"
+        );
     }
     assert.strictEqual(runtime.runtimeSelection({}), null);
     console.log("Semantic STL selection, lazy recipes, dynamic imports and host boundary tests passed / DWARF 4 and 5");

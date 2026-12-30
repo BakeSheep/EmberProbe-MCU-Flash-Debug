@@ -2,6 +2,7 @@
 // Runtime objects whose STL storage lives on the newlib heap beyond `._user_heap_stack`, and member
 // failures that must not take the whole object down.
 const assert = require("assert");
+const { assertColumn, rejectsCode } = require("./helpers/assertions");
 const { scenario } = require("./helpers/scenario");
 const { parseElfSections } = require("../src/elfSymbols");
 const {
@@ -54,14 +55,8 @@ const linker = [
     const object = { name: "obj", address: DTCM + 0x40, size: 16, runtimeLayout: { root: 0, types: [] } };
     const onHeap = { name: "heap", address: DTCM + 0x1000, size: 4 };
     const plan = filterRuntimeRamPlan([object, onHeap], memory.sections, regions);
-    assert.deepStrictEqual(
-        plan.allowed.map((item) => item.name),
-        ["obj"]
-    );
-    assert.deepStrictEqual(
-        plan.denied.map((item) => item.name),
-        ["heap"]
-    );
+    assertColumn(plan.allowed, "name", ["obj"]);
+    assertColumn(plan.denied, "name", ["heap"]);
     assert.deepStrictEqual(plan.allowed[0].runtimeRanges, ranges);
     assert(!plan.ranges.some((range) => range.end > DTCM + 0x1000), "writable watch ranges are unchanged");
 }
@@ -146,10 +141,7 @@ scenario("Never use stack estimates or conflicting heap symbols as writable RAM"
         () => {},
         budget()
     ).sample();
-    assert.deepStrictEqual(
-        member(withHeap, "values").elements.map((entry) => entry.value),
-        [5, 6]
-    );
+    assertColumn(member(withHeap, "values").elements, "value", [5, 6]);
     assert.strictEqual(member(withHeap, "marker").value, 77);
 
     // Without it only the vector is marked; its sibling still samples.
@@ -170,9 +162,9 @@ scenario("Never use stack estimates or conflicting heap symbols as writable RAM"
     assert.strictEqual(member(sectionsOnly, "marker").value, 77);
 
     // A root that cannot be read still fails as a whole.
-    await assert.rejects(
+    await rejectsCode(
         new RuntimeObjectReader(item([{ start: DTCM + 0x800, end: DTCM + 0x900 }]), read, () => {}, budget()).sample(),
-        { code: "LIVE_ADDRESS_NOT_RAM" }
+        "LIVE_ADDRESS_NOT_RAM"
     );
     // A vector header that changes during the sample withholds the vector only.
     let reads = 0;

@@ -3,6 +3,7 @@
 const { scenario } = require("./helpers/scenario");
 
 const assert = require("assert");
+const { assertColumn, assertFields, rejectsCode, throwsCode } = require("./helpers/assertions");
 const zlib = require("zlib");
 const { parseDwarf } = require("../src/dwarf");
 const { parseDwarfInternal } = require("../src/dwarf/parser");
@@ -35,10 +36,7 @@ async function checkReferenceFixture(buffer) {
         result.symbols
     );
     const byName = new Map(watches.map((item) => [item.name, item]));
-    assert.deepStrictEqual(
-        watches.map((item) => item.name),
-        names
-    );
+    assertColumn(watches, "name", names);
     assert.strictEqual(byName.get("reference").typeName, "int &");
     assert.strictEqual(byName.get("rvalueReference").typeName, "int &&");
     assert.strictEqual(byName.get("refbox.ref").type, "i32");
@@ -73,10 +71,7 @@ async function checkReferenceFixture(buffer) {
                 watches[0].address + 4 <= entry.addr + entry.size
         )
     );
-    assert.deepStrictEqual(
-        denied.map((entry) => entry.name),
-        ["rawSlot"]
-    );
+    assertColumn(denied, "name", ["rawSlot"]);
     const service = new LiveWatchService(elf);
     const decoded = service.decodeConsumerSamples(
         await Promise.all(allowed.map(sample)),
@@ -101,8 +96,7 @@ async function checkReferenceFixture(buffer) {
     const agentItems = filterRuntimeRamPlan(agent.compositePlan, sections).allowed;
     const report = decodeSample(agent.plan, await Promise.all(agentItems.map(sample)), agent.compositePlan);
     for (const value of Object.values(report.values)) {
-        assert.strictEqual(value.type, "i32");
-        assert.strictEqual(value.value, 17);
+        assertFields(value, { type: "i32", value: 17 });
     }
     const withoutGraph = {
         ...box,
@@ -110,9 +104,10 @@ async function checkReferenceFixture(buffer) {
         compositeLayout: { ...box.compositeLayout, runtimeLayout: null }
     };
     assert.deepStrictEqual(normalizeWatchList([{ name: "refbox.ref" }], [withoutGraph]), []);
-    assert.throws(() => readPlan({ variables: ["refbox.ref"] }, () => ({ symbols: [withoutGraph] })), {
-        code: "INVALID_VARIABLE_PATH"
-    });
+    throwsCode(
+        () => readPlan({ variables: ["refbox.ref"] }, () => ({ symbols: [withoutGraph] })),
+        "INVALID_VARIABLE_PATH"
+    );
 }
 
 (async () => {
@@ -172,10 +167,10 @@ async function checkReferenceFixture(buffer) {
         "each sample re-resolves reallocated storage"
     );
     word(base + 4, base + 256);
-    await assert.rejects(new RuntimeObjectReader(item, read).sample(), { code: "LIVE_MEMBER_MISSING" });
+    await rejectsCode(new RuntimeObjectReader(item, read).sample(), "LIVE_MEMBER_MISSING");
     word(base + 4, base + 268);
     let mutated = false;
-    await assert.rejects(
+    await rejectsCode(
         new RuntimeObjectReader(item, async (address, size) => {
             const bytes = Buffer.from(await read(address, size));
             if (address === base + 260 && !mutated) {
@@ -184,18 +179,18 @@ async function checkReferenceFixture(buffer) {
             }
             return bytes;
         }).sample(),
-        { code: "LIVE_OBJECT_CHANGED" }
+        "LIVE_OBJECT_CHANGED"
     );
     word(base, 0x40000000);
     word(base + 4, 0x4000000c);
     word(base + 8, 0x40000010);
     let forbidden = false;
-    await assert.rejects(
+    await rejectsCode(
         new RuntimeObjectReader(item, async (address, size) => {
             if (address >= 0x40000000) forbidden = true;
             return read(address, size);
         }).sample(),
-        { code: "LIVE_ADDRESS_NOT_RAM" }
+        "LIVE_ADDRESS_NOT_RAM"
     );
     assert(!forbidden, "MMIO must be rejected before reading");
     word(base, base + 128);
@@ -284,13 +279,11 @@ async function checkReferenceFixture(buffer) {
         const [migrated] = normalizeWatchList([{ name: "matrix.value[5]", type: "i32" }], [symbol], {
             migrateLegacyRuntimePaths: true
         });
-        assert.strictEqual(migrated.name, "matrix[1][2]");
-        assert.strictEqual(migrated.runtimePathVersion, 1);
+        assertFields(migrated, { name: "matrix[1][2]", runtimePathVersion: 1 });
         const [row] = normalizeWatchList([{ name: "matrix[1]", type: "" }], [symbol], {
             migrateLegacyRuntimePaths: true
         });
-        assert.strictEqual(row.name, "matrix[1]");
-        assert.strictEqual(row.isComposite, true);
+        assertFields(row, { name: "matrix[1]", isComposite: true });
     });
     await scenario("Migrate old reference expansions without renaming real value fields", () => {
         const types = [
@@ -342,8 +335,7 @@ async function checkReferenceFixture(buffer) {
         ];
         const symbol = { name: "pair", address, size: 8, runtimeLayout: { root: 3, types } };
         const [watch] = normalizeWatchList([{ name: "pair.first" }], [symbol]);
-        assert.strictEqual(watch.isComposite, false);
-        assert.strictEqual(watch.isPointer, true);
+        assertFields(watch, { isComposite: false, isPointer: true });
         word(address, address + 12);
         word(data, 41);
         for (const expected of [data, 0]) {
@@ -354,8 +346,7 @@ async function checkReferenceFixture(buffer) {
                 1,
                 new Map([[watch.name, watch]])
             );
-            assert.strictEqual(decoded.scalarSamples[0].value, expected);
-            assert.strictEqual(decoded.scalarSamples[0].isPointer, true);
+            assertFields(decoded.scalarSamples[0], { value: expected, isPointer: true });
             assert.strictEqual(decoded.compositeSamples.length, 0);
         }
         word(address + 12, data);
@@ -392,9 +383,7 @@ async function checkReferenceFixture(buffer) {
         );
         const tree = await new RuntimeObjectReader({ ...plan[0], runtimeRanges: item.runtimeRanges }, read).sample();
         const [ref, own] = tree.members;
-        assert.strictEqual(ref.value, null);
-        assert.strictEqual(ref.isPointer, undefined);
-        assert.strictEqual(ref.unavailableCode, "LIVE_NULL_POINTER");
+        assertFields(ref, { value: null, isPointer: undefined, unavailableCode: "LIVE_NULL_POINTER" });
         assert.strictEqual(own.value, 31);
         const { scalarSamples } = service.decodeConsumerSamples(
             [{ name: root.name, runtimeTree: tree }],
@@ -424,12 +413,12 @@ async function checkReferenceFixture(buffer) {
         10
     );
     word(base + 32, 0);
-    await assert.rejects(
+    await rejectsCode(
         new RuntimeObjectReader(
             { ...item, address: base + 32, runtimeLayout: refs, runtimeSegments: [] },
             read
         ).sample(),
-        { code: "LIVE_NULL_POINTER" }
+        "LIVE_NULL_POINTER"
     );
     const cycle = { root: 0, types: [{ kind: "pointer", byteSize: 4, target: 0 }] };
     word(base + 32, base + 32);
@@ -437,12 +426,10 @@ async function checkReferenceFixture(buffer) {
         { ...item, address: base + 32, runtimeLayout: cycle, runtimeSegments: [] },
         read
     ).sample();
-    assert.strictEqual(cycleTree.kind, "scalar");
-    assert.strictEqual(cycleTree.isPointer, true);
+    assertFields(cycleTree, { kind: "scalar", isPointer: true });
     assert.strictEqual(cycleTree.address, base + 32);
     assert.strictEqual(cycleTree.value, base + 32);
-    assert.strictEqual(cycleTree.valueText, "0x20000020");
-    assert.strictEqual(cycleTree.unavailable, "cycle");
+    assertFields(cycleTree, { valueText: "0x20000020", unavailable: "cycle" });
     const virtual = {
         root: 1,
         types: [
@@ -477,19 +464,21 @@ async function checkReferenceFixture(buffer) {
     const cancelled = new RuntimeObjectReader(item, read, () => {
         throw Object.assign(new Error("resumed"), { code: "DEBUG_STATE_CHANGED" });
     });
-    await assert.rejects(cancelled.sample(), { code: "DEBUG_STATE_CHANGED" });
-    await assert.rejects(
+    await rejectsCode(cancelled.sample(), "DEBUG_STATE_CHANGED");
+    await rejectsCode(
         new RuntimeObjectReader(item, read, undefined, {
             bytes: 4096,
             commands: 0,
             deadline: Date.now() + 1000
         }).sample(),
-        { code: "LIVE_READ_BUDGET_EXCEEDED" }
+        "LIVE_READ_BUDGET_EXCEEDED"
     );
-    assert.deepStrictEqual(
-        parseMemberPath("owner->nested->value").segments.map((segment) => segment.kind),
-        ["dereference", "member", "dereference", "member"]
-    );
+    assertColumn(parseMemberPath("owner->nested->value").segments, "kind", [
+        "dereference",
+        "member",
+        "dereference",
+        "member"
+    ]);
     assert(reads > 0);
 
     console.log("Runtime C++ relocation, references, pointer chains, virtual offsets, races and read limits passed");

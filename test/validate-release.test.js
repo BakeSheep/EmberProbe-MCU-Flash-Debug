@@ -1,5 +1,6 @@
 "use strict";
 const assert = require("assert");
+const { throwsCode } = require("./helpers/assertions");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -30,16 +31,9 @@ try {
     });
 
     for (const tag of ["1.2.3", "v1.2", "v1.2.3-beta", "v1.2.3-beta.0", "v1.2.3-preview.1", "v1.2.3+build.1"]) {
-        assert.throws(
-            () => validateRelease(temp, tag),
-            (error) => error.code === "INVALID_RELEASE_TAG",
-            tag
-        );
+        throwsCode(() => validateRelease(temp, tag), "INVALID_RELEASE_TAG", tag);
     }
-    assert.throws(
-        () => validateRelease(temp, "v1.2.3-beta.1"),
-        (error) => error.code === "RELEASE_VERSION_MISMATCH"
-    );
+    throwsCode(() => validateRelease(temp, "v1.2.3-beta.1"), "RELEASE_VERSION_MISMATCH");
     for (const version of ["1.2.3-alpha.1", "1.2.3-beta.2", "1.2.3-rc.10"]) {
         writeFixture(temp, version);
         assert.deepStrictEqual(validateRelease(temp, `v${version}`), {
@@ -49,18 +43,12 @@ try {
         });
     }
     writeFixture(temp);
-    assert.throws(
-        () => validateRelease(temp, "v1.2.4"),
-        (error) => error.code === "RELEASE_VERSION_MISMATCH"
-    );
+    throwsCode(() => validateRelease(temp, "v1.2.4"), "RELEASE_VERSION_MISMATCH");
 
     const lock = JSON.parse(fs.readFileSync(path.join(temp, "package-lock.json"), "utf8"));
     lock.packages[""].version = "1.2.2";
     fs.writeFileSync(path.join(temp, "package-lock.json"), JSON.stringify(lock, null, 2) + "\n");
-    assert.throws(
-        () => validateRelease(temp, "v1.2.3"),
-        (error) => error.code === "RELEASE_METADATA_MISMATCH"
-    );
+    throwsCode(() => validateRelease(temp, "v1.2.3"), "RELEASE_METADATA_MISMATCH");
 
     console.log("Release validation tests passed");
 } finally {

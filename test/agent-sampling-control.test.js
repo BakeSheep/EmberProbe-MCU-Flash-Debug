@@ -3,6 +3,7 @@
 const { scenario } = require("./helpers/scenario");
 
 const assert = require("assert");
+const { assertFields, rejectsCode } = require("./helpers/assertions");
 const fs = require("fs/promises");
 const os = require("os");
 const path = require("path");
@@ -195,9 +196,10 @@ async function testAgentTemporaryXrDap() {
                 assert.equal(provider._probeCoordinator.anyActive(), false);
             } else {
                 device.word(uid, 0x5678);
-                await assert.rejects(provider._writes.writeAgentVariables({ confirmationId: initial.confirmationId }), {
-                    code: "WRITE_CONFIRMATION_INVALID"
-                });
+                await rejectsCode(
+                    provider._writes.writeAgentVariables({ confirmationId: initial.confirmationId }),
+                    "WRITE_CONFIRMATION_INVALID"
+                );
                 assert.equal(device.writeBatches.length, 0);
             }
             const approved = await provider._writes.writeAgentVariables({});
@@ -257,9 +259,7 @@ async function testAgentTemporaryXrDap() {
         try {
             native.available = true;
             await provider._agentOps.controlSampling("start");
-            assert.strictEqual(controller.session.options.targetCheck, targetCheck);
-            assert.strictEqual(controller.session.options.adapterSerial, serial);
-            assert.strictEqual(controller.session.options.xrdapStartFailed, true);
+            assertFields(controller.session.options, { targetCheck, adapterSerial: serial, xrdapStartFailed: true });
             assert.deepStrictEqual(order, ["prepare", "xrdap", "stop:xrdap", "openocd"]);
             await provider._agentOps.controlSampling("stop");
         } finally {
@@ -271,15 +271,13 @@ async function testAgentTemporaryXrDap() {
     assert.strictEqual((await p._agentOps.controlSampling("status")).running, false);
     assert.strictEqual(sidebar.length, 0, "status queries must not mutate UI state");
     for (const params of [null, [], "bad", { intervalMs: "100" }, { intervalMs: 0 }, { variables: [] }])
-        await assert.rejects(p._agentOps.controlSampling("start", params), { code: "INVALID_PARAMS" });
-    await assert.rejects(p._agentOps.controlSampling("stop", { intervalMs: 100 }), { code: "INVALID_PARAMS" });
+        await rejectsCode(p._agentOps.controlSampling("start", params), "INVALID_PARAMS");
+    await rejectsCode(p._agentOps.controlSampling("stop", { intervalMs: 100 }), "INVALID_PARAMS");
     assert.strictEqual(p._sampling.intent, false);
 
     const started = await p._agentOps.controlSampling("start", { intervalMs: 250 });
     assert.strictEqual(p.lastInteractive, false, "Agent sampling must not prompt");
-    assert.strictEqual(started.running, true);
-    assert.strictEqual(started.canRead, true);
-    assert.strictEqual(started.intervalMs, 250);
+    assertFields(started, { running: true, canRead: true, intervalMs: 250 });
     assert.strictEqual(sidebar.filter((message) => message.type === "liveStatus").at(-1).running, started.running);
     assert.strictEqual(
         sidebar.filter((message) => message.type === "liveStatus").at(-1).frequencyHz,
@@ -323,7 +321,7 @@ async function testAgentTemporaryXrDap() {
             const startup = provider._sampling.start(undefined, 100, "sidebar");
             config.set("backend", "probe-rs");
             resume();
-            await assert.rejects(startup, { code: "PROBE_CONFIGURATION_CHANGED" });
+            await rejectsCode(startup, "PROBE_CONFIGURATION_CHANGED");
             assert.equal(provider._sampling.session, null);
             assert.equal(provider._sampling.intent, false);
             assert.equal(provider._probeCoordinator.anyActive(), false);
@@ -339,9 +337,7 @@ async function testAgentTemporaryXrDap() {
             pointerExpandedOnly: false,
             clock: { adaptive: false, speedKhz: 5000 }
         });
-        assert.strictEqual(settings.frequencyHz, 37.3);
-        assert.strictEqual(settings.unlimited, true);
-        assert.strictEqual(settings.pointerExpandedOnly, false);
+        assertFields(settings, { frequencyHz: 37.3, unlimited: true, pointerExpandedOnly: false });
         assert.strictEqual(settings.clock.samplingAdapterSpeedKhz, 5000);
         assert.strictEqual(config.size, 0);
         assert.strictEqual(storage.get("mcu.preference.sampleFrequencyHz"), 37.3);
@@ -350,26 +346,24 @@ async function testAgentTemporaryXrDap() {
         assert.ok(chart.some((message) => message.type === "pointerSampling" && !message.expandedOnly));
         assert.deepStrictEqual((await routes["sampling.status"]()).settings, settings);
         for (const invalid of [{}, { unlimited: "true" }, { clock: { adaptive: true, speedKhz: 5000 } }])
-            await assert.rejects(routes["sampling.configure"](invalid), { code: "INVALID_PARAMS" });
-        await assert.rejects(routes["sampling.configure"]({ frequencyHz: 12.34 }), {
-            code: "INVALID_SAMPLE_FREQUENCY"
-        });
+            await rejectsCode(routes["sampling.configure"](invalid), "INVALID_PARAMS");
+        await rejectsCode(routes["sampling.configure"]({ frequencyHz: 12.34 }), "INVALID_SAMPLE_FREQUENCY");
         await routes["sampling.start"]();
-        await assert.rejects(routes["sampling.configure"]({ unlimited: false, clock: { adaptive: true } }), {
-            code: "PROBE_CONFIGURATION_BUSY"
-        });
+        await rejectsCode(
+            routes["sampling.configure"]({ unlimited: false, clock: { adaptive: true } }),
+            "PROBE_CONFIGURATION_BUSY"
+        );
         assert.strictEqual(provider._sampling.unlimitedEnabled(), true);
         await routes["sampling.stop"]();
         const restored = await routes["sampling.configure"]({ unlimited: false, clock: { adaptive: true } });
         assert.strictEqual(restored.unlimited, false);
-        assert.strictEqual(restored.clock.adaptive, true);
-        assert.strictEqual(restored.clock.samplingAdapterSpeedKhz, 0);
+        assertFields(restored.clock, { adaptive: true, samplingAdapterSpeedKhz: 0 });
     });
 
     await scenario("Persistent sampling validates fast intervals against the selected backend", async () => {
         const { provider } = fixture();
         const routes = createAgentRoutes(provider);
-        await assert.rejects(routes["sampling.start"]({ intervalMs: 0.009 }), { code: "INVALID_PARAMS" });
+        await rejectsCode(routes["sampling.start"]({ intervalMs: 0.009 }), "INVALID_PARAMS");
         try {
             const status = await routes["sampling.start"]({ intervalMs: 0.01 });
             assert.strictEqual(status.intervalMs, 0.01);
@@ -378,8 +372,8 @@ async function testAgentTemporaryXrDap() {
             await routes["sampling.stop"]();
         }
         provider._sampling._samplingLimits = () => ({ minIntervalMs: 5, maxIntervalMs: 10000 });
-        await assert.rejects(routes["sampling.start"]({ intervalMs: 0.01 }), { code: "INVALID_PARAMS" });
-        await assert.rejects(routes["sampling.start"]({ intervalMs: 5.5 }), { code: "INVALID_PARAMS" });
+        await rejectsCode(routes["sampling.start"]({ intervalMs: 0.01 }), "INVALID_PARAMS");
+        await rejectsCode(routes["sampling.start"]({ intervalMs: 5.5 }), "INVALID_PARAMS");
     });
 
     await scenario("Disconnected sampling keeps its diagnostic after cleanup", async () => {
@@ -434,8 +428,7 @@ async function testAgentTemporaryXrDap() {
     q._agentOps._postSampling(true, "live.agentSampling");
     await q._agentOps.controlSampling("stop");
     assert.strictEqual(temporary.stopped, true);
-    assert.strictEqual(q._agentOps.readRunning, false);
-    assert.strictEqual(q._agentOps._samplingStatus, null);
+    assertFields(q._agentOps, { readRunning: false, _samplingStatus: null });
 
     // Shared debugging stays alive while Agent disables acquisition and clears restart intent.
     q._debugBridge.hasSession = true;
@@ -448,8 +441,7 @@ async function testAgentTemporaryXrDap() {
     };
     await q._agentOps.controlSampling("start");
     await q._agentOps.controlSampling("stop");
-    assert.strictEqual(q._debugBridge.hasSession, true);
-    assert.strictEqual(q._debugBridge.intentEnabled, false);
+    assertFields(q._debugBridge, { hasSession: true, intentEnabled: false });
     assert.strictEqual(q.debugLaunch.managedServer.samplingEnabled, false);
     assert.strictEqual((await q._agentOps.controlSampling("status")).running, false);
 
@@ -520,7 +512,7 @@ async function testAgentTemporaryXrDap() {
             const read = fixture.p._agentOps.withProbe(async () => {
                 throw Error("Cancelled handler ran");
             });
-            const rejected = assert.rejects(read, { code: "AGENT_READ_CANCELLED" });
+            const rejected = rejectsCode(read, "AGENT_READ_CANCELLED");
             await tick();
             const cancelled = fixture.p._agentOps.stopReadIfRunning();
             gate.resolve(phase === "prepare" ? {} : 1234);

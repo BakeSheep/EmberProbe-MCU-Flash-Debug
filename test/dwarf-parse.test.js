@@ -2,6 +2,7 @@
 // DWARF parsing: DWARF 4/5 forms and location expressions, verified split-DWARF companions, skipped function
 // locals with static locals and retained references kept, and form validation.
 const assert = require("assert");
+const { assertColumn, assertFields, throwsCode } = require("./helpers/assertions");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -38,10 +39,7 @@ async function forms() {
             const parsed = parseDwarf(buffer, { filePath });
             assert.deepStrictEqual(parsed.diagnostics, [], key);
             assert.strictEqual(parsed.types.get("packet").kind, "struct", key);
-            assert.deepStrictEqual(
-                parsed.layouts.get("packet").members.map((field) => field.name),
-                ["value", "ready"]
-            );
+            assertColumn(parsed.layouts.get("packet").members, "name", ["value", "ready"]);
             assert.strictEqual(parsed.layouts.get("_ZN3app6objectE").byteSize, 8);
             if (!key.includes("split")) continue;
             const names = Object.keys(fixture.companions);
@@ -85,8 +83,7 @@ async function forms() {
             new ElfService({ elfSymbols: elf, t: (key) => key })._enrich(result, missing.types, missing.layouts);
             const packet = result.symbols.find((symbol) => symbol.name === "packet");
             assert(packet.isComposite, "unknown objects must not become guessed integers");
-            assert.strictEqual(packet.watchType, "");
-            assert.strictEqual(packet.hasDwarfWriteType, false);
+            assertFields(packet, { watchType: "", hasDwarfWriteType: false });
             const companion = zlib.inflateSync(Buffer.from(fixture.companions[names[0]], "base64"));
             const internal = parseDwarfInternal(companion);
             const identity = [...internal.dies.values()].find((die) => die.unit.dwoId)?.unit.dwoId;
@@ -156,15 +153,10 @@ async function forms() {
                 { sections: [{ name: ".debug_addr", data: Buffer.from(fixed(0x20001000)) }] }
             );
             const parsed = parseDwarfInternal(f.buffer);
-            assert.deepStrictEqual(
-                parsed.variables.map((entry) => entry.name),
-                ["plain", "index", "gnu"]
-            );
+            assertColumn(parsed.variables, "name", ["plain", "index", "gnu"]);
             for (const name of ["addrExtra", "indexExtra", "gnuExtra"]) {
                 const die = parsed.dies.get(f.offsets.get("var-" + name));
-                assert.strictEqual(die.hasAddr, false);
-                assert.strictEqual(die.address, undefined);
-                assert.strictEqual(die.addressIndex, undefined);
+                assertFields(die, { hasAddr: false, address: undefined, addressIndex: undefined });
             }
             assert.strictEqual(parsed.variables[1].address, 0x20001000);
         }
@@ -224,9 +216,7 @@ async function forms() {
                 () => readCompanion({ dwoName: "link/victim.dwo", compDir: compiled }, file, 65536),
                 /escapes/
             );
-            assert.throws(() => readCompanion({ dwoName: name, compDir: compiled }, file, 1), {
-                code: "DWARF_BUDGET_EXCEEDED"
-            });
+            throwsCode(() => readCompanion({ dwoName: name, compDir: compiled }, file, 1), "DWARF_BUDGET_EXCEEDED");
         }
         scenario("Reject trailing address expression operations", addressTests);
         const temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ember-dwarf-companions-")));
@@ -335,8 +325,7 @@ async function forms() {
         assert.strictEqual(rvParsed.types.get("_ZN3app5stateE").kind, "struct");
         const rvLayout = rvParsed.layouts.get("_ZN3app5stateE");
         assert.strictEqual(rvLayout.byteSize, 8);
-        assert.strictEqual(rvLayout.members[0].bitOffset, 3);
-        assert.strictEqual(rvLayout.members[0].bitSize, 5);
+        assertFields(rvLayout.members[0], { bitOffset: 3, bitSize: 5 });
         assert.strictEqual(rvLayout.members[1].isPointer, true);
 
         const xtFixture = fixture(
@@ -364,10 +353,7 @@ async function forms() {
         const xtParsed = parseDwarf(xtFixture.buffer, { runtime: true });
         assert.deepStrictEqual(xtParsed.diagnostics, []);
         assert.strictEqual(xtParsed.types.get("espCfg").kind, "struct");
-        assert.deepStrictEqual(
-            xtParsed.layouts.get("espCfg").members.map((field) => field.name),
-            ["id", "ptr"]
-        );
+        assertColumn(xtParsed.layouts.get("espCfg").members, "name", ["id", "ptr"]);
 
         const badAddrSize = fixture([[base("int")]], { machine: EM_RISCV, addrSize: 8 });
         const badParsed = parseDwarfInternal(badAddrSize.buffer);
@@ -511,10 +497,7 @@ async function skipLocals() {
         const parsed = parseDwarfInternal(buildDwarfElf(unit.finish(), abbrev));
         const offset = (name) => unit.offsets.get(name);
         assert.deepStrictEqual(parsed.diagnostics, []);
-        assert.deepStrictEqual(
-            parsed.variables.map((variable) => variable.name),
-            ["staticLocal", "nestedStatic"]
-        );
+        assertColumn(parsed.variables, "name", ["staticLocal", "nestedStatic"]);
         for (const name of [
             "parameter",
             "automatic",
@@ -554,10 +537,7 @@ async function skipLocals() {
         assert.strictEqual(buildVariableTypes(parsed).get("staticLocal").typeName, "struct app::Local");
         const layout = buildCompositeLayouts(parsed).get("staticLocal");
         assert.strictEqual(layout.byteSize, 8);
-        assert.deepStrictEqual(
-            layout.members.map((member) => member.name),
-            ["value", "next"]
-        );
+        assertColumn(layout.members, "name", ["value", "next"]);
         assert(createRuntimeLayoutResolver(parsed)("staticLocal"), "local pointer fields retain runtime layouts");
         assert.strictEqual(buildDisplayNames(parsed).get("_ZN3app4workEv"), "app::work");
         assert.strictEqual(buildDisplayNames(parsed).get("staticLocal"), "app::staticLocal");
