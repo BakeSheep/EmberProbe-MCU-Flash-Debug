@@ -236,7 +236,6 @@ const TEST_GROUPS = Object.freeze({
         "jlink-diagnostics.test.js",
         "memory-analysis.test.js",
         "memory-sidebar.test.js",
-        "mockup.test.js",
         "near-dap-backend.test.js",
         "near-dap-flash-keepalive.test.js",
         "near-dap-discovery.test.js",

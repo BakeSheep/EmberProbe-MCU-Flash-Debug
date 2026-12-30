@@ -670,7 +670,7 @@ class ChartHistoryStore {
         const state = this._source(scope, snapshotId);
         const series = [];
         const span = Math.max(1, range.max - range.min);
-        // Same power-of-two bins as chartInspection.columnBin; this file also runs standalone in the mockup page.
+        // Same power-of-two bins as chartInspection.columnBin.
         const bin = Math.pow(2, Math.round(Math.log2(span / width))),
             columnOf = (time) => Math.floor(time / bin);
         let totalPoints = 0;

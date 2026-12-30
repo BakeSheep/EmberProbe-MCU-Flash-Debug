@@ -159,7 +159,7 @@ async function run() {
         request: async () => undefined
     };
 
-    const webviewHost = new WebviewHostManager({ extensionRoot: REPO_ROOT, rpc: fakeRpc, themeKind: "dark" });
+    const webviewHost = new WebviewHostManager({ rpc: fakeRpc, themeKind: "dark" });
     await webviewHost.start();
 
     const vscode = createVscodeShim({
@@ -676,11 +676,11 @@ async function run() {
         // and prelude.js syncs body theme classes and translates JCEF-unmapped resize cursors.
         await scenario("CLion theme defaults and prelude cursor/theme shims work cleanly", () => {
             const { buildThemeCss } = require("../theme-defaults");
-            const lightCss = buildThemeCss("light", {}, path.join(tmpDir, "missing-vendor"));
-            const darkCss = buildThemeCss("dark", {}, path.join(tmpDir, "missing-vendor"));
+            const lightCss = buildThemeCss("light");
+            const darkCss = buildThemeCss("dark");
             assert.ok(
                 lightCss.includes("--vscode-symbolIcon-numberForeground: #098658;"),
-                "Light theme must define a high-contrast symbolIcon-numberForeground even without vendor JSON"
+                "Light theme must define a high-contrast symbolIcon-numberForeground"
             );
             assert.ok(
                 darkCss.includes("--vscode-symbolIcon-numberForeground: #b5cea8;"),

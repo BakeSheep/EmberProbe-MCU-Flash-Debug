@@ -1,7 +1,5 @@
 "use strict";
 
-const fs = require("fs");
-const path = require("path");
 
 const BASE_DARK_VARS = Object.freeze({
     "font-family": '"Segoe WPC", "Segoe UI", system-ui, "Microsoft YaHei UI", "Microsoft YaHei", sans-serif',
@@ -213,34 +211,12 @@ const BASE_LIGHT_VARS = Object.freeze({
     "terminal-ansiBrightWhite": "#a5a5a5"
 });
 
-const colorCache = new Map();
 
 function normalizeVarName(key) {
     const raw = String(key || "").trim();
     if (!raw) return "";
     const stripped = raw.startsWith("--vscode-") ? raw.slice("--vscode-".length) : raw;
     return stripped.replace(/\./g, "-").replace(/[^a-zA-Z0-9_-]/g, "");
-}
-
-function loadVendorColors(kind, extensionRoot) {
-    const fileName = kind === "light" ? "light-modern-colors.json" : "dark-modern-colors.json";
-    const candidates = [
-        extensionRoot ? path.join(extensionRoot, "mockup", "vendor", fileName) : null,
-        path.resolve(__dirname, "..", "..", "mockup", "vendor", fileName)
-    ].filter(Boolean);
-    for (const candidate of candidates) {
-        if (colorCache.has(candidate)) return colorCache.get(candidate);
-        try {
-            const parsed = JSON.parse(fs.readFileSync(candidate, "utf8"));
-            if (parsed && typeof parsed === "object") {
-                colorCache.set(candidate, parsed);
-                return parsed;
-            }
-        } catch {
-            // Fall back to embedded defaults.
-        }
-    }
-    return {};
 }
 
 function sanitizeCssValue(value) {
@@ -250,24 +226,18 @@ function sanitizeCssValue(value) {
 }
 
 /**
- * Builds `:root { --vscode-*: ...; }` CSS from the base palette, vendor colors, and IDE overrides.
+ * Builds `:root { --vscode-*: ...; }` CSS from the base palette and IDE overrides.
  * @param {"dark" | "light"} [kind]
  * @param {Record<string, string>} [overrides]
- * @param {string} [extensionRoot]
  */
-function buildThemeCss(kind = "dark", overrides = {}, extensionRoot = undefined) {
+function buildThemeCss(kind = "dark", overrides = {}) {
     const scheme = kind === "light" ? "light" : "dark";
     const base = scheme === "light" ? BASE_LIGHT_VARS : BASE_DARK_VARS;
-    const vendor = loadVendorColors(scheme, extensionRoot);
     const merged = new Map();
 
     for (const [key, value] of Object.entries(base)) {
         const name = normalizeVarName(key);
         if (name) merged.set(name, sanitizeCssValue(value));
-    }
-    for (const [key, value] of Object.entries(vendor)) {
-        const name = normalizeVarName(key);
-        if (name && value) merged.set(name, sanitizeCssValue(value));
     }
     if (overrides && typeof overrides === "object") {
         for (const [key, value] of Object.entries(overrides)) {

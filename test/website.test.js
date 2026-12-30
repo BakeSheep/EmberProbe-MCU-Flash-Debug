@@ -9,13 +9,10 @@ const { scenario } = require("./helpers/scenario");
 const { FakeClock } = require("./helpers/fake-clock");
 const { render } = require("./helpers/render-webview");
 const { formatSiteVersion } = require("../website/build");
-const { buildSidebar } = require("../mockup/build");
-const { home, demoPage, installPage, origin } = require("../website/template");
+const { home, installPage, origin } = require("../website/template");
 const { createSiteServer, base } = require("../website/serve");
 const { content, extensionId, chipVendors, agentClients, mcpTools } = require("../website/content");
 const { TOOLS } = require("../src/mcp/tools");
-const { chapters } = require("../website/tour-data");
-const { scenes } = require("../website/capture/scenes");
 const { cjkText, covered } = require("../website/capture/fonts");
 const timeline = require("../website/assets/media/timeline.json");
 const { publisher, name, version } = require("../package.json");
@@ -92,22 +89,14 @@ function testChaptersMatchRecordings() {
         for (const chapter of c.chapters.filter((item) => item.shot)) assert.ok(timeline[chapter.shot.id]?.still);
         for (const tool of c.tools.items) assert.ok(timeline[tool.id], tool.id);
     }
-    assert.deepStrictEqual(Object.keys(timeline).sort(), Object.keys(scenes).sort());
-    for (const [name, scene] of Object.entries(scenes)) {
-        if (scene.cropTo) {
-            // Cropped to an element, so each language keeps the size its own layout gave.
-            assert.ok(timeline[name].still, name);
+    for (const [name, media] of Object.entries(timeline)) {
+        if (media.still) {
             for (const lang of ["zh", "en"]) {
-                const size = timeline[name][lang];
-                assert.ok(size.width > 0 && size.width <= scene.window.width, `${name} ${lang}`);
-                assert.ok(size.height > 0 && size.height <= scene.window.height, `${name} ${lang}`);
+                const { width, height } = media[lang] || media;
+                assert.ok(width > 0 && height > 0, `${name} ${lang}`);
             }
-        } else if (scene.still) {
-            assert.ok(timeline[name].still, name);
-            assert.equal(timeline[name].width, scene.window.width, name);
-            assert.equal(timeline[name].height, scene.window.height, name);
         } else {
-            assert.equal(timeline[name].steps.length, scene.steps.length, name);
+            assert.ok(media.duration > 0 && media.steps.length > 0, name);
         }
     }
 }
@@ -249,67 +238,10 @@ async function testClipPlayback() {
     }
 }
 
-function testTourTargetsExist() {
-    const sources = [
-        "src/modernView.js",
-        "src/liveWatchView.js",
-        "src/webview/sidebar/renderer.js",
-        "src/webview/sidebar/agentControls.js",
-        "src/webview/sidebar/chipView.js",
-        "src/webview/sidebar/memoryView.js",
-        "src/webview/sidebar/peripherals.js",
-        "src/webview/liveWatch/renderer.js",
-        "mockup/shell/index.html",
-        "mockup/shell/shell.js"
-    ].filter((file) => fs.existsSync(path.join(__dirname, "..", file)));
-    const markup = sources.map((file) => fs.readFileSync(path.join(__dirname, "..", file), "utf8")).join("\n");
-    for (const chapter of chapters) {
-        assert.ok(chapter.title.zh && chapter.title.en, chapter.id);
-        assert.ok(chapter.steps.length, chapter.id);
-        for (const step of chapter.steps) {
-            for (const lang of ["zh", "en"]) assert.equal(step[lang].length, 2, chapter.id);
-            if (typeof step.target !== "string") continue;
-            for (const [, id] of step.target.matchAll(/#([A-Za-z][\w-]*)/g)) assert.ok(markup.includes(id), `#${id}`);
-            for (const [, name] of step.target.matchAll(/data-command="([^"]+)"/g))
-                assert.ok(markup.includes(name), name);
-        }
-    }
-}
-
 function testFontsCoverPages() {
     const subset = new Set(fs.readFileSync(covered, "utf8"));
     const missing = [...cjkText()].filter((character) => !subset.has(character));
     assert.deepStrictEqual(missing, [], "run website/capture/fonts.js to rebuild the font subset");
-}
-
-function testDemoReset() {
-    for (const lang of ["en", "zh", "invalid"]) {
-        const markup = demoPage().replace(/<script src="[^\"]+" defer><\/script>/g, "");
-        const view = render(markup, {}, { url: origin + "demo/?lang=" + lang });
-        try {
-            view.window.localStorage.setItem("emberprobe.mock.theme", "dark");
-            for (const file of ["tour-data.js", "demo.js"])
-                view.window.eval(fs.readFileSync(path.join(__dirname, "../website", file), "utf8"));
-            const initial = view.document.getElementById("demo-editor");
-            const selected = lang === "en" ? "en" : "zh";
-            assert.equal(view.document.querySelectorAll(".tour-chapter").length, chapters.length);
-            assert.equal(initial.getAttribute("src"), `editor/?lang=${selected}&theme=light`);
-            assert.equal(view.document.documentElement.lang, content[selected].htmlLang);
-            initial.dataset.testSession = "old-session";
-            const resets = view.document.getElementById("reset-demo");
-            resets.click();
-            const next = view.document.getElementById("demo-editor");
-            assert.notEqual(initial, next, "reset creates a fresh browsing context");
-            assert.equal(initial.isConnected, false);
-            assert.equal(next.src, initial.src);
-            resets.click();
-            assert.notEqual(next, view.document.getElementById("demo-editor"), "reset works repeatedly");
-            assert.equal(view.window.localStorage.getItem("emberprobe.mock.theme"), "dark");
-            view.assertHealthy();
-        } finally {
-            view.close();
-        }
-    }
 }
 
 function testInstallRedirect() {
@@ -383,15 +315,20 @@ function testInstallRedirect() {
 }
 
 async function testServer() {
-    // Serve the tracked sources: directory routing and project-path rules do not need a generated build.
-    const server = createSiteServer(path.join(__dirname, "../mockup/shell"));
+    const directory = fs.mkdtempSync(path.join(require("os").tmpdir(), "emberprobe-site-"));
+    const site = path.join(directory, "site");
+    fs.mkdirSync(site);
+    fs.writeFileSync(path.join(directory, "private.txt"), "outside");
+    fs.writeFileSync(path.join(site, "index.html"), "home");
+    fs.writeFileSync(path.join(site, "clip.mp4"), "0123456789");
+    const server = createSiteServer(site);
     await new Promise((resolve, reject) => {
         server.once("error", reject);
         server.listen(0, "127.0.0.1", resolve);
     });
-    function request(url) {
+    function request(url, headers) {
         return new Promise((resolve, reject) => {
-            http.get({ host: "127.0.0.1", port: server.address().port, path: url }, (response) => {
+            http.get({ host: "127.0.0.1", port: server.address().port, path: url, headers }, (response) => {
                 response.resume();
                 response.on("end", () => resolve({ status: response.statusCode, location: response.headers.location }));
             }).on("error", reject);
@@ -400,12 +337,15 @@ async function testServer() {
     try {
         assert.deepStrictEqual(await request("/"), { status: 302, location: base });
         assert.equal((await request(base + "?lang=en")).status, 200);
-        assert.equal((await request(base + "shell.js")).status, 200);
-        assert.equal((await request("/shell.js")).status, 404);
-        assert.equal((await request(base + "../mock/theme.js")).status, 404);
+        assert.equal((await request(base + "clip.mp4")).status, 200);
+        assert.equal((await request("/clip.mp4")).status, 404);
+        assert.equal((await request(base + "%2e%2e/private.txt")).status, 404);
         assert.equal((await request(base + "%")).status, 400);
+        assert.equal((await request(base + "clip.mp4", { Range: "bytes=2-5" })).status, 206);
+        assert.equal((await request(base + "clip.mp4", { Range: "bytes=10-" })).status, 416);
     } finally {
         await new Promise((resolve) => server.close(resolve));
+        fs.rmSync(directory, { recursive: true, force: true });
     }
 }
 
@@ -420,13 +360,11 @@ async function testServer() {
             assert.strictEqual(formatSiteVersion("1.2.1", text), "1.2.1");
         }
     });
-    scenario("the demo sidebar and the website footer show the same release label in both languages", () => {
+    scenario("the website footer shows the release label in both languages", () => {
         const siteVersion = formatSiteVersion(version);
         for (const lang of ["en", "zh"]) {
-            const sidebar = JSDOM.fragment(buildSidebar(lang));
             const homepage = JSDOM.fragment(home(lang, siteVersion));
-            const label = sidebar.querySelector(".build-version").textContent;
-            assert.strictEqual(label, "v" + siteVersion);
+            const label = "v" + siteVersion;
             assert.strictEqual(homepage.querySelector(".footer p").textContent, "EmberProbe " + label);
         }
     });
@@ -436,9 +374,7 @@ async function testServer() {
         testAgentCapabilities
     );
     await scenario("clip posters and video are lazy, with one active recording", testClipPlayback);
-    scenario("guided tour targets exist in the real pages", testTourTargetsExist);
-    scenario("the font subset covers both pages and the tour", testFontsCoverPages);
-    scenario("demo validates language and resets without changing stored preferences", testDemoReset);
+    scenario("the font subset covers both languages", testFontsCoverPages);
     scenario("install redirect pages launch VS Code on desktop and keep fallbacks", testInstallRedirect);
     await scenario("preview serves project paths and rejects invalid paths", testServer);
     console.log("Website regressions passed");

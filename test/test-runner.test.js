@@ -241,13 +241,13 @@ const {
             [
                 path.join(repoRoot, "test", "auto-detect.test.js"),
                 path.join(repoRoot, "test", "chart-webview.test.js"),
-                path.join(repoRoot, "test", "mockup.test.js")
+                path.join(repoRoot, "test", "website.test.js")
             ],
             priors
         );
         assert.deepStrictEqual(
             ordered.map((file) => path.basename(file)),
-            ["chart-webview.test.js", "auto-detect.test.js", "mockup.test.js"],
+            ["chart-webview.test.js", "auto-detect.test.js", "website.test.js"],
             "scheduleFiles runs measured slow files first"
         );
 

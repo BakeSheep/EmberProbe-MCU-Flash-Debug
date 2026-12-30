@@ -17,7 +17,6 @@ module.exports = [
     {
         ignores: [
             "dist/**",
-            "mockup/dist/**",
             "website/dist/**",
             "node_modules/**",
             ".vscode-test/**",
@@ -27,7 +26,7 @@ module.exports = [
         ]
     },
     {
-        files: ["src/**/*.js", "scripts/**/*.js", "test/**/*.js", "mockup/**/*.js", "website/**/*.js"],
+        files: ["src/**/*.js", "scripts/**/*.js", "test/**/*.js", "website/**/*.js"],
         languageOptions: {
             ecmaVersion: 2022,
             sourceType: "commonjs"
@@ -69,16 +68,6 @@ module.exports = [
         // an `/* exported */` comment.
         files: ["src/webview/**/*.js"],
         languageOptions: { sourceType: "script" }
-    },
-    {
-        // Mock scripts share one global scope per page across files, so only their locals can be checked.
-        files: ["mockup/**/*.js"],
-        rules: {
-            "no-unused-vars": [
-                "error",
-                { vars: "local", args: "none", caughtErrors: "none", ignoreRestSiblings: true, varsIgnorePattern: "^_" }
-            ]
-        }
     },
     {
         files: ["src/**/*.js", "scripts/**/*.js"],
