@@ -308,6 +308,17 @@ const exists = (file) =>
             assert.ok(await exists(path.join(workspace, "user_modifiable", "startup.s")));
         });
 
+        await scenario("Warn and retain all staging areas until CubeMX2 exit is confirmed", async () => {
+            fake.closeResult = false;
+            const start = fake.areas.length;
+            const { warnings } = await generate({});
+            assert.ok(warnings.some((w) => w.startsWith("CUBEMX2_EXIT_UNCONFIRMED")));
+            const retained = fake.areas.slice(start);
+            assert.ok(retained.length);
+            for (const area of retained) assert.ok(await exists(area), area);
+            fake.closeResult = true;
+        });
+
         await scenario("Legacy .ioc projects keep their own flow", async () => {
             const legacyDir = path.join(root, "legacy");
             await fs.mkdir(legacyDir);

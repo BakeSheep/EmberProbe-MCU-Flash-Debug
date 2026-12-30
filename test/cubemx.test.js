@@ -352,19 +352,38 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
         await fs.writeFile(ioc2, '["Project Description"]\n');
         assert.strictEqual(await workspaceIoc(v, ioc2), ioc2);
         await rejects(() => workspaceIoc(v, path.join(project, "app.c")), "INVALID_FILE_TYPE");
-        await fs.rm(ioc2);
+
         assert.strictEqual(state.get("mcu.iocPath"), undefined);
         assert.strictEqual(await ui.detectIoc(), ioc);
-        v.workspace.findFiles = async () => [{ fsPath: ioc }, { fsPath: ioc }];
+        const discoverProject = () => ui.detectIoc({ interactive: false });
+        v.workspace.findFiles = async (glob) => {
+            assert.ok(glob.includes("ioc2"));
+            return [{ fsPath: ioc }, { fsPath: ioc2 }];
+        };
+        assert.strictEqual(await discoverProject(), ioc, "keep an existing selection");
         picked = undefined;
         assert.strictEqual(await ui.detectIoc(), "");
         assert.strictEqual(state.get("mcu.iocPath"), ioc);
         picked = { value: "" };
         await ui.selectIoc();
         assert.strictEqual(state.get("mcu.iocPath"), "");
-        picked = { value: ioc };
+        const pick = v.window.showQuickPick;
+        v.window.showQuickPick = () => assert.fail("background discovery must not prompt");
+        assert.strictEqual(await discoverProject(), "", "ambiguous projects require a user choice");
+        assert.strictEqual(state.get("mcu.iocPath"), "");
+        v.window.showQuickPick = async (items) => items.find((item) => item.value === ioc2);
         await ui.selectIoc();
+        assert.strictEqual(state.get("mcu.iocPath"), ioc2);
+        await state.update("mcu.iocPath", "");
+        v.workspace.findFiles = async () => {
+            await state.update("mcu.iocPath", ioc);
+            return [{ fsPath: ioc2 }];
+        };
+        assert.strictEqual(await discoverProject(), ioc, "manual selection wins while discovery is pending");
         assert.strictEqual(state.get("mcu.iocPath"), ioc);
+        v.window.showQuickPick = pick;
+        v.workspace.findFiles = async () => [{ fsPath: ioc }];
+        await fs.rm(ioc2);
         settings.set("cubemxPath", tool.executable);
         if (process.platform === "win32") {
             assert.strictEqual((await ui.detect()).executable, tool.executable);
@@ -381,7 +400,10 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
             let discovered = cube2Tool;
             let onDiscover = () => {};
             const { CubeMxConfiguration: Configuration } = loadModule("src/services/cubemxConfiguration.js", {
-                "./cubemxEnvironment": { ...require("../src/services/cubemxEnvironment"), discover: async () => tool },
+                "./cubemxEnvironment": {
+                    ...require("../src/services/cubemxEnvironment"),
+                    discover: async () => tool
+                },
                 "./cubemx2Environment": {
                     ...cube2,
                     discover: async (options) => {
