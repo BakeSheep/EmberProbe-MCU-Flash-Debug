@@ -150,6 +150,39 @@ async function createTunedSession({
 }
 
 (async () => {
+    await scenario("CMSIS-DAP speed limits follow the negotiated transport", () => {
+        const {
+            detectCmsisDapBackendFromLog,
+            resolveSamplingSpeedLadder
+        } = require("../src/hardware/probeSpeedPolicy");
+        const probe = "cmsis-dap.cfg";
+        const bulk = [2000, 4000, 8000, 12000];
+        const hid = [2000, 4000];
+        for (const [options, observed, expected] of [
+            [{}, "v2", bulk],
+            [{}, "hid", hid],
+            [{ adapterBackend: "hid" }, "v2", hid],
+            [{ profile: { family: "cmsis-dap", backend: "hid" } }, "v2", hid],
+            [{ adapterBackend: "usb_bulk" }, "hid", bulk],
+            [{ profile: { family: "cmsis-dap", backend: "usb_bulk" } }, "hid", bulk],
+            [{ backendKind: "tcp" }, "hid", []],
+            [{ profile: { kind: "tcp" } }, "v2", []]
+        ]) {
+            assert.deepStrictEqual(resolveSamplingSpeedLadder({ probe, ...options }, observed), expected);
+        }
+        let backend = null;
+        for (const [line, expected] of [
+            ["Using CMSIS-DAPv2 interface 0 with wrong class 255", null],
+            ["Using CMSIS-DAPv2 interface", "v2"],
+            ["Warn : could not claim interface", "v2"],
+            ["Error: could not claim interface", null],
+            ["CMSIS-DAP: Interface Initialised (SWD)", "hid"]
+        ]) {
+            backend = detectCmsisDapBackendFromLog(line, backend);
+            assert.strictEqual(backend, expected, line);
+        }
+    });
+
     await scenario("J-Link stderr clamp stops at hardware ceiling and restores exact OpenOCD clock", async () => {
         const f = await createTunedSession({
             probe: "jlink.cfg",

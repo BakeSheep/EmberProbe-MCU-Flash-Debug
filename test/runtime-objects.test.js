@@ -292,6 +292,35 @@ async function checkReferenceFixture(buffer) {
         assert.strictEqual(row.name, "matrix[1]");
         assert.strictEqual(row.isComposite, true);
     });
+    await scenario("Migrate old reference expansions without renaming real value fields", () => {
+        const types = [
+            scalar,
+            pointer,
+            { kind: "reference", target: 1, byteSize: 4 },
+            { kind: "class", byteSize: 4, fields: [{ name: "value", type: 0, offset: 0 }] },
+            { kind: "reference", target: 3, byteSize: 4 }
+        ];
+        const symbols = [2, 4].map((root, i) => ({
+            name: i ? "box" : "ptr",
+            address: base + 4 * i,
+            size: 4,
+            isReference: true,
+            runtimeLayout: { root, types }
+        }));
+        for (const [name, type, expected] of [
+            ["ptr.value", "u32", "ptr"],
+            ["ptr.value.value", "i32", "ptr.value"],
+            ["box.value", "", "box"],
+            ["box.value", "i32", "box.value"],
+            ["box.value.value", "i32", "box.value"],
+            ["box.invalid.value", "i32", undefined]
+        ]) {
+            const [watch] = normalizeWatchList([{ name, type }], symbols, { migrateLegacyRuntimePaths: true });
+            assert.strictEqual(watch?.name, expected, name);
+        }
+        assert.strictEqual(normalizeWatchList([{ name: "box.value" }], symbols)[0].name, "box.value");
+    });
+
     await scenario("Keep STL pointer reference watches scalar for null and live pointers", async () => {
         const address = base + 1100;
         const data = base + 1140;
