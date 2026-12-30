@@ -1,6 +1,7 @@
 "use strict";
 const { parentPort, workerData, isMainThread } = require("worker_threads");
 const { performance } = require("perf_hooks");
+const { packFrames } = require("./sampling/framePacket");
 const { createWorkerSession } = require("./backends/workerRegistry");
 const { backendError } = require("./backends/contract");
 const { serializeError } = require("./services/errorEnvelope");
@@ -357,7 +358,15 @@ function run(
         queuedBytes = flushed.queuedBytes;
         gap = null;
         waiting = true;
-        port.postMessage({ event: "samples", batch: flushed.batch, state: state() });
+        const transfer = [];
+        for (const entry of flushed.batch) {
+            const packet = packFrames(entry.frames);
+            if (!packet) continue;
+            delete entry.frames;
+            entry.packet = packet;
+            transfer.push(packet.data.buffer, packet.times.buffer);
+        }
+        port.postMessage({ event: "samples", batch: flushed.batch, state: state() }, transfer);
     }
     function clearBacklog() {
         queued = [];
