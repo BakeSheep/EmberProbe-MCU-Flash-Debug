@@ -614,9 +614,31 @@ class SamplingArchive {
         return this.exportPromise;
     }
 
+    // A new drain can take ownership of the queue before a waiter on the last drain resumes.
+    // Wait for the byte boundary observed at entry, and exclude appends even within the same batch.
+    async historyRange({ from, to }, cutoff) {
+        while (this.indexedBytes < cutoff && !this.failed) {
+            const drain = this._ensureDrain();
+            if (!drain) throw codedError("SAMPLING_ARCHIVE_READ_FAILED", "Missing pending archive batch");
+            await drain;
+        }
+        const end = Math.min(this.indexedBytes, cutoff);
+        let start = end,
+            stop = end;
+        for (const block of this.timeIndex) {
+            if (block.offset >= end) break;
+            if (block.tMax >= from && block.tMin <= to) {
+                start = Math.min(start, block.offset);
+                stop = end;
+            } else if (start < end && stop === end) stop = block.offset;
+        }
+        return { path: this.dataPath, start, end: stop, historyTruncated: !!this.failed || this.limitReached };
+    }
+
     async readHistory(scope, params, now, run, context) {
         if (this.reclaiming) await this.reclaiming.catch(() => {});
-        const task = require("./agentHistory").readHistory(this, scope, params, now, run, context);
+        const scan = (query) => run({ ...query, dictionary: this.encoder.dictionary() });
+        const task = require("./agentHistory").readHistory(this, scope, params, now, scan, context);
         this.activeReads.add(task);
         try {
             return await task;

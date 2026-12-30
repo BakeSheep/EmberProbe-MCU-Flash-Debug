@@ -772,6 +772,48 @@ async function testAgentTemporaryXrDap() {
         }
     });
 
+    await scenario(
+        "Abort during a borrowed read without scheduling another wait or finishing successfully",
+        async () => {
+            const Provider = loadProvider({ debug: {}, workspace: {} });
+            const host = Object.create(Provider.prototype);
+            host.readElfSymbols = () => ({
+                elf: {},
+                symbols: [{ name: "tick", address: 0x20000000, size: 4, watchType: "u32" }]
+            });
+            host._elfView.prepareLayouts = async () => {};
+            host._sampling.runtimeReadRanges = () => [];
+            const ops = host._agentOps;
+            ops.clock = new FakeClock();
+            ops.stopReadIfRunning = () => assert.fail("cannot stop a borrowed probe");
+            for (const abortAt of [1, 2]) {
+                let cancel,
+                    reads = 0;
+                ops.withProbe = (handler) =>
+                    handler({
+                        temporary: false,
+                        session: {
+                            readOnce: async () => {
+                                if (++reads === abortAt) cancel();
+                                return [];
+                            }
+                        }
+                    });
+                const result = assert.rejects(
+                    ops.sampleVariables({ variables: ["tick"], count: 2, intervalMs: 60000 }, true, {
+                        onAbort(fn) {
+                            cancel = fn;
+                        }
+                    }),
+                    { code: "AGENT_READ_CANCELLED" }
+                );
+                await ops.clock.advance((abortAt - 1) * 60000);
+                assert.equal(ops.clock.tasks.size, 0);
+                assert.equal(ops._sampleRuns.size, 0);
+                await result;
+            }
+        }
+    );
     await scenario("Stop a variables.sample running on a borrowed connection", async () => {
         const Provider = loadProvider({ debug: {}, workspace: {} });
         const host = Object.create(Provider.prototype);

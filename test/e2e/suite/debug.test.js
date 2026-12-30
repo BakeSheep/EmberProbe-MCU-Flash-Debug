@@ -104,6 +104,8 @@ async function run() {
         await wait(() => provider._debugBridge.paused);
         const inspect = (params) => provider._agentService.call("debug.inspect", params);
         const agentThreads = await inspect({ action: "threads" });
+        const snapshot = await provider._agentService.call("debug.snapshot", { threadId: agentThreads.threads[0].id });
+        assert.match(snapshot.locals.find((variable) => variable.name === "numbers").value, /vector length 205/);
         const agentStack = await inspect({ action: "stack", threadId: agentThreads.threads[0].id });
         const agentScopes = await inspect({ action: "scopes", frame: agentStack.stackFrames[0].frame });
         const locals = agentScopes.scopes.find((scope) => scope.name === "Locals & Arguments");

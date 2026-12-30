@@ -6,7 +6,8 @@ const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const { READ_ONLY_METHODS, OBSERVATION_METHODS } = require("../agent/client");
-const { workspaceOutputPath } = require("../fileIdentity");
+const { workspaceCsvPath } = require("../fileIdentity");
+const { CMAKE_PRESET } = require("../services/preFlashBuild");
 const { MAX_SERVER_COMMANDS: MAX_RTT_CHANNELS } = require("../rttControl");
 const { SETTING_SCHEMAS, AGENT_FORBIDDEN_KEYS } = require("../workspaceSettings");
 const AGENT_CONFIG_SCHEMAS = Object.fromEntries(
@@ -130,7 +131,7 @@ function workspacePath(context, file) {
 
 // Output stays inside the workspace after resolving symlinks.
 function csvOutputPath(context, file) {
-    return workspaceOutputPath(context?.workspace || process.cwd(), file, "outputPath");
+    return workspaceCsvPath(context?.workspace || process.cwd(), file);
 }
 
 // A chart export can reach the archive's 64 MiB cap. Sending that inline would flood the agent's context
@@ -205,7 +206,7 @@ const TOOLS = [
                         "With form approval, launch the IDE configured by EMBERPROBE_EDITOR_PATH on the new project."
                     ),
                     buildPreset: str("Configure and build with this matching preset", {
-                        pattern: "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+                        pattern: CMAKE_PRESET.source
                     }),
                     confirmationId: confirmation.confirmationId
                 },
@@ -462,7 +463,7 @@ const TOOLS = [
         destructive: true,
         inputSchema: object({
             preset: str("Optional matching CMake configure and build preset, e.g. Debug", {
-                pattern: "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+                pattern: CMAKE_PRESET.source
             })
         }),
         request: (args) => ({ method: "project.build", params: args, timeoutMs: 900000 })

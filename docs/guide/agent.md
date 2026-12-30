@@ -152,7 +152,7 @@ EmberProbe 随扩展提供 MCP 服务器，让支持 MCP 的 Agent 客户端直�
 
 ### 选择工程
 
-单工程可以从工程目录直接调用。也可以在任意目录调用 `workspace_list`，用返回的 `workspaceId` 调用 `context_get`，核对完整工程路径、目标、探针、ELF 和会话，再把 `contextId` 传给后续工具。配置、探针、ELF 或会话变化后重新调用 `context_get`。已有标识不能跨客户端使用。
+单工程可以从工程目录直接调用。也可以在任意目录调用 `workspace_list`，用返回的 `workspaceId` 调用 `context_get`，核对完整工程路径、目标、探针、ELF 和会话，再把 `contextId` 传给后续工具。如果 `pending` 为真，`backend` 是当前后端，`requestedBackend` 是等待切换的后端。等切换完成后再核对目标。配置、探针、ELF 或会话变化后重新调用 `context_get`。已有标识不能跨客户端使用。
 
 ### 从空目录开始
 
@@ -221,7 +221,7 @@ Agent 也可以在内置调试器暂停时设置、启停和删除[数据断点]
 | -------------------------------------- | --------------------------------------------------------------------------------------------------- |
 | `BRIDGE_UNAVAILABLE`，提示工作区未启用 | 在侧栏启用 Agent 访问                                                                               |
 | `BRIDGE_UNAVAILABLE`，没有找到窗口     | 确认 EmberProbe 窗口在运行，从工程目录启动客户端，或在启动客户端的环境中设置 `EMBERPROBE_WORKSPACE` |
-| `BRIDGE_AMBIGUOUS`                     | 用 `workspace_list` 与 `context_get` 明确选择窗口，或设置 `EMBERPROBE_BRIDGE_INSTANCE`                             |
+| `BRIDGE_AMBIGUOUS`                     | 用 `workspace_list` 与 `context_get` 选择窗口。若同时指定实例和工作区，工作区必须是该窗口的主文件夹 |
 | 客户端无法启动服务器                   | 打开一次 EmberProbe 窗口；编辑器换过位置时在侧栏升级                                                |
 | 已有同名服务器，CLI 安装失败           | 编辑已有的 `emberprobe` 条目，不要覆盖整个配置文件                                                  |
 | 长操作超时                             | 检查客户端超时：Codex 用 `tool_timeout_sec`（秒），Gemini 和 OpenCode 用 `timeout`（毫秒）          |
@@ -304,7 +304,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
 
 **写回中断，结果显示 `recoveryRequired`**：备份在 `diagnosticsPath` 的 `backup/` 下，可用它恢复。
 
-**`CUBEMX_EXIT_UNCONFIRMED`**：工具没有确认退出，新的生成会被阻止。用 `cubemx.cancel` 重试结束进程。
+**`CUBEMX_EXIT_UNCONFIRMED` 或 `CUBEMX2_EXIT_UNCONFIRMED`** 表示尚未确认工具已退出。独立初始化时，请保留提示中的临时目录，等工具退出并完成清理后再重试。通过 IDE 运行经典 CubeMX 时，可用 `cubemx.cancel` 重试结束进程。
 
 **`CUBEMX2_VERSION_MISMATCH`**：安装工程记录的 CubeMX2 版本。
 

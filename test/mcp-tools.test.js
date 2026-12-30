@@ -468,6 +468,13 @@ const validator = new AjvJsonSchemaValidator();
             const small = { ...metadata, csv: "time,x\n1,2\n" };
             assert.deepStrictEqual(csvTool.result(small, {}, context), small, "a small export stays inline");
 
+            const original = path.join(workspace, "keep.txt");
+            fs.writeFileSync(original, "original");
+            for (const outputPath of ["keep.txt", "keep.txt ", ".csv"]) {
+                assert.throws(() => csvTool.request({ outputPath }, context), { code: "EXPORT_PATH_INVALID" });
+                assert.throws(() => csvTool.result(small, { outputPath }, context), { code: "EXPORT_PATH_INVALID" });
+            }
+            assert.equal(fs.readFileSync(original, "utf8"), "original");
             const written = csvTool.result(small, { outputPath: "exports/run.csv" }, context);
             const output = path.join(workspace, "exports", "run.csv");
             assert.deepStrictEqual(written, { ...metadata, output, bytes: 11 });

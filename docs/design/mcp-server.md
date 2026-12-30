@@ -91,9 +91,9 @@ SDK 和自定义 profile 保持原状。条目使用 `@deepseek-ai/dsh-mcp-clien
 
 每个 EmberProbe 窗口在 `<globalStorage>/agent-bridges/<instanceId>.json` 登记一条记录，权限为 `0o600`。Bridge 运行时记录含端口和 token，未运行时只保留未启用标记。MCP 通过 `src/agent/bridgeLocator.js` 定位。
 
-1. 设置了 `EMBERPROBE_BRIDGE_INSTANCE` 时只使用该实例。与显式 `EMBERPROBE_WORKSPACE` 冲突时拒绝执行。
+1. 设置了 `EMBERPROBE_BRIDGE_INSTANCE` 时只使用该实例。同时指定 `EMBERPROBE_WORKSPACE` 时，规范化路径必须与该实例的主根相同，嵌套工作区和次根都不能借父窗口执行。
 2. 其余请求按显式工作区、全部客户端 `file:` roots、当前目录的顺序解析。一次读取注册表，对每个根取最长匹配，跨窗口冲突或匹配次根时要求重新选择，禁用的子工程不会落到父工程。收到 `roots/list_changed` 后刷新。
-3. `workspace_list` 列出可用且兼容的窗口，最多 64 个，隐藏路径和凭据。用 `context_get(workspaceId)` 合并配置、能力、后端健康以及调试、采样、RTT、RTOS 状态。后续传 `contextId` 时只重读已绑定的登记文件并核验窗口、端口、PID、主根及凭据。服务端每次调用复核目标、探针、ELF 和调试代次，变化时报 `CONTEXT_STALE`。这些标识限本 stdio 实例，最多保留 256 个绑定。无标识的旧调用仍可使用单工程自动定位。
+3. `workspace_list` 列出可用且兼容的窗口，最多 64 个，隐藏路径和凭据。用 `context_get(workspaceId)` 合并配置、能力、后端健康以及调试、采样、RTT、RTOS 状态。后续传 `contextId` 时只重读已绑定的登记文件并核验窗口、端口、PID、主根及凭据。`backend` 表示实际运行的后端，`requestedBackend` 表示设置中的后端。probe-rs 的目标身份包括芯片名与目标描述文件路径。服务端每次调用复核目标、探针、ELF 和调试代次，变化时报 `CONTEXT_STALE`。这些标识限本 stdio 实例，最多保留 256 个绑定。无标识的旧调用仍可使用单工程自动定位。
 4. 同一次工具调用的预检、授权和执行复用同一窗口。绑定本身不授予操作权限。硬件服务保留启动前的目标、文件和租约复核。
 
 两个窗口（例如 VS Code 与 Cursor）打开同一文件夹时返回 `BRIDGE_AMBIGUOUS`，`details.instances` 列出 `hostApp`、`pid`、`startedAt`；用 `EMBERPROBE_BRIDGE_INSTANCE=<instanceId>` 指定实例，EmberProbe 不会自动挑选。找不到时返回 `BRIDGE_UNAVAILABLE`，`details` 中包含 `searchedFrom`、注册表条目数，以及命中了但未启用 Agent 访问的工作区 `bridgeDisabledFor`。协议范围（`protocol` / `minClientProtocol`）与端口、token 同源写入登记，不兼容时返回 `BRIDGE_PROTOCOL_MISMATCH`。
@@ -113,7 +113,7 @@ MCP 固定暴露 `core`、`debug` 和 `cubemx` 的全部工具和工作流提示
 - `readOnlyHint` 由 `agent-client.js` 的 `READ_ONLY_METHODS`（可重试的只读方法）与 `OBSERVATION_METHODS`（不改变状态但可能访问硬件的方法）派生。`flash_program`、写入、CubeMX 生成与 `debug_control` 标记为 `destructiveHint`。`svd_download` 会下载官方 CMSIS-Pack，因此其 `openWorldHint` 为 `true`，其余工具为 `false`。
 - schema 手写在 `src/mcp/tools.js`，全部 `additionalProperties: false`；`probeSerial` 保持字符串原样传递。最终校验仍由 Bridge 完成。
 - 漂移测试（`test/mcp-tools.test.js`）要求每个工具对应现有的 Bridge 路由，每个路由要么被映射，要么列入显式排除清单。
-- `config_get` 返回贡献清单中的全部设置和既有工作区选择。`config_set.values` 从同一清单生成字段，使用省略 `emberprobe.` 的平铺键。Bridge 复验类型、取值及 RTT 搜索范围等运行时约束。机器级工具路径写入用户设置，资源级外部 GDB 设置在多根工作区按 Bridge 主文件夹保存，其余设置写入工作区。修改工具路径、脚本、外部 GDB、RTT 日志文件设置，或保存含 `mode` 的 `rtt.channels` 时，VS Code 会显示具体变更并请求确认。
+- `config_get` 返回贡献清单中的全部设置和既有工作区选择。`config_set.values` 从同一清单生成字段，使用省略 `emberprobe.` 的平铺键。Bridge 复验类型、取值及 RTT 搜索范围等运行时约束。绑定上下文的更新在出队时和用户确认后、首次写入前复核选择。值未变的工作区状态跳过写入。机器级工具路径写入用户设置，资源级外部 GDB 设置在多根工作区按 Bridge 主文件夹保存，其余设置写入工作区。修改工具路径、脚本、外部 GDB、RTT 日志文件设置，或保存含 `mode` 的 `rtt.channels` 时，VS Code 会显示具体变更并请求确认。
 - `flash_program` / `flash_verify` 先在服务器进程内运行与 skill 相同的预检（`flash-common.preflight`）；`ready === false` 时直接返回 `diagnostics` 与 `notes`，不进入确认。已有 24 小时工作区授权时直接执行，并在结果的 `authorization.trustedExpiresAt` 中报告到期时间。
 - `debug_inspect` 的 `frame` 与 `reference` 是 Bridge 在上一次列表中返回的字符串句柄（`stackFrames[].frame`、`scopes[].reference`、`variables[].reference`），不是 DAP 整数；整数在 schema 校验时即被拒绝。句柄在恢复运行、写入、控制台命令或切换会话后失效，需要重新列出。
 - `debug_evaluate` 在已暂停的原生会话中以 DAP `hover` 上下文求值，只接受无副作用的变量路径（全局/局部变量、成员、下标、`*ptr`）；含赋值、`++`/`--` 或函数调用的表达式在到达调试器前以 `DEBUG_EXPRESSION_REJECTED` 拒绝。读取方式与 Variables 视图相同：经指针访问外设地址时同样会读取该地址。返回的 `reference` 是与 `debug_inspect` 共用的句柄。
@@ -152,7 +152,7 @@ MCP 服务器不会因为用户的初始请求就选择 `remember`，也不会�
 
 ## 归档和批量读取
 
-`chart_history_query` 在历史 Worker 中按归档块的时间索引定位，跳过未选列。首次读取只等待正在写和已排队的批次，固定范围末端的字节偏移。后续请求携带 `cursor`，多面板时继续指定相同的 `panelId`。游标绑定归档文件、scope 和清空代次，有效期 5 分钟，每个归档最多保留 64 个。新追加的同时间戳数据不会混入已有分页。归档已满或出错时检查 `historyTruncated`。
+`chart_history_query` 在历史 Worker 中按归档块的时间索引定位，跳过未选列。首次读取在等待写入前固定已写入和已排队数据的字节上限，等索引覆盖该上限后按上限裁剪末块。后续请求携带 `cursor`，多面板时继续指定相同的 `panelId`。游标绑定归档文件、scope 和清空代次，有效期 5 分钟，每个归档最多保留 64 个。新追加的同时间戳数据不会混入已有分页。归档已满或出错时检查 `historyTruncated`。
 
 原始点每页默认 200 行，最多 1000 行或约 32000 个 JSON 字符。每页扫描最多约 16 MiB，按块检查。统计仅覆盖当前页，摘要模式跳过行数限制和原始点回传，仍需检查 `nextCursor`。跨页均值用各页 `count` 加权。数字字符串按原值保留，不参与浮点统计。查询不会触发采样启动、重配置、目标读取或用户面板操作。
 
@@ -164,7 +164,7 @@ MCP 服务器不会因为用户的初始请求就选择 `remember`，也不会�
 
 成功时 `structuredContent` 是 Bridge 的原始结果（数组或标量包在 `result` 中），`content` 是紧凑的 JSON 文本。多数客户端只把 `content` 交给模型，因此文本超过 60000 字符时逐步缩短数组（保留开头若干项）与长字符串，在省略处标注 `… N more items` / `more characters`，并在顶层加 `textTruncated` 说明；文本始终是合法 JSON，`structuredContent` 仍是完整结果。
 
-`variables_export_csv` 带 `outputPath` 时由宿主直接写入工作区内的相对 .csv 文件，临时文件完成后原子改名，Bridge 只返回元数据。旧宿主兼容路径仍可能传输正文，解析链接后的目标也必须位于工作区。结果包含元数据、`output` 绝对路径与 `bytes`。省略 `outputPath` 时，32 KiB 以内的 CSV 内联在 `csv` 中。更大的导出返回 `csvOmitted: true`、`bytes` 与 `nextStep`。
+`variables_export_csv` 带 `outputPath` 时由宿主直接写入工作区内的相对 .csv 文件，临时文件完成后复核目标选择和图表版本，再原子改名，Bridge 只返回元数据。旧宿主兼容路径仍可能传输正文，客户端同样检查 `.csv` 扩展名及解析链接后的工作区边界。结果包含元数据、`output` 绝对路径与 `bytes`。省略 `outputPath` 时，32 KiB 以内的 CSV 内联在 `csv` 中。更大的导出返回 `csvOmitted: true`、`bytes` 与 `nextStep`。
 
 失败时 `isError: true`。`diagnosticForError` 生成 `structuredContent`，其中含错误码、分类、阶段、原因、重试建议和详情。建议使用 MCP 工具名，例如 `debug_start`。`actions: [{ method: "debug.start" }]` 提供对应的机器可读 Bridge 方法。
 

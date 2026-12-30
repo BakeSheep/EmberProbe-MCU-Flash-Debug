@@ -76,24 +76,14 @@ async function readHistory(archive, scope, params, now, run, context) {
     } else {
         const status = archive.status(scope);
         const query = selection(status, params, now);
-        // Wait only for the batch in progress and the one queued at entry, never chase live data.
-        await archive.drainPromise;
-        if (archive.queue.length) await archive._ensureDrain();
-        const index = archive.timeIndex;
-        let first = index.findIndex((b) => b.tMax >= query.from && b.tMin <= query.to);
-        let last = index.length - 1;
-        while (last >= first && last >= 0 && (index[last].tMin > query.to || index[last].tMax < query.from)) last--;
-        const end = index[last + 1]?.offset ?? archive.indexedBytes;
-        const start = first < 0 ? end : index[first].offset;
+        const range = await archive.historyRange(query, status.bytes);
         page = {
             ...query,
             scope,
             generation,
-            start,
-            end,
-            path: archive.dataPath,
+            ...range,
             expires: now + 300000,
-            historyTruncated: !!(status.limitReached || status.error || archive.failed || archive.limitReached)
+            historyTruncated: !!(status.limitReached || status.error || range.historyTruncated)
         };
     }
     const check = () => {
@@ -112,7 +102,7 @@ async function readHistory(archive, scope, params, now, run, context) {
     const off = cancel ? context.onAbort(() => Atomics.store(cancel, 0, 1)) : undefined;
     let result;
     try {
-        result = await run({ ...page, dictionary: archive.encoder.dictionary(), limit, cancel });
+        result = await run({ ...page, limit, cancel });
     } finally {
         off?.();
     }

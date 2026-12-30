@@ -5,6 +5,10 @@ const { spawn } = require("child_process");
 const { leavesDirectory } = require("../fileIdentity");
 const { frontendConfiguration } = require("./frontendSettings");
 
+const CMAKE_PRESET = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+function validCmakePreset(value) {
+    return typeof value === "string" && CMAKE_PRESET.test(value);
+}
 const CMAKE_TOOLS_EXTENSION_ID = "ms-vscode.cmake-tools";
 const MAX_PARENT_SEARCH_DEPTH = 5;
 const CANDIDATE_BUILD_DIRS = Object.freeze([
@@ -245,8 +249,7 @@ async function runPreFlashBuild({ host, vscode, elfPath, context, preset, assert
 
 // Both tool and directory come from the approved IDE or bootstrap plan.
 async function runCmakePreset(cli, preset, assertCurrent) {
-    if (typeof preset !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(preset))
-        throw Object.assign(new Error("Invalid CMake preset"), { code: "INVALID_PARAMS" });
+    if (!validCmakePreset(preset)) throw Object.assign(new Error("Invalid CMake preset"), { code: "INVALID_PARAMS" });
     await runCmakeCliBuild({ ...cli, args: ["--preset", preset] });
     assertCurrent?.();
     await runCmakeCliBuild({ ...cli, args: ["--build", "--preset", preset] });
@@ -254,6 +257,8 @@ async function runCmakePreset(cli, preset, assertCurrent) {
 }
 
 module.exports = {
+    CMAKE_PRESET,
+    validCmakePreset,
     runCmakePreset,
     CMAKE_TOOLS_EXTENSION_ID,
     isBuildBeforeFlashEnabled,

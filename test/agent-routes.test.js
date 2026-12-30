@@ -34,6 +34,70 @@ const { scenario } = require("./helpers/scenario");
         host._elfService.generation--;
         host._debugBridge.stopEpoch++;
         assert.throws(() => routes["debug.status"](args), { code: "CONTEXT_STALE" });
+        const registry = require("../src/backends").createDefaultBackendRegistry(host, { vscode: null });
+        let active = registry.get("probe-rs");
+        host._backendRouter.activeBackend = () => active;
+        Object.assign(config, {
+            backend: "openocd",
+            probeRsChip: "STM32F407VGTx",
+            probeRsTargetDescription: "device.yaml",
+            backendStatus: { backend: "probe-rs", requestedBackend: "openocd", pending: true }
+        });
+        const native = await routes["context.get"]();
+        assert.equal(native.target, config.probeRsChip);
+        assert.equal(native.backend, "probe-rs");
+        assert.equal(native.requestedBackend, "openocd");
+        assert.equal(native.pending, true);
+        const check = () => routes["debug.status"]({ _expectedSelection: native.selection });
+        config.probeRsTargetDescription = "other.yaml";
+        assert.throws(check, { code: "CONTEXT_STALE" });
+        config.probeRsTargetDescription = "device.yaml";
+        active = registry.get("openocd");
+        assert.throws(check, { code: "CONTEXT_STALE" });
+    });
+    await scenario("Revalidate bound updates inside the configuration queue and after host approval", async () => {
+        const { store, vscode, dispose, state } = require("./helpers/service-fixture").createFixture();
+        try {
+            const host = {
+                _configurationStore: store,
+                _configurationSnapshot: async () => store.snapshot(),
+                _connectedProbes: { selection: () => ({ get: () => null }) },
+                _backendRouter: { generation: 0 },
+                _debugBridge: {},
+                _commandContext: () => ({}),
+                _debugControlService: { status: () => ({}) },
+                _sampling: { status: () => ({}) },
+                _rtt: { status: () => ({}) },
+                _rtosViewService: { status: () => ({}) },
+                _probeCoordinator: { snapshot: () => ({}) },
+                _agentPermissions: { isAllowed: () => false }
+            };
+            host._agentOps = new (require("../src/services/agentOperations").AgentOperations)(host, { vscode });
+            const routes = createAgentRoutes(host);
+            const bind = async () => {
+                const { selection } = await routes["context.get"]();
+                return (values) => routes["config.set"]({ values, _expectedSelection: selection });
+            };
+            const update = await bind();
+            await Promise.all([
+                update({ mcu: "new.cfg" }),
+                assert.rejects(update({ elf: "firmware.elf" }), { code: "CONTEXT_STALE" })
+            ]);
+            assert.equal(state.has("elf"), false);
+            vscode.window = {
+                showWarningMessage: async (_message, _options, yes) => {
+                    host._backendRouter.generation++;
+                    return yes;
+                }
+            };
+            await assert.rejects((await bind())({ openocdPath: "tool.exe" }), { code: "CONTEXT_STALE" });
+            await (
+                await bind()
+            )({ elf: "firmware.elf", mcu: "again.cfg" });
+            assert.equal(state.get("mcu"), "again.cfg");
+        } finally {
+            dispose();
+        }
     });
     await scenario("Project concise CubeMX diagnostics and filter RTOS tasks without extra requests", async () => {
         const routes = createAgentRoutes({

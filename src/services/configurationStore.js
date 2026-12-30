@@ -151,14 +151,17 @@ class ConfigurationStore {
             });
     }
 
-    update(values, context) {
-        const pending = (this.updateQueue || Promise.resolve()).then(() => this.commit(values, context));
+    update(values, context, checkSelection = undefined) {
+        const pending = (this.updateQueue || Promise.resolve()).then(() =>
+            this.commit(values, context, checkSelection)
+        );
         // A rejected transaction must not poison the queue for subsequent updates.
         this.updateQueue = pending.catch(() => {});
         return pending;
     }
 
-    async commit(values, context) {
+    async commit(values, context, checkSelection = undefined) {
+        checkSelection?.();
         if (!values || typeof values !== "object" || Array.isArray(values))
             throw Object.assign(new Error("Configuration values must be an object"), { code: "INVALID_CONFIG_VALUE" });
         const cfg = this.vscode.workspace.getConfiguration("emberprobe");
@@ -179,10 +182,12 @@ class ConfigurationStore {
         const state = this.context.workspaceState;
         const addState = (key, value) => {
             const storageKey = this.cacheKeys[STATE_KEYS[key]];
+            const previous = state.get(storageKey);
+            if (isDeepStrictEqual(previous, value)) return;
             operations.push({
                 key,
                 value,
-                previous: state.get(storageKey),
+                previous,
                 read: () => state.get(storageKey),
                 write: (v) => state.update(storageKey, v)
             });
@@ -240,13 +245,17 @@ class ConfigurationStore {
         validateSettingBehavior(settings, workspace, router);
         for (const [key, value] of Object.entries(settings)) addSetting(key, value);
         assertCurrent();
+        checkSelection?.();
         if (!operations.length) return this.snapshot();
         const changes = Object.fromEntries(operations.map(({ key, value }) => [key, value]));
         await this.beforeChange(changes);
         assertCurrent();
+        checkSelection?.();
         await this.confirmSettings(operations);
         await this.beforeChange(changes);
         assertCurrent();
+        // Check immediately before the first write. The transaction itself can change the selection.
+        checkSelection?.();
         if (operations.some(({ read, previous }) => !isDeepStrictEqual(read(), previous)))
             throw Object.assign(new Error("A setting changed before saving"), { code: "CONFIG_UPDATE_STALE" });
         const applied = [];

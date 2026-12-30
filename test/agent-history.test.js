@@ -27,6 +27,46 @@ const { createAgentRoutes } = require("../src/services/agentRoutes");
     const routes = createAgentRoutes(host);
     const query = routes["chart.history.query"];
     try {
+        await scenario("Pin the first page to both pending batches, excluding later appends", async () => {
+            const a = new SamplingArchive({ rootDir: path.join(dir, "pending") });
+            const started = Promise.withResolvers(),
+                release = Promise.withResolvers();
+            try {
+                await a.ready;
+                a.handle = await fs.promises.open(a.dataPath, "a+");
+                const write = a.handle.write.bind(a.handle);
+                a.handle.write = async (...args) => {
+                    started.resolve();
+                    await release.promise;
+                    return write(...args);
+                };
+                const append = (offset) =>
+                    a.appendFrames(
+                        Array.from({ length: 16000 }, (_, i) => ({
+                            timestampMs: 1000,
+                            samples: [{ name: "x", value: offset + i }]
+                        }))
+                    );
+                append(0);
+                await started.promise;
+                append(16000);
+                const read = () =>
+                    a.readHistory("", { variables: ["x"], summaryOnly: true }, 1000, (q) =>
+                        worker.request("agentHistory", [q])
+                    );
+                const pending = read();
+                a.append([{ name: "x", value: 32000 }], 1000);
+                release.resolve();
+                const page = await pending;
+                assert.equal(page.rows, 32000);
+                assert.equal(page.summary[0].last, 31999);
+                assert.equal(page.historyTruncated, false);
+                assert.equal((await read()).rows, 32001);
+            } finally {
+                release.resolve();
+                await a.dispose();
+            }
+        });
         await scenario("FFT returns peak metadata without transferring spectra or touching sampling", async () => {
             host._historyFeed = { flushAppend: () => {} };
             await worker.request("configure", ["chart", [{ name: "sine", type: "f32" }]]);
@@ -185,6 +225,51 @@ const { createAgentRoutes } = require("../src/services/agentRoutes");
             assert.equal((await csv({ boundedInline: true })).csvOmitted, true);
             await assert.rejects(csv({ outputPath: "../out.csv" }), { code: "PATH_OUTSIDE_WORKSPACE" });
             await assert.rejects(csv({ outputPath: "secret.json" }), { code: "EXPORT_PATH_INVALID" });
+        });
+        await scenario("Reject stale CSV reads before returning data or replacing a file", async () => {
+            const destination = path.join(dir, "keep.csv");
+            fs.writeFileSync(destination, "original");
+            Object.assign(host, {
+                _configurationStore: { snapshot: () => ({ mcu: "a.cfg" }) },
+                _configurationSnapshot: async () => ({ mcu: "a.cfg" }),
+                _connectedProbes: { selection: () => ({ get: () => null }) },
+                _backendRouter: { generation: 1 },
+                _debugBridge: {},
+                _commandContext: () => ({}),
+                _debugControlService: { status: () => ({}) },
+                _rtt: { status: () => ({}) },
+                _rtosViewService: { status: () => ({}) },
+                _probeCoordinator: { snapshot: () => ({}) },
+                _agentPermissions: { isAllowed: () => false }
+            });
+            host._sampling.status = () => ({});
+            const inline = await routes["context.get"]();
+            const read = routes["variables.exportCsv"]({ boundedInline: true, _expectedSelection: inline.selection });
+            host._backendRouter.generation++;
+            await assert.rejects(read, { code: "CONTEXT_STALE" });
+
+            const { selection } = await routes["context.get"]();
+            const publish = archive.exportCsv.bind(archive);
+            archive.exportCsv = (request) =>
+                publish({
+                    ...request,
+                    beforePublish(rows) {
+                        host._backendRouter.generation++;
+                        request.beforePublish(rows);
+                    }
+                });
+            try {
+                await assert.rejects(
+                    routes["variables.exportCsv"]({ outputPath: "keep.csv", _expectedSelection: selection }),
+                    { code: "CONTEXT_STALE" }
+                );
+                assert.equal(fs.readFileSync(destination, "utf8"), "original");
+            } finally {
+                delete archive.exportCsv;
+            }
+            const pending = routes["variables.exportCsv"]({ boundedInline: true });
+            entry.historyRevision = 1;
+            await assert.rejects(pending, { code: "HISTORY_CURSOR_STALE" });
         });
         await scenario("Read an archive-only capture without a panel and invalidate a cursor on clear", async () => {
             host._focusedLivePanel = () => null;

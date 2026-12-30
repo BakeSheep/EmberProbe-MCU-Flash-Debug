@@ -31,7 +31,15 @@ const { diagnosticForError } = require("../src/agent/client");
                 case "stackTrace":
                     return { stackFrames: [{ id: 0, name: "app::Worker::run", line: 42 }], totalFrames: 1 };
                 case "scopes":
-                    return { scopes: [{ name: "Locals", variablesReference: 10, expensive: false }] };
+                    return require("../src/debug/session").EmberDebugSession.prototype.handle.call(
+                        {
+                            reference: () => ({ file: "main.c" }),
+                            handleFor: ({ scopeKind }) =>
+                                ({ locals: 10, globals: 11, statics: 12, registers: 13 })[scopeKind]
+                        },
+                        command,
+                        params
+                    );
                 case "variables":
                     return {
                         variables: [

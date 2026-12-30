@@ -866,6 +866,7 @@ const DRIVER_SETUP_METHODS = new Set([
 
 // Queries that confirm the real outcome after a state-changing call times out; unlisted methods get a generic hint.
 const STATUS_QUERY_FOR = {
+    "project.build": "build.status",
     "rtt.start": "rtt.status",
     "rtt.stop": "rtt.status",
     "rtt.configure": "rtt.status",
@@ -903,7 +904,10 @@ function isReadOnlyMethod(method) {
 
 // RTOS snapshots and paused-object inspection are only provided by the native emberprobe debugger.
 function requiresNativeSession(operation) {
-    return typeof operation === "string" && (operation.startsWith("rtos.") || operation === "debug.inspect");
+    return (
+        typeof operation === "string" &&
+        (operation.startsWith("rtos.") || ["debug.inspect", "debug.snapshot"].includes(operation))
+    );
 }
 
 // Diagnostic placeholders render tool and parameter names and attach the corresponding Bridge actions.

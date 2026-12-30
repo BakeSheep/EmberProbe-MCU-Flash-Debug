@@ -95,6 +95,9 @@ module.exports = async function projectFlow({ base, connect, startBridge, IOC, e
                 const waiting = await client.callTool({ name: "context_get", arguments: { workspaceId } });
                 assert.equal(waiting.structuredContent.error.code, "BRIDGE_UNAVAILABLE");
                 let selection = "new";
+                const clock = new (require("./fake-clock").FakeClock)();
+                clock.time = Date.UTC(2099, 0, 1);
+                let expiresAt;
                 bridge = await startBridge(directory, {
                     "context.get": () => ({ selection }),
                     "project.build": () => {
@@ -118,6 +121,7 @@ module.exports = async function projectFlow({ base, connect, startBridge, IOC, e
                     "flash.authorize": (p) => ({
                         confirmationRequired: true,
                         confirmationId: "once-1",
+                        expiresAt,
                         elfSha256: p.elfSha256
                     }),
                     "flash.execute": (p) => {
@@ -147,7 +151,10 @@ module.exports = async function projectFlow({ base, connect, startBridge, IOC, e
                 assert.equal((await call("flash_program", { contextId })).verified, true);
                 assert.equal(elicitations.length, 2);
                 assert.equal((await call("debug_start", { attach: true, contextId })).attached, true);
-                const chat = await connect({ factory: createServer, env: { EMBERPROBE_WORKSPACE: directory } });
+                const chat = await connect({
+                    factory: (options) => createServer({ ...options, clock }),
+                    env: { EMBERPROBE_WORKSPACE: directory }
+                });
                 try {
                     const { contextId } = (await chat.client.callTool({ name: "context_get", arguments: {} }))
                         .structuredContent;
@@ -166,6 +173,21 @@ module.exports = async function projectFlow({ base, connect, startBridge, IOC, e
                         "FLASH_CONFIRMATION_INVALID"
                     );
                     assert.equal(bridge.calls.filter((c) => c.method === "flash.execute").length, executed);
+                    await scenario(
+                        "Bound preflights expire at the earlier of the host deadline and five minutes",
+                        async () => {
+                            for (const deadline of [600000, 1500]) {
+                                expiresAt = new Date(clock.now() + deadline).toISOString();
+                                await program();
+                                await clock.advance(Math.min(deadline, 300000));
+                                assert.equal(
+                                    (await program({ confirmationId })).structuredContent.error.code,
+                                    "FLASH_CONFIRMATION_INVALID"
+                                );
+                            }
+                            assert.equal(bridge.calls.filter((c) => c.method === "flash.execute").length, executed);
+                        }
+                    );
                 } finally {
                     await chat.client.close();
                 }

@@ -146,6 +146,7 @@ class CubeMxService {
         this.options = options;
         this.authorization = new CubeMxAuthorization(options.storage, { fullAccess: options.fullAccess });
         this.jobs = new Map();
+        this.stageExits = new Map();
         this.activeExecutions = new Map();
         this.recordFailures = new Map();
         this.store = new CubeMxOperationStore(options.storageDir || options.storage?.storageUri?.fsPath);
@@ -468,6 +469,13 @@ class CubeMxService {
         job.exitConfirmation = exited;
         job.retryStop = retryStop;
     }
+    _releaseStage(stage) {
+        const exit = this.stageExits.get(stage);
+        this.stageExits.delete(stage);
+        const cleanup = () => fs.rm(stage, { recursive: true, force: true }).catch(() => {});
+        if (!exit) return cleanup();
+        void exit.then(cleanup).catch(() => {});
+    }
     _finishJob(root, operationId, stage) {
         const job = this.jobs.get(root);
         const cleanup = async () => {
@@ -475,8 +483,12 @@ class CubeMxService {
             if (this.jobs.get(root) === job) this.jobs.delete(root);
             this.activeExecutions.delete(operationId);
         };
-        if (job?.exitConfirmation) {
-            void job.exitConfirmation.then(cleanup).catch(() => {});
+        const exit = job?.exitConfirmation ?? this.stageExits.get(stage);
+        this.stageExits.delete(stage);
+        if (exit) {
+            const released = exit.then(cleanup);
+            this.options.onExitUnconfirmed?.(released);
+            void released.catch(() => {});
             return Promise.resolve();
         }
         return cleanup();

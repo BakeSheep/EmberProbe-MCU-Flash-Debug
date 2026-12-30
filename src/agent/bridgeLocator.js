@@ -259,7 +259,7 @@ function resolveWorkspace(roots, options = {}) {
     const requested = options.instance || options.env?.EMBERPROBE_BRIDGE_INSTANCE;
     if (requested) {
         const located = locate(roots[0], { ...options, entries, instance: requested });
-        if (options.explicit && !isWithin(canonicalPath(located.primaryWorkspace), canonicalPath(roots[0])))
+        if (options.explicit && canonicalPath(located.primaryWorkspace) !== canonicalPath(roots[0]))
             throw bridgeError("BRIDGE_AMBIGUOUS", "Explicit workspace and window disagree");
         return located;
     }

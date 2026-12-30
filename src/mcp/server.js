@@ -3,6 +3,7 @@
 // confirmation interactions and converts results and diagnostics. Authentication, confirmation ID checks, input
 // validation and hardware locking stay in the extension process.
 const fs = require("fs");
+const { SYSTEM_CLOCK } = require("../samplingClock");
 const path = require("path");
 const { fileURLToPath } = require("url");
 const { Server } = require("@modelcontextprotocol/sdk/server/index.js");
@@ -63,11 +64,36 @@ function rootPath(uri) {
     }
 }
 
+// The Bridge is request/response only, so progress notifications with just the elapsed time are sent at a fixed
+// interval while waiting, so the client does not consider the call stalled.
+async function withProgress(extra, work, clock, interval = 5000) {
+    const progressToken = extra?._meta?.progressToken;
+    if (progressToken === undefined) return work();
+    const started = clock.now();
+    const notify = () => {
+        const seconds = Math.round((clock.now() - started) / 1000);
+        extra
+            .sendNotification({
+                method: "notifications/progress",
+                params: { progressToken, progress: seconds, message: `Waiting for EmberProbe (${seconds}s)` }
+            })
+            .catch(() => {});
+        timer = clock.schedule(notify, interval);
+    };
+    let timer = clock.schedule(notify, interval);
+    try {
+        return await work();
+    } finally {
+        clock.cancel(timer);
+    }
+}
+
 /**
- * @param {{ env?: NodeJS.ProcessEnv, cwd?: string, call?: typeof callVia, progressIntervalMs?: number, registryDir?: string }} [options]
+ * @param {{ env?: NodeJS.ProcessEnv, cwd?: string, call?: typeof callVia, progressIntervalMs?: number, registryDir?: string, clock?: typeof SYSTEM_CLOCK }} [options]
  */
 function createServer(options = {}) {
     const env = options.env || process.env;
+    const clock = options.clock || SYSTEM_CLOCK;
     const bridgeCall = options.call || callVia;
     const enabled = tools.TOOLS;
     const enabledPrompts = prompts.PROMPTS;
@@ -119,7 +145,9 @@ function createServer(options = {}) {
     async function approve(result, extra) {
         if (!server.getClientCapabilities()?.elicitation) return null;
         const expires = Date.parse(result.expiresAt || "");
-        const timeout = Number.isFinite(expires) ? Math.max(30000, Math.min(15 * 60000, expires - Date.now())) : 300000;
+        const timeout = Number.isFinite(expires)
+            ? Math.max(30000, Math.min(15 * 60000, expires - clock.now()))
+            : 300000;
         try {
             return await confirm.elicit(server, result, { signal: extra.signal, timeout });
         } catch (error) {
@@ -174,7 +202,7 @@ function createServer(options = {}) {
             if (
                 pending.operation !== tool.operation ||
                 pending.options !== JSON.stringify(options) ||
-                pending.expires <= Date.now()
+                pending.expires <= clock.now()
             )
                 throw Object.assign(new Error("Flash inputs changed or approval expired"), {
                     code: "FLASH_CONFIRMATION_INVALID"
@@ -217,14 +245,16 @@ function createServer(options = {}) {
         if (!authorization?.confirmationRequired) return results.success({ preflight: plan, authorization });
         const approval = await approve({ ...identity, ...authorization }, extra);
         if (!approval) {
-            if (binding?.selection && authorization.confirmationId)
+            if (binding?.selection && authorization.confirmationId) {
+                const expires = Date.parse(authorization.expiresAt);
                 binding.pendingFlash = {
                     id: authorization.confirmationId,
                     operation: tool.operation,
                     options: JSON.stringify(options),
                     plan,
-                    expires: Math.min(Date.now() + 300000, Date.parse(authorization.expiresAt) || Infinity)
+                    expires: Math.min(clock.now() + 300000, Number.isFinite(expires) ? expires : Infinity)
                 };
+            }
             return results.success(confirm.pending({ preflight: plan, ...authorization }));
         }
         return execute(program ? approval : { confirmationId: approval.confirmationId });
@@ -332,28 +362,6 @@ function createServer(options = {}) {
         }
     }
 
-    // The Bridge is request/response only, so progress notifications with just the elapsed time are sent at a fixed
-    // interval while waiting, so the client does not consider the call stalled.
-    async function withProgress(extra, work) {
-        const progressToken = extra?._meta?.progressToken;
-        if (progressToken === undefined) return work();
-        const started = Date.now();
-        const timer = setInterval(() => {
-            const seconds = Math.round((Date.now() - started) / 1000);
-            extra
-                .sendNotification({
-                    method: "notifications/progress",
-                    params: { progressToken, progress: seconds, message: `Waiting for EmberProbe (${seconds}s)` }
-                })
-                .catch(() => {});
-        }, options.progressIntervalMs || 5000);
-        try {
-            return await work();
-        } finally {
-            clearInterval(timer);
-        }
-    }
-
     server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: enabled.map(tools.listing) }));
     server.setRequestHandler(ListPromptsRequestSchema, () => ({ prompts: enabledPrompts.map(prompts.listing) }));
     server.setRequestHandler(GetPromptRequestSchema, (request) => {
@@ -379,7 +387,7 @@ function createServer(options = {}) {
                 }),
                 tool.methods.at(-1)
             );
-        return withProgress(extra, () => run(tool, args, extra));
+        return withProgress(extra, () => run(tool, args, extra), clock, options.progressIntervalMs);
     });
     return server;
 }

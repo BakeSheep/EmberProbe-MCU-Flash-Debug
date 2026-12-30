@@ -150,6 +150,39 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
             await fs.writeFile(path.join(dir, "Core/Src/main.c"), "int main(void){return 0;}");
             return fakeRun(tool, dir, name);
         };
+        await scenario("Retain a standalone CubeMX job and its stage until late process exit", async () => {
+            const directory = path.join(root, "pending-classic");
+            const exit = Promise.withResolvers();
+            let stage;
+            const init = require("../src/mcp/projectBootstrap").projectInitializer({
+                platform: "win32",
+                installation: async () => tool,
+                run: async (_tool, dir, _name, options) => {
+                    stage = dir;
+                    options.onExitUnconfirmed(exit.promise, () => {});
+                    throw Object.assign(new Error("still running"), { code: "CUBEMX_EXIT_UNCONFIRMED" });
+                }
+            });
+            const request = () =>
+                init(
+                    { directory, name: "demo", content },
+                    { EMBERPROBE_CUBEMX_PATH: tool.executable },
+                    async () => true,
+                    {}
+                );
+            let temp;
+            try {
+                await assert.rejects(request(), (e) => {
+                    temp = e.details?.stagePath;
+                    return e.code === "CUBEMX_EXIT_UNCONFIRMED" && !!temp;
+                });
+                assert.ok((await fs.stat(stage)).isDirectory());
+                await assert.rejects(request(), { code: "CUBEMX_BUSY" });
+            } finally {
+                exit.resolve();
+            }
+            await waitFor(() => !require("fs").existsSync(temp), "standalone CubeMX retained its stage after exit");
+        });
         await scenario("Generate a classic CMake project in an approved empty directory without IDE", async () => {
             const directory = path.join(root, "empty");
             await fs.mkdir(directory);

@@ -148,6 +148,55 @@ const exists = (file) =>
                 await assert.rejects(request(approved), { code: "PROJECT_NOT_EMPTY" });
             }
         );
+        await scenario(
+            "Keep standalone CubeMX2 creation and generation private while exit is unconfirmed",
+            async () => {
+                for (const pending of [1, 2]) {
+                    const fake = fakeCubeMx2(root);
+                    const exit = Promise.withResolvers();
+                    const initialize = require("../src/mcp/projectBootstrap").projectInitializer({
+                        platform: "linux",
+                        cubemx2: {
+                            installation: async () => ({ version: "1.2.0", executable: fixture }),
+                            applicationBundle: async () => ({ version: "1.2.0" }),
+                            startBackend: async (...args) => {
+                                const backend = await fake.startBackend(...args);
+                                if (fake.started === pending)
+                                    return { ...backend, exit: exit.promise, close: async () => false };
+                                return backend;
+                            }
+                        }
+                    });
+                    const directory = path.join(root, "pending-" + pending);
+                    const request = () =>
+                        initialize(
+                            { directory, cpn: "STM32C593RET6", name: "c593" },
+                            { EMBERPROBE_CUBEMX2_PATH: fixture },
+                            async () => true,
+                            {}
+                        );
+                    let temp;
+                    try {
+                        await assert.rejects(request(), (e) => {
+                            temp = e.details?.stagePath;
+                            return e.code === "CUBEMX2_EXIT_UNCONFIRMED" && !!temp;
+                        });
+                        assert.equal(await exists(directory), false);
+                        assert.equal(await exists(temp), true);
+                        if (pending === 2) assert.ok(fake.areas.length);
+                        for (const area of fake.areas) assert.equal(await exists(area), true);
+                        await assert.rejects(request(), { code: "CUBEMX_BUSY" });
+                    } finally {
+                        exit.resolve();
+                    }
+                    await require("./helpers/wait").waitFor(
+                        () => !require("fs").existsSync(temp),
+                        "delayed backend exit did not release stage"
+                    );
+                    for (const area of fake.areas) assert.equal(await exists(area), false);
+                }
+            }
+        );
         const workspace = path.join(root, "workspace");
         await fs.mkdir(workspace);
         const iocPath = path.join(workspace, "c593.ioc2");

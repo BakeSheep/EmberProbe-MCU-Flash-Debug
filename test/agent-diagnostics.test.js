@@ -171,6 +171,13 @@ function unpatchDescriptor() {
 
         // State-changing timeout: unknown result, never claimed cancelled, never resent automatically, with a hint to
         // query the actual state
+        await scenario("Build timeouts and paused snapshots point to the correct recovery actions", () => {
+            const build = diagnosticForError({ code: "BRIDGE_TIMEOUT" }, { operation: "project.build" });
+            assert.equal(build.error.details.resultUnknown, true);
+            assert.deepEqual(build.error.actions, [{ method: "build.status" }]);
+            const snapshot = diagnosticForError({ code: "DEBUG_SESSION_NOT_ACTIVE" }, { operation: "debug.snapshot" });
+            assert.deepEqual(snapshot.error.actions, [{ method: "debug.start" }]);
+        });
         const stateChangeDiag = diagnosticForError(timeoutError, { operation: "config.set" });
         assert.strictEqual(stateChangeDiag.error.details.resultUnknown, true);
         assert.strictEqual(

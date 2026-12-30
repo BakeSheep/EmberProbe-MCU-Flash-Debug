@@ -248,6 +248,49 @@ function createVscodeStub({
         vscode.workspace.isTrusted = false;
         await assert.rejects(ops.buildProject({}), { code: "BUILD_WORKSPACE_REQUIRED" });
     });
+    await scenario("Refuse replacement of the approved IDE folder before save or between preset stages", async () => {
+        const fs = require("fs"),
+            os = require("os");
+        const { loadModule } = require("./helpers/load-module");
+        const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "build-identity-")));
+        try {
+            for (const duringPrompt of [true, false]) {
+                const root = path.join(base, String(duringPrompt));
+                fs.mkdirSync(root);
+                const replace = () => {
+                    fs.renameSync(root, root + "-old");
+                    fs.mkdirSync(root);
+                };
+                const { vscode, events } = createVscodeStub({ workspaceFolders: [{ uri: { fsPath: root } }] });
+                vscode.window = {
+                    showWarningMessage: async (_msg, _opts, yes) => {
+                        if (duringPrompt) replace();
+                        return yes;
+                    }
+                };
+                const { calls, spawnFn } = createFakeSpawn();
+                const host = { _configurationStore: { snapshot: () => ({}) }, _t: (k) => k };
+                const stub = loadModule("src/services/preFlashBuild.js", {
+                    child_process: {
+                        spawn(...args) {
+                            replace();
+                            return spawnFn(...args);
+                        }
+                    }
+                });
+                const BoundOps = loadModule("src/services/agentOperations.js", {
+                    "./preFlashBuild": stub
+                }).AgentOperations;
+                await assert.rejects(new BoundOps(host, { vscode }).buildProject({ preset: "Debug" }), {
+                    code: "CONTEXT_STALE"
+                });
+                assert.equal(calls.length, duringPrompt ? 0 : 1);
+                if (duringPrompt) assert.deepEqual(events, []);
+            }
+        } finally {
+            fs.rmSync(base, { recursive: true, force: true });
+        }
+    });
     await scenario("CLI fallback only builds in the most specific workspace containing the ELF", async () => {
         const parent = path.resolve("projects");
         const selected = path.join(parent, "device");

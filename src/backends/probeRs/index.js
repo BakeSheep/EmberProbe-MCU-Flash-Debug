@@ -25,6 +25,7 @@ const { writeConnectionIdentity } = require("../../writeAuthorization");
 const { elfImages, cubeMxChipModels, matchingProbeRsChips } = require("../../autoDetect");
 const { chooseElf } = require("../../hardware/targetDetection");
 const { DEFAULT_CONFIGS } = require("../../hardware/probeChoice");
+const { normalizeNativeFlashChip } = require("../../hardware/native-flash-options");
 const { prepareProbeRsDeploymentIdentity } = require("./deployment");
 
 const nativeRttHelperRequired = () =>
@@ -278,6 +279,13 @@ function createProbeRsBackend(host, { vscode }) {
     return {
         id: "probe-rs",
         displayName: "probe-rs",
+        agentTarget(settings) {
+            const targetDescription = settings.probeRsTargetDescription || "";
+            return {
+                target: normalizeNativeFlashChip(settings.probeRsChip, Boolean(targetDescription)),
+                targetDescription
+            };
+        },
         autoDetectDescriptionKey: "sb.autoDetectProbeRsDesc",
         activationMode: "workspace-selected",
         usesOpenOcdEnvironment: false,

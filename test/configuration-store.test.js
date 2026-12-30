@@ -271,6 +271,19 @@ scenario("Native sampling remains opt-in", () => {
         assert.deepStrictEqual(await provider._configurationSnapshot(), { svd: "" });
     });
 
+    await scenario("Skip equal normalized workspace state without invalidating the selection", async () => {
+        const f = createFixture();
+        try {
+            const values = { elf: "firmware.elf", mcu: "same.cfg", debugger: "debug.cfg" };
+            await f.store.update(values);
+            f.store.beforeChange = () => assert.fail("unchanged connection");
+            f.context.workspaceState.update = () => assert.fail("unchanged state");
+            await f.store.update({ ...values, elf: f.elf });
+            assert.equal(f.changed, 1);
+        } finally {
+            f.dispose();
+        }
+    });
     await scenario("Roll back failed configuration updates and serialize settings writes", async () => {
         const fixture = createFixture();
         const original = fixture.context.workspaceState.update;

@@ -8,7 +8,7 @@ const { hash, snapshot, assertOutsideLinks, fileDiff, materialize } = require(".
 const { atomicWriteJson } = require("./cubemxOperations");
 const project2 = require("./cubemx2Project");
 const { operationList } = require("./cubemx2Commands");
-const { startBackend, removeWorkingArea } = require("./cubemx2Backend");
+const { startBackend, closeBackend, removeWorkingArea } = require("./cubemx2Backend");
 
 const GENERATION_TIMEOUT_MS = 600000;
 const COMMAND_TIMEOUT_MS = 120000;
@@ -165,11 +165,16 @@ class CubeMx2Generator {
      */
     async _withBackend(bundle, stage, logPath, signal, fn) {
         const areas = [];
+        const cleanupAreas = async () => {
+            for (const [reported, id] of areas) await removeWorkingArea(reported, id).catch(() => false);
+        };
+        const retain = (exit) => this.service.stageExits.set(stage, exit.then(cleanupAreas));
         const backend = await (this.options.startBackend || startBackend)(bundle, {
             userDataDir: path.join(stage, "backend-user-data"),
             logPath,
             signal,
-            platform: this.service.options.platform
+            platform: this.service.options.platform,
+            onExitUnconfirmed: retain
         });
         const open = async (staged) => {
             const projects = await backend.run(["project", "get-sw-project-list"], {
@@ -186,10 +191,9 @@ class CubeMx2Generator {
         try {
             result = await fn(backend, open);
         } finally {
-            exitConfirmed = await backend.close().catch(() => false);
+            exitConfirmed = await closeBackend(backend, retain);
             // A backend that may still run keeps its working areas; they are removed only after a confirmed exit.
-            if (exitConfirmed)
-                for (const [reported, id] of areas) await removeWorkingArea(reported, id).catch(() => false);
+            if (exitConfirmed) await cleanupAreas();
         }
         return { result, exitConfirmed };
     }
@@ -321,7 +325,7 @@ class CubeMx2Generator {
             project2.parseIoc2(content);
             return { ...result, content };
         } finally {
-            await fs.rm(stage, { recursive: true, force: true }).catch(() => {});
+            await this.service._releaseStage(stage);
         }
     }
 
@@ -367,7 +371,7 @@ class CubeMx2Generator {
                 );
                 return { generator: "cubemx2", ioc: project.ioc, results: result };
             } finally {
-                await fs.rm(stage, { recursive: true, force: true }).catch(() => {});
+                await this.service._releaseStage(stage);
             }
         });
     }

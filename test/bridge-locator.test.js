@@ -77,6 +77,20 @@ function startServer(reply = (method) => ({ method })) {
         const nested = folder("work", "project", "firmware", "src");
         const library = folder("libs", "hal");
 
+        await scenario("A pinned window cannot take an explicitly selected nested project", () => {
+            clearRegistries();
+            const parent = writeEntry(registry, { workspaceFolders: [project, nested] });
+            const options = { instance: parent.instanceId, explicit: true };
+            assert.equal(locator.resolveWorkspace([project], options).instanceId, parent.instanceId);
+            assert.throws(() => locator.resolveWorkspace([nested], options), { code: "BRIDGE_AMBIGUOUS" });
+            writeEntry(registry, { workspaceFolders: [nested], token: "", agentAccess: "disabled" });
+            assert.throws(() => locator.resolveWorkspace([nested], options), { code: "BRIDGE_AMBIGUOUS" });
+            assert.equal(
+                locator.resolveWorkspace([nested], { ...options, explicit: false }).instanceId,
+                parent.instanceId
+            );
+        });
+
         await scenario("Pick the registry entry with the longest matching workspace folder", () => {
             clearRegistries();
             writeEntry(registry, { workspaceFolders: [path.join(root, "work")], port: 1001 });

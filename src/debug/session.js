@@ -1403,6 +1403,7 @@ class EmberDebugSession extends DebugSession {
                     ].map(([name, scopeKind, expensive]) => ({
                         name,
                         expensive,
+                        ...(scopeKind === "locals" ? { presentationHint: "locals" } : {}),
                         variablesReference: this.handleFor({ kind: "scope", scopeKind, frame, frameId: args.frameId })
                     }))
                 };

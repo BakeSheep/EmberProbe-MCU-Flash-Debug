@@ -26,6 +26,18 @@ const FEATURES = {
     "rtos.snapshot": "rtos"
 };
 
+function targetIdentity(host, config) {
+    const active = host._backendRouter.activeBackend?.();
+    const backend = active?.id ?? config.backendStatus?.backend ?? config.backend;
+    const requestedBackend = config.backendStatus?.requestedBackend ?? config.backend;
+    return {
+        backend,
+        requestedBackend,
+        pending: backend !== requestedBackend,
+        ...(active?.agentTarget?.(config) ?? { target: config.mcu })
+    };
+}
+
 function selection(host) {
     const config = host._configurationStore.snapshot();
     const probe = host._connectedProbes.selection().get();
@@ -39,7 +51,7 @@ function selection(host) {
     return createHash("sha256")
         .update(
             JSON.stringify([
-                config.backend,
+                targetIdentity(host, config),
                 config.elf,
                 host._elfService?.generation,
                 config.debugger,
@@ -71,8 +83,7 @@ async function readContext(host, routes, rtt) {
         throw Object.assign(new Error("Target changed during lookup"), { code: "CONTEXT_STALE" });
     return {
         selection: initial,
-        backend: config.backend,
-        target: config.mcu,
+        ...targetIdentity(host, config),
         elf: config.elf,
         probe: config.selectedProbe || null,
         capabilities: config.backendStatus?.capabilities,
@@ -266,7 +277,8 @@ function createAgentRoutes(host, probes = listProbes) {
             }
             return host._openOcdStatusService.checkEnvironment(false);
         },
-        "config.set": (params, context) => host._agentOps.setConfiguration(params.values || {}, context),
+        "config.set": (params, context, checkSelection) =>
+            host._agentOps.setConfiguration(params.values || {}, context, checkSelection),
         "cubemx.detect": async () => {
             // Both generators are reported; the selected project file decides which one runs.
             const cubemx2 = await host._cubemxConfiguration.detect("cubemx2");
@@ -311,7 +323,8 @@ function createAgentRoutes(host, probes = listProbes) {
         "chart.history.status": (params) => host._agentOps.historyStatus(params || {}),
         "chart.history.clear": (params) => host._agentOps.clearHistory(params || {}),
         "variables.list": (params) => host._agentOps.listVariables(params || {}),
-        "variables.exportCsv": (params) => host._agentOps.exportCsv(params || {}),
+        "variables.exportCsv": (params, _context, checkSelection) =>
+            host._agentOps.exportCsv(params || {}, checkSelection),
         "variables.read": (params) => host._agentOps.readVariables(params),
         "variables.sample": (params, context) => host._agentOps.sampleVariables(params, true, context),
         "sampling.status": (params) => host._agentOps.controlSampling("status", params),
@@ -402,7 +415,7 @@ function createAgentRoutes(host, probes = listProbes) {
                     });
             };
             assertCurrent();
-            const result = method === "project.build" ? handle(args, context, assertCurrent) : handle(args, context);
+            const result = handle(args, context, assertCurrent);
             // A read may span a target switch. Writes can themselves change the selection.
             if (OBSERVATION_METHODS.has(method) && typeof result?.then === "function")
                 return result.then((value) => {

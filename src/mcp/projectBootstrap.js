@@ -10,8 +10,9 @@ const { parseIoc, hash } = require("../services/cubemxProject");
 const { validateStructuralIoc } = require("../services/cubemxCandidate");
 const { parseIoc2, summarize } = require("../services/cubemx2Project");
 const { installation, applicationBundle } = require("../services/cubemx2Environment");
-const { startBackend } = require("../services/cubemx2Backend");
-const { runCmakePreset } = require("../services/preFlashBuild");
+const { startBackend, closeBackend } = require("../services/cubemx2Backend");
+const { projectFolder } = require("../fileIdentity");
+const { runCmakePreset, validCmakePreset } = require("../services/preFlashBuild");
 const confirm = require("./confirm");
 const io = fs.promises;
 function fail(message, code = "PROJECT_INIT_INVALID") {
@@ -55,6 +56,7 @@ async function createIoc2(tool, cpn, name, temp, signal, deps) {
     await io.mkdir(location);
     const backend = await (mx.startBackend || startBackend)(bundle, {
         userDataDir: path.join(temp, "backend-user-data"),
+        onExitUnconfirmed: deps.onExitUnconfirmed,
         signal
     });
     try {
@@ -63,7 +65,8 @@ async function createIoc2(tool, cpn, name, temp, signal, deps) {
             { cwd: location, signal, timeoutMs: 120000 }
         );
     } finally {
-        if (!(await backend.close())) fail("CubeMX2 backend exit unconfirmed", "CUBEMX2_BACKEND_FAILED");
+        if (!(await closeBackend(backend, deps.onExitUnconfirmed)))
+            fail("CubeMX2 backend exit unconfirmed", "CUBEMX2_EXIT_UNCONFIRMED");
     }
     for (const dir of [location, path.join(location, name)]) {
         const file = path.join(dir, name + ".ioc2");
@@ -100,6 +103,7 @@ async function createIoc(plan, temp, signal, deps) {
     const file = path.join(location, name + ".ioc");
     await require("../services/cubemxRunner").runCubeMx(launcher, location, name + ".ioc", {
         createMcu: mcu,
+        onExitUnconfirmed: deps.onExitUnconfirmed,
         signal,
         spawn: deps.spawn,
         timeoutMs: 120000
@@ -120,21 +124,27 @@ async function createIoc(plan, temp, signal, deps) {
     return content;
 }
 
-function projectFolder(root, expected) {
-    const stat = fs.lstatSync(root, { throwIfNoEntry: false });
-    if (
-        !stat?.isDirectory() ||
-        fs.realpathSync(root) !== root ||
-        (expected && (stat.dev !== expected[0] || stat.ino !== expected[1]))
-    )
-        fail("Generated folder changed. Inspect the project before continuing.", "CONTEXT_STALE");
-    return [stat.dev, stat.ino];
-}
-
-async function generate(plan, content, signal, deps) {
+async function generate(plan, content, signal, deps, busy) {
     const { root, cpn, name, generator, tool } = plan;
-    const temp = await io.mkdtemp(path.join(os.tmpdir(), "ember-init-"));
+    const key = process.platform === "win32" ? root.toLowerCase() : root;
+    if (busy.has(key)) fail("Project generation still busy", "CUBEMX_BUSY");
+    busy.add(key);
+    let temp, exit;
+    const cleanup = async () => {
+        try {
+            if (temp) await io.rm(temp, { recursive: true, force: true });
+        } finally {
+            busy.delete(key);
+        }
+    };
+    deps = {
+        ...deps,
+        onExitUnconfirmed: (promise) => {
+            exit = promise;
+        }
+    };
     try {
+        temp = await io.mkdtemp(path.join(os.tmpdir(), "ember-init-"));
         if (plan.mcu) content = await createIoc(plan, temp, signal, deps);
         if (cpn) content = await createIoc2(tool.file, cpn, name, temp, signal, deps);
         signal?.throwIfAborted();
@@ -161,6 +171,7 @@ async function generate(plan, content, signal, deps) {
             },
             signal
         );
+        if (exit) fail("CubeMX2 backend exit unconfirmed", "CUBEMX2_EXIT_UNCONFIRMED");
         if (!result.generated) fail("Generation failed", "CUBEMX_GENERATION_FAILED");
         signal?.throwIfAborted();
         const files = await outputEntries(stage);
@@ -177,8 +188,15 @@ async function generate(plan, content, signal, deps) {
             else await io.copyFile(src, dest, fs.constants.COPYFILE_EXCL);
         }
         return { folder, directory: root, iocPath: file, generated: true, warningCount: result.warningCount };
+    } catch (error) {
+        if (exit) {
+            error.details = { ...error.details, stagePath: temp };
+            if (cpn) error.code = "CUBEMX2_EXIT_UNCONFIRMED";
+        }
+        throw error;
     } finally {
-        await io.rm(temp, { recursive: true, force: true });
+        if (exit) void exit.then(cleanup).catch(() => {});
+        else await cleanup();
     }
 }
 
@@ -197,6 +215,7 @@ function launchEditor(file, root) {
 
 function projectInitializer(deps = {}) {
     const confirmations = new ConfirmationStore();
+    const busy = new Set();
     return async (args, env, approve, extra) => {
         const { cpn, mcu, name, content, buildPreset, openEditor } = args;
         if (
@@ -206,7 +225,7 @@ function projectInitializer(deps = {}) {
             (cpn && !/^STM32[A-Z0-9]{4,32}$/.test(cpn))
         )
             fail("Specify a safe project name and exactly one MCU or .ioc");
-        if (buildPreset !== undefined && !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(buildPreset)) fail("Invalid preset");
+        if (buildPreset !== undefined && !validCmakePreset(buildPreset)) fail("Invalid preset");
         const target = directory(args.directory);
         const { root } = target;
         const parent = env.EMBERPROBE_PROJECTS_ROOT;
@@ -282,7 +301,7 @@ function projectInitializer(deps = {}) {
         }
         extra.signal?.throwIfAborted();
         if (fingerprint(identity()) !== fingerprint(plan)) fail("Project or tools changed", "CONTEXT_STALE");
-        const { folder, ...generated } = await generate(plan, content, extra.signal, deps);
+        const { folder, ...generated } = await generate(plan, content, extra.signal, deps, busy);
         let build;
         if (buildPreset) {
             const assertCurrent = () => {
