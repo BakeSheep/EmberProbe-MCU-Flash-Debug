@@ -303,11 +303,28 @@ class CubeMx2Generator {
                 async (backend, open) => {
                     await open(staged);
                     const results = [];
-                    for (const operation of operations) {
-                        const data = await backend.run(operation.argv, {
-                            ...(operation.usesProject !== false ? { project: staged.file } : {}),
-                            timeoutMs: COMMAND_TIMEOUT_MS
-                        });
+                    for (let index = 0; index < operations.length; index++) {
+                        const operation = operations[index];
+                        let data;
+                        try {
+                            data = await backend.run(operation.argv, {
+                                ...(operation.usesProject !== false ? { project: staged.file } : {}),
+                                timeoutMs: COMMAND_TIMEOUT_MS
+                            });
+                        } catch (error) {
+                            const flags = operation.argv.filter((part) => part.startsWith("--"));
+                            if (error && typeof error === "object") {
+                                error.details = {
+                                    ...(error.details && typeof error.details === "object" ? error.details : {}),
+                                    operationIndex: index,
+                                    totalOperations: operations.length,
+                                    completedOperations: index,
+                                    command: operation.command,
+                                    ...(flags.length ? { args: flags } : {})
+                                };
+                            }
+                            throw error;
+                        }
                         results.push({
                             command: operation.command,
                             ...(data !== undefined ? { data: limit(data) } : {})

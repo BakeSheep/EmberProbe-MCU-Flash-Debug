@@ -8,7 +8,7 @@ const RTT_TOOLS = [
         title: "Read RTT",
         toolset: "core",
         description:
-            "Read host RTT buffer via generation and nextCursor (reset invalidates cursor; droppedBytes evicted). Optional waitMs (0..10000)/minBytes.",
+            "Read host RTT buffer via generation and nextCursor (omit cursor starts at 0; after rtt_write use its afterCursor; UTF-8 caps at 9600 B/call—loop while more=true). Optional waitMs (0..10000)/minBytes.",
         methods: ["rtt.read"],
         cancellable: (args) => (args?.waitMs ?? 0) > 0,
         inputSchema: object({
@@ -49,14 +49,15 @@ const RTT_TOOLS = [
                 action: str("", { enum: ["start", "stop", "configure", "record_start", "record_stop"] }),
                 channels: {
                     type: "array",
+                    description: "configure only: up channels",
                     items: { type: "integer", minimum: 0, maximum: 255 },
                     minItems: 1,
                     maxItems: MAX_RTT_CHANNELS,
                     uniqueItems: true
                 },
-                timestamps: bool(),
-                outputDirectory: str("", { minLength: 1, maxLength: 512 }),
-                raw: bool()
+                timestamps: bool("configure only"),
+                outputDirectory: str("record_start only", { minLength: 1, maxLength: 512 }),
+                raw: bool("record_start only")
             },
             ["action"]
         ),
@@ -79,6 +80,11 @@ const RTT_TOOLS = [
                 return { method: `rtt.${args.action}`, params: {} };
             }
             if (args.action === "configure") {
+                if (args.outputDirectory !== undefined || args.raw !== undefined) {
+                    throw Object.assign(new Error("rtt_control(configure) accepts only channels or timestamps"), {
+                        code: "INVALID_PARAMS"
+                    });
+                }
                 const params = {};
                 if (args.channels !== undefined) params.channels = args.channels;
                 if (args.timestamps !== undefined) params.timestamps = args.timestamps;
@@ -90,6 +96,11 @@ const RTT_TOOLS = [
                 return { method: "rtt.configure", params };
             }
             if (args.action === "record_start") {
+                if (args.channels !== undefined || args.timestamps !== undefined) {
+                    throw Object.assign(new Error("rtt_control(record_start) accepts only outputDirectory and raw"), {
+                        code: "INVALID_PARAMS"
+                    });
+                }
                 if (!args.outputDirectory) {
                     throw Object.assign(new Error("rtt_control(record_start) requires outputDirectory"), {
                         code: "INVALID_PARAMS"
@@ -104,7 +115,12 @@ const RTT_TOOLS = [
                     }
                 };
             }
-            if (args.outputDirectory !== undefined || args.raw !== undefined) {
+            if (
+                args.channels !== undefined ||
+                args.timestamps !== undefined ||
+                args.outputDirectory !== undefined ||
+                args.raw !== undefined
+            ) {
                 throw Object.assign(new Error("rtt_control(record_stop) takes no extra arguments"), {
                     code: "INVALID_PARAMS"
                 });

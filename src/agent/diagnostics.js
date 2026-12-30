@@ -399,7 +399,9 @@ const DIAGNOSTICS = {
     "flash.buildFailed": [
         "build",
         "项目构建命令返回非零退出码。",
-        ["检查 details.stage、details.exitCode 与 details.diagnosticTail 中的编译器或链接器报错，修复代码后重新构建。"],
+        [
+            "检查 details.stage、details.exitCode 与 details.diagnosticTail 中的报错；若由 IDE CMake Tools 返回 -1 且给出 details.availablePresets，可在 project_build 中显式传入 preset 重试。"
+        ],
         false
     ],
     "flash.buildCancelled": [

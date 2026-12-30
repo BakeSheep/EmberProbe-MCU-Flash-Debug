@@ -197,10 +197,14 @@ const CUBEMX_TOOLS = [
             ...object(
                 {
                     name: str("", { pattern: "^[A-Za-z][A-Za-z0-9_-]{0,63}$" }),
-                    directory: str("", { maxLength: 512 }),
-                    mcu: str("", { pattern: "^STM32[A-Za-z0-9()_-]{4,40}$" }),
-                    cpn: str("", { pattern: "^STM32[A-Z0-9]{4,32}$" }),
-                    content: str("", { minLength: 1, maxLength: 1048576 }),
+                    directory: str("Optional new/empty workspace-relative directory", { maxLength: 512 }),
+                    mcu: str("Classic CubeMX (.ioc) MCU name, e.g. STM32F407VGTx", {
+                        pattern: "^STM32[A-Za-z0-9()_-]{4,40}$"
+                    }),
+                    cpn: str("CubeMX2 (.ioc2) part number, e.g. STM32C593RGT6", {
+                        pattern: "^STM32[A-Z0-9]{4,32}$"
+                    }),
+                    content: str("Existing classic .ioc file text", { minLength: 1, maxLength: 1048576 }),
                     confirmationId: confirmation.confirmationId
                 },
                 ["name"]

@@ -1,7 +1,7 @@
 "use strict";
 const path = require("path");
 const crypto = require("crypto");
-const { failure } = require("./cubemxEnvironment");
+const { failure, inside } = require("./cubemxEnvironment");
 
 const MAX_IOC2_BYTES = 8 * 1024 * 1024;
 const MAX_ENTRIES = 512;
@@ -317,6 +317,88 @@ function newWorkingAreaId() {
     return crypto.randomUUID();
 }
 
+function formatTomlMultilineString(value) {
+    const escaped = String(value)
+        .replace(/\\/g, "\\\\")
+        .replace(/"""/g, '\\"\\"\\"')
+        .replace(/"{1,2}$/, (match) => '\\"'.repeat(match.length));
+    return `"""\n${escaped}"""`;
+}
+
+// Replace the TOML string value for one top-level `"File: <targetFile>"` entry, preserving all other entries.
+function replaceEntryValue(content, targetFile, nextValue) {
+    const text = Buffer.isBuffer(content) ? content.toString("utf8") : String(content ?? "");
+    const targetKey = ENTRY_PREFIX + targetFile;
+    let table = "";
+    let index = text.charCodeAt(0) === 0xfeff ? 1 : 0;
+    while (index < text.length) {
+        while (/[ \t\r\n]/.test(text[index] || "")) index++;
+        if (index >= text.length) break;
+        if (text[index] === "#") {
+            index = skipLine(text, index);
+            continue;
+        }
+        if (text[index] === "[") {
+            const header = /^\[\s*(?:"([^"\r\n]{1,128})"|([A-Za-z0-9_-]{1,128}))\s*\]/.exec(
+                text.slice(index, index + 300)
+            );
+            if (!header) throw invalid("Malformed table header in .ioc2");
+            table = header[1] ?? header[2];
+            index = skipLine(text, index + header[0].length);
+            continue;
+        }
+        const key = readKey(text, index);
+        index = key.next;
+        while (text[index] === " " || text[index] === "\t") index++;
+        if (text[index] !== "=") throw invalid("Expected '=' in .ioc2");
+        index++;
+        while (text[index] === " " || text[index] === "\t") index++;
+        const valueStart = index;
+        const value = readValue(text, index);
+        if (table === "" && key.value === targetKey) {
+            return text.slice(0, valueStart) + formatTomlMultilineString(nextValue) + text.slice(value.next);
+        }
+        index = skipLine(text, value.next);
+    }
+    return text;
+}
+
+// CubeMX2 `ide-project generate --destination=<stage>/output` writes that temp staging directory into
+// `.settings/export-settings.store.json`'s `outputPath`. Strip any outputPath pointing inside stageDir
+// so the published project matches the .ioc2 directory layout expected by cubemx_prepare/cubemx_generate.
+function sanitizeStagedOutputPath(content, stageDir, replacement = "") {
+    if (!stageDir) return content;
+    const parsed = parseIoc2(content);
+    const settingsFile = ".settings/export-settings.store.json";
+    const raw = parsed.files.get(settingsFile);
+    if (raw === undefined) return content;
+    let data;
+    try {
+        data = JSON.parse(raw);
+    } catch {
+        return content;
+    }
+    const configurations = data?.export?.configurations;
+    if (!configurations || typeof configurations !== "object") return content;
+    const stageRoot = path.resolve(stageDir);
+    const stagePosix = stageRoot.replace(/\\/g, "/").replace(/\/+$/, "");
+    let changed = false;
+    for (const cfg of Object.values(configurations)) {
+        if (!cfg || typeof cfg !== "object" || typeof cfg.outputPath !== "string" || !cfg.outputPath.trim()) continue;
+        const rawOut = cfg.outputPath.trim();
+        const rawPosix = rawOut.replace(/\\/g, "/").replace(/\/+$/, "");
+        const resolved = path.resolve(rawOut);
+        const matchesStage =
+            inside(stageRoot, resolved) || rawPosix === stagePosix || rawPosix.startsWith(stagePosix + "/");
+        if (matchesStage) {
+            cfg.outputPath = replacement;
+            changed = true;
+        }
+    }
+    if (!changed) return content;
+    return replaceEntryValue(content, settingsFile, JSON.stringify(data, null, 2));
+}
+
 // exported-files.json: relative path -> fileGroup. The file lists itself only implicitly.
 function exportedGroups(bytes) {
     let data;
@@ -368,6 +450,7 @@ module.exports = {
     section,
     withWorkingArea,
     newWorkingAreaId,
+    sanitizeStagedOutputPath,
     exportedGroups,
     sameContent,
     safeRelative

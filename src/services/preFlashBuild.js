@@ -312,8 +312,41 @@ function runCmakeCliBuild({
     });
 }
 
+const CMAKE_PRESET_FILES = Object.freeze(["CMakePresets.json", "CMakeUserPresets.json"]);
+const MAX_PRESETS_FILE_BYTES = 512 * 1024;
+const MAX_REPORTED_PRESETS = 20;
+
+function readCmakePresets(workspaceRoot, deps = {}) {
+    if (!workspaceRoot) return [];
+    const existsSync = deps.existsSync || fs.existsSync;
+    const readFileSync = deps.readFileSync || fs.readFileSync;
+    const statSync = deps.statSync || fs.statSync;
+    const configure = new Set();
+    const build = new Set();
+    for (const fileName of CMAKE_PRESET_FILES) {
+        const filePath = path.join(workspaceRoot, fileName);
+        if (!existsSync(filePath)) continue;
+        let parsed;
+        try {
+            if (!deps.readFileSync && statSync(filePath).size > MAX_PRESETS_FILE_BYTES) continue;
+            parsed = JSON.parse(readFileSync(filePath, "utf8"));
+        } catch {
+            continue;
+        }
+        for (const entry of Array.isArray(parsed?.configurePresets) ? parsed.configurePresets : []) {
+            if (entry && entry.hidden !== true && validCmakePreset(entry.name)) configure.add(entry.name);
+        }
+        for (const entry of Array.isArray(parsed?.buildPresets) ? parsed.buildPresets : []) {
+            if (entry && entry.hidden !== true && validCmakePreset(entry.name)) build.add(entry.name);
+        }
+    }
+    const both = [...configure].filter((name) => build.has(name));
+    const list = both.length ? both : [...configure];
+    return list.slice(0, MAX_REPORTED_PRESETS);
+}
+
 /**
- * @param {{ host?: any, vscode?: any, elfPath?: string, context?:any, preset?:string, assertCurrent?:()=>void, deps?: { existsSync?: typeof fs.existsSync, findCmakeBuildDir?: typeof findCmakeBuildDir, spawn?: typeof spawn } }} options
+ * @param {{ host?: any, vscode?: any, elfPath?: string, context?:any, preset?:string, assertCurrent?:()=>void, deps?: { existsSync?: typeof fs.existsSync, readFileSync?: typeof fs.readFileSync, statSync?: typeof fs.statSync, findCmakeBuildDir?: typeof findCmakeBuildDir, spawn?: typeof spawn } }} options
  */
 async function runPreFlashBuild({ host, vscode, elfPath, context, preset, assertCurrent, deps = {} }) {
     if (vscode?.workspace?.isTrusted === false) {
@@ -379,15 +412,33 @@ async function runPreFlashBuild({ host, vscode, elfPath, context, preset, assert
                     }
                 );
             }
+            const usedCmakeToolsCommand = !vscode.workspace.buildBeforeFlash;
+            const availablePresets =
+                usedCmakeToolsCommand && !diagnosticTail ? readCmakePresets(workspaceRoot, deps) : [];
+            const fallbackDiagnostic =
+                usedCmakeToolsCommand && !diagnosticTail
+                    ? exitCode === -1
+                        ? availablePresets.length
+                            ? `VS Code CMake Tools returned exit code -1 without build output (usually no active kit or CMake preset). Pass an explicit preset to project_build (available: ${availablePresets.join(", ")}), or select a preset in CMake Tools.`
+                            : "VS Code CMake Tools returned exit code -1 without build output (usually no active kit or CMake preset, or CMake configure has not run). Select a kit/preset in CMake Tools or pass preset to project_build."
+                        : `VS Code CMake Tools build failed with exit code ${exitCode} without returning compiler output.${
+                              availablePresets.length
+                                  ? ` Re-run project_build with an explicit preset (${availablePresets.join(", ")}) for CLI diagnostics.`
+                                  : " Check the IDE CMake output panel or pass an explicit preset to project_build."
+                          }`
+                    : undefined;
+            const effectiveTail = diagnosticTail || fallbackDiagnostic;
             throw createBuildError(
                 "flash.buildFailed",
                 `CMake build failed (exit code ${exitCode})`,
                 { code: exitCode },
                 {
+                    ...(usedCmakeToolsCommand ? { tool: "cmake-tools" } : {}),
                     stage,
                     exitCode,
                     ...(buildDir ? { buildDir } : {}),
-                    ...(diagnosticTail ? { diagnosticTail } : {})
+                    ...(availablePresets.length ? { availablePresets } : {}),
+                    ...(effectiveTail ? { diagnosticTail: effectiveTail } : {})
                 }
             );
         }
@@ -437,6 +488,7 @@ module.exports = {
     CMAKE_PRESET,
     TAIL_MAX_BYTES,
     validCmakePreset,
+    readCmakePresets,
     sanitizeBuildTail,
     saveWorkspaceDocuments,
     runCmakePreset,

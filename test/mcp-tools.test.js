@@ -289,8 +289,18 @@ const validator = new AjvJsonSchemaValidator();
             assert.strictEqual(control(invalid).valid, false);
         assert.throws(() => tool("rtt_control").request({ action: "start", raw: true }), { code: "INVALID_PARAMS" });
         assert.throws(() => tool("rtt_control").request({ action: "configure" }), { code: "INVALID_PARAMS" });
+        assert.throws(() => tool("rtt_control").request({ action: "configure", channels: [0], raw: true }), {
+            code: "INVALID_PARAMS"
+        });
         assert.throws(() => tool("rtt_control").request({ action: "record_start" }), { code: "INVALID_PARAMS" });
+        assert.throws(
+            () => tool("rtt_control").request({ action: "record_start", outputDirectory: "logs", channels: [0] }),
+            { code: "INVALID_PARAMS" }
+        );
         assert.throws(() => tool("rtt_control").request({ action: "record_stop", raw: true }), {
+            code: "INVALID_PARAMS"
+        });
+        assert.throws(() => tool("rtt_control").request({ action: "record_stop", channels: [0] }), {
             code: "INVALID_PARAMS"
         });
         assert.strictEqual(tool("rtt_control").resolveMethod({ action: "start" }), "rtt.start");
@@ -328,6 +338,22 @@ const validator = new AjvJsonSchemaValidator();
             }
         );
         assert.throws(() => tool("sampling_control").request({ action: "configure" }), { code: "INVALID_PARAMS" });
+        assert.throws(() => tool("sampling_control").request({ action: "start", frequencyHz: 20 }), {
+            code: "INVALID_PARAMS"
+        });
+        assert.throws(() => tool("sampling_control").request({ action: "start", unlimited: true }), {
+            code: "INVALID_PARAMS"
+        });
+        assert.throws(
+            () => tool("sampling_control").request({ action: "configure", frequencyHz: 20, intervalMs: 50 }),
+            { code: "INVALID_PARAMS" }
+        );
+        for (const prop of ["cpn", "mcu", "content", "directory"]) {
+            assert.ok(
+                tool("cubemx_init").inputSchema.properties[prop].description,
+                `cubemx_init.${prop} must document its mode`
+            );
+        }
 
         assert.deepStrictEqual(
             tool("watch_update").request({ action: "add", variables: ["counter"], destination: "chart", panelId: 2 }),

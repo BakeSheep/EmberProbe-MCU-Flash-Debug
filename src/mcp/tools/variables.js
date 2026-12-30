@@ -180,18 +180,36 @@ const VARIABLE_TOOLS = [
         inputSchema: object(
             {
                 action: str("", { enum: ["start", "stop", "configure"] }),
-                intervalMs: { type: "number", minimum: 1000 / XRDAP_MAX_FREQUENCY_HZ, maximum: 10000 },
-                frequencyHz: { type: "number", minimum: MIN_FREQUENCY_HZ, maximum: XRDAP_MAX_FREQUENCY_HZ },
-                unlimited: bool(),
-                pointerExpandedOnly: bool(),
-                clock: object({ adaptive: bool(), speedKhz: int("", 1000, 50000, { multipleOf: 1000 }) }, ["adaptive"])
+                intervalMs: {
+                    type: "number",
+                    description: "start only",
+                    minimum: 1000 / XRDAP_MAX_FREQUENCY_HZ,
+                    maximum: 10000
+                },
+                frequencyHz: {
+                    type: "number",
+                    description: "configure only",
+                    minimum: MIN_FREQUENCY_HZ,
+                    maximum: XRDAP_MAX_FREQUENCY_HZ
+                },
+                unlimited: bool("configure only"),
+                pointerExpandedOnly: bool("configure only"),
+                clock: {
+                    ...object({ adaptive: bool(), speedKhz: int("", 1000, 50000, { multipleOf: 1000 }) }, ["adaptive"]),
+                    description: "configure only"
+                }
             },
             ["action"]
         ),
         resolveMethod: (args) => `sampling.${args?.action || "status"}`,
         request: (args) => {
             if (args.action === "configure") {
-                const { action: _action, intervalMs: _intervalMs, ...params } = args;
+                if (args.intervalMs !== undefined) {
+                    throw Object.assign(new Error("sampling_control(configure) uses frequencyHz, not intervalMs"), {
+                        code: "INVALID_PARAMS"
+                    });
+                }
+                const { action: _action, ...params } = args;
                 if (!Object.keys(params).length) {
                     throw Object.assign(new Error("Provide at least one sampling setting to configure"), {
                         code: "INVALID_PARAMS"
@@ -199,9 +217,28 @@ const VARIABLE_TOOLS = [
                 }
                 return { method: "sampling.configure", params };
             }
+            if (args.action === "start") {
+                if (
+                    args.frequencyHz !== undefined ||
+                    args.unlimited !== undefined ||
+                    args.pointerExpandedOnly !== undefined ||
+                    args.clock !== undefined
+                ) {
+                    throw Object.assign(
+                        new Error(
+                            "sampling_control(start) accepts only intervalMs; use action='configure' for frequencyHz, unlimited, pointerExpandedOnly, or clock"
+                        ),
+                        { code: "INVALID_PARAMS" }
+                    );
+                }
+                return {
+                    method: "sampling.start",
+                    params: args.intervalMs !== undefined ? { intervalMs: args.intervalMs } : {}
+                };
+            }
             return {
                 method: `sampling.${args.action}`,
-                params: args.action === "start" && args.intervalMs !== undefined ? { intervalMs: args.intervalMs } : {}
+                params: {}
             };
         }
     },
@@ -210,7 +247,7 @@ const VARIABLE_TOOLS = [
         title: "Query chart history or FFT",
         toolset: "core",
         description:
-            "Read archived chart data without hardware access: mode raw, summary, or fft. Continue pages with cursor + panelId.",
+            "Read archived chart data without hardware access: mode raw (points array + rows count), summary, or fft. Page with cursor + panelId.",
         methods: ["chart.history.query", "chart.fft"],
         cancellable: true,
         inputSchema: {

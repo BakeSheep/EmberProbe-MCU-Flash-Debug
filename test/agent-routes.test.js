@@ -77,6 +77,12 @@ const { scenario } = require("./helpers/scenario");
                 backendGeneration: 2,
                 debugStopEpoch: 5
             });
+            // Worker-mode ElfService stores sha256 under cache.elf.sha256; sync fallback stores cache.result.elf.sha256.
+            host._elfService = { cache: { elf: { sha256: "b".repeat(64) } } };
+            assert.strictEqual((await routes["workspace.status"]({})).stateVersion.elfSha256, "b".repeat(64));
+            host._elfService = { cache: { result: { elf: { sha256: "c".repeat(64) } } } };
+            assert.strictEqual((await routes["workspace.status"]({})).stateVersion.elfSha256, "c".repeat(64));
+            host._elfService = { cache: { sha256: "a".repeat(64) } };
             assert.ok(Buffer.byteLength(JSON.stringify(overviewRes), "utf8") < 1024);
 
             // Unrelated generation increments do not break subsequent read routes.

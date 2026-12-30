@@ -222,7 +222,18 @@ class CubeMxService {
     async _resolveProjectRoot() {
         const config = this.options.config();
         if (!config.iocPath) throw failure("CUBEMX_IOC_MISSING", "Select an .ioc file in MCU configuration");
-        const ioc = await fs.realpath(config.iocPath);
+        const ioc = await fs.realpath(config.iocPath).catch((error) => {
+            if (error?.code === "ENOENT") {
+                throw failure(
+                    "CUBEMX_IOC_MISSING",
+                    `Configured CubeMX project file does not exist: ${config.iocPath}`,
+                    {
+                        iocPath: config.iocPath
+                    }
+                );
+            }
+            throw error;
+        });
         const roots = await Promise.all(this.options.roots().map((root) => fs.realpath(root)));
         const workspace = roots.find((root) => inside(root, ioc));
         if (!workspace || ![".ioc", ".ioc2"].includes(path.extname(ioc).toLowerCase()))

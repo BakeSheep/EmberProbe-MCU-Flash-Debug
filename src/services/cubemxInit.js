@@ -132,52 +132,59 @@ async function runClassicInit(service, stage, { name, mcu, content }, config, si
     const tool = await (service.options.installation || installation)(config.cubemxPath, { platform });
     const projectDir = path.join(stage, name);
     await fs.mkdir(projectDir, { recursive: true });
-    const iocFile = path.join(projectDir, `${name}.ioc`);
+    const iocName = `${name}.ioc`;
+    const iocFile = path.join(projectDir, iocName);
+    const run = service.options.run || runCubeMx;
+    const retain = (exit) => service.stageExits.set(stage, exit);
+    let warnings = [];
     if (content !== undefined) {
         await fs.writeFile(iocFile, content, "utf8");
-    } else if (!service.options.run) {
-        // Classic CubeMX CLI script creates the .ioc and generates CMake sources.
-        const script = [
-            `config load ${mcu}`,
-            `project name ${name}`,
-            `project toolchain CMake`,
-            `project path "${projectDir}"`,
-            `project generate`,
-            `config save "${iocFile}"`,
-            "exit"
-        ].join("\n");
-        const runner = service.options.runner || runCubeMx;
-        const result = await runner({
-            tool,
-            script,
-            cwd: projectDir,
-            logPath: path.join(stage, "init.log"),
+    } else {
+        const created = await run(tool, projectDir, iocName, {
+            createMcu: mcu,
+            signal,
+            logPath: path.join(stage, "init-create.log"),
             timeoutMs: INIT_TIMEOUT_MS,
-            signal
+            stage: "init",
+            spawn: service.options.spawn,
+            onExitUnconfirmed: retain
         });
-        const hasIoc = await fs
-            .stat(iocFile)
-            .then((st) => st.isFile())
-            .catch(() => false);
-        if (!hasIoc) {
-            throw failure("CUBEMX_OUTPUT_MISSING", `CubeMX did not produce ${name}.ioc`);
+        if (Array.isArray(created?.warnings)) warnings = warnings.concat(created.warnings);
+        const stat = await fs.lstat(iocFile).catch(() => null);
+        if (!stat?.isFile() || stat.isSymbolicLink() || stat.size > MAX_CONTENT_BYTES) {
+            throw failure("CUBEMX_OUTPUT_MISSING", `CubeMX did not produce ${iocName}`);
         }
-        return { generator: "cubemx", projectDir, iocName: `${name}.ioc`, warnings: result?.warnings || [] };
+        const saved = await fs.readFile(iocFile, "utf8");
+        const values = parseIoc(saved);
+        validateStructuralIoc(values);
+        if (
+            values["Mcu.Name"] !== mcu ||
+            values["ProjectManager.ProjectName"] !== name ||
+            values["ProjectManager.TargetToolchain"] !== "CMake"
+        ) {
+            throw failure(
+                "CUBEMX_IOC_INVALID",
+                "Saved MCU, project name or CMake toolchain does not match the requested project"
+            );
+        }
     }
-    const run = service.options.run || runCubeMx;
-    const result = await run(tool, projectDir, `${name}.ioc`, {
+    const result = await run(tool, projectDir, iocName, {
         signal,
         logPath: path.join(stage, "init.log"),
-        timeoutMs: INIT_TIMEOUT_MS
+        timeoutMs: INIT_TIMEOUT_MS,
+        stage: "generating",
+        spawn: service.options.spawn,
+        onExitUnconfirmed: retain
     });
+    if (Array.isArray(result?.warnings)) warnings = warnings.concat(result.warnings);
     const hasIoc = await fs
         .stat(iocFile)
         .then((st) => st.isFile())
         .catch(() => false);
     if (!hasIoc) {
-        throw failure("CUBEMX_OUTPUT_MISSING", `CubeMX did not produce ${name}.ioc`);
+        throw failure("CUBEMX_OUTPUT_MISSING", `CubeMX did not produce ${iocName}`);
     }
-    return { generator: "cubemx", projectDir, iocName: `${name}.ioc`, warnings: result?.warnings || [] };
+    return { generator: "cubemx", projectDir, iocName, warnings };
 }
 
 async function runCubeMx2Init(service, stage, { name, cpn }, config, signal) {
@@ -194,12 +201,18 @@ async function runCubeMx2Init(service, stage, { name, cpn }, config, signal) {
     const projectDir = path.join(stage, name);
     await fs.mkdir(projectDir, { recursive: true });
     const areas = [];
+    const cleanupAreas = async () => {
+        for (const [reported, id] of areas) await removeWorkingArea(reported, id).catch(() => false);
+    };
+    const retain = (exit) => service.stageExits.set(stage, exit.then(cleanupAreas));
     const backend = await (cubemx2Opts.startBackend || startBackend)(bundle, {
         userDataDir: path.join(stage, "backend-user-data"),
         logPath: path.join(stage, "init2.log"),
         signal,
-        platform
+        platform,
+        onExitUnconfirmed: retain
     });
+    let closed = false;
     try {
         await backend.run(
             [
@@ -211,10 +224,20 @@ async function runCubeMx2Init(service, stage, { name, cpn }, config, signal) {
             ],
             { timeoutMs: INIT_TIMEOUT_MS, signal }
         );
-        const entries = await fs.readdir(projectDir);
-        const iocName = entries.find((entry) => entry.toLowerCase().endsWith(".ioc2"));
-        if (!iocName) throw failure("CUBEMX_OUTPUT_MISSING", `CubeMX2 did not produce ${name}.ioc2`);
-        const iocFile = path.join(projectDir, iocName);
+        let iocFile = "";
+        let iocName = "";
+        for (const dir of [projectDir, path.join(projectDir, name)]) {
+            const entries = await fs.readdir(dir).catch(() => []);
+            const found = entries.find((entry) => entry.toLowerCase().endsWith(".ioc2"));
+            if (!found) continue;
+            const candidate = path.join(dir, found);
+            const stat = await fs.lstat(candidate).catch(() => null);
+            if (!stat?.isFile() || stat.isSymbolicLink() || stat.size > 8 * 1024 * 1024) continue;
+            iocFile = candidate;
+            iocName = found;
+            break;
+        }
+        if (!iocFile) throw failure("CUBEMX_OUTPUT_MISSING", `CubeMX2 did not produce ${name}.ioc2`);
         const project2 = require("./cubemx2Project");
         const parsed = project2.parseIoc2(await fs.readFile(iocFile, "utf8"));
         const summary = project2.summarize(parsed, iocFile);
@@ -225,42 +248,79 @@ async function runCubeMx2Init(service, stage, { name, cpn }, config, signal) {
             const reported = projects.find((item) => typeof item?.path === "string");
             if (reported) areas.push([reported.path, parsed.description.workingAreaId]);
         }
-        const { target } = await service.cubemx2._exportTarget(backend, iocFile, summary);
+        const { format, target } = await service.cubemx2._exportTarget(backend, iocFile, summary);
+        const outputDir = path.join(stage, "output");
+        await fs.mkdir(outputDir, { recursive: true });
         await backend.run(
             [
                 "ide-project",
                 "generate",
-                "--source=include-packs-from-local",
+                `--format=${format}`,
                 `--build-target=${target}`,
-                `--destination=${projectDir}`
+                `--destination=${outputDir}`,
+                "--source=include-packs-from-local"
             ],
             { project: iocFile, timeoutMs: INIT_TIMEOUT_MS, signal }
         );
-        return { generator: "cubemx2", projectDir, iocName, warnings: [] };
-    } finally {
-        const closed = await closeBackend(backend);
-        if (closed) {
-            for (const [reported, id] of areas) await removeWorkingArea(reported, id).catch(() => false);
+        const stagedIoc = path.join(outputDir, iocName);
+        if (!(await fs.lstat(stagedIoc).catch(() => null))) {
+            await fs.copyFile(iocFile, stagedIoc, constants.COPYFILE_EXCL);
         }
+        const stagedText = await fs.readFile(stagedIoc, "utf8");
+        const sanitized = project2.sanitizeStagedOutputPath(stagedText, stage);
+        if (sanitized !== stagedText) {
+            project2.parseIoc2(sanitized);
+            await fs.writeFile(stagedIoc, sanitized, "utf8");
+        }
+        return {
+            generator: "cubemx2",
+            projectDir: outputDir,
+            iocName,
+            warnings: []
+        };
+    } finally {
+        closed = await closeBackend(backend, retain);
+        if (closed) await cleanupAreas();
     }
 }
 
 async function initWorkspaceProject(service, params = {}, context = null) {
-    const validated = validateInitParams(params);
+    let validated;
+    try {
+        validated = validateInitParams(params);
+    } catch (error) {
+        if (error && typeof error === "object" && !error.stage) error.stage = "validation";
+        throw error;
+    }
     const roots = service.options.roots?.() || [];
     if (!roots.length) {
-        throw failure("NO_WORKSPACE", "Open a trusted workspace folder before initializing a CubeMX project");
+        throw Object.assign(
+            failure("NO_WORKSPACE", "Open a trusted workspace folder before initializing a CubeMX project"),
+            { stage: "preflight" }
+        );
     }
-    const { workspace, directory } = await resolveTargetDirectory(roots[0], validated.directory);
+    let workspace;
+    let directory;
+    try {
+        ({ workspace, directory } = await resolveTargetDirectory(roots[0], validated.directory));
+    } catch (error) {
+        if (error && typeof error === "object" && !error.stage) error.stage = "preflight";
+        throw error;
+    }
     const config = service.options.config?.() || {};
     const generator = validated.cpn ? "cubemx2" : "cubemx";
 
     // Pre-check required tool before issuing a confirmation token.
     if (generator === "cubemx2" && !config.cubemx2Path && !service.options.initRunner) {
-        throw failure("PROJECT_TOOL_REQUIRED", "Configure emberprobe.cubemx2Path in IDE settings first");
+        throw Object.assign(
+            failure("PROJECT_TOOL_REQUIRED", "Configure emberprobe.cubemx2Path in IDE settings first"),
+            { stage: "preflight" }
+        );
     }
     if (generator === "cubemx" && !config.cubemxPath && !service.options.initRunner) {
-        throw failure("PROJECT_TOOL_REQUIRED", "Configure emberprobe.cubemxPath in IDE settings first");
+        throw Object.assign(failure("PROJECT_TOOL_REQUIRED", "Configure emberprobe.cubemxPath in IDE settings first"), {
+            stage: "preflight"
+        });
     }
 
     const plan = {
@@ -328,6 +388,9 @@ async function initWorkspaceProject(service, params = {}, context = null) {
             warningCount: (stagedResult.warnings || []).length,
             authorization: { mode }
         };
+    } catch (error) {
+        if (error && typeof error === "object" && !error.stage) error.stage = "execute";
+        throw error;
     } finally {
         offAbort?.();
         await service._releaseStage(stage);

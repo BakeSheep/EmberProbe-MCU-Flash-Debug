@@ -70,7 +70,8 @@ function safeNumber(value) {
 }
 
 function stateVersion(host) {
-    const sha = host._elfService?.cache?.sha256;
+    const cache = host._elfService?.cache;
+    const sha = cache?.elf?.sha256 || cache?.result?.elf?.sha256 || cache?.sha256;
     return {
         configRev: safeNumber(host._configurationStore?.revision),
         elfSha256: typeof sha === "string" && sha ? sha : null,

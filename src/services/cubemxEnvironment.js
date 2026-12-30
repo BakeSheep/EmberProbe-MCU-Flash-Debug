@@ -168,7 +168,12 @@ async function workspaceIoc(vscode, value) {
     if (!value) return "";
     const roots = vscode.workspace.workspaceFolders || [];
     const resolved = path.resolve(roots[0]?.uri.fsPath || ".", value);
-    const file = await fs.realpath(resolved);
+    const file = await fs.realpath(resolved).catch((error) => {
+        if (error?.code === "ENOENT") {
+            throw failure("FILE_NOT_FOUND", `File does not exist: ${resolved}`, { path: resolved });
+        }
+        throw error;
+    });
     const realRoots = await Promise.all(roots.map((root) => fs.realpath(root.uri.fsPath)));
     if (!realRoots.some((root) => inside(root, file)))
         throw failure("PATH_OUTSIDE_WORKSPACE", ".ioc must be inside a workspace");

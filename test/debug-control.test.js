@@ -209,7 +209,8 @@ class FunctionBreakpoint {
         assert.strictEqual((await startService.start()).alreadyActive, true);
         startBridge.dispose();
 
-        // attach forwards to the launcher and reports whether the ELF matches the programmed firmware
+        // attach forwards to the launcher, waits past the transient "running" state for the initial stop,
+        // and reports whether the ELF matches the programmed firmware
         const attachBridge = new DebugSessionBridge({ onStatus() {} });
         const startOptions = [];
         const attachService = new DebugControlService({
@@ -219,6 +220,13 @@ class FunctionBreakpoint {
             startDebug: async (options) => {
                 startOptions.push(options);
                 attachBridge.attach(session);
+                setImmediate(() =>
+                    attachBridge.handleMessage(session, {
+                        type: "event",
+                        event: "stopped",
+                        body: { reason: "pause", threadId: 1 }
+                    })
+                );
                 return true;
             },
             firmwareConsistency: async () => ({
@@ -231,9 +239,41 @@ class FunctionBreakpoint {
         const attached = await attachService.start({ attach: true });
         assert.deepStrictEqual(startOptions, [{ attach: true }]);
         assert.strictEqual(attached.mode, "attach");
+        assert.strictEqual(attached.status.state, "paused");
+        assert.strictEqual(attached.status.paused, true);
+        assert.strictEqual(attached.status.reason, "pause");
         assert.strictEqual(attached.firmwareConsistency.status, "mismatch");
         assert.strictEqual(attached.warnings[0].code, "ELF_TARGET_MISMATCH");
         attachBridge.dispose();
+
+        // attach fails fast if the session exits before halting or enters conflict while settling
+        const exitingBridge = new DebugSessionBridge({ onStatus() {} });
+        const exitingAttach = new DebugControlService({
+            vscode,
+            debugBridge: exitingBridge,
+            workspaceProvider: () => root,
+            startDebug: async () => {
+                exitingBridge.attach(session);
+                setImmediate(() => exitingBridge.detach(session));
+                return true;
+            }
+        });
+        await assert.rejects(() => exitingAttach.start({ attach: true }), { code: "DEBUG_START_FAILED" });
+        exitingBridge.dispose();
+
+        const settlingConflictBridge = new DebugSessionBridge({ onStatus() {} });
+        const settlingConflictAttach = new DebugControlService({
+            vscode,
+            debugBridge: settlingConflictBridge,
+            workspaceProvider: () => root,
+            startDebug: async () => {
+                settlingConflictBridge.attach(session);
+                setImmediate(() => settlingConflictBridge.attach({ ...session, id: "debug-2" }));
+                return true;
+            }
+        });
+        await assert.rejects(() => settlingConflictAttach.start({ attach: true }), { code: "DEBUG_SESSION_CONFLICT" });
+        settlingConflictBridge.dispose();
 
         const conflict = new DebugSessionBridge({ onStatus() {} });
         conflict.attach(session);

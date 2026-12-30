@@ -350,6 +350,47 @@ function createVscodeStub({
             }
         );
 
+        const wsRoot = path.resolve("/ws-presets");
+        const presetsFile = path.join(wsRoot, "CMakePresets.json");
+        const presetsJson = JSON.stringify({
+            version: 3,
+            configurePresets: [
+                { name: "default", hidden: true },
+                { name: "debug_GCC_STM32C593RGT6" },
+                { name: "release_GCC_STM32C593RGT6" }
+            ],
+            buildPresets: [{ name: "debug_GCC_STM32C593RGT6", configurePreset: "debug_GCC_STM32C593RGT6" }]
+        });
+        const failedNoPreset = createVscodeStub({
+            cmakeTools,
+            workspaceFolders: [{ uri: { fsPath: wsRoot } }],
+            executeCommand: async () => -1
+        });
+        await assert.rejects(
+            () =>
+                runPreFlashBuild({
+                    host: {},
+                    vscode: failedNoPreset.vscode,
+                    elfPath: path.join(wsRoot, "build/app.elf"),
+                    deps: {
+                        existsSync: (p) => p === presetsFile,
+                        readFileSync: (p) => {
+                            assert.strictEqual(p, presetsFile);
+                            return presetsJson;
+                        }
+                    }
+                }),
+            (error) => {
+                assert.strictEqual(error.code, "flash.buildFailed");
+                assert.strictEqual(error.details.tool, "cmake-tools");
+                assert.strictEqual(error.details.exitCode, -1);
+                assert.deepStrictEqual(error.details.availablePresets, ["debug_GCC_STM32C593RGT6"]);
+                assert.match(error.details.diagnosticTail, /debug_GCC_STM32C593RGT6/);
+                assert.match(error.details.diagnosticTail, /exit code -1/);
+                return true;
+            }
+        );
+
         const cancelled = createVscodeStub({ cmakeTools, executeCommand: async () => undefined });
         await assert.rejects(
             () => runPreFlashBuild({ host: {}, vscode: cancelled.vscode, elfPath: "/ws/build/app.elf" }),

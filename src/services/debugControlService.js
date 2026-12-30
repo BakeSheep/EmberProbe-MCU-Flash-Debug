@@ -59,6 +59,7 @@ class DebugControlService {
         this.firmwareConsistency = options.firmwareConsistency || null;
         this.waitForRelease = options.waitForRelease || (() => undefined);
         this.platform = options.platform || process.platform;
+        this.attachSettleTimeoutMs = options.attachSettleTimeoutMs ?? DEBUG_STATE_WAIT_MS;
         this.controlInFlight = null;
     }
 
@@ -77,13 +78,25 @@ class DebugControlService {
             throw error("Multiple debugger sessions match this workspace", "DEBUG_SESSION_CONFLICT");
         const started = await this.startDebug({ attach });
         if (!started) throw error("debugger did not start", "DEBUG_START_FAILED");
-        const status = await this.debugBridge.waitForState(
+        let status = await this.debugBridge.waitForState(
             (next) => next.state === "running" || next.state === "paused" || next.state === "conflict",
             DEBUG_STATE_WAIT_MS
         );
         if (status.state === "conflict")
             throw error("Multiple debugger sessions match this workspace", "DEBUG_SESSION_CONFLICT");
         if (!attach) return { alreadyActive: false, status };
+        // Attach halts the target on configurationDone; wait for the initial stop instead of returning the
+        // transient pre-halt "running" state emitted when the debug session first registers.
+        if (status.state === "running") {
+            status = await this.debugBridge.waitForState(
+                (next) => next.state === "paused" || next.state === "conflict" || next.state === "none",
+                this.attachSettleTimeoutMs
+            );
+            if (status.state === "conflict")
+                throw error("Multiple debugger sessions match this workspace", "DEBUG_SESSION_CONFLICT");
+            if (status.state === "none")
+                throw error("debugger exited before attach halted the target", "DEBUG_START_FAILED");
+        }
         // Attach programs nothing, so source lines and symbols are only right when the target runs this ELF
         const consistency = this.firmwareConsistency ? await this.firmwareConsistency() : {};
         return { alreadyActive: false, mode: "attach", status, ...consistency };

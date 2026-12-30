@@ -94,7 +94,7 @@ const RENDERINGS = {
     start: { label: "debug_control（action: start）", methods: ["debug.start"] },
     thread: { label: "threadId", methods: [] },
     source: { label: "file 参数", methods: [] },
-    breakpoints: { label: "debug_breakpoints（action: list）", methods: ["debug.breakpoints.list"] },
+    breakpoints: { label: "debug_inspect（action: breakpoints）", methods: ["debug.breakpoints.list"] },
     last: { label: "lastSeconds", methods: [] },
     panel: { label: "panelId", methods: [] },
     csvVariables: { label: "variables", methods: [] }

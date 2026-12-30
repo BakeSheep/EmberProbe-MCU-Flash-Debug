@@ -29,7 +29,11 @@ function fakeCubeMx2(waRoot) {
                     assert.equal(option(argv, "cpn"), "STM32C593RET6");
                     assert.equal(option(argv, "project-name"), "c593");
                     assert.ok(!argv.includes("--overwrite"));
-                    await fs.copyFile(fixture, path.join(option(argv, "project-location"), "c593.ioc2"));
+                    const loc = state.nestCreatedProject
+                        ? path.join(option(argv, "project-location"), "c593")
+                        : option(argv, "project-location");
+                    await fs.mkdir(loc, { recursive: true });
+                    await fs.copyFile(fixture, path.join(loc, "c593.ioc2"));
                     return;
                 }
                 const text = await fs.readFile(project, "utf8");
@@ -66,9 +70,36 @@ function fakeCubeMx2(waRoot) {
                     case "ide-project build-target list":
                         return [".release_GCC+STM32C593RET6", ".debug_GCC+STM32C593RET6"];
                     case "ide-project generate": {
+                        if (!option(argv, "format")) {
+                            throw failure("CUBEMX2_COMMAND_FAILED", `No format defined for ${project}.`);
+                        }
+                        assert.strictEqual(option(argv, "format"), "CMake");
                         assert.strictEqual(option(argv, "source"), "include-packs-from-local");
                         assert.strictEqual(option(argv, "build-target"), ".debug_GCC+STM32C593RET6");
+                        if (state.failGenerate) {
+                            throw failure("CUBEMX2_COMMAND_FAILED", "Simulated generation failure");
+                        }
                         const out = option(argv, "destination");
+                        if (state.writeStagedOutputPath) {
+                            const exportJson = JSON.stringify(
+                                {
+                                    export: {
+                                        configurations: {
+                                            CMake: {
+                                                outputPath: out,
+                                                toolchain: "GCC",
+                                                buildProfile: "Debug"
+                                            }
+                                        },
+                                        lastUsedFormat: "CMake"
+                                    }
+                                },
+                                null,
+                                2
+                            );
+                            const exportEntry = `"File: .settings/export-settings.store.json" = """\n${exportJson.replace(/\\/g, "\\\\")}"""\n`;
+                            await fs.writeFile(project, exportEntry + text, "utf8");
+                        }
                         const files = {
                             "main.c": ["user_code", "int main(void) { while (1) {} }\n"],
                             "user_modifiable/startup.s": ["RTE", "reset:\n"],
@@ -163,18 +194,66 @@ const exists = (file) =>
                     await fs.readFile(path.join(ws, "blank", "generated/hal/mx_rcc.c"), "utf8"),
                     fake.rcc
                 );
-                // Re-initializing into a non-empty directory is rejected.
-                await assert.rejects(initService.init(args), { code: "PROJECT_NOT_EMPTY" });
+                assert.strictEqual(await exists(path.join(ws, "blank", "c593.ioc2")), true);
+                // Re-initializing into a non-empty directory is rejected at preflight stage.
+                await assert.rejects(initService.init(args), { code: "PROJECT_NOT_EMPTY", stage: "preflight" });
 
-                // Under fullAccess, initialization proceeds directly without confirmation.
+                // Under fullAccess, initialization proceeds directly without confirmation, including nested
+                // create-from-mcu layouts, and strips any staging outputPath written by ide-project generate
+                // so cubemx_prepare immediately works on the initialized project.
                 fullAccess = true;
+                fake.nestCreatedProject = true;
+                fake.writeStagedOutputPath = true;
                 const direct = await initService.init({ directory: "second", cpn: "STM32C593RET6", name: "c593" });
+                fake.nestCreatedProject = false;
+                fake.writeStagedOutputPath = false;
                 assert.strictEqual(direct.initialized, true);
                 assert.strictEqual(direct.authorization.mode, "full");
                 assert.strictEqual(
                     await fs.readFile(path.join(ws, "second", "generated/hal/mx_rcc.c"), "utf8"),
                     fake.rcc
                 );
+                const secondIocPath = path.join(ws, "second", "c593.ioc2");
+                assert.strictEqual(await exists(secondIocPath), true);
+                const secondSummary = project2.summarize(
+                    project2.parseIoc2(await fs.readFile(secondIocPath, "utf8")),
+                    secondIocPath
+                );
+                assert.strictEqual(secondSummary.format, "CMake");
+                assert.strictEqual(secondSummary.outputPath, "");
+                const followUpService = new CubeMxService({
+                    platform: "linux",
+                    storage: { get: () => undefined, update: async () => {} },
+                    storageDir: path.join(root, "init-followup-storage"),
+                    stagingDir: path.join(root, "init-followup-staging"),
+                    config: () => ({ iocPath: secondIocPath, cubemx2Path: fixture }),
+                    roots: () => [ws],
+                    cubemx2: {
+                        installation: async () => ({ executable: fixture, version: "1.2.0" }),
+                        applicationBundle: async () => ({
+                            version: "1.2.0",
+                            backend: "b",
+                            node: "n",
+                            cli: "c",
+                            env: {}
+                        }),
+                        startBackend: fake.startBackend
+                    }
+                });
+                const followUpPrepared = await followUpService.prepare({
+                    summary: true,
+                    operations: [{ command: "peripherals enable", args: { peripheral: "USART1", mode: "Async" } }]
+                });
+                assert.match(followUpPrepared.candidateHash, /^[0-9a-f]{64}$/);
+
+                // Post-authorization generation errors report stage: "execute" rather than "authorize".
+                fake.failGenerate = true;
+                await assert.rejects(
+                    initService.init({ directory: "third", cpn: "STM32C593RET6", name: "c593" }),
+                    (err) => err.code === "CUBEMX2_COMMAND_FAILED" && err.stage === "execute"
+                );
+                fake.failGenerate = false;
+                assert.strictEqual(await exists(path.join(ws, "third")), false);
             }
         );
         await scenario(
@@ -334,6 +413,24 @@ const exists = (file) =>
             await assert.rejects(
                 service.prepare({ operations: [{ command: "peripherals list" }], candidateHash: "0".repeat(64) }),
                 { code: "INVALID_ARGUMENT" }
+            );
+            // Batch failures report the failing operation index, completed count, command, and flag arguments.
+            await assert.rejects(
+                service.prepare({
+                    operations: [
+                        { command: "peripherals list", args: { enabled: true } },
+                        { command: "peripherals view", args: { peripheral: "NOPE" } }
+                    ]
+                }),
+                (error) => {
+                    assert.strictEqual(error.code, "CUBEMX2_COMMAND_FAILED");
+                    assert.strictEqual(error.details.operationIndex, 1);
+                    assert.strictEqual(error.details.totalOperations, 2);
+                    assert.strictEqual(error.details.completedOperations, 1);
+                    assert.strictEqual(error.details.command, "peripherals view");
+                    assert.deepStrictEqual(error.details.args, ["--peripheral=NOPE"]);
+                    return true;
+                }
             );
             const prepared = await service.prepare({
                 summary: true,

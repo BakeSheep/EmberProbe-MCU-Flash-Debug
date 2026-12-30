@@ -388,7 +388,17 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
         await fs.writeFile(ioc2, '["Project Description"]\n');
         assert.strictEqual(await workspaceIoc(v, ioc2), ioc2);
         await rejects(() => workspaceIoc(v, path.join(project, "app.c")), "INVALID_FILE_TYPE");
+        await rejects(() => workspaceIoc(v, path.join(project, "missing.ioc2")), "FILE_NOT_FOUND");
         await fs.rm(ioc2);
+        // A deleted configured iocPath maps to CUBEMX_IOC_MISSING rather than raw ENOENT.
+        const staleService = new CubeMxService({
+            platform: "win32",
+            storage,
+            config: () => ({ ...config, iocPath: ioc2 }),
+            roots: () => [project],
+            run: fakeRun
+        });
+        await rejects(() => staleService.inspect({ summary: true }), "CUBEMX_IOC_MISSING");
         assert.strictEqual(state.get("mcu.iocPath"), undefined);
         assert.strictEqual(await ui.detectIoc(), ioc);
         v.workspace.findFiles = async () => [{ fsPath: ioc }, { fsPath: ioc }];
@@ -613,6 +623,63 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
                 assert.strictEqual(prepared.changes[0].requested, "230400");
                 const commands = await service.inspect({ mode: "commands" });
                 assert.ok(Array.isArray(commands.query) && Array.isArray(commands.mutating));
+
+                // Classic MCU init calls runCubeMx with positional arguments (createMcu then generate).
+                const recordedScripts = [];
+                const classicSpawn = (_cmd, args) => {
+                    const child = new EventEmitter();
+                    child.stdout = new EventEmitter();
+                    child.stderr = new EventEmitter();
+                    child.kill = () => {};
+                    const scriptFile = args[args.length - 1];
+                    setImmediate(async () => {
+                        const text = await fs.readFile(scriptFile, "utf8");
+                        recordedScripts.push(text);
+                        const dir = path.dirname(scriptFile);
+                        if (text.includes("load STM32F407VGTx")) {
+                            await fs.writeFile(
+                                path.join(dir, "demo.ioc"),
+                                [
+                                    "Mcu.Name=STM32F407VGTx",
+                                    "MxCube.Version=6.12.0",
+                                    "ProjectManager.ProjectName=demo",
+                                    "ProjectManager.TargetToolchain=CMake",
+                                    "ProjectManager.KeepUserCode=true",
+                                    "ProjectManager.UnderRoot=true",
+                                    ""
+                                ].join("\n")
+                            );
+                        } else if (text.includes("project generate")) {
+                            await fs.mkdir(path.join(dir, "Core/Src"), { recursive: true });
+                            await fs.writeFile(path.join(dir, "Core/Src/main.c"), "int main(void){return 0;}\n");
+                        }
+                        child.stdout.emit("data", "Code generation successfully completed\n");
+                        child.emit("close", 0, null);
+                    });
+                    return child;
+                };
+                const mcuInitSvc = new CubeMxService({
+                    platform: "win32",
+                    storage,
+                    storageDir: path.join(root, "classic-mcu-storage"),
+                    stagingDir: path.join(root, "classic-mcu-staging"),
+                    fullAccess: () => true,
+                    installation: async () => tool,
+                    config: () => ({ cubemxPath: tool.executable }),
+                    roots: () => [ws],
+                    spawn: classicSpawn
+                });
+                const created = await mcuInitSvc.init({ directory: "by-mcu", name: "demo", mcu: "STM32F407VGTx" });
+                assert.strictEqual(created.initialized, true);
+                assert.strictEqual(created.generated, true);
+                assert.strictEqual(created.iocPath, path.join(ws, "by-mcu", "demo.ioc"));
+                assert.strictEqual(recordedScripts.length, 2);
+                assert.ok(recordedScripts[0].includes("load STM32F407VGTx"));
+                assert.ok(recordedScripts[1].includes("project generate"));
+                assert.strictEqual(
+                    await fs.readFile(path.join(ws, "by-mcu", "Core/Src/main.c"), "utf8"),
+                    "int main(void){return 0;}\n"
+                );
             }
         );
         const scriptPath = path.join(runnerDir, ".emberprobe-cubemx-script.txt");
