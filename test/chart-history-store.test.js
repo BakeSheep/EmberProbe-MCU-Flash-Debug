@@ -1185,6 +1185,25 @@ async function worker() {
 (async () => {
     await scenario("Block growth, shared-budget eviction, atomic degradation, snapshots and archive restore", capacity);
     await scenario("Viewport summaries match a point-by-point reference", summaries);
+    await scenario("Pixel envelope keeps opposite transient extrema in a dense flat trace", () => {
+        const store = new ChartHistoryStore();
+        store.configure("synthetic", [{ name: "v", type: "f32" }]);
+        store.append(
+            "synthetic",
+            Array.from({ length: 10000 }, (_, t) => ({
+                name: "v",
+                t,
+                value: t === 4000 ? 100 : t === 4001 ? -100 : 0
+            })),
+            9999
+        );
+        const points = store.viewport("synthetic", ["v"], { min: 0, max: 9999 }, 100).series[0].arr;
+        assert.deepStrictEqual(
+            points.filter((p) => p.v).map((p) => p.v),
+            [100, -100]
+        );
+        assert.ok(points.length <= 600);
+    });
     await scenario("Worker protocol: packed history, silent retention, precision, budgets, recovery and CSV", worker);
     console.log("Chart history store, summary and Worker tests passed");
 })().catch((error) => {

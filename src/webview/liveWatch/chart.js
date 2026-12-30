@@ -33,6 +33,7 @@
             return null;
         }
         const origin = norm ? null : originFor(series);
+        if (origin === null && !norm) return { origin, series };
         const bases = new Map();
         if (norm)
             for (const s of series) {
@@ -101,7 +102,14 @@
         const screenY = inspection.screenY;
         if (!chartState.prepared || chartState.prepared.source !== series || chartState.prepared.key !== norm) {
             const value = offsetSeries(series, norm);
-            const ranges = value.series.map((s) => VP.summarizeRanges(s.arr));
+            // The host history uses immutable, replaced arrays. Reuse summaries across overview/detail
+            // composition changes, but never cache arrays from callers without that contract.
+            const summaries = (chartState.rangeCache ||= new WeakMap());
+            const ranges = value.series.map(({ arr, immutableRange }) => {
+                if (!immutableRange) return VP.summarizeRanges(arr);
+                if (!summaries.has(arr)) summaries.set(arr, VP.summarizeRanges(arr));
+                return summaries.get(arr);
+            });
             chartState.prepared = { source: series, key: norm, value, ranges };
         }
         const prepared = chartState.prepared.value;
