@@ -1440,6 +1440,38 @@ async function smoothRender() {
         }
     }
 
+    geometryScenario(({ state, options, calls }) => {
+        const { range } = options.elements;
+        state.autoY = true;
+        for (const base of [9007199254740992n, -9223372036854775808n, 18446744073709551614n]) {
+            const exact = [base, base + 1n];
+            const arr = exact.map((v, i) => ({ t: 100 + i * 100, v: Number(v), valueText: String(v) }));
+            const wide = (points, overrides = {}) =>
+                paint({ ...options, series: [{ item: { name: "wide" }, idx: 0, arr: points }], ...overrides });
+            calls.length = 0;
+            wide(arr);
+            assert.equal(
+                state.y.max - state.y.min,
+                3,
+                "adjacent 64-bit integers must remain one unit apart before padding"
+            );
+            assert.ok(range.textContent.includes(String(base - 1n)) && range.textContent.includes(String(base + 2n)));
+            assert.ok(calls.some(([op]) => op === "arc"));
+            wide([{ t: 0, v: Number(-base), valueText: String(-base) }, ...arr]);
+            assert.equal(state.y.max - state.y.min, 3, "offscreen history must not erase visible one-unit changes");
+            wide(arr, { padRange: (min, max) => ({ min: min - 0.08, max: max + 0.08 }) });
+            const expectedMin = base > 0n ? String(base - 1n) + ".92" : String(base) + ".08";
+            assert.ok(range.textContent.startsWith(expectedMin));
+            wide(arr, { norm: true });
+            assert.equal(range.textContent, "lw.normalized");
+            assert.deepStrictEqual(
+                arr.map((p) => p.valueText),
+                exact.map(String),
+                "drawing must not mutate CSV history"
+            );
+        }
+    });
+
     geometryScenario(({ state, series, options, calls, draw }) => {
         const original = draw(),
             prepared = state.prepared;

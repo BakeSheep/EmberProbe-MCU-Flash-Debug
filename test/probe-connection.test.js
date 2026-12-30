@@ -59,6 +59,56 @@ async function main() {
         })
     );
     assert.strictEqual(mac[0].serial, "1234");
+    await scenario("Reuse interface profiles and transports only for unchanged self-contained scripts", async () => {
+        const { resolveInterfaceTransport } = require("../src/hardware/probePreflight");
+        const launch = {
+            executable: "openocd",
+            probePath: "/scripts/interface/jlink.cfg",
+            targetPath: "/scripts/target/stm32f4x.cfg",
+            scriptsRoot: "/scripts"
+        };
+        let script = "# source [find other.cfg] is only a comment\nadapter driver jlink";
+        let mtimeMs = 1;
+        let starts = 0;
+        const cache = new Map();
+        const options = {
+            cache,
+            stat: async () => ({ mtimeMs, size: 2 }),
+            readFile: async () => script,
+            run: async (_exe, args) => {
+                if (!args.includes("-f")) return "EP_ADAPTERS_BEGIN\njlink { jtag swd }\nEP_ADAPTERS_END";
+                starts++;
+                return "EP_ADAPTER_NAME=jlink\nEP_PROFILE_BEGIN\nEP_PROFILE_END\n";
+            }
+        };
+        const first = await checkAdapterCapability(launch, options);
+        assert.ok(first.cacheKey);
+        for (const [source, mtime, count] of [
+            [script, 1, 1],
+            ["adapter driver jlink", 1, 2],
+            ["adapter driver jlink", 2, 3],
+            ["source [find jlink.cfg]", 2, 4],
+            ["source [find jlink.cfg]", 2, 5]
+        ]) {
+            script = source;
+            mtimeMs = mtime;
+            const result = await checkAdapterCapability(launch, options);
+            assert.strictEqual(starts, count, source);
+            if (count === 1) assert.strictEqual(result.cacheKey, first.cacheKey);
+            if (count >= 4) assert.strictEqual(result.cacheKey, "");
+        }
+        let queries = 0;
+        const query = async () => {
+            queries++;
+            return "EP_TRANSPORT=swd\n";
+        };
+        const resolve = (transport) => resolveInterfaceTransport(launch, transport, query, cache, first.cacheKey);
+        for (const requested of ["auto", "auto", "swd"]) assert.strictEqual(await resolve(requested), "swd");
+        assert.strictEqual(queries, 2);
+        await assert.rejects(resolve("jtag"), { code: "PROBE_CAPABILITY_UNKNOWN" });
+        assert(!("transport:jtag" in cache.get(first.cacheKey)));
+    });
+
     // macOS 26 renamed the keys as well: SPUSBHostDataType uses USBDeviceKey* / USBKey* names.
     const macRenamedKeys = parseMacInventory(
         JSON.stringify({

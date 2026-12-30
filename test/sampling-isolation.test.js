@@ -13,6 +13,51 @@ const { WRITE_GUARD } = require("../src/writeAccess");
 const { createBridgedOpenOcdFacets } = require("../src/backends/openocd/bridgedFacets");
 const { OpenOcdDebugController } = require("../src/services/debugServerController");
 
+async function testWorkerLocks() {
+    await scenario("Worker updates cannot loosen host write and ELF checks", async () => {
+        const sent = [];
+        class Worker extends EventEmitter {
+            postMessage(msg) {
+                sent.push(msg);
+            }
+        }
+        const { SamplingSession: Session } = loadModule("src/samplingSession.js", { worker_threads: { Worker } });
+        const locks = {
+            validateManagedWrites: true,
+            requiresElfIdentityCheck: true,
+            batchedFrames: true,
+            runtimePointerRanges: true,
+            requiresCleanupConfirmationOnDebugExit: true
+        };
+        const session = new Session({
+            mode: "debug",
+            recordConnectionSuccess: false,
+            sessionPolicy: locks,
+            capabilities: { drainOnStop: true }
+        });
+        const capabilities = Object.fromEntries(Object.keys(locks).map((key) => [key, false]));
+        session.worker.emit("message", {
+            state: { capabilities: { ...capabilities, recordConnectionSuccess: true, read: true } }
+        });
+        for (const [key, value] of Object.entries({
+            ...locks,
+            recordConnectionSuccess: false,
+            read: true,
+            drainOnStop: true
+        })) {
+            assert.strictEqual(session.capabilities[key], value, key);
+        }
+        await assert.rejects(session.writeAndVerify([{ name: "bad", address: 0x20000001, bytes: [1, 2, 3, 4] }]), {
+            code: "RUNTIME_WRITE_DISABLED"
+        });
+        for (const held of [true, true, false]) session.setDeliveryHold(held);
+        assert.deepStrictEqual(
+            sent.map((msg) => msg.args),
+            [[true], [false]]
+        );
+    });
+}
+
 async function testTargetEpochDelivery() {
     const outbound = [];
     let runtimeHandlers;
@@ -180,6 +225,7 @@ function testRuntimeAccounting() {
     port.emit("close");
 }
 (async () => {
+    await testWorkerLocks();
     await scenario(
         "A rejected built-in startup terminates its isolated Worker before releasing liveStart",
         async () => {

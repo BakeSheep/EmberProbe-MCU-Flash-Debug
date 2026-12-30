@@ -183,6 +183,60 @@ async function createTunedSession({
         }
     });
 
+    scenario("Manual clock bounds and RAM benchmark guards", () => {
+        const speed = require("../src/samplingSpeed");
+        const limits = { minClockKhz: 200, maxClockKhz: 800, clockStepKhz: 50 };
+        for (const [input, rounded, valid] of [
+            [0, 400, false],
+            [100, 200, false],
+            [227, 250, false],
+            [800, 800, true],
+            [900, 800, false],
+            ["400", 400, false]
+        ]) {
+            assert.strictEqual(speed.clampManualSamplingSpeedKhz(input, 400, limits), rounded);
+            assert.strictEqual(speed.isValidManualSamplingSpeedKhz(input, limits), valid);
+        }
+        assert.strictEqual(speed.parseAdapterSpeedKhz("adapter speed: 0 kHz"), 0);
+        assert.strictEqual(speed.parseAdapterSpeedKhz(null), 0);
+        assert.strictEqual(speed.median([0, -1, NaN]), null);
+        assert.strictEqual(speed.midpointCandidateKhz(1000, 2000), 0);
+        const skip = [
+            null,
+            { ...WATCH_ITEM[0], runtimeLayout: {} },
+            { address: -1, size: 4 },
+            { address: RAM_BASE, size: 0 }
+        ];
+        assert.strictEqual(speed.selectBenchmarkRamBlock(skip, RAM_RANGES), null);
+        const block = (bytes) =>
+            speed.selectBenchmarkRamBlock(
+                [{ address: RAM_BASE + 6, size: 2 }],
+                [{ start: RAM_BASE + 2, end: RAM_BASE + bytes }]
+            );
+        assert.strictEqual(block(64), null);
+        const ramBlock = block(70);
+        assert.deepStrictEqual(ramBlock, { address: RAM_BASE + 4, words: 16 });
+        const expectedCpuid = 0x410fc241;
+        const plan = { readCmd: "read_memory", ramBlock, expectedCpuid };
+        const words = Array(16).fill("0x1").join(" ");
+        for (const mode of ["ram-scatter", "ram-batch", "ram-single"]) {
+            const scatterReads = mode === "ram-scatter";
+            const batchUnsupported = mode === "ram-single";
+            const probe = speed.buildBenchmarkPlan({ ...plan, scatterReads, batchUnsupported });
+            assert.strictEqual(probe.mode, mode);
+            const cpu = scatterReads ? "41c20f41" : "0x410fc241";
+            const data = scatterReads ? "ab".repeat(64) : words;
+            const check = (payload, end = cpu) => {
+                const lines = [cpu, payload, end];
+                return speed.verifyBenchmarkReply(probe, batchUnsupported ? lines : [lines.join("\n")]);
+            };
+            assert.ok(check(data), mode);
+            assert.ok(!check(data, "00000000"), mode);
+            assert.ok(!check("00"), mode);
+            assert.ok(!speed.verifyBenchmarkReply(probe, []), mode);
+        }
+    });
+
     await scenario("J-Link stderr clamp stops at hardware ceiling and restores exact OpenOCD clock", async () => {
         const f = await createTunedSession({
             probe: "jlink.cfg",
