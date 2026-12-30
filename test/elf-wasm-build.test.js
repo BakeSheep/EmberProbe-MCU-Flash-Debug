@@ -253,6 +253,42 @@ async function run() {
         }
     });
 
+    await scenario("Discard the interrupted synchronous parser and retry with a new WASM instance", () => {
+        const { loadModule } = require("./helpers/load-module");
+        let calls = 0;
+        const bridge = loadModule("src/elfWasm.js", {
+            vm: {
+                runInNewContext(script, context, options) {
+                    assert.strictEqual(options.timeout, 10000);
+                    if (!calls++) throw Object.assign(new Error("timeout"), { code: "ERR_SCRIPT_EXECUTION_TIMEOUT" });
+                    return context.call();
+                }
+            }
+        });
+        const data = buildElf32({
+            sections: [{ name: ".data", flags: 3, size: 4 }],
+            symbols: [{ name: "counter", value: 0x20000000, size: 4 }]
+        });
+        const oldSession = bridge.invoke(OP.SESSION_OPEN, {}, packElfAndCompanions(data)).sessionId;
+        const stale = bridge.trackSession(oldSession);
+        assert.throws(() => bridge.invoke(OP.ELF_SYMBOLS, null, data), { code: "ELF_SYMBOL_BUDGET_EXCEEDED" });
+        assert.throws(() => bridge.invoke(OP.SESSION_BIND_SUMMARIZE, { sessionId: oldSession }), {
+            code: "INVALID_SESSION"
+        });
+        const replacement = bridge.trackSession(
+            bridge.invoke(OP.SESSION_OPEN, {}, packElfAndCompanions(data)).sessionId
+        );
+        assert.strictEqual(replacement.sessionId, oldSession);
+        assert.throws(() => stale.sessionId, { code: "INVALID_SESSION" });
+        stale.close();
+        assert.doesNotThrow(() => bridge.invoke(OP.SESSION_BIND_SUMMARIZE, { sessionId: replacement.sessionId }));
+        replacement.close();
+        assert.strictEqual(
+            bridge.decodeElfSymbolsBinary(bridge.invoke(OP.ELF_SYMBOLS, null, data)).symbols[0].name,
+            "counter"
+        );
+    });
+
     await scenario("WASM parser guards wasm32 truncation, Pass 1 diagnostics, UTF-8/NUL symbols, and isolation", () => {
         const zlib = require("node:zlib");
 
@@ -687,6 +723,27 @@ async function run() {
             }
         }
     );
+
+    await scenario("Release idle memory after failed opens without closing unrelated sessions", () => {
+        const { loadModule } = require("./helpers/load-module");
+        const bridge = loadModule("src/elfWasm.js");
+        const elf = buildDwarfElf(Buffer.alloc(1024), Buffer.alloc(12), { compress: true });
+        const padded = Buffer.alloc(34 * 1024 * 1024);
+        elf.copy(padded);
+        const failOpen = () => bridge.invoke(OP.SESSION_OPEN, { rawElf: true, budgets: { sectionBytes: 512 } }, padded);
+        assert.throws(failOpen, { code: "DWARF_BUDGET_EXCEEDED" });
+        assert.strictEqual(bridge.currentMemoryByteLength(), 0);
+        const { sessionId } = bridge.invoke(OP.SESSION_OPEN, { rawElf: true }, elf);
+        try {
+            assert.throws(failOpen, { code: "DWARF_BUDGET_EXCEEDED" });
+            bridge.invoke(OP.SESSION_CLOSE, { sessionId: sessionId + 1 });
+            assert.ok(bridge.currentMemoryByteLength() > 32 * 1024 * 1024);
+            bridge.invoke(OP.SESSION_BIND_SUMMARIZE, { sessionId });
+        } finally {
+            bridge.invoke(OP.SESSION_CLOSE, { sessionId });
+        }
+        assert.strictEqual(bridge.currentMemoryByteLength(), 0);
+    });
 
     console.log("ELF WASM build, verification and bridge tests passed");
 }

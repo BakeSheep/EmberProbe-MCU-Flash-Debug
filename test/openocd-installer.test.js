@@ -219,6 +219,29 @@ const {
             "locateOpenOcdBinary finds the executable in the extraction directory"
         );
 
+        await scenario("An unverified repair leaves the cached runtime in place", async () => {
+            const installed = await installBundledOpenOcd(null, smallContext, null, async () => ({ ok: true }), {
+                reuse: true
+            });
+            assert.ok(installed.ok, installed.error);
+            const before = fs.statSync(installed.path);
+            const attempts = [];
+            const rejected = await installBundledOpenOcd(
+                null,
+                smallContext,
+                null,
+                async (file) => {
+                    attempts.push(file);
+                    return { ok: false, error: "unavailable" };
+                },
+                { reuse: true }
+            );
+            assert.equal(rejected.ok, false);
+            assert.equal(attempts.length, 2);
+            assert.notEqual(attempts[0], attempts[1]);
+            assert.equal(fs.statSync(installed.path).ino, before.ino);
+        });
+
         // A corrupt new archive fails the install, leaving an already working old directory untouched.
         const marker = path.join(destRoot, "existing-install.marker");
         fs.writeFileSync(marker, "keep");
@@ -350,6 +373,93 @@ const {
                 );
             }
         }
+        await scenario("GD32 checks identity and actual capacity before opening the programming session", () => {
+            const runGuard = (target, idcode, kib) => {
+                const mockRead = `proc mrw {address} {if {$address == 0xe0042000} {return ${idcode}}; if {$address == 0x1ffff7e0} {return ${kib}}; error {unexpected address}}`;
+                const loaded = spawnSync(
+                    runtime,
+                    [
+                        "-c",
+                        "noinit",
+                        "-f",
+                        "interface/cmsis-dap.cfg",
+                        "-c",
+                        "transport select swd",
+                        "-f",
+                        target,
+                        "-c",
+                        mockRead,
+                        "-c",
+                        "_run_post_init_commands",
+                        "-c",
+                        "echo EP_READY=1",
+                        "-c",
+                        "shutdown"
+                    ],
+                    { encoding: "utf8", timeout: 10000, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] }
+                );
+                assert.ifError(loaded.error);
+                return { status: loaded.status, log: `${loaded.stdout || ""}\n${loaded.stderr || ""}` };
+            };
+            for (const { path, options } of targetManifest.targets.filter(({ path }) =>
+                /target\/gigadevice\/gd32f[13]x0/.test(path)
+            )) {
+                const idcode = options.CHIPNAME === "gd32f1x0" ? "0x13030410" : "0x17040410";
+                const kib = options.FLASH_SIZE / 1024;
+                const accepted = runGuard(path, idcode, kib + 0x00100000);
+                assert.strictEqual(accepted.status, 0, accepted.log);
+                assert.match(accepted.log, /EP_READY=1/);
+                for (const [wrongId, wrongKib] of [
+                    ["0x10000410", kib],
+                    [idcode, 0xffff],
+                    [idcode, kib === 16 ? 32 : 16]
+                ]) {
+                    const denied = runGuard(path, wrongId, wrongKib);
+                    assert.notStrictEqual(denied.status, 0, denied.log);
+                    assert.match(denied.log, /GD32 Flash bank/);
+                    assert.doesNotMatch(denied.log, /EP_READY=1/);
+                }
+            }
+        });
+        await scenario("Require both selected banks to pass probing before the session starts", () => {
+            for (const name of [
+                "gigadevice/gd32f30x-3072.cfg",
+                "artery/at32f4x-1024.cfg",
+                "artery/at32f43x-1024.cfg"
+            ]) {
+                for (const rejectSecondBank of [false, true]) {
+                    const loaded = spawnSync(
+                        runtime,
+                        [
+                            "-c",
+                            "noinit",
+                            "-f",
+                            "interface/cmsis-dap.cfg",
+                            "-c",
+                            "transport select swd",
+                            "-f",
+                            `target/${name}`,
+                            "-c",
+                            `proc flash {op bank} { if {$op ne "probe"} { error "Unexpected operation $op" }; echo "EP_PROBE=$bank"; if {${Number(rejectSecondBank)} && [string match *.flash1 $bank]} { error "Bank 1 unavailable" } }`,
+                            "-c",
+                            "_run_post_init_commands",
+                            "-c",
+                            "echo EP_READY=1",
+                            "-c",
+                            "shutdown"
+                        ],
+                        { encoding: "utf8", timeout: 10000, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] }
+                    );
+                    assert.ifError(loaded.error);
+                    const log = `${loaded.stdout || ""}\n${loaded.stderr || ""}`;
+                    assert.match(log, /EP_PROBE=\S+\.flash0/);
+                    assert.match(log, /EP_PROBE=\S+\.flash1/);
+                    assert.strictEqual(loaded.status === 0, !rejectSecondBank, log);
+                    assert.strictEqual(log.includes("EP_READY=1"), !rejectSecondBank, log);
+                }
+            }
+        });
+
         await scenario("Require complete image coverage across banks before the first erase", () => {
             const start = 0x08000000;
             const boundary = 0x08080000;
@@ -446,6 +556,73 @@ const {
         assert.match(c5Output, /EP_TARGETS=[\s\S]*stm32c5x\.cpu/);
         assert.match(c5Output, /EP_BANKS=[\s\S]*driver\s+stldr\s+base\s+0x08000000/);
         assert.deepStrictEqual(c5Output.match(/^EP_LOADER=.*$/gm), ["EP_LOADER=1", "EP_LOADER=1", "EP_LOADER=1"]);
+
+        const runC5Event = (commands, chipName = "stm32c5x") => {
+            const loaded = spawnSync(
+                runtime,
+                [
+                    "-c",
+                    `set CHIPNAME ${chipName}`,
+                    "-f",
+                    path.join(__dirname, "fixtures/openocd-c5-event.cfg"),
+                    ...[...commands, "shutdown"].flatMap((command) => ["-c", command])
+                ],
+                { encoding: "utf8", timeout: 10000, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] }
+            );
+            const output = `${loaded.stdout || ""}\n${loaded.stderr || ""}`;
+            assert.ifError(loaded.error);
+            assert.strictEqual(loaded.status, 0, output);
+            return output;
+        };
+
+        await scenario("C5 loader events resolve all device IDs inside a programming procedure", () => {
+            for (const chipName of ["stm32c5x", "boardC5"]) {
+                for (const loader of targetManifest.flashLoaders.filter((item) => item.devId)) {
+                    const output = runC5Event(
+                        [
+                            `set _ep_devid ${loader.devId}`,
+                            "_ep_test_examine; echo EP_EXAMINED=$EXAMINED",
+                            "_ep_test_examine; echo EP_REEXAMINED=$EXAMINED"
+                        ],
+                        chipName
+                    );
+                    assert.ok(output.includes(`EP_STLDR=set_loader ${chipName}.flash `), output);
+                    assert.ok(output.includes(path.basename(loader.path)), output);
+                    assert.ok(output.includes(`EP_STLDR=set_size ${chipName}.flash 524288`), output);
+                    assert.match(output, /EP_EXAMINED=1/);
+                    assert.match(output, /EP_REEXAMINED=1/);
+                    assert.strictEqual(output.match(/EP_STLDR=set_loader/g)?.length, 1, output);
+                    assert.doesNotMatch(output, /no such variable|Error : No STLDR/);
+                }
+            }
+        });
+
+        await scenario("C5 loader failures leave initialization pending and permit a corrected retry", () => {
+            for (const failure of ["missing-file", "unknown-device", "unknown-die-size", "set_loader", "set_size"]) {
+                const setup = {
+                    "missing-file": "set dev_id_loader(0x45A) flash_loaders/missing.xldr",
+                    "unknown-device": "set _ep_devid 0xFFF",
+                    "unknown-die-size": "set _ep_devid 0xFFF; set _ep_flash_kb 0xFFFF",
+                    set_loader: "set _ep_fail set_loader",
+                    set_size: "set _ep_fail set_size"
+                }[failure];
+                const output = runC5Event([
+                    "set _ep_devid 0x45A; set _ep_flash_kb 512; set saved_loader $dev_id_loader(0x45A)",
+                    setup,
+                    "set rc [catch {_ep_test_examine} msg]; echo EP_FAILURE=$rc; echo EP_MESSAGE=$msg; " +
+                        "echo EP_PENDING=$EXAMINED",
+                    "set _ep_devid 0x45A; set _ep_flash_kb 512; set _ep_fail {}; set dev_id_loader(0x45A) $saved_loader",
+                    "_ep_test_examine; echo EP_RECOVERED=$EXAMINED"
+                ]);
+                assert.match(output, /EP_FAILURE=1/);
+                assert.match(output, /EP_PENDING=0/);
+                assert.match(output, /EP_RECOVERED=1/);
+                assert.match(output, /EP_STLDR=set_size stm32c5x.flash 524288/);
+                if (failure.startsWith("set_")) assert.match(output, /EP_MESSAGE=EP_LOADER_FAILURE/);
+                else if (failure === "unknown-die-size") assert.match(output, /Error : No die 0xFFF exists/);
+                else assert.match(output, /Error : No STLDR loader file found/);
+            }
+        });
     }
 
     try {

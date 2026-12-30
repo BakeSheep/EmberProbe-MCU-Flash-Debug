@@ -127,6 +127,39 @@ function bridgeSetup(type = "emberprobe", options = {}) {
         await tick();
         adapter.end();
     });
+    await scenario("running commands and fast stops preserve GDB state", async () => {
+        const { mi, adapter, events, responses } = setup();
+        adapter.running = true;
+        await repl(adapter, "info breakpoints");
+        assert(adapter.running);
+        assert(!mi.commands.includes("-exec-interrupt --all"));
+        adapter.running = false;
+        mi.console = () => {
+            assert(!adapter.running, "query submission never pretends to resume");
+            mi.emit("record", { kind: "*", class: "running", data: {} });
+            mi.emit("record", {
+                kind: "*",
+                class: "stopped",
+                data: { "thread-id": "2", reason: "end-stepping-range" }
+            });
+        };
+        adapter.dispatchRequest({ seq: 1, command: "evaluate", arguments: { context: "repl", expression: "next" } });
+        await adapter.queue;
+        assert(!adapter.running);
+        assert(responses[0].success);
+        assert.deepStrictEqual(
+            events.filter((event) => ["continued", "stopped"].includes(event.event)).map((event) => event.event),
+            ["continued", "stopped"]
+        );
+        mi.console = () => {
+            throw new Error("Undefined command");
+        };
+        await assert.rejects(repl(adapter, "unknown"), /Undefined command/);
+        assert(!adapter.ended);
+        mi.console = () => mi.emit("record", { kind: "*", class: "stopped", data: { reason: "exited-normally" } });
+        await repl(adapter, "quit");
+        assert(adapter.ended);
+    });
     await scenario("Watch and hover still use expressions; CLI context is retained", async () => {
         const { mi, adapter } = setup();
         adapter.rtosAware = true;
@@ -207,6 +240,42 @@ function bridgeSetup(type = "emberprobe", options = {}) {
         response(12);
         assert(!bridge.paused);
         bridge.dispose();
+    });
+    await scenario("running breakpoint reconciliation waits for the next stop", async () => {
+        const { adapter, mi } = setup();
+        await adapter.setBreakpoints({ source: { path: __filename }, breakpoints: [{ line: 12 }] });
+        adapter.running = true;
+        mi.breaks = [];
+        await repl(adapter, "delete 7");
+        assert(!mi.commands.includes("-break-list"));
+        assert.strictEqual(adapter.breakpoints.get(__filename).size, 1);
+        mi.emit("record", { kind: "*", class: "stopped", data: { "thread-id": "1" } });
+        await tick();
+        await adapter.queue;
+        assert(mi.commands.includes("-break-list"));
+        assert.strictEqual(adapter.breakpoints.get(__filename).size, 0);
+        adapter.end();
+    });
+    await scenario("queued REPL commands serialize and Stop bypasses an outstanding command", async () => {
+        const { adapter, mi, responses } = setup();
+        let release;
+        mi.console = () =>
+            new Promise((resolve) => {
+                release = resolve;
+            });
+        const args = { context: "repl", expression: "bt" };
+        adapter.dispatchRequest({ seq: 1, command: "evaluate", arguments: args });
+        adapter.dispatchRequest({ seq: 2, command: "evaluate", arguments: args });
+        await tick();
+        assert.strictEqual(mi.commands.filter((command) => command.startsWith("-interpreter-exec")).length, 1);
+        adapter.dispatchRequest({ seq: 3, command: "disconnect" });
+        await tick();
+        assert(adapter.ended);
+        assert(responses.some((response) => response.request_seq === 3 && response.success));
+        release();
+        await adapter.queue;
+        assert.strictEqual(responses.length, 3);
+        assert.strictEqual(mi.commands.filter((command) => command.startsWith("-interpreter-exec")).length, 1);
     });
     await scenario("MI timeout, closure and GDB exit release all pending REPL requests", async () => {
         for (const failure of ["timeout", "transport closed", "GDB exited"]) {

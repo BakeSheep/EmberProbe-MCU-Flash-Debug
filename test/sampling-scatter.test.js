@@ -41,6 +41,27 @@ async function close({ fake, session }) {
         await session._detectScatter();
         assert.strictEqual(session.scatterReads, false);
     });
+    await scenario("A confirmed probe communication failure never enters ordinary fallback", async () => {
+        const f = await fixture();
+        try {
+            let calls = 0;
+            f.session.tcl.sendChecked = async () => {
+                calls++;
+                throw Object.assign(new Error("CMSIS-DAP transfer count mismatch"), {
+                    code: "PROBE_COMMUNICATION_FAILED"
+                });
+            };
+            await assert.rejects(f.session._readItems(many(2), 0), { code: "PROBE_COMMUNICATION_FAILED" });
+            assert.strictEqual(calls, 1);
+            await assert.rejects(f.session._scatterRanges([{ address: 0x20000000, size: 4 }]), {
+                code: "PROBE_COMMUNICATION_FAILED"
+            });
+            assert.strictEqual(calls, 2);
+            assert.strictEqual(f.session.scatterReads, true);
+        } finally {
+            await close(f);
+        }
+    });
     await scenario("A native scatter error reply prevents fallback before its disconnect log arrives", async () => {
         const { session, fake } = await fixture();
         const disconnects = [];

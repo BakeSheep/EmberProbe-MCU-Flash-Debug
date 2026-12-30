@@ -208,16 +208,19 @@ const {
                 "setTimeout(() => console.log('next ok'), 60);"
             ].join("\n")
         );
-        const pooledResults = await runFilesPooled(
-            [pooledUnref, pooledNext, path.join(root, "fail.js"), path.join(root, "hang.js")],
-            { jobs: 1, timeoutMs: 200, reportDir: root }
-        );
+        // A cold worker can take longer than the deliberate hang timeout to start on CI.
+        const pooledResults = await runFilesPooled([pooledUnref, pooledNext, path.join(root, "fail.js"), pooledNext], {
+            jobs: 1,
+            reportDir: root
+        });
         assert.deepStrictEqual(
             pooledResults.map((entry) => entry.code),
-            [0, 0, 3, 124],
-            "pooled worker isolates globals/unref timers, respawns on failure, and enforces timeouts"
+            [0, 0, 3, 0],
+            "pooled workers isolate globals and unref timers and recover after a failure"
         );
-        assert.strictEqual(pooledResults[3].timedOut, true);
+        const [hung] = await runFilesPooled([path.join(root, "hang.js")], { timeoutMs: 200, reportDir: root });
+        assert.strictEqual(hung.timedOut, true);
+        assert.strictEqual(hung.code, 124);
 
         const prevDir = path.join(root, "prev-report");
         fs.mkdirSync(prevDir);

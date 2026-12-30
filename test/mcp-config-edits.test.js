@@ -11,6 +11,37 @@ const spec = { command: "C:\\Program Files\\Code.exe", args: ["C:\\用户\\mcp.j
 const snippet = (client) => configSnippet(client, spec);
 const parseToml = (text) => getStaticTOMLValue(parseForESLint(text).ast);
 
+scenario("Merge JSON server fields without replacing user settings or custom options", () => {
+    for (const client of ["claude", "gemini", "antigravity"]) {
+        const original =
+            '{"token":"kept","mcpServers":{"other":{"command":"keep"},"emberprobe":{"command":"old","env":{"CUSTOM":"keep"},"disabledTools":["flash_program"]}}}';
+        const next = editConfig(client, original, snippet(client));
+        const value = JSON.parse(next);
+        assert.strictEqual(value.token, "kept");
+        assert.strictEqual(value.mcpServers.other.command, "keep");
+        assert.strictEqual(value.mcpServers.emberprobe.command, spec.command);
+        assert.deepStrictEqual(value.mcpServers.emberprobe.disabledTools, ["flash_program"]);
+        assert.deepStrictEqual(value.mcpServers.emberprobe.env, {
+            CUSTOM: "keep",
+            ...spec.env
+        });
+        assert.strictEqual(editConfig(client, next, snippet(client)), next, "reinstallation is byte-idempotent");
+    }
+});
+
+scenario("Preserve OpenCode JSONC comments and CRLF while switching a remote entry to local", () => {
+    const before =
+        '{\r\n\t// model and credentials\r\n\t"model": "keep",\r\n\t"mcp": {"other":{"type":"remote","url":"https://keep"},"emberprobe":{"type":"remote","url":"https://old","headers":{"X":"secret"},"custom":123}},\r\n}\r\n';
+    const next = editConfig("opencode", before, snippet("opencode"));
+    assert.ok(next.startsWith('{\r\n\t// model and credentials\r\n\t"model": "keep",'));
+    const value = jsonc.parse(next);
+    assert.deepStrictEqual(value.mcp.other, { type: "remote", url: "https://keep" });
+    assert.strictEqual(value.mcp.emberprobe.custom, 123);
+    assert.deepStrictEqual(value.mcp.emberprobe.command, [spec.command, ...spec.args]);
+    assert.ok(!Object.hasOwn(value.mcp.emberprobe, "url"));
+    assert.ok(!Object.hasOwn(value.mcp.emberprobe, "headers"));
+});
+
 scenario("Reject ambiguous or malformed JSON without exposing its contents in errors", () => {
     for (const original of [
         '{"secret":"DO_NOT_ECHO",broken}',
@@ -91,6 +122,20 @@ scenario("Append DSH MCP patches without reserializing unrelated YAML tags or co
         if (original.startsWith("#")) assert.ok(next.startsWith("# profile\n"));
         assert.strictEqual(editConfig("dsh", next, snippet("dsh")), next);
     }
+});
+
+scenario("Remove only the JSON entry, keeping comments, settings and other servers", () => {
+    const original = '{"token":"kept","mcpServers":{"other":{"command":"keep"},"emberprobe":{"command":"old"}}}';
+    assert.deepStrictEqual(JSON.parse(removeConfig("claude", original)), {
+        token: "kept",
+        mcpServers: { other: { command: "keep" } }
+    });
+    const commented = '{\r\n\t// keep me\r\n\t"mcp": {"emberprobe": {"type":"local"}, "other": {}},\r\n}\r\n';
+    const next = removeConfig("opencode", commented);
+    assert.ok(next.includes("// keep me") && next.includes("\r\n"));
+    assert.deepStrictEqual(jsonc.parse(next).mcp, { other: {} });
+    assert.strictEqual(removeConfig("gemini", ""), "");
+    assert.strictEqual(removeConfig("gemini", '{"mcpServers":{}}'), '{"mcpServers":{}}');
 });
 
 scenario("Refuse DSH duplicate servers, id collisions, aliases and tagged managed nodes", () => {
@@ -194,6 +239,22 @@ scenario("Remove stale ELECTRON_RUN_AS_NODE when upgrading to a native node.exe 
     assert.strictEqual(dshEntry.config.command, nodeSpec.command);
     assert.ok(!Object.hasOwn(dshEntry.config, "env"));
     assert.strictEqual(editConfig("dsh", dshUpgraded, nodeSnippet("dsh")), dshUpgraded);
+});
+
+scenario("Edit and remove Grok Build TOML including HTTP header tables", () => {
+    const original =
+        '[models]\ndefault = "grok-4.7"\n\n[mcp_servers.emberprobe]\nurl = "https://old"\n\n[mcp_servers.emberprobe.headers]\nAuthorization = "Bearer old"\n\n[mcp_servers.other]\ncommand = "keep"\n';
+    const next = editConfig("grokbuild", original, snippet("grokbuild"));
+    const parsed = parseToml(next);
+    assert.strictEqual(parsed.models.default, "grok-4.7");
+    assert.strictEqual(parsed.mcp_servers.emberprobe.command, spec.command);
+    assert.ok(!Object.hasOwn(parsed.mcp_servers.emberprobe, "url"));
+    assert.ok(!Object.hasOwn(parsed.mcp_servers.emberprobe, "headers"));
+    assert.ok(!Object.hasOwn(parsed.mcp_servers.emberprobe, "tool_timeout_sec"));
+    assert.strictEqual(parsed.mcp_servers.other.command, "keep");
+    assert.strictEqual(editConfig("grokbuild", next, snippet("grokbuild")), next);
+    const removed = parseToml(removeConfig("grokbuild", next));
+    assert.deepStrictEqual(Object.keys(removed.mcp_servers), ["other"]);
 });
 
 scenario("Edit, upgrade and remove Hermes YAML while preserving comments and native fields", () => {

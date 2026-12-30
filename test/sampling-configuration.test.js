@@ -125,6 +125,49 @@ async function main() {
             controller.assertAvailable("flash");
             fixture.settings.set("backend", "probe-rs");
         });
+        await scenario("Returning to the original backend does not restore issued confirmations", () => {
+            const issued = new Map([["write", 1]]);
+            assert.equal(controller.status().backend, "probe-rs");
+            const original = host._writeAuthorization;
+            host._writeAuthorization = { confirmations: issued };
+            const generation = controller.currentGeneration();
+            try {
+                busy = true;
+                fixture.settings.set("backend", "openocd");
+                assert.deepStrictEqual(controller.status().capabilities.variables, {
+                    state: "blocked",
+                    backend: "probe-rs",
+                    reason: "backend.switchPending",
+                    action: "stopProbeSession"
+                });
+                assert.equal(issued.size, 0);
+                fixture.settings.set("backend", "probe-rs");
+                assert.throws(() => controller.assertGeneration(generation, "variables"), {
+                    code: "PROBE_CONFIGURATION_CHANGED"
+                });
+            } finally {
+                busy = false;
+                host._writeAuthorization = original;
+            }
+        });
+        await scenario(
+            "Native Flash availability requires a chip and SWD, and accepts any probe-rs MCU or custom YAML",
+            () => {
+                fixture.settings.set("probeRsChip", "");
+                assert.throws(() => controller.assertAvailable("flash"), { i18nKey: "native.chipRequired" });
+                fixture.settings.set("probeRsChip", "STM32H750VBTx");
+                controller.assertAvailable("flash");
+                fixture.settings.set("transport", "jtag");
+                assert.throws(() => controller.assertAvailable("flash"), { i18nKey: "backend.flashSwd" });
+                fixture.settings.set("transport", "swd");
+                fixture.settings.set("probeRsChip", "STM32G431CBUx");
+                controller.assertAvailable("flash");
+                fixture.settings.set("probeRsTargetDescription", "custom.yaml");
+                controller.assertAvailable("flash");
+                fixture.settings.delete("probeRsTargetDescription");
+                controller.assertAvailable("flash");
+            }
+        );
         await scenario("busy sessions and settings changed during a picker cannot save stale selections", async () => {
             busy = true;
             await assert.rejects(controller.selectChip(), /busy/);

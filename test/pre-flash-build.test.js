@@ -7,7 +7,12 @@ const { scenario } = require("./helpers/scenario");
 const { bindFrontendSettings } = require("../src/services/frontendSettings");
 const { runDownload } = require("../src/services/flashCommand");
 const { SIDEBAR_ROUTES } = require("../src/controllers/sidebarRoutes");
-const { isBuildBeforeFlashEnabled, isBuildRunning, runPreFlashBuild } = require("../src/services/preFlashBuild");
+const {
+    isBuildBeforeFlashEnabled,
+    isBuildRunning,
+    findCmakeBuildDir,
+    runPreFlashBuild
+} = require("../src/services/preFlashBuild");
 
 function createFakeSpawn({ exitCode = 0, exitSignal = null, error = null, stdout = "", stderr = "" } = {}) {
     const calls = [];
@@ -156,6 +161,36 @@ function createVscodeStub({
 }
 
 (async () => {
+    scenario("findCmakeBuildDir walks up from ELF without escaping workspace root", () => {
+        const wsRoot = path.resolve("/repo");
+        const cacheDirs = new Set([path.join(wsRoot, "build", "Debug", "CMakeCache.txt")]);
+        const found = findCmakeBuildDir(
+            path.join(wsRoot, "build", "Debug", "bin", "app.elf"),
+            [{ uri: { fsPath: wsRoot } }],
+            { existsSync: (p) => cacheDirs.has(p) }
+        );
+        assert.strictEqual(found, path.join(wsRoot, "build", "Debug"));
+
+        const outsideCache = new Set([path.resolve("/CMakeCache.txt")]);
+        const escaped = findCmakeBuildDir(path.join(wsRoot, "app.elf"), [{ uri: { fsPath: wsRoot } }], {
+            existsSync: (p) => outsideCache.has(p)
+        });
+        assert.strictEqual(escaped, "");
+
+        const candidateCache = new Set([path.join(wsRoot, "cmake-build-debug", "CMakeCache.txt")]);
+        const fromCandidate = findCmakeBuildDir(path.join(wsRoot, "out", "app.elf"), [{ uri: { fsPath: wsRoot } }], {
+            existsSync: (p) => candidateCache.has(p)
+        });
+        assert.strictEqual(fromCandidate, path.join(wsRoot, "cmake-build-debug"));
+
+        assert.strictEqual(
+            findCmakeBuildDir(path.join(wsRoot, "app.elf"), [{ uri: { fsPath: wsRoot } }], {
+                existsSync: () => false
+            }),
+            ""
+        );
+    });
+
     await scenario("CLI fallback only builds in the most specific workspace containing the ELF", async () => {
         const parent = path.resolve("projects");
         const selected = path.join(parent, "device");
@@ -345,6 +380,74 @@ function createVscodeStub({
             );
         }
     });
+
+    await scenario("runDownload aborts without interrupting sampling when build fails", async () => {
+        const events = [];
+        const state = createWorkspaceState({
+            "mcu.elfPath": "/ws/build/app.elf",
+            "mcu.debugger": "stlink.cfg",
+            "mcu.mcuCore": "stm32f4x.cfg"
+        });
+        const { vscode } = createVscodeStub({
+            buildBeforeFlash: true,
+            cmakeTools: { isActive: true },
+            executeCommand: async () => 1
+        });
+        bindFrontendSettings(vscode, state);
+        const { host } = createDownloadHost({ state, vscode, events });
+
+        await assert.rejects(() => runDownload(host, vscode), { i18nKey: "flash.buildFailed" });
+        assert.strictEqual(
+            events.some(([name]) => name === "rtt-yield" || name === "sampling-stop" || name === "flash"),
+            false
+        );
+        assert.strictEqual(host._notices.get("flash", "mcu-vscode.download").titleKey, "notice.buildFailed");
+    });
+
+    await scenario("runDownload re-checks debug busy state after build finishes", async () => {
+        const events = [];
+        const state = createWorkspaceState({
+            "mcu.elfPath": "/ws/build/app.elf",
+            "mcu.debugger": "stlink.cfg",
+            "mcu.mcuCore": "stm32f4x.cfg"
+        });
+        let host;
+        const { vscode } = createVscodeStub({
+            buildBeforeFlash: true,
+            cmakeTools: { isActive: true },
+            executeCommand: async () => {
+                host._debugBridge.hasAnySession = true;
+                return 0;
+            }
+        });
+        bindFrontendSettings(vscode, state);
+        ({ host } = createDownloadHost({ state, vscode, events }));
+
+        assert.strictEqual(await runDownload(host, vscode), false);
+        assert.strictEqual(
+            events.some(([name]) => name === "flash" || name === "rtt-yield"),
+            false
+        );
+        assert.strictEqual(host._notices.get("flash", "mcu-vscode.download").key, "msg.debugBusyForDownload");
+    });
+
+    await scenario(
+        "Enabling deployment during RTT handoff blocks single-ELF flashing even without a build",
+        async () => {
+            const state = createWorkspaceState({
+                "mcu.elfPath": "/ws/build/app.elf",
+                "mcu.debugger": "stlink.cfg",
+                "mcu.mcuCore": "stm32f4x.cfg"
+            });
+            const { vscode, events } = createVscodeStub({ buildBeforeFlash: false });
+            bindFrontendSettings(vscode, state);
+            const { host } = createDownloadHost({ state, vscode, events });
+            host._deploymentController = { preflightForFlash: async () => null };
+            host._rtt.yieldForRestart = () => state.update("deployment.activeProfileId", "new-profile");
+            await assert.rejects(runDownload(host, vscode), { code: "PROBE_CONFIGURATION_CHANGED" });
+            assert.ok(!events.some(([name]) => name === "flash"));
+        }
+    );
 
     await scenario("setBuildBeforeFlash persists preference and reports setting conflict", async () => {
         const state = createWorkspaceState();

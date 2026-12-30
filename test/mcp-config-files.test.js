@@ -40,6 +40,121 @@ function assertClean(home) {
 
 (async () => {
     try {
+        await scenario("Resolve native paths and supported environment overrides", async () => {
+            const options = fixture();
+            const custom = path.join(options.home, "custom");
+            assert.deepStrictEqual((await configTargets("workbuddy", options)).targets, [
+                path.join(options.home, ".workbuddy", "mcp.json")
+            ]);
+            assert.deepStrictEqual((await configTargets("claude", options)).targets, [
+                path.join(options.home, ".claude.json")
+            ]);
+            for (const [client, env, expected] of [
+                ["claude", { CLAUDE_CONFIG_DIR: custom }, path.join(custom, ".claude.json")],
+                ["codex", { CODEX_HOME: custom }, path.join(custom, "config.toml")],
+                ["grokbuild", {}, path.join(options.home, ".grok", "config.toml")],
+                ["copilotCli", {}, path.join(options.home, ".copilot", "mcp-config.json")],
+                ["copilotCli", { COPILOT_HOME: custom }, path.join(custom, "mcp-config.json")],
+                ["kimi", {}, path.join(options.home, ".kimi-code", "mcp.json")],
+                ["kimi", { KIMI_CODE_HOME: custom }, path.join(custom, "mcp.json")],
+                ["mcode", {}, path.join(options.home, ".minimax", "mcp.json")],
+                ["mcode", { MINIMAX_DATA_DIR: custom }, path.join(custom, "mcp.json")],
+                ["mcode", { MAVIS_DATA_DIR: custom }, path.join(custom, "mcp.json")],
+                ["workbuddy", { WORKBUDDY_CONFIG_DIR: custom }, path.join(custom, "mcp.json")],
+                ["workbuddy", { WORKBUDDY_AI_CONFIG_DIR: custom }, path.join(custom, "mcp.json")],
+                ["codebuddy", {}, path.join(options.home, ".codebuddy", ".mcp.json")],
+                ["codebuddy", { CODEBUDDY_CONFIG_DIR: custom }, path.join(custom, ".mcp.json")],
+                ["hermes", { HERMES_HOME: custom }, path.join(custom, "config.yaml")],
+                ["pi", {}, path.join(options.home, ".pi", "agent", "mcp.json")],
+                ["pi", { PI_CODING_AGENT_DIR: custom }, path.join(custom, "mcp.json")],
+                ["omp", {}, path.join(options.home, ".omp", "agent", "mcp.json")],
+                [
+                    "omp",
+                    { OMP_PROFILE: "work" },
+                    path.join(options.home, ".omp", "profiles", "work", "agent", "mcp.json")
+                ],
+                [
+                    "omp",
+                    { PI_PROFILE: "team" },
+                    path.join(options.home, ".omp", "profiles", "team", "agent", "mcp.json")
+                ],
+                [
+                    "omp",
+                    { PI_CONFIG_DIR: ".custom-omp", OMP_PROFILE: "dev" },
+                    path.join(options.home, ".custom-omp", "profiles", "dev", "agent", "mcp.json")
+                ],
+                ["omp", { PI_CODING_AGENT_DIR: custom }, path.join(custom, "mcp.json")],
+                [
+                    "omp",
+                    {
+                        OMP_PROFILE: "default",
+                        PI_PROFILE: "team",
+                        PI_CODING_AGENT_DIR: path.join(options.home, ".omp", "profiles", "team", "agent")
+                    },
+                    path.join(options.home, ".omp", "agent", "mcp.json")
+                ],
+                ["zcode", {}, path.join(options.home, ".zcode", "cli", "config.json")],
+                ["qoder", {}, path.join(options.home, ".qoder", "settings.json")],
+                ["qoder", { QODER_CONFIG_DIR: custom }, path.join(custom, "settings.json")],
+                ["qoder", { QODERCN_CONFIG_DIR: custom }, path.join(custom, "settings.json")],
+                [
+                    "opencode",
+                    { OPENCODE_CONFIG: path.join(custom, "special.jsonc") },
+                    path.join(custom, "special.jsonc")
+                ],
+                ["opencode", { XDG_CONFIG_HOME: custom }, path.join(custom, "opencode", "opencode.json")]
+            ])
+                assert.deepStrictEqual((await configTargets(client, { ...options, env })).targets, [expected]);
+
+            assert.deepStrictEqual((await configTargets("hermes", { ...options, platform: "linux" })).targets, [
+                path.join(options.home, ".hermes", "config.yaml")
+            ]);
+            assert.deepStrictEqual((await configTargets("hermes", { ...options, platform: "win32" })).targets, [
+                path.join(options.home, "AppData", "Local", "hermes", "config.yaml")
+            ]);
+            assert.deepStrictEqual(
+                (await configTargets("hermes", { ...options, platform: "win32", env: { LOCALAPPDATA: custom } }))
+                    .targets,
+                [path.join(custom, "hermes", "config.yaml")]
+            );
+
+            const dsh = await configTargets("dsh", { ...options, env: { DSH_HOME: custom } });
+            assert.deepStrictEqual(
+                dsh.targets,
+                ["web", "desktop"].map((name) => path.join(custom, "profiles", name, "cordis.patch.yml"))
+            );
+            for (const [client, env] of [
+                ["codex", { CODEX_HOME: "relative" }],
+                ["copilotCli", { COPILOT_HOME: "relative" }],
+                ["kimi", { KIMI_CODE_HOME: "relative" }],
+                ["mcode", { MINIMAX_DATA_DIR: "relative" }],
+                ["mcode", { MAVIS_DATA_DIR: "relative" }],
+                ["workbuddy", { WORKBUDDY_CONFIG_DIR: "relative" }],
+                ["workbuddy", { WORKBUDDY_AI_CONFIG_DIR: "relative" }],
+                ["codebuddy", { CODEBUDDY_CONFIG_DIR: "relative" }],
+                ["hermes", { HERMES_HOME: "relative" }],
+                ["pi", { PI_CODING_AGENT_DIR: "relative" }],
+                ["omp", { PI_CODING_AGENT_DIR: "relative" }],
+                ["qoder", { QODER_CONFIG_DIR: "relative" }],
+                ["qoder", { QODERCN_CONFIG_DIR: "relative" }],
+                ["opencode", { OPENCODE_CONFIG: "relative.json" }]
+            ]) {
+                await assert.rejects(configTargets(client, { ...options, env }), /absolute paths/);
+            }
+            for (const profile of ["../escape", "BadCase", "CON", "com1.txt", "a."]) {
+                await assert.rejects(
+                    configTargets("omp", { ...options, env: { OMP_PROFILE: profile } }),
+                    /Invalid Oh My Pi profile/
+                );
+            }
+            await assert.rejects(
+                configTargets("omp", { ...options, env: { PI_CONFIG_DIR: "../escape" } }),
+                /stay inside the home directory/
+            );
+            await assert.rejects(configTargets("json", options), /No configuration file adapter/);
+            await assert.rejects(configTargets("toString", options), /No configuration file adapter/);
+        });
+
         await scenario("Treat a stale workspace binding and a partial install as outdated", async () => {
             const options = fixture();
             const snippet = configSnippet("claude", spec);
@@ -139,6 +254,22 @@ function assertClean(home) {
             );
         });
 
+        await scenario("Protect edits made after the file preview and respect an existing writer lock", async () => {
+            const options = fixture();
+            const file = path.join(options.home, ".claude.json");
+            await write(file, "{}");
+            const plan = await prepareClientInstall("claude", configSnippet("claude", spec), options);
+            await write(file, '{"newer":"keep"}');
+            await assert.rejects(commitClientInstall(plan), /changed during installation/);
+            assert.strictEqual(fs.readFileSync(file, "utf8"), '{"newer":"keep"}');
+            assertClean(options.home);
+            const fresh = await prepareClientInstall("claude", configSnippet("claude", spec), options);
+            await write(file + ".emberprobe.lock", "native writer");
+            await assert.rejects(commitClientInstall(fresh), /locked by another writer/);
+            assert.strictEqual(fs.readFileSync(file + ".emberprobe.lock", "utf8"), "native writer");
+            await fsp.unlink(file + ".emberprobe.lock");
+        });
+
         await scenario(
             "Refuse a DSH home override before writing profiles, including changes after preview",
             async () => {
@@ -197,6 +328,25 @@ function assertClean(home) {
                 if (externalEdit)
                     assert.strictEqual(fs.readFileSync(plan.files[0].file, "utf8"), "# newer external edit\n[]\n");
                 else assert.ok(!fs.existsSync(plan.files[0].file));
+                assertClean(options.home);
+            }
+        });
+
+        await scenario("Clean up staged files and locks when staging or lock creation fails", async () => {
+            for (const where of ["stage", "lock"]) {
+                const options = fixture();
+                const plan = await prepareClientInstall("dsh", configSnippet("dsh", spec), options);
+                let calls = 0;
+                const io = {
+                    ...fsp,
+                    open: async (...args) => {
+                        const match = where === "stage" ? args[0].endsWith(".tmp") : args[0].endsWith(".lock");
+                        if (match && ++calls === 2) throw new Error(`${where} denied`);
+                        return fsp.open(...args);
+                    }
+                };
+                await assert.rejects(commitClientInstall(plan, { io }), /denied/);
+                assert.ok(plan.files.every((entry) => !fs.existsSync(entry.file)));
                 assertClean(options.home);
             }
         });

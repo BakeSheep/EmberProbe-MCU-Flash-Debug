@@ -121,6 +121,51 @@ async function fixture(state) {
             await f.close();
         }
     });
+    await scenario("Require active sampling for peripheral reads and writes without debugging", async () => {
+        const f = await fixture("none");
+        try {
+            f.setSampling(null);
+            const stopped = f.access.status();
+            assert.strictEqual(stopped.canRead, false);
+            assert.strictEqual(stopped.canWrite, false);
+            assert.strictEqual(stopped.reason, "PERIPHERAL_SAMPLING_REQUIRED");
+            assert.strictEqual((await f.service.list({ peripheral: "P" })).peripherals.length, 1);
+            for (const operation of [
+                () => f.service.read({ targets: ["P.R"] }),
+                () => f.service.readForView(["P.R"]),
+                () => f.service.write({ writes: [{ target: "P.R", value: "1" }] }),
+                () => f.service.writeFromUi({ writes: [{ target: "P.R", value: "1" }] })
+            ])
+                await assert.rejects(operation(), { code: "PERIPHERAL_SAMPLING_REQUIRED" });
+            assert.strictEqual(f.probes(), 0, "rejected requests do not acquire a probe connection");
+            assert.strictEqual(f.fake.commands.length, 0);
+
+            f.setSampling(f.session);
+            const active = f.access.status();
+            assert(active.canRead && active.canWrite);
+            assert.notStrictEqual(active.generation, stopped.generation);
+            await f.service.read({ targets: ["P.R"] });
+            const plan = await f.service.write({ writes: [{ target: "P.R", value: "1" }] });
+            f.setSampling(null);
+            assert.notStrictEqual(f.access.status().generation, active.generation);
+            await assert.rejects(
+                f.service.write({ writes: [{ target: "P.R", value: "1" }], confirmationId: plan.confirmationId }),
+                { code: "PERIPHERAL_SAMPLING_REQUIRED" }
+            );
+            f.setSampling(f.session);
+            await assert.rejects(
+                f.service.write({ writes: [{ target: "P.R", value: "1" }], confirmationId: plan.confirmationId }),
+                { code: "PERIPHERAL_WRITE_CONFIRMATION_INVALID" }
+            );
+            f.setSampling({});
+            await assert.rejects(f.service.read({ targets: ["P.R"], accessGeneration: active.generation }), {
+                code: "DEBUG_STATE_CHANGED"
+            });
+            assert(!f.fake.commands.some((command) => /^(?:ocd_)?write_memory /.test(command)));
+        } finally {
+            await f.close();
+        }
+    });
     await scenario("Reject a peripheral request when sampling stops before the connection is reused", async () => {
         const f = await fixture("none");
         try {
@@ -358,6 +403,67 @@ async function fixture(state) {
             await f.close();
         }
     }
+    {
+        const f = await fixture("paused");
+        try {
+            f.access.quiescePaused = async () => {
+                throw new Error("connection still busy");
+            };
+            await assert.rejects(f.service.read({ targets: ["P.R"] }), /still busy/);
+            assert.strictEqual(f.bridge.peripheralBusy, false);
+            f.bridge.peripheralBusy = true;
+            await assert.rejects(f.service.read({ targets: ["P.R"] }), { code: "DEBUG_CONTROL_BUSY" });
+            f.bridge.peripheralBusy = false;
+        } finally {
+            await f.close();
+        }
+    }
+    {
+        const f = await fixture("none");
+        try {
+            const transaction = await f.session.peripheralTransaction({
+                endian: "big",
+                writes: [{ address: base, size: 2, expected: [0, 0], bytes: [0x12, 0x34] }]
+            });
+            assert.deepStrictEqual(transaction.writes[0].readBack, [0x12, 0x34]);
+            const original = f.session.tcl.sendChecked.bind(f.session.tcl);
+            f.session.tcl.sendChecked = async (text) => {
+                const result = await original(text);
+                if (/^(?:ocd_)?write_memory /.test(text)) f.session.invalidateTarget();
+                return result;
+            };
+            await assert.rejects(
+                f.session.peripheralTransaction({
+                    writes: [{ address: base, size: 2, expected: [0x34, 0x12], bytes: [0, 0] }]
+                }),
+                (error) =>
+                    error.details.writeAcknowledged === true &&
+                    error.details.resultUnknown === false &&
+                    error.details.completed.length === 1
+            );
+        } finally {
+            await f.close();
+        }
+    }
+    {
+        const f = await fixture("none");
+        try {
+            const original = f.access.withProbe;
+            f.access.withProbe = async (handler) => {
+                await original(handler);
+                throw Object.assign(new Error("exit unconfirmed"), { code: "PROBE_EXIT_UNCONFIRMED" });
+            };
+            await assert.rejects(
+                f.service.writeFromUi({ writes: [{ target: "P.R", value: "1" }] }),
+                (error) =>
+                    error.code === "PROBE_EXIT_UNCONFIRMED" &&
+                    error.details.completed[0].verified &&
+                    error.details.resultUnknown === false
+            );
+        } finally {
+            await f.close();
+        }
+    }
     for (const available of [true, false]) {
         const f = await fixture("running");
         try {
@@ -426,6 +532,30 @@ async function fixture(state) {
             await f.close();
         }
     }
+    {
+        const f = await fixture("none");
+        try {
+            const clock = new FakeClock();
+            const systemClock = f.session.clock;
+            f.session.clock = clock;
+            const send = f.session.tcl.sendChecked.bind(f.session.tcl);
+            f.session.tcl.sendChecked = async (command) => {
+                clock.time += 3000;
+                return send(command);
+            };
+            await assert.rejects(
+                f.session.peripheralTransaction({ reads: [{ address: base, size: 4 }] }),
+                (error) =>
+                    error.code === "LIVE_READ_BUDGET_EXCEEDED" &&
+                    /5000 ms budget/.test(error.message) &&
+                    error.details.maxTransactionMs === 5000
+            );
+            f.session.clock = systemClock;
+        } finally {
+            await f.close();
+        }
+    }
+
     console.log("Peripheral standalone/running/paused access, widths, approval, readback and generations passed");
 })().catch((error) => {
     console.error(error);

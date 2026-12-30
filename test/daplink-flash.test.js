@@ -6,18 +6,19 @@ const path = require("path");
 const { EventEmitter } = require("events");
 const { PassThrough } = require("stream");
 const { spawnSync } = require("child_process");
-const { resolveProbeConnection } = require("../src/hardware/probeConnection");
+const { normalizeProbeSerial, resolveProbeConnection } = require("../src/hardware/probeConnection");
 const {
     listProbes,
     parseWindowsInventory,
     parseMacInventory,
     USB_INVENTORY
 } = require("../src/hardware/probeInventory");
-
+const { prepareProbeConnection } = require("../src/hardware/probePreflight");
 const { buildOpenOcdConfigArgs } = require("../src/hardware/openocdLaunch");
 const { buildFlashProgramCommand, flashPhaseFromLine } = require("../src/hardware/openocdFlash");
 const { diagnoseOpenOcdFailure } = require("../src/hardware/openocdDiagnostics");
-
+const { FlashAuthorization } = require("../src/flashAuthorization");
+const { ProbeConnectionService } = require("../src/services/probeConnectionService");
 const { ProbeCoordinator } = require("../src/probeCoordinator");
 // Windows PowerShell cold starts on loaded CI runners can exceed 10 s before the mock script runs.
 const POWERSHELL_TIMEOUT_MS = 30000;
@@ -30,6 +31,86 @@ const launch = {
     scriptsRoot: "/scripts",
     cwd: "/scripts"
 };
+
+async function identities() {
+    assert.strictEqual(normalizeProbeSerial(serial), serial);
+    assert.strictEqual(normalizeProbeSerial("000123", "jlink"), "123");
+    for (const value of ["x;shutdown", "[shutdown]", "$env", "x\ty", "x\ny", "a".repeat(129)])
+        assert.throws(() => normalizeProbeSerial(value), { code: "PROBE_SERIAL_INVALID" });
+    for (const [adapterFamily, family, probe] of [
+        ["cmsis-dap", "cmsis-dap", "cmsis-dap.cfg"],
+        ["hla", "stlink", "stlink.cfg"],
+        ["st-link", "stlink", "stlink.cfg"]
+    ]) {
+        const device = { family, serial, id: "usb-1" };
+        const inventory = { available: true, devices: [device], notes: [] };
+        const config = { probe, target: "stm32f4x.cfg", adapterFamily };
+        const prepared = await prepareProbeConnection(config, {
+            resolveLaunch: () => launch,
+            checkCapability: async () => ({ adapterFamily }),
+            listProbes: async (options) => {
+                assert.strictEqual(options.family, family);
+                return inventory;
+            }
+        });
+        assert.strictEqual(prepared.probeSerial, serial);
+        assert.strictEqual(prepared.deviceId, device.id);
+        const two = { ...inventory, devices: [device, { ...device, serial: "other", id: "usb-2" }] };
+        assert.throws(() => resolveProbeConnection(config, two), { code: "PROBE_SELECTION_REQUIRED" });
+        assert.strictEqual(resolveProbeConnection({ ...config, probeSerial: serial }, two).deviceId, "usb-1");
+        assert.throws(() => resolveProbeConnection({ ...config, probeSerial: "missing" }, inventory), {
+            code: "PROBE_SELECTED_NOT_FOUND"
+        });
+        assert.throws(
+            () => resolveProbeConnection({ ...config, probeSerial: serial }, { ...two, devices: [device, device] }),
+            { code: "PROBE_IDENTITY_AMBIGUOUS" }
+        );
+        // OpenOCD enforces an explicit serial even when another device has none.
+        assert.strictEqual(
+            resolveProbeConnection(
+                { ...config, probeSerial: serial },
+                { ...two, devices: [device, { ...device, serial: "", id: "usb-3" }] }
+            ).deviceId,
+            "usb-1"
+        );
+        assert.strictEqual(
+            resolveProbeConnection(config, { available: false, devices: [] }).selection.probe,
+            "script-default"
+        );
+        assert.strictEqual(
+            resolveProbeConnection({ ...config, probeSerial: serial }, { available: false, devices: [] }).probeSerial,
+            serial
+        );
+        // The user picked this probe; a success on it keeps the pick and its exact serial.
+        let saved = {
+            version: 3,
+            probe: prepared.probe,
+            probeSerial: serial,
+            family: "cmsis-dap",
+            deviceId: prepared.deviceId,
+            source: "user"
+        };
+        const service = new ProbeConnectionService({
+            getConfig: () => config,
+            getSuccessfulConnection: () => saved,
+            saveSuccessfulConnection: async (value) => {
+                saved = value;
+            }
+        });
+        await service.recordSuccess(prepared);
+        assert.deepStrictEqual([saved.probeSerial, saved.source], [serial, "user"]);
+        const remembered = { ...config, successfulConnection: saved };
+        assert.throws(() => resolveProbeConnection(remembered, { available: true, devices: [] }), {
+            code: "PROBE_SELECTED_NOT_FOUND"
+        });
+        const authorization = new FlashAuthorization();
+        const plan = { ...config, probeSerial: serial, elf: { path: "/firmware.elf", sha256: "abc" } };
+        const pending = authorization.authorize(plan);
+        assert.throws(() => authorization.authorize({ ...plan, probeSerial: "other" }, pending.confirmationId), {
+            code: "FLASH_CONFIRMATION_INVALID"
+        });
+    }
+}
 
 async function inventory() {
     const root = `USB\\VID_0D28&PID_0204\\${serial}`;
@@ -222,6 +303,65 @@ const horcoRows = [
     { instanceId: "USB\\VID_A8A5&PID_2255\\keyboard", name: "USB Composite Device", reportedName: "G3 A" }
 ];
 
+function unlistedCmsisDap() {
+    const config = { probe: "cmsis-dap.cfg", target: "stm32h7x.cfg" };
+    const empty = { available: true, devices: [] };
+    const devices = parseWindowsInventory(JSON.stringify(horcoRows), "all");
+    assert.strictEqual(devices.length, 1, "The bus-reported iProduct identifies a generic-named CMSIS-DAP");
+    assert.strictEqual(devices[0].family, "cmsis-dap");
+    assert.strictEqual(devices[0].name, "Horco CMSIS-DAP");
+    const unique = resolveProbeConnection(config, { available: true, devices });
+    assert.strictEqual(unique.probeSerial, "4844332732");
+    assert.strictEqual(unique.selection.probe, "unique-device");
+    assert.strictEqual(unique.deviceId, horcoRoot);
+    const without = horcoRows.map(({ reportedName: _reported, ...row }) => row);
+    assert.deepStrictEqual(parseWindowsInventory(JSON.stringify(without), "all"), []);
+
+    // An explicit CMSIS-DAP serial is passed to OpenOCD when the inventory recognizes no CMSIS-DAP at all.
+    const explicit = resolveProbeConnection({ ...config, probeSerial: "4844332732" }, empty);
+    assert.strictEqual(explicit.probeSerial, "4844332732");
+    assert.strictEqual(explicit.selection.probe, "explicit");
+    assert.strictEqual(explicit.selection.inventory, "unconfirmed");
+    assert.strictEqual(explicit.deviceId, "");
+    assert(buildOpenOcdConfigArgs(launch, "auto", explicit).includes("adapter serial 4844332732"));
+    const code = (fn) => {
+        try {
+            fn();
+        } catch (error) {
+            return error.code;
+        }
+        return "";
+    };
+    // Nothing recognized: OpenOCD applies the interface script default instead of failing early.
+    assert.strictEqual(resolveProbeConnection(config, empty).selection.probe, "script-default");
+    // USB descriptor strings can prove absence; Windows instance tails cannot.
+    assert.strictEqual(
+        code(() =>
+            resolveProbeConnection(
+                { ...config, probeSerial: "missing" },
+                { available: true, devices: devices.map((device) => ({ ...device, serialSource: "usb-descriptor" })) }
+            )
+        ),
+        "PROBE_SELECTED_NOT_FOUND"
+    );
+    assert.strictEqual(
+        resolveProbeConnection({ ...config, probeSerial: "actual serial" }, { available: true, devices }).adapterSerial,
+        "actual serial"
+    );
+    // A remembered serial is never used without inventory confirmation.
+    const remembered = { version: 1, probe: "cmsis-dap.cfg", probeSerial: "4844332732" };
+    assert.strictEqual(
+        code(() => resolveProbeConnection({ ...config, successfulConnection: remembered }, empty)),
+        "PROBE_SELECTED_NOT_FOUND"
+    );
+    // J-Link and ST-Link have reserved USB IDs, so an empty inventory still proves the probe absent.
+    for (const probe of ["jlink.cfg", "stlink.cfg"])
+        assert.strictEqual(
+            code(() => resolveProbeConnection({ probe, target: "stm32h7x.cfg", probeSerial: "123" }, empty)),
+            "PROBE_SELECTED_NOT_FOUND"
+        );
+}
+
 async function processLifetime() {
     let child;
     const overrides = {
@@ -291,7 +431,9 @@ async function processLifetime() {
 }
 
 (async () => {
+    await identities();
     await inventory();
+    unlistedCmsisDap();
     await processLifetime();
     const args = buildOpenOcdConfigArgs(launch, "swd", { probeSerial: serial, adapterSpeedKhz: 100 });
     assert(args.includes(`adapter serial ${serial}`));

@@ -632,6 +632,45 @@ const noProbe = async () => ({ probe: "", candidates: [], notes: [] });
                 fs.rmSync(hpmRoot, { recursive: true });
             }
         );
+        await scenario("Recognize CH32V RISC-V projects and pair their RISC-V ELF", async () => {
+            const ch32Root = path.join(root, "ch32v307-app");
+            write(ch32Root, "CMakeLists.txt", "set(MCU CH32V307VCT6)\nproject(ch32v_demo)\n");
+            const riscvElf = write(ch32Root, "build/ch32v_demo.elf", elfHeader(243), 100);
+            write(ch32Root, "build/other_arm.elf", elfHeader(40), 200);
+            const v = fakeVscode(ch32Root);
+            assert.strictEqual(targets.targetArch("ch32v30x.cfg"), "riscv");
+            const detected = await autoDetect.detectWorkspace(v, {
+                detectProbe: noProbe,
+                targets: ["stm32f4x.cfg", "esp32c3.cfg"]
+            });
+            assert.strictEqual(detected.mcu, "");
+            assert.strictEqual(detected.elf, riscvElf);
+            fs.rmSync(ch32Root, { recursive: true });
+        });
+        await scenario("Read the CubeMX part number and match exact probe-rs targets or package variants", async () => {
+            const project = write(
+                root,
+                "native/model.IOC",
+                "Mcu.Name=STM32H750VBTx\nMcu.CPN=stm32h750vbt6\nMcu.UserName=STM32H750VBTx\n"
+            );
+            const match = autoDetect.matchingProbeRsChips;
+            const target = { name: "STM32H750VB", packageVariants: ["STM32H750VBTx"] };
+            const other = { name: "STM32H750ZB", packageVariants: ["STM32H750ZBTx"] };
+            const [model] = await autoDetect.cubeMxChipModels(project);
+            assert.strictEqual(model, "STM32H750VBT6");
+            assert.deepStrictEqual(match(model, [target, other]), [target]);
+            assert.deepStrictEqual(match("STM32H750VB", [target, other]), [target]);
+            assert.deepStrictEqual(match("STM32H750VBTX", [target, other]), [target]);
+            assert.deepStrictEqual(match("STM32H750", [target, other]), []);
+            assert.deepStrictEqual(match("STM32H750VBT6", [{ name: target.name }]), []);
+            assert.strictEqual(match(model, [target, { ...target, name: other.name }]).length, 2);
+            assert.strictEqual(match(model, [target, target]).length, 2);
+            const legacy = write(root, "native/legacy.ioc", "Mcu.UserName=STM32H750VBTx");
+            assert.deepStrictEqual(await autoDetect.cubeMxChipModels(legacy), ["STM32H750VBTX"]);
+            const oversized = write(root, "native/oversized.ioc", "x".repeat(targets.MAX_PROJECT_FILE_BYTES + 1));
+            assert.deepStrictEqual(await autoDetect.cubeMxChipModels(oversized), []);
+            fs.rmSync(path.dirname(project), { recursive: true });
+        });
         const now = Date.now() / 1000;
         write(root, "app/app.ioc", "Mcu.UserName=STM32F407VGTx\n", now - 50);
         write(root, "app/STM32F407VGTX_FLASH.ld", "/* migrated from stm32f103 */", now - 50);
