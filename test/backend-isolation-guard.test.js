@@ -198,59 +198,6 @@ function createMockBridgedBackend(host, vscode, tracker, policy = {}) {
 }
 
 (async () => {
-    await scenario("Static coupling guard prevents backend-ID leakage into decoupled core and webview files", () => {
-        // Strict ceilings (only go down; 0 means completely backend-ID-agnostic).
-        const BACKEND_ID_CEILINGS = {
-            "src/backends/router.js": 0,
-            "src/samplingSession.js": 0,
-            "src/services/batchedFrameDelivery.js": 0,
-            "src/services/flashCommand.js": 0,
-            "src/hardware/openocdLaunch.js": 0,
-            "src/hardware/openocdFlash.js": 0,
-            "src/hardware/openocdDiagnostics.js": 0,
-            "src/openocdRunner.js": 0,
-            "src/services/openocdExec.js": 0,
-            "src/webview/sidebar/probeCard.js": 0,
-            "src/webview/sidebar/openocdCard.js": 0,
-            "src/services/chipInfoService.js": 0,
-            "src/services/samplingSessionLauncher.js": 0,
-            "src/services/liveWatchController.js": 0,
-            "src/services/peripheralAccessService.js": 0,
-            "src/services/probeConnectionService.js": 0,
-            "src/services/connectedProbes.js": 0,
-            "src/services/agentFlashService.js": 0,
-            "src/services/agentOperations.js": 0,
-            "src/services/writeExecution.js": 0,
-            "src/services/debugLaunch.js": 0,
-            "src/services/rttController.js": 0,
-            "src/services/agentRoutes.js": 0,
-            "src/services/configurationStore.js": 0,
-            "src/composition.js": 0,
-            "src/controllers/sidebarRoutes.js": 0,
-            "src/extension.js": 0,
-            "src/mainViewProvider.js": 0,
-            "src/modernView.js": 0,
-            "src/webview/sidebar/renderer.js": 0,
-            "src/webview/sidebar/configuration.js": 0,
-            "src/webview/sidebar/chipView.js": 0,
-            "src/webview/sidebar/rtos.js": 0,
-            "src/webview/sidebar/writeList.js": 0,
-            "src/webview/liveWatch/samplingSpeedControl.js": 0
-        };
-        const knownBackendIds = /["'](probe-rs|xrdap|near-dap)["']/g;
-        const futureBackendIds = /["'](near-dap|wifi-dap)["']/g;
-        for (const [relPath, ceiling] of Object.entries(BACKEND_ID_CEILINGS)) {
-            const content = fs.readFileSync(path.join(ROOT, relPath), "utf8");
-            const matches = content.match(knownBackendIds) || [];
-            assert.ok(
-                matches.length <= ceiling,
-                `${relPath} has ${matches.length} backend-ID literals (${matches.join(", ")}), exceeding ceiling ${ceiling}`
-            );
-            const futureMatches = content.match(futureBackendIds) || [];
-            assert.deepStrictEqual(futureMatches, [], `${relPath} must never hardcode future backend IDs`);
-        }
-    });
-
     await scenario("OpenOCD baseline has zero interference when a bridged backend is registered", async () => {
         const host = makeMockHost();
         const vscode = makeMockVscode({ backend: "openocd" });

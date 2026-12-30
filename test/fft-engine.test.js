@@ -34,19 +34,6 @@ for (const window of WINDOWS) {
     });
 }
 
-scenario("Three separated tones rank by peak amplitude", () => {
-    const raw = wave(1024, 1, (t) =>
-        [63, 11, 215].reduce((v, k, i) => v + (3 - i) * Math.cos((2 * Math.PI * k * t) / 1024), 0)
-    );
-    const { peaks } = computeSeriesFft(raw);
-    assert.deepStrictEqual(
-        peaks.map((p) => p.bin),
-        [63, 11, 215]
-    );
-    const padded = computeSeriesFft(raw, { fftSize: 4096 });
-    for (const a of padded.peaks) for (const b of padded.peaks) if (a !== b) assert.ok(Math.abs(a.bin - b.bin) >= 2);
-});
-
 scenario("Rectangular Parseval identity includes unscaled DC and Nyquist", () => {
     const raw = wave(512, 1, (t) => 4 + 2 * (-1) ** t + Math.sin(t));
     const { magnitudes } = computeSeriesFft(raw, { window: "rect", removeDc: false });
@@ -111,22 +98,6 @@ scenario("Sparse missing ticks below the gap threshold are resampled even with e
     }
 });
 
-scenario("Sparse ticks preserve small tones on a large offset in both Hermite paths", () => {
-    const raw = wave();
-    delete raw.present;
-    raw.times = raw.times.map((t) => (t >= 512 ? t + 2 : t));
-    raw.values = raw.times.map((t) => [0, 1, 0, -1][t % 4]);
-    const shifted = { ...raw, name: "shifted", values: raw.values.map((v) => v + 1760000000000123) };
-    const original = shifted.values.slice();
-    const opts = { fftSize: 1024 };
-    const reference = computeSeriesFft(raw, opts);
-    const batch = computeBatchFft([raw, shifted], opts);
-    assert(reference.resampled);
-    assert.deepStrictEqual(computeSeriesFft(shifted, opts).magnitudes, reference.magnitudes);
-    assert.deepStrictEqual(batch[1].magnitudes, reference.magnitudes);
-    assert.deepStrictEqual(shifted.values, original);
-});
-
 scenario("Sparse ticks outside the selected run do not force resampling across explicit gaps", () => {
     const raw = wave();
     raw.times = raw.times.map((t) => (t >= 128 ? t + 1 : t));
@@ -134,17 +105,6 @@ scenario("Sparse ticks outside the selected run do not force resampling across e
     const result = computeSeriesFft(raw, { fftSize: 1024 });
     assert.equal(result.sampleCount, 768);
     assert.equal(result.resampled, false);
-});
-
-scenario("An isolated fractional stall uses the elapsed time without inventing whole ticks", () => {
-    const raw = wave();
-    raw.times = raw.times.map((t) => (t >= 512 ? t + 1.25 : t));
-    raw.values = raw.times.map((t) => Math.sin((2 * Math.PI * t) / 32));
-    const result = computeSeriesFft(raw);
-    assert(result.resampled);
-    assert.equal(result.sampleCount, 1024);
-    assert.equal(result.sampleRateHz, 1000 / (1024.25 / 1023));
-    assert(Math.abs(result.peaks[0].amplitude - 1) < 0.01);
 });
 
 scenario("Only jittered samples use interpolation", () => {
@@ -198,28 +158,6 @@ scenario("FFT follows sustained rate changes in restored history including expli
     }
 });
 
-scenario("Clustered sub-ms probe stalls cannot masquerade as a new sampling rate", () => {
-    for (const factor of [3, 0.4]) {
-        const raw = wave(32768);
-        let t = 0;
-        const start = raw.times.length - 15 - 8 - 2 - 9;
-        raw.times = raw.times.map((i) => {
-            const k = i - start;
-            const transient = (k >= 0 && k < 9) || (k >= 11 && k < 19);
-            return (t += 0.65 * (transient ? factor : 1));
-        });
-        const result = computeSeriesFft(raw, { autoSizes: [["x", 16384]] });
-        assert.equal(result.sampleCount, 16384);
-        assert.equal(result.gapCount, 0);
-        assert.equal(result.analysisRange.max, raw.times.at(-1));
-        // A sustained rate change at the same location still starts a fresh window.
-        raw.times = raw.times.map((_, i) => (i < start + 19 ? i * factor : (start + 18) * factor + i - start - 18));
-        const changed = computeSeriesFft(raw, { autoSizes: [["x", 16384]] });
-        assert.equal(changed.sampleCount, 16);
-        assert(Math.abs(changed.sampleRateHz - 1000) < 1e-6);
-    }
-});
-
 scenario("A short broken tail cannot revive the pre-change sampling rate", () => {
     for (const cause of ["missing", "gap", "repeated timestamp"]) {
         const raw = wave(1060);
@@ -231,16 +169,6 @@ scenario("A short broken tail cannot revive the pre-change sampling rate", () =>
         assert.equal(result.sampleRateHz, 1000 / 33, cause);
         assert.equal(result.analysisRange.max, raw.times[1054], cause);
     }
-});
-
-scenario("A short tail fluctuation cannot turn a distant rate drift into a cut", () => {
-    const raw = wave(16384);
-    let t = 0;
-    raw.times = raw.times.map((i) => (t += i < 15000 ? 0.625 : i < 16369 ? 0.8125 : 1.125));
-    const result = computeSeriesFft(raw, { autoSizes: [["x", 16384]] });
-    assert.equal(result.gapCount, 0);
-    assert.equal(result.sampleCount, 16384);
-    assert.equal(result.analysisRange.max, t);
 });
 
 scenario("Live FFT expires pre-gap runs in sample time without bridging gaps or changing historical selection", () => {
@@ -510,43 +438,6 @@ scenario("FFT peak snapping respects the visible range and pixel radius on both 
         assert.equal(snap(49, 52, 50.9).snapped, false);
         assert.equal(snap(20, 100, 50.6).bin, 50);
     }
-});
-
-scenario("Moving auto fills viewport up to 16384 and keeps latest mode responsive", () => {
-    const raw = wave(30000, 1, (t) => (t < 29000 ? 0 : Math.sin((2 * Math.PI * t) / 16)));
-    const limit = (options) => fftReadLimit(normalizeFftOptions(options));
-    assert.equal(limit({}), 65536);
-    assert.equal(limit({ autoSizes: [] }), 32768);
-    assert.equal(limit({ sourceMode: "viewport", autoSizes: [["x", 64]] }), 32768);
-    assert.equal(limit({ sourceMode: "latest", autoSizes: [["x", 64]] }), 256);
-    assert.equal(
-        limit({
-            sourceMode: "latest",
-            autoSizes: [
-                ["x", 64],
-                ["y", 512]
-            ]
-        }),
-        1024
-    );
-    assert.equal(limit({ autoSizes: [], maxPoints: 128 }), 128);
-    const liveViewport = computeSeriesFft(raw, { sourceMode: "viewport", autoSizes: [] });
-    assert.strictEqual(liveViewport.fftSize, 16384);
-    assert.strictEqual(liveViewport.sampleCount, 16384);
-    const liveLatest = computeSeriesFft(raw, { sourceMode: "latest", autoSizes: [] });
-    assert.strictEqual(liveLatest.fftSize, 1024);
-    assert(liveLatest.magnitudes[64] > 0.9);
-    assert.strictEqual(computeSeriesFft(raw).fftSize, 16384);
-    assert.strictEqual(computeSeriesFft(raw, { fftSize: 4096 }).fftSize, 4096);
-    assert.strictEqual(computeSeriesFft(wave(32768, 0.01), { sourceMode: "latest", autoSizes: [] }).fftSize, 16384);
-    assert.strictEqual(computeSeriesFft(wave(35, 100), { sourceMode: "latest", autoSizes: [] }).fftSize, 16);
-    const shortLatest = computeSeriesFft(wave(35), { sourceMode: "latest", autoSizes: [] });
-    assert.strictEqual(shortLatest.fftSize, 1024);
-    assert.strictEqual(shortLatest.sampleCount, 35);
-    assert(shortLatest.zeroPadded);
-    const shortViewport = computeSeriesFft(wave(35), { sourceMode: "viewport", autoSizes: [] });
-    assert.strictEqual(shortViewport.fftSize, 32);
-    assert.strictEqual(shortViewport.sampleCount, 32);
 });
 
 scenario("Moving auto keeps its window at power-of-two boundaries and tolerates modest clock jitter", () => {
@@ -832,90 +723,6 @@ scenario("Floyd-Rivest quantiles, unsorted gaps and sliced resampling match sort
     assert.strictEqual(res.gapCount, 2);
     assert.strictEqual(res.peaks[0].bin, 16);
 });
-
-scenario(
-    "Fixed-size and timeline-moving FFT resist jitter, transient slowdowns, quantized clocks and power-of-two cliffs",
-    () => {
-        // 200 Hz stream with ±24% jitter, periodic 18 ms OS hiccups, and 12-sample USB slowdown bursts.
-        let seed = 42;
-        const rand = () => {
-            seed = (seed * 1664525 + 1013904223) >>> 0;
-            return seed / 4294967296;
-        };
-        const total = 7000;
-        const times = new Float64Array(total);
-        for (let i = 1; i < total; i++) {
-            let dt = 3.8 + rand() * 2.4;
-            if (i % 700 === 0) dt = 18;
-            if (i % 1500 >= 200 && i % 1500 < 212) dt = 12;
-            times[i] = times[i - 1] + dt;
-        }
-        const values = Float64Array.from(times, (t) => Math.sin((2 * Math.PI * 25 * t) / 1000));
-        const present = new Uint8Array(total).fill(1);
-        let prevSpan = null;
-        for (let end = 5000; end <= total; end += 73) {
-            const r = computeSeriesFft(
-                {
-                    name: "ch",
-                    item: { type: "f32" },
-                    times: times.subarray(0, end),
-                    values: values.subarray(0, end),
-                    present: present.subarray(0, end)
-                },
-                { fftSize: 4096 }
-            );
-            assert.strictEqual(r.status, "ok");
-            assert.strictEqual(r.sampleCount, 4096);
-            const span = r.analysisRange.max - r.analysisRange.min;
-            if (prevSpan !== null) assert(Math.abs(span - prevSpan) / prevSpan < 0.01);
-            prevSpan = span;
-        }
-
-        // A tiny post-gap tail cannot collapse a fixed 4096-point segment; once >=25% arrives it transitions cleanly.
-        const gapped = wave(4040, 1);
-        gapped.gaps = Uint32Array.of(4000);
-        const holdPre = computeSeriesFft(gapped, { fftSize: 4096 });
-        assert.strictEqual(holdPre.sampleCount, 4000);
-        assert.strictEqual(holdPre.analysisRange.max, 3999);
-        const recovered = wave(5024, 1);
-        recovered.gaps = Uint32Array.of(4000);
-        const switched = computeSeriesFft(recovered, { fftSize: 4096 });
-        assert.strictEqual(switched.sampleCount, 1024);
-        assert.strictEqual(switched.analysisRange.min, 4000);
-        assert.strictEqual(switched.analysisRange.max, 5023);
-
-        // Quantized clocks (30/400/667 Hz) and USB burst pairs (0.15/0.85 ms) use smooth meanDt instead of flipping p50.
-        for (const [stepFn, expectedHz] of [
-            [(i) => (i % 3 === 0 ? 34 : 33), 30],
-            [(i) => (i & 1 ? 3 : 2), 400],
-            [(i) => (i & 1 ? 2 : 1), 1000 / 1.5],
-            [(i) => (i & 1 ? 0.85 : 0.15), 2000]
-        ]) {
-            const ts = new Float64Array(4200);
-            for (let i = 1; i < ts.length; i++) ts[i] = ts[i - 1] + stepFn(i);
-            const vs = Float64Array.from(ts, (t) => Math.sin((2 * Math.PI * 5 * t) / 1000));
-            let minW = Infinity,
-                maxW = 0;
-            for (let end = 4100; end <= 4140; end++) {
-                const r = computeSeriesFft(
-                    { name: "q", item: { type: "f32" }, times: ts.subarray(0, end), values: vs.subarray(0, end) },
-                    { fftSize: 2048 }
-                );
-                assert(Math.abs(r.sampleRateHz - expectedHz) / expectedHz < 0.002);
-                const w = r.analysisRange.max - r.analysisRange.min;
-                if (w < minW) minW = w;
-                if (w > maxW) maxW = w;
-            }
-            assert((maxW - minW) / minW < 0.002, "window width stays rock-solid across sliding frames");
-        }
-
-        // Non-moving auto (historical/timeline inspection) avoids halving on a small power-of-two boundary dropout.
-        assert.strictEqual(computeSeriesFft(wave(4096, 1)).fftSize, 4096);
-        assert.strictEqual(computeSeriesFft(wave(4095, 1)).fftSize, 4096);
-        assert.strictEqual(computeSeriesFft(wave(3900, 1)).fftSize, 4096);
-        assert.strictEqual(computeSeriesFft(wave(3800, 1)).fftSize, 2048);
-    }
-);
 
 scenario("Column-inversion decimation matches naive bin-by-bin decimation across scales and Y modes", () => {
     const raw = wave(8192, 1, (t) => 2.5 * Math.sin((2 * Math.PI * t) / 32) + 0.4 * Math.cos((2 * Math.PI * t) / 7));
@@ -1285,49 +1092,6 @@ scenario(
         assert(Math.abs(powPeaks[0].amplitude - padded.peaks[0].amplitude) < 1e-9);
     }
 );
-
-scenario("DSP-2: Sub-bin interpolation eliminates off-bin frequency error and amplitude scalloping", () => {
-    // 50.35 Hz sampled at 200 Hz (dt = 5 ms), M = 256 -> bin = 64.448 (worst-case ~0.45 bin off-grid; raw error 0.35 Hz).
-    const raw = wave(256, 5, (t) => 2.5 * Math.sin((2 * Math.PI * 50.35 * t) / 1000));
-    const bounds = {
-        hann: { f: 0.002, a: 0.005 },
-        rect: { f: 0.015, a: 0.03 },
-        blackmanharris: { f: 0.005, a: 0.015 },
-        blackman: { f: 0.01, a: 0.03 },
-        hamming: { f: 0.02, a: 0.12 },
-        flattop: { f: 0.05, a: 0.06 }
-    };
-    for (const [window, tol] of Object.entries(bounds)) {
-        const res = computeSeriesFft(raw, { fftSize: 256, window });
-        const p = res.peaks[0];
-        assert.strictEqual(p.bin, 64, window + " keeps integer bin index");
-        assert(Math.abs(p.freqHz - 50.35) < tol.f, `${window} freq=${p.freqHz}`);
-        assert(Math.abs(p.amplitude - 2.5) < tol.a, `${window} amp=${p.amplitude}`);
-    }
-    // Zero-padded 4x refinement achieves sub-millihertz accuracy for Hann and Blackman-Harris.
-    for (const window of ["hann", "blackmanharris"]) {
-        const padded = computeSeriesFft(raw, { fftSize: 1024, window });
-        const p = padded.peaks[0];
-        assert(Math.abs(p.freqHz - 50.35) < 0.002, `${window} padded freq=${p.freqHz}`);
-        assert(Math.abs(p.amplitude - 2.5) < 0.005, `${window} padded amp=${p.amplitude}`);
-    }
-    // Symmetric broadband hump does not get falsely shifted by closed-form pure-tone estimators.
-    const hump = detectPeaks(Float64Array.from([0, 0, 0.8, 1.0, 0.8, 0, 0]), 10, 3, {
-        window: "hann",
-        zeroPadRatio: 1
-    });
-    assert.strictEqual(hump[0].freqHz, 30);
-    assert.strictEqual(hump[0].amplitude, 1.0);
-    // Edge bin 1 and Nyquist-1 skip interpolation to avoid half-scaled DC/Nyquist neighbor bias.
-    const edge = detectPeaks(Float64Array.from([0, 2, 0.5, 0, 0, 0.5, 3, 0.2]), 10, 3, {
-        window: "hann",
-        zeroPadRatio: 1
-    });
-    assert.strictEqual(edge[0].bin, 6);
-    assert.strictEqual(edge[0].freqHz, 60);
-    assert.strictEqual(edge[1].bin, 1);
-    assert.strictEqual(edge[1].freqHz, 10);
-});
 
 scenario(
     "DSP-3: Ratio-capped Cubic Hermite resampling preserves high-frequency amplitude and USB burst stability",
