@@ -30,12 +30,16 @@ async function testWorkerLocks() {
             runtimePointerRanges: true,
             requiresCleanupConfirmationOnDebugExit: true
         };
-        const session = new Session({
-            mode: "debug",
-            recordConnectionSuccess: false,
-            sessionPolicy: locks,
-            capabilities: { drainOnStop: true }
-        });
+        const delivered = [];
+        const session = new Session(
+            {
+                mode: "debug",
+                recordConnectionSuccess: false,
+                sessionPolicy: locks,
+                capabilities: { drainOnStop: true }
+            },
+            { onSampleGap: (gap) => delivered.push(gap), onSample: (_samples, time) => delivered.push(time) }
+        );
         const capabilities = Object.fromEntries(Object.keys(locks).map((key) => [key, false]));
         session.worker.emit("message", {
             state: { capabilities: { ...capabilities, recordConnectionSuccess: true, read: true } }
@@ -54,6 +58,18 @@ async function testWorkerLocks() {
         );
         for (const held of [true, true, false]) session.setDeliveryHold(held);
         assertColumn(sent, "args", [[true], [false]]);
+        session.setSamplingEnabled(true);
+        const { generation } = session;
+        session.worker.emit("message", {
+            event: "samples",
+            batch: [
+                { generation: generation - 1, gap: "stale" },
+                { generation, gap: "overrun" },
+                { generation, frames: [{ t: 17, samples: [] }] }
+            ]
+        });
+        assert.deepStrictEqual(delivered, ["overrun", 17], "a gap precedes new frames without replaying stale gaps");
+        assert.deepStrictEqual(sent.at(-1), { ack: true });
     });
 }
 

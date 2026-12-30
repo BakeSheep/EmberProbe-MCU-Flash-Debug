@@ -200,7 +200,12 @@ async function createTunedSession({
         }
         assert.strictEqual(speed.parseAdapterSpeedKhz("adapter speed: 0 kHz"), 0);
         assert.strictEqual(speed.parseAdapterSpeedKhz(null), 0);
+        assert.strictEqual(speed.clampManualSamplingSpeedKhz(1499), 1000);
+        assert.strictEqual(speed.isValidManualSamplingSpeedKhz(1500), false);
+        assert.strictEqual(speed.parseAdapterSpeedKhz("adapter speed: 7500 kHz"), 7500);
+        assert.strictEqual(speed.median([10, 2, 4, 8]), 6);
         assert.strictEqual(speed.median([0, -1, NaN]), null);
+        assert.strictEqual(speed.midpointCandidateKhz(12000, 15000), 13500);
         assert.strictEqual(speed.midpointCandidateKhz(1000, 2000), 0);
         const skip = [
             null,

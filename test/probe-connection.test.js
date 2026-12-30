@@ -98,6 +98,17 @@ async function main() {
             if (count === 1) assert.strictEqual(result.cacheKey, first.cacheKey);
             if (count >= 4) assert.strictEqual(result.cacheKey, "");
         }
+        script = "adapter driver missing";
+        await rejectsCode(checkAdapterCapability(launch, options), "PROBE_DRIVER_MISSING");
+        script = "adapter driver jlink\n# unresolved";
+        const unresolved = {
+            ...options,
+            run: async (_exe, args) =>
+                args.includes("-f") ? "" : "EP_ADAPTERS_BEGIN\njlink cmsis-dap\nEP_ADAPTERS_END"
+        };
+        await rejectsCode(checkAdapterCapability(launch, unresolved), "PROBE_CAPABILITY_UNKNOWN");
+        await checkAdapterCapability(launch, options);
+        assert.strictEqual(starts, 6, "an unresolved profile must not poison the cache");
         let queries = 0;
         const query = async () => {
             queries++;
