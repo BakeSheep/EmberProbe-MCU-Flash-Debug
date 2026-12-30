@@ -102,9 +102,9 @@ class RttAgentService {
         return this._clock || this.host._rtt?.clock || SYSTEM_CLOCK;
     }
 
-    _bufferCursor(channel) {
+    _bufferCursor(channel, encoding = "utf8") {
         const format = this.host._rtt.channelFormat?.(channel) ?? "text";
-        if (format === "defmt") {
+        if (encoding === "utf8" && format === "defmt") {
             const decoded = this.host._rtt._decodedBuffers?.get?.(channel)?.stats?.();
             if (decoded && Number.isSafeInteger(decoded.end)) {
                 return {
@@ -125,6 +125,43 @@ class RttAgentService {
             generation: Number.isSafeInteger(entry.generation) ? entry.generation : null,
             cursor
         };
+    }
+
+    _pinLatest(params, batch) {
+        const encoding = params.encoding ?? "utf8";
+        if (encoding !== "utf8" && encoding !== "base64") invalid("encoding must be utf8 or base64");
+        const { from: _from, ...rest } = params;
+        const pinChannel = (entry) => {
+            if (entry.cursor !== undefined || entry.generation !== undefined) {
+                invalid("from='latest' cannot be combined with cursor or generation");
+            }
+            const channel = entry.channel ?? 0;
+            if (!Number.isSafeInteger(channel) || channel < 0 || channel > 255) {
+                invalid("channel must be an integer from 0 to 255");
+            }
+            const current = this._bufferCursor(channel, encoding);
+            if (current.generation !== null && current.cursor !== null) {
+                return { ...entry, generation: current.generation, cursor: current.cursor };
+            }
+            try {
+                const probed = this._readSync({ channel, from: "latest", encoding, maxBytes: 1 });
+                return { ...entry, generation: probed.generation, cursor: probed.nextCursor };
+            } catch (error) {
+                if (!batch || error?.code === "INVALID_PARAMS") throw error;
+                return entry;
+            }
+        };
+        if (batch) {
+            return {
+                ...rest,
+                channels: params.channels.map((entry) => {
+                    validate(entry, ["channel", "generation", "cursor"]);
+                    if (entry.channel === undefined) invalid("channel is required");
+                    return pinChannel(entry);
+                })
+            };
+        }
+        return pinChannel(rest);
     }
 
     status(params = {}) {
@@ -195,8 +232,9 @@ class RttAgentService {
             if (value !== undefined && (!Number.isSafeInteger(value) || value < min || value > max))
                 invalid(`${key} must be an integer from ${min} to ${max}`);
         }
-        const { channel = 0, generation, cursor, maxBytes = 16384, encoding = "utf8" } = params;
+        const { channel = 0, generation, cursor, from, maxBytes = 16384, encoding = "utf8" } = params;
         if (encoding !== "utf8" && encoding !== "base64") invalid("encoding must be utf8 or base64");
+        if (from !== undefined && from !== "start" && from !== "latest") invalid("from must be 'start' or 'latest'");
         // A UTF-8 read needs room for one whole character, or a small limit could never pass a multi-byte one.
         const limit = encoding === "utf8" ? Math.max(maxBytes, MAX_UTF8_BYTES) : maxBytes;
         const format = this.host._rtt.channelFormat?.(channel) ?? "text";
@@ -204,6 +242,7 @@ class RttAgentService {
             const { data, ...reply } = this.host._rtt.readDecoded(channel, {
                 generation,
                 cursor,
+                ...(from ? { from } : {}),
                 maxBytes: limit,
                 encoding: "utf8"
             });
@@ -221,6 +260,7 @@ class RttAgentService {
         const { data, ...reply } = this.host._rtt.read(channel, {
             generation,
             cursor,
+            ...(from ? { from } : {}),
             maxBytes: limit,
             encoding: multibyte ? "base64" : encoding
         });
@@ -243,7 +283,7 @@ class RttAgentService {
     read(params = {}, context = null) {
         const batch = params?.channels !== undefined;
         if (batch) {
-            validate(params, ["channels", "encoding", "maxBytes", "waitMs", "minBytes"]);
+            validate(params, ["channels", "from", "encoding", "maxBytes", "waitMs", "minBytes"]);
             const { channels, maxBytes = 16384 } = params;
             if (
                 !Array.isArray(channels) ||
@@ -255,8 +295,10 @@ class RttAgentService {
             )
                 invalid("Choose 1..8 channels and a valid byte limit");
         } else {
-            validate(params, ["channel", "generation", "cursor", "maxBytes", "encoding", "waitMs", "minBytes"]);
+            validate(params, ["channel", "generation", "cursor", "from", "maxBytes", "encoding", "waitMs", "minBytes"]);
         }
+        const from = params?.from;
+        if (from !== undefined && from !== "start" && from !== "latest") invalid("from must be 'start' or 'latest'");
         const maxBytes = params?.maxBytes ?? 16384;
         const waitMs = params?.waitMs ?? 0;
         const minBytes = params?.minBytes ?? 1;
@@ -265,14 +307,15 @@ class RttAgentService {
         if (!Number.isSafeInteger(minBytes) || minBytes < 1 || minBytes > maxBytes)
             invalid(`minBytes must be an integer from 1 to ${maxBytes}`);
 
-        const initial = this._readSync(params);
+        const effectiveParams = from === "latest" ? this._pinLatest(params, batch) : params;
+        const initial = this._readSync(effectiveParams);
         if (waitMs === 0 || readSatisfied(initial, minBytes) || context?.aborted) {
             return initial;
         }
         const watchedChannels = batch
-            ? new Set(params.channels.map((entry) => entry.channel))
-            : new Set([params.channel ?? 0]);
-        return this._waitForBytes(params, initial, minBytes, waitMs, watchedChannels, context);
+            ? new Set(effectiveParams.channels.map((entry) => entry.channel))
+            : new Set([effectiveParams.channel ?? 0]);
+        return this._waitForBytes(effectiveParams, initial, minBytes, waitMs, watchedChannels, context);
     }
 
     _waitForBytes(params, initial, minBytes, waitMs, watchedChannels, context) {

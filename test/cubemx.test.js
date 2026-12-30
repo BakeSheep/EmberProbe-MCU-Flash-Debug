@@ -680,6 +680,47 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
                     await fs.readFile(path.join(ws, "by-mcu", "Core/Src/main.c"), "utf8"),
                     "int main(void){return 0;}\n"
                 );
+                // When CubeMX2 is also configured, a failed classic mcu init hints to retry with cpn.
+                const hintInitSvc = new CubeMxService({
+                    platform: "linux",
+                    storage: { get: () => undefined, update: async () => {} },
+                    storageDir: path.join(root, "classic-hint-storage"),
+                    stagingDir: path.join(root, "classic-hint-staging"),
+                    fullAccess: () => true,
+                    installation: async () => tool,
+                    config: () => ({ cubemxPath: tool.executable, cubemx2Path: "/opt/cubemx2/stm32cubemx2" }),
+                    roots: () => [ws],
+                    run: async () => {
+                        throw Object.assign(new Error("MCU not found"), { code: "CUBEMX_GENERATION_FAILED" });
+                    }
+                });
+                await assert.rejects(
+                    hintInitSvc.init({ directory: "c5-hint", name: "demo", mcu: "STM32C593RGT6" }),
+                    (error) => {
+                        assert.strictEqual(error.code, "CUBEMX_GENERATION_FAILED");
+                        assert.match(error.details.hint, /cpn="STM32C593RGT6"/);
+                        assert.match(error.suggestedActions[0], /cpn="STM32C593RGT6"/);
+                        return true;
+                    }
+                );
+                const onlyCubeMx2Svc = new CubeMxService({
+                    platform: "linux",
+                    storage: { get: () => undefined, update: async () => {} },
+                    storageDir: path.join(root, "classic-only2-storage"),
+                    stagingDir: path.join(root, "classic-only2-staging"),
+                    fullAccess: () => true,
+                    config: () => ({ cubemx2Path: "/opt/cubemx2/stm32cubemx2" }),
+                    roots: () => [ws]
+                });
+                await assert.rejects(
+                    onlyCubeMx2Svc.init({ directory: "c5-preflight", name: "demo", mcu: "STM32C593RGT6" }),
+                    (error) => {
+                        assert.strictEqual(error.code, "PROJECT_TOOL_REQUIRED");
+                        assert.strictEqual(error.stage, "preflight");
+                        assert.match(error.suggestedActions[0], /cpn="STM32C593RGT6"/);
+                        return true;
+                    }
+                );
             }
         );
         const scriptPath = path.join(runnerDir, ".emberprobe-cubemx-script.txt");

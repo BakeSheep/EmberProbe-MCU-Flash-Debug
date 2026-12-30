@@ -806,6 +806,47 @@ function writeFixture() {
         assert.strictEqual(reply.text, "pong\n");
     });
 
+    await scenario("rtt_read from='latest' jumps to tail immediately and waits only for new bytes", async () => {
+        const clock = new FakeClock();
+        const controller = new RttController({}, { clock });
+        controller.state = "running";
+        controller.channels = { up: [{ index: 0, downChannel: 0 }], down: [{ index: 0, size: 64 }] };
+        const buf = new RttBuffer({ generation: 15 });
+        buf.append(Buffer.from("old-telemetry-line-1\nold-telemetry-line-2\n", "utf8"));
+        controller._buffers.set(0, buf);
+        const routes = createAgentRoutes({ _rtt: controller });
+
+        // Immediate jump to tail skips all buffered history in O(1).
+        const jumped = routes["rtt.read"]({ channel: 0, from: "latest" });
+        assert.strictEqual(jumped.generation, 15);
+        assert.strictEqual(jumped.cursor, buf.end);
+        assert.strictEqual(jumped.nextCursor, buf.end);
+        assert.strictEqual(jumped.text, "");
+        assert.strictEqual(jumped.more, false);
+
+        // Waiting with from='latest' pins the tail once and returns only bytes arriving afterwards.
+        const waiting = routes["rtt.read"]({ channel: 0, from: "latest", waitMs: 500, minBytes: 5 });
+        buf.append(Buffer.from("OK,ack\n", "utf8"));
+        controller._notifyData(0);
+        const fresh = await waiting;
+        assert.strictEqual(fresh.text, "OK,ack\n");
+        assert.strictEqual(fresh.cursor, jumped.nextCursor);
+        assert.strictEqual(fresh.nextCursor, buf.end);
+
+        // Batch mode with from='latest' isolates unknown channels cleanly.
+        const batch = routes["rtt.read"]({ channels: [{ channel: 0 }, { channel: 99 }], from: "latest" });
+        assert.strictEqual(batch.channels[0].nextCursor, buf.end);
+        assert.strictEqual(batch.channels[0].text, "");
+        assert.strictEqual(batch.channels[1].error.code, "RTT_UNKNOWN_CHANNEL");
+
+        // Combining from='latest' with explicit cursor or generation is rejected.
+        assert.throws(() => routes["rtt.read"]({ channel: 0, from: "latest", cursor: 0 }), { code: "INVALID_PARAMS" });
+        assert.throws(() => routes["rtt.read"]({ channel: 0, from: "latest", generation: 15 }), {
+            code: "INVALID_PARAMS"
+        });
+        assert.throws(() => routes["rtt.read"]({ channel: 0, from: "middle" }), { code: "INVALID_PARAMS" });
+    });
+
     console.log("RTT Agent tests passed");
 })().catch((error) => {
     console.error(error);

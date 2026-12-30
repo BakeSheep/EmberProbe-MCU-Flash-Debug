@@ -254,10 +254,13 @@ const validator = new AjvJsonSchemaValidator();
         const read = validator.getValidator(tool("rtt_read").inputSchema);
         assert.strictEqual(read(params).valid, true);
         assert.strictEqual(read({}).valid, true);
+        assert.strictEqual(read({ channel: 0, from: "latest", waitMs: 200 }).valid, true);
+        assert.strictEqual(read({ channel: 0, from: "start" }).valid, true);
         for (const invalid of [
             { channel: 256 },
             { cursor: -1 },
             { generation: 0.5 },
+            { from: "middle" },
             { maxBytes: 65537 },
             { waitMs: 10001 },
             { waitMs: -1 },
@@ -354,6 +357,19 @@ const validator = new AjvJsonSchemaValidator();
                 `cubemx_init.${prop} must document its mode`
             );
         }
+        const hash = "a".repeat(64);
+        assert.strictEqual(
+            check("cubemx_query", { operations: [{ command: "peripherals list" }], candidateHash: hash }),
+            true
+        );
+        assert.strictEqual(
+            check("cubemx_query", { operations: [{ command: "peripherals list" }], candidateHash: "bad" }),
+            false
+        );
+        assert.deepStrictEqual(
+            tool("cubemx_query").request({ operations: [{ command: "peripherals list" }], candidateHash: hash }).params,
+            { operations: [{ command: "peripherals list" }], candidateHash: hash }
+        );
 
         assert.deepStrictEqual(
             tool("watch_update").request({ action: "add", variables: ["counter"], destination: "chart", panelId: 2 }),

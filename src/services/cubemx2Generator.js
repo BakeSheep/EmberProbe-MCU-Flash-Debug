@@ -346,19 +346,29 @@ class CubeMx2Generator {
         }
     }
 
-    // Read-only CubeMX2 commands against a staged copy of the selected project.
+    // Read-only CubeMX2 commands against a staged copy of the workspace project or a prepared candidate.
     async query(params = {}) {
         const list =
             params.operations !== undefined ? params.operations : [{ command: params.command, args: params.args }];
         const operations = operationList(list, { mutating: false });
         const project = await this.project();
+        let sourceContent = project.content;
+        let candidateHash;
+        if (params.candidateHash !== undefined) {
+            candidateHash = params.candidateHash;
+            sourceContent = await this._candidate(project.root, candidateHash);
+            const candidateParsed = project2.parseIoc2(sourceContent);
+            if (candidateParsed.description.workingAreaId !== project.parsed.description.workingAreaId) {
+                throw failure("CUBEMX_PROJECT_CHANGED", "Candidate belongs to another project; prepare again");
+            }
+        }
         return this._exclusive(async () => {
             const stage = await this.service._createStage("query2");
             try {
                 const staged = await this._stageProject(
                     path.join(stage, "project"),
                     path.basename(project.ioc),
-                    project.content
+                    sourceContent
                 );
                 const { result } = await this._withBackend(
                     project.bundle,
@@ -395,6 +405,7 @@ class CubeMx2Generator {
                 return {
                     generator: "cubemx2",
                     ioc: project.ioc,
+                    ...(candidateHash ? { candidateHash } : {}),
                     status,
                     succeeded,
                     failed,

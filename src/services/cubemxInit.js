@@ -121,6 +121,18 @@ async function copyTreeExclusive(sourceDir, targetDir) {
     return count;
 }
 
+function withCubeMx2Hint(error, mcu, config) {
+    if (!error || typeof error !== "object" || !mcu || !config?.cubemx2Path) return error;
+    const hint = `Classic STM32CubeMX could not initialize MCU "${mcu}". Newer families (such as STM32C5) are supported only by STM32CubeMX2 — retry cubemx_init with cpn="${mcu}" instead of mcu.`;
+    const existing = Array.isArray(error.suggestedActions) ? error.suggestedActions : [];
+    error.suggestedActions = [hint, ...existing.filter((item) => item !== hint)];
+    error.details = {
+        ...(error.details && typeof error.details === "object" ? error.details : {}),
+        hint
+    };
+    return error;
+}
+
 async function runClassicInit(service, stage, { name, mcu, content }, config, signal) {
     const platform = service.options.platform || process.platform;
     if (!supportedPlatform(platform)) {
@@ -140,19 +152,24 @@ async function runClassicInit(service, stage, { name, mcu, content }, config, si
     if (content !== undefined) {
         await fs.writeFile(iocFile, content, "utf8");
     } else {
-        const created = await run(tool, projectDir, iocName, {
-            createMcu: mcu,
-            signal,
-            logPath: path.join(stage, "init-create.log"),
-            timeoutMs: INIT_TIMEOUT_MS,
-            stage: "init",
-            spawn: service.options.spawn,
-            onExitUnconfirmed: retain
-        });
+        let created;
+        try {
+            created = await run(tool, projectDir, iocName, {
+                createMcu: mcu,
+                signal,
+                logPath: path.join(stage, "init-create.log"),
+                timeoutMs: INIT_TIMEOUT_MS,
+                stage: "init",
+                spawn: service.options.spawn,
+                onExitUnconfirmed: retain
+            });
+        } catch (error) {
+            throw withCubeMx2Hint(error, mcu, config);
+        }
         if (Array.isArray(created?.warnings)) warnings = warnings.concat(created.warnings);
         const stat = await fs.lstat(iocFile).catch(() => null);
         if (!stat?.isFile() || stat.isSymbolicLink() || stat.size > MAX_CONTENT_BYTES) {
-            throw failure("CUBEMX_OUTPUT_MISSING", `CubeMX did not produce ${iocName}`);
+            throw withCubeMx2Hint(failure("CUBEMX_OUTPUT_MISSING", `CubeMX did not produce ${iocName}`), mcu, config);
         }
         const saved = await fs.readFile(iocFile, "utf8");
         const values = parseIoc(saved);
@@ -318,9 +335,13 @@ async function initWorkspaceProject(service, params = {}, context = null) {
         );
     }
     if (generator === "cubemx" && !config.cubemxPath && !service.options.initRunner) {
-        throw Object.assign(failure("PROJECT_TOOL_REQUIRED", "Configure emberprobe.cubemxPath in IDE settings first"), {
-            stage: "preflight"
-        });
+        throw withCubeMx2Hint(
+            Object.assign(failure("PROJECT_TOOL_REQUIRED", "Configure emberprobe.cubemxPath in IDE settings first"), {
+                stage: "preflight"
+            }),
+            validated.mcu,
+            config
+        );
     }
 
     const plan = {

@@ -60,11 +60,22 @@ class RttBuffer {
         return this.end;
     }
 
-    // { generation, cursor } from a previous read, or nothing to start at the oldest retained byte. Returns
-    // { generation, cursor (where data starts), nextCursor, data: Buffer, droppedBytes, reset, more }.
-    /** @param {{ generation?: number, cursor?: number, maxBytes?: number, encoding?: string }} [request] */
-    read({ generation, cursor, maxBytes, encoding = "utf8" } = {}) {
+    // { generation, cursor } from a previous read, from="latest" to jump to the current tail, or nothing to
+    // start at the oldest retained byte. Returns { generation, cursor, nextCursor, data, droppedBytes, reset, more }.
+    /** @param {{ generation?: number, cursor?: number, from?: "start" | "latest", maxBytes?: number, encoding?: string }} [request] */
+    read({ generation, cursor, from: startMode, maxBytes, encoding = "utf8" } = {}) {
         const limit = clampBytes(maxBytes, DEFAULT_READ_BYTES, MAX_READ_BYTES);
+        if (startMode === "latest") {
+            return {
+                generation: this.generation,
+                cursor: this.end,
+                nextCursor: this.end,
+                data: Buffer.alloc(0),
+                droppedBytes: 0,
+                reset: false,
+                more: false
+            };
+        }
         const valid =
             generation === this.generation && Number.isSafeInteger(cursor) && cursor >= 0 && cursor <= this.end;
         const requested = valid ? cursor : this.start;

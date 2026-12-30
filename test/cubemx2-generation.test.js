@@ -62,7 +62,9 @@ function fakeCubeMx2(waRoot) {
                     case "clock get-clock-status":
                         return { status: "valid" };
                     case "peripherals list":
-                        return ["MPU", "ICACHE", "RCC", "NVIC"];
+                        return text.includes('"USART1"')
+                            ? ["MPU", "ICACHE", "RCC", "NVIC", "USART1"]
+                            : ["MPU", "ICACHE", "RCC", "NVIC"];
                     case "peripherals view":
                         if (option(argv, "peripheral") === "NOPE")
                             throw failure("CUBEMX2_COMMAND_FAILED", "Configurable element with name 'NOPE' not found.");
@@ -445,6 +447,24 @@ const exists = (file) =>
             assert.strictEqual(prepared.changes[0].path, "configuration.USART1");
             assert.match(prepared.question, /\.ioc2/);
             assert.strictEqual(await workspaceFile("c593.ioc2"), original);
+            // cubemx_query reads workspace .ioc2 by default, or the prepared candidate when candidateHash is passed.
+            const diskQuery = await service.query({ operations: [{ command: "peripherals list" }] });
+            assert.strictEqual(diskQuery.candidateHash, undefined);
+            assert.deepStrictEqual(diskQuery.results[0].data, ["MPU", "ICACHE", "RCC", "NVIC"]);
+            const candidateQuery = await service.query({
+                candidateHash: prepared.candidateHash,
+                operations: [{ command: "peripherals list" }]
+            });
+            assert.strictEqual(candidateQuery.candidateHash, prepared.candidateHash);
+            assert.deepStrictEqual(candidateQuery.results[0].data, ["MPU", "ICACHE", "RCC", "NVIC", "USART1"]);
+            await assert.rejects(
+                service.query({ candidateHash: "not-a-hash", operations: [{ command: "peripherals list" }] }),
+                { code: "INVALID_ARGUMENT" }
+            );
+            await assert.rejects(
+                service.query({ candidateHash: "f".repeat(64), operations: [{ command: "peripherals list" }] }),
+                { code: "CUBEMX_PROJECT_CHANGED" }
+            );
             // The confirmation covers the prepared candidate only.
             await assert.rejects(service.execute({ confirmationId: prepared.confirmationId }), (error) => {
                 assert.match(error.code, /^CUBEMX_/);

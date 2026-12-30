@@ -92,13 +92,25 @@ const CUBEMX_TOOLS = [
         name: "cubemx_query",
         title: "Query CubeMX2",
         toolset: "cubemx",
-        description: "Run read-only CubeMX2 commands on staged .ioc2 (see cubemx_inspect(commands)).",
+        description:
+            "Run read-only CubeMX2 commands on workspace .ioc2, or on a cubemx_prepare candidateHash (see cubemx_inspect(commands)).",
         methods: ["cubemx.query"],
-        inputSchema: object({ operations: { type: "array", minItems: 1, maxItems: 64, items: cubemx2Operation } }, [
-            "operations"
-        ]),
+        inputSchema: object(
+            {
+                operations: { type: "array", minItems: 1, maxItems: 64, items: cubemx2Operation },
+                candidateHash: cubemx2CandidateHash
+            },
+            ["operations"]
+        ),
         resolveMethod: () => "cubemx.query",
-        request: (args) => ({ method: "cubemx.query", params: { operations: args.operations }, timeoutMs: 360000 })
+        request: (args) => ({
+            method: "cubemx.query",
+            params: {
+                operations: args.operations,
+                ...(args.candidateHash ? { candidateHash: args.candidateHash } : {})
+            },
+            timeoutMs: 360000
+        })
     },
     {
         name: "cubemx_prepare",
